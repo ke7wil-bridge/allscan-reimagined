@@ -50,7 +50,7 @@ run support node scripts/asr-support-self-test.mjs
 # The default support test URL (4173) belongs to a separate legacy ASR worktree.
 # Start a dedicated mock server so this gate always tests the candidate CSS.
 run support-browser bash -c 'set -e; ASR_MOCK=1 ./node_modules/.bin/vite --host 127.0.0.1 --port 4197 --strictPort > "$1/support-vite.log" 2>&1 & server=$!; trap "kill $server 2>/dev/null || true" EXIT; for i in $(seq 1 60); do if curl -fsS http://127.0.0.1:4197/asr/ >/dev/null 2>&1; then break; fi; sleep .1; done; ASR_SUPPORT_TEST_URL=http://127.0.0.1:4197/asr/ ASR_SUPPORT_SCREENSHOT_DIR="$1/support-screenshots" node scripts/asr-support-browser-self-test.mjs' bash "$OUT"
-run bridge-install-browser node scripts/asr-bridge-install-browser-self-test.mjs
+run standard-dmr-install-browser node scripts/asr-bridge-install-browser-self-test.mjs
 run settings-tabs-browser bash scripts/asr-settings-tabs-browser-self-test.sh
 run lookup-map-browser node scripts/asr-lookup-map-browser-self-test.mjs
 # Visual comparisons use 20 deterministic mock screenshots, five themes x four sizes.
