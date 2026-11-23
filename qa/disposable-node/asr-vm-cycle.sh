@@ -64,6 +64,17 @@ status() {
 destroy() {
   require_tools
   vm_exists || fail 'Disposable VM does not exist; refusing ambiguous cleanup'
+  # Verify ownership before any destructive operation. A reused domain name
+  # must never authorize deletion of an unrelated guest or disk.
+  local attached
+  attached="$(virsh -c "$LIBVIRT_URI" domblklist "$VM_NAME" --details)" || fail 'Cannot inspect guest disks'
+  # Require exactly one file-backed disk and its exact path, not a substring.
+  local disk_count exact_count
+  disk_count="$(awk '$1 == "file" && $2 == "disk" { n++ } END { print n+0 }' <<< "$attached")"
+  exact_count="$(awk -v expected="$DISK" '$1 == "file" && $2 == "disk" && $4 == expected { n++ } END { print n+0 }' <<< "$attached")"
+  [ "$disk_count" = 1 ] && [ "$exact_count" = 1 ] || fail 'Unexpected guest disk configuration; refusing cleanup'
+  [ ! -L "$DISK" ] || fail 'Refusing to delete symlinked disposable disk'
+  [ -f "$DISK" ] || fail 'Expected disposable disk missing'
   # Explicit name, disk, and path; never delete template or other guests.
   if [ "$(virsh -c "$LIBVIRT_URI" domstate "$VM_NAME" | tr -d '\r')" != 'shut off' ]; then
     virsh -c "$LIBVIRT_URI" destroy "$VM_NAME"

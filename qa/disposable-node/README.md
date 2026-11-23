@@ -33,3 +33,23 @@ Created separate `asr-qa-debian-staging` libvirt guest, booted with 2 vCPU, 1536
 ## Verified ASL3 template and first clone (2026-11-06)
 
 Official AllStarLink Debian 12 repository package `asl-apt-repos` was installed; `asl3` 3.18.2-2.deb12 and `asl3-asterisk` 2:22.10.1+asl3-3.10.8-1.deb12 installed successfully. Asterisk 22.10.1 and `app_rpt.so` were verified running in staging; `rpt nodes 1999` showed no connected nodes, and sample IAX registration lines were commented out. To prevent any unintended RF/network activity in clones, Asterisk was **disabled and stopped** before sealing the template. Staging guest was shut down, its standalone qcow2 image promoted to `asr-qa-asl3-template.qcow2`, and the powered-off libvirt template defined. Disposable overlay guest `asr-qa-disposable` was created and booted; private NAT DHCP and SSH work, packages were verified, and Asterisk remains inactive. The host readiness report is at `$HOME/vms/asr-qa/reports/host-ready-20261106.json` with `ready=true`, `releaseQualified=false`, `releaseTests=not-run`. Release tests have NOT run; no production nodes touched. Template SSH host keys and machine identity are currently inherited by clones; regenerate per clone before any wider distribution or parallel VM use.
+
+## November 23, 2026: missing base disk — do not start saved overlays
+
+The `asr-qa-asl3-template` and `asr-qa-disposable` libvirt definitions are absent, and the standalone `asr-qa-asl3-template.qcow2` is missing. Two preserved `asr-qa-disposable.pre-*.qcow2` images reference that missing backing file and **cannot be used as independent bootable images**. Do not rebase, delete, rename, or start these snapshots until their original base is recovered or an explicitly approved recovery plan is established. The separate `issue177/debian-12-generic-amd64.qcow2` is not a verified ASL3 template and must not be substituted silently.
+
+Run `python3 qa/disposable-node/asr-release-qualification.py --candidate /absolute/path/release.tar.gz --output "$HOME/vms/asr-qa/reports/qualification.json"` to produce a fail-closed report. The runner does not yet execute guest tests and will not approve publication. Its self-test is `python3 qa/disposable-node/asr-release-qualification-self-test.py`.
+
+The report enumerates every #129 release area with exactly `PASS`, `FAIL`, or
+`NOT_TESTED`. Results that were executed separately can be recorded with
+`--evidence /absolute/path/evidence.json`; each entry must contain only
+`name`, `status`, and non-empty `evidence` for `PASS`/`FAIL`. Recorded evidence
+never sets `releaseQualified` or `publicationApproved`, and unknown or duplicate
+check names fail closed. This makes environmental limitations reviewable without
+turning a manually edited evidence file into release authorization.
+
+## Release qualification safeguards (November 23)
+
+`build-release.sh` runs the disposable host-readiness, qualification-contract, and teardown-safety self-tests. These tests use synthetic fixtures and mocked hypervisor commands: **they are not evidence of a successful guest installation or upgrade**. Qualification reports remain fail-closed (`releaseQualified=false`, `publicationApproved=false`, guest checks `NOT_TESTED`) until an isolated ASL3 guest is provisioned and actual installer, upgrade, rollback, bridge and reboot tests run. The candidate digest is streamed; symlinked candidates and report destinations are rejected, and report writes are atomic. Teardown refuses disks that are missing, symlinked, mismatched, or accompanied by additional file-backed disks.
+
+The separate RC3 test VM is currently in use. Do not start another guest or touch its disks until that work is finished.
