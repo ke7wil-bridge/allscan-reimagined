@@ -229,9 +229,29 @@ def patch_text(text: str) -> str:
     return text.replace(anchor, "\n" + EXACT_BAN_HELPER + anchor, 1)
 
 
-def patch_file(path: Path) -> bool:
-    source = path.read_text(encoding="utf-8")
-    patched = patch_text(source)
+STREAM_CLEAR_METHOD = '''    async def clear(self):
+        """Drop buffered PCM (stream stop / suppressed talker). zello.py
+        calls this; without it every Zello stream stop raised and dropped
+        the WebSocket, and a Kick stopped muting after the reconnect (#319)."""
+        async with self._lock:
+            self._buffer = io.BytesIO()
+            self._data_available.clear()
+
+'''
+
+
+def patch_stream_text(text: str) -> str:
+    """Give AsyncByteStream the clear() that the patched zello.py awaits (#319)."""
+    if "    async def clear(self):" in text:
+        return text
+    anchor = "    async def write(self, data: bytes):\n"
+    if ("class AsyncByteStream" not in text or text.count(anchor) != 1
+            or "self._buffer = io.BytesIO()" not in text or "self._data_available" not in text):
+        raise RuntimeError("unsupported Zello source: AsyncByteStream layout changed")
+    return text.replace(anchor, STREAM_CLEAR_METHOD + anchor, 1)
+
+
+def _replace_text(path: Path, source: str, patched: str) -> bool:
     if patched == source:
         return False
     details = path.stat()
@@ -248,6 +268,19 @@ def patch_file(path: Path) -> bool:
         if os.path.exists(temporary):
             os.unlink(temporary)
     return True
+
+
+def patch_file(path: Path) -> bool:
+    source = path.read_text(encoding="utf-8")
+    patched = patch_text(source)
+    changed = _replace_text(path, source, patched)
+    # The stop/suppress paths await self._stream_out.clear(); upstream's
+    # AsyncByteStream has no clear(), so patch the sibling stream.py too.
+    stream = path.parent / "stream.py"
+    if "_stream_out.clear()" in patched and stream.is_file() and not stream.is_symlink():
+        stream_source = stream.read_text(encoding="utf-8")
+        changed = _replace_text(stream, stream_source, patch_stream_text(stream_source)) or changed
+    return changed
 
 
 def main() -> None:
