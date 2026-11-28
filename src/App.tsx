@@ -23,6 +23,7 @@ import {
   bridgeCardShowsClientDetails,
   bridgeDashboardStatusLabel,
   bridgeTalkerFeed,
+  uniqueTalkerHistory,
   relativeBridgeTime,
   disconnectBridge,
   dropClientChannel,
@@ -973,17 +974,7 @@ function App({ config }: { config: RuntimeConfig }) {
       .sort((left, right) => right.eventEpoch - left.eventEpoch)
     const enrichedActive = enrichBridgeTalker(active)
     const enrichedHistory = history.map(enrichBridgeTalker).filter((entry): entry is TalkerFeedEntry => entry !== null)
-    const uniqueHistory = enrichedHistory.filter((entry, index, entries) => {
-      if (enrichedActive
-        && enrichedActive.info === entry.info
-        && enrichedActive.source === entry.source
-        && Math.abs(enrichedActive.eventEpoch - entry.eventEpoch) <= 3) return false
-      return entries.findIndex((candidate) => (
-      candidate.info === entry.info
-      && candidate.source === entry.source
-      && Math.abs(candidate.eventEpoch - entry.eventEpoch) <= 3
-      )) === index
-    })
+    const uniqueHistory = uniqueTalkerHistory(enrichedActive, enrichedHistory)
     return [enrichedActive, ...uniqueHistory, null, null, null, null].slice(0, 5)
   }, [clock, currentTalker, recentTalkers, bridgeState.cards, enrichBridgeTalker])
 
