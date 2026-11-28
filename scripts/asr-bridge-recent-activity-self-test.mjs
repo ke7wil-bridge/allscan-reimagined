@@ -19,7 +19,7 @@ function assert(condition, message) {
 const server = await createServer({ appType: 'custom', configLoader: 'runner', logLevel: 'silent', server: { middlewareMode: true } })
 const priorFetch = globalThis.fetch
 try {
-  const { fetchBridgeCards, bridgeTalkerFeed } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
+  const { fetchBridgeCards, bridgeTalkerFeed, uniqueTalkerHistory } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
   const now = Math.floor(Date.now() / 1000)
   const modes = ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello']
   const bridges = modes.map((mode, index) => ({
@@ -89,6 +89,16 @@ try {
   const zelloFeed = bridgeTalkerFeed([zelloCard])
   const zelloFeedNames = [zelloFeed.currentTalker, ...zelloFeed.recentTalkers].filter(Boolean).map((entry) => entry.info)
   assert(zelloFeedNames.length > 0 && zelloFeedNames.every((name) => name === name.toUpperCase()), `Zello talker cards kept mixed case: ${JSON.stringify(zelloFeedNames)}`)
+  // #308: the same Zello TX from server history and live bridge activity must
+  // show once, even when name/source case differ; distinct TXs must remain.
+  const serverRow = { node: '1006', info: 'KN4EWT', description: 'Zello', location: '', source: 'ZELLO', duration: '3', eventEpoch: now - 30, startedEpoch: now - 33 }
+  const bridgeRow = { ...serverRow, node: '1006', info: 'Kn4ewt', source: 'Zello' }
+  const otherTx = { ...serverRow, eventEpoch: now - 90, startedEpoch: now - 93 }
+  const otherUser = { ...serverRow, info: 'TAURUS 78' }
+  const otherMode = { ...serverRow, source: 'DMR' }
+  const merged = uniqueTalkerHistory(null, [serverRow, bridgeRow, otherTx, otherUser, otherMode])
+  assert(merged.length === 4 && merged[0] === serverRow, `duplicate Zello transmission not merged: ${JSON.stringify(merged.map((row) => row.info + '/' + row.source))}`)
+  assert(uniqueTalkerHistory({ ...bridgeRow }, [serverRow, otherTx]).length === 1, 'active Zello talker duplicated in history')
   console.log('bridge Recent Activity CONN/DISC/TX self-test: ok')
 } finally {
   globalThis.fetch = priorFetch

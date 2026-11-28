@@ -1633,6 +1633,22 @@ function bridgeTalkerEntry(
  * Some bridge-only nodes do not emit an AllStar transport row, so relying on
  * Connection Status alone leaves a valid DMR/YSF/etc. callsign invisible.
  */
+// One transmission can arrive twice: from the ASR server's talker history
+// (e.g. KN4EWT / ZELLO) and from live bridge activity (e.g. Kn4ewt / Zello).
+// Compare identity and source case-insensitively so it shows once (#308).
+export function sameTalkerTransmission(left: TalkerFeedEntry, right: TalkerFeedEntry) {
+  return String(left.info || '').trim().toUpperCase() === String(right.info || '').trim().toUpperCase()
+    && String(left.source || '').trim().toUpperCase() === String(right.source || '').trim().toUpperCase()
+    && Math.abs(left.eventEpoch - right.eventEpoch) <= 3
+}
+
+export function uniqueTalkerHistory(active: TalkerFeedEntry | null, history: TalkerFeedEntry[]) {
+  return history.filter((entry, index, entries) => {
+    if (active && sameTalkerTransmission(active, entry)) return false
+    return entries.findIndex((candidate) => sameTalkerTransmission(candidate, entry)) === index
+  })
+}
+
 export function bridgeTalkerFeed(cards: BridgeCardView[]) {
   const active = cards
     .filter((card) => card.status === 'Source/TX')
@@ -1660,11 +1676,9 @@ export function bridgeTalkerFeed(cards: BridgeCardView[]) {
   const currentTalker = active[0] || null
   const recentTalkers = recent.filter((entry, index, entries) => {
     if (currentTalker
-      && entry.info === currentTalker.info
+      && String(entry.info).toUpperCase() === String(currentTalker.info).toUpperCase()
       && Math.abs(entry.eventEpoch - currentTalker.eventEpoch) <= 3) return false
-    return entries.findIndex((candidate) => candidate.info === entry.info
-      && candidate.source === entry.source
-      && Math.abs(candidate.eventEpoch - entry.eventEpoch) <= 3) === index
+    return entries.findIndex((candidate) => sameTalkerTransmission(candidate, entry)) === index
   })
 
   return { currentTalker, recentTalkers }
