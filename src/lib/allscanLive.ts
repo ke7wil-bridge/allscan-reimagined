@@ -1571,7 +1571,7 @@ export function resolveBridgeLastCaller(
     .map((value) => String(value || '').trim())
     .find((value) => value && value !== '-')
 
-  return cleanBridgeCaller(caller, config) || '-'
+  return cleanBridgeCaller(caller, config).toUpperCase() || '-'
 }
 
 export function bridgeCardShowsClientDetails(cardType: BridgeCardView['cardType']) {
@@ -1609,7 +1609,9 @@ function bridgeTalkerEntry(
   eventEpoch: number,
   duration: number,
 ): TalkerFeedEntry | null {
-  const identity = String(callsign || '').trim()
+  // Bridge identities are callsigns; the ASR server stores them upper-case,
+  // so live bridge rows must match (Zello reports e.g. "Kn4ewt", #308).
+  const identity = String(callsign || '').trim().toUpperCase()
   if (!identity || identity === '-') return null
   // Private AllStar transport numbers are not digital caller identities.
   // Do not render them as talkers when a bridge status feed lacks a callsign.
@@ -1757,7 +1759,7 @@ function zelloRecentTalkerEpoch(item: Record<string, unknown>) {
 }
 
 function zelloRecentTalkerName(item: Record<string, unknown>) {
-  return String(item.name || item.callsign || item.username || item.user || '').trim()
+  return String(item.name || item.callsign || item.username || item.user || '').trim().toUpperCase()
 }
 
 function liveZelloRecentTalkers(entry?: BridgeEntry) {
@@ -1768,6 +1770,7 @@ function liveZelloRecentTalkers(entry?: BridgeEntry) {
       return epoch > 0 && now - epoch <= ZELLO_RECENT_TALKERS_MAX_AGE
     })
     .filter((item) => Boolean(zelloRecentTalkerName(item)))
+    .map((item) => ({ ...item, name: zelloRecentTalkerName(item), callsign: zelloRecentTalkerName(item) }))
 }
 
 function formatBridgeRecentRows(entry: BridgeEntry | undefined, mode: string): BridgeDetailItem[] {
@@ -1900,7 +1903,7 @@ export async function fetchBridgeCards(
       reflector: String(entry?.reflector || '').trim(),
       module: String(entry?.module || '').trim(),
       linkProtocol: String(entry?.link_protocol || '').trim(),
-      lastTransmitter: lastTalkerIsFresh ? String(entry?.last_source_user || entry?.last_user || '-').trim() || '-' : '-',
+      lastTransmitter: lastTalkerIsFresh ? String(entry?.last_source_user || entry?.last_user || '-').trim().toUpperCase() || '-' : '-',
       lastTxEpoch: lastTalkerIsFresh ? rawLastTxEpoch : 0,
       activeStartEpoch: Math.max(0, Number(entry?.active_start_epoch) || 0),
       // Digital-originated transmissions only. "outgoing" is AllStar audio
@@ -1914,7 +1917,7 @@ export async function fetchBridgeCards(
       // logs callsign-less "outgoing" events on every bridge, which must not
       // push a digital talker out of the Talkers panel (#168).
       recentTalkers: (Array.isArray(entry?.tx_events) ? entry.tx_events : []).map((record) => ({
-        callsign: String(record.callsign || '').slice(0, 20),
+        callsign: String(record.callsign || '').trim().toUpperCase().slice(0, 20),
         startEpoch: Math.max(0, Number(record.start_epoch) || 0),
         eventEpoch: Math.max(0, Number(record.epoch) || 0),
         duration: Math.max(0, Number(record.duration_seconds) || 0),
