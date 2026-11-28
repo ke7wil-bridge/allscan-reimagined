@@ -592,8 +592,8 @@ type FeedPayload = Record<
     node: string
     info: string
     remote_nodes: FeedNode[]
-    current_talker?: { node?: string; network_node?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; started_epoch?: number } | null
-    last_talkers?: Array<{ node?: string; network_node?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; event_epoch?: number; started_epoch?: number }>
+    current_talker?: { node?: string; network_node?: string; identity_provenance?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; started_epoch?: number } | null
+    last_talkers?: Array<{ node?: string; network_node?: string; identity_provenance?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; event_epoch?: number; started_epoch?: number }>
   }
 >
 
@@ -725,7 +725,10 @@ function htmlToText(html: string) {
     .trim()
 }
 
-export function talkerInfoParts(html: string, node: string) {
+// serverVerifiedEchoLink: the ASR talker payload already verified this
+// EchoLink callsign (source EchoLink, identity_provenance echolink_label) and
+// stores it bare, without the "CALL [EchoLink N]" suffix (#308).
+export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLink = false) {
   const doc = parser.parseFromString(html, 'text/html')
   const raw = (doc.body.textContent || '')
     .replace(/\u00a0/g, ' ')
@@ -740,7 +743,8 @@ export function talkerInfoParts(html: string, node: string) {
     const number = String(Number(echoNumber[1]))
     const label = identity.match(/^([A-Z0-9*][A-Z0-9*/-]{1,10})\s+\[EchoLink (\d+)\]$/i)
     const verified = label && label[2] === number && /[A-Z*]/i.test(label[1])
-    return { callsign: verified ? label[1].toUpperCase() : 'Unknown EchoLink', description: 'EchoLink ' + number, location: '', sourceOverride: 'EchoLink' }
+    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,10}$/i.test(identity) && /[A-Z*]/i.test(identity)
+    return { callsign: verified ? label[1].toUpperCase() : bare ? identity.toUpperCase() : 'Unknown EchoLink', description: 'EchoLink ' + number, location: '', sourceOverride: 'EchoLink' }
   }
   const parsedCallsign = identity.match(/^[A-Z0-9]{3,10}(?:\/[A-Z0-9]{1,6})?(?=\s|$)/i)?.[0] || ''
   const iaxClient = /^(?:IAX(?:RPT)?|WEB\s*TRANSCEIVER)(?:\s|\/|$)/i.test(identity)
@@ -927,7 +931,8 @@ function buildSnapshot(
   }
   const payloadTalkerEntry = (entry: NonNullable<typeof serverCurrent>, historical = false): TalkerFeedEntry => {
     const node = String(entry.node || '')
-    const parts = talkerInfoParts(String(entry.info || entry.node || ''), node)
+    const echoLinkVerified = entry.source === 'EchoLink' && entry.identity_provenance === 'echolink_label'
+    const parts = talkerInfoParts(String(entry.info || entry.node || ''), node, echoLinkVerified)
     return {
     node,
     networkNode: String(entry.network_node || '').trim() || undefined,
