@@ -19,7 +19,7 @@ function assert(condition, message) {
 const server = await createServer({ appType: 'custom', configLoader: 'runner', logLevel: 'silent', server: { middlewareMode: true } })
 const priorFetch = globalThis.fetch
 try {
-  const { fetchBridgeCards } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
+  const { fetchBridgeCards, bridgeTalkerFeed, uniqueTalkerHistory } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
   const now = Math.floor(Date.now() / 1000)
   const modes = ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello']
   const bridges = modes.map((mode, index) => ({
@@ -69,6 +69,36 @@ try {
   globalThis.fetch = async () => ({ json: async () => ({ bridge: { ysf_audit: { role: 'idle', tx_events: [], client_events: [] } } }) })
   const empty = (await fetchBridgeCards({ node: '674982', bridges: [bridges[1]] })).cards[0].recentRows
   assert(empty.length === 1 && empty[0].empty, 'an idle card must show the empty Recent Activity placeholder')
+  // #308: Zello reports mixed-case names ("Kn4ewt"). The ASR server stores
+  // bridge identities upper-case, so the Zello card and talker cards must too.
+  const zelloBridge = { id: 'zello', mode: 'zello', node: '1006', title: 'Zello', detailTitle: 'Recent Talkers', cardType: 'standard' }
+  globalThis.fetch = async () => ({ json: async () => ({ bridge: {
+    zello: {
+      role: 'source', active: true, current_user: 'Kn4ewt', last_user: 'Kn4ewt', last_source_user: 'Kn4ewt', last_source_epoch: now - 5,
+      active_start_epoch: now - 5,
+      recent_users: [{ name: 'Kn4ewt', last_tx_epoch: now - 5 }, { name: 'Taurus 78', last_tx_epoch: now - 60 }],
+      tx_events: [{ name: 'Kn4ewt', callsign: 'Kn4ewt', epoch: now - 30, start_epoch: now - 33, duration_seconds: 3, direction: 'incoming', source_protocol: 'ZELLO' }],
+    },
+  } }) })
+  const zelloCard = (await fetchBridgeCards({ node: '674982', bridges: [zelloBridge] })).cards[0]
+  assert(zelloCard.lastTransmitter === 'KN4EWT', `Zello card Last line kept mixed case: ${zelloCard.lastTransmitter}`)
+  assert(zelloCard.recentTalkers.every((row) => row.callsign === row.callsign.toUpperCase()) && zelloCard.recentTalkers[0]?.callsign === 'KN4EWT', 'Zello recent talkers kept mixed case')
+  const zelloLabels = zelloCard.detailRows.filter((row) => !row.empty).map((row) => row.label)
+  assert(zelloLabels.includes('KN4EWT') && zelloLabels.includes('TAURUS 78') && zelloLabels.every((label) => label === label.toUpperCase()), `Zello Recent Talkers list kept mixed case: ${JSON.stringify(zelloLabels)}`)
+  assert(zelloCard.recentRows.filter((row) => !row.empty).every((row) => row.label === row.label.toUpperCase()), 'Zello Recent Activity kept mixed case')
+  const zelloFeed = bridgeTalkerFeed([zelloCard])
+  const zelloFeedNames = [zelloFeed.currentTalker, ...zelloFeed.recentTalkers].filter(Boolean).map((entry) => entry.info)
+  assert(zelloFeedNames.length > 0 && zelloFeedNames.every((name) => name === name.toUpperCase()), `Zello talker cards kept mixed case: ${JSON.stringify(zelloFeedNames)}`)
+  // #308: the same Zello TX from server history and live bridge activity must
+  // show once, even when name/source case differ; distinct TXs must remain.
+  const serverRow = { node: '1006', info: 'KN4EWT', description: 'Zello', location: '', source: 'ZELLO', duration: '3', eventEpoch: now - 30, startedEpoch: now - 33 }
+  const bridgeRow = { ...serverRow, node: '1006', info: 'Kn4ewt', source: 'Zello' }
+  const otherTx = { ...serverRow, eventEpoch: now - 90, startedEpoch: now - 93 }
+  const otherUser = { ...serverRow, info: 'TAURUS 78' }
+  const otherMode = { ...serverRow, source: 'DMR' }
+  const merged = uniqueTalkerHistory(null, [serverRow, bridgeRow, otherTx, otherUser, otherMode])
+  assert(merged.length === 4 && merged[0] === serverRow, `duplicate Zello transmission not merged: ${JSON.stringify(merged.map((row) => row.info + '/' + row.source))}`)
+  assert(uniqueTalkerHistory({ ...bridgeRow }, [serverRow, otherTx]).length === 1, 'active Zello talker duplicated in history')
   console.log('bridge Recent Activity CONN/DISC/TX self-test: ok')
 } finally {
   globalThis.fetch = priorFetch
