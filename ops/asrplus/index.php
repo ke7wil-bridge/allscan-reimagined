@@ -21,7 +21,7 @@ if (!isset($user->user_id) || !validDbID($user->user_id)) {
   <meta name="robots" content="noindex,nofollow">
   <title>Netoholics Connection Monitor · ASR Plus</title>
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
-  <link rel="stylesheet" href="asrplus.css?v=20261112-3">
+  <link rel="stylesheet" href="asrplus.css?v=20261129-capacity1">
 </head>
 <body>
   <header class="topbar">
@@ -31,6 +31,11 @@ if (!isset($user->user_id) || !validDbID($user->user_id)) {
   <main id="modules">
     <p id="error" role="status"></p>
     <section id="talkers" class="dashboard-section movable-module" data-module="talkers" aria-label="Current and recent talkers"><h2 class="section-heading"><button class="module-handle" type="button" title="Drag to move" aria-label="Move Talkers">⋮⋮</button>Talkers</h2><div id="talker-cards" class="talker-cards"></div></section>
+    <section id="capacity" class="dashboard-section movable-module" data-module="capacity" aria-label="Capacity Management">
+      <h2 class="section-heading"><button class="module-handle" type="button" title="Drag to move" aria-label="Move Capacity Management">⋮⋮</button>Capacity Management</h2>
+      <p class="capacity-explanation">Ordinary connections use the 60-connection limit. Verified whitelist stations, Broadcastify and authenticated inter-hub links are shown separately and do not consume ordinary slots.</p>
+      <div id="capacity-grid" class="capacity-grid" aria-live="polite"></div>
+    </section>
     <section id="favorites" class="dashboard-section movable-module" data-module="favorites" aria-label="Favorites">
       <header class="section-heading favorites-heading"><span><button class="module-handle" type="button" title="Drag to move" aria-label="Move Favorites">⋮⋮</button>Favorites</span><label>Connect on <select id="favorites-hub" aria-label="Hub for Favorites connections"></select></label></header>
       <div id="favorites-content" class="favorites-content">Loading Favorites…</div>
@@ -45,6 +50,6 @@ if (!isset($user->user_id) || !validDbID($user->user_id)) {
     </section>
   </main>
   <footer><span id="updated">Waiting for connections…</span><span class="footer-brand"><img src="/asr/asr-logo-bright-r-tight.png" alt="ASR">ASR Plus · KE7WIL</span></footer>
-  <script src="asrplus.js?v=20261112-3" defer></script>
+  <script src="asrplus.js?v=20261129-capacity1" defer></script>
 </body>
 </html>

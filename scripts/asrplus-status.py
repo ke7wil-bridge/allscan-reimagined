@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime
 import grp
 import json
+import math
 import os
 import re
 import subprocess
@@ -41,6 +42,106 @@ BRIDGE_DESTINATIONS = {
     "nxdn": "NXDN TG 6749",
     "zello": "Netoholics Network",
 }
+CAPACITY_CLASSES = ("ordinary", "whitelist", "infrastructure")
+CAPACITY_GENERATION = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+
+def nonnegative_integer(value):
+    return type(value) is int and value >= 0
+
+
+def capacity_unavailable(hub_id: str, name: str, reason: str) -> dict:
+    return {"id": hub_id, "name": name, "available": False,
+            "reason": reason}
+
+
+def read_capacity_telemetry(definition: dict, now: int) -> dict:
+    """Read the aggregate-only Issue #18 schema; never infer from links."""
+    hub_id = text(definition.get("id"), 32)
+    name = text(definition.get("name"), 80)
+    path = Path(text(definition.get("file"), 512))
+    expected_hub = text(definition.get("telemetryHub") or hub_id, 32)
+    try:
+        expected_limit = definition.get("expectedLimit")
+        if (type(expected_limit) is not int or expected_limit < 1):
+            raise ValueError("expected limit")
+        stale_after = max(10, min(600, int(
+            definition.get("staleAfterSeconds") or 180)))
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
+            return capacity_unavailable(hub_id, name, "missing")
+        raw = json.loads(path.read_text(encoding="utf-8"),
+                         object_pairs_hook=unique_object)
+        if (not isinstance(raw, dict) or type(raw.get("schema")) is not int
+                or raw.get("schema") != 1
+                or raw.get("hub") != expected_hub):
+            raise ValueError("identity")
+        if raw.get("available") is False:
+            if (set(raw) != {"schema", "hub", "available", "reason"}
+                    or not re.fullmatch(r"[a-z0-9_]{1,64}", raw.get("reason", ""))):
+                raise ValueError("unavailable envelope")
+            return capacity_unavailable(hub_id, name, raw["reason"])
+        required = {"schema", "hub", "available", "observed_epoch",
+                    "runtime_generation", "sequence", "limit", "classes",
+                    "rejections"}
+        if raw.get("available") is not True or set(raw) != required:
+            raise ValueError("envelope")
+        observed = raw["observed_epoch"]
+        if (type(observed) not in (int, float) or not math.isfinite(observed)
+                or observed < 0 or observed > now + 5
+                or not isinstance(raw["runtime_generation"], str)
+                or not CAPACITY_GENERATION.fullmatch(raw["runtime_generation"])
+                or not nonnegative_integer(raw["sequence"])
+                or not nonnegative_integer(raw["limit"])
+                or raw["limit"] != expected_limit):
+            raise ValueError("identity or time")
+        age = max(0, now - int(observed))
+        if age > stale_after:
+            return capacity_unavailable(hub_id, name, "stale")
+        classes = raw["classes"]
+        if not isinstance(classes, dict) or set(classes) != set(CAPACITY_CLASSES):
+            raise ValueError("classes")
+        totals = {}
+        canonical_classes = {}
+        for class_name in CAPACITY_CLASSES:
+            row = classes[class_name]
+            if (not isinstance(row, dict)
+                    or set(row) != {"pending", "established"}
+                    or not nonnegative_integer(row["pending"])
+                    or not nonnegative_integer(row["established"])):
+                raise ValueError("class counts")
+            total = row["pending"] + row["established"]
+            totals[class_name] = total
+            canonical_classes[class_name] = {**row, "total": total}
+        rejections = raw["rejections"]
+        if (not isinstance(rejections, dict)
+                or set(rejections) != {"capacity", "security"}
+                or not all(nonnegative_integer(value)
+                           for value in rejections.values())):
+            raise ValueError("rejections")
+        physical = sum(totals.values())
+        return {
+            "id": hub_id, "name": name, "available": True,
+            "observedEpoch": int(observed), "ageSeconds": age,
+            "runtimeGeneration": raw["runtime_generation"],
+            "sequence": raw["sequence"], "limit": raw["limit"],
+            "classes": canonical_classes,
+            "totals": {**totals, "physical": physical},
+            "ordinaryRemaining": max(0, raw["limit"] - totals["ordinary"]),
+            "ordinaryOverLimit": totals["ordinary"] > raw["limit"],
+            "physicalAboveOrdinaryLimit": physical > raw["limit"],
+            "rejections": dict(rejections),
+        }
+    except (OSError, TypeError, ValueError, UnicodeError, RecursionError):
+        return capacity_unavailable(hub_id, name, "invalid")
 
 
 def read_json_file(path: str) -> dict:
@@ -744,6 +845,9 @@ def main() -> int:
     astdb_details = read_astdb_details(astdb_path)
     now = int(time.time())
     hubs = [build_hub(hub, state, astdb, astdb_details, now, display_policy) for hub in config.get("hubs", []) if isinstance(hub, dict)]
+    capacity = [read_capacity_telemetry(item, now)
+                for item in config.get("capacityHubs", [])
+                if isinstance(item, dict)]
     talkers = aggregate_talkers(hubs, now)
     current = next((row for row in talkers if row.get("current")), None)
     selected = current or (talkers[0] if talkers else None)
@@ -753,7 +857,8 @@ def main() -> int:
             "agentStartedEpochMs", "agentTransmitEpochMs", "kentuckyReceivedEpochMs", "talkerSequence"):
         telemetry[key] = origin.get(key, 0)
     write_atomic(args.output, {"ok": True, "generatedEpoch": now, "hubs": hubs,
-        "talkers": talkers, "telemetry": telemetry}, args.group)
+        "talkers": talkers, "capacity": capacity, "telemetry": telemetry},
+        args.group)
     return 0
 
 

@@ -12,6 +12,7 @@
   const favoritesContent = document.querySelector('#favorites-content')
   const favoritesHub = document.querySelector('#favorites-hub')
   const bridgeGrid = document.querySelector('#bridge-grid')
+  const capacityGrid = document.querySelector('#capacity-grid')
   const sortState = new Map()
   let draggedModule = null
   let currentHubs = []
@@ -156,6 +157,44 @@
       return card
     })
     talkerCardsElement.replaceChildren(...cards)
+  }
+
+  function renderCapacity(sourceCapacity) {
+    const sources = Array.isArray(sourceCapacity) ? sourceCapacity : []
+    if (!sources.length) {
+      capacityGrid.replaceChildren(element('p', 'capacity-unavailable', 'Capacity reporting is unavailable.'))
+      return
+    }
+    capacityGrid.replaceChildren(...sources.map((source) => {
+      const card = element('article', `capacity-card${source.ordinaryOverLimit ? ' is-warning' : ''}`)
+      card.append(element('h3', '', source.name || source.id || 'Hub'))
+      if (source.available !== true) {
+        card.append(element('p', 'capacity-unavailable', 'Capacity data unavailable.'))
+        return card
+      }
+      const ordinary = Number(source.totals?.ordinary || 0)
+      const limit = Number(source.limit || 0)
+      const meter = element('meter', 'capacity-meter')
+      meter.min = '0'; meter.max = String(Math.max(1, limit)); meter.value = String(Math.min(ordinary, Math.max(1, limit)))
+      meter.setAttribute('aria-label', `${ordinary} of ${limit} ordinary connection slots used`)
+      const headline = element('div', 'capacity-headline', `${ordinary} / ${limit} ordinary`)
+      if (source.ordinaryOverLimit) headline.append(element('span', 'capacity-warning', 'Over limit'))
+      const rows = element('dl', 'capacity-counts')
+      ;[
+        ['Whitelist', source.totals?.whitelist],
+        ['Infrastructure', source.totals?.infrastructure],
+        ['Physical total', source.totals?.physical],
+        ['Ordinary slots remaining', source.ordinaryRemaining],
+        ['Capacity rejections (cumulative)', source.rejections?.capacity],
+        ['Security denials (cumulative)', source.rejections?.security],
+      ].forEach(([label, value]) => {
+        const row = element('div'); row.append(element('dt', '', label), element('dd', '', String(Number(value || 0)))); rows.append(row)
+      })
+      const observed = element('time', 'capacity-updated', `Recorded ${new Date(Number(source.observedEpoch || 0) * 1000).toLocaleString()}`)
+      observed.dateTime = new Date(Number(source.observedEpoch || 0) * 1000).toISOString()
+      card.append(headline, meter, rows, observed)
+      return card
+    }))
   }
 
   function renderBridges(hubs) {
@@ -308,6 +347,7 @@
         favoritesHub.replaceChildren(...payload.hubs.map((hub) => { const option = element('option', '', `${hub.name} · ${hub.node}`); option.value = hub.id; return option }))
         favoritesHub.value = payload.hubs.some((hub) => hub.id === selectedHub) ? selectedHub : 'kentucky'
         renderBridges(payload.hubs)
+        renderCapacity(payload.capacity)
         setFavicon(payload.hubs)
         const connected = payload.hubs.reduce((sum, hub) => sum + hub.connectionCount, 0)
         summaryElement.textContent = `${connected} connections across ${payload.hubs.length} hubs`
