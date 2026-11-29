@@ -2,11 +2,11 @@
   "stateFile": "/var/lib/asl3-geo-monitor/admission_state.json",
   "astdbFile": "/var/lib/asterisk/astdb.txt",
   "capacityHubs": [
-    {"id": "master", "name": "Master Hub", "telemetryHub": "master", "file": "/var/lib/netoholics/reporting/admission-telemetry/master.json", "staleAfterSeconds": 180},
-    {"id": "phoenix", "name": "Phoenix Hub", "telemetryHub": "phoenix", "file": "/var/lib/netoholics/reporting/admission-telemetry/phoenix.json", "staleAfterSeconds": 180},
-    {"id": "uk", "name": "UK Hub", "telemetryHub": "uk", "file": "/var/lib/netoholics/reporting/admission-telemetry/uk.json", "staleAfterSeconds": 180},
-    {"id": "kentucky", "name": "Kentucky Hub", "telemetryHub": "kentucky", "file": "/var/lib/netoholics/reporting/admission-telemetry/kentucky.json", "staleAfterSeconds": 180},
-    {"id": "texas", "name": "Texas Hub", "telemetryHub": "texas", "file": "/var/lib/netoholics/reporting/admission-telemetry/texas.json", "staleAfterSeconds": 180}
+    {"id": "master", "name": "Master Hub", "telemetryHub": "master", "file": "/var/lib/netoholics/reporting/admission-telemetry/master.json", "staleAfterSeconds": 180, "expectedLimit": 60},
+    {"id": "phoenix", "name": "Phoenix Hub", "telemetryHub": "phoenix", "file": "/var/lib/netoholics/reporting/admission-telemetry/phoenix.json", "staleAfterSeconds": 180, "expectedLimit": 60},
+    {"id": "uk", "name": "UK Hub", "telemetryHub": "uk", "file": "/var/lib/netoholics/reporting/admission-telemetry/uk.json", "staleAfterSeconds": 180, "expectedLimit": 60},
+    {"id": "kentucky", "name": "Kentucky Hub", "telemetryHub": "kentucky", "file": "/var/lib/netoholics/reporting/admission-telemetry/kentucky.json", "staleAfterSeconds": 180, "expectedLimit": 60},
+    {"id": "texas", "name": "Texas Hub", "telemetryHub": "texas", "file": "/var/lib/netoholics/reporting/admission-telemetry/texas.json", "staleAfterSeconds": 180, "expectedLimit": 60}
   ],
   "hubs": [
     {

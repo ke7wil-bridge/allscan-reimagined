@@ -6,11 +6,19 @@ For MasterHub, Phoenix, UK, Kentucky and future Texas, the module displays:
 
 - ordinary pending plus established against the ordinary limit of 60;
 - verified-whitelist total;
-- verified infrastructure total, including authenticated inter-hub links and verified Broadcastify;
+- verified infrastructure total, including authenticated inter-hub links,
+  verified digital bridges and verified Broadcastify;
 - physical total and remaining ordinary slots; and
 - cumulative capacity rejections and security denials, kept distinct.
 
-The parser rejects extra/duplicate/missing fields, identity mismatch, booleans/negative/malformed counts, invalid generations, future timestamps and stale samples. Missing, invalid, stale and explicitly unavailable files render “Capacity data unavailable”; they never reuse the connection count or show zero. The browser converts the recorded epoch to the viewer's local time. No station identity, credential, raw journal, policy member or control action is accepted by this path.
+The parser rejects extra/duplicate/missing fields, identity mismatch, a limit
+other than the configured owner-approved 60, booleans/negative/malformed
+counts, invalid generations, future timestamps and stale samples. Missing,
+invalid, stale and explicitly unavailable files render “Capacity data
+unavailable”; they never reuse the connection count or show zero. The browser
+converts the recorded epoch to the viewer's local time. No station identity,
+credential, raw journal, policy member or control action is accepted by this
+path.
 
 ## Production gate
 

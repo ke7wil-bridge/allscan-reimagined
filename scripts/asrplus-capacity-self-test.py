@@ -15,7 +15,7 @@ spec.loader.exec_module(status)
 def definition(path, **changes):
     row = {"id": "phoenix", "name": "Phoenix Hub",
            "telemetryHub": "phoenix", "file": str(path),
-           "staleAfterSeconds": 180}
+           "staleAfterSeconds": 180, "expectedLimit": 60}
     row.update(changes)
     return row
 
@@ -74,6 +74,13 @@ with tempfile.TemporaryDirectory() as directory:
     source.write_text(json.dumps(payload(observed_epoch=700)))
     assert status.read_capacity_telemetry(definition(source), 1010)["reason"] == "stale"
 
+    source.write_text(json.dumps(payload(limit=61)))
+    assert status.read_capacity_telemetry(
+        definition(source), 1010)["reason"] == "invalid"
+    source.write_text(json.dumps(payload()))
+    assert status.read_capacity_telemetry(
+        definition(source, expectedLimit=None), 1010)["reason"] == "invalid"
+
     target = root / "target.json"
     target.write_text(json.dumps(payload()))
     source.unlink()
@@ -86,6 +93,7 @@ assert [row["id"] for row in config["capacityHubs"]] == [
 assert all(row["file"].startswith(
     "/var/lib/netoholics/reporting/admission-telemetry/")
     for row in config["capacityHubs"])
+assert all(row["expectedLimit"] == 60 for row in config["capacityHubs"])
 
 index = (ROOT / "ops/asrplus/index.php").read_text()
 script = (ROOT / "ops/asrplus/asrplus.js").read_text()

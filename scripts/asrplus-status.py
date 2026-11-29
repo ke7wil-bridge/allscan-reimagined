@@ -71,6 +71,9 @@ def read_capacity_telemetry(definition: dict, now: int) -> dict:
     path = Path(text(definition.get("file"), 512))
     expected_hub = text(definition.get("telemetryHub") or hub_id, 32)
     try:
+        expected_limit = definition.get("expectedLimit")
+        if (type(expected_limit) is not int or expected_limit < 1):
+            raise ValueError("expected limit")
         stale_after = max(10, min(600, int(
             definition.get("staleAfterSeconds") or 180)))
         if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
@@ -97,7 +100,8 @@ def read_capacity_telemetry(definition: dict, now: int) -> dict:
                 or not isinstance(raw["runtime_generation"], str)
                 or not CAPACITY_GENERATION.fullmatch(raw["runtime_generation"])
                 or not nonnegative_integer(raw["sequence"])
-                or not nonnegative_integer(raw["limit"]) or raw["limit"] < 1):
+                or not nonnegative_integer(raw["limit"])
+                or raw["limit"] != expected_limit):
             raise ValueError("identity or time")
         age = max(0, now - int(observed))
         if age > stale_after:
