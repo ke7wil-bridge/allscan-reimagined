@@ -458,7 +458,8 @@ assert "identityPending" in javascript and "tx-status is-${txState}" in javascri
 final_current_rule = css.rindex("html .talker-card.is-current")
 assert final_current_rule > css.rindex('html[data-theme="matrix"]')
 assert "#ff3b3b !important" in css[final_current_rule:]
-assert "asrplus.css?v=20261112-3" in index and "asrplus.js?v=20261112-3" in index
+assert "asrplus.css?v=20261129-capacity1" in index
+assert "asrplus.js?v=20261129-capacity1" in index
 assert "generation < lastRenderedGeneration" in javascript and "refreshInFlight" in javascript
 assert "generationChanged" in javascript and "if (generationChanged || identityPending)" in javascript
 assert "browserRenderedEpochMs" in javascript and "X-ASRPlus-Response-Epoch-Ms" in (ROOT / "ops/asrplus/api.php").read_text()
