@@ -134,7 +134,7 @@ class DatagramTunnel:
             for _ in range(limit):
                 try:
                     frame = source.recv(2048)
-                except BlockingIOError:
+                except (BlockingIOError, ConnectionRefusedError):
                     break
                 try:
                     self.parse(frame)

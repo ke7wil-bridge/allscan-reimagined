@@ -11,6 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ns = runpy.run_path(str(HERE / "asr-zello-namespace-transport.py"))
 u = runpy.run_path(str(HERE / "asr-zello-usrp-adapter.py"))
+Supervisor = runpy.run_path(str(HERE / "asr-zello-runtime-supervisor.py"))["Supervisor"]
 CHANNEL = "ASR synthetic fixture"
 EXECUTABLE = "/opt/asl-zello-bridge/venv/bin/asl-zello-bridge"
 
@@ -42,7 +43,6 @@ async def main():
     os.chmod("/own/media.sock", 0o660)
     udp = u["connected_socket"](("127.0.0.1", 34002), ("127.0.0.1", 34003))
     server = None
-    bridge = None
     try:
         await wait("/peer/media.sock")
         await wait("/peer/control.sock")
@@ -64,41 +64,44 @@ async def main():
                     ZELLO_PASSWORD="fixture-only", ZELLO_PRIVATE_KEY=str(key),
                     ZELLO_ISSUER="fixture-only", LOG_LEVEL="WARNING"),
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-            bridge = await start()
-            Path("/own/ready").touch()
-            restarted = False
-            async def run():
-                nonlocal bridge, restarted
-                while not Path("/peer/done").exists():
-                    if Path("/peer/restart").exists() and not restarted:
-                        bridge.kill()
-                        await bridge.wait()
-                        # Allow the old TCP session and queued datagrams to drain.
-                        await asyncio.sleep(.4)
-                        for sock in (media, udp):
-                            while True:
-                                try:
-                                    sock.recv(2048)
-                                except (BlockingIOError, ConnectionRefusedError):
-                                    break
-                        bridge = await start()
-                        restarted = True
-                        Path("/own/restarted").touch()
-                    if bridge.returncode is not None:
-                        raise RuntimeError("external runtime exited unexpectedly")
-                    tunnel.pump()
-                    await asyncio.sleep(.005)
-            await asyncio.wait_for(run(), 45)
-            assert restarted
-            print("isolated external runtime: no external interfaces, restart and media tunnel PASS", flush=True)
-    finally:
-        if bridge and bridge.returncode is None:
-            bridge.terminate()
+            def discard():
+                # Bounded drain, including ICMP errors while no process is
+                # listening on the connected runtime UDP endpoint.
+                for sock in (media, udp):
+                    for _ in range(128):
+                        try:
+                            sock.recv(2048)
+                        except (BlockingIOError, ConnectionRefusedError):
+                            break
+
+            stop = asyncio.Event()
+            supervisor = Supervisor(start, tunnel.pump, discard)
+            task = asyncio.create_task(supervisor.run(stop))
             try:
-                await asyncio.wait_for(bridge.wait(), 5)
-            except asyncio.TimeoutError:
-                bridge.kill()
-                await bridge.wait()
+                async def run():
+                    injected = False
+                    while not Path("/peer/done").exists():
+                        if task.done():
+                            await task
+                            raise RuntimeError("supervisor stopped unexpectedly")
+                        if supervisor.starts == 1:
+                            Path("/own/ready").touch()
+                        if (Path("/peer/restart").exists() and not injected
+                                and supervisor.child is not None):
+                            # Fault injection only. The independent supervisor
+                            # detects exit and restarts without a restart command.
+                            supervisor.child.kill()
+                            injected = True
+                        if supervisor.starts >= 2:
+                            Path("/own/restarted").touch()
+                        await asyncio.sleep(.005)
+                    assert injected and supervisor.starts == 2
+                await asyncio.wait_for(run(), 45)
+                print("isolated external runtime: automatic exit recovery and media tunnel PASS", flush=True)
+            finally:
+                stop.set()
+                await asyncio.wait_for(task, 7)
+    finally:
         if server:
             server.close()
             await server.wait_closed()

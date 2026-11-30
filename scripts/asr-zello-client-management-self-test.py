@@ -181,5 +181,6 @@ print("Zello client-management and runtime enforcement self-test: ok")
 for external_test in ("asr-zello-channel-adapter-self-test.py",
                       "asr-zello-channel-proxy-self-test.py",
                       "asr-zello-usrp-adapter-self-test.py",
-                      "asr-zello-dashboard-stage-self-test.py"):
+                      "asr-zello-dashboard-stage-self-test.py",
+                      "asr-zello-runtime-supervisor-self-test.py"):
     subprocess.run([sys.executable, str(ROOT / "scripts" / external_test)], check=True)
