@@ -842,6 +842,66 @@ def test_client_event_retention() -> None:
         assert [item["callsign"] for item in restored["dmr"]["client_events"]] == ["FRESH"]
 
 
+def test_host_dmr_activity_boundary() -> None:
+    from unittest.mock import patch
+    now = int(time.time())
+    def stamp(epoch):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch))
+    config = {"node": "123456", "bridges": [
+        {"id": "dmr_1001", "mode": "dmr", "cardType": "standard", "node": "1001",
+         "backendMode": "managed", "architecture": "direct-dvswitch"},
+        {"id": "dmr_net", "mode": "dmr", "cardType": "dmr_net", "node": "1999",
+         "backendMode": "managed", "architecture": "direct-dvswitch"}]}
+    stem = "MMDVM_Bridge_dmr_1001"
+    source = f"M: {stamp(now-4)}.100 DMR Slot 2, received network voice header from N0CALL to TG 86753"
+    end = f"M: {stamp(now)}.200 DMR Slot 2, received network end of voice transmission, 4.1 seconds, 0% packet loss, BER: 0.0%"
+    relay = f"M: {stamp(now)}.300 DMR, TX state = ON"
+    assert not status.sanitize_host_dmr_line(f"M: {stamp(now)}.000 password secret", now)
+    assert not status.sanitize_host_dmr_line(f"M: {stamp(now+60)}.000 DMR, TX state = ON", now)
+    assert status.managed_dmr_stems(config) == frozenset({stem})
+    with tempfile.TemporaryDirectory(prefix="asr-dmr-host-") as raw:
+        root = Path(raw)
+        config_path = root / "config.json"
+        config_path.write_text(json.dumps(config))
+        output = root / "activity.json"
+        log_dir = root / "logs"; log_dir.mkdir(mode=0o755)
+        (log_dir / (stem + ".log")).write_text(source + "\n")
+        (log_dir / "MMDVM_Bridge_dmr_net.log").write_text(source + "\n")
+        for log in log_dir.iterdir():
+            log.chmod(0o600)
+        # Developer-owned fixture emulates a root-owned boundary; production
+        # publisher and reader both demand actual root ownership.
+        original = status._safe_json
+        def fixture_read(path, **kwargs):
+            kwargs.pop("required_uid", None)
+            return original(path, **kwargs)
+        with patch.object(status, "_safe_json", side_effect=fixture_read):
+            status.publish_host_dmr_activity(config_path, output, log_dir, once=True)
+            feed = json.loads(output.read_text())
+            assert list(feed["events"]) == [stem]
+            seen = {}; states = {}
+            tagged = status.host_dmr_activity(config, now, seen, output)
+            assert tagged == [stem + "\t" + source]
+            active = status.standard_live_payload(config, states, [], now, root, tagged_lines=tagged)["bridges"]["dmr_1001"]
+            assert active["role"] == "source" and active["current_user"] == "N0CALL", active
+            assert status.host_dmr_activity(config, now, seen, output) == []
+            feed["events"][stem].append(status.sanitize_host_dmr_line(end, now))
+            status.atomic_json(output, feed)
+            tagged = status.host_dmr_activity(config, now, seen, output)
+            idle = status.standard_live_payload(config, states, [], now, root, tagged_lines=tagged)["bridges"]["dmr_1001"]
+            assert idle["role"] == "idle" and idle["last_source_user"] == "N0CALL", idle
+            assert len(idle["tx_events"]) == 1 and idle["tx_events"][0]["direction"] == "incoming", idle
+            feed["events"][stem].append(relay); status.atomic_json(output, feed)
+            tagged = status.host_dmr_activity(config, now, seen, output)
+            outgoing = status.standard_live_payload(config, states, [], now, root, tagged_lines=tagged)["bridges"]["dmr_1001"]
+            assert outgoing["role"] == "relay" and not outgoing["current_user"], outgoing
+            assert status.host_dmr_activity(config, now+10, {}, output) == []
+            feed["node"] = "654321"; status.atomic_json(output, feed)
+            assert status.host_dmr_activity(config, now, {}, output) == []
+            output.chmod(0o666)
+            assert status.host_dmr_activity(config, now, {}, output) == []
+
+
 def test_standard_once_writer() -> None:
     with tempfile.TemporaryDirectory(prefix="asr-standard-once-") as raw:
         root = Path(raw)
@@ -942,6 +1002,7 @@ def main() -> None:
     test_client_snapshot_restart_baseline()
     test_asrplus_recent_activity_parity()
     test_client_event_retention()
+    test_host_dmr_activity_boundary()
     test_standard_once_writer()
     test_net_helpers()
     test_wiring_contracts()

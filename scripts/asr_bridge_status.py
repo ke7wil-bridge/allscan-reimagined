@@ -22,6 +22,8 @@ ASTAPI_CACHE_DIR = Path("/run/allscan-reimagined")
 MMDVM_LOG_DIR = Path("/var/log/mmdvm")
 STANDARD_RUN_DIR = Path("/run/allscan-reimagined-standard-bridge-status")
 STANDARD_STATUS_PATH = STANDARD_RUN_DIR / "bridge-live.json"
+HOST_DMR_ACTIVITY_PATH = Path("/run/allscan-reimagined-bridge-control/standard-dmr-activity.json")
+HOST_DMR_ACTIVITY_LIMIT = 256
 CONTAINER_SERVICE_STATUS = Path("/usr/local/sbin/allscan-reimagined-service-status")
 MANAGED_CLIENT_ROSTER_PATH = Path("/var/www/html/asr/asr-connected-clients.json")
 TGIF_SESSION_SNAPSHOT_PATH = Path("/run/allscan-reimagined/tgif-users/snapshots/node.json")
@@ -1633,6 +1635,111 @@ def card_activity_sources(
     return merged
 
 
+def managed_dmr_stems(config: dict[str, Any]) -> frozenset[str]:
+    return frozenset(f"MMDVM_Bridge_{b['id']}" for b in configured_standard_bridges(config).values()
+                     if b.get("mode") == "dmr" and b.get("backendMode") == "managed"
+                     and b.get("architecture") == "direct-dvswitch")
+
+
+def sanitize_host_dmr_line(line: str, now: int, *, resolve_id: bool = True) -> str:
+    # Export only voice state transitions, never raw MMDVM logs or credentials.
+    text = line.rstrip("\r\n")
+    match = next((m for regex in (DMR_SOURCE_RE, DMR_END_RE, DMR_TX_ON_RE, DMR_TX_OFF_RE)
+                  if (m := regex.fullmatch(text))), None)
+    if match is None or len(text) > 512:
+        return ""
+    epoch = match_epoch(match, 0)
+    if not 0 < epoch <= now + 2 or now - epoch > BRIDGE_RECENT_MAX_AGE_SECONDS:
+        return ""
+    timestamp = re.match(r"^[MIWEF]:\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+", text)
+    if not timestamp:
+        return ""
+    prefix = f"M: {timestamp.group(1)} "
+    source = DMR_SOURCE_RE.fullmatch(text)
+    if source:
+        caller = clean_caller(source.group(4), 20).upper()
+        if resolve_id and caller.isdecimal():
+            caller = radio_id_callsign(caller) or caller
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{1,19}", caller):
+            return ""
+        tg = re.search(r" to TG (\d+)\b", text, re.I)
+        return prefix + f"DMR Slot {source.group(3)}, received network voice header from {caller} to TG {tg.group(1)}" if tg else ""
+    end = DMR_END_RE.fullmatch(text)
+    if end:
+        duration = re.search(r",\s*(\d+(?:\.\d+)?) seconds\b", text, re.I)
+        return prefix + f"DMR Slot {end.group(3)}, received network end of voice transmission" + (f", {duration.group(1)} seconds" if duration else "")
+    return prefix + ("DMR, TX state = ON" if DMR_TX_ON_RE.fullmatch(text) else "DMR, TX state = OFF")
+
+
+def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVITY_PATH,
+                              log_dir: Path = MMDVM_LOG_DIR, once: bool = False) -> None:
+    follower = MmdvmFollower(log_dir)
+    events: dict[str, list[str]] = {}
+    while True:
+        config = _safe_json(config_path, required_uid=0, forbidden_write_mask=0o002) or {}
+        stems = managed_dmr_stems(config)
+        now = int(time.time())
+        for stem in set(events) - stems:
+            del events[stem]
+        for stem in stems:
+            events.setdefault(stem, [])
+        for row in follower.read_lines(allowed_stems=stems, tag_stem=True):
+            stem, _, line = row.partition("\t")
+            if stem not in stems:
+                continue
+            clean = sanitize_host_dmr_line(line, now)
+            if clean:
+                rows = events.setdefault(stem, [])
+                if not rows or rows[-1] != clean:
+                    rows.append(clean)
+                    del rows[:-HOST_DMR_ACTIVITY_LIMIT]
+        atomic_json(output, {"schema": 1, "updated_epoch": now, "node": str(config.get("node", "")),
+                             "events": events})
+        if once:
+            return
+        time.sleep(WATCH_INTERVAL)
+
+
+def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]],
+                      path: Path = HOST_DMR_ACTIVITY_PATH,
+                      available: set[str] | None = None) -> list[str]:
+    try:
+        directory = path.parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o022 or (os.geteuid() == 0 and directory.st_uid != 0):
+            return []
+    except OSError:
+        return []
+    payload = _safe_json(path, required_uid=0, max_bytes=512 * 1024)
+    if not isinstance(payload, dict) or payload.get("schema") != 1 or payload.get("node") != str(config.get("node", "")):
+        return []
+    updated = payload.get("updated_epoch")
+    if type(updated) is not int or not 0 <= now - updated <= 5:
+        return []
+    events = payload.get("events")
+    if not isinstance(events, dict):
+        return []
+    result = []
+    stems = managed_dmr_stems(config)
+    for stem in set(seen) - stems:
+        del seen[stem]
+    for stem in stems:
+        rows = events.get(stem)
+        if not isinstance(rows, list) or len(rows) > HOST_DMR_ACTIVITY_LIMIT:
+            continue
+        if available is not None:
+            available.add(stem)
+        previous = seen.get(stem, set())
+        accepted = set()
+        for line in rows:
+            if not isinstance(line, str) or sanitize_host_dmr_line(line, now, resolve_id=False) != line:
+                continue
+            if line not in previous and line not in accepted:
+                result.append(stem + "\t" + line)
+            accepted.add(line)
+        seen[stem] = accepted
+    return result
+
+
 def watch_standard_status(
     config_path: Path = CONFIG_PATH,
     status_path: Path = STANDARD_STATUS_PATH,
@@ -1642,6 +1749,7 @@ def watch_standard_status(
 ) -> None:
     follower = MmdvmFollower(log_dir)
     managed_follower = MmdvmFollower(log_dir)
+    host_dmr_seen: dict[str, set[str]] = {}
     external_followers: dict[str, MmdvmFollower] = {}
     m17_offsets: dict[str, tuple[int, int]] = {}
     m17_journal_seen: set[str] = set()
@@ -1716,6 +1824,8 @@ def watch_standard_status(
                     m17_journal_seen = set(rows)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        host_stems: set[str] = set()
+        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if Path("/.dockerenv").exists() else []
         atomic_json(status_path, standard_live_payload(
             config,
             states,
@@ -1724,11 +1834,12 @@ def watch_standard_status(
             external_lines=external_lines,
             m17_lines=m17_lines,
             m17_journal_lines=m17_journal_lines,
-            tagged_lines=managed_follower.read_lines(
+            tagged_lines=host_lines + managed_follower.read_lines(
                 allowed_stems=frozenset(
                     f"MMDVM_Bridge_{bridge['id']}"
                     for bridge in configured_standard_bridges(config).values()
                     if str(bridge.get("backendMode", "")) == "managed"
+                    and f"MMDVM_Bridge_{bridge['id']}" not in host_stems
                 ),
                 tag_stem=True,
             ),
@@ -1746,7 +1857,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--publish-host-dmr-activity", type=Path, metavar="CONFIG")
     args = parser.parse_args()
+    if args.publish_host_dmr_activity is not None:
+        publish_host_dmr_activity(args.publish_host_dmr_activity, once=args.once)
+        raise SystemExit(0)
     if not args.watch and not args.once:
         parser.error("select --watch or --once")
     watch_standard_status(once=args.once)
