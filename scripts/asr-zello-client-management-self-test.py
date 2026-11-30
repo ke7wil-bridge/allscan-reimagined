@@ -179,5 +179,6 @@ print("Zello client-management and runtime enforcement self-test: ok")
 
 # #376: independently authored public-API adapter and relay coverage.
 for external_test in ("asr-zello-channel-adapter-self-test.py",
-                      "asr-zello-channel-proxy-self-test.py"):
+                      "asr-zello-channel-proxy-self-test.py",
+                      "asr-zello-usrp-adapter-self-test.py"):
     subprocess.run([sys.executable, str(ROOT / "scripts" / external_test)], check=True)
