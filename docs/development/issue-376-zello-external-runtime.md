@@ -134,3 +134,14 @@ The split actual-runtime lab now supports a two-run replacement test with a priv
     scripts/asr-zello-isolated-runtime-lab.sh <existing-local-image> --replacement-test "$state"
 
 Both runs passed with exit code 0. The independent PCM adapter also now handles vanished datagram peers without claiming a failed send as audio or preventing the other direction's watchdog EOT. These tests prove container replacement under the lab harness, not production automatic container orchestration. Browser install/rollback, host ASL3 endpoints, installed service credentials/reader permissions, egress enforcement and live acceptance remain pending. No production changes.
+
+### Docker orchestration checkpoint
+
+The independent Docker pair launcher uses local immutable image IDs, unique generation labels and container IDs, explicit container wait/remove operations, and verified removal before replacing either participant. It refuses root container identities, uses read-only root filesystems and peer mounts, drops capabilities, and never pulls images. Both participants are removed on manual stop or partial startup failure; private socket directories are removed only after container removal is verified. When the runtime disappears, the trusted leg receives a bounded EOT grace period before removal. Repeated short-lived generation failures are bounded.
+
+Real Docker fixture tests passed SIGKILL of either peer, automatic whole-pair replacement, removal of old IDs/socket directories, non-root network-none configuration, manual stop and partial-start rollback. The actual unchanged-runtime lab also passed full container loss during incoming TX, EOT and dashboard invalidation, automatic fresh generation creation (without a manual second launch), restored completed history, fresh login, bidirectional PCM/Opus, Kick and independent child recovery. Both tests exited 0. Reproduce using the previously created local lab images:
+
+    python3 scripts/asr-zello-docker-pair-lab.py
+    python3 scripts/asr-zello-docker-pair-runtime-lab.py <existing-local-external-image>
+
+This is a Docker lifecycle candidate, not a systemd-installed service. Both peers still use network-none and the test-only synthetic Zello endpoint. Systemd lifecycle/daemon restart reconciliation, real trusted-side egress and ASL host media wiring, secure provisioned credentials, browser integration, clean ASL3 and live qualification remain open. No production services were touched.
