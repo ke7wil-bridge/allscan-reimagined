@@ -26,6 +26,7 @@ STANDARD_STATUS_PATH = STANDARD_RUN_DIR / "bridge-live.json"
 HOST_DMR_ACTIVITY_PATH = Path("/run/allscan-reimagined-bridge-control/standard-dmr-activity.json")
 HOST_DMR_ACTIVITY_LIMIT = 256
 CONTAINER_SERVICE_STATUS = Path("/usr/local/sbin/allscan-reimagined-service-status")
+HOST_CLIENT_ROSTER_DIR = Path("/run/allscan-reimagined-bridge-clients-host")
 MANAGED_CLIENT_ROSTER_PATH = Path("/var/www/html/asr/asr-connected-clients.json")
 TGIF_SESSION_SNAPSHOT_PATH = Path("/run/allscan-reimagined/tgif-users/snapshots/node.json")
 M17_BRIDGE_INI_PATH = Path("/etc/m17/usrp2m17.ini")
@@ -181,19 +182,22 @@ def initial_activity_state() -> dict[str, Any]:
         "client_snapshot": None,
         "client_events": [],
         "client_snapshot_version": 0,
+        "client_snapshot_source": "",
     }
 
-def reconcile_client_snapshot(state: dict[str, Any], clients: list[str] | None, now: int) -> None:
+def reconcile_client_snapshot(state: dict[str, Any], clients: list[str] | None, now: int, source: str = "native") -> None:
     """Record evidenced roster changes; unknown snapshots never imply disconnects."""
     if clients is None:
         return
     current = sorted({clean_caller(client, 120).upper() for client in clients if clean_caller(client, 120)})
     previous = state.get("client_snapshot")
+    prior_source = state.get("client_snapshot_source", "")
+    state["client_snapshot_source"] = source
     state["client_snapshot"] = current
     state["client_events"] = [row for row in state.get("client_events", [])
                               if isinstance(row, dict) and row.get("source") != "baseline_observation"]
     baseline_version = int(state.get("client_snapshot_version", 0) or 0)
-    if baseline_version < 1:
+    if baseline_version < 1 or (prior_source != source and (prior_source or source == "host")):
         # A first roster is current state, not evidence of when anyone connected.
         state["client_snapshot_version"] = 1
         return
@@ -304,6 +308,33 @@ def authoritative_client_snapshots(
     return snapshots
 
 
+def host_client_snapshots(config: dict[str, Any], now: int,
+                          directory: Path = HOST_CLIENT_ROSTER_DIR) -> dict[str, list[str]]:
+    """Consume existing read-only host roster snapshots; absence is unknown."""
+    try:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return {}
+    except OSError:
+        return {}
+    result = {}
+    for bridge in all_configured_standard_bridges(config):
+        identity, mode = str(bridge.get("id", "")), str(bridge.get("mode", "")).lower()
+        if not BRIDGE_ID_RE.fullmatch(identity):
+            continue
+        payload = _safe_json(directory / (identity + ".json"), required_uid=0)
+        if not payload or payload.get("schema") != 1 or payload.get("bridgeId") != identity or payload.get("mode") != mode:
+            continue
+        updated = payload.get("updatedEpoch")
+        if type(updated) is not int or not 0 <= now - updated <= CLIENT_ROSTER_MAX_AGE_SECONDS:
+            continue
+        rows = payload.get("clients")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            continue
+        result[identity] = sorted({name for row in rows if (name := _roster_identity(row, config))})
+    return result
+
+
 def tgif_session_activity(
     now: int, path: Path = TGIF_SESSION_SNAPSHOT_PATH,
 ) -> dict[str, Any] | None:
@@ -357,6 +388,7 @@ def merge_tgif_session_activity(state: dict[str, Any], activity: dict[str, Any])
     events = list(by_id.values())
     events.sort(key=lambda row: (int(row.get("sequence", 0) or 0), int(row.get("epoch", 0) or 0)), reverse=True)
     state["client_events"] = events[:100]
+    state["client_snapshot_source"] = "tgif"
     state["client_snapshot"] = list(activity.get("clients", []))
     state["client_snapshot_version"] = 1
 
@@ -1306,6 +1338,7 @@ def public_entry(bridge: dict[str, Any], state: dict[str, Any], units: list[str]
         "tx_events": list(state.get("tx_events", [])),
         "client_events": list(state.get("client_events", [])),
         "client_snapshot_version": int(state.get("client_snapshot_version", 0) or 0),
+        "client_snapshot_source": state.get("client_snapshot_source", ""),
         # Internal restart baseline. The public API sanitizer intentionally
         # omits this field while the root-owned collector can restore it.
         "client_snapshot": list(state.get("client_snapshot", []))
@@ -1327,6 +1360,7 @@ def standard_live_payload(
     client_snapshots: dict[str, list[str]] | None = None,
     dmr_session_activity: dict[str, Any] | None = None,
     health_snapshot: dict[str, Any] | None = None,
+    client_snapshot_source: str = "native",
 ) -> dict[str, Any]:
     bridges = configured_standard_bridges(config)
     # Every configured card needs an Idle/health entry, even when multiple
@@ -1408,6 +1442,7 @@ def standard_live_payload(
                 previous.get("client_snapshot") if isinstance(previous.get("client_snapshot"), list) else None
             )
             states[bridge_id]["client_snapshot_version"] = int(previous.get("client_snapshot_version", 0) or 0)
+            states[bridge_id]["client_snapshot_source"] = previous.get("client_snapshot_source", "")
             states[bridge_id]["client_events"] = (
                 previous.get("client_events") if isinstance(previous.get("client_events"), list) else []
             )
@@ -1430,7 +1465,7 @@ def standard_live_payload(
         if mode == "dmr" and dmr_session_activity is not None:
             merge_tgif_session_activity(state, dmr_session_activity)
         elif client_snapshots is not None and bridge_id in client_snapshots:
-            reconcile_client_snapshot(state, client_snapshots[bridge_id], now)
+            reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)
         active_start = int(state.get("active_start_epoch", 0) or 0)
         if (
             state.get("role") != "idle"
@@ -1597,6 +1632,7 @@ def restore_standard_states(path: Path, now: int | None = None) -> dict[str, dic
                 and current - epoch(row.get("epoch", 0)) <= BRIDGE_RECENT_MAX_AGE_SECONDS
             ][:100],
             "client_snapshot_version": epoch(entry.get("client_snapshot_version", 0)),
+            "client_snapshot_source": str(entry.get("client_snapshot_source", "")),
             "client_snapshot": sorted({
                 clean_caller(row, 120).upper() for row in client_snapshot or []
                 if isinstance(row, str) and clean_caller(row, 120)
@@ -1858,6 +1894,11 @@ def watch_standard_status(
                 pass
         host_stems: set[str] = set()
         host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
+        # A deployed read-only host roster feed is authoritative for local
+        # Docker reflectors. Do not switch to unrelated/empty TGIF snapshots
+        # when a host source is temporarily unavailable.
+        use_host_roster = docker_host_activity and HOST_CLIENT_ROSTER_DIR.is_dir()
+        snapshots = host_client_snapshots(config, now) if use_host_roster else authoritative_client_snapshots(config, now, client_roster_path)
         atomic_json(status_path, standard_live_payload(
             config,
             states,
@@ -1875,8 +1916,9 @@ def watch_standard_status(
                 ),
                 tag_stem=True,
             ),
-            client_snapshots=authoritative_client_snapshots(config, now, client_roster_path),
-            dmr_session_activity=tgif_session_activity(now),
+            client_snapshots=snapshots,
+            client_snapshot_source="host" if use_host_roster else "native",
+            dmr_session_activity=None if use_host_roster else tgif_session_activity(now),
             health_snapshot=health_snapshot if health_pool is not None else None,
         ))
         if once:
