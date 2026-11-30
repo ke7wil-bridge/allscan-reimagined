@@ -539,7 +539,18 @@ def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     planner = load_module("asr_setup_zello_plan", ZELLO_PLAN_PATH)
     settings = zello_settings(planner, payload)
     installer = load_module("asr_setup_zello_install", ZELLO_INSTALL_PATH)
-    if not apply:
+    # A root-owned local-image declaration selects the independent profile.
+    # Never silently fall back to the compatible-source installer when that
+    # declaration exists but is invalid. Activation is gated until the
+    # isolated provisioning and service rollback transaction is qualified.
+    manifest = Path("/etc/allscan-reimagined/zello-local-runtime.json")
+    if manifest.exists() or manifest.is_symlink():
+        isolated = load_module("asr_setup_zello_isolated", HERE / "asr-bridge-setup-zello-isolated.py")
+        if apply:
+            raise HelperError("isolated Zello activation is not yet qualified; no changes made")
+        result = isolated.preview(Path("/"), settings, planner)
+        result["activationBlocked"] = True
+    elif not apply:
         result = installer.runtime_plan(Path("/"), settings)
     else:
         require_root()

@@ -4578,7 +4578,9 @@ if($asrTimerSelected !== '') {
 				'Files to change:\n  ' + changed;
 		} else if(mode === 'zello') {
 			var runtime = result.runtime || {};
-			details = 'External Zello runtime: validated manifest and Docker/Compose\n' +
+			details = (runtime.contract === 'external-isolated-v1'
+				? 'Locally supplied isolated Zello images: validated manifest\n'
+				: 'External Zello runtime: validated manifest and Docker/Compose\n') +
 				'Source: ' + (runtime.source || 'unavailable') + ' · Version: ' + (runtime.version || 'unavailable') + '\n' +
 				'Path: ' + (runtime.path || 'unavailable') + '\n' +
 				'USRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx;
@@ -4597,6 +4599,10 @@ if($asrTimerSelected !== '') {
 		setupOutput.textContent = 'Validated ' + label + ' installation plan\n' +
 			'Bridge node: ' + result.bridgeNode + '\n' + details +
 			'\n\nNo changes have been applied. Live audio qualification remains a separate status.';
+		if(result.activationBlocked === true) {
+			setupPlanDigest = '';
+			setupOutput.textContent += '\n\nIsolated runtime activation is not yet qualified. Installation is disabled.';
+		}
 		if(setupInstall) { setupInstall.hidden = false; setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest); }
 	}
 	if(setupPreview && setupOutput) setupPreview.addEventListener('click', function () {
