@@ -54,7 +54,7 @@ async def main(root, external):
         stop.set()
         await asyncio.wait_for(task, 30)
         assert pair.starts == 2
-        assert not list(sockets.iterdir())
+        assert {p.name for p in sockets.iterdir()} == {"pair.lock"}
         assert (state / "history.json").is_file()
         print("automatic Docker generation replacement: completed history, fresh login, duplex PCM, Kick and child recovery PASS", flush=True)
     finally:

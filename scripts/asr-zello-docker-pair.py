@@ -8,12 +8,16 @@ and refuse replacement if removal cannot be verified. No shell invocation.
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import json
 import os
 from pathlib import Path
 import re
 import runpy
 import secrets
 import shutil
+import stat
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -46,7 +50,12 @@ async def docker(*args, timeout=20, check=True):
 class Pair:
     def __init__(self, parent, images, commands, *, extra_mounts=None,
                  grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False):
-        self.parent = Path(parent)
+        self.parent = Path(parent).absolute()
+        info = self.parent.lstat()
+        if (self.parent.resolve() != self.parent or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise ValueError("pair parent must be private and service owned")
+        self.journal = self.parent / "active-generation.json"
         self.uid = os.geteuid() if uid is None else uid
         self.gid = os.getegid() if gid is None else gid
         if (type(self.uid) is not int or type(self.gid) is not int
@@ -67,6 +76,74 @@ class Pair:
         self.root = None
         self.token = None
         self.starts = 0
+
+    def sync_parent(self):
+        fd = os.open(self.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def acquire_lock(self):
+        fd = os.open(self.parent / "pair.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise DockerError("unsafe pair lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def record_generation(self):
+        # Persist identity BEFORE any Docker create; on abrupt manager loss
+        # the next owner can reconcile even an interrupted create operation.
+        fd, name = tempfile.mkstemp(prefix=".journal-", dir=self.parent)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump({"schema": 1, "token": self.token, "directory": self.root.name}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, self.journal)
+            self.sync_parent()
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+    def read_generation(self):
+        try:
+            fd = os.open(self.journal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077 or info.st_size > 4096):
+                raise DockerError("unsafe generation journal")
+            data = json.loads(stream.read(4097))
+        if (not isinstance(data, dict) or set(data) != {"schema", "token", "directory"}
+                or data["schema"] != 1 or not isinstance(data["token"], str)
+                or not re.fullmatch(r"[a-f0-9]{20}", data["token"])
+                or not isinstance(data["directory"], str)
+                or not re.fullmatch(r"pair-[a-zA-Z0-9_-]{8}", data["directory"])):
+            raise DockerError("invalid generation journal")
+        return data
+
+    async def reconcile(self):
+        data = self.read_generation()
+        if data is None:
+            return
+        self.token = data["token"]
+        self.root = self.parent / data["directory"]
+        self.ids = {}
+        for cid in await self.list_owned():
+            _, role = await docker("inspect", "--format",
+                '{{ index .Config.Labels "org.allscan-reimagined.zello.role" }}', cid)
+            if role not in ("runtime", "trusted") or role in self.ids:
+                raise DockerError("unexpected container in recorded generation")
+            self.ids[role] = cid
+        await self.cleanup(runtime_failed=True)
 
     async def list_owned(self):
         _, result = await docker("ps", "-aq", "--no-trunc", "--filter",
@@ -132,9 +209,24 @@ class Pair:
             raise DockerError("old generation still present")
         # Remove only the allocated socket generation, after verifying both
         # containers are gone. Persistent history lives outside this path.
-        shutil.rmtree(self.root)
+        if self.root.exists() or self.root.is_symlink():
+            info = self.root.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077 or self.root.resolve() != self.root):
+                raise DockerError("unsafe recorded socket directory")
+            shutil.rmtree(self.root)
+        self.journal.unlink(missing_ok=True)
+        self.sync_parent()
 
     async def run(self, stop):
+        fd = self.acquire_lock()
+        try:
+            await self.reconcile()
+            await self.run_generations(stop)
+        finally:
+            os.close(fd)
+
+    async def run_generations(self, stop):
         consecutive = 0
         while not stop.is_set():
             self.root = generation(self.parent)
@@ -144,6 +236,7 @@ class Pair:
             tasks = {}
             started = time.monotonic()
             runtime_failed = False
+            self.record_generation()
             try:
                 for role in ("trusted", "runtime"):
                     if os.geteuid() == 0:

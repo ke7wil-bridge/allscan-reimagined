@@ -145,3 +145,11 @@ Real Docker fixture tests passed SIGKILL of either peer, automatic whole-pair re
     python3 scripts/asr-zello-docker-pair-runtime-lab.py <existing-local-external-image>
 
 This is a Docker lifecycle candidate, not a systemd-installed service. Both peers still use network-none and the test-only synthetic Zello endpoint. Systemd lifecycle/daemon restart reconciliation, real trusted-side egress and ASL host media wiring, secure provisioned credentials, browser integration, clean ASL3 and live qualification remain open. No production services were touched.
+
+### Manager restart reconciliation
+
+The Docker lifecycle manager now takes an exclusive process lock and durably records each generation's random label and private socket directory before creating either container. On restart it validates the journal, enumerates only containers bearing that recorded generation label, verifies their roles, removes the old pair, and allocates a fresh generation. A journal is cleared only after container absence and socket directory cleanup have been verified. Corrupt, linked or unsafe journal/lock state fails closed instead of guessing which containers belong to the service.
+
+A real Docker lab killed the manager process with SIGKILL while both containers were running, verified that they remained running, restarted the manager, and verified removal of both old container IDs and socket directory before the replacement pair became ready. A competing manager was rejected, malformed and symlinked journals were refused, and SIGTERM stopped the replacement pair with no residual containers. Local bridge/installer/API/PCM/retired-reflector regressions passed. Reproduction: `python3 scripts/asr-zello-docker-reconcile-lab.py`.
+
+This qualifies manager-process restart in the disposable fixture, not a Docker daemon reboot, power failure during Docker create, or installed systemd service. A Docker request that was in flight when the manager died has not been fault-injected. Production entrypoints, host ASL endpoint, restricted egress, systemd installation, browser rollback and live qualification remain pending.
