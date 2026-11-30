@@ -38,16 +38,72 @@ class Stage:
         self.last_relay_ms = 0
         self.was_relay = False
         self.session = None
+        self.history_dirty = False
+        self.restore_history()
+        # Invalidate live state immediately on restart, regardless of prior
+        # files. Only completed evidence may be restored.
+        self.update({}, {}, False, False)
+
+    @staticmethod
+    def valid_name(name):
+        return (isinstance(name, str) and 0 < len(name) <= 120
+                and bool(name.strip()) and not any(ord(c) < 32 for c in name))
+
+    def restore_history(self):
+        now = self.wall()
+        path = self.path / "history.json"
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+                info = os.fstat(f.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_nlink != 1 or info.st_mode & 0o077
+                        or info.st_size > 512 * 1024):
+                    raise ValueError("unsafe history")
+                data = json.loads(f.read(512 * 1024 + 1))
+            if not isinstance(data, dict) or data.get("schema") != 1:
+                raise ValueError("invalid history")
+            events = data.get("events")
+            if not isinstance(events, list) or len(events) > 500:
+                raise ValueError("invalid history events")
+            for event in events:
+                if not isinstance(event, dict) or set(event) != {"name", "epoch", "duration_seconds"}:
+                    raise ValueError("invalid history event")
+                if (not self.valid_name(event["name"]) or not number(event["epoch"])
+                        or not number(event["duration_seconds"])
+                        or not 0 <= event["duration_seconds"] <= 86400):
+                    raise ValueError("invalid history fields")
+            self.events = sorted((e for e in events if self.fresh(e["epoch"], now, 86400)),
+                                 key=lambda e: -e["epoch"])
+            for event in self.events:
+                name, epoch = event["name"], event["epoch"]
+                self.recent[name] = max(epoch, self.recent.get(name, 0))
+            self.last_user = self.events[0]["name"] if self.events else ""
+            self.history_dirty = len(self.events) != len(events)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, TypeError, UnicodeError):
+            # Never restore live state or guess history from corrupt files.
+            # Replace invalid state atomically on the next update.
+            self.history_dirty = True
 
     def fresh(self, value, now, max_age):
         return number(value) and 0 <= now-value < max_age
 
-    def atomic(self, name, data):
+    def atomic(self, name, data, *, durable=False):
         fd, tmp = tempfile.mkstemp(prefix=".stage-", dir=self.path)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, separators=(",", ":"), allow_nan=False)
+                if durable:
+                    f.flush()
+                    os.fsync(f.fileno())
             os.replace(tmp, self.path / name)
+            if durable:
+                fd_dir = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd_dir)
+                finally:
+                    os.close(fd_dir)
         finally:
             Path(tmp).unlink(missing_ok=True)
 
@@ -57,6 +113,7 @@ class Stage:
             self.events.insert(0, {"name": name, "epoch": self.last_pcm,
                 "duration_seconds": max(0.0, self.last_pcm - self.started + .02)})
             self.events = self.events[:500]
+            self.history_dirty = True
             self.active = None
 
     def update(self, snapshot, pcm, inbound_keyed, outbound_keyed):
@@ -78,8 +135,7 @@ class Stage:
         name = snapshot.get("forwardedStreamSender")
         named = (ready and snapshot.get("ambiguous") is False
                  and type(stream) is int and type(generation) is int
-                 and isinstance(name, str) and 0 < len(name) <= 120
-                 and not any(ord(c) < 32 for c in name))
+                 and self.valid_name(name))
         key = (session, generation, stream, name) if named else None
         # Refuse re-attribution after a stream transition if PCM is still
         # keyed. Wait for an observed unkey before trusting a new generation.
@@ -113,7 +169,11 @@ class Stage:
         rows = [{"name": n, "last_tx_epoch": t, "last_seen_epoch": t}
                 for n, t in sorted(self.recent.items(), key=lambda x: -x[1])[:500]]
         self.recent = {r["name"]: r["last_tx_epoch"] for r in rows}
+        old_count = len(self.events)
         self.events = [e for e in self.events if self.fresh(e["epoch"], now, 86400)]
+        if self.history_dirty or len(self.events) != old_count:
+            self.atomic("history.json", {"schema": 1, "events": self.events}, durable=True)
+            self.history_dirty = False
 
         relay = ready and outbound_keyed and self.fresh(pcm.get("outboundAudioEpoch"), now, .35)
         if relay or self.was_relay != relay:

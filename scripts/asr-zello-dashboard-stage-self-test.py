@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Staged feed contract, freshness and conservative identity tests."""
 import json
+import stat
 from pathlib import Path
 import runpy
 import tempfile
@@ -59,4 +60,37 @@ with tempfile.TemporaryDirectory() as temp:
     send(snapshot("OTHER", 4, 1, session="new"))
     send(snapshot("OTHER", 4, 1, session="new"), meter("inbound"), True)
     assert get("zello-talkers.json")["current_user"] == "OTHER"
-print("ASR Zello staged dashboard feed freshness, PCM correlation and history: PASS")
+    # Restart during a transmission: completed events survive, active state
+    # and unfinished activity do not. No synthetic EOT/activity on restart.
+    assert stat.S_IMODE((root / "history.json").stat().st_mode) == 0o600
+    stage = Stage(root, wall=lambda: t[0])
+    talkers = get("zello-talkers.json")
+    assert not talkers["active"] and not talkers["current_user"]
+    assert talkers["last_user"] == "BOB"
+    assert len(talkers["tx_events"]) == 2
+    assert {row["name"] for row in talkers["recent_users"]} == {"ALICE", "BOB"}
+    assert not get("status.json")["channelReady"]
+    assert not get("zello-relay.json")["active"]
+    assert get("audio-meter.json")["inboundAudioPeak"] == 0
+    # Do not load future, expired, malformed or unsafe persisted records.
+    history = root / "history.json"
+    history.write_text(json.dumps({"schema": 1, "events": [
+        {"name": "FUTURE", "epoch": t[0]+100, "duration_seconds": 1},
+        {"name": "OLD", "epoch": t[0]-86400, "duration_seconds": 1},
+        {"name": "VALID", "epoch": t[0]-1, "duration_seconds": 1}]}))
+    stage = Stage(root, wall=lambda: t[0])
+    assert [e["name"] for e in get("zello-talkers.json")["tx_events"]] == ["VALID"]
+    t[0] += 86400
+    stage = Stage(root, wall=lambda: t[0])
+    assert not get("zello-talkers.json")["tx_events"]
+    history.write_text('{"schema": 1, "events": ["malformed"]}')
+    stage = Stage(root, wall=lambda: t[0])
+    assert get("history.json") == {"schema": 1, "events": []}
+    target = root / "untouched.json"
+    target.write_text("must not read or overwrite")
+    history.unlink()
+    history.symlink_to(target)
+    stage = Stage(root, wall=lambda: t[0])
+    assert not history.is_symlink() and target.read_text() == "must not read or overwrite"
+    assert not get("zello-talkers.json")["tx_events"]
+print("ASR Zello staged dashboard feed freshness, PCM correlation and durable history: PASS")

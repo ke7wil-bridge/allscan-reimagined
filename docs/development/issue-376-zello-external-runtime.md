@@ -88,3 +88,9 @@ The independent dashboard composer emits existing ASR status, Zello talker/histo
 The unmodified external runtime lab exercises staged feeds with actual decoded PCM, incoming identity, outbound relay, retained history and idle after Kick. Synthetic regressions cover stale snapshots, overlap or switching without EOT, reconnect while keyed and relay-only activity. These are not proof of exact attribution under arbitrary decoder backlog, rapid stream changes or process crashes. Persisted history, live file publication, browser and VM validation remain open. Nothing is enabled or installed in production.
 
 The standalone PHP connection-count test passes. The optional standalone audio-meter PHP suite stops at an existing URF integration assertion; both that test and the API are unchanged from HEAD. Its Zello assertion passes before that stop. No unrelated URF changes were made.
+
+### Durable staged history checkpoint
+
+Completed correlated TX events are now checkpointed in a private, mode-0600, bounded JSON file, using an atomic replacement and file/directory fsync. Startup validates ownership, file type, link count, size, schema and fields, drops events outside the 24-hour retention window, rebuilds recent talkers from completed events, and clears active talker, relay, health and meter snapshots. It never restores live PTT or invents a completed transmission for an interrupted stream. An interrupted, uncommitted transmission may therefore be lost. Malformed or unsafe history is not read as trusted evidence. This is still a single-writer staged publisher; service ownership and live publication remain separate deployment gates.
+
+The isolated unchanged-runtime lab passed actual duplex codec/PCM, Kick EOT (100 ms in this run) and completed-history recovery when the dashboard composer was reopened. Unit coverage passed for a restart while keyed, stale/future records, corrupt JSON and symlink rejection. No live node files were changed.

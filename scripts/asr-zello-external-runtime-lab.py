@@ -294,7 +294,15 @@ async def main():
                 assert any(row["name"] == "FIXTURE" for row in talkers["tx_events"])
                 assert any(row["name"] == "FIXTURE" for row in talkers["recent_users"])
                 assert not json.loads((staged / "zello-relay.json").read_text())["active"]
-                print("staged dashboard: real PCM, talker history, relay and idle after Kick: PASS", flush=True)
+                # Reopen the composer against the same private directory;
+                # completed activity must persist, with no retained live TX.
+                restored = Stage(staged)
+                history = json.loads((staged / "zello-talkers.json").read_text())
+                assert history["tx_events"] == talkers["tx_events"]
+                assert not history["active"] and not restored.was_relay
+                assert not json.loads((staged / "status.json").read_text())["channelReady"]
+                stage = restored
+                print("staged dashboard: PCM, talker history, relay, idle after Kick and history restart: PASS", flush=True)
             finally:
                 if not sender.done():
                     sender.cancel()
