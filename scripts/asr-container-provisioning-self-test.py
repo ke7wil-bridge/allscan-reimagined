@@ -692,6 +692,19 @@ def test_standard_link_recovery(module):
     pending = recover()
     assert pending["pending"] == ["1802"] and pending["alreadyLinked"] == ["1806"]
     assert not any(cmd[:2] == ("rpt","cmd") for cmd in commands)
+    # With a managed M17 connector still negotiating, generic recovery must
+    # not issue ilink, even if the local Asterisk doorway already exists.
+    config["bridges"][1].update(mode="m17", backendMode="managed")
+    linked.discard("1802"); transitional.clear(); commands.clear()
+    original_ready = module.recovery.m17_transport_ready
+    try:
+        module.recovery.m17_transport_ready = lambda target: not target.get("managedM17")
+        assert recover()["pending"] == ["1802"]
+        assert not any(cmd[:2] == ("rpt","cmd") for cmd in commands)
+        module.recovery.m17_transport_ready = lambda target: True
+        assert recover()["reconnected"] == ["1802"]
+    finally:
+        module.recovery.m17_transport_ready = original_ready
 
 
 def test_payload_validators(digital, dmr_planner) -> None:
@@ -1297,10 +1310,28 @@ def test_client_lost_mutating_response(setup_client, control_client, update_clie
 
 
 def test_recovery(recovery) -> None:
+    # The first cold-boot timer must not restart M17 already in the current netns.
+    with tempfile.TemporaryDirectory(prefix="asr-m17-netns-") as temporary:
+        root = Path(temporary)
+        for pid in (10, 20, 30):
+            (root / str(pid) / "ns").mkdir(parents=True)
+        current = root / "10/ns/net"
+        current.touch()
+        (root / "20/ns/net").symlink_to(current)
+        (root / "30/ns/net").touch()
+        unit = "allscan-reimagined-m17-bridge@qa_m17.service"
+        def process(pid):
+            return lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=str(pid))
+        assert recovery.m17_in_current_namespace(unit, 10, execute=process(20), proc_root=root)
+        assert not recovery.m17_in_current_namespace(unit, 10, execute=process(30), proc_root=root)
+        assert not recovery.m17_in_current_namespace(unit, 10, execute=process(99), proc_root=root)
+        assert not recovery.m17_in_current_namespace("asr-dmr-admin-qa_dmr.service", 10, execute=process(20), proc_root=root)
     # Recovery must refresh volatile watcher inputs before the namespace-change gate.
     import inspect
     source = inspect.getsource(recovery.main)
     assert source.index("refresh_watch_snapshots(profile)") < source.index("if args.restart_owned or changed:")
+    assert '"try-restart", *units' in source
+    assert 'for unit in recovery_units(profile)' not in source
     dmr = {"bridgeType": "dmr", "bridgeId": "qa_dmr", "services": ["asr-dmr-vocoder-qa_dmr.service", "asr-dmr-mmdvm-qa_dmr.service", "asr-dmr-analog-qa_dmr.service", "asr-dmr-admin-qa_dmr.service"]}
     assert recovery.expected_units(dmr) == dmr["services"]
     assert recovery.expected_units({**dmr, "services": ["unrelated.service"]}) == []
@@ -1461,6 +1492,12 @@ def main() -> int:
     assert control_client.NAMES["allscan-reimagined-fixed-bridge-recovery"] == "standard-link"
     assert {"asr-container-standard-link.py", "asr-fixed-bridge-recovery.py"} <= set(host_installer.HOST_FILES)
     test_payload_validators(digital, dmr_planner)
+    unit = host_installer.dmr_net_watcher_unit(SimpleNamespace(asr_config=Path('/var/lib/docker/volumes/test/_data')))
+    assert 'BindReadOnlyPaths=/var/lib/docker/volumes/test/_data:/etc/allscan-reimagined' in unit
+    assert '/urf/' not in unit and ':/var/log/mmdvm' not in unit
+    assert 'StartLimitIntervalSec=60' in unit and 'StartLimitBurst=5' in unit
+    assert 'ProtectSystem=strict' in unit and 'RuntimeDirectoryPreserve=yes' in unit
+    assert 'asr-bridge-control.py' in host_installer.CONTROL_FILES
     test_mqtt_secrets_metadata_migration(host_installer)
     test_mosquitto_credential_metadata_migration(host_installer)
     test_ysf_net_startup_migration(host_installer)

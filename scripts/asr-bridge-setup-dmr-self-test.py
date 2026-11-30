@@ -119,6 +119,11 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     assert "DMR_EVIDENCE_FILE" in run_script
     admin_unit = (root / "etc/systemd/system/asr-dmr-admin-dmr_johnny2.service").read_text()
     assert "Group=asr-bridge" in admin_unit
+    assert "After=asr-dmr-mmdvm-dmr_johnny2.service" in admin_unit
+    assert "PartOf=asr-dmr-mmdvm-dmr_johnny2.service" in admin_unit
+    media_unit = (root / "etc/systemd/system/asr-dmr-mmdvm-dmr_johnny2.service").read_text()
+    assert "Type=exec\n" in media_unit
+    assert "RuntimeDirectoryPreserve=restart" in media_unit
     bridge["manualDisconnect"] = True
     bridge["fixedBridgeRecovery"] = False
     (root / install.planner.CONFIG.lstrip("/")).write_text(json.dumps(config))

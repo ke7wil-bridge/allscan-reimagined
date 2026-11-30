@@ -226,6 +226,21 @@ check($staleFeed['641890']['last_talkers'][0]['info'] === 'KQ6K', 'cache sanitiz
 check($staleFeed['641890']['last_talkers'][0]['source'] === 'YSF', 'cache sanitization discarded protocol provenance');
 check($staleFeed['641890']['last_talkers'][0]['location'] === 'Moorpark, CA', 'cache sanitization discarded known location');
 
+// Exercise the bridge-only dashboard path, not an AllStar transport row.
+$apiPath = dirname(__DIR__) . '/asr-api.php';
+if (!is_file($apiPath)) $apiPath = dirname(__DIR__) . '/server/asr-api.php';
+$api = file_get_contents($apiPath);
+$a = strpos($api, 'function asr_dmr_talker_locations(');
+$b = strpos($api, 'function asr_bridge_status_payload(', $a);
+check($a !== false && $b !== false, 'DMR location API missing');
+eval(substr($api, $a, $b-$a));
+$locations = asr_dmr_talker_locations(['role'=>'source', 'current_user'=>'KO6LUZ', 'tx_events'=>[
+    ['callsign'=>'KQ6K','direction'=>'incoming','source_protocol'=>'DMR','epoch'=>100],
+    ['callsign'=>'SRVPROBA','direction'=>'outgoing','source_protocol'=>'DMR','epoch'=>101],
+    ['callsign'=>'N0NONE','direction'=>'incoming','source_protocol'=>'DMR','epoch'=>102],
+]], $astdb);
+check($locations === ['KO6LUZ'=>'Mesa, Arizona','KQ6K'=>'Moorpark, CA'], 'DMR caller locations missing or relay/unknown identity leaked');
+check(asr_dmr_talker_locations(['role'=>'relay','current_user'=>'KO6LUZ'], $astdb) === [], 'relay current location leaked');
 unlink($astdb);
 
 echo "PASS: persisted bridge talker identity\n";

@@ -202,6 +202,9 @@ python3 "$ROOT/scripts/asr-post-reboot-health-self-test.py"
 python3 "$ROOT/qa/disposable-node/asr-qa-gate-self-test.py"
 python3 "$ROOT/qa/issue130/qualify.py" --self-test
 bash "$ROOT/scripts/asr-integrity-large-asset-self-test.sh"
+python3 "$ROOT/scripts/asr-frontend-lock.py" self-test
+python3 "$ROOT/scripts/asr-docker-frontend-monitor.py" --self-test
+python3 "$ROOT/scripts/asr-design-lock-approval.py" --self-test
 python3 "$ROOT/scripts/asr-bridge-admin-controls-self-test.py"
 python3 "$ROOT/scripts/asr-standalone-admin-self-test.py"
 python3 "$ROOT/scripts/asr-ysf-client-management-self-test.py"
@@ -283,6 +286,11 @@ find "$STAGE/payload/web" -maxdepth 1 -type f \
   ! -name 'asr-logo-bright-r-tight.png' \
   ! -name 'bolt-test-tight.png' \
   -delete
+# Pin the exact qualified bundle, outside the live web tree. Never generate on a node during repair.
+python3 scripts/asr-frontend-lock.py generate "$STAGE/payload/web" "$STAGE/payload/frontend-manifest.json"
+python3 scripts/asr-frontend-lock.py verify "$STAGE/payload/frontend-manifest.json" "$STAGE/payload/web"
+install -m 755 scripts/asr-frontend-lock.py "$STAGE/payload/scripts/asr-frontend-lock.py"
+install -m 755 scripts/asr-docker-frontend-monitor.py "$STAGE/payload/scripts/asr-docker-frontend-monitor.py"
 install -m 644 asr-api.php "$STAGE/payload/server/asr-api.php"
 install -m 755 allscan_wt_clients.sh "$STAGE/payload/bin/allscan_wt_clients.sh"
 install -m 755 scripts/asr-configure.sh "$STAGE/payload/scripts/asr-configure.sh"
@@ -526,6 +534,7 @@ fi
 VERIFY_DIR=$(mktemp -d "$OUT/.verify-package.XXXXXX")
 trap 'rm -rf "$VERIFY_DIR"' EXIT
 tar -xzf "$PACKAGE" -C "$VERIFY_DIR"
+python3 "$ROOT/scripts/asr-frontend-lock.py" verify "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/frontend-manifest.json" "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/web"
 python3 - "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/scripts" <<'PY'
 import ast
 from pathlib import Path

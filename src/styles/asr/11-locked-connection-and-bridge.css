@@ -518,8 +518,8 @@
 .asr-audio-meter-peak { position: absolute; top: 0; bottom: 0; width: 2px; background: currentColor; }
 @media (prefers-reduced-motion: reduce) { .asr-audio-meter-rms { transition: none; } }
 
-/* #343: desktop Standard partial rows are centered, not left-aligned in
-   a six-track grid when the Net Bridge consumes a separate row. */
+/* #343 / #354: one six-across desktop geometry for every bridge count,
+   regardless of whether the optional Net Bridge is present. */
 @media (min-width:1201px) {
   .allscan-bridge-grid {
     display:flex !important;
@@ -528,8 +528,9 @@
     align-items:flex-start;
   }
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
-    flex:0 0 max(220px,calc((100% - 30px) / 6));
-    width:max(220px,calc((100% - 30px) / 6));
+    box-sizing:border-box;
+    flex:0 0 var(--asr-net-card-width);
+    width:var(--asr-net-card-width);
     max-width:100%;
     min-width:0;
   }
@@ -622,4 +623,24 @@
   .allscan-bridge-grid:has(> .allscan-bridge-card:not(.allscan-net-bridge-card) > .allscan-standard-link-row > button) .allscan-net-bridge-card .allscan-net-bridge-controls {
     height: calc(3 * var(--asr-bridge-info-height) + 16px);
   }
+}
+
+/* #364: one centered label/count/chevron geometry for both activity headers.
+   Keep the compact band height; neutralize older responsive offsets. */
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 17ch) var(--asr-bridge-activity-count-width) var(--asr-bridge-activity-chevron-width);
+  justify-content: center;
+  padding-inline: 0;
+  transform: none !important;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > span {
+  justify-self: stretch; text-align: right; transform: none !important;
+  min-width: 0; white-space: nowrap;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > :is(b,svg) {
+  left: auto; translate: none; transform: none !important;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > svg.is-open {
+  transform: rotate(180deg) !important;
 }

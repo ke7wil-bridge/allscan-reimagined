@@ -20,6 +20,7 @@ COPY payload/server/asr-api.php /opt/asr-source/asr-api.php
 COPY payload/public /opt/asr-source/public
 COPY payload/personalization /opt/asr-source/personalization
 COPY payload/web /opt/asr-ui-dist
+COPY payload/frontend-manifest.json /opt/asr-source/frontend-manifest.json
 COPY container/layered-entrypoint.sh /usr/local/bin/layered-entrypoint.sh
 COPY container/layered-reapply.sh /usr/local/sbin/allscan-reimagined-docker-reapply
 COPY container/package-upstream-allscan.sh /usr/local/sbin/allscan-reimagined-package-upstream
@@ -31,7 +32,7 @@ RUN chmod +x /usr/local/bin/layered-entrypoint.sh /usr/local/sbin/allscan-reimag
 ENV ASR_PACKAGED_ALLSCAN=1
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 \
-  CMD php -r '$v=@file_get_contents("http://127.0.0.1/asr/");exit(is_string($v)&&str_contains($v,"assets/index-")?0:1);'
+  CMD runuser -u www-data -- python3 /opt/asr-source/scripts/asr-frontend-lock.py verify /opt/asr-source/frontend-manifest.json /opt/asr-ui-dist /var/www/html/asr >/dev/null && php -r '$v=@file_get_contents("http://127.0.0.1/asr/");exit(is_string($v)&&str_contains($v,"assets/index-")?0:1);'
 
 EXPOSE 80
 ENTRYPOINT ["/usr/local/bin/layered-entrypoint.sh"]

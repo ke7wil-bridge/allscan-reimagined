@@ -222,9 +222,10 @@ Requires={vocoder}
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 RuntimeDirectory=asr-direct-dmr-{bridge_id}
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
 WorkingDirectory={root}/mmdvm
 {runtime_owner}ExecStart={media_exec(f"{root}/mmdvm/run-mmdvm.sh")}
 {common}ReadOnlyPaths={root}/secrets/master-password
@@ -252,6 +253,7 @@ WantedBy=multi-user.target
 Description=ASR direct DMR client administration ({bridge_id})
 After={mmdvm}
 Requires={mmdvm}
+PartOf={mmdvm}
 
 [Service]
 Type=simple

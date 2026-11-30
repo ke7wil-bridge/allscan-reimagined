@@ -59,6 +59,8 @@ if [ "${ASR_PACKAGED_ALLSCAN:-0}" != "1" ]; then
   git -C "$UPSTREAM_CACHE" checkout --detach --force FETCH_HEAD
 fi
 
+# Refuse a stale or mixed frontend before any live web-tree changes.
+python3 /opt/asr-source/scripts/asr-frontend-lock.py verify /opt/asr-source/frontend-manifest.json /opt/asr-ui-dist
 mkdir -p "$STOCK_DIR" "$ASR_DIR"
 RUNTIME_EXCLUDES="--exclude=bridge-live.json --exclude=connected-clients.json --exclude=asr-connected-clients.json --exclude=zello-talkers.json --exclude=zello-relay.json --exclude=zello-status-data.json"
 # These bounded runtime artifacts are produced in the persistent shared web
@@ -99,6 +101,7 @@ EOF
 
 # Place built frontend assets without deleting backend runtime files.
 rsync -a /opt/asr-ui-dist/ "$ASR_DIR/"
+python3 /opt/asr-source/scripts/asr-frontend-lock.py verify /opt/asr-source/frontend-manifest.json "$ASR_DIR"
 BACKEND_VERSION="$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' \
   "$STOCK_DIR/include/common.php" | head -1)"
 COMPAT_DIR="/opt/asr-source/compat/allscan-${BACKEND_VERSION:-unknown}"
@@ -258,6 +261,10 @@ install -o root -g root -m 755 /opt/asr-source/scripts/asr-node-db-link.sh /usr/
 # Install and validate the privileged helpers used by Settings and bridge
 # controls.  This is the Docker equivalent of the native systemd reapply unit.
 /usr/local/sbin/allscan-reimagined-docker-reapply
+
+# Check qualified frontend bytes continuously and repair only HTML/JS/CSS.
+# Web-user privileges prevent the monitor from writing root-owned authority.
+runuser -u www-data -- python3 /opt/asr-source/scripts/asr-docker-frontend-monitor.py &
 
 # Keep bridge evidence current in Docker just as the native systemd service does.
 # The collector is read-only with respect to bridge runtimes and writes only its

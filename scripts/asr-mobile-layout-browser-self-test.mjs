@@ -153,6 +153,69 @@ try {
       })()`)
       assert(gridFixture.ok,name+': six Standard Bridge cards must pair without breaking the centered trailing Net Bridge '+JSON.stringify(gridFixture))
     }
+    // #354: standalone-only layouts were missing from the Net Bridge matrix.
+    const standaloneLayout = width >= 1201 ? await page.evaluate(() => {
+      const existing = document.querySelector('.allscan-bridge-grid');
+      const grid = document.createElement('div');
+      grid.className = 'allscan-bridge-grid';
+      existing.parentElement.append(grid);
+      const root = document.documentElement;
+      const originalTheme = root.dataset.asrTheme, originalMode = root.dataset.asrMode;
+      try {
+        for (const [theme, mode] of [['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]) {
+          root.dataset.asrTheme = theme; root.dataset.asrMode = mode;
+          let expectedWidth;
+          for (const count of [6,5,4,3,2,1]) {
+            const cards = Array.from({length:count}, () => {
+              const card = existing.querySelector('.allscan-bridge-card:not(.allscan-net-bridge-card)').cloneNode(true);
+              return card;
+            });
+            grid.replaceChildren(...cards);
+            const bounds=grid.getBoundingClientRect();
+            const rects=cards.map(card=>card.getBoundingClientRect());
+            expectedWidth ??= rects[0].width;
+            const rows=[];
+            for (const r of rects) {
+              let row=rows.find(x=>Math.abs(x.top-r.top)<=1);
+              if (!row) {row={top:r.top,left:r.left,right:r.right};rows.push(row)}
+              else {row.left=Math.min(row.left,r.left);row.right=Math.max(row.right,r.right)}
+            }
+            if (rects.some(r=>Math.abs(r.width-expectedWidth)>2||r.left<bounds.left-2||r.right>bounds.right+2) ||
+                rows.some(r=>Math.abs((r.left+r.right-bounds.left-bounds.right)/2)>2))
+              return {ok:false,theme,mode,count,expectedWidth,widths:rects.map(r=>r.width),rows,grid:bounds.width};
+          }
+        }
+        return {ok:true};
+      } finally {grid.remove();root.dataset.asrTheme=originalTheme;root.dataset.asrMode=originalMode}
+    }) : {ok:true};
+    assert(standaloneLayout.ok,name+': #354 standalone card geometry '+JSON.stringify(standaloneLayout))
+
+    // #364: rendered geometry for both real header rows, with different count lengths.
+    const aligned = await page.evaluate(() => {
+      const cards=[...document.querySelectorAll('.allscan-bridge-grid > .allscan-bridge-card')];
+      const card=cards.find(c=>c.querySelectorAll('.allscan-bridge-detail-toggle').length===2);
+      if(!card) return {ok:false,reason:'no two-row card'};
+      const fixture=card.cloneNode(true); card.parentElement.append(fixture);
+      const root=document.documentElement, originalTheme=root.dataset.asrTheme, originalMode=root.dataset.asrMode;
+      try {
+        const [a,b]=fixture.querySelectorAll('.allscan-bridge-detail-toggle');
+        for(const [theme,mode] of [['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]) {
+          root.dataset.asrTheme=theme;root.dataset.asrMode=mode;
+          for(const counts of [['0','100'],['12','1'],['–','…']]) {
+            a.querySelector('b').textContent=counts[0]; b.querySelector('b').textContent=counts[1];
+            for(const expanded of [false,true]) {
+              fixture.classList.toggle('is-detail-expanded',expanded);
+              b.querySelector('svg').classList.toggle('is-open',expanded);
+              const x=[a,b].map(row=>['span','b','svg'].map(sel=>{const e=row.querySelector(sel),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,align:getComputedStyle(e).textAlign}}));
+              if(x[0].some((r,i)=>Math.abs(r.left-x[1][i].left)>1||Math.abs(r.right-x[1][i].right)>1)||x.some(r=>r[0].align!=='right')) return {ok:false,theme,mode,counts,expanded,x};
+            }
+          }
+        }
+        return {ok:true};
+      }finally{fixture.remove();root.dataset.asrTheme=originalTheme;root.dataset.asrMode=originalMode}
+    });
+    assert(aligned.ok,name+': #364 counter and label geometry '+JSON.stringify(aligned));
+
     if(name==='desktop') {
       const bridgeLayout=await evaluate(`(() => {
         const grid=document.querySelector('.allscan-bridge-grid');

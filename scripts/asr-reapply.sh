@@ -32,6 +32,9 @@ ASR_WEB_DIR="${ASR_WEB_DIR:-$WEB_ROOT/asr}"
 
 [ -d "$MASTER_DIR/web" ] || { echo "Reimagined master web files are missing." >&2; exit 1; }
 [ -f "$MASTER_DIR/server/asr-api.php" ] || { echo "Reimagined API is missing." >&2; exit 1; }
+if [ -f "$MASTER_DIR/frontend-manifest.json" ] || [ -f "$MASTER_DIR/scripts/asr-frontend-lock.py" ]; then
+  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$MASTER_DIR/web"
+fi
 # Restore the privileged updater from the pinned authoritative release if absent.
 # Web-only reapply cannot install host executables.
 if [ "$WEB_ONLY" != "1" ] && [ ! -x /usr/local/sbin/allscan-reimagined-updater ]; then
@@ -302,6 +305,9 @@ stage_asr_web() {
   fi
 
   cp -a "$MASTER_DIR/web/." "$stage/"
+  if [ -f "$MASTER_DIR/frontend-manifest.json" ]; then
+    python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$stage" || return 1
+  fi
   install -m 644 "$MASTER_DIR/server/asr-api.php" "$stage/asr-api.php"
 
   # bridge-live.json is live stock AllScan state. ASR must always read the
@@ -717,6 +723,8 @@ cat > /etc/systemd/system/allscan-reimagined-dmr-net-live.service <<'EOF'
 [Unit]
 Description=Collect live activity for configured ASR DMR Net Bridges
 After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
