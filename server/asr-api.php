@@ -1319,6 +1319,30 @@ function asr_standard_link_control_available(): bool {
     return is_executable('/usr/sbin/asterisk') && is_file('/run/lock/allscan-reimagined-fixed-bridge/recovery.lock');
 }
 
+// Locations belong to the evidenced digital caller, never the AllStar relay.
+function asr_dmr_talker_locations(array $entry, string $astdbPath = '/var/lib/asterisk/astdb.txt'): array {
+    $calls = [];
+    $add = static function ($value) use (&$calls): void {
+        $call = strtoupper(trim((string) $value));
+        if (preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $call) && count($calls) < 5) $calls[$call] = true;
+    };
+    if (($entry['role'] ?? '') === 'source') $add($entry['current_user'] ?? '');
+    $events = array_filter((array) ($entry['tx_events'] ?? []), 'is_array');
+    usort($events, static fn($a, $b) => (int) ($b['epoch'] ?? 0) <=> (int) ($a['epoch'] ?? 0));
+    foreach ($events as $event) {
+        if (($event['direction'] ?? '') === 'incoming' && strtoupper((string) ($event['source_protocol'] ?? '')) === 'DMR'
+            && ($event['identity_available'] ?? true) === true) $add($event['callsign'] ?? '');
+    }
+    if (!$calls) return [];
+    if (!function_exists('asrTalkerCallsignLocation')) require_once __DIR__ . '/astapi/asrTalkerIdentity.php';
+    $locations = [];
+    foreach (array_keys($calls) as $call) {
+        $location = asrTalkerCallsignLocation($call, $astdbPath);
+        if ($location !== '') $locations[$call] = substr($location, 0, 120);
+    }
+    return $locations;
+}
+
 function asr_bridge_status_payload(): array {
     $bridge = [];
     $path = asrRuntimeFilePath('bridge-live.json');
@@ -1360,6 +1384,12 @@ function asr_bridge_status_payload(): array {
         );
     }
     $bridge = asrPublicBridgeLiveStatuses($bridge, $configuredBridges);
+    foreach ($configuredBridges as $configuredBridge) {
+        $id = (string) ($configuredBridge['id'] ?? '');
+        if (asr_bridge_mode($configuredBridge) === 'dmr' && is_array($bridge[$id] ?? null)) {
+            $bridge[$id]['talker_locations'] = asr_dmr_talker_locations($bridge[$id]);
+        }
+    }
     $controls = asrPublicBridgeControls(array_merge(
         asr_dmr_net_control_statuses(),
         asr_ysf_net_control_statuses(),

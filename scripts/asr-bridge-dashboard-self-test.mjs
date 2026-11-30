@@ -36,6 +36,7 @@ try {
     bridgeLastActivityEpoch,
     retainBridgeActivity,
     bridgeTalkerFeed,
+    selectCurrentTalker,
     isNodeMessageAuthNotice,
     normalizedBridgeMode,
     netBridgeTalkerDestinationLabel,
@@ -436,6 +437,7 @@ try {
   const dmrTalkers = bridgeTalkerFeed([{
     id: 'dmr', mode: 'dmr', node: '1883', title: 'DMR Bridge', cardType: 'standard',
     status: 'Source/TX', lastCaller: 'KB2MPX', warning: '-', healthSeverity: null,
+    talkerLocations: { KB2MPX: 'Example City, AZ' },
     healthIssues: [], currentTg: '91', currentDestination: '91',
     currentDestinationLabel: 'Talkgroup 91', controlLinked: true, digitalLinked: true,
     allstarLinked: true, detailTitle: 'Connected Clients', detailRows: [], detailCount: 0,
@@ -448,11 +450,19 @@ try {
   assert(
     dmrTalkers.currentTalker?.info === 'KB2MPX'
       && dmrTalkers.currentTalker?.source === 'DMR'
+      && dmrTalkers.currentTalker?.location === 'Example City, AZ'
       && dmrTalkers.currentTalker?.node === '1883'
       && dmrTalkers.currentTalker?.description === 'Talkgroup 91',
     'bridge-only DMR caller was not promoted into the main Talkers feed',
   )
   assert(dmrTalkers.recentTalkers.length === 0, 'active DMR caller was duplicated in Talkers history')
+  const relay53430 = { ...dmrTalkers.currentTalker, node: '53430', source: 'AllStar' }
+  assert(selectCurrentTalker(relay53430, dmrTalkers.currentTalker) === dmrTalkers.currentTalker,
+    'AllStar relay displaced confirmed DMR source')
+  assert(selectCurrentTalker(relay53430, null) === relay53430,
+    'genuine AllStar-only source was suppressed')
+  assert(selectCurrentTalker(null, dmrTalkers.currentTalker) === dmrTalkers.currentTalker,
+    'digital-only talker disappeared')
   // A transport-side AllStar/EchoLink event matching a digital outgoing relay
   // must not replace the originating digital callsign in dashboard talkers.
   const relayEpochs = [2_000_000_467]
