@@ -85,3 +85,21 @@ def install(uid, rx, tx, ips, *, closed=False):
     nft("-f", "-", input_text=batch)
     if not installed():
         raise RuntimeError("egress fence not installed")
+
+
+def remove_owned(uid):
+    """Rollback only the fresh install's marked, UID-scoped table."""
+    if not installed():
+        return
+    detail = json.loads(nft("-j", "list", "table", "inet", TABLE))
+    ruleset = [i["rule"] for i in detail["nftables"] if "rule" in i]
+    if not ruleset or any(
+            not any(expr.get("match", {}).get("left") == {"meta": {"key": "skuid"}}
+                    and expr["match"].get("op") == "=="
+                    and expr["match"].get("right") == uid
+                    for expr in rule.get("expr", []))
+            for rule in ruleset):
+        raise RuntimeError("firewall UID ownership changed; rollback refused")
+    nft("delete", "table", "inet", TABLE)
+    if installed():
+        raise RuntimeError("owned firewall table removal failed")

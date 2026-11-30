@@ -263,3 +263,135 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
                   target.stat().st_uid,target.stat().st_gid) != old:
                 raise RuntimeError("rollback did not restore original file")
         raise
+
+
+class HostLifecycle:
+    """Fresh-only host lifecycle adapter. No shell, pulls or production defaults.
+
+    The dedicated service account must already exist. A separate installer
+    provisioning step will own its allocation. This class is intentionally
+    not reachable from browser apply until disposable-host qualification.
+    """
+    SERVICE = "allscan-reimagined-zello-isolated.service"
+    LEGACY = "allscan-reimagined-zello.service"
+    LABEL = "org.allscan-reimagined.zello.generation"
+    LIB = Path("/usr/local/libexec/allscan-reimagined/zello-isolated")
+
+    def __init__(self, uid, *, runner=subprocess.run, egress=None,
+                 wall=None, sleep=None, snapshot=None):
+        import time
+        import runpy
+        self.uid = uid
+        self.runner = runner
+        self.egress = egress if egress is not None else runpy.run_path(str(self.LIB/"asr-zello-egress.py"))
+        self.wall = wall or time.time
+        self.sleep = sleep or time.sleep
+        self.snapshot = snapshot or self.read_snapshot
+        self.started_at = None
+
+    def command(self, *args, check=True, timeout=30):
+        result = self.runner(list(args), capture_output=True, text=True, timeout=timeout)
+        if check and result.returncode:
+            raise RuntimeError("isolated Zello host operation failed: " + " ".join(args[:2]))
+        return result.stdout.strip(), result.returncode
+
+    def property(self, service, name):
+        value, _ = self.command("/usr/bin/systemctl", "show", "--property="+name,
+                                "--value", service, check=False)
+        return value
+
+    def containers(self):
+        value, _ = self.command("/usr/bin/docker","ps","-aq","--no-trunc",
+                                "--filter","label="+self.LABEL)
+        ids = value.splitlines()
+        if any(not re.fullmatch(r"[0-9a-f]{64}",cid) for cid in ids):
+            raise RuntimeError("invalid container identity result")
+        return ids
+
+    def preflight(self):
+        for service in (self.SERVICE,self.LEGACY):
+            if self.property(service,"LoadState") != "not-found":
+                raise RuntimeError("existing Zello service is not eligible for fresh install")
+        if self.property("asterisk.service","ActiveState") != "active":
+            raise RuntimeError("Asterisk must be active before installation")
+        if self.containers():
+            raise RuntimeError("existing isolated Zello containers")
+        names, _ = self.command("/usr/bin/docker","ps","-a","--format","{{.Names}}")
+        if "asr-zello-bridge" in names.splitlines():
+            raise RuntimeError("existing legacy Zello container")
+        if self.egress["installed"]():
+            raise RuntimeError("existing Zello firewall table; fresh install refused")
+
+    def start(self, changed):
+        self.command("/usr/bin/systemctl","daemon-reload")
+        if changed:
+            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
+        self.started_at = self.wall()
+        self.command("/usr/bin/systemctl","start",self.SERVICE,timeout=90)
+
+    def read_snapshot(self):
+        path = Path(BASE)/"dashboard/external-dashboard.json"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd,"rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.uid
+                        or info.st_nlink != 1 or info.st_mode & 0o027 or info.st_size > 2*1024*1024):
+                    return None
+                return json.loads(stream.read(2*1024*1024+1))
+        except (OSError,ValueError):
+            return None
+
+    def verify(self, plan):
+        # An active systemd unit is insufficient; require a fresh authenticated
+        # sample after this attempt began and actual private node registration.
+        for _ in range(80):
+            snapshot = self.snapshot()
+            now = self.wall()
+            if isinstance(snapshot,dict):
+                sample = snapshot.get("sampleEpoch")
+                status = snapshot.get("status")
+                if (snapshot.get("schema")==1 and isinstance(status,dict)
+                        and status.get("channelReady") is True
+                        and type(sample) in (int,float)
+                        and self.started_at <= sample <= now and now-sample < 1
+                        and self.property(self.SERVICE,"ActiveState")=="active"):
+                    break
+            self.sleep(.5)
+        else:
+            raise RuntimeError("fresh Zello channel authentication not verified")
+        node = int(plan["bridgeNode"])
+        for _ in range(20):
+            out,rc = self.command("/usr/sbin/asterisk","-rx",f"rpt stats {node}",check=False)
+            if not rc and f"NODE {node} STATISTICS" in out:
+                break
+            self.sleep(.5)
+        else:
+            raise RuntimeError("isolated Zello Asterisk node not registered")
+        self.command("/usr/bin/systemctl","enable",self.SERVICE)
+
+    def stop(self):
+        self.command("/usr/bin/systemctl","stop",self.SERVICE,check=False,timeout=100)
+        if (self.property(self.SERVICE,"ActiveState") not in ("inactive","failed")
+                or self.property(self.SERVICE,"MainPID") != "0"):
+            raise RuntimeError("isolated service stop not verified")
+        self.command("/usr/bin/systemctl","disable",self.SERVICE,check=False)
+        if self.property(self.SERVICE,"UnitFileState") in ("enabled","enabled-runtime","linked","linked-runtime"):
+            raise RuntimeError("isolated service disable not verified")
+        if self.containers():
+            self.command("/usr/bin/python3",str(self.LIB/"asr-zello-service-manager.py"),
+                         "--cleanup",timeout=100)
+        if self.containers():
+            raise RuntimeError("isolated container cleanup not verified")
+
+    def restore_radio(self, changed):
+        self.command("/usr/bin/systemctl","daemon-reload")
+        if changed:
+            self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
+            if self.property("asterisk.service","ActiveState") != "active":
+                raise RuntimeError("Asterisk restoration not verified")
+
+    def restore_firewall(self):
+        if self.containers():
+            raise RuntimeError("refusing firewall removal while containers remain")
+        self.egress["remove_owned"](self.uid)

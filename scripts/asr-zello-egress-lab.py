@@ -90,7 +90,17 @@ else:
 m["install"](UID,RX,TX,["8.8.8.8"])
 probe("1.1.1.1",443,False)
 probe("8.8.8.8",443,True)
-m["nft"]("delete","table","inet",m["TABLE"])
+m["nft"]("add","table","inet","asr376_unrelated_fixture")
+try:
+    m["remove_owned"](UID+1)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("wrong UID permitted firewall removal")
+assert m["installed"]()
+m["remove_owned"](UID)
+assert not m["installed"]()
+assert "asr376_unrelated_fixture" in m["nft"]("list","tables")
 m["nft"]("add","table","inet",m["TABLE"])
 try:
     m["install"](UID,RX,TX,["1.1.1.1"])
@@ -99,4 +109,4 @@ except RuntimeError:
 else:
     raise AssertionError("unowned table overwritten")
 assert m["TABLE"] in m["nft"]("list","tables")
-print("nft egress: closed startup, TLS IP/port, exact USRP, DNS/IPv6 denial, other UID unaffected, replacement and unowned-table refusal PASS")
+print("nft egress: closed startup, TLS IP/port, exact USRP, DNS/IPv6 denial, other UID unaffected, replacement, scoped rollback and unowned-table refusal PASS")

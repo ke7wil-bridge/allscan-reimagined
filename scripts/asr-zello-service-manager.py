@@ -120,7 +120,7 @@ def preflight(data):
     checked(POLICY/"global-bans.list", 0, directory=False, forbidden=0o022)
 
 
-async def main(check_only):
+async def main(check_only, cleanup_only=False):
     if os.geteuid() != 0:
         raise ValueError("service manager requires root")
     data = read_config(CONFIG)
@@ -154,14 +154,26 @@ async def main(check_only):
     pair = Pair(STATE/"generations", images, commands, extra_mounts=mounts,
                 uid=data["uid"], gid=data["gid"], trusted_host_network=True,
                 prepare=prepare)
+    if cleanup_only:
+        # Only invoked after systemd has stopped the manager. The lock and
+        # journal prevent cleanup of an active or unrelated generation.
+        fd = pair.acquire_lock()
+        try:
+            await pair.reconcile()
+        finally:
+            os.close(fd)
+        return
     await pair.run(stop)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--check", action="store_true")
+    actions.add_argument("--cleanup", action="store_true")
+    args = parser.parse_args()
     try:
-        asyncio.run(main(parser.parse_args().check))
+        asyncio.run(main(args.check, args.cleanup))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
         print("ASR isolated Zello manager failed; verify prerequisites and journal", file=sys.stderr)
         raise SystemExit(1)
