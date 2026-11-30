@@ -186,6 +186,7 @@ export type BridgeCardView = {
   cardType: BridgeCardType
   status: 'Idle' | 'Source/TX' | 'Relay'
   lastCaller: string
+  talkerLocations?: Record<string, string>
   warning: string
   healthSeverity: 'warning' | 'unhealthy' | 'offline' | null
   healthIssues: string[]
@@ -618,6 +619,7 @@ type BridgeEntry = {
   repair_available?: boolean
   caller?: string
   current_user?: string
+  talker_locations?: Record<string, string>
   last_user?: string
   last_source_user?: string
   last_source_epoch?: number
@@ -1620,7 +1622,7 @@ function bridgeTalkerEntry(
     node: bridgeTalkerNodeLabel(card),
     info: identity,
     description: bridgeTalkerDescription(card),
-    location: '',
+    location: String(card.talkerLocations?.[identity] || '').trim(),
     source: bridgeModeLabel(card.mode),
     duration: String(Math.max(0, Math.floor(Number(duration) || 0))),
     eventEpoch: Math.max(0, Number(eventEpoch) || 0),
@@ -1899,6 +1901,7 @@ export async function fetchBridgeCards(
       cardType,
       status,
       lastCaller: resolveBridgeLastCaller(entry, status, config),
+      talkerLocations: entry?.talker_locations,
       warning: entry?.warning || '-',
       healthSeverity: entry?.health_severity || null,
       healthIssues: Array.isArray(entry?.health_issues)

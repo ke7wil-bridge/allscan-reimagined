@@ -437,6 +437,7 @@ try {
   const dmrTalkers = bridgeTalkerFeed([{
     id: 'dmr', mode: 'dmr', node: '1883', title: 'DMR Bridge', cardType: 'standard',
     status: 'Source/TX', lastCaller: 'KB2MPX', warning: '-', healthSeverity: null,
+    talkerLocations: { KB2MPX: 'Example City, AZ' },
     healthIssues: [], currentTg: '91', currentDestination: '91',
     currentDestinationLabel: 'Talkgroup 91', controlLinked: true, digitalLinked: true,
     allstarLinked: true, detailTitle: 'Connected Clients', detailRows: [], detailCount: 0,
@@ -449,6 +450,7 @@ try {
   assert(
     dmrTalkers.currentTalker?.info === 'KB2MPX'
       && dmrTalkers.currentTalker?.source === 'DMR'
+      && dmrTalkers.currentTalker?.location === 'Example City, AZ'
       && dmrTalkers.currentTalker?.node === '1883'
       && dmrTalkers.currentTalker?.description === 'Talkgroup 91',
     'bridge-only DMR caller was not promoted into the main Talkers feed',
