@@ -16,6 +16,7 @@ import runpy
 import socket
 import ssl
 import struct
+import sys
 import tempfile
 import time
 
@@ -26,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 transport = runpy.run_path(str(HERE / "asr-zello-channel-transport-lab.py"))
 usrp = runpy.run_path(str(HERE / "asr-zello-usrp-adapter.py"))
 CHANNEL = transport["CHANNEL"]
+ns = runpy.run_path(str(HERE / "asr-zello-namespace-transport.py"))
 Stage = runpy.run_path(str(HERE / "asr-zello-dashboard-stage.py"))["Stage"]
 EXECUTABLE = "/opt/asl-zello-bridge/venv/bin/asl-zello-bridge"
 
@@ -70,7 +72,7 @@ class Opus:
         self.lib.opus_decoder_destroy(self.decoder)
 
 
-async def main():
+async def main(split=False):
     transport["assert_isolated"]()
     opus = Opus()
     pcm = struct.pack("<160h", *[round(5000*math.sin(2*math.pi*440*i/8000))
@@ -82,6 +84,10 @@ async def main():
     relay = None
     pump_task = None
     runner = None
+    boundary = None
+    if split:
+        assert not Path("/var/run/docker.sock").exists()
+        Path("/own/namespace").write_text(os.readlink("/proc/self/ns/net"))
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         pem, key = transport["cert"](root, "fixture", "zello.io")
@@ -99,7 +105,7 @@ async def main():
             try:
                 state = json.loads(health.read_text())
                 return (state.get("channelReady") is True
-                        and 0 <= time.time() - state["epoch"] < 4)
+                        and 0 <= time.time() - state["sampleEpoch"] < .75)
             except (OSError, ValueError, KeyError):
                 return False
 
@@ -148,7 +154,7 @@ async def main():
             return proc
 
         try:
-            proxy = await launch("/opt/asl-zello-bridge/venv/bin/python",
+            proxy = await launch(sys.executable,
                 str(HERE / "asr-zello-channel-proxy.py"), "--channel", CHANNEL,
                 "--policy-dir", str(policy), "--diagnostics-dir", str(diag),
                 "--isolated-loopback", env=dict(os.environ, SSL_CERT_FILE=str(pem)))
@@ -159,8 +165,22 @@ async def main():
             asl.setblocking(False)
             a = usrp["connected_socket"](("127.0.0.1", 34001), asl.getsockname())
             sockets.append(a)
-            z = usrp["connected_socket"](("127.0.0.1", 34002), ("127.0.0.1", 34003))
-            sockets.append(z)
+            if split:
+                z = ns["bind_datagram"]("/own/media.sock")
+                sockets.append(z)
+                os.chmod("/own/media.sock", 0o660)
+                boundary = await ns["unix_to_loopback"]("/own/control.sock", 18765)
+                for _ in range(400):
+                    if Path("/peer/media.sock").exists() and Path("/peer/namespace").exists():
+                        break
+                    await asyncio.sleep(.025)
+                else:
+                    raise AssertionError("runtime namespace did not start")
+                assert Path("/peer/namespace").read_text() != Path("/own/namespace").read_text()
+                ns["connect_datagram"](z, "/peer/media.sock")
+            else:
+                z = usrp["connected_socket"](("127.0.0.1", 34002), ("127.0.0.1", 34003))
+                sockets.append(z)
             relay = usrp["Relay"](a, z, is_ready, inbound_db=2.5, outbound_db=-1.5)
 
             async def pump():
@@ -182,14 +202,16 @@ async def main():
                     await asyncio.sleep(.005)
 
             pump_task = asyncio.create_task(pump())
-            bridge = await launch(EXECUTABLE, env=dict(os.environ,
-                USRP_BIND="127.0.0.1", USRP_HOST="127.0.0.1",
-                USRP_RXPORT="34003", USRP_TXPORT="34002",
-                USRP_GAIN_RX_DB="0", USRP_GAIN_TX_DB="0",
-                ZELLO_WS_ENDPOINT="ws://127.0.0.1:18765/ws",
-                ZELLO_CHANNEL=CHANNEL, ZELLO_USERNAME="fixture-user",
-                ZELLO_PASSWORD="fixture-only", ZELLO_PRIVATE_KEY=str(key),
-                ZELLO_ISSUER="fixture-only", LOG_LEVEL="WARNING"))
+            bridge = None
+            if not split:
+                bridge = await launch(EXECUTABLE, env=dict(os.environ,
+                    USRP_BIND="127.0.0.1", USRP_HOST="127.0.0.1",
+                    USRP_RXPORT="34003", USRP_TXPORT="34002",
+                    USRP_GAIN_RX_DB="0", USRP_GAIN_TX_DB="0",
+                    ZELLO_WS_ENDPOINT="ws://127.0.0.1:18765/ws",
+                    ZELLO_CHANNEL=CHANNEL, ZELLO_USERNAME="fixture-user",
+                    ZELLO_PASSWORD="fixture-only", ZELLO_PRIVATE_KEY=str(key),
+                    ZELLO_ISSUER="fixture-only", LOG_LEVEL="WARNING"))
             await asyncio.wait_for(ready.wait(), 10)
             remote = await asyncio.wait_for(incoming.get(), 2)
             for _ in range(60):
@@ -198,7 +220,7 @@ async def main():
                 await asyncio.sleep(.05)
             else:
                 raise AssertionError("no fresh authenticated channel health")
-            assert bridge.returncode is None
+            assert split or bridge.returncode is None
             print("unchanged external runtime startup and authentication: PASS", flush=True)
 
             async def collect_pcm():
@@ -307,7 +329,63 @@ async def main():
                 if not sender.done():
                     sender.cancel()
                     await asyncio.gather(sender, return_exceptions=True)
+            if split:
+                # Kill the actual external process; the peer restarts it in
+                # place. Require fresh authenticated session, no retained PTT.
+                prior = json.loads(health.read_text())["session"]
+                await remote.send_json({"command": "on_stream_start", "channel": CHANNEL,
+                    "stream_id": 45, "from": "INTERRUPTED", "type": "audio", "codec": "opus",
+                    "codec_header": codec, "packet_duration": 20})
+                for packet in range(10):
+                    await remote.send_bytes(struct.pack("!BII", 1, 45, packet) + opus.encode(pcm))
+                    await asyncio.sleep(.02)
+                assert usrp["parse_voice"](await asyncio.wait_for(loop.sock_recv(asl, 2048), 3))[0]
+                assert relay.inbound.keyed
+                crash_start = time.monotonic()
+                Path("/own/restart").touch()
+                while True:
+                    frame = await asyncio.wait_for(loop.sock_recv(asl, 2048), 2)
+                    if not usrp["parse_voice"](frame)[0]:
+                        break
+                    assert time.monotonic() - crash_start < 2
+                assert time.monotonic() - crash_start < 1.5
+                print("active-stream crash: ASL-side watchdog EOT PASS", flush=True)
+                for _ in range(200):
+                    try:
+                        state = json.loads(health.read_text())
+                    except (OSError, ValueError):
+                        state = {}
+                    if not state.get("channelReady"):
+                        break
+                    await asyncio.sleep(.025)
+                else:
+                    raise AssertionError("old channel readiness retained")
+                remote = await asyncio.wait_for(incoming.get(), 15)
+                for _ in range(200):
+                    state = json.loads(health.read_text())
+                    if is_ready() and state["session"] != prior:
+                        break
+                    await asyncio.sleep(.025)
+                else:
+                    raise AssertionError("fresh authenticated session missing")
+                assert Path("/peer/restarted").exists()
+                assert not relay.inbound.keyed and not relay.outbound.keyed
+                receive = asyncio.create_task(collect_pcm())
+                await remote.send_json({"command": "on_stream_start", "channel": CHANNEL,
+                    "stream_id": 44, "from": "RECOVERED", "type": "audio", "codec": "opus",
+                    "codec_header": codec, "packet_duration": 20})
+                for packet in range(35):
+                    await remote.send_bytes(struct.pack("!BII", 1, 44, packet) + opus.encode(pcm))
+                    await asyncio.sleep(.02)
+                await remote.send_json({"command": "on_stream_stop", "stream_id": 44})
+                frames, end = await receive
+                assert len(frames) >= 20 and end
+                Path("/own/done").touch()
+                print("separate namespace: actual external process crash/restart, fresh auth and recovered PCM PASS", flush=True)
         finally:
+            if boundary:
+                boundary.close()
+                await boundary.wait_closed()
             if pump_task:
                 pump_task.cancel()
                 await asyncio.gather(pump_task, return_exceptions=True)
@@ -330,4 +408,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(split="--split" in sys.argv[1:]))
