@@ -776,6 +776,47 @@ def test_authoritative_client_rosters() -> None:
         assert "dmr" not in status.authoritative_client_snapshots(config, now, path)
 
 
+def test_docker_host_roster_transitions() -> None:
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    now = int(time.time())
+    modes = ("dmr", "ysf", "p25", "nxdn", "m17")
+    config = {"node":"123456", "bridges":[{"id":mode+"_card", "mode":mode, "node":str(1001+i), "cardType":"standard"} for i,mode in enumerate(modes)]}
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        real_lstat = Path.lstat
+        def fixture_lstat(path):
+            st = real_lstat(path)
+            if path == root:
+                return SimpleNamespace(st_mode=st.st_mode, st_uid=0)
+            return st
+        original = status._safe_json
+        def fixture_read(path, **kwargs):
+            kwargs.pop("required_uid", None)
+            return original(path, **kwargs)
+        def write(mode, names, epoch):
+            path = root / (mode+"_card.json")
+            path.write_text(json.dumps({"schema":1,"bridgeId":mode+"_card","mode":mode,"updatedEpoch":epoch,"clients":[{"callsign":n,"connected":True} for n in names]}))
+            path.chmod(0o644)
+        states = {}
+        with patch.object(Path,"lstat",fixture_lstat), patch.object(status,"_safe_json",side_effect=fixture_read):
+            for mode in modes: write(mode,["N0CALL"],now)
+            snapshots=status.host_client_snapshots(config,now,root)
+            assert len(snapshots)==5
+            first=status.standard_live_payload(config,states,[],now,client_snapshots=snapshots,client_snapshot_source="host",health_snapshot={})
+            assert all(not row["client_events"] for row in first["bridges"].values())
+            for mode in modes: write(mode,["W1ABC","KF0WSS"],now+1)
+            second=status.standard_live_payload(config,states,[],now+1,client_snapshots=status.host_client_snapshots(config,now+1,root),client_snapshot_source="host",health_snapshot={})
+            for row in second["bridges"].values():
+                assert {(e["callsign"],e["event"]) for e in row["client_events"]}=={("N0CALL","disconnect"),("W1ABC","connect")}
+            assert status.host_client_snapshots(config,now+90,root)=={}
+            (root/"dmr_card.json").chmod(0o666)
+            assert "dmr_card" not in status.host_client_snapshots(config,now+1,root)
+            third=status.standard_live_payload(config,states,[],now+2,client_snapshots={},client_snapshot_source="host",health_snapshot={})
+            assert all(len(row["client_events"])==2 for row in third["bridges"].values())
+        state=status.initial_activity_state(); status.reconcile_client_snapshot(state,["N0CALL"],now,"native"); status.reconcile_client_snapshot(state,["W1ABC"],now+1,"host"); assert not state["client_events"]
+
+
 def test_client_snapshot_restart_baseline() -> None:
     now = 1_800_000_000
     config = {"node": "123456", "bridges": [
@@ -1032,6 +1073,7 @@ def main() -> None:
     test_standard_net_log_isolation()
     test_client_snapshot_evidence()
     test_authoritative_client_rosters()
+    test_docker_host_roster_transitions()
     test_client_snapshot_restart_baseline()
     test_asrplus_recent_activity_parity()
     test_client_event_retention()

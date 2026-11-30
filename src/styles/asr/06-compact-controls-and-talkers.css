@@ -804,7 +804,7 @@ html[data-asr-mode="light"] .allscan-bridge-grid .allscan-bridge-card .allscan-s
   margin-block: 3px 5px;
 }
 .allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle {
-  grid-template-columns: max-content var(--asr-bridge-activity-count-width) var(--asr-bridge-activity-chevron-width);
+  grid-template-columns: minmax(0, 17ch) var(--asr-bridge-activity-count-width) var(--asr-bridge-activity-chevron-width);
   justify-content: center;
   transform: none !important;
 }
