@@ -488,6 +488,10 @@ for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py a
   [ -f "$MASTER_DIR/scripts/$setup_script" ] && \
     install -o root -g root -m 755 "$MASTER_DIR/scripts/$setup_script" "/usr/local/libexec/allscan-reimagined/$setup_script"
 done
+# Zello setup imports its session patch from the helper's own directory (#372).
+# Keep the existing sbin entry point and install the matching sibling too.
+install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-zello-session-patch.py" \
+  /usr/local/libexec/allscan-reimagined/asr-zello-session-patch.py
 # Running DMR admin adapters keep the code they started with, so an upgrade
 # that changes the adapter must refresh every installed copy and restart the
 # services using it; otherwise the dashboard keeps reading the old capability
