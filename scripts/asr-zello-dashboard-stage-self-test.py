@@ -10,7 +10,13 @@ Stage = runpy.run_path(str(Path(__file__).with_name("asr-zello-dashboard-stage.p
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     t = [1000.0]
-    stage = Stage(root, wall=lambda: t[0])
+    private = root / "private"
+    private.mkdir(mode=0o700)
+    public = root / "dashboard"
+    public.mkdir(mode=0o750)
+    public.chmod(0o2750)
+    root = private
+    stage = Stage(root, wall=lambda: t[0], publish_directory=public)
     def snapshot(name="ALICE", stream=1, generation=1, **extra):
         return {"session": "one", "sampleEpoch": t[0], "channelReady": True,
                 "policyValid": True, "ambiguous": False,
@@ -29,6 +35,14 @@ with tempfile.TemporaryDirectory() as temp:
     send(snapshot(), meter("inbound"), True)
     assert get("zello-talkers.json")["current_user"] == "ALICE"
     assert get("audio-meter.json")["inboundAudioPeak"] == 200
+    published = public / "external-dashboard.json"
+    data = json.loads(published.read_text())
+    assert stat.S_IMODE(published.stat().st_mode) == 0o640
+    assert published.stat().st_gid == public.stat().st_gid
+    assert data["talkers"]["current_user"] == "ALICE"
+    assert data["pcm"]["inboundAudioPeak"] == 200
+    assert set(data) == {"schema", "sampleEpoch", "status", "talkers", "relay", "pcm"}
+    assert list(public.iterdir()) == [published]
     t[0] += .1
     send(snapshot("BOB", 2, 2), meter("inbound"), True)
     assert not get("zello-talkers.json")["active"]
@@ -63,7 +77,8 @@ with tempfile.TemporaryDirectory() as temp:
     # Restart during a transmission: completed events survive, active state
     # and unfinished activity do not. No synthetic EOT/activity on restart.
     assert stat.S_IMODE((root / "history.json").stat().st_mode) == 0o600
-    stage = Stage(root, wall=lambda: t[0])
+    stage = Stage(root, wall=lambda: t[0], publish_directory=public)
+    assert not json.loads(published.read_text())["status"]["channelReady"]
     talkers = get("zello-talkers.json")
     assert not talkers["active"] and not talkers["current_user"]
     assert talkers["last_user"] == "BOB"
@@ -93,4 +108,11 @@ with tempfile.TemporaryDirectory() as temp:
     stage = Stage(root, wall=lambda: t[0])
     assert not history.is_symlink() and target.read_text() == "must not read or overwrite"
     assert not get("zello-talkers.json")["tx_events"]
-print("ASR Zello staged dashboard feed freshness, PCM correlation and durable history: PASS")
+    public.chmod(0o2770)
+    try:
+        Stage(root, wall=lambda: t[0], publish_directory=public)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("writable reader directory accepted")
+print("ASR Zello staged dashboard feed freshness, PCM correlation, durable history and group-read publication: PASS")

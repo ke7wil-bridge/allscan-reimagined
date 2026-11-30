@@ -21,12 +21,23 @@ def number(x):
 
 
 class Stage:
-    def __init__(self, directory, wall=time.time):
+    def __init__(self, directory, wall=time.time, *, publish_directory=None):
         self.path = Path(directory).absolute()
         info = self.path.lstat()
         if (self.path.resolve() != self.path or not stat.S_ISDIR(info.st_mode)
                 or info.st_uid != os.geteuid() or info.st_mode & 0o077):
             raise ValueError("stage requires a private owned directory")
+        self.publish_directory = None
+        if publish_directory is not None:
+            publish = Path(publish_directory).absolute()
+            info = publish.lstat()
+            if (publish.resolve() != publish or not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o027
+                    or not info.st_mode & stat.S_ISGID):
+                raise ValueError("publication requires owned setgid directory, group read only")
+            if publish == self.path or self.path in publish.parents:
+                raise ValueError("publication must be separate from private history")
+            self.publish_directory = publish
         self.wall = wall
         self.recent = {}
         self.events = []
@@ -89,15 +100,18 @@ class Stage:
     def fresh(self, value, now, max_age):
         return number(value) and 0 <= now-value < max_age
 
-    def atomic(self, name, data, *, durable=False):
-        fd, tmp = tempfile.mkstemp(prefix=".stage-", dir=self.path)
+    def atomic(self, name, data, *, durable=False, public=False):
+        directory = self.publish_directory if public else self.path
+        fd, tmp = tempfile.mkstemp(prefix=".stage-", dir=directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, separators=(",", ":"), allow_nan=False)
+                if public:
+                    os.fchmod(f.fileno(), 0o640)
                 if durable:
                     f.flush()
                     os.fsync(f.fileno())
-            os.replace(tmp, self.path / name)
+            os.replace(tmp, directory / name)
             if durable:
                 fd_dir = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY)
                 try:
@@ -187,10 +201,17 @@ class Stage:
                 value = pcm.get(direction+"Audio"+kind)
                 levels[direction+"Audio"+kind] = min(32768, max(0, value)) if valid and number(value) else 0
             levels[direction+"AudioEpoch"] = epoch if valid else 0
-        self.atomic("status.json", {"epoch": int(now), "state": "online" if ready else "unknown",
-                                    "channelReady": ready})
-        self.atomic("zello-talkers.json", {"active": self.active is not None,
-                    "current_user": self.active or "", "last_user": self.last_user,
-                    "recent_users": rows, "tx_events": self.events})
-        self.atomic("zello-relay.json", {"active": relay, "updated_epoch_ms": self.last_relay_ms})
+        status = {"epoch": int(now), "state": "online" if ready else "unknown",
+                  "channelReady": ready}
+        talkers = {"active": self.active is not None,
+                   "current_user": self.active or "", "last_user": self.last_user,
+                   "recent_users": rows, "tx_events": self.events}
+        relay_state = {"active": relay, "updated_epoch_ms": self.last_relay_ms}
+        self.atomic("status.json", status)
+        self.atomic("zello-talkers.json", talkers)
+        self.atomic("zello-relay.json", relay_state)
         self.atomic("audio-meter.json", levels)
+        if self.publish_directory is not None:
+            self.atomic("external-dashboard.json", {"schema": 1, "sampleEpoch": now,
+                        "status": status, "talkers": talkers, "relay": relay_state,
+                        "pcm": levels}, public=True)

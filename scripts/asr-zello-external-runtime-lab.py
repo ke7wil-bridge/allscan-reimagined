@@ -98,7 +98,10 @@ async def main(split=False):
         health = diag / "proxy-diagnostic.json"
         staged = root / "stage"
         staged.mkdir(mode=0o700)
-        stage = Stage(staged)
+        published = root / 'dashboard'
+        published.mkdir(mode=0o750)
+        published.chmod(0o2750)
+        stage = Stage(staged, publish_directory=published)
         seen = {"inbound": False, "outbound": False, "talker": False, "relay": False}
 
         def is_ready():
@@ -318,9 +321,14 @@ async def main(split=False):
                 assert not json.loads((staged / "zello-relay.json").read_text())["active"]
                 # Reopen the composer against the same private directory;
                 # completed activity must persist, with no retained live TX.
-                restored = Stage(staged)
+                restored = Stage(staged, publish_directory=published)
                 history = json.loads((staged / "zello-talkers.json").read_text())
                 assert history["tx_events"] == talkers["tx_events"]
+                published_state = json.loads((published / "external-dashboard.json").read_text())
+                assert published_state["talkers"] == history
+                assert not published_state["status"]["channelReady"]
+                assert not published_state["relay"]["active"]
+                assert (published / "external-dashboard.json").stat().st_mode & 0o777 == 0o640
                 assert not history["active"] and not restored.was_relay
                 assert not json.loads((staged / "status.json").read_text())["channelReady"]
                 stage = restored

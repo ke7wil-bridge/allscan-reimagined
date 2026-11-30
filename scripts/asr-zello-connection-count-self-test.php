@@ -21,7 +21,7 @@ function asr_next_mode_statuses() { return ['live'=>[], 'controls'=>[]]; }
 // installed helpers, Asterisk, and the Docker broker.
 function asr_standard_link_control_available(): bool { return false; }
 function asr_runtime_config() { return ['bridges'=>[
-    ['id'=>'zello','mode'=>'zello','node'=>'1006','cardType'=>'standard','manualDisconnect'=>true],
+    ['id'=>'zello','mode'=>'zello','node'=>'1006','cardType'=>'standard','manualDisconnect'=>true,'zelloRuntimeProfile'=>$GLOBALS['profile'] ?? ''],
     ['id'=>'ysf','mode'=>'ysf','node'=>'1002','cardType'=>'standard'],
     ['id'=>'ysf_net','mode'=>'ysf','node'=>'1999','cardType'=>'ysf_net'],
 ]]; }
@@ -30,13 +30,19 @@ function asrPublicBridgeLiveStatuses($bridge, $config) { return $bridge; }
 function asrPublicBridgeControls($controls) { return $controls; }
 function asr_dmr_net_control_statuses() { return []; }
 function asr_ysf_net_control_statuses() { return []; }
-function asr_secure_service_runtime_json($path, $directory) { return null; }
+function asr_secure_service_runtime_json($path, $directory) {
+    if ($path === '/opt/allscan-reimagined-bridges/zello/dashboard/external-dashboard.json')
+        return $GLOBALS['external'] ?? null;
+    return null;
+}
 function asr_zello_connection_evidence($runtime, $now) { return true; }
 function asr_bridge_mode($row) { return $row['mode'] ?? $row['id']; }
 function asr_tgif_node_status() { return []; }
 function asrClientIdentityKeys($row) { return isset($row['name']) ? ['name:' . strtolower($row['name'])] : []; }
-load_api_range($api, 'asr_decode_json_payload', 'asr_bridge_clients_payload');
+load_api_range($api, 'asr_decode_json_payload', 'asr_extract_callsign');
 load_api_range($api, 'asr_bridge_status_payload', 'asr_fast_standard_activity_payload');
+load_api_range($api, 'asr_zello_fast_relay_payload', 'asr_valid_ysf_net_config');
+load_api_range($api, 'asr_pcm_audio_meter', 'asr_bridge_audio_pcm');
 try {
     $now = time();
     $old = ['name'=>'N0OLD','last_seen_epoch'=>$now-115200];
@@ -60,5 +66,33 @@ try {
     check($payload['clientCounts']['zello'] === 0 && count($payload['clients']['zello']) === 2, 'fresh talkers must remain history, not connected users');
     check($payload['clients']['zello'] === $payload['bridge']['zello']['recent_users'] && $payload['clientMeta']['zello']['kind'] === 'recent', 'history provenance or card rows differ');
     check($payload['bridge']['zello']['online'] === true && $payload['clientCounts']['ysf'] === 1, 'online state or other bridge count changed');
-    echo "Zello connected-count API regression: PASS\n";
+    // Opt-in external profile must not accept legacy fallback, even if newer.
+    $GLOBALS['profile'] = 'external-isolated-v1';
+    file_put_contents($dir.'/zello-relay.json', json_encode(['active'=>true,'updated_epoch_ms'=>(int)(microtime(true)*1000)]));
+    $payload = asr_bridge_status_payload();
+    check($payload['bridge']['zello']['online'] === null && !$payload['bridge']['zello']['active'], 'missing secure feed not fail-closed');
+    check($payload['clients']['zello'] === [] && !$payload['bridge']['zello']['tx_events'], 'legacy history leaked into external profile');
+    check(!asr_zello_fast_relay_payload()['active'], 'legacy fast relay leaked');
+    check(asr_bridge_clients_payload()['zello'] === [], 'legacy clients endpoint leaked');
+    $sample = microtime(true);
+    $GLOBALS['external'] = ['schema'=>1, 'sampleEpoch'=>$sample,
+        'status'=>['channelReady'=>true], 'talkers'=>['active'=>true,'current_user'=>'N0FIXTURE',
+            'last_user'=>'N0FIXTURE','recent_users'=>[['name'=>'N0FIXTURE','last_tx_epoch'=>$now]],'tx_events'=>[]],
+        'relay'=>['active'=>false,'updated_epoch_ms'=>(int)($sample*1000)],
+        'pcm'=>['inboundAudioEpoch'=>$sample,'inboundAudioPeak'=>16384,'inboundAudioRms'=>8192]];
+    $payload=asr_bridge_status_payload();
+    check($payload['bridge']['zello']['role']==='source' && $payload['bridge']['zello']['current_user']==='N0FIXTURE', 'external incoming talker missing');
+    check($payload['bridge']['zello']['audio_meter']['inboundpeak']===.5 && $payload['clientCounts']['zello']===0, 'external PCM or count wrong');
+    check(count(asr_bridge_clients_payload()['zello']) === 1, 'external clients endpoint missing recent talker');
+    $GLOBALS['external']['talkers']['active']=false;
+    $GLOBALS['external']['relay']['active']=true;
+    $payload=asr_bridge_status_payload();
+    check($payload['bridge']['zello']['role']==='relay' && asr_zello_fast_relay_payload()['active'], 'external relay missing');
+    $GLOBALS['external']['sampleEpoch']=$sample-2;
+    $payload=asr_bridge_status_payload();
+    check($payload['bridge']['zello']['online']===null && !$payload['bridge']['zello']['active'], 'stale external evidence accepted');
+    check(!asr_zello_fast_relay_payload()['active'], 'stale fast relay accepted');
+    $GLOBALS['external']['sampleEpoch']=$sample+60;
+    check(asr_zello_external_dashboard()===null, 'future external sample accepted');
+    echo "Zello connected-count and external dashboard API regression: PASS\n";
 } finally { foreach (glob($dir.'/*') as $file) unlink($file); rmdir($dir); }
