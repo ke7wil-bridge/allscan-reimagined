@@ -286,6 +286,33 @@ def manually_held_nodes(config: dict) -> set[str]:
     }
 
 
+def m17_transport_ready(target: dict, now: float | None = None,
+                        runtime: Path = Path("/run/allscan-reimagined-m17")) -> bool:
+    """The managed connector owns its handshake; generic recovery must not race it."""
+    if not target.get("managedM17"):
+        return True
+    identity = str(target.get("id", ""))
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", identity):
+        return False
+    try:
+        info = runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+        fd = os.open(runtime / (identity + ".state.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 65536:
+                return False
+            state = json.loads(handle.read(65537))
+        epoch = float(time.time() if now is None else now)
+        updated = float(state.get("updatedEpoch", 0))
+        return (state.get("bridgeId") == identity and 0 <= epoch - updated <= 5
+                and state.get("linkState") == "linked" and state.get("digitalLinked") is True
+                and state.get("allstarLinked") is True and state.get("audioReady") is True)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def configured_targets(config: dict, quiesced_nodes: set[str] | None = None) -> tuple[str, list[dict], list[dict]]:
     quiesced_nodes = quiesced_nodes or set()
     main_node = str(config.get("node", "")).strip()
@@ -307,10 +334,10 @@ def configured_targets(config: dict, quiesced_nodes: set[str] | None = None) -> 
         node = str(bridge.get("node", "")).strip()
         if not NODE_RE.fullmatch(node) or node == main_node or node in quiesced_nodes or node in held:
             continue
-        targets.append({
-            "id": bridge_id or "bridge",
-            "node": node,
-        })
+        target = {"id": bridge_id or "bridge", "node": node}
+        if bridge.get("mode") == "m17" and bridge.get("backendMode") == "managed":
+            target["managedM17"] = True
+        targets.append(target)
     required_links: list[dict] = []
     seen = {main_node, *(target["node"] for target in targets)}
     rows = config.get("requiredAllStarLinks", [])
@@ -515,6 +542,9 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
         node = str(target["node"])
         if node not in local_nodes:
             unavailable.append(node)
+            continue
+        if node not in established and not m17_transport_ready(target, now):
+            backing_off.append(node)
             continue
         if clear_bridge_autopatch(node, runner):
             autopatch_cleared.append(node)
@@ -876,6 +906,30 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
     assert ("rpt", "cmd", "1205", "ilink", "3", "600000") in calls
     backed_off = recover_once(plan, runner, lambda _: None, retry, 1015)
     assert backed_off["backingOff"] == ["578990"] and "578990" not in backed_off["failed"]
+
+    # Managed M17 requires a fresh, trusted combined connector state before
+    # generic native recovery can touch its doorway. Missing state is pending.
+    m17_target = {"id": "qa_m17", "node": "1205", "managedM17": True}
+    with tempfile.TemporaryDirectory(prefix="asr-m17-ready-") as temporary:
+        runtime = Path(temporary)
+        state_path = runtime / "qa_m17.state.json"
+        assert not m17_transport_ready(m17_target, 1000, runtime)
+        state = {"bridgeId":"qa_m17", "updatedEpoch":999, "linkState":"connecting",
+                 "digitalLinked":False, "allstarLinked":False, "audioReady":True}
+        state_path.write_text(json.dumps(state)); state_path.chmod(0o644)
+        assert not m17_transport_ready(m17_target, 1000, runtime)
+        state.update(linkState="linked", digitalLinked=True, allstarLinked=True)
+        state_path.write_text(json.dumps(state))
+        assert m17_transport_ready(m17_target, 1000, runtime) == (os.geteuid() == 0)
+        assert not m17_transport_ready(m17_target, 1010, runtime)
+        state_path.chmod(0o666)
+        assert not m17_transport_ready(m17_target, 1000, runtime)
+    connected.discard("1205"); calls.clear()
+    from unittest.mock import patch
+    with patch(__name__ + '.m17_transport_ready', return_value=False):
+        result = recover_once({**plan, "fallback":[m17_target], "requiredLinks":[]}, runner, lambda _:None)
+        assert result["backingOff"] == ["1205"] and not result["reconnected"]
+        assert not any(cmd[:2] == ("rpt","cmd") for cmd in calls)
 
     unavailable_plan = {**plan, "fallback": [{"id": "p25", "node": "1299"}],
                         "requiredLinks": []}

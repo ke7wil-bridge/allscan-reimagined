@@ -106,6 +106,28 @@ def recovery_units(profile) -> list[str]:
     )]
 
 
+def m17_in_current_namespace(unit: str, container_pid: int, *, execute=subprocess.run,
+                             proc_root: Path = Path("/proc")) -> bool:
+    """Avoid restarting a connector that already joined the new namespace.
+
+    On cold boot systemd may launch M17 before the recovery timer runs.
+    A previous container identity alone does not prove this process is stale.
+    Unknown or disappearing process evidence retains normal recovery behavior.
+    """
+    if not re.fullmatch(r"allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}\.service", unit):
+        return False
+    try:
+        result = execute(["/usr/bin/systemctl", "show", unit, "-p", "MainPID", "--value"],
+                         capture_output=True, text=True, timeout=3, check=False)
+        pid = int(result.stdout.strip())
+        if result.returncode or pid < 2 or container_pid < 2:
+            return False
+        return os.path.samestat((proc_root / str(pid) / "ns/net").stat(),
+                               (proc_root / str(container_pid) / "ns/net").stat())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
 def container_identity(name: str) -> dict:
     result = subprocess.run(
         ["/usr/bin/docker", "inspect", "--format", "{{json .State}}", name],
@@ -145,6 +167,8 @@ def main() -> int:
     changed = bool(previous and previous != current)
     if args.restart_owned or changed:
         units = recovery_units(profile)
+        if changed and not args.restart_owned:
+            units = [unit for unit in units if not m17_in_current_namespace(unit, current["pid"])]
         if units:
             # Submit one transaction so dependency restarts are coalesced.
             subprocess.run(["/usr/bin/systemctl", "try-restart", *units], check=True)
