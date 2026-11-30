@@ -144,8 +144,10 @@ def main() -> int:
         previous = None
     changed = bool(previous and previous != current)
     if args.restart_owned or changed:
-        for unit in recovery_units(profile):
-            subprocess.run(["/usr/bin/systemctl", "try-restart", unit], check=True)
+        units = recovery_units(profile)
+        if units:
+            # Submit one transaction so dependency restarts are coalesced.
+            subprocess.run(["/usr/bin/systemctl", "try-restart", *units], check=True)
     atomic_json(STATE, current)
     # Explicit host installation/reapply may already own the update lock.
     # The ordinary timer handles links after that transaction completes.

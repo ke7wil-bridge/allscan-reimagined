@@ -45,6 +45,7 @@ HOST_FILES = (
     "asr-dmr-standalone-admin-adapter.py",
 )
 CONTROL_FILES = (
+    "asr-bridge-control.py",
     "asr-managed-dmr-net-control.py", "asr-ysf-bridge-control.py",
     "asr-p25-bridge-control.py", "asr-nxdn-bridge-control.py",
     "asr-m17-bridge-control.py", "asr-m17-usrp-connector.py",
@@ -380,6 +381,39 @@ def normalize_managed_m17_bind_address(profile) -> None:
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def dmr_net_watcher_unit(profile) -> str:
+    # Watch the direct DVSwitch logs on the host.  The old URF-specific log
+    # bind cannot survive URF retirement and must never be reconstructed.
+    return f"""[Unit]
+Description=ASR DMR Net Bridge live status
+After=network.target
+RequiresMountsFor={profile.asr_config} /var/log/mmdvm
+ConditionPathExists={profile.asr_config}/config.json
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/allscan-reimagined-bridge-control --watch-status
+Restart=on-failure
+RestartSec=3s
+Nice=10
+MemoryMax=64M
+TasksMax=16
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+RuntimeDirectory=allscan-reimagined-bridge-control
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+BindReadOnlyPaths={profile.asr_config}:/etc/allscan-reimagined
+ReadWritePaths=/run/allscan-reimagined-bridge-control
+
+[Install]
+WantedBy=multi-user.target
+"""
 
 
 def install(profile, *, preserve_bridge_runtime: bool = False) -> None:
@@ -763,6 +797,8 @@ ReadWritePaths={run_dir} /var/log/allscan-reimagined
 [Install]
 WantedBy=multi-user.target
 """, 0o644)
+    atomic(Path("/etc/systemd/system/allscan-reimagined-dmr-net-live.service"),
+           dmr_net_watcher_unit(profile), 0o644)
     diagnostics = DEST / "asr-node-diagnostics.py"
     atomic(Path("/etc/systemd/system/allscan-reimagined-node-diagnostics.service"), f"""[Unit]
 Description=AllScan Reimagined node diagnostics flight recorder
@@ -805,7 +841,7 @@ WantedBy=timers.target
     subprocess.run(["systemctl", "enable", "allscan-reimagined-m17-hosts-update.timer"], check=True)
     subprocess.run(["systemctl", "restart", "allscan-reimagined-m17-hosts-update.timer"], check=True)
     if not preserve_bridge_runtime:
-        for mode in ("ysf", "p25", "nxdn"):
+        for mode in ("dmr", "ysf", "p25", "nxdn"):
             unit = f"allscan-reimagined-{mode}-net-live.service"
             subprocess.run(["systemctl", "enable", unit], check=True)
             subprocess.run(["systemctl", "restart", unit], check=True)

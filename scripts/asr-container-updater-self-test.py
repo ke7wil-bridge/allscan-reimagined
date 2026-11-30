@@ -146,6 +146,8 @@ def main() -> int:
             source = (HERE / "asr-container-host-install.py").read_text()
             installer.write_text(source)
             assert up.release_inventory(stage) == inventory
+            installer.write_text(source.replace('    "asr-bridge-control.py",\n', ""))
+            assert set(up.release_inventory(stage)) == set(inventory) - {"asr-bridge-control.py"}
             installer.write_text(source.replace("HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1", "HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2"))
             try:
                 up.release_inventory(stage)
