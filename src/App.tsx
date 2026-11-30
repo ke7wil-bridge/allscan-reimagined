@@ -23,6 +23,7 @@ import {
   bridgeCardShowsClientDetails,
   bridgeDashboardStatusLabel,
   bridgeTalkerFeed,
+  selectCurrentTalker,
   uniqueTalkerHistory,
   relativeBridgeTime,
   disconnectBridge,
@@ -962,8 +963,8 @@ function App({ config }: { config: RuntimeConfig }) {
     const isRelayEcho = (entry: TalkerFeedEntry | null) => Boolean(entry
       && String(entry.source || '').toUpperCase() === 'ALLSTAR'
       && relayEpochs.some((epoch) => Math.abs(epoch - entry.eventEpoch) <= 3))
-    const rawActiveCandidate = currentTalker || bridgeTalkers.currentTalker
-    const activeCandidate = isRelayEcho(rawActiveCandidate) ? null : rawActiveCandidate
+    const rawActiveCandidate = selectCurrentTalker(currentTalker, bridgeTalkers.currentTalker)
+    const activeCandidate = isRelayEcho(rawActiveCandidate) ? bridgeTalkers.currentTalker : rawActiveCandidate
     const active = activeCandidate && Math.max(activeCandidate.eventEpoch, activeCandidate.startedEpoch) >= cutoff
       ? activeCandidate
       : null

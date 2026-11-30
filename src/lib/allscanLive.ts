@@ -1649,6 +1649,17 @@ export function uniqueTalkerHistory(active: TalkerFeedEntry | null, history: Tal
   })
 }
 
+/** A confirmed digital source owns the transmission, not its AllStar relay. */
+export function selectCurrentTalker(allstar: TalkerFeedEntry | null, digital: TalkerFeedEntry | null) {
+  if (!digital) return allstar
+  if (!allstar) return digital
+  const source = String(allstar.source || '').trim().toUpperCase()
+  // The bridge feed contains only Source/TX, never outgoing relay rows.
+  // Do not let a transport-side sample displace a verified digital caller.
+  if (source === 'ALLSTAR' || source === '' || source === String(digital.source || '').toUpperCase()) return digital
+  return allstar
+}
+
 export function bridgeTalkerFeed(cards: BridgeCardView[]) {
   const active = cards
     .filter((card) => card.status === 'Source/TX')

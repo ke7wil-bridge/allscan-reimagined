@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import calendar
 import configparser
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import pwd
@@ -1098,12 +1099,9 @@ def service_status_invocation(unit: str) -> tuple[list[str], Any]:
         if os.geteuid() == 0:
             account = pwd.getpwnam("www-data")
 
-            def drop_to_web_user() -> None:
-                os.setgroups([])
-                os.setgid(account.pw_gid)
-                os.setuid(account.pw_uid)
-
-            drop_privileges = drop_to_web_user
+            # subprocess credential options are safe from a worker thread;
+            # preexec_fn is not safe in a multithreaded collector.
+            drop_privileges = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
     return command, drop_privileges
 
 
@@ -1132,7 +1130,7 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
             command, drop_privileges = service_status_invocation(unit)
             result = subprocess.run(
                 command, text=True, capture_output=True, timeout=3,
-                preexec_fn=drop_privileges,
+                **(drop_privileges or {}),
             )
         except (KeyError, OSError, subprocess.TimeoutExpired):
             issues.append(unit + " service status could not be checked.")
@@ -1328,6 +1326,7 @@ def standard_live_payload(
     m17_journal_lines: list[str] | None = None,
     client_snapshots: dict[str, list[str]] | None = None,
     dmr_session_activity: dict[str, Any] | None = None,
+    health_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     bridges = configured_standard_bridges(config)
     # Every configured card needs an Idle/health entry, even when multiple
@@ -1499,7 +1498,9 @@ def standard_live_payload(
             if str(bridge.get("mode", "")).lower() != "m17":
                 reconcile_keyed_source(state, keyed, now)
         cached = health_cache.get(bridge_id) if isinstance(health_cache.get(bridge_id), dict) else {}
-        if now - int(cached.get("epoch", 0) or 0) >= SERVICE_CHECK_INTERVAL:
+        if health_snapshot is not None:
+            cached = health_snapshot.get(bridge_id, {})
+        elif now - int(cached.get("epoch", 0) or 0) >= SERVICE_CHECK_INTERVAL:
             units, issues = bridge_service_health(config, bridge_id)
             cached = {"epoch": now, "units": units, "issues": issues}
             health_cache[bridge_id] = cached
@@ -1740,6 +1741,15 @@ def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]
     return result
 
 
+def collect_service_health(config: dict[str, Any]) -> dict[str, Any]:
+    snapshot = {}
+    for bridge in all_configured_standard_bridges(config):
+        bridge_id = str(bridge["id"])
+        units, issues = bridge_service_health(config, bridge_id)
+        snapshot[bridge_id] = {"epoch": int(time.time()), "units": units, "issues": issues}
+    return snapshot
+
+
 def watch_standard_status(
     config_path: Path = CONFIG_PATH,
     status_path: Path = STANDARD_STATUS_PATH,
@@ -1755,6 +1765,13 @@ def watch_standard_status(
     m17_journal_seen: set[str] = set()
     m17_journal_poll = 0
     states = restore_standard_states(status_path)
+    # Docker's host RPC can take seconds per full health sweep. Keep it
+    # off the live activity loop so short voice calls cannot disappear.
+    health_pool = ThreadPoolExecutor(max_workers=1) if Path("/.dockerenv").exists() and not once else None
+    health_future = None
+    health_config = None
+    health_snapshot: dict[str, Any] = {}
+    next_health = 0.0
     while True:
         # Settings intentionally maintains config.json as root:<web-group>
         # 0664. Its root ownership and single-link regular-file contract make
@@ -1765,6 +1782,18 @@ def watch_standard_status(
             forbidden_write_mask=0o002,
         ) or {}
         now = int(time.time())
+        if health_pool is not None:
+            if health_future is not None and health_future.done():
+                if health_config == config:
+                    health_snapshot = health_future.result()
+                health_future = None
+                next_health = time.monotonic() + SERVICE_CHECK_INTERVAL
+            if health_config != config:
+                health_snapshot = {}
+                next_health = 0.0
+            if health_future is None and time.monotonic() >= next_health:
+                health_config = config
+                health_future = health_pool.submit(collect_service_health, config)
         external_lines: list[str] = []
         sources = config.get("bridgeActivityLogs", {})
         configured = {str(b["id"]): b for b in all_configured_standard_bridges(config)}
@@ -1845,6 +1874,7 @@ def watch_standard_status(
             ),
             client_snapshots=authoritative_client_snapshots(config, now, client_roster_path),
             dmr_session_activity=tgif_session_activity(now),
+            health_snapshot=health_snapshot if health_pool is not None else None,
         ))
         if once:
             return
