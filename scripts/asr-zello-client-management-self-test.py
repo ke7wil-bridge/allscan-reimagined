@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -174,3 +176,8 @@ with tempfile.TemporaryDirectory(prefix="asr-zello-enforcement-self-test-") as r
           "Zello stream stop did not consume only the expired selected Kick")
 
 print("Zello client-management and runtime enforcement self-test: ok")
+
+# #376: independently authored public-API adapter and relay coverage.
+for external_test in ("asr-zello-channel-adapter-self-test.py",
+                      "asr-zello-channel-proxy-self-test.py"):
+    subprocess.run([sys.executable, str(ROOT / "scripts" / external_test)], check=True)

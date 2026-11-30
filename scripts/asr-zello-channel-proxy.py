@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Experimental ASR-owned WebSocket relay for an unchanged external bridge.
+
+Not enabled by installer. Local listener must be isolated in a private
+network namespace shared only with the bridge, never the host network.
+Upstream connection always uses verified TLS; no credentials are logged.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import ssl
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location(
+    "asr_zello_channel_adapter", HERE / "asr-zello-channel-adapter.py")
+adapter_module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = adapter_module
+spec.loader.exec_module(adapter_module)
+ChannelAdapter = adapter_module.ChannelAdapter
+
+RULE = re.compile(r"^[A-Z0-9][A-Z0-9_./-]{0,14}\*?$")
+EXACT = re.compile(r"^[A-Z0-9 @._#/+:-]{1,48}$")
+
+
+class Policy:
+    """Read existing ASR policies only; never rewrite or clear shared files."""
+    def __init__(self, directory: Path, clock=time.time):
+        self.directory, self.clock = directory, clock
+        self.rules = ()
+        self.exact = {}
+        self.kicks = {}
+        self.valid = False
+
+    def read(self, name, optional=False):
+        try:
+            with (self.directory / name).open("rb") as handle:
+                data = handle.read(1024 * 1024 + 1)
+        except FileNotFoundError:
+            if optional:
+                return None
+            raise
+        if len(data) > 1024 * 1024:
+            raise ValueError("policy size")
+        return data.decode("utf-8")
+
+    def records(self, file, key):
+        raw = self.read(file, optional=True)
+        if raw is None:
+            return {}
+        obj = json.loads(raw)
+        if (not isinstance(obj, dict) or obj.get("schema") != 1
+                or not isinstance(obj.get(key), dict)):
+            raise ValueError("policy schema")
+        result = obj[key]
+        for name, record in result.items():
+            if (not EXACT.fullmatch(name) or name != name.strip()
+                    or not isinstance(record, dict)
+                    or type(record.get("createdAt")) is not int
+                    or record["createdAt"] < 0):
+                raise ValueError("invalid identity policy")
+            if key == "rules":
+                expires = record.get("expiresAt")
+                if (type(expires) is not int or expires < 0
+                        or (expires and expires <= record["createdAt"])):
+                    raise ValueError("invalid expiry")
+        return result
+
+    def refresh(self):
+        try:
+            rules = []
+            for line in self.read("global-bans.list").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if not RULE.fullmatch(line):
+                    raise ValueError("invalid global rule")
+                rules.append(line)
+            exact = self.records("asr-zello-exact-bans.json", "rules")
+            kicks = self.records("asr-zello-kicks.json", "sessions")
+        except (OSError, ValueError, UnicodeError):
+            self.valid = False
+            return
+        self.rules, self.exact, self.kicks = tuple(rules), exact, kicks
+        self.valid = True
+
+    def blocked(self, username):
+        if not self.valid:
+            return True
+        name = username.strip().upper()
+        now = self.clock()
+        if any(name == r or (r.endswith("*") and name.startswith(r[:-1]))
+               for r in self.rules):
+            return True
+        record = self.exact.get(name)
+        if record and (not record["expiresAt"] or now < record["expiresAt"]):
+            return True
+        record = self.kicks.get(name)
+        return bool(record and 0 <= now - record["createdAt"] < 60)
+
+
+def upstream_context(endpoint: str) -> ssl.SSLContext:
+    parsed = urlsplit(endpoint)
+    if (parsed.scheme != "wss" or not parsed.hostname or parsed.username
+            or parsed.password or parsed.fragment or parsed.query
+            or parsed.path != "/ws"):
+        raise ValueError("expected an explicit Zello Free wss endpoint")
+    # Until Zello Work is separately qualified, restrict this profile to the
+    # documented public Zello Free endpoint, not a user-supplied relay.
+    if parsed.hostname != "zello.io" or parsed.port not in (None, 443):
+        raise ValueError("only the documented Zello Free endpoint is supported")
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    assert ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED
+    return ctx
+
+
+def control(raw):
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("non-object control frame")
+    return value
+
+
+class Diagnostics:
+    """Private experimental evidence, deliberately not an ASR dashboard feed."""
+
+    def __init__(self, directory: Path):
+        directory = directory.absolute()
+        info = directory.lstat()
+        if (directory.resolve() != directory or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise ValueError("diagnostics require a private, owned directory")
+        self.directory = directory
+
+    def __call__(self, state):
+        fd, name = tempfile.mkstemp(prefix=".proxy-", dir=self.directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(state, handle, separators=(",", ":"), sort_keys=True)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(name, self.directory / "proxy-diagnostic.json")
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+
+async def relay_session(local, remote, channel, policy, *, tick=0.25,
+                        clock=time.monotonic, diagnostic=None):
+    """Relay WS messages with timer-driven moderation and authenticated liveness.
+
+    Peer interface: receive() -> (kind, payload), send(kind, payload), close().
+    No exception details or payloads leave the session. A single lock
+    serializes downstream EOT and voice so no revoked stream can overtake EOT.
+    """
+    policy.refresh()
+    adapter = ChannelAdapter(channel, policy.blocked, clock=clock)
+    down = asyncio.Lock()
+    up = asyncio.Lock()
+    start = clock()
+    ever_ready = False
+    last_report = -1.0
+
+    def report(force=False):
+        nonlocal last_report
+        if diagnostic is None:
+            return
+        now = clock()
+        if force or last_report < 0 or now - last_report >= 1:
+            health = adapter.health()
+            diagnostic({"experimental": True, "epoch": int(time.time()),
+                        "channelReady": health["channelReady"] and policy.valid,
+                        "state": health["state"] if policy.valid else "unknown",
+                        "policyValid": policy.valid,
+                        "forwardedStreamSender": adapter.current_talker() or "",
+                        "lastForwardedStreamSender": adapter.last_talker or ""})
+            last_report = now
+
+    async def send(peer, lock, kind, payload):
+        async with lock:
+            await asyncio.wait_for(peer.send(kind, payload), 5)
+
+    async def stops(events):
+        for event in events:
+            await asyncio.wait_for(local.send("text", json.dumps(event)), 5)
+
+    async def local_loop():
+        first = True
+        while True:
+            kind, data = await local.receive()
+            if kind == "close":
+                return
+            if kind == "ping":
+                await send(local, down, "pong", data)
+                continue
+            if kind == "pong":
+                continue
+            if kind == "text":
+                msg = control(data)
+                if first:
+                    if (msg.get("command") != "logon"
+                            or msg.get("channels") != [channel]
+                            or type(msg.get("seq")) is not int or msg["seq"] < 0):
+                        return
+                    first = False
+                elif msg.get("command") == "logon":
+                    return
+                if msg.get("command") == "logon":
+                    adapter.client_control(msg)
+                elif not adapter.ready():
+                    continue
+                # Single-channel confinement for control messages.
+                if "channel" in msg and msg["channel"] != channel:
+                    return
+                if msg.get("command") not in ("logon", "start_stream", "stop_stream"):
+                    continue
+                await send(remote, up, kind, data)
+            elif kind == "binary" and not first and adapter.ready():
+                if len(data) > 9 and data[0] == 1:
+                    await send(remote, up, kind, data)
+            elif kind not in ("text", "binary"):
+                return
+
+    async def remote_loop():
+        nonlocal ever_ready
+        while True:
+            kind, data = await remote.receive()
+            if kind == "close" or (ever_ready and not adapter.ready()):
+                return
+            if kind == "ping":
+                adapter.heartbeat()
+                await send(remote, up, "pong", data)
+                continue
+            if kind == "pong":
+                adapter.heartbeat()
+                continue
+            async with down:
+                if kind == "text":
+                    msg = control(data)
+                    previously_ready = adapter.ready()
+                    allowed = adapter.server_control(msg)
+                    if allowed:
+                        await asyncio.wait_for(local.send(kind, data), 5)
+                    if adapter.ready():
+                        ever_ready = True
+                    if (previously_ready or ever_ready) and not adapter.ready():
+                        # Disconnect rather than assume the unmodified decoder
+                        # clears queued PCM or PTT on channel loss.
+                        return
+                elif kind == "binary":
+                    allowed, events = adapter.server_audio(data)
+                    await stops(events)
+                    if allowed:
+                        await asyncio.wait_for(local.send(kind, data), 5)
+                else:
+                    return
+
+    async def watchdog():
+        while True:
+            await asyncio.sleep(tick)
+            policy.refresh()
+            async with down:
+                await stops(adapter.revoke())
+                report()
+                if not policy.valid:
+                    return
+                if ever_ready and not adapter.ready():
+                    return
+                if not ever_ready and clock() - start > 45:
+                    return
+
+    tasks = []
+    try:
+        report(force=True)
+        if not policy.valid:
+            return
+        tasks = [asyncio.create_task(coro()) for coro in
+                 (local_loop, remote_loop, watchdog)]
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        adapter.disconnect()
+        try:
+            report(force=True)
+        finally:
+            await asyncio.gather(
+                asyncio.wait_for(local.close(), 3),
+                asyncio.wait_for(remote.close(), 3), return_exceptions=True)
+
+
+def run(args):
+    # Aiohttp is an explicit dependency of the isolated ASR adapter only.
+    import aiohttp
+    from aiohttp import web
+
+    tls = upstream_context(args.upstream)
+    diagnostics = Diagnostics(args.diagnostics_dir) if args.diagnostics_dir else None
+    trace = aiohttp.TraceConfig()
+
+    async def reject_redirect(*_):
+        raise ValueError("WebSocket redirects are prohibited")
+
+    trace.on_request_redirect.append(reject_redirect)
+
+    class Peer:
+        def __init__(self, ws):
+            self.ws = ws
+
+        async def receive(self):
+            msg = await self.ws.receive()
+            kinds = {aiohttp.WSMsgType.TEXT: "text", aiohttp.WSMsgType.BINARY: "binary",
+                     aiohttp.WSMsgType.PING: "ping", aiohttp.WSMsgType.PONG: "pong"}
+            return kinds.get(msg.type, "close"), msg.data
+
+        async def send(self, kind, payload):
+            await {"text": self.ws.send_str, "binary": self.ws.send_bytes,
+                   "ping": self.ws.ping, "pong": self.ws.pong}[kind](payload)
+
+        async def close(self):
+            await self.ws.close()
+
+    async def handle(request):
+        if request.remote != "127.0.0.1" or request.app["busy"]:
+            raise web.HTTPForbidden()
+        request.app["busy"] = True
+        try:
+            local = web.WebSocketResponse(autoping=False, max_msg_size=256 * 1024)
+            await local.prepare(request)
+            try:
+                async with aiohttp.ClientSession(
+                        trust_env=False, trace_configs=[trace],
+                        timeout=aiohttp.ClientTimeout(total=15)) as client:
+                    async with client.ws_connect(args.upstream, ssl=tls, autoping=False,
+                                                 max_msg_size=256 * 1024) as remote:
+                        await relay_session(Peer(local), Peer(remote), args.channel,
+                                            Policy(args.policy_dir),
+                                            diagnostic=diagnostics)
+            except Exception:
+                # Never log exception messages: third-party libraries may
+                # include endpoint URLs or sensitive control data.
+                pass
+            finally:
+                await local.close()
+            return local
+        finally:
+            request.app["busy"] = False
+
+    app = web.Application()
+    app["busy"] = False
+    app.router.add_get("/ws", handle)
+    web.run_app(app, host="127.0.0.1", port=args.port, access_log=None,
+                print=None)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--channel", required=True)
+    parser.add_argument("--policy-dir", type=Path, required=True)
+    parser.add_argument("--upstream", default="wss://zello.io/ws")
+    parser.add_argument("--port", type=int, default=18765)
+    parser.add_argument("--diagnostics-dir", type=Path,
+                        help="Optional private experimental diagnostic directory")
+    parser.add_argument("--isolated-loopback", action="store_true", required=True,
+                        help="Confirm private namespace; never use host networking")
+    run(parser.parse_args())

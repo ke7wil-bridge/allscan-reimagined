@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Exercise relay concurrency and actual ASR policy format with local fixtures."""
+import asyncio
+import json
+from pathlib import Path
+import runpy
+import ssl
+import struct
+import tempfile
+import stat
+import subprocess
+
+m = runpy.run_path(str(Path(__file__).with_name("asr-zello-channel-proxy.py")))
+Policy, relay, tls = m["Policy"], m["relay_session"], m["upstream_context"]
+
+ctx = tls("wss://zello.io/ws")
+assert ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED
+assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
+for endpoint in ("ws://zello.io/ws", "wss://example.org/ws",
+                 "wss://user:pass@zello.io/ws", "wss://zello.io/ws?q=x",
+                 "wss://zello.io:444/ws"):
+    try:
+        tls(endpoint)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unsafe endpoint accepted")
+
+def tls_handshake(root):
+    """Run real TLS handshakes over memory BIOs, using a throwaway local CA."""
+    cert, key = root / "fixture-cert.pem", root / "fixture-key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-nodes", "-days", "1", "-subj", "/CN=zello.io",
+                    "-addext", "subjectAltName=DNS:zello.io",
+                    "-keyout", str(key), "-out", str(cert)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(cert, key)
+
+    def handshake(client_ctx, hostname):
+        ci, co, si, so = [ssl.MemoryBIO() for _ in range(4)]
+        client = client_ctx.wrap_bio(ci, co, server_hostname=hostname)
+        server = server_ctx.wrap_bio(si, so, server_side=True)
+        cdone = sdone = False
+        for _ in range(100):
+            for obj, complete in ((client, cdone), (server, sdone)):
+                if complete:
+                    continue
+                try:
+                    obj.do_handshake()
+                    if obj is client:
+                        cdone = True
+                    else:
+                        sdone = True
+                except ssl.SSLWantReadError:
+                    pass
+            si.write(co.read())
+            ci.write(so.read())
+            if cdone and sdone:
+                return
+        raise AssertionError("TLS handshake did not finish")
+
+    trusted = tls("wss://zello.io/ws")
+    trusted.load_verify_locations(cafile=str(cert))
+    handshake(trusted, "zello.io")
+    for context, hostname in ((tls("wss://zello.io/ws"), "zello.io"),
+                              (trusted, "wrong.example")):
+        try:
+            handshake(context, hostname)
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise AssertionError("untrusted or wrong-host certificate accepted")
+
+
+class Peer:
+    def __init__(self):
+        self.incoming = asyncio.Queue()
+        self.outgoing = asyncio.Queue()
+        self.closed = False
+
+    async def receive(self):
+        return await self.incoming.get()
+
+    async def send(self, kind, payload):
+        await self.outgoing.put((kind, payload))
+
+    async def close(self):
+        self.closed = True
+
+    def text(self, **message):
+        self.incoming.put_nowait(("text", json.dumps(message)))
+
+    def audio(self, sid):
+        packet = struct.pack("!BII", 1, sid, 0) + b"fixture"
+        self.incoming.put_nowait(("binary", packet))
+        return packet
+
+    async def next(self):
+        kind, payload = await asyncio.wait_for(self.outgoing.get(), 1)
+        return kind, json.loads(payload) if kind == "text" else payload
+
+    async def quiet(self):
+        try:
+            await asyncio.wait_for(self.outgoing.get(), .05)
+        except asyncio.TimeoutError:
+            return
+        raise AssertionError("unexpected forwarded frame")
+
+
+async def exercise(root):
+    now = [1000]
+    p = Policy(root, clock=lambda: now[0])
+    rules = root / "global-bans.list"
+    exact = root / "asr-zello-exact-bans.json"
+    kicks = root / "asr-zello-kicks.json"
+    rules.write_text("# fixture\nN0*\n")
+    exact.write_text(json.dumps({"schema": 1, "rules": {
+        "ALICE 1": {"createdAt": 900, "expiresAt": 1010}}}))
+    p.refresh()
+    assert p.blocked("N0CALL") and p.blocked("alice 1")
+    assert not p.blocked("ALICE 12")
+    now[0] = 1010
+    assert not p.blocked("ALICE 1")
+    now[0] = 1000
+    local, remote = Peer(), Peer()
+    evidence = root / "diagnostics"
+    evidence.mkdir(mode=0o700)
+    publisher = m["Diagnostics"](evidence)
+    reports = []
+    def report(data):
+        publisher(data)
+        reports.append(dict(data))
+    ticks = [0.0]
+    task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01,
+                                    clock=lambda: ticks[0], diagnostic=report))
+    local.text(command="logon", seq=1, channels=["Test"], password="synthetic")
+    assert (await remote.next())[1]["seq"] == 1
+    remote.text(seq=1, success=True)
+    assert (await local.next())[1]["success"]
+    remote.text(command="on_channel_status", channel="Test", status="online")
+    assert (await local.next())[1]["status"] == "online"
+    remote.incoming.put_nowait(("ping", b"probe"))
+    assert await remote.next() == ("pong", b"probe")
+    remote.text(command="on_stream_start", stream_id=1, channel="Test",
+                type="audio", codec="opus", **{"from": "ALICE 1"})
+    remote.audio(1)
+    await local.quiet()
+    remote.text(command="on_stream_start", stream_id=2, channel="Test",
+                type="audio", codec="opus", **{"from": "ALICE 12"})
+    assert (await local.next())[1]["stream_id"] == 2
+    packet = remote.audio(2)
+    assert await local.next() == ("binary", packet)
+    ticks[0] += 1
+    await asyncio.sleep(.05)
+    assert reports[-1]["channelReady"] and reports[-1]["forwardedStreamSender"] == "ALICE 12"
+    # Kick an active talker even with no further incoming audio.
+    kicks.write_text(json.dumps({"schema": 1, "sessions": {
+        "ALICE 12": {"createdAt": 1000, "actor": "fixture"}}}))
+    assert await local.next() == ("text", {"command": "on_stream_stop", "stream_id": 2})
+    remote.audio(2)
+    await local.quiet()
+    now[0] = 1060
+    remote.audio(2)
+    await local.quiet()  # suppression remains until a new stream
+    remote.text(command="on_stream_stop", stream_id=2)
+    remote.text(command="on_stream_start", stream_id=3, channel="Test",
+                type="audio", codec="opus", **{"from": "ALICE 12"})
+    assert (await local.next())[1]["stream_id"] == 3
+    packet = remote.audio(3)
+    assert await local.next() == ("binary", packet)
+    # Unknown binary stream cannot be forwarded.
+    remote.audio(99)
+    await local.quiet()
+    remote.text(command="on_channel_status", channel="Test", status="offline")
+    assert (await local.next())[1]["status"] == "offline"
+    await asyncio.wait_for(task, 1)
+    assert local.closed and remote.closed
+    assert not reports[-1]["channelReady"] and reports[-1]["forwardedStreamSender"] == ""
+    evidence_file = evidence / "proxy-diagnostic.json"
+    assert json.loads(evidence_file.read_text()) == reports[-1]
+    assert stat.S_IMODE(evidence_file.stat().st_mode) == 0o600
+    assert "synthetic" not in evidence_file.read_text()
+
+    # Malformed policy fails closed and terminates instead of passing audio.
+    kicks.write_text("invalid JSON")
+    p.refresh()
+    assert p.blocked("EVERYONE")
+    local, remote = Peer(), Peer()
+    task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01))
+    await asyncio.wait_for(task, 1)
+    assert local.closed and remote.closed
+    # Policy files remain untouched by the read-only adapter.
+    assert kicks.read_text() == "invalid JSON"
+
+    # Client cannot switch to an unconfigured channel.
+    kicks.unlink()
+    local, remote = Peer(), Peer()
+    task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01))
+    local.text(command="logon", seq=1, channels=["Other"])
+    await asyncio.wait_for(task, 1)
+    assert remote.outgoing.empty() and local.closed and remote.closed
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    tls_handshake(root)
+    asyncio.run(exercise(root))
+print("ASR Zello TLS handshake, policy and async relay synthetic self-test: PASS")
