@@ -346,7 +346,7 @@ def run(args):
             await self.ws.close()
 
     async def handle(request):
-        if request.remote != "127.0.0.1" or request.app["busy"]:
+        if (not args.unix_socket and request.remote != "127.0.0.1") or request.app["busy"]:
             raise web.HTTPForbidden()
         request.app["busy"] = True
         try:
@@ -374,8 +374,20 @@ def run(args):
     app = web.Application()
     app["busy"] = False
     app.router.add_get("/ws", handle)
-    web.run_app(app, host="127.0.0.1", port=args.port, access_log=None,
-                print=None)
+    if args.unix_socket:
+        path = args.unix_socket.absolute()
+        info = path.parent.lstat()
+        if (path.parent.resolve() != path.parent or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                or os.path.lexists(path)):
+            raise ValueError("Unix listener requires new path in private owned directory")
+        # The external runtime can reach this socket only through its peer
+        # bind mount. No plaintext WebSocket listener on the host network.
+        os.umask(0o077)
+        web.run_app(app, path=str(path), access_log=None, print=None)
+    else:
+        web.run_app(app, host="127.0.0.1", port=args.port, access_log=None,
+                    print=None)
 
 
 if __name__ == "__main__":
@@ -384,6 +396,8 @@ if __name__ == "__main__":
     parser.add_argument("--policy-dir", type=Path, required=True)
     parser.add_argument("--upstream", default="wss://zello.io/ws")
     parser.add_argument("--port", type=int, default=18765)
+    parser.add_argument("--unix-socket", type=Path,
+                        help="Private filesystem Unix listener instead of TCP")
     parser.add_argument("--diagnostics-dir", type=Path,
                         help="Optional private experimental diagnostic directory")
     parser.add_argument("--isolated-loopback", action="store_true", required=True,
