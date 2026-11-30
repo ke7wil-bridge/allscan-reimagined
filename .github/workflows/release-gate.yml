@@ -26,15 +26,13 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Bootstrap only: the base must already contain the approved lock.
-          if gh api "repos/$GITHUB_REPOSITORY/contents/docs/qualification/asr-regression-design-lock.md?ref=$BASE_SHA" --silent; then
+          # Read the approval policy from the trusted base, not PR code.
+          git fetch --no-tags origin "$BASE_SHA"
+          if git cat-file -e "$BASE_SHA:docs/qualification/asr-regression-design-lock.md" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/asr-design-lock-approval.py" > "$RUNNER_TEMP/asr-design-lock-approval.py"
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --slurp > "$RUNNER_TEMP/asr-lock-files.json"
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate --slurp > "$RUNNER_TEMP/asr-lock-comments.json"
-            python3 scripts/asr-design-lock-approval.py "$RUNNER_TEMP/asr-lock-files.json" "$RUNNER_TEMP/asr-lock-comments.json" "$REPO_OWNER" "$PR_HEAD"
-          else
-            # Never treat a transient API failure as bootstrap approval.
-            git fetch --no-tags origin "$BASE_SHA"
-            if git cat-file -e "$BASE_SHA:docs/qualification/asr-regression-design-lock.md" 2>/dev/null; then exit 1; fi
+            python3 "$RUNNER_TEMP/asr-design-lock-approval.py" "$RUNNER_TEMP/asr-lock-files.json" "$RUNNER_TEMP/asr-lock-comments.json" "$REPO_OWNER" "$PR_HEAD"
           fi
 
       - name: Install pnpm

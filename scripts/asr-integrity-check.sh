@@ -30,8 +30,11 @@ if [ -f "$MASTER_DIR/frontend-manifest.json" ] || [ -f "$MASTER_DIR/scripts/asr-
   }
 fi
 needs_reapply=0
-if [ -f "$MASTER_DIR/frontend-manifest.json" ]; then
-  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$ASR_WEB_DIR" || needs_reapply=1
+if [ -f "$MASTER_DIR/frontend-manifest.json" ] && ! python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$ASR_WEB_DIR"; then
+  # A verified authority can repair frontend-only drift without restarting radio services.
+  logger -t allscan-reimagined 'ASR integrity: frontend drift; verified web-only repair'
+  ASR_INSTALL_LOCK_HELD=1 ASR_REAPPLY_WEB_ONLY=1 bash "${ASR_REAPPLY_COMMAND:-$MASTER_DIR/scripts/asr-reapply.sh}"
+  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$ASR_WEB_DIR"
 fi
 files_match() {
   local master="$1" installed="$2" master_size installed_size
