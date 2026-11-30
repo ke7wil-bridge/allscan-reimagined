@@ -262,6 +262,10 @@ install -o root -g root -m 755 /opt/asr-source/scripts/asr-node-db-link.sh /usr/
 # controls.  This is the Docker equivalent of the native systemd reapply unit.
 /usr/local/sbin/allscan-reimagined-docker-reapply
 
+# Check qualified frontend bytes continuously and repair only HTML/JS/CSS.
+# Web-user privileges prevent the monitor from writing root-owned authority.
+runuser -u www-data -- python3 /opt/asr-source/scripts/asr-docker-frontend-monitor.py &
+
 # Keep bridge evidence current in Docker just as the native systemd service does.
 # The collector is read-only with respect to bridge runtimes and writes only its
 # private status snapshot under /run.
