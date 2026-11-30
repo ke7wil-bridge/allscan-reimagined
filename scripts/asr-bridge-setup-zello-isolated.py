@@ -8,6 +8,8 @@ This checkpoint deliberately does not activate the systemd service.
 from __future__ import annotations
 
 import hashlib
+import base64
+import shutil
 import json
 import os
 from pathlib import Path
@@ -65,6 +67,8 @@ def inspect_images(metadata):
 
 def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
     metadata = read_manifest(root / MANIFEST.lstrip("/"), owner=owner)
+    if os.path.lexists(root / PENDING.lstrip("/")):
+        raise ValueError("unfinished isolated Zello install; recover before retry")
     if settings.bridge_id != "zello" or settings.ws_endpoint != "wss://zello.io/ws":
         raise ValueError("isolated Zello requires the standard Zello identity and Free endpoint")
     image_check(metadata)
@@ -133,136 +137,259 @@ def directory_spec(uid, gid, web_gid):
     }
 
 
+PENDING = "/etc/allscan-reimagined/zello-install-pending.json"
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save_pending(root, legacy, journal):
+    path = legacy.rooted(root, PENDING)
+    raw=(json.dumps(journal, sort_keys=True)+"\n").encode()
+    if len(raw)>16*1024*1024:
+        raise ValueError("installer recovery journal exceeds size limit")
+    legacy.atomic(path, raw, 0o600)
+    sync_dir(path.parent)
+
+
+def clear_pending(root, legacy):
+    path = legacy.rooted(root, PENDING)
+    path.unlink()
+    sync_dir(path.parent)
+
+
+def encode_prior(prior):
+    if prior is None:
+        return None
+    data, mode, uid, gid = prior
+    return {"data":base64.b64encode(data).decode("ascii"),"mode":mode,"uid":uid,"gid":gid}
+
+
+def decode_prior(prior):
+    if prior is None:
+        return None
+    if (not isinstance(prior,dict) or set(prior)!={"data","mode","uid","gid"}
+            or any(type(prior[k]) is not int or prior[k]<0 for k in ("mode","uid","gid"))
+            or prior["mode"]>0o7777):
+        raise ValueError("invalid installer backup metadata")
+    return (base64.b64decode(prior["data"],validate=True),prior["mode"],prior["uid"],prior["gid"])
+
+
+def digest_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fixed_paths(planner):
+    return {planner.CONFIG,planner.RPT,planner.MODULES,MANAGER,UNIT,RECORD,
+            BASE+"/settings/trusted.json",BASE+"/credentials/zello.json",
+            BASE+"/credentials/zello.key"}
+
+
+def read_pending(root, legacy, planner):
+    path = legacy.rooted(root, PENDING)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != root.stat().st_uid
+                or info.st_nlink!=1 or info.st_mode & 0o077 or info.st_size>16*1024*1024):
+            raise ValueError("unsafe installer recovery journal")
+        data=json.loads(stream.read(16*1024*1024+1))
+    allowed=fixed_paths(planner)
+    if (not isinstance(data,dict) or set(data)!={"schema","prior","expected","written","dirs","phase","radio","serviceUid"}
+            or data["schema"]!=1 or data["phase"] not in ("files","starting","stopped")
+            or type(data["radio"]) is not bool
+            or type(data["serviceUid"]) is not int or data["serviceUid"]<0
+            or not isinstance(data["prior"],dict) or not isinstance(data["expected"],dict)
+            or set(data["prior"])!=allowed or set(data["expected"])!=allowed
+            or not isinstance(data["written"],list) or not set(data["written"])<=allowed
+            or len(data["written"])!=len(set(data["written"]))
+            or not isinstance(data["dirs"],list)):
+        raise ValueError("invalid installer recovery journal")
+    for logical in allowed:
+        prior=decode_prior(data["prior"][logical])
+        if (prior is None)!=(logical not in {planner.CONFIG,planner.RPT,planner.MODULES}):
+            raise ValueError("invalid installer backup path")
+        if not isinstance(data["expected"][logical],str) or not re.fullmatch(r"[a-f0-9]{64}",data["expected"][logical]):
+            raise ValueError("invalid installer expected digest")
+    allowed_dirs=set(directory_spec(1,1,1))
+    for logical in allowed:
+        allowed_dirs.update(str(parent) for parent in Path(logical).parents if str(parent)!="/")
+    if not set(data["dirs"])<=allowed_dirs or len(data["dirs"])!=len(set(data["dirs"])):
+        raise ValueError("invalid installer recovery directory")
+    return data
+
+
+def recover(root, legacy, planner, lifecycle, *, ownership=os.chown):
+    """Explicit recovery under setup lock. Refuse unrelated config edits."""
+    journal=read_pending(root,legacy,planner)
+    if hasattr(lifecycle,"uid") and lifecycle.uid!=journal["serviceUid"]:
+        raise ValueError("service identity differs from recovery journal")
+    # Validate all written files before touching services or configuration.
+    for logical in journal["written"]:
+        target=legacy.rooted(root,logical)
+        prior=decode_prior(journal["prior"][logical])
+        if not target.exists():
+            if prior is not None:
+                raise RuntimeError("original integration file missing; recovery refused")
+            continue
+        info=target.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+            raise RuntimeError("unexpected recovery file type")
+        digest=digest_bytes(target.read_bytes())
+        if digest!=journal["expected"][logical] and (prior is None or digest!=digest_bytes(prior[0])):
+            raise RuntimeError("managed file changed since installation; recovery refused")
+    if journal["phase"]=="starting":
+        lifecycle.stop()
+        journal["phase"]="stopped"
+        save_pending(root,legacy,journal)
+    for logical in reversed(journal["written"]):
+        target=legacy.rooted(root,logical)
+        old=decode_prior(journal["prior"][logical])
+        if old is None:
+            target.unlink(missing_ok=True)
+        else:
+            legacy.atomic(target,old[0],old[1])
+            ownership(target,old[2],old[3])
+            target.chmod(old[1])
+            if (target.read_bytes(),stat.S_IMODE(target.stat().st_mode),
+                    target.stat().st_uid,target.stat().st_gid)!=old:
+                raise RuntimeError("rollback did not restore original file")
+        if target.parent.exists():
+            sync_dir(target.parent)
+    if journal["phase"]=="stopped":
+        lifecycle.restore_radio(journal["radio"])
+        lifecycle.restore_firewall()
+    generated={BASE+"/dashboard",STATE+"/history",STATE+"/generations"}
+    for logical in reversed(journal["dirs"]):
+        path=legacy.rooted(root,logical)
+        if not path.exists():
+            continue
+        if logical in generated:
+            shutil.rmtree(path)
+        else:
+            path.rmdir()
+        sync_dir(path.parent)
+    clear_pending(root,legacy)
+
+
 def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
              *, fail_after=None, ownership=os.chown):
-    """Fresh-only file/service transaction; lifecycle callbacks own host actions.
+    """Fresh-only transaction with durable write-ahead recovery metadata.
 
-    Caller must hold the bridge setup lock. Rollback never removes files or
-    directories it did not create, or restores over an unverified service.
-    The production lifecycle adapter is not yet wired to browser apply.
+    Caller holds the setup lock. The production lifecycle is not yet
+    reachable from browser apply.
     """
-    import shutil
-    existing_files = {planner.CONFIG, planner.RPT, planner.MODULES}
-    # Refuse any unexpected prior state before any mutation.
-    record_path = legacy.rooted(root, RECORD)
+    existing_files={planner.CONFIG,planner.RPT,planner.MODULES}
+    if set(outputs)|{RECORD}!=fixed_paths(planner):
+        raise ValueError("unexpected isolated installation file set")
+    if os.path.lexists(legacy.rooted(root,PENDING)):
+        raise ValueError("unfinished isolated Zello install; recover before retry")
+    record_path=legacy.rooted(root,RECORD)
     if os.path.lexists(record_path):
         raise ValueError("existing isolated installation record")
-    before = {}
-    for logical in (*outputs, RECORD):
-        target = legacy.rooted(root, logical)
+    record={"schema":1,"bridgeType":"zello","bridgeId":"zello",
+            "runtimeProfile":PROFILE,"bridgeNode":plan["bridgeNode"],
+            "ports":plan["ports"],"ownedFiles":sorted(set(outputs)-existing_files),
+            "service":"allscan-reimagined-zello-isolated.service",
+            "provisioningVerified":True,"liveAudioVerified":False}
+    owner=root.stat()
+    outputs={**outputs,RECORD:((json.dumps(record,sort_keys=True)+"\n").encode(),
+                              0o600,owner.st_uid,owner.st_gid)}
+    before={}
+    for logical in outputs:
+        target=legacy.rooted(root,logical)
         if target.exists():
-            info = target.lstat()
-            if logical not in existing_files or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            info=target.lstat()
+            if logical not in existing_files or not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
                 raise ValueError("unexpected existing managed path: "+logical)
-            before[logical] = (target.read_bytes(), stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
+            before[logical]=(target.read_bytes(),stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)
         else:
             if logical in existing_files:
                 raise ValueError("missing ASL integration file")
-            before[logical] = None
+            before[logical]=None
     for logical in directories:
-        target = legacy.rooted(root, logical)
-        if os.path.lexists(target):
+        if os.path.lexists(legacy.rooted(root,logical)):
             raise ValueError("existing isolated service directory: "+logical)
     lifecycle.preflight()
-    created_dirs, written = [], []
-    started = False
-    radio_changed = False
-
+    journal={"schema":1,"prior":{p:encode_prior(v) for p,v in before.items()},
+             "expected":{p:digest_bytes(v[0]) for p,v in outputs.items()},
+             "written":[],"dirs":[],"phase":"files","radio":False,
+             "serviceUid":directories[BASE+"/dashboard"][1]}
+    def persist():
+        save_pending(root,legacy,journal)
+    persist()
+    def mkdir(path,mode):
+        logical="/"+str(path.relative_to(root))
+        journal["dirs"].append(logical)
+        persist()
+        path.mkdir(mode=mode)
+        sync_dir(path.parent)
     def mkdirs(path):
         if path.exists():
             if not path.is_dir() or path.is_symlink():
                 raise ValueError("unsafe managed parent")
             return
         mkdirs(path.parent)
-        path.mkdir(mode=0o755)
-        created_dirs.append(path)
-
-    def write(logical, value):
-        data, mode, uid, gid = value
-        target = legacy.rooted(root, logical)
+        mkdir(path,0o755)
+    def write(logical):
+        data,mode,uid,gid=outputs[logical]
+        target=legacy.rooted(root,logical)
         mkdirs(target.parent)
-        # Track before calling atomic() so a failure after rename is covered.
-        written.append(logical)
-        legacy.atomic(target, data, mode)
+        journal["written"].append(logical)
+        persist()
+        legacy.atomic(target,data,mode)
         if uid is not None:
-            ownership(target, uid, gid)
-        info = target.lstat()
-        if (target.read_bytes() != data or stat.S_IMODE(info.st_mode) != mode
-                or (uid is not None and (info.st_uid,info.st_gid) != (uid,gid))):
+            ownership(target,uid,gid)
+        info=target.lstat()
+        if (target.read_bytes()!=data or stat.S_IMODE(info.st_mode)!=mode
+                or (uid is not None and (info.st_uid,info.st_gid)!=(uid,gid))):
             raise RuntimeError("managed file verification failed")
-        if fail_after is not None and len(written) >= fail_after:
+        fd=os.open(target,os.O_RDONLY|os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        sync_dir(target.parent)
+        if fail_after is not None and len(journal["written"])>=fail_after:
             raise RuntimeError("injected isolated installer failure")
-
     try:
         for logical,(mode,uid,gid) in directories.items():
-            target = legacy.rooted(root, logical)
+            target=legacy.rooted(root,logical)
             mkdirs(target.parent)
-            target.mkdir(mode=0o700)
-            created_dirs.append(target)
+            mkdir(target,0o700)
             ownership(target,uid,gid)
             target.chmod(mode)
-            info = target.stat()
-            if (stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid) != (mode,uid,gid):
+            sync_dir(target)
+            sync_dir(target.parent)
+            info=target.stat()
+            if (stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)!=(mode,uid,gid):
                 raise RuntimeError("managed directory verification failed")
-        # Write service settings and credentials before publishing the card.
         for logical in outputs:
-            if logical not in existing_files:
-                write(logical,outputs[logical])
-        for logical in (planner.RPT, planner.MODULES, planner.CONFIG):
-            if before[logical][0] != outputs[logical][0]:
-                if logical in (planner.RPT, planner.MODULES):
-                    radio_changed = True
-                write(logical,outputs[logical])
-        started = True
-        lifecycle.start(radio_changed)
+            if logical not in existing_files and logical!=RECORD:
+                write(logical)
+        for logical in (planner.RPT,planner.MODULES,planner.CONFIG):
+            if before[logical][0]!=outputs[logical][0]:
+                if logical in (planner.RPT,planner.MODULES):
+                    journal["radio"]=True
+                write(logical)
+        journal["phase"]="starting"
+        persist()
+        lifecycle.start(journal["radio"])
         lifecycle.verify(plan)
-        record = {"schema":1,"bridgeType":"zello","bridgeId":"zello",
-                  "runtimeProfile":PROFILE,"bridgeNode":plan["bridgeNode"],
-                  "ports":plan["ports"],"ownedFiles":sorted(set(outputs)-existing_files),
-                  "service":"allscan-reimagined-zello-isolated.service",
-                  "provisioningVerified":True,"liveAudioVerified":False}
-        record_owner = root.stat()
-        write(RECORD,((json.dumps(record,sort_keys=True)+"\n").encode(),0o600,
-                      record_owner.st_uid,record_owner.st_gid))
-        return {"ok":True,"digest":plan["digest"],"bridgeId":"zello",
+        write(RECORD)
+        return_value={"ok":True,"digest":plan["digest"],"bridgeId":"zello",
                 "bridgeNode":plan["bridgeNode"],"service":record["service"],
                 "provisioningVerified":True,"liveAudioVerified":False}
     except Exception:
-        # Stop and verify container absence BEFORE restoring config or
-        # removing secrets. A failed stop is a visible rollback blocker.
-        if started:
-            lifecycle.stop()
-        for logical in reversed(written):
-            target = legacy.rooted(root,logical)
-            old = before[logical]
-            if old is None:
-                target.unlink(missing_ok=True)
-            else:
-                legacy.atomic(target,old[0],old[1])
-                ownership(target,old[2],old[3])
-        if started:
-            lifecycle.restore_radio(radio_changed)
-            lifecycle.restore_firewall()
-        # Only the explicitly allocated service state trees may contain
-        # generated runtime/history files. All other created parents are
-        # removed only if empty.
-        for path in reversed(created_dirs):
-            if path in (legacy.rooted(root,BASE+"/dashboard"),
-                        legacy.rooted(root,STATE+"/history"),
-                        legacy.rooted(root,STATE+"/generations")):
-                if path.is_dir() and not path.is_symlink():
-                    shutil.rmtree(path)
-            else:
-                path.rmdir()
-        for logical,old in before.items():
-            target = legacy.rooted(root,logical)
-            if old is None:
-                if os.path.lexists(target):
-                    raise RuntimeError("rollback left managed file")
-            elif (target.read_bytes(),stat.S_IMODE(target.stat().st_mode),
-                  target.stat().st_uid,target.stat().st_gid) != old:
-                raise RuntimeError("rollback did not restore original file")
+        recover(root,legacy,planner,lifecycle,ownership=ownership)
         raise
+    clear_pending(root,legacy)
+    return return_value
 
 
 class HostLifecycle:
@@ -395,3 +522,46 @@ class HostLifecycle:
         if self.containers():
             raise RuntimeError("refusing firewall removal while containers remain")
         self.egress["remove_owned"](self.uid)
+
+
+def recover_host():
+    """Administrator-only explicit recovery; never infer or create an account."""
+    import fcntl
+    import pwd
+    import runpy
+    from types import SimpleNamespace
+
+    if os.geteuid()!=0:
+        raise ValueError("installer recovery requires root")
+    legacy=SimpleNamespace(**runpy.run_path(str(HERE/"asr-bridge-setup-zello-install.py")))
+    root=Path("/")
+    fd=os.open("/run/lock/allscan-reimagined-bridge-setup.lock",
+               os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o022:
+            raise ValueError("unsafe bridge setup lock")
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        journal=read_pending(root,legacy,legacy.planner)
+        account=pwd.getpwnam("asr-zello-isolated")
+        if account.pw_uid==0 or account.pw_uid!=journal["serviceUid"]:
+            raise ValueError("dedicated recovery account mismatch")
+        recover(root,legacy,legacy.planner,HostLifecycle(account.pw_uid))
+    finally:
+        os.close(fd)
+
+
+if __name__=="__main__":
+    import argparse
+    import sys
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recover",action="store_true",required=True,
+                        help="Recover an unfinished isolated installation under the setup lock")
+    parser.parse_args()
+    try:
+        recover_host()
+        print("ASR isolated Zello installation recovery: PASS")
+    except Exception:
+        # Never print the prior config snapshot or new credentials.
+        print("ASR isolated Zello installation recovery refused or incomplete; preserve the recovery journal",file=sys.stderr)
+        raise SystemExit(1)

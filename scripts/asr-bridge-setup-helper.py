@@ -544,6 +544,9 @@ def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     # declaration exists but is invalid. Activation is gated until the
     # isolated provisioning and service rollback transaction is qualified.
     manifest = Path("/etc/allscan-reimagined/zello-local-runtime.json")
+    pending = Path("/etc/allscan-reimagined/zello-install-pending.json")
+    if pending.exists() or pending.is_symlink():
+        raise HelperError("unfinished isolated Zello install; administrator recovery required")
     if manifest.exists() or manifest.is_symlink():
         isolated = load_module("asr_setup_zello_isolated", HERE / "asr-bridge-setup-zello-isolated.py")
         if apply:
