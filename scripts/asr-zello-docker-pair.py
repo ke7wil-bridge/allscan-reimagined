@@ -49,7 +49,7 @@ async def docker(*args, timeout=20, check=True):
 
 class Pair:
     def __init__(self, parent, images, commands, *, extra_mounts=None,
-                 grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False):
+                 grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False, trusted_host_network=False):
         self.parent = Path(parent).absolute()
         info = self.parent.lstat()
         if (self.parent.resolve() != self.parent or not stat.S_ISDIR(info.st_mode)
@@ -66,6 +66,9 @@ class Pair:
         self.images, self.commands = images, commands
         self.extra_mounts = extra_mounts or {}
         self.fixture_loopback = fixture_loopback
+        if type(trusted_host_network) is not bool or (trusted_host_network and fixture_loopback):
+            raise ValueError("invalid trusted network selection")
+        self.trusted_host_network = trusted_host_network
         self.grace, self.max_failures, self.stable_seconds = grace, max_failures, stable_seconds
         if (set(images) != {"trusted", "runtime"} or set(commands) != set(images)
                 or not all(IMAGE.fullmatch(i) for i in images.values())
@@ -157,12 +160,12 @@ class Pair:
         peer = "runtime" if role == "trusted" else "trusted"
         name = "asr-zello-pair-" + self.token + "-" + role
         self.names[role] = name
-        # This initial launcher is deliberately network-none on BOTH sides.
-        # The trusted egress/ASL host endpoint is a separate service gate.
+        # Only ASR-owned trusted code can use host network access. The
+        # independently supplied runtime always has network-none.
         args = ["create", "--pull", "never", "--name", name,
                 "--label", LABEL + "=" + self.token,
                 "--label", "org.allscan-reimagined.zello.role=" + role,
-                "--network", "none", "--user", f"{self.uid}:{self.gid}",
+                "--network", "host" if role == "trusted" and self.trusted_host_network else "none", "--user", f"{self.uid}:{self.gid}",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--read-only", "--memory", "256m", "--cpus", "1",
                 "--pids-limit", "64", "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m",
@@ -202,6 +205,11 @@ class Pair:
         if (runtime_failed or runtime in owned) and self.ids.get("trusted") in owned:
             # The still-running trusted audio leg gets a chance to emit EOT.
             await asyncio.sleep(self.grace)
+        # Let the trusted peer publish unavailable health and release PTT
+        # on orderly shutdown. A forced remove remains the final fallback.
+        trusted = self.ids.get("trusted")
+        if trusted in await self.list_owned():
+            await docker("stop", "-t", "8", trusted, timeout=15, check=False)
         # Includes containers created even if the create response was lost.
         for cid in await self.list_owned():
             await self.remove(cid)

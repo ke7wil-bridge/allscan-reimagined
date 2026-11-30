@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Root-managed isolated Zello pair service, candidate (not auto-installed).
+
+Only fixed production mounts; the configured images must already exist.
+Host networking is restricted to the ASR-owned trusted peer. Host firewall
+and service UID egress qualification are prerequisites for activation.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import stat
+import sys
+
+HERE = Path(__file__).resolve().parent
+m = runpy.run_path(str(HERE / "asr-zello-docker-pair.py"))
+Pair, docker = m["Pair"], m["docker"]
+BASE = Path("/opt/allscan-reimagined-bridges/zello")
+STATE = Path("/var/lib/allscan-reimagined/zello-pair")
+POLICY = Path("/var/lib/allscan-reimagined/admin")
+CONFIG = Path("/etc/allscan-reimagined/zello-isolated.json")
+LIB = Path("/usr/local/libexec/allscan-reimagined/zello-isolated")
+
+
+def checked(path, uid, *, directory, forbidden):
+    path = Path(path).absolute()
+    info = path.lstat()
+    if (path.resolve() != path
+            or info.st_uid != uid or info.st_mode & forbidden
+            or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+            or (not directory and info.st_nlink != 1)):
+        raise ValueError("unsafe service path: " + path.name)
+    return info
+
+
+def read_config(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_nlink != 1 or info.st_mode & 0o077
+                or info.st_size > 4096):
+            raise ValueError("unsafe manager configuration")
+        data = json.loads(stream.read(4097))
+    return validate(data)
+
+
+def validate(data):
+    if (not isinstance(data, dict)
+            or set(data) != {"schema", "trustedImage", "runtimeImage", "uid", "gid"}
+            or type(data["schema"]) is not int or data["schema"] != 1
+            or any(not isinstance(data[k], str) or not m["IMAGE"].fullmatch(data[k])
+                   for k in ("trustedImage", "runtimeImage"))
+            or any(type(data[k]) is not int or not 0 < data[k] < 2**31
+                   for k in ("uid", "gid"))):
+        raise ValueError("invalid manager configuration")
+    if data["trustedImage"] == data["runtimeImage"]:
+        raise ValueError("trusted and external images must be distinct")
+    return data
+
+
+def plan(data, *, base=BASE, state=STATE, policy=POLICY, lib=LIB):
+    """Pure fixed-mount plan: never forward arbitrary config paths or commands."""
+    data = validate(data)
+    images = {"trusted": data["trustedImage"], "runtime": data["runtimeImage"]}
+    commands = {"trusted": ["/usr/bin/python3", "/asr/asr-zello-service-peer.py", "trusted"],
+                "runtime": ["/opt/asl-zello-bridge/venv/bin/python",
+                            "/asr/asr-zello-service-peer.py", "runtime"]}
+    mounts = {
+        "trusted": [(lib, "/asr", True), (base/"settings", "/settings", True),
+                    (policy, "/policy", True), (state/"history", "/history", False),
+                    (base/"dashboard", "/dashboard", False)],
+        "runtime": [(lib, "/asr", True), (base/"credentials", "/credentials", True)],
+    }
+    return images, commands, mounts
+
+
+def preflight(data):
+    uid, gid = data["uid"], data["gid"]
+    # Parent directories must be owned by root and not writable by service
+    # or web reader. Root-owned credential/config files can be group-read.
+    for path in (BASE, STATE, POLICY, LIB, BASE/"settings", BASE/"credentials"):
+        checked(path, 0, directory=True, forbidden=0o022)
+    checked(STATE/"generations", 0, directory=True, forbidden=0o077)
+    checked(STATE/"history", uid, directory=True, forbidden=0o077)
+    dash = checked(BASE/"dashboard", uid, directory=True, forbidden=0o027)
+    if not dash.st_mode & stat.S_ISGID:
+        raise ValueError("dashboard directory must be setgid")
+    for path in (BASE/"settings/trusted.json", BASE/"credentials/zello.json",
+                 BASE/"credentials/zello.key"):
+        info = checked(path, 0, directory=False, forbidden=0o027)
+        if info.st_gid != gid or not info.st_mode & 0o040:
+            raise ValueError("service group cannot read configuration")
+    for path in (BASE/"settings", BASE/"credentials"):
+        info = path.stat()
+        if info.st_gid != gid or info.st_mode & 0o007 or not info.st_mode & 0o010:
+            raise ValueError("service-only configuration directory required")
+    for name in ("asr-zello-service-peer.py", "asr-zello-channel-proxy.py",
+                 "asr-zello-channel-adapter.py", "asr-zello-dashboard-stage.py",
+                 "asr-zello-namespace-transport.py", "asr-zello-usrp-adapter.py",
+                 "asr-zello-runtime-supervisor.py"):
+        checked(LIB/name, 0, directory=False, forbidden=0o022)
+    checked(POLICY/"global-bans.list", 0, directory=False, forbidden=0o022)
+
+
+async def main(check_only):
+    if os.geteuid() != 0:
+        raise ValueError("service manager requires root")
+    data = read_config(CONFIG)
+    preflight(data)
+    images, commands, mounts = plan(data)
+    for image in images.values():
+        _, actual = await docker("image", "inspect", "--format", "{{.Id}}", image)
+        if image != actual:
+            raise ValueError("local image identity mismatch")
+    if check_only:
+        print("ASR isolated Zello manager prerequisites: PASS")
+        return
+    stop = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    pair = Pair(STATE/"generations", images, commands, extra_mounts=mounts,
+                uid=data["uid"], gid=data["gid"], trusted_host_network=True)
+    await pair.run(stop)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    try:
+        asyncio.run(main(parser.parse_args().check))
+    except (OSError, ValueError, RuntimeError, TypeError):
+        print("ASR isolated Zello manager failed; verify prerequisites and journal", file=sys.stderr)
+        raise SystemExit(1)
