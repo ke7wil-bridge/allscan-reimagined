@@ -21,7 +21,18 @@ STOCK_ALLSCAN_DIR="${STOCK_ALLSCAN_DIR:-$WEB_ROOT/allscan}"
 ASR_WEB_DIR="${ASR_WEB_DIR:-$WEB_ROOT/asr}"
 [ -d "$STOCK_ALLSCAN_DIR" ] || exit 0
 
+# New qualified releases carry a manifest independent of the repairable web tree.
+# Legacy releases may not have one; never generate an approval during repair.
+if [ -f "$MASTER_DIR/frontend-manifest.json" ] || [ -f "$MASTER_DIR/scripts/asr-frontend-lock.py" ]; then
+  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$MASTER_DIR/web" || {
+    logger -t allscan-reimagined 'ASR integrity: qualified frontend authority mismatch; refusing automatic reapply'
+    exit 1
+  }
+fi
 needs_reapply=0
+if [ -f "$MASTER_DIR/frontend-manifest.json" ]; then
+  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$ASR_WEB_DIR" || needs_reapply=1
+fi
 files_match() {
   local master="$1" installed="$2" master_size installed_size
   [ -f "$installed" ] || return 1
