@@ -58,13 +58,10 @@ if (!str_contains($api, "'/opt/allscan-reimagined-bridges/zello/runtime/audio-me
     || !str_contains($api, 'asr_secure_service_runtime_json('))
     throw new RuntimeException('Zello audio telemetry is not securely integrated');
 
-// URF telemetry must be read from the bridge-specific runtime directory,
-// checked for ownership and normalized from real TCD PCM samples.
-if (!str_contains($api, "'/opt/allscan-reimagined-bridges/urf/' . \$id . '/data'")
-    || !str_contains($api, "'audio_meter' => \$urfMeter")
-    || !str_contains($api, 'asr_secure_service_runtime_json(')
-    || !str_contains($api, "preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', \$id)"))
-    throw new RuntimeException('URF per-bridge PCM telemetry is not securely integrated');
+// Retired reflector telemetry must not be reintroduced (#177).
+if (str_contains($api, "'/opt/allscan-reimagined-bridges/urf/'")
+    || str_contains($api, '$urfMeter'))
+    throw new RuntimeException('Retired reflector PCM telemetry was reintroduced');
 // Every protocol's collector may consume PCM only when its own backend
 // supplies it; these source contracts intentionally do not fabricate data.
 $contracts = [
