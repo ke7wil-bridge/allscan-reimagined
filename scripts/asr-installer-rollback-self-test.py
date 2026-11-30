@@ -811,11 +811,211 @@ def exercise_zello_installed_layout(scripts_dir: Path) -> None:
                 [sys.executable, "-B", "-c",
                  "import runpy, sys; m = runpy.run_path(sys.argv[1]); "
                  "assert callable(m['session_patch'].patch_file); "
-                 "assert callable(m['session_patch'].patch_stream_text)",
+                 "assert callable(m['session_patch'].patch_stream_text); "
+                 "assert callable(m['runtime_plan']); assert callable(m['read_runtime'])",
                  str(libexec / "asr-bridge-setup-zello-install.py")],
                 check=True,
             )
     print("Zello installed helper layout self-test: PASS")
+
+
+def exercise_zello_external_runtime(scripts_dir: Path) -> None:
+    """Synthetic build inputs only; never touch host Docker or radio services."""
+    import hashlib
+    import importlib.util
+    import json
+    import os
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    spec = importlib.util.spec_from_file_location(
+        "zello_external_test", scripts_dir / "asr-bridge-setup-zello-install.py")
+    zello = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(zello)
+    original_read = zello.read_runtime
+
+    def fails(fn, expected):
+        try:
+            fn()
+        except zello.InstallError as exc:
+            assert expected.lower() in str(exc).lower(), (expected, str(exc))
+        else:
+            raise AssertionError(f"expected Zello rejection: {expected}")
+
+    # Home is intentional: production rejects world-writable ancestors (/tmp).
+    with tempfile.TemporaryDirectory(prefix="asr-zello-test-", dir=Path.home()) as tmp:
+        source = Path(tmp) / "external"
+        source.mkdir(mode=0o700)
+        (source / "asl_zello_bridge").mkdir(mode=0o755)
+        manifest_path = source / zello.RUNTIME_MANIFEST
+        files = {
+            "Dockerfile": b"FROM scratch\n",
+            "asl_zello_bridge/zello.py": (
+                b'ASR_ZELLO_SECRETS = "synthetic"\nASR_ZELLO_HEALTH = "synthetic"\n'
+                b'ZELLO_GLOBAL_BANS = "synthetic"\nZELLO_SESSION_KICKS = "synthetic"\n'),
+            "asl_zello_bridge/usrp.py": (
+                b'USRP_GAIN_RX_DB = 0\nUSRP_GAIN_TX_DB = 0\nMETER = "audio-meter.json"\n'),
+            "asl_zello_bridge/stream.py": b"async def clear():\n    pass\n",
+        }
+        for name, value in files.items():
+            (source / name).write_bytes(value)
+            (source / name).chmod(0o644)
+        manifest = {
+            "schema": 1, "contract": zello.RUNTIME_CONTRACT,
+            "source": "synthetic-test", "version": "1",
+            "authorizedUse": True, "authorizedBuild": True,
+            "permissionReference": "synthetic-only",
+            "files": {name: hashlib.sha256(value).hexdigest() for name, value in files.items()},
+        }
+
+        def publish():
+            manifest_path.write_text(json.dumps(manifest, sort_keys=True))
+            manifest_path.chmod(0o644)
+
+        def read(path):
+            return original_read(path, owner=os.getuid())
+
+        fails(lambda: read(source), "missing")
+        publish()
+        meta, inputs = read(source)
+        assert inputs == files and meta["source"] == "synthetic-test"
+        assert meta["version"] == "1" and meta["contract"] == zello.RUNTIME_CONTRACT
+        # A checkout may contain secrets; only the manifest's approved files
+        # enter the isolated Docker context, never unlisted extras.
+        (source / ".env").write_text("SYNTHETIC_SECRET=never-stage\n")
+        (source / "unlisted.key").write_text("synthetic-key")
+        assert read(source)[1] == files
+        manifest["authorizedBuild"] = False
+        publish()
+        fails(lambda: read(source), "authorization")
+        manifest["authorizedBuild"] = True
+        manifest["contract"] = "unsupported"
+        publish()
+        fails(lambda: read(source), "compatibility")
+        manifest["contract"] = zello.RUNTIME_CONTRACT
+        publish()
+        manifest["files"][".env"] = hashlib.sha256((source / ".env").read_bytes()).hexdigest()
+        publish()
+        fails(lambda: read(source), "unsafe")
+        del manifest["files"][".env"]
+        manifest["files"]["../escape.py"] = "0" * 64
+        publish()
+        fails(lambda: read(source), "unsafe")
+        del manifest["files"]["../escape.py"]
+        publish()
+        target = source / "asl_zello_bridge/stream.py"
+        target.write_bytes(b"async def changed():\n    pass\n")
+        fails(lambda: read(source), "checksum")
+        manifest["files"]["asl_zello_bridge/stream.py"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        publish()
+        fails(lambda: read(source), "stream clear")
+        target.write_bytes(files["asl_zello_bridge/stream.py"])
+        manifest["files"]["asl_zello_bridge/stream.py"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        publish()
+        target.chmod(0o666)
+        fails(lambda: read(source), "unsafe")
+        target.chmod(0o644)
+        target.unlink()
+        target.symlink_to(source / "unlisted.key")
+        fails(lambda: read(source), "unsafe")
+        target.unlink()
+        os.link(source / "unlisted.key", target)
+        fails(lambda: read(source), "unsafe")
+        target.unlink()
+        target.write_bytes(files["asl_zello_bridge/stream.py"])
+        target.chmod(0o644)
+        alias = source.parent / "alias"
+        alias.symlink_to(source, target_is_directory=True)
+        fails(lambda: read(alias), "unsafe")
+
+        with patch.object(zello.subprocess, "run", side_effect=FileNotFoundError):
+            fails(zello.docker_dependencies, "Docker is missing")
+        with patch.object(zello.subprocess, "run",
+                          side_effect=[SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)]):
+            fails(zello.docker_dependencies, "Docker Compose")
+        with patch.object(zello.subprocess, "run",
+                          side_effect=[SimpleNamespace(returncode=0), SimpleNamespace(returncode=0),
+                                       SimpleNamespace(returncode=1)]):
+            fails(zello.docker_dependencies, "Docker daemon")
+
+        # A Docker "healthy" result alone cannot qualify a stale channel.
+        health_plan = {"bridgeNode": 1889}
+        def health_run(command, **kwargs):
+            if command[1] == "inspect":
+                return SimpleNamespace(returncode=0, stdout=(
+                    "true" if "Running" in command[3] else "healthy"))
+            if command[1] == "exec":
+                assert "channelReady" in command[-2] and "int(sys.argv[1]) < int" in command[-2]
+                assert command[-1] == "100"
+                return SimpleNamespace(returncode=1, stdout="")
+            raise AssertionError("Asterisk verification attempted before channel readiness")
+        with patch.object(zello.subprocess, "run", side_effect=health_run), \
+             patch.object(zello.time, "sleep"):
+            fails(lambda: zello.verify_runtime(health_plan, 100), "channel health")
+
+        # Simulate the privileged path without accessing the real host.
+        settings = SimpleNamespace(bridge_id="synthetic")
+        base = {"digest": "host-only", "bridgeNode": 1889, "ports": {"usrp_rx": 63800, "usrp_tx": 63801}}
+        fake_root = source.parent / "host"
+        fake_root.mkdir()
+        managed = zello.planner.CONFIG
+        managed_path = fake_root / managed.lstrip("/")
+        managed_path.parent.mkdir(parents=True)
+        managed_path.write_bytes(b"old")
+        managed_path.chmod(0o600)
+        original_rooted = zello.rooted
+
+        def fake_run(command, **kwargs):
+            if command[:2] == ["/usr/bin/docker", "build"]:
+                context = Path(command[-1])
+                observed = {f.relative_to(context).as_posix(): f.read_bytes()
+                            for f in context.rglob("*") if f.is_file()}
+                assert observed == files, observed.keys()
+            return SimpleNamespace(returncode=0, stdout="sha256:synthetic\n")
+
+        with patch.object(zello, "RUNTIME_SOURCE", source), \
+             patch.object(zello, "read_runtime", side_effect=read), \
+             patch.object(zello, "docker_dependencies"), \
+             patch.object(zello.planner, "plan", side_effect=lambda *_: dict(base)), \
+             patch.object(zello, "rooted", side_effect=lambda _root, path: original_rooted(fake_root, path)), \
+             patch.object(zello, "file_spec", return_value={managed: (b"new", 0o600)}) as file_spec, \
+             patch.object(zello.subprocess, "run", side_effect=fake_run) as run, \
+             patch.object(zello, "verify_runtime"):
+            plan = zello.runtime_plan(Path("/"), settings)
+            zello.build_image(plan["runtime"])
+            run.reset_mock()
+            manifest["version"] = "2"
+            publish()
+            fails(lambda: zello.build_image(plan["runtime"]), "stale")
+            fails(lambda: zello.install(Path("/"), settings, {}, expected_digest=plan["digest"],
+                                        manage_services=True), "stale")
+            file_spec.assert_not_called()
+            run.assert_not_called()
+            manifest_path.unlink()
+            fails(lambda: zello.install(Path("/"), settings, {}, expected_digest=plan["digest"],
+                                        manage_services=True), "missing")
+            file_spec.assert_not_called()
+            run.assert_not_called()
+            assert managed_path.read_bytes() == b"old"
+            assert not (fake_root / "var").exists()
+            publish()
+            plan = zello.runtime_plan(Path("/"), settings)
+            fails(lambda: zello.install(Path("/"), settings, {}, expected_digest=plan["digest"],
+                                        manage_services=True, fail_after=1), "injected")
+            assert managed_path.read_bytes() == b"old"
+            assert not any(call.args[0][:2] == ["systemctl", "disable"] for call in run.call_args_list)
+            result = zello.install(Path("/"), settings, {}, expected_digest=plan["digest"], manage_services=True)
+            assert result["provisioningVerified"] and not result["liveAudioVerified"]
+            assert managed_path.read_bytes() == b"new"
+            assert read(source)[1] == files
+            assert (source / ".env").is_file()
+
+    # No release reapply path may replace an external source tree.
+    reapply = (scripts_dir / "asr-reapply.sh").read_text()
+    assert 'runtime/zello.new' not in reapply
+    assert 'MASTER_DIR/runtime/zello' not in reapply
+    assert '/usr/local/share/allscan-reimagined/runtime/zello' not in reapply
+    print("Zello external runtime preflight, staging and transaction self-test: PASS")
 
 
 def self_test(*, model_only: bool = False) -> None:
@@ -843,6 +1043,7 @@ def self_test(*, model_only: bool = False) -> None:
         )
         assert_installer_order(installer)
         exercise_zello_installed_layout(scripts_dir)
+        exercise_zello_external_runtime(scripts_dir)
         assert_lifecycle_reapply_contract(
             scripts_dir / "asr-reapply.sh",
             scripts_dir / "asr-integrity-check.sh",

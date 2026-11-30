@@ -536,14 +536,8 @@ rm -f /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf.py \
   /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf-install.py \
   /usr/local/libexec/allscan-reimagined/asr-bridge-urf-native-runtime.py \
   /usr/local/libexec/allscan-reimagined/asr-tgif-urf-dmr-bridge.py
-if [ -d "$MASTER_DIR/runtime/zello" ]; then
-  install -d -o root -g root -m 755 /usr/local/share/allscan-reimagined/runtime
-  rm -rf /usr/local/share/allscan-reimagined/runtime/zello.new
-  cp -a "$MASTER_DIR/runtime/zello" /usr/local/share/allscan-reimagined/runtime/zello.new
-  chown -R root:root /usr/local/share/allscan-reimagined/runtime/zello.new
-  rm -rf /usr/local/share/allscan-reimagined/runtime/zello
-  mv /usr/local/share/allscan-reimagined/runtime/zello.new /usr/local/share/allscan-reimagined/runtime/zello
-fi
+# #376: Zello runtime sources are administrator-supplied, not ASR payload.
+# Never copy, replace or remove them during reapply/upgrade/rollback.
 [ -f "$MASTER_DIR/scripts/asr-fixed-bridge-recovery.py" ] && \
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-fixed-bridge-recovery.py" /usr/local/sbin/allscan-reimagined-fixed-bridge-recovery
 [ -f "$MASTER_DIR/scripts/asr-bridge-lifecycle.py" ] && \

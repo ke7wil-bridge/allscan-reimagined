@@ -538,16 +538,14 @@ def zello_settings(module, payload: dict[str, Any]):
 def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     planner = load_module("asr_setup_zello_plan", ZELLO_PLAN_PATH)
     settings = zello_settings(planner, payload)
+    installer = load_module("asr_setup_zello_install", ZELLO_INSTALL_PATH)
     if not apply:
-        result = planner.plan(Path("/"), settings)
+        result = installer.runtime_plan(Path("/"), settings)
     else:
         require_root()
         expected = str(payload.get("planDigest", ""))
         if not re.fullmatch(r"[a-f0-9]{64}", expected):
             raise HelperError("Zello installation requires a current preview digest")
-        if planner.plan(Path("/"), settings)["digest"] != expected:
-            raise HelperError("preview is stale; preview again")
-        installer = load_module("asr_setup_zello_install", ZELLO_INSTALL_PATH)
         result = installer.install(
             Path("/"), settings,
             {"password": str(payload.get("password") or ""),

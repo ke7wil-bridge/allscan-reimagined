@@ -114,7 +114,7 @@ def compose_yaml(plan: dict[str, Any]) -> str:
       test:
         - CMD-SHELL
         - >-
-          python3 -c 'import json,time; d=json.load(open("/run/zello/status.json")); assert d["state"] == "online" and time.time()-int(d.get("epoch",0)) < 120'
+          python3 -c 'import json,time; d=json.load(open("/run/zello/status.json")); assert d["state"] == "online" and d.get("channelReady") is True and 0 <= time.time()-int(d.get("epoch",0)) < 120'
       interval: 10s
       timeout: 3s
       retries: 9
@@ -324,20 +324,159 @@ def _asr_audio_meter_pcm(pcm):
         raise InstallError("Zello relay debounce validation failed")
 
 
-def build_image() -> str:
-    if not RUNTIME_SOURCE.is_dir():
-        raise InstallError("Zello runtime source is not installed")
-    check = subprocess.run(["docker", "image", "inspect", "allscan-reimagined/zello:managed",
-                            "--format", "{{.Id}}"], capture_output=True, text=True)
-    prior = check.stdout.strip() if check.returncode == 0 else ""
+RUNTIME_MANIFEST = "asr-zello-runtime.json"
+RUNTIME_CONTRACT = "asr-zello-v1"
+RUNTIME_REQUIRED = {
+    "Dockerfile", "asl_zello_bridge/usrp.py",
+    "asl_zello_bridge/zello.py", "asl_zello_bridge/stream.py",
+}
+RUNTIME_TOP_LEVEL = {
+    "Dockerfile", "pyproject.toml", "poetry.lock", "uv.lock",
+    "setup.py", "setup.cfg", "MANIFEST.in", "requirements.txt",
+    "requirements.lock",
+}
+
+
+def secure_runtime_path(path: Path, owner: int, *, directory: bool) -> None:
+    """Only trusted, non-writable, non-linked inputs may reach a root Docker build."""
+    info = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected(info.st_mode) or info.st_uid not in (0, owner)
+            or info.st_mode & 0o022 or (not directory and info.st_nlink != 1)):
+        raise InstallError("unsafe Zello runtime path; use root-owned regular files/directories")
+
+
+def runtime_file_allowed(name: str) -> bool:
+    return (name in RUNTIME_TOP_LEVEL
+            or re.fullmatch(r"asl_zello_bridge/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py", name) is not None
+            or re.fullmatch(r"requirements-[A-Za-z0-9_-]+\.txt", name) is not None)
+
+
+def read_runtime(source: Path, *, owner: int = 0) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Validate an administrator-authorized, already ASR-compatible build context.
+
+    Never fetch upstream code, infer permission from availability, copy a checkout,
+    or execute supplied code during discovery. Only manifest-listed inputs are staged.
+    """
+    hint = ("Obtain an authorized ASR-compatible Zello runtime and install its "
+            f"{RUNTIME_MANIFEST} at {source}. See ASR external Zello runtime documentation.")
+    if not source.is_absolute() or ".." in source.parts or source == Path("/"):
+        raise InstallError("unsafe Zello runtime path")
+    try:
+        for part in reversed((source, *source.parents)):
+            secure_runtime_path(part, owner, directory=True)
+        manifest_path = source / RUNTIME_MANIFEST
+        secure_runtime_path(manifest_path, owner, directory=False)
+        if manifest_path.stat().st_size > 128 * 1024:
+            raise InstallError("Zello runtime manifest is too large")
+        raw = manifest_path.read_bytes()
+    except FileNotFoundError:
+        raise InstallError("Zello runtime or authorization manifest is missing. " + hint) from None
+    except OSError:
+        raise InstallError("Zello runtime path cannot be read. " + hint) from None
+    try:
+        manifest = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise InstallError("invalid Zello runtime manifest. " + hint) from None
+    if (not isinstance(manifest, dict) or manifest.get("schema") != 1
+            or manifest.get("contract") != RUNTIME_CONTRACT
+            or manifest.get("authorizedUse") is not True
+            or manifest.get("authorizedBuild") is not True
+            or not isinstance(manifest.get("permissionReference"), str)
+            or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", manifest["permissionReference"])):
+        raise InstallError("Zello runtime authorization or compatibility declaration is missing. " + hint)
+    for key in ("source", "version"):
+        if (not isinstance(manifest.get(key), str)
+                or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", manifest[key])):
+            raise InstallError("Zello runtime source/version is invalid")
+    files = manifest.get("files")
+    if (not isinstance(files, dict) or not RUNTIME_REQUIRED <= files.keys()
+            or len(files) > 256):
+        raise InstallError("Zello runtime manifest is incomplete or incompatible. " + hint)
+    contents: dict[str, bytes] = {}
+    total = 0
+    for name, digest in sorted(files.items()):
+        if (not runtime_file_allowed(name) or not isinstance(digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise InstallError("unsafe or unsupported Zello runtime build input")
+        path = source / name
+        try:
+            for parent in reversed(path.parents):
+                if parent == source or source in parent.parents:
+                    secure_runtime_path(parent, owner, directory=True)
+            secure_runtime_path(path, owner, directory=False)
+            total += path.stat().st_size
+            if total > 32 * 1024 * 1024:
+                raise InstallError("Zello runtime build inputs exceed size limit")
+            content = path.read_bytes()
+        except OSError:
+            raise InstallError("Zello runtime build input is missing or unreadable") from None
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise InstallError("Zello runtime checksum mismatch; obtain a current authorized manifest")
+        if re.search(rb"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----\s+[A-Za-z0-9+/=]{32}", content):
+            raise InstallError("private key material in Zello runtime build input")
+        if name.endswith(".py"):
+            try:
+                compile(content, name, "exec")
+            except (SyntaxError, ValueError):
+                raise InstallError("Zello runtime Python input is invalid") from None
+        contents[name] = content
+    # These are static compatibility checks, not evidence of live protocol behavior.
+    combined = b"\n".join(data for name, data in contents.items() if name.endswith(".py"))
+    for marker in (b"ASR_ZELLO_SECRETS", b"ASR_ZELLO_HEALTH", b"ZELLO_GLOBAL_BANS",
+                   b"ZELLO_SESSION_KICKS", b"USRP_GAIN_RX_DB", b"USRP_GAIN_TX_DB",
+                   b"audio-meter.json"):
+        if marker not in combined:
+            raise InstallError("Zello runtime lacks required ASR integration interfaces. " + hint)
+    if not re.search(rb"async\s+def\s+clear\s*\(", contents["asl_zello_bridge/stream.py"]):
+        raise InstallError("Zello runtime lacks required stream clear support (#351)")
+    return ({"path": str(source), "source": manifest["source"],
+             "version": manifest["version"], "contract": RUNTIME_CONTRACT,
+             "manifestSha256": hashlib.sha256(raw).hexdigest()}, contents)
+
+
+def docker_dependencies() -> None:
+    for command, message in (
+        (["/usr/bin/docker", "--version"], "Docker is missing; install Docker Engine"),
+        (["/usr/bin/docker", "compose", "version"], "Docker Compose v2 is missing; install the Compose plugin"),
+        (["/usr/bin/docker", "info"], "Docker daemon is unavailable; start Docker"),
+    ):
+        try:
+            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            raise InstallError(message) from None
+        if result.returncode:
+            raise InstallError(message)
+
+
+def runtime_plan(root: Path, settings) -> dict[str, Any]:
+    metadata, _ = read_runtime(RUNTIME_SOURCE)
+    docker_dependencies()
+    plan = planner.plan(root, settings)
+    plan["runtime"] = metadata
+    del plan["digest"]
+    plan["digest"] = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return plan
+
+
+def build_image(expected_runtime: dict[str, Any]) -> None:
+    metadata, contents = read_runtime(RUNTIME_SOURCE)
+    if metadata != expected_runtime:
+        raise InstallError("Zello runtime preview is stale; preview again")
     with tempfile.TemporaryDirectory(prefix="asr-zello-runtime-") as raw_stage:
-        stage = Path(raw_stage) / "runtime"
-        prepare_runtime_source(RUNTIME_SOURCE, stage)
-        result = subprocess.run(["docker", "build", "-t", "allscan-reimagined/zello:managed",
-                                 str(stage)], capture_output=True, text=True)
+        stage = Path(raw_stage)
+        for name, data in contents.items():
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        # Use only explicitly authorized, checksummed inputs. Existing patch
+        # helpers remain available for independently authorized development,
+        # but are not invoked against externally supplied source by ASR.
+        result = subprocess.run(["/usr/bin/docker", "build", "-t", "allscan-reimagined/zello:managed",
+                                 str(stage)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode:
-        raise InstallError(f"Zello runtime build failed: {result.stdout[-300:]} {result.stderr[-500:]}")
-    return prior
+        raise InstallError("Zello runtime build failed; have the runtime administrator verify the authorized build inputs")
+
 
 def restore_image(prior: str) -> None:
     if prior:
@@ -347,7 +486,7 @@ def restore_image(prior: str) -> None:
         subprocess.run(["docker", "image", "rm", "-f", "allscan-reimagined/zello:managed"],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-def verify_runtime(plan: dict[str, Any]) -> None:
+def verify_runtime(plan: dict[str, Any], started_at: int) -> None:
     running = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", "asr-zello-bridge"],
                              capture_output=True, text=True)
     if running.returncode or running.stdout.strip() != "true":
@@ -359,7 +498,15 @@ def verify_runtime(plan: dict[str, Any]) -> None:
                                  "asr-zello-bridge"], capture_output=True, text=True)
         last = health.stdout.strip()
         if health.returncode == 0 and last == "healthy":
-            break
+            fresh = subprocess.run(
+                ["/usr/bin/docker", "exec", "asr-zello-bridge", "python3", "-c",
+                 'import json,sys,time; d=json.load(open("/run/zello/status.json")); '
+                 'assert d["state"] == "online" and d.get("channelReady") is True '
+                 'and int(sys.argv[1]) < int(d["epoch"]) <= time.time() '
+                 'and time.time()-int(d["epoch"]) < 120', str(started_at)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if fresh.returncode == 0:
+                break
         time.sleep(1)
     else:
         raise InstallError(f"Zello authentication/channel health did not pass: {last or 'unknown'}")
@@ -376,7 +523,7 @@ def install(root: Path, settings, secrets: dict[str, str], *, expected_digest: s
             manage_services: bool = False, fail_after: int | None = None) -> dict[str, Any]:
     if manage_services and root != Path("/"):
         raise InstallError("service management is only valid for the real host")
-    plan = planner.plan(root, settings)
+    plan = runtime_plan(root, settings) if manage_services else planner.plan(root, settings)
     if plan["digest"] != expected_digest:
         raise InstallError("preview is stale; preview again")
     outputs = file_spec(root, plan, secrets)
@@ -406,29 +553,43 @@ def install(root: Path, settings, secrets: dict[str, str], *, expected_digest: s
     service_was_enabled = False
     service_was_active = False
     asterisk_changed = False
+    service_touched = False
+    image_built = False
     changed = 0
+    written = set()
     try:
-        for logical, (data, mode) in outputs.items():
-            if before[logical] == (data, mode):
-                continue
-            atomic(rooted(root, logical), data, mode)
-            changed += 1
-            asterisk_changed |= logical in (planner.RPT, planner.MODULES)
-            if fail_after is not None and changed >= fail_after:
-                raise InstallError("injected apply failure")
         if manage_services:
             service_was_enabled = subprocess.run(
                 ["systemctl", "is-enabled", "--quiet", SERVICE]).returncode == 0
             service_was_active = subprocess.run(
                 ["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0
-            prior_image = build_image()
+            check = subprocess.run(["/usr/bin/docker", "image", "inspect", "allscan-reimagined/zello:managed",
+                                    "--format", "{{.Id}}"], capture_output=True, text=True)
+            prior_image = check.stdout.strip() if check.returncode == 0 else ""
+            build_image(plan["runtime"])
+            image_built = True
+        for logical, (data, mode) in outputs.items():
+            if before[logical] == (data, mode):
+                continue
+            atomic(rooted(root, logical), data, mode)
+            written.add(logical)
+            changed += 1
+            asterisk_changed |= logical in (planner.RPT, planner.MODULES)
+            if fail_after is not None and changed >= fail_after:
+                raise InstallError("injected apply failure")
+        if manage_services:
+            service_touched = True
             subprocess.run(["systemctl", "daemon-reload"], check=True)
             if asterisk_changed:
                 subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,
                                capture_output=True, text=True)
+            started_at = int(time.time())
             subprocess.run(["systemctl", "enable", "--now", SERVICE], check=True,
                            capture_output=True, text=True)
-            verify_runtime(plan)
+            if service_was_active:
+                subprocess.run(["systemctl", "restart", SERVICE], check=True,
+                               capture_output=True, text=True)
+            verify_runtime(plan, started_at)
         owned = sorted(path for path in outputs if path not in (planner.CONFIG, planner.RPT, planner.MODULES))
         record_data = {
             "schema": 1, "bridgeType": "zello", "bridgeId": identity,
@@ -436,7 +597,9 @@ def install(root: Path, settings, secrets: dict[str, str], *, expected_digest: s
             "provisioningVerified": manage_services, "liveAudioVerified": False,
             "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time()),
             "ownedFiles": owned,
+            **({"runtime": plan["runtime"]} if manage_services else {}),
         }
+        written.add(record)
         atomic(existing, (json.dumps(record_data, indent=2, sort_keys=True) + "\n").encode(), 0o600)
         return {"ok": True, "digest": plan["digest"], "bridgeId": identity,
                 "bridgeNode": plan["bridgeNode"], "service": SERVICE,
@@ -444,11 +607,13 @@ def install(root: Path, settings, secrets: dict[str, str], *, expected_digest: s
                 "provisioningVerified": manage_services, "liveAudioVerified": False}
     except Exception:
         rollback_error = None
-        if manage_services:
+        if service_touched:
             subprocess.run(["systemctl", "disable", "--now", SERVICE],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             for logical, original in reversed(list(before.items())):
+                if logical not in written:
+                    continue
                 target = rooted(root, logical)
                 if original is None:
                     target.unlink(missing_ok=True)
@@ -466,18 +631,20 @@ def install(root: Path, settings, secrets: dict[str, str], *, expected_digest: s
                     raise InstallError(f"rollback verification failed: {logical}")
         except Exception as exc:
             rollback_error = exc
-        if manage_services:
+        if service_touched:
             subprocess.run(["systemctl", "daemon-reload"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if asterisk_changed:
                 subprocess.run(["systemctl", "restart", "asterisk.service"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if image_built or service_touched:
             try:
-                restore_image(prior_image)
-                if service_was_enabled:
+                if image_built:
+                    restore_image(prior_image)
+                if service_touched and service_was_enabled:
                     subprocess.run(["systemctl", "enable", SERVICE], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if service_was_active:
+                if service_touched and service_was_active:
                     subprocess.run(["systemctl", "start", SERVICE], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception as exc:

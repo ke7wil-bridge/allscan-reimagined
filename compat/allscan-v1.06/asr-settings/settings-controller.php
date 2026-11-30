@@ -4577,7 +4577,10 @@ if($asrTimerSelected !== '') {
 				'USRP receive/transmit: ' + ports.usrpRx + ' / ' + ports.usrpTx + '\n' +
 				'Files to change:\n  ' + changed;
 		} else if(mode === 'zello') {
-			details = 'Managed Zello runtime: yes\n' +
+			var runtime = result.runtime || {};
+			details = 'External Zello runtime: validated manifest and Docker/Compose\n' +
+				'Source: ' + (runtime.source || 'unavailable') + ' · Version: ' + (runtime.version || 'unavailable') + '\n' +
+				'Path: ' + (runtime.path || 'unavailable') + '\n' +
 				'USRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx;
 		} else if(mode === 'dmr') {
 			details = 'Managed direct DVSwitch/TGIF runtime: yes\n' +
@@ -4598,6 +4601,7 @@ if($asrTimerSelected !== '') {
 	}
 	if(setupPreview && setupOutput) setupPreview.addEventListener('click', function () {
 		var mode = currentSetupMode();
+		if(mode === 'zello') setupPlanDigest = '';
 		var action = mode === 'net_bridge' ? 'net-bridge-plan' : mode + '-plan';
 		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(renderBridgeSetupPlan)
 			.catch(function(error) { renderBridgeSetupError(error, mode.toUpperCase() + ' plan failed.'); });

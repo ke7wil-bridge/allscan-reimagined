@@ -1,0 +1,47 @@
+# Native ASL3: authorized external Zello runtime (#376)
+
+ASR does not ship, fetch, license, or modify third-party Zello runtime source during browser setup. An administrator must obtain a runtime that is already compatible with the ASR interface and have permission to use and build it locally. GitHub's metadata for mattmelling/asl-zello-bridge reports no declared license as of November 30, 2026. Public visibility is not evidence of permission. A manifest is an administrator's attestation, not a license grant or proof of qualification. Do not download or adapt that source without the required authorization.
+
+## Install prerequisites
+
+1. Obtain the rights holder's applicable permission or another lawfully obtainable, compatible runtime. Keep permission evidence privately. Confirm that any existing modifications were authorized; ASR will not make or publish them for you.
+2. Install Docker Engine and the Docker Compose v2 plugin using the host's supported installation procedure. Verify `sudo /usr/bin/docker --version`, `sudo /usr/bin/docker compose version`, and `sudo /usr/bin/docker info`.
+3. Have the authorized runtime provider supply a reviewed build context (Dockerfile plus necessary Python source and dependency manifests) without accounts, keys, credentials, logs, or local configuration. Place approved files under `/usr/local/share/allscan-reimagined/runtime/zello`. All ancestors, directories and files must be root-owned, not group/other-writable, and not symbolic links; files must not be hard-linked. Use a dedicated directory, not an active checkout or service data directory. Do not copy over an existing working runtime.
+4. Obtain or create a local `asr-zello-runtime.json` manifest **only after** the permission and compatibility checks above. For every approved build input, record its exact SHA-256 (e.g. `sha256sum Dockerfile asl_zello_bridge/*.py` from the runtime directory). Include every additional required allowed build input; never list credentials. Example schema (replace placeholders with actual values; this is not an authorization or a working manifest):
+
+```json
+{
+  "schema": 1,
+  "contract": "asr-zello-v1",
+  "source": "provider/runtime",
+  "version": "reviewed-version",
+  "authorizedUse": true,
+  "authorizedBuild": true,
+  "permissionReference": "private-permission-record-id",
+  "files": {
+    "Dockerfile": "<64 lowercase hexadecimal characters>",
+    "asl_zello_bridge/usrp.py": "<sha256>",
+    "asl_zello_bridge/zello.py": "<sha256>",
+    "asl_zello_bridge/stream.py": "<sha256>"
+  }
+}
+```
+
+The root-owned manifest binds the reviewed inputs, not just the claimed version. Source/version/permission reference are short identifiers, never credentials or URLs with authentication data. Supported inputs are Dockerfile, Python package modules under `asl_zello_bridge/`, and recognized Python packaging/dependency manifests. Anything else requires reviewing the contract first. Unlisted files are not staged. Symlinks, hard links, traversal paths, group/other-writable files, invalid Python, unrecognized inputs, and stale hashes are rejected.
+
+5. In ASR Settings → Bridge Setup, choose Zello, enter account/channel/issuer and a TLS WebSocket endpoint, and click Check Setup. A successful preview identifies the external runtime path, source, version, USRP ports, and validated Docker dependencies. It does not authenticate to Zello or start any service. If any prerequisite fails, correct it and preview again; do not bypass the check.
+6. Enter the Zello password and developer private key in the browser install form. Install only when the preview succeeds. The credentials go into protected mounted files, not the runtime source or Docker build context. Provisioning success does not imply live audio qualification.
+
+## Runtime interface (provider responsibility)
+
+The reviewed runtime must support the existing ASR JSON credential and mounted private-key contract, verified WebSocket TLS (certificate and hostname verification; never disable verification), loopback USRP endpoints, fractional gain mapping, relay/talker state, post-gain audio meter JSON, exact username Kick/Ban/unban, stream clear (#351), and service recovery. It must honor the read-only global moderation mount; do not require writes there. It must publish `/run/zello/status.json` with `state: "online"`, `channelReady: true` and a fresh Unix `epoch` only after authentication and actual channel readiness. Publish fresh health while connected, and clear readiness promptly on disconnect. The container health check and provisioning verification reject stale/future or non-ready status. The ASR installer checks input integrity, syntax and required interface markers; these static checks do not establish that a runtime implements the behavior correctly.
+
+The existing ASR patch helper remains available for regression testing and independently authorized development only. Browser installation never applies it to an external runtime. The runtime provider must deliver the already-compatible implementation, including any required changes, under appropriate permissions.
+
+## Upgrade and rollback
+
+ASR reapply does not copy or replace the external runtime. Existing runtime files, running bridges, manual overrides and credentials are not migrated by this feature during reapply. Explicit setup uses a fresh preview bound to the manifest, builds a clean manifest-only context, and applies ASR-owned service/configuration files transactionally. A failed prerequisite stops before provisioning changes; an installation failure attempts rollback of managed files and service/image state. Keep independent administrator backups before an explicit reinstallation.
+
+## Qualification
+
+Synthetic fixtures exercise discovery, dependency errors, stale or unsafe inputs, authorization checks, staged-file isolation, failure before mutation and simulated installation/rollback. They do not connect to Zello. A separately authorized real runtime must be supplied before clean ASL3 VM/browser setup, verified TLS/channel health, two-way audio, moderation, talker/relay identity and recovery can be qualified. Never use the permanent beta test node as a disposable target. Issue #372 clean browser verification and #319 live QA remain separate gates.
