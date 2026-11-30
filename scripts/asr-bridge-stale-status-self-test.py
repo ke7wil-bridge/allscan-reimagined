@@ -902,6 +902,39 @@ def test_host_dmr_activity_boundary() -> None:
             assert status.host_dmr_activity(config, now, {}, output) == []
 
 
+def test_native_managed_dmr_path() -> None:
+    """Native direct-DMR must work from local logs without Docker evidence."""
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(prefix="asr-native-dmr-") as raw:
+        root = Path(raw)
+        config = {"node":"123456", "bridges":[{"id":"dmr_1001", "node":"1001",
+            "mode":"dmr", "cardType":"standard", "architecture":"direct-dvswitch", "backendMode":"managed"}]}
+        cfg = root / "config.json"; cfg.write_text(json.dumps(config)); cfg.chmod(0o644)
+        log_dir = root / "logs"; log_dir.mkdir(mode=0o755)
+        log = log_dir / "MMDVM_Bridge_dmr_1001.log"
+        now = int(time.time())
+        stamp = lambda epoch: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch))
+        source = f"M: {stamp(now-4)}.100 DMR Slot 2, received network voice header from N0CALL to TG 86753"
+        end = f"M: {stamp(now)}.200 DMR Slot 2, received network end of voice transmission, 4.1 seconds, 0% packet loss, BER: 0.0%"
+        log.write_text(source + "\n"); log.chmod(0o600)
+        out = root / "run/bridge-live.json"
+        with patch.object(status, "host_dmr_activity", side_effect=AssertionError("native read Docker feed")):
+            status.watch_standard_status(cfg, out, log_dir, once=True, docker_host_activity=False)
+            row = json.loads(out.read_text())["bridges"]["dmr_1001"]
+            assert row["role"] == "source" and row["current_user"] == "N0CALL", row
+            with log.open("a") as f: f.write(end + "\n")
+            status.watch_standard_status(cfg, out, log_dir, once=True, docker_host_activity=False)
+            row = json.loads(out.read_text())["bridges"]["dmr_1001"]
+            assert row["role"] == "idle" and row["last_source_user"] == "N0CALL", row
+            assert any(e["direction"] == "incoming" and e["callsign"] == "N0CALL" for e in row["tx_events"]), row
+        # Cached health must be sufficient to produce live activity: never
+        # synchronously invoke a potentially blocked health probe.
+        with patch.object(status, "bridge_service_health", side_effect=AssertionError("blocking health check")):
+            row = status.standard_live_payload(config, {}, [], now, root,
+                tagged_lines=["MMDVM_Bridge_dmr_1001\t" + source], health_snapshot={})["bridges"]["dmr_1001"]
+            assert row["current_user"] == "N0CALL"
+
+
 def test_standard_once_writer() -> None:
     with tempfile.TemporaryDirectory(prefix="asr-standard-once-") as raw:
         root = Path(raw)
@@ -1003,6 +1036,7 @@ def main() -> None:
     test_asrplus_recent_activity_parity()
     test_client_event_retention()
     test_host_dmr_activity_boundary()
+    test_native_managed_dmr_path()
     test_standard_once_writer()
     test_net_helpers()
     test_wiring_contracts()

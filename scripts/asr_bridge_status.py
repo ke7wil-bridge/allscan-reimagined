@@ -1756,7 +1756,10 @@ def watch_standard_status(
     log_dir: Path = MMDVM_LOG_DIR,
     client_roster_path: Path = MANAGED_CLIENT_ROSTER_PATH,
     once: bool = False,
+    *, docker_host_activity: bool | None = None,
 ) -> None:
+    if docker_host_activity is None:
+        docker_host_activity = Path("/.dockerenv").exists()
     follower = MmdvmFollower(log_dir)
     managed_follower = MmdvmFollower(log_dir)
     host_dmr_seen: dict[str, set[str]] = {}
@@ -1765,9 +1768,9 @@ def watch_standard_status(
     m17_journal_seen: set[str] = set()
     m17_journal_poll = 0
     states = restore_standard_states(status_path)
-    # Docker's host RPC can take seconds per full health sweep. Keep it
-    # off the live activity loop so short voice calls cannot disappear.
-    health_pool = ThreadPoolExecutor(max_workers=1) if Path("/.dockerenv").exists() and not once else None
+    # A slow health sweep (host RPC or native systemctl) must never block
+    # live activity on either installation type.
+    health_pool = ThreadPoolExecutor(max_workers=1) if not once else None
     health_future = None
     health_config = None
     health_snapshot: dict[str, Any] = {}
@@ -1854,7 +1857,7 @@ def watch_standard_status(
             except (OSError, subprocess.TimeoutExpired):
                 pass
         host_stems: set[str] = set()
-        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if Path("/.dockerenv").exists() else []
+        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
         atomic_json(status_path, standard_live_payload(
             config,
             states,
