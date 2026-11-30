@@ -624,3 +624,23 @@
     height: calc(3 * var(--asr-bridge-info-height) + 16px);
   }
 }
+
+/* #364: one centered label/count/chevron geometry for both activity headers.
+   Keep the compact band height; neutralize older responsive offsets. */
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle {
+  display: grid;
+  grid-template-columns: minmax(0, 17ch) var(--asr-bridge-activity-count-width) var(--asr-bridge-activity-chevron-width);
+  justify-content: center;
+  padding-inline: 0;
+  transform: none !important;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > span {
+  justify-self: stretch; text-align: right; transform: none !important;
+  min-width: 0; white-space: nowrap;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > :is(b,svg) {
+  left: auto; translate: none; transform: none !important;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > svg.is-open {
+  transform: rotate(180deg) !important;
+}

@@ -190,6 +190,32 @@ try {
     }) : {ok:true};
     assert(standaloneLayout.ok,name+': #354 standalone card geometry '+JSON.stringify(standaloneLayout))
 
+    // #364: rendered geometry for both real header rows, with different count lengths.
+    const aligned = await page.evaluate(() => {
+      const cards=[...document.querySelectorAll('.allscan-bridge-grid > .allscan-bridge-card')];
+      const card=cards.find(c=>c.querySelectorAll('.allscan-bridge-detail-toggle').length===2);
+      if(!card) return {ok:false,reason:'no two-row card'};
+      const fixture=card.cloneNode(true); card.parentElement.append(fixture);
+      const root=document.documentElement, originalTheme=root.dataset.asrTheme, originalMode=root.dataset.asrMode;
+      try {
+        const [a,b]=fixture.querySelectorAll('.allscan-bridge-detail-toggle');
+        for(const [theme,mode] of [['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]) {
+          root.dataset.asrTheme=theme;root.dataset.asrMode=mode;
+          for(const counts of [['0','100'],['12','1'],['–','…']]) {
+            a.querySelector('b').textContent=counts[0]; b.querySelector('b').textContent=counts[1];
+            for(const expanded of [false,true]) {
+              fixture.classList.toggle('is-detail-expanded',expanded);
+              b.querySelector('svg').classList.toggle('is-open',expanded);
+              const x=[a,b].map(row=>['span','b','svg'].map(sel=>{const e=row.querySelector(sel),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,align:getComputedStyle(e).textAlign}}));
+              if(x[0].some((r,i)=>Math.abs(r.left-x[1][i].left)>1||Math.abs(r.right-x[1][i].right)>1)||x.some(r=>r[0].align!=='right')) return {ok:false,theme,mode,counts,expanded,x};
+            }
+          }
+        }
+        return {ok:true};
+      }finally{fixture.remove();root.dataset.asrTheme=originalTheme;root.dataset.asrMode=originalMode}
+    });
+    assert(aligned.ok,name+': #364 counter and label geometry '+JSON.stringify(aligned));
+
     if(name==='desktop') {
       const bridgeLayout=await evaluate(`(() => {
         const grid=document.querySelector('.allscan-bridge-grid');
