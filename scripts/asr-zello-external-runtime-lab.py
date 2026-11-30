@@ -72,7 +72,7 @@ class Opus:
         self.lib.opus_decoder_destroy(self.decoder)
 
 
-async def main(split=False):
+async def main(split=False, container_loss=False):
     transport["assert_isolated"]()
     opus = Opus()
     pcm = struct.pack("<160h", *[round(5000*math.sin(2*math.pi*440*i/8000))
@@ -96,12 +96,16 @@ async def main(split=False):
         diag.mkdir(mode=0o700)
         (policy / "global-bans.list").write_text("# fixture\n")
         health = diag / "proxy-diagnostic.json"
-        staged = root / "stage"
-        staged.mkdir(mode=0o700)
+        staged = Path("/persist") if split and Path("/persist").is_dir() else root / "stage"
+        staged.mkdir(mode=0o700, exist_ok=True)
         published = root / 'dashboard'
         published.mkdir(mode=0o750)
         published.chmod(0o2750)
         stage = Stage(staged, publish_directory=published)
+        if "--expect-history" in sys.argv:
+            assert any(e["name"] == "FIXTURE" for e in stage.events)
+            assert not stage.active and not stage.was_relay
+            print("new container generation restored completed history only: PASS", flush=True)
         seen = {"inbound": False, "outbound": False, "talker": False, "relay": False}
 
         def is_ready():
@@ -350,7 +354,7 @@ async def main(split=False):
                 assert usrp["parse_voice"](await asyncio.wait_for(loop.sock_recv(asl, 2048), 3))[0]
                 assert relay.inbound.keyed
                 crash_start = time.monotonic()
-                Path("/own/restart").touch()
+                Path("/own/container-loss" if container_loss else "/own/restart").touch()
                 while True:
                     frame = await asyncio.wait_for(loop.sock_recv(asl, 2048), 2)
                     if not usrp["parse_voice"](frame)[0]:
@@ -368,6 +372,15 @@ async def main(split=False):
                     await asyncio.sleep(.025)
                 else:
                     raise AssertionError("old channel readiness retained")
+                if container_loss:
+                    # The host harness kills the entire runtime container.
+                    # Verify the surviving trusted side cannot remain active.
+                    await asyncio.sleep(.3)
+                    assert not relay.inbound.keyed and not relay.outbound.keyed
+                    assert not json.loads((published / "external-dashboard.json").read_text())["status"]["channelReady"]
+                    Path("/own/loss-verified").touch()
+                    print("whole runtime container loss: EOT and dashboard invalidation PASS", flush=True)
+                    return
                 remote = await asyncio.wait_for(incoming.get(), 15)
                 for _ in range(200):
                     state = json.loads(health.read_text())
@@ -416,4 +429,4 @@ async def main(split=False):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(split="--split" in sys.argv[1:]))
+    asyncio.run(main(split="--split" in sys.argv[1:], container_loss="--container-loss" in sys.argv[1:]))

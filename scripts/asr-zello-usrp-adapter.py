@@ -66,8 +66,12 @@ class Direction:
 
     def stop(self):
         if self.keyed:
-            self.emit()
-            self.keyed = False
+            try:
+                self.emit()
+            except (BlockingIOError, ConnectionRefusedError, FileNotFoundError):
+                pass
+            finally:
+                self.keyed = False
         self.last = None
 
     def tick(self, ready):
@@ -86,7 +90,11 @@ class Direction:
             self.stop()
             return True
         pcm, peak, squares = apply_gain(pcm, self.factor)
-        self.emit(pcm)
+        try:
+            self.emit(pcm)
+        except (BlockingIOError, ConnectionRefusedError, FileNotFoundError):
+            self.stop()
+            return False
         self.keyed = True
         self.last = self.clock()
         self.epoch = self.wall()
@@ -125,7 +133,7 @@ class Relay:
             for _ in range(limit):
                 try:
                     packet = source.recv(2048)
-                except BlockingIOError:
+                except (BlockingIOError, ConnectionRefusedError):
                     break
                 direction.receive(packet, self.allowed())
 
