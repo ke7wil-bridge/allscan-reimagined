@@ -71,7 +71,7 @@ WantedBy=multi-user.target
 
 HOST_DEST = Path("/usr/local/libexec/allscan-reimagined")
 CONTROL_DEST = Path("/usr/local/sbin")
-HOST_FILES = ('asr-provisioning-backend.py', 'asr-container-host-broker.py', 'asr-container-updater.py', 'asr-updater.py', 'asr-container-netns-exec.py', 'asr-container-systemctl.py', 'asr-container-asterisk.py', 'asr-container-bridge-recovery.py', 'asr-container-standard-link.py', 'asr-fixed-bridge-recovery.py', 'asr-node-diagnostics.py', 'asr-bridge-setup-core.py', 'asr-m17-hosts-update.py', 'asr-bridge-setup-m17.py', 'asr-bridge-setup-helper.py', 'asr-bridge-runtime-sources.py', 'asr-bridge-setup-digital.py', 'asr-bridge-setup-digital-render.py', 'asr-bridge-setup-digital-install.py', 'asr-bridge-endpoint-collisions.py', 'asr-bridge-lifecycle.py', 'asr-bridge-setup-dmr.py', 'asr-bridge-setup-dmr-render.py', 'asr-bridge-setup-dmr-install.py', 'asr-dmr-standalone-admin-adapter.py')
+HOST_FILES = ('asr-provisioning-backend.py', 'asr-container-host-broker.py', 'asr-container-updater.py', 'asr-updater.py', 'asr-container-netns-exec.py', 'asr-container-systemctl.py', 'asr-container-asterisk.py', 'asr-container-bridge-recovery.py', 'asr-container-standard-link.py', 'asr-fixed-bridge-recovery.py', 'asr-node-diagnostics.py', 'asr-bridge-setup-core.py', 'asr-m17-hosts-update.py', 'asr-bridge-setup-m17.py', 'asr-bridge-setup-helper.py', 'asr-bridge-runtime-sources.py', 'asr-bridge-setup-digital.py', 'asr-bridge-setup-digital-render.py', 'asr-bridge-setup-digital-install.py', 'asr-bridge-endpoint-collisions.py', 'asr-bridge-lifecycle.py', 'asr-bridge-setup-dmr.py', 'asr-bridge-setup-dmr-render.py', 'asr-bridge-setup-dmr-install.py', 'asr-dmr-standalone-admin-adapter.py', 'asr-host-bridge-clients.py')
 CONTROL_FILES = ('asr-bridge-control.py', 'asr-managed-dmr-net-control.py', 'asr-ysf-bridge-control.py', 'asr-p25-bridge-control.py', 'asr-nxdn-bridge-control.py', 'asr-m17-bridge-control.py', 'asr-m17-usrp-connector.py', 'asr-net-bridge-mode-control.py')
 SUPPORT_FILES = ('asr_bridge_status.py',)
 
@@ -461,7 +461,9 @@ def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_f
         raise UpdateError("Invalid release host inventory")
     # Older verified release inventories predate the host DMR watcher helper.
     required_controls = tuple(name for name in CONTROL_FILES if name != "asr-bridge-control.py")
-    if not all(set(required) <= set(actual) for required, actual in zip((HOST_FILES, required_controls, SUPPORT_FILES), groups)):
+    # Older signed releases and rollback inventories may predate the host roster publisher.
+    required_hosts = tuple(name for name in HOST_FILES if name != "asr-host-bridge-clients.py")
+    if not all(set(required) <= set(actual) for required, actual in zip((required_hosts, required_controls, SUPPORT_FILES), groups)):
         raise UpdateError("Release host inventory removed a required helper")
     entries = {}
     for name in (*host_files, "asr-container-host-install.py"):
