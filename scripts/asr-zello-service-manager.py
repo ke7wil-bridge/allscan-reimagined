@@ -11,15 +11,20 @@ import argparse
 import asyncio
 import json
 import os
+import pwd
+import grp
 from pathlib import Path
 import runpy
 import signal
 import stat
+import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 m = runpy.run_path(str(HERE / "asr-zello-docker-pair.py"))
 Pair, docker = m["Pair"], m["docker"]
+egress = runpy.run_path(str(HERE / "asr-zello-egress.py"))
+ACCOUNT = "asr-zello-isolated"
 BASE = Path("/opt/allscan-reimagined-bridges/zello")
 STATE = Path("/var/lib/allscan-reimagined/zello-pair")
 POLICY = Path("/var/lib/allscan-reimagined/admin")
@@ -82,6 +87,13 @@ def plan(data, *, base=BASE, state=STATE, policy=POLICY, lib=LIB):
 
 def preflight(data):
     uid, gid = data["uid"], data["gid"]
+    account = pwd.getpwnam(ACCOUNT)
+    if (account.pw_uid != uid or account.pw_gid != gid
+            or grp.getgrnam(ACCOUNT).gr_gid != gid
+            or any(p.pw_uid == uid and p.pw_name != ACCOUNT for p in pwd.getpwall())
+            or set(os.getgrouplist(ACCOUNT, gid)) != {gid}
+            or account.pw_shell not in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false")):
+        raise ValueError("dedicated non-login service account required")
     # Parent directories must be owned by root and not writable by service
     # or web reader. Root-owned credential/config files can be group-read.
     for path in (BASE, STATE, POLICY, LIB, BASE/"settings", BASE/"credentials"):
@@ -114,6 +126,12 @@ async def main(check_only):
     data = read_config(CONFIG)
     preflight(data)
     images, commands, mounts = plan(data)
+    _, security = await docker("info", "--format", "{{json .SecurityOptions}}")
+    if any("name=rootless" in option or "name=userns" in option
+           for option in json.loads(security)):
+        raise ValueError("UID-mapped Docker daemon is not qualified for egress fence")
+    # Refuse unowned table during preflight, without mutating the firewall.
+    egress["installed"]()
     for image in images.values():
         _, actual = await docker("image", "inspect", "--format", "{{.Id}}", image)
         if image != actual:
@@ -124,8 +142,18 @@ async def main(check_only):
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    async def prepare():
+        settings = json.loads((BASE/"settings/trusted.json").read_text())
+        # First fence the dedicated identity even if DNS resolution fails.
+        await asyncio.to_thread(egress["install"], data["uid"],
+                                settings["usrp_rx"], settings["usrp_tx"], [], closed=True)
+        ips = await asyncio.to_thread(egress["resolve"])
+        await asyncio.to_thread(egress["install"], data["uid"],
+                                settings["usrp_rx"], settings["usrp_tx"], ips)
+        return ips
     pair = Pair(STATE/"generations", images, commands, extra_mounts=mounts,
-                uid=data["uid"], gid=data["gid"], trusted_host_network=True)
+                uid=data["uid"], gid=data["gid"], trusted_host_network=True,
+                prepare=prepare)
     await pair.run(stop)
 
 
@@ -134,6 +162,6 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     try:
         asyncio.run(main(parser.parse_args().check))
-    except (OSError, ValueError, RuntimeError, TypeError):
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
         print("ASR isolated Zello manager failed; verify prerequisites and journal", file=sys.stderr)
         raise SystemExit(1)

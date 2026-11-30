@@ -29,3 +29,21 @@ assert "ExecStartPre=" in unit and " --check" in unit
 assert "KillMode=mixed" in unit and "TimeoutStopSec=90" in unit
 assert "Restart=on-failure" in unit and "StartLimitBurst=3" in unit
 print("Zello manager fixed mount plan and service unit contract: PASS")
+
+egress = m["egress"]
+assert egress["addresses"](["1.1.1.1","1.1.1.1","8.8.8.8"]) == ["1.1.1.1","8.8.8.8"]
+for invalid in ([], ["127.0.0.1"], ["192.168.1.1"], ["224.0.0.1"], ["::1"],
+                ["1.1.1.1; flush ruleset"]):
+    try:
+        egress["addresses"](invalid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unsafe endpoint accepted")
+closed = egress["rules"](1234,34001,32001,[],closed=True)
+assert "tcp dport 443" not in closed and "counter reject" in closed
+batch = egress["rules"](1234,34001,32001,["1.1.1.1"],replace=True)
+assert batch.startswith("delete table inet asr_zello_egress")
+assert "meta skuid 1234 ip daddr 127.0.0.1 udp sport 34001 udp dport 32001" in batch
+assert "flush ruleset" not in batch
+print("Zello dedicated-UID egress rules and address validation: PASS")

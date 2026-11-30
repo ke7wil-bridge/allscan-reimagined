@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Dedicated-UID IPv4 egress fence for the trusted Zello peer.
+
+Only ASR's dedicated nftables table is managed. The fence remains in place
+on service stop or manager failure; explicit, verified installer rollback
+must remove it. Never flush the host firewall.
+"""
+from __future__ import annotations
+
+import ipaddress
+import json
+import socket
+import subprocess
+
+TABLE = "asr_zello_egress"
+MARKER = "allscan-reimagined:zello-isolated-v1"
+HOST = "zello.io"
+NFT = "/usr/sbin/nft"
+
+
+def addresses(values):
+    result = set()
+    for value in values:
+        ip = ipaddress.IPv4Address(value)
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            raise ValueError("non-public Zello endpoint address")
+        result.add(str(ip))
+    if not result or len(result) > 32:
+        raise ValueError("invalid Zello endpoint address count")
+    return sorted(result)
+
+
+def resolve():
+    return addresses(info[4][0] for info in
+                     socket.getaddrinfo(HOST, 443, socket.AF_INET, socket.SOCK_STREAM))
+
+
+def rules(uid, rx, tx, ips, *, replace=False, closed=False):
+    if (type(uid) is not int or not 0 < uid < 2**31
+            or type(rx) is not int or type(tx) is not int
+            or not 1024 <= rx <= 65535 or not 1024 <= tx <= 65535 or rx == tx):
+        raise ValueError("invalid egress identity or media ports")
+    if closed:
+        if ips:
+            raise ValueError("closed fence cannot have endpoint addresses")
+        ips = []
+    else:
+        ips = addresses(ips)
+    commands = [f"delete table inet {TABLE}"] if replace else []
+    commands += [
+        f'add table inet {TABLE} {{ comment "{MARKER}"; }}',
+        f"add chain inet {TABLE} output {{ type filter hook output priority -10; policy accept; }}",
+        f"add rule inet {TABLE} output meta skuid {uid} ip daddr 127.0.0.1 udp sport {rx} udp dport {tx} counter accept",
+    ]
+    if ips:
+        commands.append(f"add rule inet {TABLE} output meta skuid {uid} ip daddr {{ {', '.join(ips)} }} tcp dport 443 counter accept")
+    commands.append(f"add rule inet {TABLE} output meta skuid {uid} counter reject")
+    return "\n".join(commands) + "\n"
+
+
+def nft(*args, input_text=None):
+    result = subprocess.run([NFT, *args], input=input_text, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=15, check=True)
+    return result.stdout
+
+
+def installed():
+    data = json.loads(nft("-j", "list", "tables"))
+    for item in data["nftables"]:
+        table = item.get("table", {})
+        if table.get("family") == "inet" and table.get("name") == TABLE:
+            detail = json.loads(nft("-j", "list", "table", "inet", TABLE))
+            records = [i["table"] for i in detail["nftables"] if "table" in i]
+            if len(records) != 1 or records[0].get("comment") != MARKER:
+                raise RuntimeError("refusing to modify unowned firewall table")
+            return True
+    return False
+
+
+def install(uid, rx, tx, ips, *, closed=False):
+    # nft batch replacement is atomic: never delete separately before add.
+    batch = rules(uid, rx, tx, ips, replace=installed(), closed=closed)
+    nft("-c", "-f", "-", input_text=batch)
+    nft("-f", "-", input_text=batch)
+    if not installed():
+        raise RuntimeError("egress fence not installed")
