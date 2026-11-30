@@ -7,6 +7,7 @@ import argparse
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -771,6 +772,52 @@ def exercise_orphan_wiring_cleanup(root: Path) -> None:
     assert not tuple(managed.iterdir())
 
 
+def exercise_zello_installed_layout(scripts_dir: Path) -> None:
+    """Run the actual reapply copy commands in a temp root, then import Zello."""
+    reapply = (scripts_dir / "asr-reapply.sh").read_text(encoding="utf-8")
+    start = reapply.index("for setup_script in asr-bridge-endpoint-collisions.py")
+    end = reapply.index("# Running DMR admin adapters", start)
+    copy_block = reapply[start:end]
+    start = reapply.index('[ -f "$MASTER_DIR/scripts/asr-zello-session-patch.py" ]')
+    end = reapply.index("\n", reapply.index("/usr/local/sbin/allscan-reimagined-zello-session-patch", start))
+    copy_block = reapply[start:end] + "\n" + copy_block
+    # Root ownership is enforced in the real installer. Strip only the
+    # ownership flags here so the same commands can run without root in CI.
+    with tempfile.TemporaryDirectory(prefix="asr-zello-layout.") as tmp:
+        root = Path(tmp)
+        libexec = root / "usr/local/libexec/allscan-reimagined"
+        sbin = root / "usr/local/sbin"
+        libexec.mkdir(parents=True)
+        sbin.mkdir(parents=True)
+        copy_block = copy_block.replace("/usr/local/", str(root / "usr/local") + "/")
+        copy_block = copy_block.replace(" -o root -g root ", " ")
+        patch = scripts_dir / "asr-zello-session-patch.py"
+        installed = libexec / patch.name
+        entry_point = sbin / "allscan-reimagined-zello-session-patch"
+        # Fresh install, stale installed copy (upgrade/rollback), repeated reapply.
+        for state in ("fresh", "stale", "repeat"):
+            if state == "stale":
+                installed.write_text("stale patch\n", encoding="utf-8")
+                entry_point.write_text("stale patch\n", encoding="utf-8")
+            subprocess.run(
+                ["bash", "-eu", "-c", 'MASTER_DIR="$1"\n' + copy_block,
+                 "layout-test", str(scripts_dir.parent)],
+                check=True,
+            )
+            for target in (installed, entry_point):
+                assert target.read_bytes() == patch.read_bytes(), (state, target)
+                assert target.stat().st_mode & 0o777 == 0o755, (state, target)
+            subprocess.run(
+                [sys.executable, "-B", "-c",
+                 "import runpy, sys; m = runpy.run_path(sys.argv[1]); "
+                 "assert callable(m['session_patch'].patch_file); "
+                 "assert callable(m['session_patch'].patch_stream_text)",
+                 str(libexec / "asr-bridge-setup-zello-install.py")],
+                check=True,
+            )
+    print("Zello installed helper layout self-test: PASS")
+
+
 def self_test(*, model_only: bool = False) -> None:
     if not model_only:
         script_path = Path(__file__).resolve()
@@ -795,6 +842,7 @@ def self_test(*, model_only: bool = False) -> None:
             layout_candidates[0],
         )
         assert_installer_order(installer)
+        exercise_zello_installed_layout(scripts_dir)
         assert_lifecycle_reapply_contract(
             scripts_dir / "asr-reapply.sh",
             scripts_dir / "asr-integrity-check.sh",
