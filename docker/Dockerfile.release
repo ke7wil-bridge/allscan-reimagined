@@ -20,6 +20,7 @@ COPY payload/server/asr-api.php /opt/asr-source/asr-api.php
 COPY payload/public /opt/asr-source/public
 COPY payload/personalization /opt/asr-source/personalization
 COPY payload/web /opt/asr-ui-dist
+COPY payload/frontend-manifest.json /opt/asr-source/frontend-manifest.json
 COPY container/layered-entrypoint.sh /usr/local/bin/layered-entrypoint.sh
 COPY container/layered-reapply.sh /usr/local/sbin/allscan-reimagined-docker-reapply
 COPY container/package-upstream-allscan.sh /usr/local/sbin/allscan-reimagined-package-upstream

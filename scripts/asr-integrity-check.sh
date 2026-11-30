@@ -21,7 +21,21 @@ STOCK_ALLSCAN_DIR="${STOCK_ALLSCAN_DIR:-$WEB_ROOT/allscan}"
 ASR_WEB_DIR="${ASR_WEB_DIR:-$WEB_ROOT/asr}"
 [ -d "$STOCK_ALLSCAN_DIR" ] || exit 0
 
+# New qualified releases carry a manifest independent of the repairable web tree.
+# Legacy releases may not have one; never generate an approval during repair.
+if [ -f "$MASTER_DIR/frontend-manifest.json" ] || [ -f "$MASTER_DIR/scripts/asr-frontend-lock.py" ]; then
+  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$MASTER_DIR/web" || {
+    logger -t allscan-reimagined 'ASR integrity: qualified frontend authority mismatch; refusing automatic reapply'
+    exit 1
+  }
+fi
 needs_reapply=0
+if [ -f "$MASTER_DIR/frontend-manifest.json" ] && ! python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$ASR_WEB_DIR"; then
+  # A verified authority can repair frontend-only drift without restarting radio services.
+  logger -t allscan-reimagined 'ASR integrity: frontend drift; verified web-only repair'
+  ASR_INSTALL_LOCK_HELD=1 ASR_REAPPLY_WEB_ONLY=1 bash "${ASR_REAPPLY_COMMAND:-$MASTER_DIR/scripts/asr-reapply.sh}"
+  python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$ASR_WEB_DIR"
+fi
 files_match() {
   local master="$1" installed="$2" master_size installed_size
   [ -f "$installed" ] || return 1
