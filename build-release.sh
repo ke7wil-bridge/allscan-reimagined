@@ -202,6 +202,7 @@ python3 "$ROOT/qa/disposable-node/asr-qa-gate-self-test.py"
 python3 "$ROOT/qa/issue130/qualify.py" --self-test
 bash "$ROOT/scripts/asr-integrity-large-asset-self-test.sh"
 python3 "$ROOT/scripts/asr-frontend-lock.py" self-test
+python3 "$ROOT/scripts/asr-docker-frontend-monitor.py" --self-test
 python3 "$ROOT/scripts/asr-design-lock-approval.py" --self-test
 python3 "$ROOT/scripts/asr-bridge-admin-controls-self-test.py"
 python3 "$ROOT/scripts/asr-standalone-admin-self-test.py"
@@ -288,6 +289,7 @@ find "$STAGE/payload/web" -maxdepth 1 -type f \
 python3 scripts/asr-frontend-lock.py generate "$STAGE/payload/web" "$STAGE/payload/frontend-manifest.json"
 python3 scripts/asr-frontend-lock.py verify "$STAGE/payload/frontend-manifest.json" "$STAGE/payload/web"
 install -m 755 scripts/asr-frontend-lock.py "$STAGE/payload/scripts/asr-frontend-lock.py"
+install -m 755 scripts/asr-docker-frontend-monitor.py "$STAGE/payload/scripts/asr-docker-frontend-monitor.py"
 install -m 644 asr-api.php "$STAGE/payload/server/asr-api.php"
 install -m 755 allscan_wt_clients.sh "$STAGE/payload/bin/allscan_wt_clients.sh"
 install -m 755 scripts/asr-configure.sh "$STAGE/payload/scripts/asr-configure.sh"

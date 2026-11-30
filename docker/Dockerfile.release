@@ -32,7 +32,7 @@ RUN chmod +x /usr/local/bin/layered-entrypoint.sh /usr/local/sbin/allscan-reimag
 ENV ASR_PACKAGED_ALLSCAN=1
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 \
-  CMD php -r '$v=@file_get_contents("http://127.0.0.1/asr/");exit(is_string($v)&&str_contains($v,"assets/index-")?0:1);'
+  CMD runuser -u www-data -- python3 /opt/asr-source/scripts/asr-frontend-lock.py verify /opt/asr-source/frontend-manifest.json /opt/asr-ui-dist /var/www/html/asr >/dev/null && php -r '$v=@file_get_contents("http://127.0.0.1/asr/");exit(is_string($v)&&str_contains($v,"assets/index-")?0:1);'
 
 EXPOSE 80
 ENTRYPOINT ["/usr/local/bin/layered-entrypoint.sh"]
