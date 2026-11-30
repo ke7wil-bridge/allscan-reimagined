@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 transport = runpy.run_path(str(HERE / "asr-zello-channel-transport-lab.py"))
 usrp = runpy.run_path(str(HERE / "asr-zello-usrp-adapter.py"))
 CHANNEL = transport["CHANNEL"]
+Stage = runpy.run_path(str(HERE / "asr-zello-dashboard-stage.py"))["Stage"]
 EXECUTABLE = "/opt/asl-zello-bridge/venv/bin/asl-zello-bridge"
 
 
@@ -89,6 +90,10 @@ async def main():
         diag.mkdir(mode=0o700)
         (policy / "global-bans.list").write_text("# fixture\n")
         health = diag / "proxy-diagnostic.json"
+        staged = root / "stage"
+        staged.mkdir(mode=0o700)
+        stage = Stage(staged)
+        seen = {"inbound": False, "outbound": False, "talker": False, "relay": False}
 
         def is_ready():
             try:
@@ -159,8 +164,21 @@ async def main():
             relay = usrp["Relay"](a, z, is_ready, inbound_db=2.5, outbound_db=-1.5)
 
             async def pump():
+                next_publish = 0.0
                 while True:
                     relay.pump()
+                    if time.monotonic() >= next_publish:
+                        try:
+                            state = json.loads(health.read_text())
+                        except (OSError, ValueError):
+                            state = {}
+                        levels = relay.meter()
+                        stage.update(state, levels, relay.inbound.keyed, relay.outbound.keyed)
+                        for direction in ("inbound", "outbound"):
+                            seen[direction] |= levels[direction+"AudioRms"] > 100
+                        seen["talker"] |= stage.active == "FIXTURE"
+                        seen["relay"] |= stage.was_relay
+                        next_publish = time.monotonic() + .05
                     await asyncio.sleep(.005)
 
             pump_task = asyncio.create_task(pump())
@@ -213,7 +231,7 @@ async def main():
             frames, end = await receive
             assert len(frames) >= 25 and end, (len(frames), end)
             assert max(abs(n) for frame in frames for n in frame) > 1000
-            assert relay.meter()["inboundAudioRms"] > 100
+            assert seen["inbound"] and seen["talker"]
             print(f"fixture Opus -> unchanged runtime -> USRP PCM: PASS ({len(frames)} frames, EOT)", flush=True)
 
             await asyncio.sleep(.3)
@@ -228,7 +246,7 @@ async def main():
             samples = [x for frame in outgoing if isinstance(frame, tuple) for x in frame]
             assert len(samples) >= 25*160 and "EOT" in outgoing, len(samples)
             assert max(map(abs, samples)) > 500
-            assert relay.meter()["outboundAudioRms"] > 100
+            assert seen["outbound"] and seen["relay"]
             print(f"USRP PCM -> unchanged runtime -> fixture Opus: PASS ({len(samples)//160} frames, EOT)", flush=True)
             assert not pump_task.done()
 
@@ -270,6 +288,13 @@ async def main():
                 elapsed = eot_at - kick_time
                 assert elapsed <= .85, elapsed
                 print(f"actual runtime Kick -> USRP EOT: PASS ({elapsed:.3f}s; no re-key)", flush=True)
+                await asyncio.sleep(.3)
+                talkers = json.loads((staged / "zello-talkers.json").read_text())
+                assert not talkers["active"]
+                assert any(row["name"] == "FIXTURE" for row in talkers["tx_events"])
+                assert any(row["name"] == "FIXTURE" for row in talkers["recent_users"])
+                assert not json.loads((staged / "zello-relay.json").read_text())["active"]
+                print("staged dashboard: real PCM, talker history, relay and idle after Kick: PASS", flush=True)
             finally:
                 if not sender.done():
                     sender.cancel()

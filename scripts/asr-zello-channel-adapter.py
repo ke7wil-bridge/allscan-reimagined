@@ -42,6 +42,8 @@ class ChannelAdapter:
         self.last_seen: float | None = None
         self.streams: dict[int, Stream] = {}
         self.last_talker: str | None = None
+        self.stream_generation = 0
+        self.attribution_ambiguous = False
 
     @staticmethod
     def stream_id(value: Any) -> bool:
@@ -105,6 +107,10 @@ class ChannelAdapter:
             if sid in self.streams or len(self.streams) >= 32:
                 return False
             denied = self.is_blocked(name)
+            if not denied:
+                self.stream_generation += 1
+                if any(s.announced and not s.suppressed for s in self.streams.values()):
+                    self.attribution_ambiguous = True
             self.streams[sid] = Stream(name, announced=not denied, suppressed=denied)
             return not denied
         if command == "on_stream_stop":
@@ -112,6 +118,8 @@ class ChannelAdapter:
             if not self.stream_id(sid):
                 return False
             stream = self.streams.pop(sid, None)
+            if not any(s.announced and not s.suppressed for s in self.streams.values()):
+                self.attribution_ambiguous = False
             return bool(stream and stream.announced)
         return True
 
@@ -143,10 +151,17 @@ class ChannelAdapter:
         return True, stops
 
     def current_talker(self) -> str | None:
-        if not self.ready():
+        evidence = self.current_stream()
+        return evidence[1] if evidence else None
+
+    def current_stream(self):
+        if not self.ready() or self.attribution_ambiguous:
             return None
-        active = [s for s in self.streams.values()
-                  if not s.suppressed and s.last_audio is not None
-                  and 0 <= self.clock() - s.last_audio < 2]
-        # Do not invent a single talker when multiple streams overlap.
-        return active[0].username if len(active) == 1 else None
+        active = [(sid, s) for sid, s in self.streams.items()
+                  if s.announced and not s.suppressed]
+        if len(active) != 1:
+            return None
+        sid, stream = active[0]
+        if stream.last_audio is None or not 0 <= self.clock() - stream.last_audio < .5:
+            return None
+        return sid, stream.username, self.stream_generation

@@ -151,7 +151,7 @@ async def exercise(root):
     assert (await local.next())[1]["stream_id"] == 2
     packet = remote.audio(2)
     assert await local.next() == ("binary", packet)
-    ticks[0] += 1
+    ticks[0] += .25
     await asyncio.sleep(.05)
     assert reports[-1]["channelReady"] and reports[-1]["forwardedStreamSender"] == "ALICE 12"
     # Kick an active talker even with no further incoming audio.

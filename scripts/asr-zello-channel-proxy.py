@@ -18,6 +18,7 @@ import stat
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -171,21 +172,31 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
     start = clock()
     ever_ready = False
     last_report = -1.0
+    last_signature = None
+    session_id = uuid.uuid4().hex
 
     def report(force=False):
-        nonlocal last_report
+        nonlocal last_report, last_signature
         if diagnostic is None:
             return
         now = clock()
-        if force or last_report < 0 or now - last_report >= 1:
-            health = adapter.health()
+        health = adapter.health()
+        stream = adapter.current_stream()
+        signature = (health["channelReady"], policy.valid, stream, adapter.stream_generation,
+                     adapter.attribution_ambiguous)
+        if force or signature != last_signature or last_report < 0 or now - last_report >= .25:
             diagnostic({"experimental": True, "epoch": int(time.time()),
+                        "sampleEpoch": time.time(), "session": session_id,
                         "channelReady": health["channelReady"] and policy.valid,
                         "state": health["state"] if policy.valid else "unknown",
                         "policyValid": policy.valid,
-                        "forwardedStreamSender": adapter.current_talker() or "",
+                        "streamGeneration": adapter.stream_generation,
+                        "streamId": stream[0] if stream else None,
+                        "forwardedStreamSender": stream[1] if stream else "",
+                        "ambiguous": adapter.attribution_ambiguous,
                         "lastForwardedStreamSender": adapter.last_talker or ""})
             last_report = now
+            last_signature = signature
 
     async def send(peer, lock, kind, payload):
         async with lock:
@@ -252,6 +263,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                     allowed = adapter.server_control(msg)
                     if allowed:
                         await asyncio.wait_for(local.send(kind, data), 5)
+                    report()
                     if adapter.ready():
                         ever_ready = True
                     if (previously_ready or ever_ready) and not adapter.ready():
@@ -263,6 +275,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                     await stops(events)
                     if allowed:
                         await asyncio.wait_for(local.send(kind, data), 5)
+                    report()
                 else:
                     return
 
