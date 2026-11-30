@@ -100,7 +100,7 @@ def recover_owned_links(profile, config, quiesced, *, doorway=owned_doorway,
             if state == "established":
                 report["alreadyLinked"].append(node)
                 continue
-            if state == "pending":
+            if state == "pending" or not recovery.m17_transport_ready(target):
                 report["pending"].append(node)
                 continue
             for source, destination in ((main_node, node), (node, main_node)):

@@ -692,6 +692,19 @@ def test_standard_link_recovery(module):
     pending = recover()
     assert pending["pending"] == ["1802"] and pending["alreadyLinked"] == ["1806"]
     assert not any(cmd[:2] == ("rpt","cmd") for cmd in commands)
+    # With a managed M17 connector still negotiating, generic recovery must
+    # not issue ilink, even if the local Asterisk doorway already exists.
+    config["bridges"][1].update(mode="m17", backendMode="managed")
+    linked.discard("1802"); transitional.clear(); commands.clear()
+    original_ready = module.recovery.m17_transport_ready
+    try:
+        module.recovery.m17_transport_ready = lambda target: not target.get("managedM17")
+        assert recover()["pending"] == ["1802"]
+        assert not any(cmd[:2] == ("rpt","cmd") for cmd in commands)
+        module.recovery.m17_transport_ready = lambda target: True
+        assert recover()["reconnected"] == ["1802"]
+    finally:
+        module.recovery.m17_transport_ready = original_ready
 
 
 def test_payload_validators(digital, dmr_planner) -> None:
@@ -1297,6 +1310,22 @@ def test_client_lost_mutating_response(setup_client, control_client, update_clie
 
 
 def test_recovery(recovery) -> None:
+    # The first cold-boot timer must not restart M17 already in the current netns.
+    with tempfile.TemporaryDirectory(prefix="asr-m17-netns-") as temporary:
+        root = Path(temporary)
+        for pid in (10, 20, 30):
+            (root / str(pid) / "ns").mkdir(parents=True)
+        current = root / "10/ns/net"
+        current.touch()
+        (root / "20/ns/net").symlink_to(current)
+        (root / "30/ns/net").touch()
+        unit = "allscan-reimagined-m17-bridge@qa_m17.service"
+        def process(pid):
+            return lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=str(pid))
+        assert recovery.m17_in_current_namespace(unit, 10, execute=process(20), proc_root=root)
+        assert not recovery.m17_in_current_namespace(unit, 10, execute=process(30), proc_root=root)
+        assert not recovery.m17_in_current_namespace(unit, 10, execute=process(99), proc_root=root)
+        assert not recovery.m17_in_current_namespace("asr-dmr-admin-qa_dmr.service", 10, execute=process(20), proc_root=root)
     # Recovery must refresh volatile watcher inputs before the namespace-change gate.
     import inspect
     source = inspect.getsource(recovery.main)
