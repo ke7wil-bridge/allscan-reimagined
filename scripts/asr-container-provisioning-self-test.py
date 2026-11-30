@@ -1301,6 +1301,8 @@ def test_recovery(recovery) -> None:
     import inspect
     source = inspect.getsource(recovery.main)
     assert source.index("refresh_watch_snapshots(profile)") < source.index("if args.restart_owned or changed:")
+    assert '"try-restart", *units' in source
+    assert 'for unit in recovery_units(profile)' not in source
     dmr = {"bridgeType": "dmr", "bridgeId": "qa_dmr", "services": ["asr-dmr-vocoder-qa_dmr.service", "asr-dmr-mmdvm-qa_dmr.service", "asr-dmr-analog-qa_dmr.service", "asr-dmr-admin-qa_dmr.service"]}
     assert recovery.expected_units(dmr) == dmr["services"]
     assert recovery.expected_units({**dmr, "services": ["unrelated.service"]}) == []
@@ -1461,6 +1463,12 @@ def main() -> int:
     assert control_client.NAMES["allscan-reimagined-fixed-bridge-recovery"] == "standard-link"
     assert {"asr-container-standard-link.py", "asr-fixed-bridge-recovery.py"} <= set(host_installer.HOST_FILES)
     test_payload_validators(digital, dmr_planner)
+    unit = host_installer.dmr_net_watcher_unit(SimpleNamespace(asr_config=Path('/var/lib/docker/volumes/test/_data')))
+    assert 'BindReadOnlyPaths=/var/lib/docker/volumes/test/_data:/etc/allscan-reimagined' in unit
+    assert '/urf/' not in unit and ':/var/log/mmdvm' not in unit
+    assert 'StartLimitIntervalSec=60' in unit and 'StartLimitBurst=5' in unit
+    assert 'ProtectSystem=strict' in unit and 'RuntimeDirectoryPreserve=yes' in unit
+    assert 'asr-bridge-control.py' in host_installer.CONTROL_FILES
     test_mqtt_secrets_metadata_migration(host_installer)
     test_mosquitto_credential_metadata_migration(host_installer)
     test_ysf_net_startup_migration(host_installer)

@@ -717,6 +717,8 @@ cat > /etc/systemd/system/allscan-reimagined-dmr-net-live.service <<'EOF'
 [Unit]
 Description=Collect live activity for configured ASR DMR Net Bridges
 After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
