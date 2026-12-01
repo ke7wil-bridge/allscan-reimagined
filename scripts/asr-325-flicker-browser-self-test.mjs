@@ -58,7 +58,7 @@ try {
       const sample=()=>{
         const activity=document.querySelector('[data-dashboard-module="bridges"] .allscan-section-subtitle')?.textContent
         const controls=document.querySelector('[data-dashboard-module="controls"]')
-        const sample={activity,controls:!!controls,connectDisabled:document.querySelector('.allscan-connect-button')?.disabled}
+        const sample={activity,controls:!!controls,connectDisabled:controls?.querySelector('.allscan-connect-button')?.disabled}
         const value=JSON.stringify(sample)
         if(window.__flickerTrace.at(-1)?.value!==value)window.__flickerTrace.push({at:Date.now(),value})
       }
@@ -103,7 +103,7 @@ try {
     assert.equal(await activityLabel.innerText(),newer)
     // Identical verified auth snapshots must not remount controls or change
     // layout across normal polling and focus/visibility refreshes.
-    const connect=page.locator('.allscan-connect-button')
+    const connect=controls.locator('.allscan-connect-button')
     const before=await controls.boundingBox()
     const element=await controls.elementHandle()
     const count=authRequests

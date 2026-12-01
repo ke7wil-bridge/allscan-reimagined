@@ -29,7 +29,14 @@ try {
     },{theme,mode,version})
     let readOnly=false
     await page.route('**/asr-api.php?*',async route=>{
-      if(readOnly&&new URL(route.request().url()).searchParams.get('action')==='auth-status')
+      const action=new URL(route.request().url()).searchParams.get('action')
+      if(action==='runtime-config'){
+        const response=await route.fetch()
+        const data=await response.json()
+        data.versionLabel='v1.0.0 Beta 8.7.2'
+        return route.fulfill({response,json:data})
+      }
+      if(readOnly&&action==='auth-status')
         return route.fulfill({json:{ok:true,loggedIn:true,username:'reader',permission:1,publicPermission:0,canRead:true,canModify:false,canWrite:false,isAdmin:false}})
       return route.continue()
     })
@@ -47,9 +54,11 @@ try {
       await table.waitFor()
       await page.waitForFunction(()=>!!window.__source && !document.querySelector('#allscan-node-box')?.disabled)
       await feed(1)
+      await page.waitForTimeout(150)
+      await feed(1)
       await table.getByText('1234567',{exact:true}).waitFor()
       const compact=width<=700
-      assert.equal(await table.locator('thead th').count(),compact?4:6)
+      assert.equal(await table.locator('thead th').count(),compact?3:6)
       assert.equal(await toolbar.count(),compact?1:0)
       const geometry=await table.evaluate(t=>{
         const outer=t.closest('.allscan-status-table-wrap'), r=t.getBoundingClientRect()
@@ -59,12 +68,16 @@ try {
       })
       if(compact){
         assert.ok(geometry.scroll<=geometry.wrapper+1&&geometry.overflow.length===0,theme+' '+width+' '+JSON.stringify(geometry))
-        assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times','Actions'])
+        assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times'])
         const target=table.locator('tr').filter({has:page.getByText('1234567',{exact:true})})
         assert.ok((await target.innerText()).includes('Received'))
         assert.ok((await target.innerText()).includes('Connected'))
-        assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),1)
-        assert.equal(await target.getByRole('button',{name:'Ban 1234567'}).count(),1)
+        assert.equal(await target.getByRole('button',{name:'Manage connection 1234567'}).count(),1)
+        assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),0)
+        await target.getByRole('button',{name:'Manage connection 1234567'}).click()
+        assert.equal(await page.getByRole('menuitem',{name:'Disconnect',exact:true}).count(),1)
+        assert.equal(await page.getByRole('menuitem',{name:'Ban…',exact:true}).count(),1)
+        await page.locator('.allscan-connection-menu-backdrop').click({position:{x:2,y:2}})
         assert.equal(await sort.locator('option').count(),12)
         for(const option of await sort.locator('option').evaluateAll(options=>options.map(o=>o.value))) {
           await sort.selectOption(option)
@@ -95,7 +108,7 @@ try {
     await page.waitForFunction(()=>!!window.__source && !!document.querySelector('#allscan-node-box')?.disabled)
     await feed(1)
     await table.getByText('1234567',{exact:true}).waitFor()
-    assert.equal(await table.locator('.allscan-compact-actions button').count(),0)
+    assert.equal(await table.locator('.allscan-connection-more').count(),0)
     await feed(2,0)
     await page.waitForFunction(()=>!document.querySelector('.allscan-connection-table')?.textContent.includes('1234567'))
     await page.close()

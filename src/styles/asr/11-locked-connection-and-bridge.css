@@ -650,34 +650,12 @@
   .allscan-mobile-connection-toolbar {
     box-sizing: border-box;
     width: 100%;
-    min-width: 0;
-    display: grid;
-    gap: 6px;
+    display: flex;
+    justify-content: flex-end;
     margin: 0 auto 6px;
-    padding: 7px;
-    border: 1px solid var(--theme-border);
-    border-radius: 8px;
-    background: var(--theme-panel);
+    padding: 0 4px;
     color: var(--theme-text);
     font-size: 13px;
-  }
-  .allscan-mobile-connection-entry {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: 5px;
-  }
-  .allscan-mobile-connection-entry .allscan-node-field { min-width: 0; gap: 4px; }
-  .allscan-mobile-connection-entry .allscan-node-input {
-    flex: 1 1 auto; min-width: 0 !important; width: 100% !important;
-    max-width: 90px !important; font-size: 16px !important;
-  }
-  .allscan-mobile-connection-entry .allscan-action-button {
-    min-width: 0 !important; width: auto !important; padding-inline: 6px !important;
-    font-size: 12px !important; min-height: 32px;
-  }
-  .allscan-mobile-connection-options {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px;
   }
   .allscan-mobile-connection-sort {
     display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0;
@@ -687,9 +665,7 @@
     border: 1px solid var(--theme-border-strong); border-radius: 6px;
     background: var(--theme-control); color: var(--theme-text); font-size: 13px;
   }
-  .allscan-mobile-connection-sort select:focus-visible,
-  .allscan-mobile-connection-entry input:focus-visible,
-  .allscan-compact-actions button:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: -2px; }
+  .allscan-mobile-connection-sort select:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: -2px; }
   .allscan-connection-table.allscan-connection-table-compact {
     width: 100%; table-layout: fixed;
   }
@@ -701,10 +677,9 @@
     font-weight: 800; border-right: 1px solid var(--theme-status-border);
     border-bottom: 1px solid var(--theme-status-border);
   }
-  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(1):not([colspan]) { width: 22% !important; }
-  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(2):not([colspan]) { width: 35% !important; }
-  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(3):not([colspan]) { width: 25% !important; }
-  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(4):not([colspan]) { width: 18% !important; }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(1):not([colspan]) { width: 26% !important; }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(2):not([colspan]) { width: 44% !important; }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(3):not([colspan]) { width: 30% !important; }
   .allscan-connection-table-compact .allscan-connection-node-cell { font-weight: 800; }
   .allscan-connection-table-compact .allscan-connection-node-cell > span { min-width: 0; overflow-wrap: anywhere; }
   .allscan-compact-node-meta { font-size: 11px; line-height: 14px; margin-top: 3px; font-weight: 500; }
@@ -712,9 +687,17 @@
   .allscan-compact-times div + div { margin-top: 4px; }
   .allscan-compact-times small { display: block; font-size: 11px; line-height: 13px; font-weight: 500; }
   .allscan-compact-times span { display: block; font-weight: 700; }
-  .allscan-compact-actions .allscan-action-button {
-    display: flex; box-sizing: border-box; width: 100% !important; min-width: 0 !important;
-    min-height: 30px; margin: 2px 0; padding: 3px 1px !important; font-size: 12px !important;
+  .allscan-connection-table-compact .allscan-connection-node-cell {
+    gap: 2px;
+    justify-content: center;
+    flex-wrap: wrap;
   }
-  .allscan-compact-actions .allscan-compact-ban { border-color: #b34c4c; color: var(--theme-text); }
+  .allscan-connection-table-compact .allscan-connection-more {
+    position: static;
+    flex: 0 0 22px;
+    width: 22px;
+    height: 26px;
+    margin: 0;
+    font-size: 18px;
+  }
 }
