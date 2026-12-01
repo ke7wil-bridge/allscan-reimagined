@@ -99,7 +99,7 @@ def stock_web_dir(root: Path) -> str:
     rooted(root, logical).mkdir(parents=True, exist_ok=True)
     return logical
 
-def plan(root: Path, settings: ZelloSettings) -> dict[str, Any]:
+def plan(root: Path, settings: ZelloSettings, *, require_compose: bool = True) -> dict[str, Any]:
     settings = validate(settings)
     config_path = safe_regular(root, CONFIG)
     rpt_path = safe_regular(root, RPT)
@@ -115,7 +115,9 @@ def plan(root: Path, settings: ZelloSettings) -> dict[str, Any]:
     if root == Path("/"):
         if not facts.systemd:
             raise PlanError("Zello setup requires systemd")
-        if not facts.docker or not facts.docker_compose:
+        if not facts.docker:
+            raise PlanError("Zello setup requires Docker")
+        if require_compose and not facts.docker_compose:
             raise PlanError("Zello setup requires Docker with the Compose plugin")
         modules = list((root / "usr/lib").glob("asterisk/modules/chan_usrp.so"))
         modules += list((root / "usr/lib").glob("*/asterisk/modules/chan_usrp.so"))

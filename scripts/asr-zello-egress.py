@@ -72,7 +72,19 @@ def installed():
         if table.get("family") == "inet" and table.get("name") == TABLE:
             detail = json.loads(nft("-j", "list", "table", "inet", TABLE))
             records = [i["table"] for i in detail["nftables"] if "table" in i]
-            if len(records) != 1 or records[0].get("comment") != MARKER:
+            if len(records) != 1:
+                raise RuntimeError("refusing to modify unowned firewall table")
+            marker = records[0].get("comment")
+            if marker is None:
+                # nftables 1.0.6 (Debian 12) omits table comments from
+                # JSON even when the kernel retains the comment. Check the
+                # exact table header and its immediate table-level comment
+                # in textual output, never a rule comment or substring.
+                lines = nft("list", "table", "inet", TABLE).splitlines()
+                if (len(lines) >= 3 and lines[0].strip() == f"table inet {TABLE} {{"
+                        and lines[1].strip() == f'comment "{MARKER}"'):
+                    marker = MARKER
+            if marker != MARKER:
                 raise RuntimeError("refusing to modify unowned firewall table")
             return True
     return False

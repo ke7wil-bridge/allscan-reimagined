@@ -47,3 +47,35 @@ assert batch.startswith("delete table inet asr_zello_egress")
 assert "meta skuid 1234 ip daddr 127.0.0.1 udp sport 34001 udp dport 32001" in batch
 assert "flush ruleset" not in batch
 print("Zello dedicated-UID egress rules and address validation: PASS")
+
+# Debian 12 nftables 1.0.6 leaves table comments out of JSON.
+# Accept only the exact table-level marker; a matching rule comment is not ownership.
+import json
+from unittest.mock import patch
+table = {"family": "inet", "name": egress["TABLE"]}
+marker = egress["MARKER"]
+def old_nft(text, comment=None):
+    def invoke(*args, **kwargs):
+        if args[:2] == ("-j", "list"):
+            entry = dict(table)
+            if comment is not None:
+                entry["comment"] = comment
+            return json.dumps({"nftables":[{"table": entry}]})
+        assert args == ("list", "table", "inet", egress["TABLE"])
+        return text
+    return invoke
+header = "table inet " + egress["TABLE"] + " {\n"
+with patch.dict(egress["installed"].__globals__, {"nft":old_nft(header+'\tcomment "'+marker+'"\n}\n')}):
+    assert egress["installed"]()
+for wrong, comment in (
+        (header+'\tchain output {\n\t\tcomment "'+marker+'"\n}\n}\n',None),
+        (header+'\tcomment "other"\n}\n',None),
+        (header+'\tcomment "'+marker+'"\n}\n',"other")):
+    with patch.dict(egress["installed"].__globals__, {"nft":old_nft(wrong,comment)}):
+        try:
+            egress["installed"]()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("unowned legacy nft table accepted")
+print("Zello Debian 12 nftables table ownership compatibility: PASS")

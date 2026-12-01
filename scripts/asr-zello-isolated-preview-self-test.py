@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "issuer":"fixture","ws_endpoint":settings.ws_endpoint,
                     "zello_to_asl_gain_db":2.5,"asl_to_zello_gain_db":-1.5}
     planner = SimpleNamespace(CONFIG="/etc/allscan-reimagined/config.json",
-        plan=lambda *_: {"settings":raw_settings,"ports":{"usrp_rx":34001,"usrp_tx":32001},
+        plan=lambda *_,**kw: {"settings":raw_settings,"ports":{"usrp_rx":34001,"usrp_tx":32001},
                          "bridgeNode":1889,"digest":"base"},
         integration_files=lambda *_: {"/etc/allscan-reimagined/config.json":
             (b'{"bridges":[{"id":"zello","mode":"zello"}]}',0o644)})

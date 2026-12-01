@@ -72,7 +72,7 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
     if settings.bridge_id != "zello" or settings.ws_endpoint != "wss://zello.io/ws":
         raise ValueError("isolated Zello requires the standard Zello identity and Free endpoint")
     image_check(metadata)
-    plan = planner.plan(root, settings)
+    plan = planner.plan(root, settings, require_compose=False)
     # First activation is fresh-only. Existing managed/legacy installation
     # migration must have a separate, verified stop-and-restore transaction.
     cfg = json.loads((root / planner.CONFIG.lstrip("/")).read_text())
