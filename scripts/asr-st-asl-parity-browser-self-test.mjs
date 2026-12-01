@@ -39,7 +39,7 @@ try {
     return { page, errors }
   }
   const { page, errors } = await setup({ viewport: { width: 1920, height: 900 } })
-  for (const width of [1920, 1440, 1274, 1200, 1199, 1024, 900, 851, 850, 600, 390, 320, 1440]) {
+  for (const width of [1920, 1604, 1570, 1536, 1440, 1274, 1200, 1199, 1024, 900, 851, 850, 600, 390, 320, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await page.waitForTimeout(200)
     const metrics = await page.evaluate(() => {
@@ -48,7 +48,25 @@ try {
       const header = box(q('.allscan-header')), main = box(q('main.allscan-dashboard')), arm = box(q('.allscan-lcars-arm'))
       const buttons = [...document.querySelectorAll('.allscan-lcars-access-button')].filter(e => e.getClientRects().length > 0)
       const nums = q('.allscan-access-numbers')
+      const corner = q('.allscan-lcars-left-arm-corner')
+      const cornerBox = box(corner)
+      const clip = getComputedStyle(corner).clipPath.match(/^path\("(.*)"\)$/)
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none'
+      svg.append(path)
+      document.body.append(svg)
+      if (clip) path.setAttribute('d', clip[1])
+      const clear = [...document.querySelectorAll('.allscan-dashboard-module > .allscan-section-title')].every(e => {
+        const r = box(e)
+        if (r.top >= cornerBox.bottom) return true
+        // The upper-left title corner must clear the decorative rail by 4px.
+        return !path.isPointInFill(new DOMPoint(r.left - cornerBox.left - 4, r.top - cornerBox.top - 4))
+      })
+      const clipValid = !!clip && path.isPointInFill(new DOMPoint(20, 60))
+      svg.remove()
       return {
+        elbowClear: clear && clipValid,
         theme: document.documentElement.dataset.asrTheme,
         overflow: document.documentElement.scrollWidth - innerWidth,
         headerHeight: header.height, armVisible: arm.width > 0,
@@ -68,6 +86,7 @@ try {
     assert.equal(metrics.buttons, width >= 851 ? 4 : 0)
     if (width >= 851) {
       assert.equal(metrics.headerHeight, 112)
+      assert.ok(metrics.elbowClear, JSON.stringify({width, metrics}))
       assert.ok(metrics.frameAligned && metrics.headerContained && metrics.numbersVisible)
       assert.equal(metrics.headerNumbers, 'rgb(53, 163, 199)')
       const access = await page.locator('.allscan-menu-slot').evaluate(e=>{

@@ -493,6 +493,8 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
   html[data-asr-theme="lcars-frame"] .allscan-app main {
     width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
     margin: var(--picard-header-height) var(--picard-right-inset) 0 var(--picard-left-inset);
+    /* Keep the square first module clear of the fixed rail’s inner elbow. */
+    padding-top: clamp(var(--lcars-module-gap), calc(820px - 50vw), 52px);
   }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section) {
     width: min(1452px,100%) !important;
@@ -641,7 +643,8 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
     max-width: none;
     margin: var(--picard-header-height) var(--picard-right-inset) 0 var(--picard-left-inset);
-    padding: 12px 0 0;
+    /* The compact elbow has a smaller radius but still needs clearance. */
+    padding: 40px 0 0;
   }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section,.allscan-bridge-section) {
     width: 100% !important;
