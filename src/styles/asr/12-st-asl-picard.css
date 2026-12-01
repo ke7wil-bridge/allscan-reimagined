@@ -77,10 +77,22 @@ html[data-asr-theme="lcars-frame"] body { background: var(--picard-black); }
   html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before,
   html[data-asr-theme="lcars-frame"] .allscan-access-numbers { color: var(--picard-coral); }
 
-  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-resources { background: var(--picard-coral); }
-  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-admin { background: #d0d3dd; }
-  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-theme { background: var(--picard-cyan); }
-  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-aux { background: var(--picard-rail); color: var(--picard-text); }
+  /* Normal navigation uses the reference palette's resting blue/gray
+     treatments. Cyan denotes interaction; coral is reserved for alerts. */
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button {
+    background: var(--picard-deep-blue);
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-admin { background: var(--picard-rail); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:not(:disabled):is(:hover,:focus-visible) {
+    background: var(--picard-blue);
+    color: #000;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:is(.is-active,[aria-expanded="true"]):not(:disabled),
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot.is-open:not(:has(.allscan-lcars-access-button.is-active)) .allscan-lcars-access-admin {
+    background: var(--picard-cyan);
+    color: #000;
+  }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button { border-radius: 5px; }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:focus-visible {
     outline: 2px solid var(--picard-text);
@@ -343,10 +355,22 @@ html[data-asr-theme="lcars-frame"] button:is(.allscan-connect-button,.allscan-go
   --picard-action-fg: #000;
   --picard-action-border: var(--picard-cyan);
 }
-html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect,.allscan-row-ban) {
+html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect) {
+  --picard-action-bg: var(--picard-slate);
+  --picard-action-fg: var(--picard-coral);
+  --picard-action-border: var(--picard-coral);
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button) {
+  --picard-action-bg: #ff6753;
+  --picard-action-fg: #000;
+  --picard-action-border: #ff6753;
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect):not(:disabled):is(:hover,:focus-visible) {
   --picard-action-bg: var(--picard-coral);
   --picard-action-fg: #000;
-  --picard-action-border: var(--picard-coral);
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button):not(:disabled):is(:hover,:focus-visible) {
+  --picard-action-bg: var(--picard-coral);
 }
 html[data-asr-theme="lcars-frame"] button:not(:disabled):focus-visible {
   outline: 2px solid var(--picard-cyan);
