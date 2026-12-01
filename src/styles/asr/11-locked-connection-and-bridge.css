@@ -724,13 +724,22 @@
 }
 .allscan-row-action-short { display: none; }
 @media (min-width: 701px) {
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 11% !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: 29% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 10% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: 35% !important; }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 12% !important; }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(4):not([colspan]) { width: 7% !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 15% !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 11% !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 15% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 14% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 10% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 12% !important; text-align: center !important; }
+  .allscan-connection-actions { gap: 3px; }
+  .allscan-connection-actions .allscan-action-button {
+    min-height: 24px !important; height: 24px !important; padding: 2px 5px !important;
+    font-size: 10px !important; line-height: 16px !important;
+  }
+}
+@media (min-width: 1200px) {
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: 37% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 10% !important; }
 }
 @media (max-width: 1199px) {
   .allscan-row-action-full { display: none; }
