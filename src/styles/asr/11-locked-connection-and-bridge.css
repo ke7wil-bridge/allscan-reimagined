@@ -45,9 +45,9 @@
   }
 
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
-    flex: 0 0 calc((100% - 18px) / 4) !important;
-    width: calc((100% - 18px) / 4) !important;
-    max-width: calc((100% - 18px) / 4) !important;
+    flex: 0 0 min(226px, calc((100% - 18px) / 4)) !important;
+    width: min(226px, calc((100% - 18px) / 4)) !important;
+    max-width: 226px !important;
     min-width: 0 !important;
     margin: 0 !important;
   }
@@ -476,9 +476,9 @@
   }
 
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
-    flex: 0 0 calc((100% - 24px) / 5) !important;
-    width: calc((100% - 24px) / 5) !important;
-    max-width: calc((100% - 24px) / 5) !important;
+    flex: 0 0 min(226px, calc((100% - 24px) / 5)) !important;
+    width: min(226px, calc((100% - 24px) / 5)) !important;
+    max-width: 226px !important;
     min-width: 0 !important;
     margin: 0 !important;
   }
@@ -518,9 +518,9 @@
 .asr-audio-meter-peak { position: absolute; top: 0; bottom: 0; width: 2px; background: currentColor; }
 @media (prefers-reduced-motion: reduce) { .asr-audio-meter-rms { transition: none; } }
 
-/* #343 / #354: one six-across desktop geometry for every bridge count,
-   regardless of whether the optional Net Bridge is present. */
-@media (min-width:1201px) {
+/* #343 / #354 / #384: fixed desktop card geometry for every bridge count,
+   regardless of viewport size or whether the optional Net Bridge is present. */
+@media (min-width:1200px) {
   .allscan-bridge-grid {
     display:flex !important;
     flex-wrap:wrap;
@@ -529,29 +529,33 @@
   }
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
     box-sizing:border-box;
-    flex:0 0 var(--asr-net-card-width);
-    width:var(--asr-net-card-width);
-    max-width:100%;
+    flex:0 0 var(--asr-net-card-width) !important;
+    width:var(--asr-net-card-width) !important;
+    max-width:var(--asr-net-card-width) !important;
     min-width:0;
+  }
+  html:not([data-asr-theme="lcars-frame"]) .allscan-bridge-section .allscan-bridge-grid {
+    width: min(1396px, calc(100vw - 40px)); max-width: 1396px;
+    left: 50%; right: auto; margin-left: max(-698px, calc(-50vw + 20px)); margin-right: 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section .allscan-bridge-grid {
+    max-width: 1396px; margin-inline: auto;
   }
 }
 /* #343: Net Bridge occupies one complete row but matches Standard card width.
    The shared width follows the existing responsive Standard layout. */
 .allscan-bridge-grid { --asr-net-card-width: calc((100% - 6px) / 2); }
-@media (min-width:1201px) {
-  .allscan-bridge-grid { --asr-net-card-width: max(220px,calc((100% - 30px) / 6)); }
+@media (min-width:1200px) {
+  .allscan-bridge-grid { --asr-net-card-width: 226px; }
 }
 @media (min-width:701px) and (max-width:1199px) and (orientation:portrait) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 18px) / 4); }
+  .allscan-bridge-grid { --asr-net-card-width: min(226px, calc((100% - 18px) / 4)); }
 }
 @media (min-width:901px) and (max-width:1199px) and (orientation:landscape) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 24px) / 5); }
-}
-@media (width:1200px) and (orientation:landscape) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 12px) / 3); }
+  .allscan-bridge-grid { --asr-net-card-width: min(226px, calc((100% - 24px) / 5)); }
 }
 @media (orientation:landscape) and (pointer:coarse) and (max-height:520px) and (max-width:900px) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 18px) / 4); }
+  .allscan-bridge-grid { --asr-net-card-width: min(226px, calc((100% - 18px) / 4)); }
 }
 .allscan-bridge-grid > .allscan-bridge-card.allscan-net-bridge-card {
   box-sizing: border-box !important;
@@ -753,7 +757,7 @@
   /* #384: cap the desktop grid; keep short columns fixed and let Node Info absorb narrower viewports. */
   html:not([data-asr-theme="lcars-frame"]) .allscan-connection-section .allscan-status-shell {
     width: min(1280px, calc(100vw - 40px)); max-width: 1280px;
-    left: 50%; right: auto; margin-inline: 0; transform: translateX(-50%);
+    left: 50%; right: auto; margin-left: max(-640px, calc(-50vw + 20px)); margin-right: 0;
   }
   html[data-asr-theme="lcars-frame"] .allscan-connection-section .allscan-status-shell {
     max-width: 1280px; margin-inline: auto;
@@ -787,4 +791,11 @@
   }
   .allscan-connection-table-actions .allscan-time-short { display: inline; }
   .allscan-connection-table-actions .allscan-compact-times > div { gap: 2px; }
+}
+
+/* #384: do not stretch the approved two-column layout on wider phones/tablets. */
+@media (max-width: 700px) and (orientation: portrait), (max-width: 900px) and (orientation: landscape) and (pointer: fine), (max-width: 900px) and (orientation: landscape) and (min-height: 521px) {
+  .allscan-bridge-section .allscan-bridge-grid {
+    max-width: 458px !important; margin-inline: auto !important;
+  }
 }

@@ -19,7 +19,7 @@ try {
   const page=await browser.newPage()
   const cdp=await page.context().newCDPSession(page)
   const evaluate=expression=>page.evaluate(expression)
-  for (const [name,width,height] of [['galaxy-s25',360,780],['galaxy-s25-landscape',780,360],['portrait',390,844],['landscape',844,390],['narrow',360,740],['narrow-boundary',361,740],['narrow-middle',375,812],['narrow-upper',388,844],['compact-boundary',389,844],['tablet-portrait',768,1024],['tablet-landscape',1024,768],['desktop',1440,900]]) {
+  for (const [name,width,height] of [['galaxy-s25',360,780],['galaxy-s25-landscape',780,360],['portrait',390,844],['landscape',844,390],['narrow',360,740],['narrow-boundary',361,740],['narrow-middle',375,812],['narrow-upper',388,844],['compact-boundary',389,844],['tablet-portrait',768,1024],['tablet-landscape',1024,768],['desktop-boundary',1200,900],['desktop',1440,900],['desktop-wide',1920,1080],['desktop-ultrawide',2560,1440]]) {
     await cdp.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<1000})
     await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000})
     let loaded=false
@@ -66,7 +66,7 @@ try {
     const dedicatedNetRows = await evaluate(`(() => {
       const existing=document.querySelector('.allscan-bridge-grid');
       if(!existing) return {ok:false,reason:'missing grid'};
-      const widthForDesktop=()=>matchMedia('(min-width:1201px)').matches;
+      const widthForDesktop=()=>matchMedia('(min-width:1200px)').matches;
       const grid=document.createElement('div');
       grid.className='allscan-bridge-grid';
       existing.parentElement.append(grid);
@@ -97,7 +97,7 @@ try {
               if(rows.some(row=>Math.abs((row.left+row.right-g.left-g.right)/2)>2))
                 return {ok:false,count,slot,reason:'uncentered Standard row'};
             }
-            const equalWidth=standards.every(card=>Math.abs(card.getBoundingClientRect().width-r.width)<=2);
+            const equalWidth=standards.every(card=>Math.abs(card.getBoundingClientRect().width-r.width)<=2) && (!widthForDesktop() || Math.abs(r.width-226)<=1);
             if(shared||!centered||!contained||!equalWidth)
               return {ok:false,count,slot,shared,centered,contained,equalWidth,width:r.width,standardWidths:standards.map(c=>c.getBoundingClientRect().width),grid:g.width};
           }
@@ -154,7 +154,7 @@ try {
       assert(gridFixture.ok,name+': six Standard Bridge cards must pair without breaking the centered trailing Net Bridge '+JSON.stringify(gridFixture))
     }
     // #354: standalone-only layouts were missing from the Net Bridge matrix.
-    const standaloneLayout = width >= 1201 ? await page.evaluate(() => {
+    const standaloneLayout = width >= 1200 ? await page.evaluate(() => {
       const existing = document.querySelector('.allscan-bridge-grid');
       const grid = document.createElement('div');
       grid.className = 'allscan-bridge-grid';
@@ -164,7 +164,7 @@ try {
       try {
         for (const [theme, mode] of [['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]) {
           root.dataset.asrTheme = theme; root.dataset.asrMode = mode;
-          let expectedWidth;
+          const expectedWidth = 226;
           for (const count of [6,5,4,3,2,1]) {
             const cards = Array.from({length:count}, () => {
               const card = existing.querySelector('.allscan-bridge-card:not(.allscan-net-bridge-card)').cloneNode(true);
@@ -173,7 +173,6 @@ try {
             grid.replaceChildren(...cards);
             const bounds=grid.getBoundingClientRect();
             const rects=cards.map(card=>card.getBoundingClientRect());
-            expectedWidth ??= rects[0].width;
             const rows=[];
             for (const r of rects) {
               let row=rows.find(x=>Math.abs(x.top-r.top)<=1);
@@ -216,7 +215,7 @@ try {
     });
     assert(aligned.ok,name+': #364 counter and label geometry '+JSON.stringify(aligned));
 
-    if(name==='desktop') {
+    if(width>=1440) {
       const bridgeLayout=await evaluate(`(() => {
         const grid=document.querySelector('.allscan-bridge-grid');
         if(!grid) return {ok:false,reason:'missing grid'};
