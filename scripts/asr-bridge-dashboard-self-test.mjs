@@ -733,7 +733,7 @@ try {
       `${api} displays retired URF reflector cards`)
   }
   assert(
-    !appSource.includes('data-dashboard-module="controls"')
+    appSource.includes('data-dashboard-module="controls"')
       && appSource.includes('allscan-connection-secondary-toolbar')
       && appSource.includes('Manage Kicks & Bans')
       && indexCssSource.includes('.allscan-connection-secondary-toolbar'),

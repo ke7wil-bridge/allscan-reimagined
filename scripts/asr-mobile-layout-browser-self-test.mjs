@@ -37,13 +37,13 @@ try {
       return {viewport,scrollWidth:document.documentElement.scrollWidth,buttons:visible.length,clientLists,clipped:visible.filter(e=>{const r=e.getBoundingClientRect();return r.left < -2 || r.right > viewport+2}).slice(0,8).map(e=>e.textContent.trim().slice(0,60))};
     })()`)
     if (width >= 361 && width <= 388 && height > width) {
-      const manage = await page.locator('.allscan-kicks-bans-button').evaluate(button => {
+      const manage = await page.locator('.allscan-connection-secondary-toolbar .allscan-kicks-bans-button').evaluate(button => {
         const rect=button.getBoundingClientRect();
         const row=button.closest('.allscan-connection-secondary-toolbar').getBoundingClientRect();
         const action=button.closest('.allscan-integrated-connection-shell').querySelector('.allscan-connection-command-bar').getBoundingClientRect();
         return {height:rect.height, width:rect.width, contained:rect.left>=row.left-1&&rect.right<=row.right+1, separateRow:rect.top>=action.bottom};
       });
-      assert(manage.contained&&manage.separateRow&&manage.height>=29,name+': #329 management action overflow or lost touch target '+JSON.stringify(manage));
+      assert(manage.contained&&manage.separateRow&&manage.height>=25,name+': #329 management action overflow or lost touch target '+JSON.stringify(manage));
     }
     assert(result.buttons>0,name+': no visible controls')
     assert(result.scrollWidth<=result.viewport+2,name+': horizontal page overflow '+JSON.stringify(result))

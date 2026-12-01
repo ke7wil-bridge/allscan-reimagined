@@ -17,6 +17,7 @@ import { startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
 import { exactNamedClientMatches, identityFromConnection, isBannableConnection } from './lib/participantIdentity'
 import {
+  actionOptions,
   activateNetBridgeMode,
   asrPath,
   bridgeCardShowsClientDetails,
@@ -104,6 +105,7 @@ const BRIDGE_REFRESH_ERROR_BACKOFF_MS = 5000
 const TALKER_HISTORY_MAX_AGE_SECONDS = 24 * 60 * 60
 const THEME_SETTINGS_KEY = 'asrThemeSettings.v1'
 const AUTODISC_PREFERENCE_KEY = 'asrDisconnectBeforeConnect.v1'
+const ACTION_PREFERENCE_KEY = 'asrNodeControlAction.v1'
 const PERMANENT_PREFERENCE_KEY = 'asrPermanentConnection.v1'
 const FAVORITES_PLACEMENT_KEY = 'asrFavoritesPlacement.v1'
 const DASHBOARD_MODULE_ORDER_KEY = 'asrDashboardModuleOrder.v1'
@@ -159,9 +161,9 @@ type ThemeSettings = {
   reduceBrowserActivity?: boolean
 }
 
-type DashboardModuleKey = 'talkers' | 'favorites' | 'connections' | 'bridges'
+type DashboardModuleKey = 'talkers' | 'controls' | 'favorites' | 'connections' | 'bridges'
 
-const DASHBOARD_MODULES: DashboardModuleKey[] = ['talkers', 'favorites', 'connections', 'bridges']
+const DASHBOARD_MODULES: DashboardModuleKey[] = ['talkers', 'controls', 'favorites', 'connections', 'bridges']
 const themeOptions = [
   { value: 'standard', label: 'Dark Side', mode: 'dark' },
   { value: 'standard', label: 'Bright Side', mode: 'light' },
@@ -257,6 +259,29 @@ const connectionCommandOptions = [
 ] as const
 type ConnectionCommand = (typeof connectionCommandOptions)[number]['value']
 
+type NodeControlAction = (typeof actionOptions)[number]['value']
+
+function readActionPreference(): NodeControlAction {
+  if (typeof window === 'undefined') return 'monitor'
+  try {
+    const saved = window.localStorage.getItem(ACTION_PREFERENCE_KEY)
+    return actionOptions.some((option) => option.value === saved)
+      ? saved as NodeControlAction
+      : 'monitor'
+  } catch {
+    return 'monitor'
+  }
+}
+
+function writeActionPreference(action: NodeControlAction) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(ACTION_PREFERENCE_KEY, action)
+  } catch {
+    // Ignore preference write failures.
+  }
+}
+
 function readPermanentPreference() {
   if (typeof window === 'undefined') return false
   try {
@@ -326,7 +351,7 @@ function readDashboardModuleOrder(): DashboardModuleKey[] {
     if (saved) return normalizeDashboardModuleOrder(JSON.parse(saved))
     const legacyPlacement = window.localStorage.getItem(FAVORITES_PLACEMENT_KEY)
     return legacyPlacement === 'below'
-      ? ['talkers', 'connections', 'favorites', 'bridges']
+      ? ['talkers', 'controls', 'connections', 'favorites', 'bridges']
       : [...DASHBOARD_MODULES]
   } catch {
     return [...DASHBOARD_MODULES]
@@ -644,6 +669,8 @@ function App({ config }: { config: RuntimeConfig }) {
   const [nodeMessageLatest, setNodeMessageLatest] = useState(() => readLiveNodeMessageCache() || 'No recent messages')
   const [nodeMessageRaw, setNodeMessageRaw] = useState('')
   const [messagesOpen, setMessagesOpen] = useState(false)
+  const [legacyMessagesOpen, setLegacyMessagesOpen] = useState(false)
+  const [legacyMessageWidth, setLegacyMessageWidth] = useState(498)
   const [favorites, setFavorites] = useState<FavoriteNode[]>([])
   const [favoriteFiles, setFavoriteFiles] = useState<FavoritesFileOption[]>([])
   const [favoriteInventory, setFavoriteInventory] = useState<Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null }> | null>(null)
@@ -659,7 +686,7 @@ function App({ config }: { config: RuntimeConfig }) {
   }, [favoritesOpen])
   const [customCommandsEnabled, setCustomCommandsEnabled] = useState(false)
   const [customCommands, setCustomCommands] = useState<CustomCommand[]>([])
-  const [customCommandsOpen, setCustomCommandsOpen] = useState(false)
+  const [customCommandsOpen, setCustomCommandsOpen] = useState<'controls' | 'connections' | null>(null)
   const [customCommandsManaging, setCustomCommandsManaging] = useState(false)
   const [customCommandsDraft, setCustomCommandsDraft] = useState<CustomCommand[]>([])
   const [customCommandsStatus, setCustomCommandsStatus] = useState('')
@@ -706,6 +733,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [desktopThemeViewport, setDesktopThemeViewport] = useState(() => isDesktopThemeViewport())
   const [compactConnections, setCompactConnections] = useState(() => window.matchMedia('(max-width: 700px)').matches)
   const [nodeValue, setNodeValue] = useState('')
+  const [actionValue, setActionValue] = useState<NodeControlAction>(readActionPreference)
   const [connectionCommand, setConnectionCommand] = useState<ConnectionCommand>('connect')
   const [permanent, setPermanent] = useState(readPermanentPreference)
   const [autodisc, setAutodisc] = useState(readAutodiscPreference)
@@ -743,6 +771,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const bridgeTalkerIdentityRef = useRef<Record<string, { callsign: string; source: string; description: string }>>({})
   const zelloFastRelayRef = useRef(false)
   const zelloFastRelayReadyRef = useRef(false)
+  const nodeInputRef = useRef<HTMLInputElement>(null)
   const connectionInputRef = useRef<HTMLInputElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const reportBugParamHandled = useRef(false)
@@ -751,6 +780,9 @@ function App({ config }: { config: RuntimeConfig }) {
   const lastNodeMessage = useRef('')
   const nodeMessagesBodyRef = useRef<HTMLDivElement>(null)
   const customCommandsRef = useRef<HTMLDivElement>(null)
+  const legacyCustomCommandsRef = useRef<HTMLDivElement>(null)
+  const legacyMessagesRef = useRef<HTMLDetailsElement>(null)
+  const legacyMessagesBodyRef = useRef<HTMLDivElement>(null)
   const dashboardModuleOverRef = useRef<DashboardModuleKey | null>(null)
   const dashboardDragPointerRef = useRef({ x: 0, y: 0 })
   const dashboardDragScrollFrameRef = useRef<number | null>(null)
@@ -1433,15 +1465,15 @@ function App({ config }: { config: RuntimeConfig }) {
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
-      if (!customCommandsRef.current?.contains(event.target as Node)) {
-        setCustomCommandsOpen(false)
+      if (!customCommandsRef.current?.contains(event.target as Node) && !legacyCustomCommandsRef.current?.contains(event.target as Node)) {
+        setCustomCommandsOpen(null)
         setCustomCommandsManaging(false)
       }
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setMenuOpen(false)
-      setCustomCommandsOpen(false)
+      setCustomCommandsOpen(null)
       setCustomCommandsManaging(false)
     }
     document.addEventListener('pointerdown', handlePointerDown)
@@ -1915,6 +1947,26 @@ function App({ config }: { config: RuntimeConfig }) {
     if (!messagesOpen || !nodeMessagesBodyRef.current) return
     nodeMessagesBodyRef.current.scrollTop = nodeMessagesBodyRef.current.scrollHeight
   }, [messagesOpen, nodeMessageRaw])
+
+  useEffect(() => {
+    if (legacyMessagesOpen && legacyMessagesBodyRef.current) {
+      legacyMessagesBodyRef.current.scrollTop = legacyMessagesBodyRef.current.scrollHeight
+    }
+  }, [legacyMessagesOpen, nodeMessageRaw])
+
+  useEffect(() => {
+    const element = legacyMessagesRef.current
+    if (!element) return
+    const measure = () => {
+      const width = element.getBoundingClientRect().width
+      if (width > 0) setLegacyMessageWidth(width)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [authStatus.canRead])
+
 
   useEffect(() => {
     if (!favoritesOpen || sortedFavorites.length === 0) return
@@ -2590,6 +2642,25 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
+  async function runCommand(action: string) {
+    return runCommandForNode(action, nodeValue)
+  }
+
+  function toggleNodeConnectionFromInput() {
+    const node = nodeValue.trim()
+    if (!canPopulateNodeControl(node) || node === config.node || config.bridges.some((bridge) => bridge.node === node)) {
+      appendNodeMessage('Enter a valid remote node number.')
+      return
+    }
+    const currentRows = connectionRowsRef.current
+    if (!currentRows.some((row) => row.node === config.node && row.state !== 'message')) {
+      appendNodeMessage('Connection status is still loading. Try again in a moment.')
+      return
+    }
+    const connected = currentRows.some((row) => row.node === node && row.state !== 'message' && !row.bridgeId)
+    void runCommandForNode(connected ? 'disconnect' : 'connect', node)
+  }
+
   async function runCommandForNode(
     action: string,
     node: string,
@@ -3094,6 +3165,108 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
+  const renderCustomCommands = (location: 'controls' | 'connections') => (
+    (authStatus.isAdmin || (customCommandsEnabled && customCommands.length > 0)) ? (
+                  <div ref={location === 'controls' ? legacyCustomCommandsRef : customCommandsRef} className="allscan-custom-commands">
+                    <button
+                      type="button"
+                      className="allscan-action-button allscan-custom-commands-button"
+                      aria-expanded={customCommandsOpen === location}
+                      disabled={busy}
+                      onClick={() => {
+                        setCustomCommandsOpen((open) => open === location ? null : location)
+                        setCustomCommandsManaging(false)
+                        setCustomCommandsStatus('')
+                      }}
+                    >
+                      Commands <ChevronDown />
+                    </button>
+                    {customCommandsOpen === location ? (
+                      <div className={`allscan-custom-commands-menu${customCommandsManaging ? ' is-managing' : ''}`}>
+                        {customCommandsManaging ? (
+                          <div className="allscan-custom-commands-editor">
+                            <strong>Manage Custom Cmd Buttons</strong>
+                            <small>Commands must begin with *.</small>
+                            <div className="allscan-custom-commands-editor-rows">
+                              {customCommandsDraft.map((item, index) => (
+                                <div className="allscan-custom-command-edit-row" key={`custom-command-${index}`}>
+                                  <input
+                                    value={item.label}
+                                    maxLength={40}
+                                    aria-label={`Command ${index + 1} name`}
+                                    placeholder="Button name"
+                                    onChange={(event) => setCustomCommandsDraft((current) => current.map((entry, entryIndex) => (
+                                      entryIndex === index ? { ...entry, label: event.target.value } : entry
+                                    )))}
+                                  />
+                                  <input
+                                    value={item.command}
+                                    maxLength={41}
+                                    aria-label={`Command ${index + 1} DTMF value`}
+                                    placeholder="*712"
+                                    onChange={(event) => setCustomCommandsDraft((current) => current.map((entry, entryIndex) => (
+                                      entryIndex === index ? { ...entry, command: event.target.value } : entry
+                                    )))}
+                                  />
+                                  <span className="allscan-custom-command-edit-actions">
+                                    <button type="button" title="Move up" disabled={index === 0} onClick={() => moveCustomCommand(index, -1)}>↑</button>
+                                    <button type="button" title="Move down" disabled={index === customCommandsDraft.length - 1} onClick={() => moveCustomCommand(index, 1)}>↓</button>
+                                    <button type="button" title="Delete command" onClick={() => {
+                                      const name = item.label || item.command || 'this command'
+                                      if (window.confirm(`Delete ${name}? The change takes effect when you save.`)) {
+                                        setCustomCommandsDraft((current) => current.filter((_, entryIndex) => entryIndex !== index))
+                                      }
+                                    }}><Trash2 /></button>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              className="allscan-custom-command-add"
+                              disabled={customCommandsDraft.length >= 24}
+                              onClick={() => setCustomCommandsDraft((current) => [...current, { label: '', command: '' }])}
+                            >
+                              + Add command
+                            </button>
+                            {customCommandsStatus ? <small role="status">{customCommandsStatus}</small> : null}
+                            <div className="allscan-custom-command-save-actions">
+                              <button type="button" disabled={customCommandsSaving} onClick={() => void persistCustomCommands()}>Save</button>
+                              <button type="button" disabled={customCommandsSaving} onClick={() => setCustomCommandsManaging(false)}>Cancel</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="allscan-custom-command-list">
+                              {customCommands.length ? customCommands.map((item, index) => (
+                                <button
+                                  type="button"
+                                  key={item.id || `${item.command}-${index}`}
+                                  disabled={busy || !authStatus.canModify}
+                                  onClick={() => {
+                                    setCustomCommandsOpen(null)
+                                    void runCommandForNode('dtmf', item.command, false, false)
+                                  }}
+                                >
+                                  <span>{item.label}</span>
+                                  <small>{item.command}</small>
+                                </button>
+                              )) : <span className="allscan-custom-command-empty">No commands configured.</span>}
+                            </div>
+                            {customCommandsStatus ? <small role="status">{customCommandsStatus}</small> : null}
+                            {authStatus.isAdmin ? (
+                              <button type="button" className="allscan-custom-command-manage" onClick={beginCustomCommandManagement}>
+                                Manage Commands…
+                              </button>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null
+  )
+
   const favoritesPanel = favoritesOpen ? (
     <section
       id="allscan-favorites-panel"
@@ -3268,7 +3441,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   onClick={() => {
                     if (!canPopulateNodeControl(favorite.node)) return
                     setNodeValue(favorite.node)
-                    connectionInputRef.current?.focus()
+                    nodeInputRef.current?.focus()
                   }}
                   onDoubleClick={() => {
                     if (favoritesOpen && canPopulateNodeControl(favorite.node)) void runCommandForNode('connect', favorite.node)
@@ -3759,6 +3932,144 @@ function App({ config }: { config: RuntimeConfig }) {
             </div>
           </section> : null}
 
+          <section
+            data-dashboard-module="controls"
+            style={{ order: dashboardModuleOrder.indexOf('controls') + 10 }}
+            className={`allscan-main-section allscan-controls-section allscan-dashboard-module${dashboardModuleDragging === 'controls' ? ' is-dragging' : ''}${dashboardModuleOver === 'controls' && dashboardModuleDragging !== 'controls' ? ' is-drag-over' : ''}`}
+          >
+            <h2 className="allscan-section-title">
+              <span className="allscan-module-title-wrap">{dashboardModuleHandle('controls', 'Node Controls')}<span className="allscan-module-title-text">Node Controls</span></span>
+            </h2>
+
+            <div className={`allscan-controls-shell mx-auto rounded-[8px]${legacyMessagesOpen ? ' allscan-controls-shell-messages-open' : ''}`}>
+              <div className="allscan-controls-row flex flex-wrap items-center justify-center">
+                <div className="allscan-node-field">
+                  <label className="allscan-control-label" htmlFor="allscan-node-box">Node#</label>
+                  <input
+                    id="allscan-node-box"
+                    ref={nodeInputRef}
+                    value={nodeValue}
+                    onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.repeat || event.nativeEvent.isComposing) return
+                      event.preventDefault()
+                      if (busy || !authStatus.canModify) return
+                      toggleNodeConnectionFromInput()
+                    }}
+                    maxLength={7}
+                    className="allscan-node-input"
+                    disabled={!authStatus.canModify}
+                  />
+                </div>
+                <button
+                  className="allscan-action-button allscan-connect-button"
+                  disabled={busy || !authStatus.canModify}
+                  onClick={() => void runCommand('connect')}
+                >
+                  Connect
+                </button>
+                <button
+                  className="allscan-action-button allscan-disconnect-button"
+                  disabled={busy || !authStatus.canModify}
+                  onClick={() => void runCommand('disconnect')}
+                >
+                  Disconnect
+                </button>
+              </div>
+
+              <div className="allscan-controls-lower-row">
+                <div className="allscan-controls-action-group">
+                  <div className="allscan-action-field">
+                    <label className="allscan-control-label" htmlFor="allscan-action-select">Action</label>
+                    <select
+                      id="allscan-action-select"
+                      className="allscan-action-select"
+                      value={actionValue}
+                      onChange={(event) => {
+                        const action = event.target.value as NodeControlAction
+                        setActionValue(action)
+                        writeActionPreference(action)
+                      }}
+                      disabled={!authStatus.canModify}
+                    >
+                      {actionOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    className="allscan-action-button allscan-go-button min-w-[46px]"
+                    disabled={busy || !authStatus.canModify}
+                    onClick={() => void runCommand(actionValue)}
+                  >
+                    Go
+                  </button>
+                </div>
+                {authStatus.isAdmin ? <button type="button" className="allscan-action-button allscan-kicks-bans-button" onClick={() => { setManagementTab('clients'); setBanAdminOpen(true); void loadAslBans() }}>Manage Kicks & Bans</button> : null}
+              </div>
+
+              <div className="allscan-checks-row allscan-checks-grid">
+                <label className="inline-flex items-center gap-[5px]">
+                  <input
+                    type="checkbox"
+                    className="allscan-checkbox"
+                    checked={autodisc}
+                    onChange={(event) => {
+                      const checked = event.target.checked
+                      setAutodisc(checked)
+                      writeAutodiscPreference(checked)
+                    }}
+                    disabled={!authStatus.canModify}
+                  />
+                  Disc. before Connect
+                </label>
+                <label className="inline-flex items-center gap-[5px]">
+                  <input
+                    type="checkbox"
+                    className="allscan-checkbox"
+                    checked={permanent}
+                    onChange={(event) => {
+                      const checked = event.target.checked
+                      setPermanent(checked)
+                      writePermanentPreference(checked)
+                    }}
+                    disabled={!authStatus.canModify}
+                  />
+                  Permanent
+                </label>
+                <label className="inline-flex items-center gap-[5px]">
+                  <input type="checkbox" className="allscan-checkbox" checked={talkersOpen} onChange={(event) => setTalkersOpen(event.target.checked)} aria-label="Show Talker Cards" />
+                  Talkers
+                </label>
+                <label className="inline-flex items-center gap-[5px]">
+                  <input type="checkbox" className="allscan-checkbox" checked={favoritesOpen} onChange={(event) => setFavoritesOpen(event.target.checked)} />
+                  Favs
+                </label>
+                {renderCustomCommands('controls')}
+              </div>
+
+              <details
+                ref={legacyMessagesRef}
+                className="allscan-node-messages mx-auto mt-[8px] rounded-[6px]"
+                open={legacyMessagesOpen}
+                onToggle={(event) => setLegacyMessagesOpen((event.currentTarget as HTMLDetailsElement).open)}
+              >
+                <summary className="allscan-node-messages-summary">
+                  <span className="allscan-node-messages-label">Node Messages</span>
+                  <span className="allscan-node-messages-text min-w-0 flex-1">
+                    {nodeMessageLatest}
+                  </span>
+                </summary>
+                <div ref={legacyMessagesBodyRef} className="allscan-node-messages-body">
+                  {nodeMessageRaw || nodeMessage || nodeMessageLatest}
+                </div>
+              </details>
+            </div>
+
+          </section>
+
           {favoritesPanel}
 
           <section
@@ -3809,105 +4120,7 @@ function App({ config }: { config: RuntimeConfig }) {
               </form>
               <div className="allscan-connection-secondary-toolbar">
                 {authStatus.isAdmin ? <button type="button" className="allscan-action-button allscan-kicks-bans-button" onClick={() => { setManagementTab('clients'); setBanAdminOpen(true); void loadAslBans() }}>Manage Kicks & Bans</button> : null}
-                {(authStatus.isAdmin || (customCommandsEnabled && customCommands.length > 0)) ? (
-                  <div ref={customCommandsRef} className="allscan-custom-commands">
-                    <button
-                      type="button"
-                      className="allscan-action-button allscan-custom-commands-button"
-                      aria-expanded={customCommandsOpen}
-                      disabled={busy}
-                      onClick={() => {
-                        setCustomCommandsOpen((open) => !open)
-                        setCustomCommandsManaging(false)
-                        setCustomCommandsStatus('')
-                      }}
-                    >
-                      Commands <ChevronDown />
-                    </button>
-                    {customCommandsOpen ? (
-                      <div className={`allscan-custom-commands-menu${customCommandsManaging ? ' is-managing' : ''}`}>
-                        {customCommandsManaging ? (
-                          <div className="allscan-custom-commands-editor">
-                            <strong>Manage Custom Cmd Buttons</strong>
-                            <small>Commands must begin with *.</small>
-                            <div className="allscan-custom-commands-editor-rows">
-                              {customCommandsDraft.map((item, index) => (
-                                <div className="allscan-custom-command-edit-row" key={`custom-command-${index}`}>
-                                  <input
-                                    value={item.label}
-                                    maxLength={40}
-                                    aria-label={`Command ${index + 1} name`}
-                                    placeholder="Button name"
-                                    onChange={(event) => setCustomCommandsDraft((current) => current.map((entry, entryIndex) => (
-                                      entryIndex === index ? { ...entry, label: event.target.value } : entry
-                                    )))}
-                                  />
-                                  <input
-                                    value={item.command}
-                                    maxLength={41}
-                                    aria-label={`Command ${index + 1} DTMF value`}
-                                    placeholder="*712"
-                                    onChange={(event) => setCustomCommandsDraft((current) => current.map((entry, entryIndex) => (
-                                      entryIndex === index ? { ...entry, command: event.target.value } : entry
-                                    )))}
-                                  />
-                                  <span className="allscan-custom-command-edit-actions">
-                                    <button type="button" title="Move up" disabled={index === 0} onClick={() => moveCustomCommand(index, -1)}>↑</button>
-                                    <button type="button" title="Move down" disabled={index === customCommandsDraft.length - 1} onClick={() => moveCustomCommand(index, 1)}>↓</button>
-                                    <button type="button" title="Delete command" onClick={() => {
-                                      const name = item.label || item.command || 'this command'
-                                      if (window.confirm(`Delete ${name}? The change takes effect when you save.`)) {
-                                        setCustomCommandsDraft((current) => current.filter((_, entryIndex) => entryIndex !== index))
-                                      }
-                                    }}><Trash2 /></button>
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                            <button
-                              type="button"
-                              className="allscan-custom-command-add"
-                              disabled={customCommandsDraft.length >= 24}
-                              onClick={() => setCustomCommandsDraft((current) => [...current, { label: '', command: '' }])}
-                            >
-                              + Add command
-                            </button>
-                            {customCommandsStatus ? <small role="status">{customCommandsStatus}</small> : null}
-                            <div className="allscan-custom-command-save-actions">
-                              <button type="button" disabled={customCommandsSaving} onClick={() => void persistCustomCommands()}>Save</button>
-                              <button type="button" disabled={customCommandsSaving} onClick={() => setCustomCommandsManaging(false)}>Cancel</button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <div className="allscan-custom-command-list">
-                              {customCommands.length ? customCommands.map((item, index) => (
-                                <button
-                                  type="button"
-                                  key={item.id || `${item.command}-${index}`}
-                                  disabled={busy || !authStatus.canModify}
-                                  onClick={() => {
-                                    setCustomCommandsOpen(false)
-                                    void runCommandForNode('dtmf', item.command, false, false)
-                                  }}
-                                >
-                                  <span>{item.label}</span>
-                                  <small>{item.command}</small>
-                                </button>
-                              )) : <span className="allscan-custom-command-empty">No commands configured.</span>}
-                            </div>
-                            {customCommandsStatus ? <small role="status">{customCommandsStatus}</small> : null}
-                            {authStatus.isAdmin ? (
-                              <button type="button" className="allscan-custom-command-manage" onClick={beginCustomCommandManagement}>
-                                Manage Commands…
-                              </button>
-                            ) : null}
-                          </>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
+                {renderCustomCommands('connections')}
                 <label className="inline-flex items-center gap-[5px]">
                   <input type="checkbox" className="allscan-checkbox" checked={talkersOpen} onChange={(event) => setTalkersOpen(event.target.checked)} aria-label="Show Talker Cards" />
                   Talkers
@@ -3919,6 +4132,7 @@ function App({ config }: { config: RuntimeConfig }) {
               </div>
               <details
                 className="allscan-node-messages allscan-connection-messages"
+                style={{ width: legacyMessageWidth }}
                 open={messagesOpen}
                 onToggle={(event) => setMessagesOpen((event.currentTarget as HTMLDetailsElement).open)}
               >
