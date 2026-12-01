@@ -26,7 +26,7 @@ try {
         close(){this.readyState=2}
       }
     },{theme,mode,version})
-    for(const [width,height] of [[320,800],[390,844],[520,900],[600,900],[768,1024],[844,390],[1024,768],[1200,900],[1440,900]]){
+    for(const [width,height] of (process.env.ASR_TALKER_SMOKE === "1" ? [[390,844],[1440,900]] : [[320,800],[390,844],[520,900],[600,900],[768,1024],[844,390],[1024,768],[1200,900],[1440,900]])){
       await page.setViewportSize({width,height})
       await page.goto(url,{waitUntil:'domcontentloaded'})
       await page.waitForFunction(()=>!!window.__source)
