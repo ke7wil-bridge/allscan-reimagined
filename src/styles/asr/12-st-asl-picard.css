@@ -171,3 +171,88 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-user,
 html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
   color: var(--picard-text);
 }
+
+/* Picard-style compact typography on decorative labels only. Preserve
+   data/command text metrics and the approved responsive toolbar geometry. */
+html[data-asr-theme="lcars-frame"] {
+  --picard-heading-font: "Arial Narrow", "Liberation Sans Narrow", "Roboto Condensed", sans-serif;
+}
+@media (min-width: 1200px) {
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before,
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title,
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module .allscan-module-title-text,
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section > .allscan-section-subtitle {
+    font-family: var(--picard-heading-font);
+    font-weight: 700;
+  }
+
+  /* Command Center controls: colors only, never override locked dimensions. */
+  html[data-asr-theme="lcars-frame"] .allscan-connection-controls .allscan-node-input,
+  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-node-input {
+    border-color: var(--picard-cyan);
+    background: var(--picard-black);
+    color: var(--picard-text);
+    border-radius: 4px;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-action-button,.allscan-custom-commands-button) {
+    background: var(--picard-slate);
+    color: var(--picard-text);
+    border-color: var(--picard-rail);
+    border-radius: 4px;
+    box-shadow: none;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-go-button,.allscan-connect-button),
+  html[data-asr-theme="lcars-frame"] .allscan-connection-command-entry > button[type="submit"] {
+    background: var(--picard-cyan);
+    color: #000;
+    border-color: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) .allscan-disconnect-button {
+    background: var(--picard-coral);
+    color: #000;
+    border-color: var(--picard-coral);
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-action-button,.allscan-custom-commands-button):focus-visible {
+    outline: 2px solid var(--picard-cyan);
+    outline-offset: 2px;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-node-messages,.allscan-node-messages-summary,.allscan-node-messages-body) {
+    background: var(--picard-surface);
+    border-color: var(--picard-rail);
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-action-options {
+    background: var(--picard-surface);
+    border-color: var(--picard-cyan);
+  }
+}
+
+/* Update/What's New dialog: retain scrolling and safety indicators. */
+html[data-asr-theme="lcars-frame"] .asr-update-dialog {
+  background: var(--picard-black);
+  border-color: var(--picard-rail);
+  color: var(--picard-text);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-head h2 {
+  color: var(--picard-coral);
+  font-family: var(--picard-heading-font);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-dialog button {
+  background: var(--picard-slate);
+  border-color: var(--picard-rail);
+  color: var(--picard-text);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-view-tabs button[aria-selected="true"] {
+  background: var(--picard-cyan);
+  border-color: var(--picard-cyan);
+  color: #000;
+  box-shadow: inset 0 -3px 0 var(--picard-coral);
+}
+html[data-asr-theme="lcars-frame"] :is(.asr-whats-new,.asr-update-versions div,.asr-update-preflight,.asr-update-job,.asr-update-confirm) {
+  background: var(--picard-surface);
+  border-color: var(--picard-rail);
+}
+html[data-asr-theme="lcars-frame"] .asr-whats-new {
+  scrollbar-color: var(--picard-muted) var(--picard-surface);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-dialog footer a { color: var(--picard-cyan); }
