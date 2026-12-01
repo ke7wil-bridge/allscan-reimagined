@@ -30,3 +30,5 @@ Qualification: production builds and sixteen desktop resize/menu and simulated m
 ## Owner-approved Talkers elbow correction — December 1, 2026
 
 The decorative rail must not cover the first module's square title corner, including when notices are dismissed and the browser is zoomed. Preserve the outer curve and palette, tighten the inner curve and use 24px desktop / 22px compact dashboard top padding rather than the larger interim clearance. The owner approved the revised live MasterHub view. Scope: regular ASR CSS only; ASRPlus, radio services, command behavior and the existing release gates remain unchanged.
+
+Add 5px top breathing room above the fixed desktop/compact header; shift the rail and dashboard together to preserve the approved clearances.

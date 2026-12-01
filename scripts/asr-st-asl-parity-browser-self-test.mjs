@@ -78,7 +78,7 @@ try {
         elbowClear: withNotices && withoutNotices && clipValid, topGap,
         theme: document.documentElement.dataset.asrTheme,
         overflow: document.documentElement.scrollWidth - innerWidth,
-        headerHeight: header.height, armVisible: arm.width > 0,
+        headerHeight: header.height, headerTop: header.top, armVisible: arm.width > 0,
         frameAligned: Math.abs(arm.top - header.bottom) < 1 && main.top >= header.bottom - 1,
         buttons: buttons.length,
         headerContained: buttons.every(e => { const r = box(e); return r.right <= innerWidth && r.bottom <= header.bottom && r.left >= 0 }),
@@ -95,6 +95,7 @@ try {
     assert.equal(metrics.buttons, width >= 851 ? 4 : 0)
     if (width >= 851) {
       assert.equal(metrics.headerHeight, 112)
+      assert.equal(metrics.headerTop, 5)
       assert.ok(metrics.elbowClear && metrics.topGap <= (width >= 1200 ? 25 : 44), JSON.stringify({width, metrics}))
       assert.ok(metrics.frameAligned && metrics.headerContained && metrics.numbersVisible)
       assert.equal(metrics.headerNumbers, 'rgb(53, 163, 199)')
