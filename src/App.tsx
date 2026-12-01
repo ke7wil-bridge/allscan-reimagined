@@ -671,7 +671,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const [nodeMessageRaw, setNodeMessageRaw] = useState('')
   const [messagesOpen, setMessagesOpen] = useState(false)
   const [legacyMessagesOpen, setLegacyMessagesOpen] = useState(false)
-  const [legacyMessageWidth, setLegacyMessageWidth] = useState(498)
   const [favorites, setFavorites] = useState<FavoriteNode[]>([])
   const [favoriteFiles, setFavoriteFiles] = useState<FavoritesFileOption[]>([])
   const [favoriteInventory, setFavoriteInventory] = useState<Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null }> | null>(null)
@@ -782,7 +781,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const nodeMessagesBodyRef = useRef<HTMLDivElement>(null)
   const customCommandsRef = useRef<HTMLDivElement>(null)
   const legacyCustomCommandsRef = useRef<HTMLDivElement>(null)
-  const legacyMessagesRef = useRef<HTMLDetailsElement>(null)
   const legacyMessagesBodyRef = useRef<HTMLDivElement>(null)
   const dashboardModuleOverRef = useRef<DashboardModuleKey | null>(null)
   const dashboardDragPointerRef = useRef({ x: 0, y: 0 })
@@ -1954,20 +1952,6 @@ function App({ config }: { config: RuntimeConfig }) {
       legacyMessagesBodyRef.current.scrollTop = legacyMessagesBodyRef.current.scrollHeight
     }
   }, [legacyMessagesOpen, nodeMessageRaw])
-
-  useEffect(() => {
-    const element = legacyMessagesRef.current
-    if (!element) return
-    const measure = () => {
-      const width = element.getBoundingClientRect().width
-      if (width > 0) setLegacyMessageWidth(width)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [authStatus.canRead])
-
 
   useEffect(() => {
     if (!favoritesOpen || sortedFavorites.length === 0) return
@@ -4052,7 +4036,6 @@ function App({ config }: { config: RuntimeConfig }) {
               </div>
 
               <details
-                ref={legacyMessagesRef}
                 className="allscan-node-messages mx-auto mt-[8px] rounded-[6px]"
                 open={legacyMessagesOpen}
                 onToggle={(event) => setLegacyMessagesOpen((event.currentTarget as HTMLDetailsElement).open)}
@@ -4106,14 +4089,14 @@ function App({ config }: { config: RuntimeConfig }) {
                   <button type="submit" className="allscan-action-button" disabled={busy || !authStatus.canModify}>Go</button>
                 </div>
                 <div className="allscan-connection-command-options">
-                  <label><input type="checkbox" className="allscan-checkbox" checked={permanent}
+                  <label title="Permanent connection"><input type="checkbox" className="allscan-checkbox" checked={permanent} aria-label="Permanent"
                     disabled={!authStatus.canModify} onChange={(event) => {
                       setPermanent(event.target.checked); writePermanentPreference(event.target.checked)
-                    }} /> Permanent</label>
-                  <label><input type="checkbox" className="allscan-checkbox" checked={autodisc}
+                    }} /> Perm</label>
+                  <label title="Disconnect before connecting"><input type="checkbox" className="allscan-checkbox" checked={autodisc} aria-label="Disc. before Connect"
                     disabled={!authStatus.canModify} onChange={(event) => {
                       setAutodisc(event.target.checked); writeAutodiscPreference(event.target.checked)
-                    }} /> Disc. before Connect</label>
+                    }} /> Disc before Conn</label>
                 </div>
               </form>
               <div className="allscan-connection-secondary-toolbar">
@@ -4130,7 +4113,6 @@ function App({ config }: { config: RuntimeConfig }) {
               </div>
               <details
                 className="allscan-node-messages allscan-connection-messages"
-                style={{ width: legacyMessageWidth }}
                 open={messagesOpen}
                 onToggle={(event) => setMessagesOpen((event.currentTarget as HTMLDetailsElement).open)}
               >

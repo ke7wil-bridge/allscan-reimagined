@@ -78,6 +78,19 @@ try {
       const secondary=page.locator('.allscan-connection-secondary-toolbar')
       const messages=page.locator('.allscan-connection-messages')
       assert.equal(await messages.count(),1)
+      assert.deepEqual(await commands.locator('.allscan-connection-command-options label').allTextContents(),[' Perm',' Disc before Conn'])
+      const widths=await page.evaluate(()=>{
+        const span=elements=>{const r=elements.map(e=>e.getBoundingClientRect());return Math.max(...r.map(b=>b.right))-Math.min(...r.map(b=>b.left))}
+        const top=span([...document.querySelector('.allscan-connection-command-bar').children])
+        const bottom=span([...document.querySelector('.allscan-connection-secondary-toolbar').children])
+        return {top,bottom,messages:document.querySelector('.allscan-connection-messages').getBoundingClientRect().width}
+      })
+      console.log(theme,mode,width,'control widths',JSON.stringify(widths))
+      if(width>=768){
+        assert.ok(Math.abs(widths.top-widths.bottom)<=22,'control rows should be naturally balanced')
+        assert.ok(Math.abs(widths.messages-widths.top)<=22&&Math.abs(widths.messages-widths.bottom)<=22,'message bar should align with controls')
+      }
+
       assert.ok(await page.evaluate(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();return r('.allscan-connection-command-bar').bottom<=r('.allscan-connection-secondary-toolbar').top+1&&r('.allscan-connection-secondary-toolbar').bottom<=r('.allscan-connection-messages').top+1&&r('.allscan-connection-messages').bottom<=r('.allscan-status-table-wrap').top+1}))
       await secondary.getByRole('button',{name:'Manage Kicks & Bans',exact:true}).click()
       await page.getByRole('dialog',{name:'Manage Kicks & Bans'}).waitFor()

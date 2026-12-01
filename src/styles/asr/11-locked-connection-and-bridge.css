@@ -853,11 +853,11 @@
   left: 50%; right: auto; transform: translateX(-50%); top: calc(100% + 4px);
   width: min(420px, calc(100% - 12px)); max-height: min(65vh, 480px); overflow-y: auto;
 }
-/* Match the restored legacy message bar; expansion is a floating overlay. */
+/* Match the compact control rows; expansion is a floating overlay. */
 html[data-asr-theme] .allscan-integrated-connection-shell .allscan-connection-messages,
 .allscan-integrated-connection-shell .allscan-connection-messages {
   position: relative; box-sizing: border-box;
-  max-width: calc(100% - 12px) !important; margin: 3px auto 4px !important;
+  width: 374px !important; max-width: calc(100% - 12px) !important; margin: 3px auto 4px !important;
   overflow: visible !important;
 }
 .allscan-connection-messages[open] { z-index: 250; }
