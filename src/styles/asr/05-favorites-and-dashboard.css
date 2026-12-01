@@ -1,10 +1,6 @@
-/* Node Controls: action group, options, and administrator management row. */
-.allscan-controls-lower-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; margin-top: 8px; }
-.allscan-controls-action-group { display: flex; align-items: center; gap: 5px; }
+/* Command Center administrator management button. */
 .allscan-kicks-bans-button { min-width: 112px; justify-self: end; padding-right: 12px; padding-left: 12px; white-space: nowrap; }
 @media (max-width: 900px) {
-  .allscan-controls-lower-row { display: flex; flex-wrap: wrap; justify-content: center; }
-  .allscan-controls-action-group { justify-self: auto; }
   .allscan-kicks-bans-button { justify-self: auto; }
 }
 
@@ -431,7 +427,7 @@
   }
 }
 
-/* Existing Custom Cmd Buttons surfaced in Node Controls. */
+/* Custom command buttons. */
 .allscan-custom-commands {
   z-index: 40;
 }
@@ -586,7 +582,6 @@
   position: relative;
   transition: opacity 120ms ease, box-shadow 120ms ease;
 }
-.allscan-controls-section { view-transition-name: asr-controls-module; }
 .allscan-favorites-panel { view-transition-name: asr-favorites-module; }
 .allscan-connection-section { view-transition-name: asr-connections-module; }
 .allscan-bridge-section { view-transition-name: asr-bridges-module; }
@@ -649,25 +644,8 @@
   }
 }
 
-/* Favorites + Node Controls authoritative layout. */
-.allscan-controls-section { z-index: 20; }
+/* Favorites and shared command menu styling. */
 .allscan-favorites-panel { z-index: 10; }
-
-.allscan-controls-shell > .allscan-checks-row {
-  box-sizing: border-box;
-  width: 100%;
-  margin-top: 8px;
-  padding: 0 7px;
-  display: grid;
-  grid-template-columns: max-content max-content max-content;
-  align-items: center;
-  justify-content: space-between;
-  column-gap: 0;
-}
-.allscan-controls-shell > .allscan-checks-row > label:first-child { justify-self: start; }
-.allscan-controls-shell > .allscan-checks-row > label:nth-child(2) { justify-self: center; }
-.allscan-controls-shell > .allscan-checks-row > .allscan-custom-commands { justify-self: end; margin-left: 0; }
-.allscan-controls-shell > .allscan-node-messages { margin-top: 8px !important; }
 
 .allscan-custom-commands { position: relative; z-index: 220; }
 .allscan-custom-commands-button {
@@ -714,12 +692,6 @@
 
 @media (max-width: 720px) {
   .allscan-favorites-options { width: 100%; padding-left: 32px; padding-right: 32px; }
-}
-@media (max-width: 620px) {
-  .allscan-controls-shell > .allscan-checks-row {
-    padding: 0 4px;
-    grid-template-columns: max-content max-content max-content;
-  }
 }
 
 .allscan-favorites-inner { overflow: hidden; }

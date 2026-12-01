@@ -1,43 +1,3 @@
-/* Compact Node Controls: Commands top-right with a single-row option block. */
-.allscan-controls-shell { position: relative; }
-.allscan-checks-grid {
-  display: flex !important;
-  flex-wrap: nowrap !important;
-  justify-content: center;
-  align-items: center;
-  column-gap: 12px !important;
-  row-gap: 0 !important;
-  min-height: 18px;
-  margin-top: 4px !important;
-  padding: 0 2px;
-}
-.allscan-checks-grid > label {
-  justify-self: start;
-  white-space: nowrap;
-}
-.allscan-checks-grid > .allscan-custom-commands {
-  position: absolute;
-  z-index: 60;
-  top: 7px;
-  right: 7px;
-  margin: 0;
-}
-.allscan-checks-grid > .allscan-custom-commands .allscan-custom-commands-button {
-  min-width: 52px;
-  padding-left: 6px;
-  padding-right: 6px;
-}
-/* Keep the shell at its established width; the top row reserves only the Commands button itself. */
-.allscan-controls-shell > .allscan-controls-row:first-child {
-  position: relative;
-  justify-content: flex-start !important;
-  column-gap: 6px;
-  padding-right: 58px;
-}
-.allscan-controls-shell > .allscan-controls-row:first-child .allscan-node-field {
-  margin-right: 0;
-}
-
 /* Beta 8 talker cards: five-card current/recent strip, native to every ASR theme. */
 .allscan-talkers-section { view-transition-name: asr-talkers-module; }
 .allscan-favorite-color-popover {
@@ -303,15 +263,6 @@ html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorite-frequen
   opacity: 1 !important;
 }
 /* Action select: long labels fit while retaining normal separation from management controls. */
-.allscan-controls-lower-row { gap: 12px; }
-.allscan-action-select {
-  width: 160px;
-  min-width: 160px;
-  max-width: 160px;
-  padding-left: 12px;
-  padding-right: 16px;
-  background-position: right 3px center;
-}
 /* Dashboard module geometry: single non-LCARS source of truth. */
 .allscan-dashboard { row-gap: 18px; }
 .allscan-dashboard-module {

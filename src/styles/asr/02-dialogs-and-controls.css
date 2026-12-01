@@ -181,36 +181,6 @@
   box-shadow: 0 0 0 1px rgba(85, 199, 255, 0.24);
 }
 
-.allscan-checks-row {
-  column-gap: 28px;
-  color: rgb(234, 244, 248);
-  font-size: 13px;
-  font-weight: 720;
-  line-height: 14.3px;
-}
-
-.allscan-checks-row input[type="checkbox"] {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 13px;
-  height: 13px;
-  margin: 0 3px 0 0;
-  border: 1px solid #111;
-  border-radius: 2px;
-  background: #fff;
-  box-shadow: none;
-  cursor: default;
-  position: relative;
-}
-
-.allscan-checks-row input[type="checkbox"]:checked {
-  background-color: #fff;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.2 8.2l2.5 2.6L12.8 4.9' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 10px 10px;
-}
-
 .allscan-node-messages {
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgb(5, 5, 5);
@@ -895,18 +865,11 @@ html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-header {
 }
 
 html[data-asr-theme] .allscan-title,
-html[data-asr-theme] .allscan-control-label,
-html[data-asr-theme] .allscan-checks-row,
 html[data-asr-theme] .allscan-section-title,
 html[data-asr-theme] .allscan-clockline,
 html[data-asr-theme] .allscan-node-messages-label,
 html[data-asr-theme] .allscan-node-messages-text {
   color: var(--theme-text);
-}
-
-html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-controls-section > .allscan-section-title,
-html[data-asr-theme="deep-ocean-animated"] .allscan-controls-section > .allscan-section-title {
-  color: #ffffff !important;
 }
 
 html[data-asr-theme] .allscan-meta-label,
@@ -927,7 +890,6 @@ html[data-asr-theme] .allscan-menu-button,
 html[data-asr-theme] .allscan-action-button,
 html[data-asr-theme] .allscan-favs-button,
 html[data-asr-theme] .allscan-node-input,
-html[data-asr-theme] .allscan-action-select,
 html[data-asr-theme] .allscan-favorites-file-form select {
   background: var(--theme-control);
   border-color: var(--theme-border);
@@ -961,7 +923,6 @@ html[data-asr-theme] .allscan-submenu button:hover {
   color: var(--theme-text);
 }
 
-html[data-asr-theme] .allscan-controls-shell,
 html[data-asr-theme] .allscan-favorites-panel,
 html[data-asr-theme] .allscan-favorites-inner,
 html[data-asr-theme] .allscan-node-messages,

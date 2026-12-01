@@ -708,14 +708,6 @@ type BridgeControlResponse = Record<string, {
   abinfoAvailable?: boolean
 }>
 
-export const actionOptions = [
-  { value: 'monitor', label: 'Monitor' },
-  { value: 'localmonitor', label: 'Local Monitor' },
-  { value: 'dtmf', label: 'Send DTMF' },
-  { value: 'addfav', label: 'Add Favorite' },
-  { value: 'delfav', label: 'Delete Favorite' },
-] as const
-
 const parser = new DOMParser()
 
 function htmlToText(html: string) {

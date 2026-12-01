@@ -21,6 +21,7 @@ try {
     const page=await browser.newPage({viewport:{width:390,height:844},...(process.env.ASR_TOUCH_TEST==='1'?{hasTouch:true,isMobile:true,deviceScaleFactor:2.75,userAgent:'Mozilla/5.0 (Linux; Android 17; Pixel 9a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36'}:{})})
     await page.addInitScript(({theme,mode,version})=>{
       localStorage.setItem('asrNodeControlAction.v1','dropclient')
+      localStorage.setItem('asrDashboardModuleOrder.v1',JSON.stringify(['talkers','controls','favorites','connections','bridges']))
       localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
       localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
       window.EventSource=class extends EventTarget {
@@ -75,8 +76,8 @@ try {
       assert.equal(await select.textContent(),'Connect')
       assert.equal(await page.locator('[data-dashboard-module="connections"] .allscan-module-title-text').textContent(),'Command Center')
       assert.ok(await page.locator('[data-dashboard-module="connections"] h2').getAttribute('data-lcars-title').then(s=>s.startsWith('COMMAND CENTER - NODE ')))
-      assert.equal(await page.locator('[data-dashboard-module="controls"]').count(),1)
-      assert.equal(await page.locator('#allscan-action-select').inputValue(),'monitor')
+      assert.equal(await page.locator('[data-dashboard-module="controls"]').count(),0)
+      assert.equal(await page.locator('#allscan-action-select').count(),0)
       const secondary=page.locator('.allscan-connection-secondary-toolbar')
       const messages=page.locator('.allscan-connection-messages')
       assert.equal(await messages.count(),1)

@@ -733,7 +733,7 @@ try {
       `${api} displays retired URF reflector cards`)
   }
   assert(
-    appSource.includes('data-dashboard-module="controls"')
+    !appSource.includes('data-dashboard-module="controls"')
       && appSource.includes('allscan-connection-secondary-toolbar')
       && appSource.includes('Manage Kicks & Bans')
       && indexCssSource.includes('.allscan-connection-secondary-toolbar'),
@@ -812,7 +812,7 @@ try {
     appSource.includes("useState<ConnectionCommand>('connect')")
       && appSource.includes("const PERMANENT_PREFERENCE_KEY = 'asrPermanentConnection.v1'")
       && appSource.includes('useState(readPermanentPreference)')
-      && appSource.includes('writePermanentPreference(checked)'),
+      && appSource.includes('writePermanentPreference(event.target.checked)'),
     'Connection Status default action or Permanent preference regressed',
   )
   assert(

@@ -14,14 +14,14 @@ const common = readFileSync(new URL('../compat/allscan-v1.02/include/common.php'
 
 assert(
   app.includes("const DASHBOARD_MODULE_ORDER_KEY = 'asrDashboardModuleOrder.v1'")
-    && app.includes("const DASHBOARD_MODULES: DashboardModuleKey[] = ['talkers', 'controls', 'favorites', 'connections', 'bridges']")
+    && app.includes("const DASHBOARD_MODULES: DashboardModuleKey[] = ['talkers', 'favorites', 'connections', 'bridges']")
     && app.includes('useState<DashboardModuleKey[]>(readDashboardModuleOrder)'),
   'Dashboard module order is not initialized from a browser-persistent model',
 )
 assert(
   app.includes('writeDashboardModuleOrder(next)')
     && app.includes("data-dashboard-module=\"favorites\"")
-    && app.includes("data-dashboard-module=\"controls\"")
+    && !app.includes("data-dashboard-module=\"controls\"")
     && app.includes("data-dashboard-module=\"connections\"")
     && app.includes("data-dashboard-module=\"bridges\""),
   'Whole dashboard modules are not represented in persistent order',
