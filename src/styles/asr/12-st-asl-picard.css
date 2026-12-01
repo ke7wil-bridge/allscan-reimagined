@@ -54,6 +54,8 @@ html[data-asr-theme="lcars-frame"] body { background: var(--picard-black); }
 
   html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-corner {
     background: var(--picard-rail);
+    /* Tighten the inner elbow instead of pushing the dashboard down. */
+    clip-path: path('M 0 100 L 50 100 L 50 30 C 50 19, 59 10, 76 10 L 1920 10 L 1920 0 L 55 0 C 20 0, 0 20, 0 55 L 0 100 Z');
   }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels { gap: 4px; }
 
@@ -494,7 +496,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
     margin: var(--picard-header-height) var(--picard-right-inset) 0 var(--picard-left-inset);
     /* Keep the square first module clear of the fixed rail’s inner elbow. */
-    padding-top: clamp(var(--lcars-module-gap), calc(820px - 50vw), 52px);
+    padding-top: 24px;
   }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section) {
     width: min(1452px,100%) !important;
@@ -545,7 +547,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     inset: 0 0 auto;
     height: 74px;
     background: var(--picard-rail);
-    clip-path: path('M 0 74 L 36 74 L 36 50 C 36 20, 52 8, 82 8 L 1920 8 L 1920 0 L 40 0 C 15 0, 0 15, 0 40 L 0 74 Z');
+    clip-path: path('M 0 74 L 36 74 L 36 25 C 36 15, 44 8, 60 8 L 1920 8 L 1920 0 L 40 0 C 15 0, 0 15, 0 40 L 0 74 Z');
   }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels {
     display: flex;
@@ -644,7 +646,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     max-width: none;
     margin: var(--picard-header-height) var(--picard-right-inset) 0 var(--picard-left-inset);
     /* The compact elbow has a smaller radius but still needs clearance. */
-    padding: 40px 0 0;
+    padding: 22px 0 0;
   }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section,.allscan-bridge-section) {
     width: 100% !important;
