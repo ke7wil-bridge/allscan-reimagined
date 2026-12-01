@@ -34,9 +34,10 @@ try {
       const rows=names.map(node=>({node,info:'Test client',keyed:'no',mode:'T',direction:'IN',elapsed:'00:01:01',last_keyed:'00:01:01',lnodes:[]}))
       window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:rows.length,lnodes:names},...rows]}})}))
     },names)
-    const connect=async()=>{await page.goto(url);await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-node-box')?.disabled);await feed(['K1ABC','K1ABCD']);await page.getByRole('button',{name:'Drop Client K1ABC',exact:true}).waitFor()}
+    const connect=async()=>{await page.goto(url);await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-node-box')?.disabled);await feed(['K1ABC','K1ABCD']);await page.getByRole('button',{name:'Disconnect K1ABC',exact:true}).waitFor()}
     await connect()
-    const button=page.getByRole('button',{name:'Drop Client K1ABC',exact:true})
+    const button=page.getByRole('button',{name:'Disconnect K1ABC',exact:true})
+    assert.equal(await button.innerText(),width<1200?'Disc':'Disconnect')
     const dialog=page.locator('.allscan-drop-client-box')
     const target='IAX2/allstar-public-1234'
     const other={label:'K1ABCD (Web Transceiver)',channel:'IAX2/allstar-public-5678'}
@@ -58,7 +59,7 @@ try {
       await dialog.getByRole('button',{name:'Close',exact:true}).click()
     }
     clients=[{label:'K1ABC',channel:target}]
-    beforeList=async()=>{await feed(['K1ABCD']);await page.waitForFunction(()=>!document.querySelector('[aria-label="Drop Client K1ABC"]'))}
+    beforeList=async()=>{await feed(['K1ABCD']);await page.waitForFunction(()=>!document.querySelector('[aria-label="Disconnect K1ABC"]'))}
     await button.click()
     await dialog.waitFor()
     assert.equal(drops.length,2)

@@ -4193,9 +4193,9 @@ function App({ config }: { config: RuntimeConfig }) {
                                     </button>
                                   ) : (
                                     <button type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
-                                      aria-label={'Drop Client ' + row.node} title={'Drop Client ' + row.node}
+                                      aria-label={'Disconnect ' + row.node} title={'Disconnect ' + row.node}
                                       onClick={() => void dropNamedConnection(row)}>
-                                      <span className="allscan-row-action-full">Drop Client</span><span className="allscan-row-action-short" aria-hidden="true">Drop</span>
+                                      <span className="allscan-row-action-full">Disconnect</span><span className="allscan-row-action-short" aria-hidden="true">Disc</span>
                                     </button>
                                   )}
                                   <button type="button" className="allscan-action-button allscan-row-ban" aria-label={'Ban ' + row.node}
