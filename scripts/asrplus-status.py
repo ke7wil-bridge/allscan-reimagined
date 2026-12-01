@@ -490,8 +490,9 @@ def aggregate_talkers(hubs: list[dict], now: int) -> list[dict]:
 
 def build_hub(hub: dict, state: dict, astdb: dict[str, str],
               astdb_details: dict[str, dict[str, str]], now: int,
-              display_policy: dict | None = None) -> dict:
+              display_policy: dict | None = None, hub_nodes: set[str] | None = None) -> dict:
     display_policy = display_policy or {}
+    hub_nodes = hub_nodes or set()
     key = text(hub.get("stateKey"), 32)
     status = read_json_file(text(hub.get("statusFile"), 512)) if hub.get("statusFile") else read_json_url(text(hub.get("statusUrl"), 1024))
     connection_status = status.get("connection_status") if isinstance(status.get("connection_status"), dict) else {}
@@ -574,7 +575,7 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
                  (node in {"1001", "1002", "1003", "1004", "1005", "1006", "BCSTFY"}
                   or text(row.get("label"), 140).strip().lower().startswith(("allstar node ", "node "))
                   or not text(row.get("label"), 140).strip()
-                  or node in {"641894", "674980"})
+                  or node in hub_nodes)
                  else row.get("label")) or row.get("info") or astdb.get(node) or f"AllStar node {node}", 140),
             "direction": text(row.get("direction"), 12),
             "mode": ("RX" if display_policy.get("modeOverrides", {}).get(node) == "R" else
@@ -782,7 +783,9 @@ def main() -> int:
     # Pseudo-node descriptions come from the shared ASR policy above.
     astdb_details = read_astdb_details(astdb_path)
     now = int(time.time())
-    hubs = [build_hub(hub, state, astdb, astdb_details, now, display_policy) for hub in config.get("hubs", []) if isinstance(hub, dict)]
+    hub_configs = [hub for hub in config.get("hubs", []) if isinstance(hub, dict)]
+    hub_nodes = {str(hub.get("node", "")) for hub in hub_configs}
+    hubs = [build_hub(hub, state, astdb, astdb_details, now, display_policy, hub_nodes) for hub in hub_configs]
     talkers = aggregate_talkers(hubs, now)
     current = next((row for row in talkers if row.get("current")), None)
     selected = current or (talkers[0] if talkers else None)
