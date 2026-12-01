@@ -734,6 +734,15 @@
   .allscan-connection-table:not(.allscan-connection-table-compact) tbody td:not([colspan]):not(:nth-child(2)) { text-align: center !important; }
   .allscan-connection-table:not(.allscan-connection-table-compact) tbody td:nth-child(2) { text-align: left !important; }
   .allscan-connection-table:not(.allscan-connection-table-compact) .allscan-status-count-row td { text-align: center !important; }
+  .allscan-connection-table:not(.allscan-connection-table-compact) thead th {
+    padding-inline: 5px !important; white-space: nowrap !important; overflow-wrap: normal !important;
+  }
+  .allscan-connection-table:not(.allscan-connection-table-compact) .allscan-connection-sort-button {
+    gap: 4px; white-space: nowrap; overflow-wrap: normal;
+  }
+  .allscan-connection-table:not(.allscan-connection-table-compact) .allscan-connection-sort-button > span {
+    flex-shrink: 0; white-space: nowrap; overflow-wrap: normal;
+  }
   .allscan-connection-actions { gap: 3px; }
   .allscan-connection-actions .allscan-action-button {
     min-height: 24px !important; height: 24px !important; padding: 2px 5px !important;
@@ -741,17 +750,13 @@
   }
 }
 @media (min-width: 1200px) {
-  /* Keep short fields compact instead of stretching them across wide screens. */
-  html:not([data-asr-theme="lcars-frame"]) .allscan-connection-section .allscan-status-shell {
-    width: min(1120px, calc(100vw - 40px)); max-width: 1120px;
-    left: 50%; right: auto; margin-inline: 0; transform: translateX(-50%);
-  }
+  /* Retain the original full-width shell; Node Info receives the remaining space. */
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 100px !important; }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: auto !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 115px !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(4):not([colspan]) { width: 64px !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 115px !important; }
-  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 105px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 125px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(4):not([colspan]) { width: 76px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 135px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 112px !important; }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 120px !important; }
 }
 @media (max-width: 1199px) {
