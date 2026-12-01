@@ -48,7 +48,7 @@ if node_cell < 0 or actions_cell < 0 or 'allscan-connection-more' in app:
 else:
     actions = app[actions_cell:app.find("</td>", actions_cell)]
     if ("{canManageRow ?" not in actions or "runCommandForNode('disconnect', row.node)" not in actions
-            or "openParticipantBan(row)" not in actions or "setDropClientOpen(true)" not in actions
+            or "openParticipantBan(row)" not in actions or "dropNamedConnection(row)" not in actions
             or "disabled={busy || !authStatus.canModify}" not in actions):
         errors.append("Connection Status actions lost permission gating or original handlers")
     if "onClick=" in app[node_cell:app.find("</td>", node_cell)]:

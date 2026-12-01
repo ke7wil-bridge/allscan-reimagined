@@ -15,7 +15,7 @@ import { replaceDashboardQuery } from './lib/dashboardQuery'
 import { startReadRefresh } from './lib/readRefresh'
 import { startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
-import { identityFromConnection, isBannableConnection } from './lib/participantIdentity'
+import { exactNamedClientMatches, identityFromConnection, isBannableConnection } from './lib/participantIdentity'
 import {
   actionOptions,
   activateNetBridgeMode,
@@ -704,6 +704,7 @@ function App({ config }: { config: RuntimeConfig }) {
     direction: SortDirection
   }>({ key: 'received', direction: 'asc' })
   const [dropClientOpen, setDropClientOpen] = useState(false)
+  const namedDropPending = useRef(false)
   const [managementTab, setManagementTab] = useState<'clients' | 'bans'>('clients')
   const [aslEnforcementStatus, setAslEnforcementStatus] = useState('')
   const [aslExternal, setAslExternal] = useState<{ allstar: string[]; echolink: string[] }>({ allstar: [], echolink: [] })
@@ -2551,10 +2552,8 @@ function App({ config }: { config: RuntimeConfig }) {
       setDropClientStatus('Loading live named client channels...')
       const clients = await fetchDropClients()
       const enriched = clients.map((client) => {
-        const match = connectedClients.find((row) => (
-          client.label.toLowerCase().includes(row.node.toLowerCase())
-          || row.node.toLowerCase().includes(client.label.toLowerCase())
-        )) || (connectedClients.length === 1 ? connectedClients[0] : undefined)
+        const matches = connectedClients.filter(row => exactNamedClientMatches(row.node, [client]).length === 1)
+        const match = matches.length === 1 ? matches[0] : undefined
 
         return {
           ...client,
@@ -2571,6 +2570,38 @@ function App({ config }: { config: RuntimeConfig }) {
     } catch (error) {
       setDropClients([])
       setDropClientStatus(error instanceof Error ? error.message : 'Could not load clients.')
+    }
+  }
+
+  async function dropNamedConnection(row: LiveConnectionRow) {
+    if (!authStatus.isAdmin || !authStatus.canModify || busy || namedDropPending.current) return
+    const eligible = (candidate: LiveConnectionRow) =>
+      candidate.node.trim().toUpperCase() === row.node.trim().toUpperCase()
+      && candidate.state !== 'message' && candidate.node !== config.node
+      && !candidate.bridgeId && !candidate.configuredTransport
+      && !config.bridges.some(bridge => bridge.node === candidate.node)
+      && isBannableConnection(candidate) && !isProtectedBanConnection(candidate)
+      && !/^\d+$/.test(candidate.node)
+    if (!eligible(row)) return
+    namedDropPending.current = true
+    setBusy(true)
+    try {
+      const clients = await fetchDropClients()
+      const matches = exactNamedClientMatches(row.node, clients)
+      const current = connectionRowsRef.current.filter(eligible)
+      if (matches.length !== 1 || current.length !== 1) {
+        setDropClients(clients)
+        setDropClientStatus('Could not uniquely identify ' + row.node + '. Select the correct live channel manually; nothing was disconnected.')
+        setDropClientOpen(true)
+        return
+      }
+      const message = await dropClientChannel(matches[0].channel)
+      appendNodeMessage(row.node + ': ' + message)
+    } catch (error) {
+      appendNodeMessage(error instanceof Error ? error.message : 'Drop failed.')
+    } finally {
+      namedDropPending.current = false
+      setBusy(false)
     }
   }
 
@@ -4163,7 +4194,7 @@ function App({ config }: { config: RuntimeConfig }) {
                                   ) : (
                                     <button type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
                                       aria-label={'Drop Client ' + row.node} title={'Drop Client ' + row.node}
-                                      onClick={() => { setDropClientOpen(true); void loadDropClients() }}>
+                                      onClick={() => void dropNamedConnection(row)}>
                                       <span className="allscan-row-action-full">Drop Client</span><span className="allscan-row-action-short" aria-hidden="true">Drop</span>
                                     </button>
                                   )}
