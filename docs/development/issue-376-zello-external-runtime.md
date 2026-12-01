@@ -209,3 +209,11 @@ The fresh-only installer now writes a private mode-0600 write-ahead journal at /
     /usr/bin/python3 /usr/local/libexec/allscan-reimagined/asr-bridge-setup-zello-isolated.py --recover
 
 This command is not invoked automatically on reboot or from the browser. Real subprocess SIGKILL tests passed during integration-file writes and service-start callback, including retry refusal, administrator edit protection, failed-stop preservation and successful recovery. The service callbacks remain simulated; no power-loss, partially written temporary-file cleanup, actual installed systemd, or host account provisioning qualification is claimed. Local regression and installer tests passed. Browser activation remains gated and the design-lock approval is still required for the final PR head.
+
+### Dedicated account provisioning and root qualification entrypoint
+
+The installer now creates or validates a dedicated locked non-login system user/group, with no home creation, supplementary groups or shared UID/primary GID. An existing unsafe identity or orphan group is refused rather than silently modified. The locked identity is deliberately retained after a failed install or recovery, to avoid reassignment of an identity that may own residual files or firewall rules.
+
+The root-only qualification entrypoint connects preview digest verification, staged unit validation, credential validation, fresh-only preflight, account provisioning, file rendering and the journaled host lifecycle transaction. It accepts bounded JSON on stdin containing settings, secrets and planDigest; no credentials are passed on the command line. It uses the existing bridge setup lock. The entrypoint is intended only for disposable ASL3 qualification, not production deployment. The browser apply gate remains closed pending actual installed-host verification.
+
+Actual account creation, idempotent repeat and refusal of a login shell or supplementary group passed in a disposable Debian network-none container; no host account was changed. Existing local regressions passed. Actual systemd/ASL3 install and rollback, browser activation, reboot and live acceptance remain pending. Final design-lock approval is still required.

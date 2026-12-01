@@ -524,8 +524,96 @@ class HostLifecycle:
         self.egress["remove_owned"](self.uid)
 
 
-def recover_host():
-    """Administrator-only explicit recovery; never infer or create an account."""
+ACCOUNT = "asr-zello-isolated"
+
+
+def validate_account():
+    import pwd
+    import grp
+    account = pwd.getpwnam(ACCOUNT)
+    group = grp.getgrnam(ACCOUNT)
+    with open("/etc/shadow",encoding="utf-8") as stream:
+        shadow = [line.rstrip("\n").split(":") for line in stream if line.startswith(ACCOUNT+":")]
+    if len(shadow)!=1 or len(shadow[0])!=9:
+        raise ValueError("missing dedicated local shadow identity")
+    uid,gid=account.pw_uid,account.pw_gid
+    if (uid<=0 or gid<=0 or group.gr_gid!=gid
+            or account.pw_dir!="/nonexistent"
+            or account.pw_shell!="/usr/sbin/nologin"
+            or not shadow[0][1].startswith(("!","*"))
+            or set(os.getgrouplist(ACCOUNT,gid))!={gid}
+            or any(p.pw_uid==uid and p.pw_name!=ACCOUNT for p in pwd.getpwall())
+            or any(p.pw_gid==gid and p.pw_name!=ACCOUNT for p in pwd.getpwall())
+            or any(g.gr_gid==gid and g.gr_name!=ACCOUNT for g in grp.getgrall())
+            or any(member!=ACCOUNT for member in group.gr_mem)):
+        raise ValueError("unsafe existing isolated Zello service identity")
+    return uid,gid
+
+
+def provision_account():
+    """Reserve a dedicated locked service identity, including across rollback.
+
+    Do not delete or reuse a UID after a failed install: stale filesystem
+    ownership or firewall state could otherwise be assigned to a new user.
+    """
+    import pwd
+    import grp
+    if os.geteuid()!=0:
+        raise ValueError("service identity provisioning requires root")
+    try:
+        pwd.getpwnam(ACCOUNT)
+    except KeyError:
+        try:
+            grp.getgrnam(ACCOUNT)
+        except KeyError:
+            subprocess.run(["/usr/sbin/useradd","--system","--user-group",
+                            "--no-create-home","--home-dir","/nonexistent",
+                            "--shell","/usr/sbin/nologin",ACCOUNT],
+                           check=True,capture_output=True,timeout=30)
+        else:
+            raise ValueError("orphaned service group requires administrator review")
+    return validate_account()
+
+
+def install_host(settings,secrets,expected_digest,planner,legacy):
+    """Root host transaction for disposable qualification; caller holds lock.
+
+    Browser activation remains gated until actual installed-host tests pass.
+    """
+    import grp
+    if os.geteuid()!=0:
+        raise ValueError("isolated installation requires root")
+    root=Path("/")
+    plan=preview(root,settings,planner)
+    if plan["digest"]!=expected_digest:
+        raise ValueError("isolated Zello preview is stale; preview again")
+    web_gid=grp.getgrnam("www-data").gr_gid
+    if web_gid<=0:
+        raise ValueError("invalid web reader group")
+    unit_path=HostLifecycle.LIB/"allscan-reimagined-zello-isolated.service"
+    info=unit_path.lstat()
+    if (unit_path.resolve()!=unit_path or not stat.S_ISREG(info.st_mode)
+            or info.st_uid!=0 or info.st_mode&0o022 or info.st_nlink!=1
+            or info.st_size>65536):
+        raise ValueError("unsafe staged service unit")
+    unit=unit_path.read_bytes()
+    # Reject missing/unsafe credentials and existing state before provisioning.
+    render(root,plan,secrets,planner,legacy,uid=1,gid=1,unit=unit)
+    for logical in (set(directory_spec(1,1,web_gid)) |
+                    (fixed_paths(planner)-{planner.CONFIG,planner.RPT,planner.MODULES})):
+        if os.path.lexists(legacy.rooted(root,logical)):
+            raise ValueError("unexpected existing isolated installation path")
+    HostLifecycle(1).preflight()
+    uid,gid=provision_account()
+    if web_gid==gid:
+        raise ValueError("service and web groups must be distinct")
+    outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit)
+    return transact(root,plan,outputs,directory_spec(uid,gid,web_gid),
+                    legacy,planner,HostLifecycle(uid))
+
+
+def host_entry(*, apply=False):
+    """Administrator-only qualification or explicit recovery under setup lock."""
     import fcntl
     import pwd
     import runpy
@@ -542,6 +630,23 @@ def recover_host():
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o022:
             raise ValueError("unsafe bridge setup lock")
         fcntl.flock(fd,fcntl.LOCK_EX)
+        if apply:
+            import sys
+            raw=sys.stdin.buffer.read(65537)
+            if len(raw)>65536:
+                raise ValueError("oversized isolated qualification request")
+            payload=json.loads(raw)
+            required={"settings","secrets","planDigest"}
+            if (not isinstance(payload,dict) or set(payload)!=required
+                    or not isinstance(payload["planDigest"],str)
+                    or not re.fullmatch(r"[a-f0-9]{64}",payload["planDigest"])
+                    or not isinstance(payload["settings"],dict)
+                    or not isinstance(payload["secrets"],dict)
+                    or set(payload["secrets"])!={"password","privateKey"}):
+                raise ValueError("invalid isolated qualification request")
+            settings=legacy.planner.ZelloSettings(**payload["settings"])
+            return install_host(settings,payload["secrets"],payload["planDigest"],
+                                legacy.planner,legacy)
         journal=read_pending(root,legacy,legacy.planner)
         account=pwd.getpwnam("asr-zello-isolated")
         if account.pw_uid==0 or account.pw_uid!=journal["serviceUid"]:
@@ -555,13 +660,17 @@ if __name__=="__main__":
     import argparse
     import sys
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recover",action="store_true",required=True,
-                        help="Recover an unfinished isolated installation under the setup lock")
-    parser.parse_args()
+    actions=parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--recover",action="store_true",
+                         help="Recover an unfinished isolated installation under the setup lock")
+    actions.add_argument("--qualify-install",action="store_true",
+                         help="Disposable ASL3 qualification only; JSON request on stdin")
+    args=parser.parse_args()
     try:
-        recover_host()
-        print("ASR isolated Zello installation recovery: PASS")
+        result=host_entry(apply=args.qualify_install)
+        print(json.dumps(result) if args.qualify_install else
+              "ASR isolated Zello installation recovery: PASS")
     except Exception:
         # Never print the prior config snapshot or new credentials.
-        print("ASR isolated Zello installation recovery refused or incomplete; preserve the recovery journal",file=sys.stderr)
+        print("ASR isolated Zello installation or recovery refused or incomplete; preserve any recovery journal",file=sys.stderr)
         raise SystemExit(1)
