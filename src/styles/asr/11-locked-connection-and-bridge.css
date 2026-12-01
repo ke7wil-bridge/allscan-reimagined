@@ -750,7 +750,14 @@
   }
 }
 @media (min-width: 1200px) {
-  /* Retain the original full-width shell; Node Info receives the remaining space. */
+  /* #384: cap the desktop grid; keep short columns fixed and let Node Info absorb narrower viewports. */
+  html:not([data-asr-theme="lcars-frame"]) .allscan-connection-section .allscan-status-shell {
+    width: min(1280px, calc(100vw - 40px)); max-width: 1280px;
+    left: 50%; right: auto; margin-inline: 0; transform: translateX(-50%);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-section .allscan-status-shell {
+    max-width: 1280px; margin-inline: auto;
+  }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 100px !important; }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: auto !important; }
   .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 125px !important; }

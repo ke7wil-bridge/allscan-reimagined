@@ -48,7 +48,8 @@ try {
       const rows=Array.from({length:count},(_,i)=>({node:i===0?'1234567':String(200000+i),info:i===0?'LONGCALLSIGN ExtraordinarilyLongUnbrokenStationDescription — Long location name, Arizona, United States':'Station '+i,keyed:i===0&&epoch%2?'yes':'no',mode:'T',direction:i%2?'OUT':'IN',elapsed:'123:45:'+String(epoch).padStart(2,'0'),last_keyed:'00:00:'+String(epoch).padStart(2,'0'),lnodes:[]}))
       window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:count,lnodes:rows.map(r=>r.node)},...rows]}})}))
     },{epoch,count})
-    for(const width of [320,360,390,412,430,768,1024,1440]){
+    let lockedWidths
+    for(const width of [320,360,390,412,430,768,1024,1440,1920,2560]){
       await page.setViewportSize({width,height:844})
       await page.goto(url,{waitUntil:'domcontentloaded'})
       await table.waitFor()
@@ -69,6 +70,16 @@ try {
       assert.equal(await table.getByRole('button',{name:'Disconnect 1234567'}).count(),1)
       assert.equal(await table.getByRole('button',{name:'Ban 1234567'}).count(),1)
       assert.equal(await table.locator('.allscan-connection-more').count(),0)
+      if(width>=1440){
+        const metrics=await table.evaluate(t=>({width:t.getBoundingClientRect().width,columns:[...t.querySelectorAll('thead th')].map(h=>{const r=h.getBoundingClientRect();return {width:r.width,fits:[...h.querySelectorAll('button > span')].filter(c=>c.getBoundingClientRect().width>0).every(c=>{const b=c.getBoundingClientRect();return b.left>=r.left-1&&b.right<=r.right+1&&getComputedStyle(c).whiteSpace==='nowrap'})}})}))
+        assert.ok(metrics.width<=1281,JSON.stringify(metrics))
+        assert.ok(metrics.columns.every(c=>c.fits),JSON.stringify(metrics))
+        if(theme!=='lcars-frame'){
+          assert.ok(metrics.width>=1275,JSON.stringify(metrics))
+          if(lockedWidths) assert.deepEqual(metrics.columns.map(c=>c.width),lockedWidths)
+          else lockedWidths=metrics.columns.map(c=>c.width)
+        }
+      }
       if(compact){
         assert.ok(geometry.scroll<=geometry.wrapper+1&&geometry.overflow.length===0,theme+' '+width+' '+JSON.stringify(geometry))
         assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times','Actions'])
