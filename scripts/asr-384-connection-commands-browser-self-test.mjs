@@ -87,8 +87,8 @@ try {
       })
       console.log(theme,mode,width,'control widths',JSON.stringify(widths))
       if(width>=768){
-        assert.ok(Math.abs(widths.top-widths.bottom)<=22,'control rows should be naturally balanced')
-        assert.ok(Math.abs(widths.messages-widths.top)<=22&&Math.abs(widths.messages-widths.bottom)<=22,'message bar should align with controls')
+        assert.ok(Math.abs(widths.top-widths.bottom)<=3,'control rows should be naturally balanced')
+        assert.ok(Math.abs(widths.messages-widths.top)<=3&&Math.abs(widths.messages-widths.bottom)<=3,'message bar should align with controls')
       }
 
       assert.ok(await page.evaluate(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();return r('.allscan-connection-command-bar').bottom<=r('.allscan-connection-secondary-toolbar').top+1&&r('.allscan-connection-secondary-toolbar').bottom<=r('.allscan-connection-messages').top+1&&r('.allscan-connection-messages').bottom<=r('.allscan-status-table-wrap').top+1}))
@@ -134,7 +134,7 @@ try {
       assert.equal(await actions.count(),0)
       assert.ok(await select.evaluate(el=>el===document.activeElement))
       assert.ok((await input.boundingBox()).width<=68)
-      assert.ok((await select.boundingBox()).width<=90)
+      assert.ok((await select.boundingBox()).width<=84)
       const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
       assert.equal(clipped,false,'command toolbar clipping')
       await commands.getByLabel('Permanent',{exact:true}).check()

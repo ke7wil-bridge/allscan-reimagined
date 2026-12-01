@@ -816,7 +816,7 @@
   height: 25px !important; font-size: 12px !important; padding: 2px 3px !important; font-variant-numeric: tabular-nums;
 }
 .allscan-connection-command-entry .allscan-action-button {
-  min-width: 40px !important; height: 25px !important; min-height: 25px !important;
+  min-width: 34px !important; height: 25px !important; min-height: 25px !important;
   padding: 3px 8px !important; font-size: 12px !important;
 }
 .allscan-connection-command-options { flex-wrap: wrap; gap: 4px 8px; }
@@ -857,7 +857,7 @@
 html[data-asr-theme] .allscan-integrated-connection-shell .allscan-connection-messages,
 .allscan-integrated-connection-shell .allscan-connection-messages {
   position: relative; box-sizing: border-box;
-  width: 374px !important; max-width: calc(100% - 12px) !important; margin: 3px auto 4px !important;
+  width: 368px !important; max-width: calc(100% - 12px) !important; margin: 3px auto 4px !important;
   overflow: visible !important;
 }
 .allscan-connection-messages[open] { z-index: 250; }
@@ -887,8 +887,8 @@ html[data-asr-theme] .allscan-integrated-connection-shell .allscan-connection-me
 .allscan-connection-action-menu:has([aria-expanded="true"]) { z-index: 310; }
 .allscan-connection-command-entry .allscan-connection-action-trigger {
   display: inline-flex; align-items: center; justify-content: space-between;
-  gap: 3px; width: 89px !important; min-width: 89px !important;
-  max-width: 89px !important; padding: 2px 4px !important;
+  gap: 3px; width: 83px !important; min-width: 83px !important;
+  max-width: 83px !important; padding: 2px 4px !important;
   white-space: nowrap; font-weight: 400;
 }
 .allscan-connection-action-trigger svg { width: 12px; height: 12px; flex: 0 0 12px; }
