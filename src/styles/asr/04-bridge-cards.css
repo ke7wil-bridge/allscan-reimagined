@@ -444,9 +444,6 @@ html[data-asr-theme="lcars-frame"] .allscan-ban-admin-clients > span { backgroun
 .allscan-connection-network-map-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .allscan-connection-node-cell { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; }
 .allscan-connection-mode { min-width: 0; }
-.allscan-connection-more { position: absolute; right: -12px; display: inline-flex; align-items: center; justify-content: center; width: 27px; height: 27px; margin: -4px 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: inherit; font-size: 19px; font-weight: 900; line-height: 1; cursor: pointer; }
-.allscan-connection-more:hover, .allscan-connection-more[aria-expanded="true"] { background: rgba(190, 199, 207, .16); }
-.allscan-connection-more:focus-visible, .allscan-connection-menu button:focus-visible { outline: 2px solid #f5c742; outline-offset: 2px; }
 .allscan-connection-ban-status { margin: 2px 12px 6px; font-size: 12px; }
 .allscan-management-tabs { display: flex; gap: 6px; margin: 0 0 12px; border-bottom: 1px solid var(--theme-border); }
 .allscan-management-tabs button { border: 0; border-radius: 5px 5px 0 0; padding: 8px 12px; background: transparent; color: inherit; cursor: pointer; }
@@ -456,10 +453,6 @@ html[data-asr-theme="lcars-frame"] .allscan-ban-admin-clients > span { backgroun
 .allscan-management-bans .allscan-connection-ban-list { width: 100%; }
 .allscan-management-history { width: 100%; font-size: 12px; }
 .allscan-management-history p { margin: 5px 0; }
-.allscan-connection-menu-backdrop { position: fixed; inset: 0; z-index: 2147482000; cursor: default; border: 0; background: transparent; }
-.allscan-connection-menu { position: fixed; z-index: 2147482001; min-width: 165px; display: grid; gap: 2px; padding: 5px; border: 1px solid var(--theme-border); border-radius: 6px; background: #141920; box-shadow: 0 7px 22px #0009; }
-.allscan-connection-menu button { border: 0; border-radius: 4px; background: transparent; color: #edf4f8; padding: 8px 10px; text-align: left; cursor: pointer; }
-.allscan-connection-menu button:hover { background: #34536c; }
 .allscan-connection-ban-dialog label { display: grid; gap: 4px; margin: 9px 0; font-weight: 700; }
 .allscan-connection-ban-dialog input, .allscan-connection-ban-dialog select { width: 100%; border: 1px solid #779; border-radius: 4px; background: #18232b; color: white; padding: 8px; }
 .allscan-connection-ban-list { display: grid; gap: 7px; margin: 12px 0; max-height: 43vh; overflow: auto; }

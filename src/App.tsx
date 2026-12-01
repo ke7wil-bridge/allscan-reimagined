@@ -712,7 +712,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banDuration, setBanDuration] = useState<GlobalBanDuration>('1h')
   const [banStatus, setBanStatus] = useState('')
   const [banBusy, setBanBusy] = useState(false)
-  const [rowActions, setRowActions] = useState<{ row: LiveConnectionRow; left: number; top: number } | null>(null)
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
   const [dropClientStatus, setDropClientStatus] = useState('No named client channels loaded yet.')
   const [menuOpen, setMenuOpen] = useState(false)
@@ -780,6 +779,8 @@ function App({ config }: { config: RuntimeConfig }) {
     timer: number
   } | null>(null)
 
+  const showConnectionActions = authStatus.isAdmin
+  const connectionColumnCount = (compactConnections ? 3 : 6) + (showConnectionActions ? 1 : 0)
   const browserTitle = config.browserTitle
   const titleText = config.headerTitle
   const effectiveThemeSettings = normalizeThemeSettings(themeSettings)
@@ -2399,18 +2400,15 @@ function App({ config }: { config: RuntimeConfig }) {
     const value = aslKind === 'node' ? identity?.nodeNumber || '' : callsign
     if (row && isProtectedBanConnection(row)) {
       setBanStatus('This installed service bridge is protected and cannot be banned.')
-      setRowActions(null)
       return
     }
     if (row && !value) {
       setBanStatus('This connection does not expose a verified AllStar or EchoLink identity.')
-      setRowActions(null)
       return
     }
     setBanDialog({ row, callsign, value, aslKind })
     setBanDuration('1h')
     setBanStatus('')
-    setRowActions(null)
   }
 
   async function loadAslBans() {
@@ -4035,7 +4033,7 @@ function App({ config }: { config: RuntimeConfig }) {
                 </label>
             </div> : null}
               <div className="allscan-status-table-wrap">
-                <table className={`allscan-connection-table w-full border-collapse text-center${compactConnections ? ' allscan-connection-table-compact' : ''}`}>
+                <table className={`allscan-connection-table w-full border-collapse text-center${compactConnections ? ' allscan-connection-table-compact' : ''}${showConnectionActions ? ' allscan-connection-table-actions' : ''}`}>
                   <thead>
                     <tr className="bg-[rgba(255,255,255,.06)] text-[#edf4f8]">
                       {compactConnections ? ['Node', 'Node Info', 'Times'].map((label) => <th key={label} scope="col">{label}</th>) : connectionColumns.map((column) => (
@@ -4057,6 +4055,7 @@ function App({ config }: { config: RuntimeConfig }) {
                           </button>
                         </th>
                       ))}
+                      {showConnectionActions ? <th scope="col" className="allscan-connection-actions-heading">Actions</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -4091,7 +4090,7 @@ function App({ config }: { config: RuntimeConfig }) {
                           className={`allscan-connection-row allscan-connection-row-${isLocalRow ? 'local' : displayState} border-b border-[rgba(255,255,255,.12)] text-[14px] leading-[19px] ${isLocalRow ? '' : rowClasses[displayState]}`}
                         >
                           {row.state === 'message' ? (
-                            <td colSpan={compactConnections ? 3 : 6} className="px-4 py-[5px]">
+                            <td colSpan={connectionColumnCount} className="px-4 py-[5px]">
                               {row.info}
                             </td>
                           ) : isLocalRow ? (
@@ -4102,7 +4101,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               <td style={localStyle} className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
                                 {row.info}
                               </td>
-                              <td style={localStyle} colSpan={compactConnections ? 1 : 4} className="px-4 py-[5px]">
+                              <td style={localStyle} colSpan={connectionColumnCount - 2} className="px-4 py-[5px]">
                                 {row.received}
                               </td>
                             </>
@@ -4119,19 +4118,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               >
                                 <div className="allscan-connection-node-cell">
                                   <span>{row.node}</span>
-                                  {canManageRow ? (
-                                    <button type="button" className="allscan-connection-more" aria-label={`Manage connection ${row.node}`}
-                                      title={`Manage connection ${row.node}`}
-                                      aria-expanded={rowActions?.row === row}
-                                      onClick={(event) => {
-                                        event.stopPropagation()
-                                        const box = event.currentTarget.getBoundingClientRect()
-                                        setRowActions((current) => current?.row === row ? null : {
-                                          row, left: Math.max(8, Math.min(window.innerWidth - 172, box.right - 165)),
-                                          top: Math.max(8, Math.min(window.innerHeight - 150, box.bottom + 3)),
-                                        })
-                                      }}>⋮</button>
-                                  ) : null}
+
                                 </div>
                                 {compactConnections ? <div className="allscan-compact-node-meta"><span>{row.mode || '—'}</span><span>{row.direction || '—'}</span></div> : null}
                               </td>
@@ -4165,6 +4152,25 @@ function App({ config }: { config: RuntimeConfig }) {
                                 <span className="allscan-connection-mode">{row.mode}</span>
                               </td>
                               </>}
+                              {showConnectionActions ? <td className="allscan-connection-actions-cell">
+                                {canManageRow ? <div className="allscan-connection-actions">
+                                  {/^[0-9]{3,10}$/.test(row.node) ? (
+                                    <button type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
+                                      aria-label={'Disconnect ' + row.node} title={'Disconnect ' + row.node}
+                                      onClick={() => void runCommandForNode('disconnect', row.node)}>
+                                      <span className="allscan-row-action-full">Disconnect</span><span className="allscan-row-action-short" aria-hidden="true">Disc</span>
+                                    </button>
+                                  ) : (
+                                    <button type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
+                                      aria-label={'Drop Client ' + row.node} title={'Drop Client ' + row.node}
+                                      onClick={() => { setDropClientOpen(true); void loadDropClients() }}>
+                                      <span className="allscan-row-action-full">Drop Client</span><span className="allscan-row-action-short" aria-hidden="true">Drop</span>
+                                    </button>
+                                  )}
+                                  <button type="button" className="allscan-action-button allscan-row-ban" aria-label={'Ban ' + row.node}
+                                    title={'Ban ' + row.node} onClick={() => openParticipantBan(row)}>Ban</button>
+                                </div> : <span aria-label="No connection actions">—</span>}
+                              </td> : null}
                             </>
                           )}
                         </tr>
@@ -4172,7 +4178,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     })}
                     {connectionTotal.total > 0 ? (
                       <tr className="allscan-status-count-row border-b border-[rgba(255,255,255,.12)] text-[14px] leading-[19px] text-[#edf4f8]">
-                        <td colSpan={compactConnections ? 3 : 6} className="px-4 py-[5px]">
+                        <td colSpan={connectionColumnCount} className="px-4 py-[5px]">
                           {connectionTotal.total} total linked ({connectionTotal.parts.join(', ')})
                         </td>
                       </tr>
@@ -4182,28 +4188,6 @@ function App({ config }: { config: RuntimeConfig }) {
               </div>
             </div>
           </section>
-
-          {rowActions ? createPortal(
-            <>
-              <button type="button" className="allscan-connection-menu-backdrop" aria-label="Close connection actions" onClick={() => setRowActions(null)} />
-              <div role="menu" className="allscan-connection-menu" style={{ left: rowActions.left, top: rowActions.top }}>
-                {/^[0-9]{3,10}$/.test(rowActions.row.node) ? (
-                  <button type="button" role="menuitem" onClick={() => {
-                    const node = rowActions.row.node
-                    setRowActions(null)
-                    void runCommandForNode('disconnect', node)
-                  }}>Disconnect</button>
-                ) : (
-                  <button type="button" role="menuitem" onClick={() => {
-                    setRowActions(null)
-                    setDropClientOpen(true)
-                    void loadDropClients()
-                  }}>Drop Client…</button>
-                )}
-                {isBannableConnection(rowActions.row) && !isProtectedBanConnection(rowActions.row) ? <button type="button" role="menuitem" onClick={() => openParticipantBan(rowActions.row)}>Ban…</button> : null}
-              </div>
-            </>, document.body
-          ) : null}
 
           {bridgeState.cards.length || banAdminOpen ? <section
             data-dashboard-module="bridges"

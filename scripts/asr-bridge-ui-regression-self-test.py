@@ -42,11 +42,17 @@ if ("clientAdmin.includes('kickClient')" not in managed_clients
     errors.append("Digital bridge client Disconnect/Ban actions are not independently capability-gated")
 
 node_cell = app.find('className="allscan-connection-node-cell"')
-more = app.find('className="allscan-connection-more"', node_cell)
-if node_cell < 0 or more < 0:
-    errors.append("Connection Status action is not in the Node cell")
-elif "stopPropagation()" not in app[more:more + 700]:
-    errors.append("Connection Status action click can propagate to Node cell")
+actions_cell = app.find('className="allscan-connection-actions-cell"', node_cell)
+if node_cell < 0 or actions_cell < 0 or 'allscan-connection-more' in app:
+    errors.append("Connection Status direct actions are missing or still share the Node cell")
+else:
+    actions = app[actions_cell:app.find("</td>", actions_cell)]
+    if ("{canManageRow ?" not in actions or "runCommandForNode('disconnect', row.node)" not in actions
+            or "openParticipantBan(row)" not in actions or "setDropClientOpen(true)" not in actions
+            or "disabled={busy || !authStatus.canModify}" not in actions):
+        errors.append("Connection Status actions lost permission gating or original handlers")
+    if "onClick=" in app[node_cell:app.find("</td>", node_cell)]:
+        errors.append("Connection Status management action can propagate to Node cell")
 
 mapping_chunks = [app[m.start():m.start()+450] for m in re.finditer(r"byNode:\s*new Map", app)]
 if len(mapping_chunks) < 2:

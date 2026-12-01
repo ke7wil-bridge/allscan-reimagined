@@ -58,7 +58,7 @@ try {
       await feed(1)
       await table.getByText('1234567',{exact:true}).waitFor()
       const compact=width<=700
-      assert.equal(await table.locator('thead th').count(),compact?3:6)
+      assert.equal(await table.locator('thead th').count(),compact?4:7)
       assert.equal(await toolbar.count(),compact?1:0)
       const geometry=await table.evaluate(t=>{
         const outer=t.closest('.allscan-status-table-wrap'), r=t.getBoundingClientRect()
@@ -66,9 +66,12 @@ try {
         return {table:r.width,wrapper:outer.clientWidth,scroll:outer.scrollWidth,viewport:innerWidth,doc:document.documentElement.scrollWidth,
           overflow:cells.filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>({text:e.textContent.slice(0,45),scroll:e.scrollWidth,width:e.clientWidth}))}
       })
+      assert.equal(await table.getByRole('button',{name:'Disconnect 1234567'}).count(),1)
+      assert.equal(await table.getByRole('button',{name:'Ban 1234567'}).count(),1)
+      assert.equal(await table.locator('.allscan-connection-more').count(),0)
       if(compact){
         assert.ok(geometry.scroll<=geometry.wrapper+1&&geometry.overflow.length===0,theme+' '+width+' '+JSON.stringify(geometry))
-        assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times'])
+        assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times','Actions'])
         const target=table.locator('tr').filter({has:page.getByText('1234567',{exact:true})})
         assert.ok((await target.textContent()).includes('Received'))
         assert.ok((await target.textContent()).includes('Connected'))
@@ -77,26 +80,14 @@ try {
         assert.match(cells[1],/LONGCALLSIGN.*Arizona, United States/)
         assert.match(cells[2],/00:00:01.*123:45:01/)
         assert.equal(await table.locator('tbody tr').filter({has:page.locator('.allscan-compact-times')}).count(),12)
-        assert.equal(await target.getByRole('button',{name:'Manage connection 1234567'}).count(),1)
-        assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),0)
-        const menuGeometry=await target.evaluate(row=>{
-          const cell=row.cells[0], button=cell.querySelector('.allscan-connection-more')
-          const label=cell.querySelector('.allscan-connection-node-cell > span')
-          const bounds=()=>[...row.cells].map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})
-          const center=el=>{const r=el.getBoundingClientRect();return [(r.left+r.right)/2,(r.top+r.bottom)/2]}
-          const before=bounds(), labelBefore=center(label), cellCenter=center(cell), menuCenter=center(button)
-          button.style.display='none'
-          const after=bounds(), labelAfter=center(label)
-          button.style.removeProperty('display')
-          return {stable:JSON.stringify(before)===JSON.stringify(after)&&JSON.stringify(labelBefore)===JSON.stringify(labelAfter),
-            nodeCentered:Math.abs(labelBefore[0]-cellCenter[0])<=1,
-            menuCentered:Math.abs(menuCenter[1]-cellCenter[1])<=1}
+        assert.equal(await target.getByRole('button',{name:'Manage connection 1234567'}).count(),0)
+        assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),1)
+        assert.equal(await target.getByRole('button',{name:'Ban 1234567'}).count(),1)
+        const nodeCenter=await target.evaluate(row=>{
+          const cell=row.cells[0].getBoundingClientRect(), label=row.querySelector('.allscan-connection-node-cell > span').getBoundingClientRect()
+          return Math.abs((cell.left+cell.right-label.left-label.right)/2)
         })
-        assert.deepEqual(menuGeometry,{stable:true,nodeCentered:true,menuCentered:true})
-        await target.getByRole('button',{name:'Manage connection 1234567'}).click()
-        assert.equal(await page.getByRole('menuitem',{name:'Disconnect',exact:true}).count(),1)
-        assert.equal(await page.getByRole('menuitem',{name:'Ban…',exact:true}).count(),1)
-        await page.locator('.allscan-connection-menu-backdrop').click({position:{x:2,y:2}})
+        assert.ok(nodeCenter<=1,'node number not centered')
         assert.equal(await sort.locator('option').count(),12)
         for(const option of await sort.locator('option').evaluateAll(options=>options.map(o=>o.value))) {
           await sort.selectOption(option)
@@ -127,7 +118,8 @@ try {
     await page.waitForFunction(()=>!!window.__source && !!document.querySelector('#allscan-node-box')?.disabled)
     await feed(1)
     await table.getByText('1234567',{exact:true}).waitFor()
-    assert.equal(await table.locator('.allscan-connection-more').count(),0)
+    assert.equal(await table.locator('.allscan-connection-actions button').count(),0)
+    assert.equal(await table.locator('thead th').count(),3)
     await feed(2,0)
     await page.waitForFunction(()=>!document.querySelector('.allscan-connection-table')?.textContent.includes('1234567'))
     await page.close()

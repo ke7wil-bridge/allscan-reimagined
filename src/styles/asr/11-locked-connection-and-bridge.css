@@ -645,7 +645,7 @@
   transform: rotate(180deg) !important;
 }
 
-/* #384: compact phone connection rows, retaining native ASR controls and row menu. */
+/* #384: compact phone connection rows, retaining native ASR controls. */
 @media (max-width: 700px) {
   .allscan-mobile-connection-toolbar {
     box-sizing: border-box;
@@ -692,16 +692,65 @@
   .allscan-compact-times small { font-size: 10px; font-weight: 500; white-space: nowrap; }
   .allscan-compact-times > div > span { font-size: 11px; font-weight: 700; text-align: right; }
   .allscan-time-short { display: none; }
-  .allscan-connection-table-compact tbody td:first-child { position: relative; }
-  .allscan-connection-table-compact .allscan-connection-node-cell { position: static; }
-  .allscan-connection-table-compact .allscan-connection-more {
-    position: absolute; right: 0; top: 50%; transform: translateY(-50%);
-    width: 18px; height: 28px; margin: 0; font-size: 17px;
-  }
   .allscan-connection-table-compact .allscan-status-count-row td { text-align: center !important; }
 }
 @media (max-width: 389px) {
   .allscan-time-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .allscan-time-short { display: inline; }
   .allscan-connection-table.allscan-connection-table-compact :is(th,td) { padding-inline: 3px !important; }
+}
+
+/* #384 owner revision: direct, permission-gated row actions on every viewport. */
+.allscan-connection-table.allscan-connection-table-actions :is(th,td):not([colspan]) {
+  white-space: normal; overflow-wrap: anywhere;
+}
+.allscan-connection-table-actions .allscan-connection-actions-heading,
+.allscan-connection-table-actions .allscan-connection-actions-cell {
+  border-left: 1px solid var(--theme-status-border);
+  padding: 4px 3px !important;
+}
+.allscan-connection-actions {
+  display: flex; justify-content: center; align-items: center; gap: 4px;
+}
+.allscan-connection-actions .allscan-action-button {
+  min-width: 0 !important; width: auto !important; min-height: 28px;
+  padding: 3px 6px !important; font-size: 12px !important; line-height: 14px !important;
+  white-space: nowrap;
+}
+.allscan-connection-actions .allscan-row-ban { border-color: #a74a4a; }
+.allscan-connection-actions .allscan-row-disconnect { border-color: var(--theme-border-strong); }
+.allscan-connection-actions .allscan-action-button:focus-visible {
+  outline: 2px solid var(--theme-accent); outline-offset: -2px;
+}
+.allscan-row-action-short { display: none; }
+@media (min-width: 701px) {
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 11% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: 29% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 12% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(4):not([colspan]) { width: 7% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 15% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 11% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 15% !important; }
+}
+@media (max-width: 1199px) {
+  .allscan-row-action-full { display: none; }
+  .allscan-row-action-short { display: inline; }
+}
+@media (max-width: 700px) {
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(1):not([colspan]) { width: 22% !important; }
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(2):not([colspan]) { width: 32% !important; }
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(3):not([colspan]) { width: 29% !important; }
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(4):not([colspan]) { width: 17% !important; }
+  .allscan-connection-actions { flex-direction: column; gap: 3px; }
+  .allscan-connection-actions .allscan-action-button {
+    box-sizing: border-box; width: 100% !important; min-height: 25px;
+    padding: 2px !important; font-size: 11px !important;
+  }
+}
+@media (max-width: 430px) {
+  .allscan-connection-table-actions .allscan-time-full {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .allscan-connection-table-actions .allscan-time-short { display: inline; }
+  .allscan-connection-table-actions .allscan-compact-times > div { gap: 2px; }
 }
