@@ -142,18 +142,18 @@ async def main(check_only, cleanup_only=False):
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    async def prepare():
-        settings = json.loads((BASE/"settings/trusted.json").read_text())
-        # First fence the dedicated identity even if DNS resolution fails.
+    settings = json.loads((BASE/"settings/trusted.json").read_text())
+    async def fence():
         await asyncio.to_thread(egress["install"], data["uid"],
                                 settings["usrp_rx"], settings["usrp_tx"], [], closed=True)
+    async def prepare():
         ips = await asyncio.to_thread(egress["resolve"])
         await asyncio.to_thread(egress["install"], data["uid"],
                                 settings["usrp_rx"], settings["usrp_tx"], ips)
         return ips
     pair = Pair(STATE/"generations", images, commands, extra_mounts=mounts,
                 uid=data["uid"], gid=data["gid"], trusted_host_network=True,
-                prepare=prepare)
+                fence=fence, prepare=prepare)
     if cleanup_only:
         # Only invoked after systemd has stopped the manager. The lock and
         # journal prevent cleanup of an active or unrelated generation.

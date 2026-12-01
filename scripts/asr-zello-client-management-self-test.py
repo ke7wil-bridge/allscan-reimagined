@@ -188,5 +188,6 @@ for external_test in ("asr-zello-channel-adapter-self-test.py",
                       "asr-zello-isolated-preview-self-test.py",
                       "asr-zello-isolated-transaction-self-test.py",
                       "asr-zello-host-lifecycle-self-test.py",
-                      "asr-zello-install-crash-self-test.py"):
+                      "asr-zello-install-crash-self-test.py",
+                      "asr-zello-manager-order-self-test.py"):
     subprocess.run([sys.executable, str(ROOT / "scripts" / external_test)], check=True)

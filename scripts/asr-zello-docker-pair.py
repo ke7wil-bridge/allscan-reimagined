@@ -49,7 +49,7 @@ async def docker(*args, timeout=20, check=True):
 
 class Pair:
     def __init__(self, parent, images, commands, *, extra_mounts=None,
-                 grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False, trusted_host_network=False, trusted_addresses=None, prepare=None):
+                 grace=.65, max_failures=5, stable_seconds=60, uid=None, gid=None, fixture_loopback=False, trusted_host_network=False, trusted_addresses=None, fence=None, prepare=None):
         self.parent = Path(parent).absolute()
         info = self.parent.lstat()
         if (self.parent.resolve() != self.parent or not stat.S_ISDIR(info.st_mode)
@@ -70,7 +70,10 @@ class Pair:
             raise ValueError("invalid trusted network selection")
         self.trusted_host_network = trusted_host_network
         self.trusted_addresses = trusted_addresses or []
+        self.fence = fence
         self.prepare = prepare
+        if trusted_host_network and prepare is not None and fence is None:
+            raise ValueError('host network preparation requires a separate closed fence')
         self.grace, self.max_failures, self.stable_seconds = grace, max_failures, stable_seconds
         if (set(images) != {"trusted", "runtime"} or set(commands) != set(images)
                 or not all(IMAGE.fullmatch(i) for i in images.values())
@@ -234,11 +237,16 @@ class Pair:
     async def run(self, stop):
         fd = self.acquire_lock()
         try:
-            # Apply the egress fence before reconciling or launching a host
-            # network peer, while holding the exclusive manager lock.
+            # Close outbound TLS before cleaning an abandoned generation.
+            # DNS or endpoint preparation failure must never strand old
+            # peers, and no new peer can launch before the fence is ready.
+            if self.fence is not None:
+                await self.fence()
+            await self.reconcile()
+            if stop.is_set():
+                return
             if self.prepare is not None:
                 self.trusted_addresses = await self.prepare()
-            await self.reconcile()
             await self.run_generations(stop)
         finally:
             os.close(fd)

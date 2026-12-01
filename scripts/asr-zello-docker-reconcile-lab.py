@@ -12,7 +12,7 @@ m = runpy.run_path(str(HERE / "asr-zello-docker-pair.py"))
 Pair, docker = m["Pair"], m["docker"]
 
 
-async def child(root):
+async def child(root, *, dns_failure=False):
     import signal
     _, image = await docker("image", "inspect", "asr376-relay-lab:local",
                             "--format", "{{.Id}}")
@@ -20,7 +20,10 @@ async def child(root):
                        "from pathlib import Path; import time; "
                        "Path('/own/ready').touch(); time.sleep(300)"]
                 for role in ("trusted", "runtime")}
-    pair = Pair(root, {role: image for role in commands}, commands)
+    async def fail_resolution():
+        raise RuntimeError("synthetic DNS outage after reconciliation")
+    pair = Pair(root, {role: image for role in commands}, commands,
+                prepare=fail_resolution if dns_failure else None)
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     await pair.run(stop)
@@ -41,8 +44,9 @@ async def ready(root, previous=None):
 
 
 async def main(root):
-    async def start():
-        return await asyncio.create_subprocess_exec(sys.executable, __file__, "--child", str(root),
+    async def start(*, dns_failure=False):
+        mode = "--dns-failure" if dns_failure else "--child"
+        return await asyncio.create_subprocess_exec(sys.executable, __file__, mode, str(root),
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     first = await start()
     second = None
@@ -60,6 +64,18 @@ async def main(root):
         _, retained = await docker("ps", "-aq", "--no-trunc", "--filter",
                                    "label=" + m["LABEL"] + "=" + old["token"])
         assert set(retained.splitlines()) == set(ids.splitlines())
+        # A real orphaned pair must be removed even if the next manager
+        # cannot resolve its endpoint. The injected DNS failure performs
+        # no DNS traffic and no firewall operations.
+        outage = await start(dns_failure=True)
+        assert await asyncio.wait_for(outage.wait(), 20) != 0
+        assert not (root / "active-generation.json").exists()
+        assert not (root / old["directory"]).exists()
+        for cid in ids.splitlines():
+            rc, _ = await docker("inspect", cid, check=False)
+            assert rc != 0
+        assert {p.name for p in root.iterdir()} == {"pair.lock"}
+        print("Docker orphan reconciliation despite synthetic DNS failure: PASS", flush=True)
         second = await start()
         new = await ready(root, old["token"])
         assert new["directory"] != old["directory"]
@@ -99,8 +115,8 @@ async def main(root):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--child":
-        asyncio.run(child(Path(sys.argv[2])))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--child", "--dns-failure"):
+        asyncio.run(child(Path(sys.argv[2]), dns_failure=sys.argv[1] == "--dns-failure"))
     else:
         with tempfile.TemporaryDirectory(prefix="asr376-reconcile-") as root:
             asyncio.run(main(Path(root)))
