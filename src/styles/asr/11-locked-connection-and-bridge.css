@@ -477,24 +477,6 @@
 
 /* #384: compact phone connection rows, retaining native ASR controls. */
 @media (max-width: 700px) {
-  .allscan-mobile-connection-toolbar {
-    box-sizing: border-box;
-    display: flex;
-    justify-content: flex-end;
-    align-items: center;
-    padding: 4px 7px;
-    background: var(--theme-status-head-bg);
-    border-bottom: 1px solid var(--theme-status-border);
-    color: var(--theme-text);
-    font-size: 11px;
-  }
-  .allscan-mobile-connection-sort { display: flex; align-items: center; gap: 6px; min-width: 0; }
-  .allscan-mobile-connection-sort select {
-    min-width: 0; max-width: 100%; height: 27px; padding: 1px 5px;
-    border: 1px solid var(--theme-border-strong); border-radius: 5px;
-    background: var(--theme-control); color: var(--theme-text); font-size: 12px;
-  }
-  .allscan-mobile-connection-sort select:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: -2px; }
   .allscan-connection-table.allscan-connection-table-compact { width: 100%; table-layout: fixed; }
   .allscan-connection-table.allscan-connection-table-compact :is(th, td) {
     padding: 4px 5px !important; font-size: 12px !important; line-height: 15px !important;
@@ -691,7 +673,7 @@
     width: max-content; flex: 0 0 auto; flex-wrap: nowrap; padding-block: 2px;
   }
   .allscan-connection-control-layout > .allscan-connection-command-bar { order: 0; }
-  .allscan-connection-control-layout > .allscan-connection-messages { order: 1; flex: 0 0 auto; }
+  .allscan-connection-control-layout > .allscan-connection-message-row { order: 1; flex: 0 0 auto; }
   .allscan-connection-control-layout > .allscan-connection-secondary-toolbar { order: 2; }
 }
 .allscan-connection-secondary-toolbar {
@@ -714,10 +696,15 @@
   width: min(420px, calc(100% - 12px)); max-height: min(65vh, 480px); overflow-y: auto;
 }
 /* Match the compact control rows; expansion is a floating overlay. */
+.allscan-connection-message-row {
+  display: flex; align-items: center; gap: 6px;
+  box-sizing: border-box; width: 368px; max-width: calc(100% - 12px);
+  margin: 3px auto 4px;
+}
 html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
 .allscan-connection-controls .allscan-connection-messages {
   position: relative; box-sizing: border-box;
-  width: 368px !important; max-width: calc(100% - 12px) !important; margin: 3px auto 4px !important;
+  width: 100% !important; min-width: 0; max-width: 100% !important; margin: 0 !important; flex: 1 1 0;
   overflow: visible !important;
 }
 .allscan-connection-messages[open] { z-index: 250; }
@@ -881,4 +868,15 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
       gap: clamp(3px, calc(3px + (100cqi - 350px) / 12), 6px);
     }
   }
+}
+
+/* Phone sorting shares the Node Messages row, not the table header. */
+.allscan-mobile-connection-toolbar { flex: 0 0 auto; }
+.allscan-mobile-connection-toolbar .allscan-connection-action-trigger {
+  box-sizing: border-box; height: 24px; min-height: 24px;
+  min-width: 62px; padding: 2px 7px; gap: 5px;
+  font-size: 12px; font-weight: 900; white-space: nowrap;
+}
+.allscan-mobile-connection-toolbar .allscan-connection-action-options {
+  left: auto; right: 0; max-height: min(55vh, 320px); overflow-y: auto;
 }

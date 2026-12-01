@@ -80,13 +80,14 @@ try {
       assert.equal(await page.locator('#allscan-action-select').count(),0)
       const secondary=page.locator('.allscan-connection-secondary-toolbar')
       const messages=page.locator('.allscan-connection-messages')
+      await messages.waitFor()
       assert.equal(await messages.count(),1)
       assert.deepEqual(await commands.locator('.allscan-connection-command-options label').allTextContents(),[' Perm',' Disc before Conn'])
       const widths=await page.evaluate(()=>{
         const span=elements=>{const r=elements.map(e=>e.getBoundingClientRect());return Math.max(...r.map(b=>b.right))-Math.min(...r.map(b=>b.left))}
         const top=span([...document.querySelector('.allscan-connection-command-bar').children])
         const bottom=span([...document.querySelector('.allscan-connection-secondary-toolbar').children])
-        return {top,bottom,messages:document.querySelector('.allscan-connection-messages').getBoundingClientRect().width}
+        return {top,bottom,messages:document.querySelector('.allscan-connection-message-row').getBoundingClientRect().width}
       })
       console.log(theme,mode,width,'control widths',JSON.stringify(widths))
       if(width>=768){
@@ -96,7 +97,7 @@ try {
 
       const layout=await page.evaluate(()=>{
         const r=s=>document.querySelector(s).getBoundingClientRect()
-        const frame=r('.allscan-connection-controls'), left=r('.allscan-connection-command-bar'), right=r('.allscan-connection-secondary-toolbar'), center=r('.allscan-connection-messages'), table=r('.allscan-status-shell')
+        const frame=r('.allscan-connection-controls'), left=r('.allscan-connection-command-bar'), right=r('.allscan-connection-secondary-toolbar'), center=r('.allscan-connection-message-row'), table=r('.allscan-status-shell')
         const wide=frame.width>=1140
         const ordered=wide ? left.right<=center.left+1&&center.right<=right.left+1&&Math.abs((left.top+left.bottom)-(center.top+center.bottom))<=4&&Math.abs((right.top+right.bottom)-(center.top+center.bottom))<=4 : left.bottom<=right.top+1&&right.bottom<=center.top+1
         return {wide,ordered,contained:Math.abs(frame.left-table.left)<=2&&Math.abs(frame.right-table.right)<=2&&frame.bottom<=table.top+1,outside:!document.querySelector('.allscan-status-shell').contains(document.querySelector('.allscan-connection-controls')),frameWidth:frame.width}
@@ -104,7 +105,7 @@ try {
       assert.ok(layout.ordered&&layout.contained&&layout.outside,JSON.stringify(layout))
       if(!layout.wide){
         const edges=await page.evaluate(()=>{
-          const form=document.querySelector('.allscan-connection-command-bar'), secondary=document.querySelector('.allscan-connection-secondary-toolbar'), msg=document.querySelector('.allscan-connection-messages')
+          const form=document.querySelector('.allscan-connection-command-bar'), secondary=document.querySelector('.allscan-connection-secondary-toolbar'), msg=document.querySelector('.allscan-connection-message-row')
           const span=items=>{const rects=[...items].map(el=>el.getBoundingClientRect());return {left:Math.min(...rects.map(r=>r.left)),right:Math.max(...rects.map(r=>r.right)),sameLine:Math.max(...rects.map(r=>r.top))<Math.min(...rects.map(r=>r.bottom))}}
           const a=span(form.children),b=span(secondary.children),r=msg.getBoundingClientRect()
           const clipped=[form,secondary].flatMap(el=>[...el.querySelectorAll('button,input,label')].filter(x=>{const a=x.getBoundingClientRect(), b=el.getBoundingClientRect();return a.left<b.left-2||a.right>b.right+2}).map(x=>x.textContent))
@@ -119,10 +120,27 @@ try {
 
       if(width===1440) assert.ok(layout.wide,'desktop must use a single toolbar row')
       if(width<=768) assert.ok(!layout.wide,'mobile/tablet must retain stacked controls')
+      assert.equal(await sort.count(),width<=700?1:0)
+      if(width<=700){
+        const placement=await toolbar.evaluate(el=>{
+          const r=el.getBoundingClientRect(), row=el.parentElement.getBoundingClientRect(), msg=el.previousElementSibling.getBoundingClientRect()
+          return !el.closest('.allscan-status-shell')&&Math.abs(r.right-row.right)<=1&&Math.abs(msg.left-row.left)<=1&&msg.right<r.left&&Math.abs((msg.top+msg.bottom)-(r.top+r.bottom))<=2
+        })
+        assert.ok(placement,'Sort must share the Node Messages row')
+        await sort.click()
+        const sortMenu=page.getByRole('menu',{name:'Connection sorting'})
+        const sortItems=sortMenu.getByRole('menuitemradio')
+        assert.equal(await sortItems.count(),12)
+        await sortItems.getByText('Node ↓',{exact:true}).click()
+        await sort.click()
+        assert.equal(await sortItems.filter({hasText:'Node ↓'}).getAttribute('aria-checked'),'true')
+        await sortItems.filter({hasText:'Node ↓'}).press('Escape')
+        assert.equal(await sortMenu.count(),0)
+      }
       if(process.env.ASR_TOUCH_TEST==='1'){
         assert.equal(await page.evaluate(()=>matchMedia('(pointer: coarse)').matches),true)
         const maxOverhang=await page.evaluate(()=>{
-          const m=document.querySelector('.allscan-connection-messages').getBoundingClientRect()
+          const m=document.querySelector('.allscan-connection-message-row').getBoundingClientRect()
           return Math.max(...[...document.querySelectorAll('.allscan-connection-command-bar label,.allscan-connection-command-entry > *,.allscan-connection-secondary-toolbar > *')].map(e=>e.getBoundingClientRect().right-m.right))
         })
         assert.ok(maxOverhang<=1,'touch controls exceed the message bar: '+maxOverhang)

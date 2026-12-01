@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
-export default function ConnectionActionMenu<T extends string>({ options, value, disabled, onChange }: {
+export default function ConnectionActionMenu<T extends string>({ options, value, disabled, onChange, triggerLabel, ariaLabel = "Connection action", menuLabel = "Connection actions" }: {
   options: readonly { value: T; label: string }[]
   value: T
   disabled: boolean
   onChange: (value: T) => void
+  triggerLabel?: string
+  ariaLabel?: string
+  menuLabel?: string
 }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -56,7 +59,7 @@ export default function ConnectionActionMenu<T extends string>({ options, value,
         if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpen(false)
       }}>
       <button ref={triggerRef} type="button" className="allscan-action-button allscan-connection-action-trigger"
-        aria-label="Connection action" aria-haspopup="menu" aria-expanded={open}
+        aria-label={ariaLabel} aria-haspopup="menu" aria-expanded={open}
         disabled={disabled} onClick={() => setOpen(current => !current)}
         onKeyDown={event => {
           if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -64,10 +67,10 @@ export default function ConnectionActionMenu<T extends string>({ options, value,
             setOpen(true)
           }
         }}>
-        <span>{options[selectedIndex]?.label}</span><ChevronDown aria-hidden="true" />
+        <span>{triggerLabel ?? options[selectedIndex]?.label}</span><ChevronDown aria-hidden="true" />
       </button>
       {open && !disabled ? (
-        <div className="allscan-connection-action-options" role="menu" aria-label="Connection actions">
+        <div className="allscan-connection-action-options" role="menu" aria-label={menuLabel}>
           {options.map((option, index) => (
             <button key={option.value} ref={element => { itemsRef.current[index] = element }}
               type="button" role="menuitemradio" aria-checked={option.value === value}

@@ -3920,6 +3920,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   Favs
                 </label>
               </div>
+              <div className="allscan-connection-message-row">
               <details
                 className="allscan-node-messages allscan-connection-messages"
                 open={messagesOpen}
@@ -3935,25 +3936,24 @@ function App({ config }: { config: RuntimeConfig }) {
                   {nodeMessageRaw || nodeMessage || nodeMessageLatest}
                 </div>
               </details>
+                {compactConnections ? <div className="allscan-mobile-connection-toolbar">
+                  <ConnectionActionMenu
+                    options={connectionColumns.flatMap((column) => (['asc', 'desc'] as const).map((direction) => ({
+                      value: column.key + ':' + direction,
+                      label: column.label + (direction === 'asc' ? ' ↑' : ' ↓'),
+                    })))}
+                    value={connectionSort.key + ':' + connectionSort.direction}
+                    disabled={false} triggerLabel="Sort" ariaLabel="Sort connections" menuLabel="Connection sorting"
+                    onChange={(value) => {
+                      const [key, direction] = value.split(':') as [ConnectionSortKey, SortDirection]
+                      setConnectionSort({ key, direction })
+                    }}
+                  />
+                </div> : null}
+              </div>
               </div>
             </div>
             <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
-              {compactConnections ? <div className="allscan-mobile-connection-toolbar">
-                <label className="allscan-mobile-connection-sort">
-                  <span>Sort</span>
-                  <select aria-label="Sort connections" value={connectionSort.key + ':' + connectionSort.direction}
-                    onChange={(event) => {
-                      const [key, direction] = event.target.value.split(':') as [ConnectionSortKey, SortDirection]
-                      setConnectionSort({ key, direction })
-                    }}>
-                    {connectionColumns.flatMap((column) => (['asc', 'desc'] as const).map((direction) =>
-                      <option key={column.key + ':' + direction} value={column.key + ':' + direction}>
-                        {column.label} {direction === 'asc' ? '↑' : '↓'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-            </div> : null}
               <div className="allscan-status-table-wrap">
                 <table className={`allscan-connection-table w-full border-collapse text-center${compactConnections ? ' allscan-connection-table-compact' : ''}${showConnectionActions ? ' allscan-connection-table-actions' : ''}`}>
                   <thead>
