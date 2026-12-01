@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { mkdirSync, readFileSync } from 'node:fs'
+const listener = createServer()
+await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
+const port=listener.address().port
+await new Promise(resolve=>listener.close(resolve))
+const url='http://127.0.0.1:'+port+'/asr/'
+const vite=spawn('./node_modules/.bin/vite',['--host','127.0.0.1','--port',String(port),'--strictPort'],{env:{...process.env,ASR_MOCK:'1'},stdio:'ignore'})
+const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
+const evidence=process.env.ASR_EVIDENCE_DIR
+if(evidence) mkdirSync(evidence,{recursive:true})
+let browser
+try {
+  for(let i=0;i<100;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)break}catch{} await new Promise(r=>setTimeout(r,100))}
+  browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
+  for(const [theme,mode] of [['standard','dark'],['lcars-frame','dark']]){
+    const page=await browser.newPage({viewport:{width:390,height:844}})
+    await page.addInitScript(({theme,mode,version})=>{
+      localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
+      localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
+      window.EventSource=class extends EventTarget {
+        constructor(url){super();this.url=url;this.readyState=1; if(String(url).includes('astapi/server.php'))window.__source=this}
+        close(){this.readyState=2}
+      }
+    },{theme,mode,version})
+    let readOnly=false
+    await page.route('**/asr-api.php?*',async route=>{
+      const action=new URL(route.request().url()).searchParams.get('action')
+      if(action==='runtime-config'){
+        const response=await route.fetch()
+        const data=await response.json()
+        data.versionLabel='v1.0.0 Beta 8.7.2'
+        return route.fulfill({response,json:data})
+      }
+      if(readOnly&&action==='auth-status')
+        return route.fulfill({json:{ok:true,loggedIn:true,username:'reader',permission:1,publicPermission:0,canRead:true,canModify:false,canWrite:false,isAdmin:false}})
+      return route.continue()
+    })
+    const table=page.locator('.allscan-connection-table')
+    const toolbar=page.locator('.allscan-mobile-connection-toolbar')
+    const input=page.locator('#allscan-connection-node-box')
+    const sort=page.getByLabel('Sort connections')
+    const feed=async (epoch,count=12)=>page.evaluate(({epoch,count})=>{
+      const rows=Array.from({length:count},(_,i)=>({node:i===0?'1234567':String(200000+i),info:i===0?'LONGCALLSIGN ExtraordinarilyLongUnbrokenStationDescription — Long location name, Arizona, United States':'Station '+i,keyed:i===0&&epoch%2?'yes':'no',mode:'T',direction:i%2?'OUT':'IN',elapsed:'123:45:'+String(epoch).padStart(2,'0'),last_keyed:'00:00:'+String(epoch).padStart(2,'0'),lnodes:[]}))
+      window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:count,lnodes:rows.map(r=>r.node)},...rows]}})}))
+    },{epoch,count})
+
+    const commands=page.getByRole('form',{name:'Connection commands'})
+    const select=commands.getByLabel('Connection action')
+    const go=commands.getByRole('button',{name:'Go',exact:true})
+    const sent=[]
+    await page.route('**/astapi/connect.php',async route=>{
+      sent.push(Object.fromEntries(new URLSearchParams(route.request().postData()||'')))
+      await route.fulfill({status:200,body:'Test command accepted'})
+    })
+    await page.route('**/astapi/cmd.php',async route=>{
+      sent.push(Object.fromEntries(new URLSearchParams(route.request().postData()||'')))
+      await route.fulfill({status:200,body:'Test DTMF accepted'})
+    })
+    await page.route('**/asr-api.php?action=favorite-command',async route=>{
+      sent.push(Object.fromEntries(new URLSearchParams(route.request().postData()||'')))
+      await route.fulfill({json:{ok:true,message:'Test favorite accepted'}})
+    })
+    for(const width of [320,390,768,1440]){
+      await page.setViewportSize({width,height:900})
+      await page.goto(url)
+      await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-node-box')?.disabled)
+      await feed(1)
+      await table.getByText('1234567',{exact:true}).waitFor()
+      assert.equal(await select.inputValue(),'connect')
+      assert.deepEqual(await select.locator('option').allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
+      assert.equal(clipped,false,'command toolbar clipping')
+      await commands.getByLabel('Permanent',{exact:true}).check()
+      await commands.getByLabel('Disc. before Connect',{exact:true}).uncheck()
+      for(const action of ['connect','monitor','localmonitor','dtmf','addfav','delfav']){
+        const n=sent.length
+        await select.selectOption(action)
+        await input.fill(action==='dtmf'?'*123':'55553')
+        assert.equal(await page.locator('#allscan-node-box').inputValue(),action==='dtmf'?'*123':'55553')
+        await go.click()
+        await page.waitForFunction(()=>!document.querySelector('.allscan-connection-command-entry button')?.disabled)
+        assert.equal(sent.length,n+1,action)
+        const last=sent.at(-1)
+        if(action==='dtmf'){assert.equal(last.button,'dtmf');assert.equal(last.cmd,'*123')}
+        else if(action.endsWith('fav')){assert.equal(last.favoriteAction,action);assert.equal(last.node,'55553')}
+        else {assert.equal(last.button,action);assert.equal(last.remotenode,'55553');assert.equal(last.perm,'true')}
+      }
+      console.log(theme,mode,width,'all six commands PASS')
+    }
+    await page.close()
+  }
+} finally {await browser?.close();vite.kill()}

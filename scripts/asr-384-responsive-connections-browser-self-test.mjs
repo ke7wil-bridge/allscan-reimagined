@@ -42,7 +42,7 @@ try {
     })
     const table=page.locator('.allscan-connection-table')
     const toolbar=page.locator('.allscan-mobile-connection-toolbar')
-    const input=page.locator('#allscan-node-box')
+    const input=page.locator('#allscan-connection-node-box')
     const sort=page.getByLabel('Sort connections')
     const feed=async (epoch,count=12)=>page.evaluate(({epoch,count})=>{
       const rows=Array.from({length:count},(_,i)=>({node:i===0?'1234567':String(200000+i),info:i===0?'LONGCALLSIGN ExtraordinarilyLongUnbrokenStationDescription — Long location name, Arizona, United States':'Station '+i,keyed:i===0&&epoch%2?'yes':'no',mode:'T',direction:i%2?'OUT':'IN',elapsed:'123:45:'+String(epoch).padStart(2,'0'),last_keyed:'00:00:'+String(epoch).padStart(2,'0'),lnodes:[]}))
@@ -61,6 +61,12 @@ try {
       const compact=width<=700
       assert.equal(await table.locator('thead th').count(),compact?4:7)
       assert.equal(await toolbar.count(),compact?1:0)
+      const commands=page.getByRole('form',{name:'Connection commands'})
+      assert.equal(await commands.getByLabel('Connection action').inputValue(),'connect')
+      assert.deepEqual(await commands.getByLabel('Connection action').locator('option').allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
+      assert.equal(clipped,false,'command toolbar clipping')
+
       const geometry=await table.evaluate(t=>{
         const outer=t.closest('.allscan-status-table-wrap'), r=t.getBoundingClientRect()
         const cells=[...t.querySelectorAll('th,td')].filter(e=>e.getBoundingClientRect().width>0)
@@ -131,6 +137,8 @@ try {
     await table.getByText('1234567',{exact:true}).waitFor()
     assert.equal(await table.locator('.allscan-connection-actions button').count(),0)
     assert.equal(await table.locator('thead th').count(),3)
+    assert.ok(await input.isDisabled())
+    assert.ok(await page.getByRole('form',{name:'Connection commands'}).getByRole('button',{name:'Go',exact:true}).isDisabled())
     await feed(2,0)
     await page.waitForFunction(()=>!document.querySelector('.allscan-connection-table')?.textContent.includes('1234567'))
     await page.close()

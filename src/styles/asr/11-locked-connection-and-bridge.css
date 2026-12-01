@@ -799,3 +799,41 @@
     max-width: 458px !important; margin-inline: auto !important;
   }
 }
+
+/* #384: compact, theme-aware commands inside Connection Status. */
+.allscan-connection-command-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 6px 16px; padding: 7px 8px;
+  color: var(--theme-text); background: var(--theme-status-head-bg);
+  border-bottom: 1px solid var(--theme-status-border);
+}
+.allscan-connection-command-entry, .allscan-connection-command-options {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 0;
+}
+.allscan-connection-command-entry .allscan-node-input {
+  box-sizing: border-box; width: 116px !important; min-width: 0 !important; max-width: 116px !important;
+  height: 30px !important; font-size: 13px !important;
+}
+.allscan-connection-command-entry .allscan-action-select {
+  box-sizing: border-box; width: 130px !important; min-width: 0 !important; max-width: 130px !important;
+  height: 30px !important; font-size: 13px !important; padding: 3px 6px !important;
+}
+.allscan-connection-command-entry .allscan-action-button {
+  min-width: 40px !important; height: 30px !important; min-height: 30px !important;
+  padding: 3px 8px !important; font-size: 13px !important;
+}
+.allscan-connection-command-options { flex-wrap: wrap; gap: 6px 12px; }
+.allscan-connection-command-options label {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap;
+}
+.allscan-connection-command-bar :is(input, select, button):focus-visible {
+  outline: 2px solid var(--theme-accent); outline-offset: -2px;
+}
+@media (max-width: 700px) {
+  .allscan-connection-command-bar { flex-direction: column; align-items: stretch; gap: 6px; padding: 6px; }
+  .allscan-connection-command-entry { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; }
+  .allscan-connection-command-entry :is(.allscan-node-input,.allscan-action-select) {
+    width: 100% !important; max-width: none !important;
+  }
+}

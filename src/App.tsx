@@ -250,6 +250,15 @@ function writeAutodiscPreference(checked: boolean) {
 }
 
 type NodeControlAction = (typeof actionOptions)[number]['value']
+const connectionCommandOptions = [
+  { value: 'connect', label: 'Connect' },
+  { value: 'monitor', label: 'Monitor' },
+  { value: 'localmonitor', label: 'Local Mon' },
+  { value: 'dtmf', label: 'Send DTMF' },
+  { value: 'addfav', label: 'Add Fav' },
+  { value: 'delfav', label: 'Delete Fav' },
+] as const
+type ConnectionCommand = (typeof connectionCommandOptions)[number]['value']
 
 function readActionPreference(): NodeControlAction {
   if (typeof window === 'undefined') return 'dropclient'
@@ -722,6 +731,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [compactConnections, setCompactConnections] = useState(() => window.matchMedia('(max-width: 700px)').matches)
   const [nodeValue, setNodeValue] = useState('')
   const [actionValue, setActionValue] = useState<NodeControlAction>(readActionPreference)
+  const [connectionCommand, setConnectionCommand] = useState<ConnectionCommand>('connect')
   const [permanent, setPermanent] = useState(readPermanentPreference)
   const [autodisc, setAutodisc] = useState(readAutodiscPreference)
   const [clock, setClock] = useState(() => new Date())
@@ -759,6 +769,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const zelloFastRelayRef = useRef(false)
   const zelloFastRelayReadyRef = useRef(false)
   const nodeInputRef = useRef<HTMLInputElement>(null)
+  const connectionInputRef = useRef<HTMLInputElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const reportBugParamHandled = useRef(false)
   const updateAsrParamHandled = useRef(false)
@@ -4047,6 +4058,41 @@ function App({ config }: { config: RuntimeConfig }) {
             {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
 
             <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
+              <form className="allscan-connection-command-bar" aria-label="Connection commands"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (busy || !authStatus.canModify) return
+                  const target = nodeValue.trim()
+                  if (!target || (connectionCommand !== 'dtmf' && !/^[0-9]{3,7}$/.test(target))) {
+                    appendNodeMessage(connectionCommand === 'dtmf' ? 'Enter DTMF digits first.' : 'Enter a valid node number.')
+                    return
+                  }
+                  void runCommandForNode(connectionCommand, target)
+                }}>
+                <div className="allscan-connection-command-entry">
+                  <input id="allscan-connection-node-box" ref={connectionInputRef}
+                    className="allscan-node-input" aria-label={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Connection node number'}
+                    placeholder={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Node number'} value={nodeValue}
+                    onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
+                    maxLength={7} disabled={!authStatus.canModify} />
+                  <select className="allscan-action-select" aria-label="Connection action"
+                    value={connectionCommand} disabled={busy || !authStatus.canModify}
+                    onChange={(event) => setConnectionCommand(event.target.value as ConnectionCommand)}>
+                    {connectionCommandOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                  <button type="submit" className="allscan-action-button" disabled={busy || !authStatus.canModify}>Go</button>
+                </div>
+                <div className="allscan-connection-command-options">
+                  <label><input type="checkbox" className="allscan-checkbox" checked={permanent}
+                    disabled={!authStatus.canModify} onChange={(event) => {
+                      setPermanent(event.target.checked); writePermanentPreference(event.target.checked)
+                    }} /> Permanent</label>
+                  <label><input type="checkbox" className="allscan-checkbox" checked={autodisc}
+                    disabled={!authStatus.canModify} onChange={(event) => {
+                      setAutodisc(event.target.checked); writeAutodiscPreference(event.target.checked)
+                    }} /> Disc. before Connect</label>
+                </div>
+              </form>
               {compactConnections ? <div className="allscan-mobile-connection-toolbar">
                 <label className="allscan-mobile-connection-sort">
                   <span>Sort</span>
@@ -4143,7 +4189,7 @@ function App({ config }: { config: RuntimeConfig }) {
                                 onClick={() => {
                                   if (canUseRowNode) {
                                     setNodeValue(row.node)
-                                    nodeInputRef.current?.focus()
+                                    connectionInputRef.current?.focus()
                                   }
                                 }}
                               >
