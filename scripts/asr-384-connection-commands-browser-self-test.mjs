@@ -18,7 +18,7 @@ try {
   for(let i=0;i<100;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)break}catch{} await new Promise(r=>setTimeout(r,100))}
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
   for(const [theme,mode] of [['standard','dark'],['lcars-frame','dark']]){
-    const page=await browser.newPage({viewport:{width:390,height:844}})
+    const page=await browser.newPage({viewport:{width:390,height:844},...(process.env.ASR_TOUCH_TEST==='1'?{hasTouch:true,isMobile:true,deviceScaleFactor:2.75,userAgent:'Mozilla/5.0 (Linux; Android 17; Pixel 9a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36'}:{})})
     await page.addInitScript(({theme,mode,version})=>{
       localStorage.setItem('asrNodeControlAction.v1','dropclient')
       localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
@@ -66,7 +66,7 @@ try {
       sent.push(Object.fromEntries(new URLSearchParams(route.request().postData()||'')))
       await route.fulfill({json:{ok:true,message:'Test favorite accepted'}})
     })
-    for(const width of [320,390,768,1440]){
+    for(const width of (process.env.ASR_TOUCH_TEST==='1'?[320,360,375,390,412,430,768]:[320,390,768,1440])){
       await page.setViewportSize({width,height:900})
       await page.goto(url)
       await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-connection-node-box')?.disabled)
@@ -118,6 +118,16 @@ try {
 
       if(width===1440) assert.ok(layout.wide,'desktop must use a single toolbar row')
       if(width<=768) assert.ok(!layout.wide,'mobile/tablet must retain stacked controls')
+      if(process.env.ASR_TOUCH_TEST==='1'){
+        assert.equal(await page.evaluate(()=>matchMedia('(pointer: coarse)').matches),true)
+        const maxOverhang=await page.evaluate(()=>{
+          const m=document.querySelector('.allscan-connection-messages').getBoundingClientRect()
+          return Math.max(...[...document.querySelectorAll('.allscan-connection-command-bar label,.allscan-connection-command-entry > *,.allscan-connection-secondary-toolbar > *')].map(e=>e.getBoundingClientRect().right-m.right))
+        })
+        assert.ok(maxOverhang<=1,'touch controls exceed the message bar: '+maxOverhang)
+        console.log(theme,mode,width,'touch layout PASS')
+        continue
+      }
       await secondary.getByRole('button',{name:'Manage Kicks & Bans',exact:true}).click()
       await page.getByRole('dialog',{name:'Manage Kicks & Bans'}).waitFor()
       await page.getByRole('button',{name:'Named Client Channels',exact:true}).click()

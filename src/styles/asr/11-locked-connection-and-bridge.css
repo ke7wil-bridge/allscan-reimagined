@@ -1008,3 +1008,42 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
     min-width: 23px !important; padding-inline: 2px !important;
   }
 }
+
+/* Touch devices have larger checkboxes than desktop emulation. Keep their
+   labels inside the shared row width without changing the desktop toolbar. */
+@media (pointer: coarse) {
+  @container asr-connection-controls (max-width: 1139.98px) {
+    .allscan-connection-command-bar { gap: 3px; }
+    .allscan-connection-command-entry,
+    .allscan-connection-command-options { gap: 3px; }
+    .allscan-connection-command-options label { gap: 3px; min-height: 25px; }
+    .allscan-connection-command-options .allscan-checkbox,
+    .allscan-connection-secondary-toolbar > label .allscan-checkbox {
+      width: 15px; height: 15px; flex: 0 0 15px;
+    }
+    .allscan-connection-command-entry > button[type="submit"] {
+      min-width: 31px !important; padding-inline: 5px !important;
+    }
+  }
+  @container asr-connection-controls (max-width: 379.98px) {
+    .allscan-connection-command-bar,
+    .allscan-connection-command-entry,
+    .allscan-connection-command-options { gap: 2px; }
+    .allscan-connection-command-options label { gap: 2px; }
+    .allscan-connection-command-entry > button[type="submit"] {
+      min-width: 25px !important; padding-inline: 3px !important;
+    }
+  }
+  @container asr-connection-controls (max-width: 330px) {
+    .allscan-connection-command-options .allscan-checkbox {
+      width: 14px; height: 14px; flex-basis: 14px;
+    }
+    .allscan-connection-command-bar,
+    .allscan-connection-command-entry,
+    .allscan-connection-command-options,
+    .allscan-connection-command-options label { gap: 1px; }
+    .allscan-connection-command-entry > button[type="submit"] {
+      min-width: 23px !important; padding-inline: 2px !important;
+    }
+  }
+}
