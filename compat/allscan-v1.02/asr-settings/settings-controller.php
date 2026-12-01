@@ -4227,6 +4227,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				: 'External Zello runtime: validated manifest and Docker/Compose\n') +
 				'Source: ' + (runtime.source || 'unavailable') + ' · Version: ' + (runtime.version || 'unavailable') + '\n' +
 				'Path: ' + (runtime.path || 'unavailable') + '\n' +
+				(Array.isArray(runtime.dependencies) ? 'Prerequisites: ' + runtime.dependencies.join(', ') + '\n' : '') +
 				'USRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx;
 		} else if(mode === 'dmr') {
 			var publicPorts = result.publicPorts || {};

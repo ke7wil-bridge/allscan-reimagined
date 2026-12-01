@@ -56,13 +56,30 @@ def read_manifest(path, *, owner=0):
     return {**data, "manifestSha256": hashlib.sha256(raw).hexdigest(), "path": MANIFEST}
 
 
+def native_dependencies(*, runner=subprocess.run):
+    """Read-only native dependency diagnostics, before any installation writes."""
+    for executable, arguments, label in (
+            ("/usr/bin/docker", ("version","--format","{{.Server.Version}}"), "Docker Engine"),
+            ("/usr/bin/systemctl", ("--version",), "systemd"),
+            ("/usr/sbin/nft", ("--version",), "nftables")):
+        try:
+            result=runner([executable,*arguments],capture_output=True,text=True,timeout=15)
+        except (OSError,subprocess.TimeoutExpired):
+            raise ValueError(f"{label} is unavailable; have the host administrator install or repair it") from None
+        if result.returncode or not result.stdout.strip():
+            raise ValueError(f"{label} is unavailable; have the host administrator install or repair it")
+
+
 def inspect_images(metadata):
     for key in ("runtimeImage", "trustedImage"):
         image = metadata[key]
-        result = subprocess.run(["/usr/bin/docker", "image", "inspect", "--format", "{{.Id}}", image],
-                                capture_output=True, text=True, timeout=15)
+        try:
+            result = subprocess.run(["/usr/bin/docker", "image", "inspect", "--format", "{{.Id}}", image],
+                                    capture_output=True, text=True, timeout=15)
+        except (OSError,subprocess.TimeoutExpired):
+            raise ValueError("Docker image inspection unavailable; verify the local Docker Engine") from None
         if result.returncode or result.stdout.strip() != image:
-            raise ValueError("declared local Zello image is unavailable")
+            raise ValueError(f"declared {key} is unavailable; supply the exact locally authorized image ID")
 
 
 def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
@@ -71,6 +88,8 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
         raise ValueError("unfinished isolated Zello install; recover before retry")
     if settings.bridge_id != "zello" or settings.ws_endpoint != "wss://zello.io/ws":
         raise ValueError("isolated Zello requires the standard Zello identity and Free endpoint")
+    if root == Path("/"):
+        native_dependencies()
     image_check(metadata)
     plan = planner.plan(root, settings, require_compose=False)
     # First activation is fresh-only. Existing managed/legacy installation
@@ -79,7 +98,26 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
     if any(isinstance(b, dict) and str(b.get("mode", "")).lower() == "zello"
            for b in cfg.get("bridges", [])):
         raise ValueError("existing Zello bridge migration is not yet supported by isolated installer")
-    plan["runtime"] = metadata
+    # The legacy renderer can upsert an existing marked doorway. The
+    # independent profile is fresh-only, so do not adopt stale blocks or
+    # existing node mappings even if the Settings card was deleted.
+    rpt = (root / planner.RPT.lstrip("/")).read_text(encoding="utf-8")
+    node = plan["bridgeNode"]
+    if (re.search(r"(?m)^[ 	]*; ASR BRIDGE SETUP (?:BEGIN|END) zello[ 	]*$", rpt)
+            or re.search(rf"(?m)^[ 	]*\[{node}\](?:[ 	]*\([^\n]*\))?[ 	]*(?:;[^\n]*)?$", rpt)
+            or re.search(rf"(?m)^[ 	]*{node}[ 	]*=", rpt)):
+        raise ValueError("existing Zello doorway or node mapping; fresh installation refused")
+    plan["resources"] = {
+        "root": BASE,
+        "credentials": BASE+"/credentials/zello.json",
+        "privateKey": BASE+"/credentials/zello.key",
+        "settings": BASE+"/settings/trusted.json",
+        "dashboard": BASE+"/dashboard/external-dashboard.json",
+        "manager": MANAGER, "unit": UNIT,
+        "state": STATE, "record": RECORD,
+        "config": planner.CONFIG, "rpt": planner.RPT, "modules": planner.MODULES,
+    }
+    plan["runtime"] = {**metadata,"dependencies":["Docker Engine","systemd","nftables","chan_usrp"]}
     plan["image"] = metadata["runtimeImage"]
     plan["digest"] = hashlib.sha256(json.dumps({k:v for k,v in plan.items() if k != "digest"},
                                                sort_keys=True,separators=(",",":")).encode()).hexdigest()
@@ -277,8 +315,111 @@ def recover(root, legacy, planner, lifecycle, *, ownership=os.chown):
     clear_pending(root,legacy)
 
 
+def retirement_evidence(root, plan, outputs, legacy, planner, uid):
+    """Bind retirement to exact new files and exact newly allocated doorway."""
+    node=plan["bridgeNode"]
+    ports=plan["ports"]
+    prior=legacy.rooted(root,planner.RPT).read_text(encoding="utf-8")
+    rendered=outputs[planner.RPT][0].decode("utf-8")
+    begin="; ASR BRIDGE SETUP BEGIN zello"
+    end="; ASR BRIDGE SETUP END zello"
+    pattern=rf"(?m)^{re.escape(begin)}\n[\s\S]*?^{re.escape(end)}(?:\n|$)"
+    blocks=re.findall(pattern,rendered)
+    maps=re.findall(rf"(?m)^[ 	]*{node}[ 	]*=[^\n]*\n",rendered)
+    if (begin in prior or end in prior or re.search(rf"(?m)^[ 	]*{node}[ 	]*=",prior)
+            or len(blocks)!=1 or len(maps)!=1
+            or f"[{node}] ; Zello Bridge (zello)\n" not in blocks[0]
+            or f"rxchannel = USRP/127.0.0.1:{ports['usrp_rx']}:{ports['usrp_tx']}\n" not in blocks[0]
+            or not re.fullmatch(rf"{node} = radio@127\.0\.0\.1:(?:4569|4572)/{node},NONE\n",maps[0])):
+        raise ValueError("cannot establish exclusive Zello doorway ownership")
+    shared={planner.CONFIG,planner.RPT,planner.MODULES}
+    return {"serviceUid":uid,"doorwaySha256":digest_bytes(blocks[0].encode()),
+            "mappingSha256":digest_bytes(maps[0].encode()),
+            "files":{p:digest_bytes(v[0]) for p,v in outputs.items() if p not in shared}}
+
+
+def retirement_preview(root, legacy, planner):
+    """Read-only, exact retirement plan. Never remove shared ASL resources.
+
+    Refuse modified owned files or ambiguous identity. The removal executor
+    remains gated pending forward-recovery transaction qualification.
+    """
+    if os.path.lexists(legacy.rooted(root,PENDING)):
+        raise ValueError("unfinished installation must be recovered first")
+    record_path=legacy.rooted(root,RECORD)
+    fd=os.open(record_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        info=os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=root.stat().st_uid
+                or info.st_nlink!=1 or info.st_mode&0o077 or info.st_size>16384):
+            raise ValueError("unsafe installation ownership record")
+        record=json.loads(stream.read(16385))
+    if (not isinstance(record,dict) or record.get("schema")!=2
+            or record.get("bridgeId")!="zello" or record.get("runtimeProfile")!=PROFILE
+            or record.get("service")!=HostLifecycle.SERVICE):
+        raise ValueError("missing exact isolated Zello ownership record")
+    evidence=record.get("retirement")
+    node=record.get("bridgeNode")
+    ports=record.get("ports")
+    dedicated=fixed_paths(planner)-{planner.CONFIG,planner.RPT,planner.MODULES,RECORD}
+    if (type(node) is not int or not 1001<=node<=1998 or ports!=planner.port_block("zello")
+            or not isinstance(evidence,dict)
+            or set(evidence)!={"serviceUid","doorwaySha256","mappingSha256","files"}
+            or type(evidence["serviceUid"]) is not int or evidence["serviceUid"]<=0
+            or not isinstance(evidence["files"],dict) or set(evidence["files"])!=dedicated
+            or not all(isinstance(h,str) and re.fullmatch(r"[a-f0-9]{64}",h)
+                       for h in [evidence["doorwaySha256"],evidence["mappingSha256"],*evidence["files"].values()])):
+        raise ValueError("invalid isolated Zello ownership metadata")
+    for logical,digest in evidence["files"].items():
+        path=legacy.rooted(root,logical)
+        info=path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=root.stat().st_uid
+                or info.st_nlink!=1 or info.st_mode&0o022
+                or digest_bytes(path.read_bytes())!=digest):
+            raise ValueError("owned Zello file changed; retirement refused: "+Path(logical).name)
+    config_path=legacy.rooted(root,planner.CONFIG)
+    rpt_path=legacy.rooted(root,planner.RPT)
+    config_raw=config_path.read_bytes()
+    rpt_raw=rpt_path.read_bytes()
+    cfg=json.loads(config_raw)
+    rows=cfg.get("bridges")
+    if not isinstance(rows,list) or any(not isinstance(b,dict) for b in rows):
+        raise ValueError("invalid ASR bridge configuration")
+    candidates=[b for b in rows if b.get("id")=="zello"]
+    if (len(candidates)!=1 or candidates[0].get("zelloRuntimeProfile")!=PROFILE
+            or candidates[0].get("mode")!="zello" or str(candidates[0].get("node"))!=str(node)
+            or candidates[0].get("setupPorts")!=ports
+            or str(cfg.get("node"))==str(node)
+            or any(b.get("id")!="zello" and str(b.get("node"))==str(node) for b in rows)):
+        raise ValueError("Zello doorway ownership is ambiguous")
+    text=rpt_raw.decode("utf-8")
+    pattern=r"(?m)^; ASR BRIDGE SETUP BEGIN zello\n[\s\S]*?^; ASR BRIDGE SETUP END zello(?:\n|$)"
+    blocks=list(re.finditer(pattern,text))
+    maps=list(re.finditer(rf"(?m)^[ 	]*{node}[ 	]*=[^\n]*\n",text))
+    if (len(blocks)!=1 or len(maps)!=1
+            or digest_bytes(blocks[0].group().encode())!=evidence["doorwaySha256"]
+            or digest_bytes(maps[0].group().encode())!=evidence["mappingSha256"]):
+        raise ValueError("Zello Asterisk ownership changed; retirement refused")
+    # Remove just the recorded stanza and mapping. Leave the shared chan_usrp
+    # module, control-state stanza and all unrelated nodes intact.
+    revised=text
+    for match in sorted([blocks[0],maps[0]],key=lambda m:m.start(),reverse=True):
+        revised=revised[:match.start()]+revised[match.end():]
+    cfg["bridges"]=[b for b in rows if b.get("id")!="zello"]
+    result={"bridgeId":"zello","bridgeNode":node,"service":HostLifecycle.SERVICE,
+            "serviceUid":evidence["serviceUid"],"ownedFiles":sorted(dedicated),
+            "recordSha256":digest_bytes(record_path.read_bytes()),
+            "configSha256":digest_bytes(config_raw),"rptSha256":digest_bytes(rpt_raw),
+            "preserve":["local images","service account","shared policies","chan_usrp module",
+                        "shared bridge control states","other AllStar nodes"],
+            "activationBlocked":True}
+    result["digest"]=digest_bytes(json.dumps(result,sort_keys=True).encode())
+    return result,{planner.CONFIG:(json.dumps(cfg,sort_keys=True,indent=2)+"\n").encode(),
+                   planner.RPT:revised.encode()}
+
+
 def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
-             *, fail_after=None, ownership=os.chown):
+             *, fail_after=None, ownership=os.chown, retirement=None):
     """Fresh-only transaction with durable write-ahead recovery metadata.
 
     Caller holds the setup lock. The production lifecycle is not yet
@@ -297,6 +438,8 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
             "ports":plan["ports"],"ownedFiles":sorted(set(outputs)-existing_files),
             "service":"allscan-reimagined-zello-isolated.service",
             "provisioningVerified":True,"liveAudioVerified":False}
+    if retirement is not None:
+        record.update(schema=2,retirement=retirement)
     owner=root.stat()
     outputs={**outputs,RECORD:((json.dumps(record,sort_keys=True)+"\n").encode(),
                               0o600,owner.st_uid,owner.st_gid)}
