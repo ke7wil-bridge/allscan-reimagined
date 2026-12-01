@@ -357,11 +357,13 @@ html[data-asr-theme="lcars-frame"] button:is(.allscan-connect-button,.allscan-go
 }
 html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect,.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button) {
   border-radius: 4px !important;
+  /* Reinforce the border inward without changing locked table dimensions. */
+  box-shadow: inset 0 0 0 1px var(--picard-action-border) !important;
 }
 html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect) {
   --picard-action-bg: var(--picard-slate);
-  --picard-action-fg: #d98a83;
-  --picard-action-border: #d98a83;
+  --picard-action-fg: #e78568;
+  --picard-action-border: #c96155;
 }
 html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button) {
   --picard-action-bg: var(--picard-slate);
@@ -369,7 +371,7 @@ html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connectio
   --picard-action-border: var(--picard-coral);
 }
 html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect):not(:disabled):is(:hover,:focus-visible) {
-  --picard-action-bg: #d98a83;
+  --picard-action-bg: #c96155;
   --picard-action-fg: #000;
 }
 html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button):not(:disabled):is(:hover,:focus-visible) {
