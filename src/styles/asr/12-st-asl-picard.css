@@ -284,6 +284,12 @@ html[data-asr-theme="lcars-frame"] .asr-update-dialog footer a { color: var(--pi
     padding-inline: 0;
     column-gap: 6px !important;
   }
+  /* The fitted Picard frame retains compact card widths on wide monitors.
+     Use the existing compact info typography so both link states fit at
+     1920px without reducing touch targets, row heights or card widths. */
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-grid > .allscan-bridge-card {
+    --asr-bridge-info-font: 11px;
+  }
   html[data-asr-theme="lcars-frame"] .allscan-bridge-section:not(:has(.allscan-bridge-grid > :nth-child(3 of .allscan-bridge-card:not(.allscan-net-bridge-card)))) > .allscan-section-subtitle {
     position: static;
     width: 100%;
