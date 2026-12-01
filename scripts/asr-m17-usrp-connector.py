@@ -440,7 +440,7 @@ class AudioBridgeCore:
         self.inbound_source = ""
         self.inbound_last_epoch = 0.0
         self.inbound_start_epoch = 0.0
-        self.recent_talkers: deque[dict[str, Any]] = deque(maxlen=4)
+        self.recent_talkers: deque[dict[str, Any]] = deque(maxlen=5)
 
     def _finish_inbound(self, epoch: float) -> None:
         if self.inbound_stream_id and self.inbound_source and self.inbound_start_epoch > 0:

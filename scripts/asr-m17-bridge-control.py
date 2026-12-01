@@ -947,7 +947,7 @@ def read_public_status(bridge: dict[str, Any], now: float | None = None) -> dict
         "talker": str(payload.get("talker", ""))[:9],
         "talkerAuthenticated": False,
         "inboundStartEpoch": max(0, int(payload.get("inboundStartEpoch", 0) or 0)),
-        "recentTalkers": recent_talkers[:4],
+        "recentTalkers": recent_talkers[:5],
         "outboundActive": payload.get("outboundActive") is True,
         "outboundActivityEpoch": payload.get("outboundActivityEpoch", 0),
         "outboundStartEpoch": payload.get("outboundStartEpoch", 0),

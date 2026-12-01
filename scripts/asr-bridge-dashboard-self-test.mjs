@@ -481,7 +481,7 @@ try {
     assert(relayBlock.includes('=== "incoming"') && !relayBlock.includes('"outgoing"'),
       'relay echo edges must come from incoming digital transmissions only')
     const talkersBlock = live.slice(live.indexOf('recentTalkers: (Array.isArray(entry?.tx_events)'), live.indexOf('recentRows: formatBridgeRecentRows(entry, mode)'))
-    assert(talkersBlock.indexOf('Boolean(record.callsign)') < talkersBlock.indexOf('.slice(0, 4)')
+    assert(talkersBlock.indexOf('Boolean(record.callsign)') < talkersBlock.indexOf('.slice(0, 5)')
       && talkersBlock.includes('.sort((left, right) => right.eventEpoch - left.eventEpoch)'),
       'callsign-less relay events can push digital talkers out of the Talkers panel')
     const appText = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
@@ -722,10 +722,12 @@ try {
       && indexCssSource.includes('flex: 1 1 0;'),
     'unified Net Bridge controls do not keep mode/destination on top and actions on the bottom row',
   )
+  // #384 retired the row-actions popup in favor of direct Disconnect/Ban.
+  // The responsive browser qualification exercises both direct buttons.
   assert(
-    appSource.includes('{rowActions ? createPortal(')
-      && appSource.includes('</>, document.body'),
-    'Connection actions menu must render above the dashboard stacking context',
+    !appSource.includes('{rowActions ? createPortal(')
+      && !appSource.includes('allscan-connection-more'),
+    'Retired connection actions popup returned',
   )
   for (const api of ['asr-api.php', 'server/asr-api.php']) {
     const apiSource = readFileSync(new URL(`../${api}`, import.meta.url), 'utf8')

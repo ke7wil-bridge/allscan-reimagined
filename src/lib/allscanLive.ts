@@ -942,12 +942,12 @@ function buildSnapshot(
   const currentTalker = serverCurrent?.node ? payloadTalkerEntry(serverCurrent) : (fallbackCurrent ? rowTalkerEntry(fallbackCurrent) : null)
   const recentTalkers = serverHistory.length
     // Up to 12 server events: the Talkers panel filters relay echoes and
-    // merges bridge events before showing the newest four (#168).
+    // merges bridge events before showing the newest five (#168).
     ? serverHistory.filter((entry) => entry?.node).map((entry) => payloadTalkerEntry(entry, true)).slice(0, 12)
     : talkerRows
       .filter((row) => row.received && row.received !== 'Never' && row.received !== 'N/A')
       .map(rowTalkerEntry)
-      .slice(0, 4)
+      .slice(0, 5)
 
   return {
     rows: [buildLocalRow(nodeKey, nodeData.remote_nodes), ...detailRows],
@@ -1932,7 +1932,7 @@ export async function fetchBridgeCards(
         .filter((record) => String(record.direction || "").toLowerCase() === "incoming")
         .map((record) => Math.max(0, Number(record.epoch) || 0))
         .filter((epoch) => epoch > 0),
-      // Pick the newest four identified transmissions. Relayed AllStar audio
+      // Pick the newest five identified transmissions. Relayed AllStar audio
       // logs callsign-less "outgoing" events on every bridge, which must not
       // push a digital talker out of the Talkers panel (#168).
       recentTalkers: (Array.isArray(entry?.tx_events) ? entry.tx_events : []).map((record) => ({
@@ -1942,7 +1942,7 @@ export async function fetchBridgeCards(
         duration: Math.max(0, Number(record.duration_seconds) || 0),
       })).filter((record) => Boolean(record.callsign) && record.eventEpoch > 0)
         .sort((left, right) => right.eventEpoch - left.eventEpoch)
-        .slice(0, 4),
+        .slice(0, 5),
       recentRows: formatBridgeRecentRows(entry, mode),
       audioMeter: entry?.audio_meter ? {
         inboundPeak: safeAudioMeterLevel(entry.audio_meter.inboundpeak),
@@ -2046,7 +2046,7 @@ export async function fetchFastNextModeActivity(signal?: AbortSignal): Promise<R
       callsign: String(raw?.callsign || ''),
       eventEpoch: Math.max(0, Number(raw?.eventEpoch) || 0),
       updatedEpochMs: Number.isSafeInteger(raw?.updatedEpochMs) ? Math.max(0, Number(raw.updatedEpochMs)) : 0,
-      recentTalkers: Array.isArray(raw?.recentTalkers) ? raw.recentTalkers.slice(0, 4).map((talker) => ({
+      recentTalkers: Array.isArray(raw?.recentTalkers) ? raw.recentTalkers.slice(0, 5).map((talker) => ({
         callsign: String(talker.callsign || '').slice(0, 20),
         sourceId: Math.max(0, Number(talker.sourceId) || 0),
         startEpoch: Math.max(0, Number(talker.startEpoch) || 0),

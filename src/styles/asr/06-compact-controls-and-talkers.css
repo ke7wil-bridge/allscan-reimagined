@@ -111,9 +111,10 @@ html[data-asr-theme] .allscan-favorite-drag-ghost > td.allscan-fav-cell-source {
 .allscan-favorite-color-popover.opens-up { top:auto; bottom:0; right:calc(100% + 7px); }
 
 /* Talker cards: authoritative dashboard-native mini bridge modules. */
+.allscan-talker-card:nth-child(6) { --lcars-talker-edge: var(--lcars-blue); --lcars-talker-card-color: var(--lcars-blue); }
 .allscan-talker-cards {
   display:grid; width:min(980px,calc(100vw - 40px));
-  grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; margin:0 auto;
+  grid-template-columns:repeat(6,minmax(0,1fr)); gap:7px; margin:0 auto;
 }
 .allscan-talker-card {
   min-height:102px; padding:8px 9px 7px; border:1px solid var(--theme-border);

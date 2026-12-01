@@ -86,7 +86,7 @@
   .allscan-menu-button { font-size: 19px; padding: 9px 11px; }
 }
 
-/* Beta 8 locked tablet-landscape Talkers: centered title, accepted header clearance, five cards across, readable typography. */
+/* Beta 8 locked tablet-landscape Talkers: centered title, accepted header clearance, six cards across, readable typography. */
 @media (min-width: 901px) and (max-width: 1199px) and (orientation: landscape) {
   .allscan-talkers-section { margin-top: 20px !important; }
 
@@ -118,13 +118,11 @@
   }
 
   .allscan-talker-cards {
-    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
     gap: 4px !important;
   }
 
-  .allscan-talker-card,
-  .allscan-talker-card:nth-child(4),
-  .allscan-talker-card:nth-child(5) { grid-column: auto !important; }
+  .allscan-talker-card { grid-column: auto !important; }
 
   .allscan-talker-card-title { font-size: 14px; }
   .allscan-talker-callsign { font-size: 17px; }

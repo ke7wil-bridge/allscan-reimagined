@@ -15,9 +15,6 @@
     line-height: 1.12;
   }
 
-  .allscan-talker-card:nth-child(4) { grid-column: 2 / span 2; }
-  .allscan-talker-card:nth-child(5) { grid-column: 4 / span 2; }
-
   .allscan-talker-card-title {
     margin: 0 -5px 5px;
     padding: 5px 3px 4px;
@@ -37,16 +34,14 @@
   .allscan-talker-duration { gap: 2px; padding-top: 4px; font-size: 9px; line-height: 1.05; }
 }
 
-/* Beta 8 locked responsive acceptance: tablet portrait fits all five compact Talker cards on one row. */
+/* Beta 8 locked responsive acceptance: tablet portrait fits all six compact Talker cards on one row. */
 @media (min-width: 701px) and (max-width: 1199px) and (orientation: portrait) {
   .allscan-talker-cards {
-    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
     gap: 4px !important;
   }
 
-  .allscan-talker-card,
-  .allscan-talker-card:nth-child(4),
-  .allscan-talker-card:nth-child(5) {
+  .allscan-talker-card {
     grid-column: auto !important;
   }
 }

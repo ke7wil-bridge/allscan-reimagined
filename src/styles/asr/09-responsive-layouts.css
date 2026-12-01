@@ -6,7 +6,7 @@
   }
 }
 
-/* Narrow-phone Talker cards: centered 3+2 grid with proportionally scaled content. */
+/* Narrow-phone Talker cards: balanced 3+3 grid with proportionally scaled content. */
 @media (max-width: 520px) {
 
   .allscan-talkers-section > .allscan-section-title > .allscan-module-title-wrap {
@@ -25,14 +25,6 @@
     padding: 0 5px 5px;
     font-size: 10px;
     line-height: 1.12;
-  }
-
-  .allscan-talker-card:nth-child(4) {
-    grid-column: 2 / span 2;
-  }
-
-  .allscan-talker-card:nth-child(5) {
-    grid-column: 4 / span 2;
   }
 
   .allscan-talker-card-title {

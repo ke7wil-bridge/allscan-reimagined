@@ -965,7 +965,7 @@ function App({ config }: { config: RuntimeConfig }) {
     const enrichedActive = enrichBridgeTalker(active)
     const enrichedHistory = history.map(enrichBridgeTalker).filter((entry): entry is TalkerFeedEntry => entry !== null)
     const uniqueHistory = uniqueTalkerHistory(enrichedActive, enrichedHistory)
-    return [enrichedActive, ...uniqueHistory, null, null, null, null].slice(0, 5)
+    return [enrichedActive, ...uniqueHistory, null, null, null, null, null].slice(0, 6)
   }, [clock, currentTalker, recentTalkers, bridgeState.cards, enrichBridgeTalker])
 
   const talkerLastHeard = (talker: TalkerFeedEntry | null, index: number) => {
