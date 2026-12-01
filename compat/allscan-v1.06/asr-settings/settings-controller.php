@@ -1193,6 +1193,7 @@ function asrSettingsWriteConfig(&$config, &$error) {
 				$error = 'Current Settings could not be read safely.';
 				return false;
 			}
+			if(!asrSettingsProtectIsolatedZello($current['bridges'] ?? [], $config['bridges'] ?? [], $error)) return false;
 			$config = asrSettingsPreserveManualHolds($config, $current);
 			$config = asrSettingsPreserveM17Qualification($config, $current);
 		}
@@ -1524,12 +1525,43 @@ function asrSettingsBridgeLifecyclePreviews(&$error) {
 	return ['available' => true, 'bridges' => $result];
 }
 
+// The independent profile has a dedicated service, credential store and
+// UID-scoped firewall table. Generic card removal cannot retire them.
+function asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, &$error) {
+	$next = [];
+	foreach((array)$nextBridges as $bridge) {
+		if(is_array($bridge)) $next[(string)($bridge['id'] ?? '')][] = $bridge;
+	}
+	foreach((array)$existingBridges as $before) {
+		if(!is_array($before) || ($before['zelloRuntimeProfile'] ?? '') !== 'external-isolated-v1') continue;
+		$id = (string)($before['id'] ?? '');
+		if(count($next[$id] ?? []) !== 1) {
+			$error = 'Isolated Zello removal requires its dedicated service and firewall cleanup.';
+			return false;
+		}
+		$after = $next[$id][0];
+		foreach(['zelloRuntimeProfile','node','mode','cardType','backendMode','clientSource','clientUrl','clientUsername','zelloChannel','instance'] as $key) {
+			if((string)($after[$key] ?? '') !== (string)($before[$key] ?? '')) {
+				$error = 'Isolated Zello runtime settings require a qualified service reconfiguration. No settings were saved.';
+				return false;
+			}
+		}
+		if((float)asrSettingsBridgeGainValue($after, 'in') !== (float)asrSettingsBridgeGainValue($before, 'in')
+			|| (float)asrSettingsBridgeGainValue($after, 'out') !== (float)asrSettingsBridgeGainValue($before, 'out')
+			|| ($after['setupPorts'] ?? []) != ($before['setupPorts'] ?? [])) {
+			$error = 'Isolated Zello runtime settings require a qualified service reconfiguration. No settings were saved.';
+			return false;
+		}
+	}
+	return true;
+}
+
 function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
 	$error = '';
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
 		$id = is_array($bridge) ? asrSettingsCleanBridgeId($bridge['id'] ?? '') : '';
-		if($id !== '') $existing[$id] = true;
+		if($id !== '') $existing[$id] = $bridge;
 	}
 	$remaining = [];
 	foreach((array)$nextBridges as $bridge) {
@@ -1538,6 +1570,12 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	}
 	$missing = array_values(array_diff(array_keys($existing), array_keys($remaining)));
 	sort($missing, SORT_STRING);
+	foreach($missing as $id) {
+		if(($existing[$id]['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1') {
+			$error = 'Isolated Zello removal requires its dedicated service and firewall cleanup. Settings removal is disabled until that operation is qualified.';
+			return null;
+		}
+	}
 	if(!is_string($rawConfirmations) || strlen($rawConfirmations) > 65536) {
 		$error = 'Bridge deletion confirmations were invalid.';
 		return null;
@@ -1593,6 +1631,7 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 
 function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges, $postedIds, $lifecycle, &$error) {
 	$error = '';
+	if(!asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, $error)) return false;
 	$previews = is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : [];
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
@@ -1601,7 +1640,8 @@ function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges,
 	}
 	foreach((array)$postedIds as $index => $postedId) {
 		$id = asrSettingsCleanBridgeId($postedId);
-		$mustLock = isset($previews[$id]) || empty($lifecycle['available']);
+		$isolatedZello = ($existing[$id]['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1';
+		$mustLock = $isolatedZello || isset($previews[$id]) || empty($lifecycle['available']);
 		if($id === '' || !$mustLock || !isset($existing[$id]) || !isset($nextBridges[$index])) continue;
 		$before = $existing[$id];
 		$after = $nextBridges[$index];
@@ -1900,8 +1940,10 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 	$ownershipAvailable = !empty($lifecycle['available']);
 	$lifecyclePreview = is_array($lifecyclePreviews[$id] ?? null) ? $lifecyclePreviews[$id] : [];
 	$isAsrOwned = $id !== '' && !empty($lifecyclePreview['owned']);
-	$lockLifecycleShape = $isAsrOwned || ($id !== '' && !$ownershipAvailable);
+	$isolatedZello = ($bridge['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1';
+	$lockLifecycleShape = $isolatedZello || $isAsrOwned || ($id !== '' && !$ownershipAvailable);
 	$ownershipState = $id === '' ? 'new' : ($isAsrOwned ? 'owned' : ($ownershipAvailable ? 'external' : 'unknown'));
+	if($isolatedZello) $ownershipState = 'unknown';
 	$deletePreviewJson = json_encode($lifecyclePreview, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	if(!is_string($deletePreviewJson)) $deletePreviewJson = '{}';
 	$directDmrEdit = [
@@ -1945,11 +1987,12 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				</span>
 				<?php if(!$modernUi): ?><span class="asr-settings-toggle-icon" aria-hidden="true">+</span><?php endif; ?>
 			</button>
-			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown'); ?>
+			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
 		</div>
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
+		<?php if($isolatedZello): ?><p class="asr-bridge-section-note">Isolated Zello: runtime changes and removal are unavailable until the dedicated service lifecycle is qualified. Display names and card order can still be changed.</p><?php endif; ?>
 		<div class="asr-bridge-panel-section asr-card-basics-section" data-bridge-tab-label="Basics">
 			<div class="asr-bridge-section-copy">
 				<strong><?php echo asrSettingsH($modeLabel); ?> bridge basics</strong>
@@ -1971,10 +2014,10 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php if($mode !== 'zello'): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
 				</select><small>Standard represents one fixed or externally managed bridge. Net Bridge is the selectable digital bridge role; the Unified Net Bridge shares private transport node 1999 across DMR, YSF, P25, NXDN, and M17.</small></label>
 				<input name="bridgeId[]" type="hidden" value="<?php echo asrSettingsH($id); ?>">
-				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]" type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
+				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
 				<label><span>Dashboard Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeTitle[]" type="text" placeholder="New Digital Bridge" value="<?php echo asrSettingsH($bridge['title'] ?? ''); ?>"><small>The name operators see on the Bridges dashboard. Leave blank while adding a card to keep the draft label until you choose its mode.</small></label>
-                <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number" min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
-                <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number" min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button></label>
+                <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
+                <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?></label>
 				<label><span>Connection Status Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeFriendlyName[]" type="text" placeholder="Same as Dashboard Name" value="<?php echo asrSettingsH($bridge['friendlyName'] ?? ''); ?>"><small>Used in connection summaries and announcements. Leave blank to reuse the dashboard name.</small></label>
 			</div>
 		</div>
@@ -2017,12 +2060,14 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				<span><?php echo $backendMode === 'display_only' ? 'ASR can display this bridge but will not start, stop, or retune its externally installed service.' : 'Save the bridge first. ASR will then report whether the required service and AllStar link can be verified.'; ?></span>
 			</div>
 			<div class="asr-bridge-ownership <?php echo $ownershipState === 'owned' ? 'is-owned' : ($ownershipState === 'unknown' ? 'is-unknown' : 'is-external'); ?>">
-				<strong><?php echo $ownershipState === 'owned' ? 'Managed by ASR' : ($ownershipState === 'unknown' ? 'Management state unavailable' : 'Installed outside ASR'); ?></strong>
-				<span><?php echo $ownershipState === 'owned'
+				<strong><?php echo $isolatedZello ? 'ASR isolated runtime — lifecycle qualification pending' : ($ownershipState === 'owned' ? 'Managed by ASR' : ($ownershipState === 'unknown' ? 'Management state unavailable' : 'Installed outside ASR')); ?></strong>
+				<span><?php echo $isolatedZello
+					? 'This dedicated service needs its own verified shutdown, credential and firewall cleanup before removal is enabled.'
+					: ($ownershipState === 'owned'
 					? 'ASR may operate this bridge and can remove only the dedicated resources recorded in its ownership manifest.'
 					: ($ownershipState === 'unknown'
 						? 'ASR cannot safely determine whether it owns the runtime. Removal remains disabled until the ownership record can be checked.'
-						: 'ASR can display status, but it will not start, stop, retune, or delete the external bridge service. Removing the card removes ASR metadata only.'); ?></span>
+						: 'ASR can display status, but it will not start, stop, retune, or delete the external bridge service. Removing the card removes ASR metadata only.')); ?></span>
 			</div>
 		</div>
 

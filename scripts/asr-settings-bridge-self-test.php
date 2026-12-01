@@ -648,4 +648,51 @@ check(is_string($apiSource) && strpos($apiSource, "'state' => 'inactive_mode'") 
 	&& strpos($apiSource, 'is the selected Net Bridge mode.') !== false,
 	'API diagnostics do not distinguish intentionally inactive Net Bridge modes.');
 
+// #376: an isolated service must not become an orphan from a generic card
+// removal, nor may a stale Settings form silently change its runtime identity.
+$iso = ['id'=>'zello','mode'=>'zello','node'=>'1001','cardType'=>'standard',
+    'backendMode'=>'managed','title'=>'Zello Bridge','clientSource'=>'auto',
+    'clientUrl'=>'','clientUsername'=>'','instance'=>'zello','zelloChannel'=>'fixture',
+    'zelloRuntimeProfile'=>'external-isolated-v1','zelloToAslGainDb'=>2.5,
+    'aslToZelloGainDb'=>-1.5,'setupPorts'=>['usrp_rx'=>63620,'usrp_tx'=>63621]];
+$lifecycle = ['available'=>true,'bridges'=>[]];
+$error = '';
+check(asrSettingsProtectIsolatedZello([$iso],[array_replace($iso,['title'=>'Renamed'])],$error),
+    'Isolated Zello display name change was rejected.');
+$postedIso=postedBridge(['bridgeId'=>['zello'],'bridgeMode'=>['zello'],'bridgeNode'=>['1001'],
+    'bridgeTitle'=>['Renamed'],'bridgeCardType'=>['standard'],'bridgeBackendMode'=>['managed'],
+    'bridgeInstance'=>['zello'],'bridgeGainInDb'=>['2.5'],'bridgeGainOutDb'=>['-1.5']],[$iso]);
+check(asrSettingsProtectIsolatedZello([$iso],[$postedIso],$error),
+    'Normal isolated Zello Settings save lost runtime identity: '.$error);
+
+foreach(['node'=>'1002','mode'=>'dmr','cardType'=>'net','backendMode'=>'display_only',
+    'zelloRuntimeProfile'=>'','zelloToAslGainDb'=>0,'aslToZelloGainDb'=>0,
+    'clientSource'=>'local_json','clientUrl'=>'/tmp/other.json','clientUsername'=>'other',
+    'zelloChannel'=>'other','instance'=>'other','setupPorts'=>['usrp_rx'=>63623,'usrp_tx'=>63624]] as $key=>$value) {
+    $error='';
+    check(!asrSettingsProtectIsolatedZello([$iso],[array_replace($iso,[$key=>$value])],$error),
+        "Isolated Zello runtime change accepted: $key.");
+    check(!asrSettingsValidateOwnedBridgeMutations([$iso],[array_replace($iso,[$key=>$value])],
+        ['zello'],$lifecycle,$error),"Isolated Zello form change accepted: $key.");
+}
+check(!asrSettingsProtectIsolatedZello([$iso],[],$error),'Stale form could remove isolated bridge.');
+check(!asrSettingsProtectIsolatedZello([$iso],[$iso,$iso],$error),'Duplicate isolated bridge accepted.');
+check(asrSettingsValidateDeletionPlan([$iso],[],'[{"bridgeId":"zello","owned":false}]',$lifecycle,$error)===null,
+    'Generic deletion could orphan isolated service.');
+ob_start();
+asrSettingsBridgePanel($iso,[],[],$lifecycle);
+$markup=(string)ob_get_clean();
+check(!str_contains($markup,'class="asr-bridge-delete"')
+    && str_contains($markup,'name="bridgeGainInDb[]" type="number" readonly')
+    && str_contains($markup,'name="bridgeNode[]" readonly')
+    && str_contains($markup,'runtime changes and removal are unavailable'),
+    'Isolated Zello Settings did not explain its temporary lifecycle restrictions.');
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06'] as $version) {
+    $source=file_get_contents($root.'/compat/allscan-'.$version.'/asr-settings/settings-controller.php');
+    check(str_contains($source,'function asrSettingsProtectIsolatedZello(')
+        && str_contains($source,"asrSettingsProtectIsolatedZello(\$current['bridges']")
+        && str_contains($source,'asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, $error)'),
+        "$version missing isolated Zello save guard.");
+}
+
 echo "ASR bridge Settings self-test passed\n";
