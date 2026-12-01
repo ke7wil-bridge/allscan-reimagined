@@ -28,3 +28,9 @@ Accepted baseline: `d82b6c00a2688f0c86f82ad37b4e36a53663d660`, reviewed live on 
 - Qualification: 14 touch scenarios across standard and ST:ASL; 10 mobile/desktop sort smoke scenarios across five theme/mode combinations; prior eight functional command scenarios and four source-level regressions passed. MasterHub reviewed and accepted by owner; ASRPlus was not modified. Retain the targeted browser regressions. Live command/audio qualification is separate.
 
 ASRPlus parity work is a separate task and must not alter this accepted standard ASR baseline or introduce private ASRPlus source into the public repo.
+
+## #384 — Six Talker cards (owner approved December 1, 2026)
+
+Accepted frontend: `4dd9e05d67e508305d476a753e33ba1ee0687316` (qualification follow-up `f4de09d`), deployed on MasterHub and visually accepted by the owner. Preserve one Current Talker plus five Last Talkers, including empty placeholders, six equal-width cards in wide desktop and accepted tablet layouts, and two balanced rows of three in compact/phone layouts. All themes, including ST:ASL, must support six cards; theme-specific refinements may not change the agreed geometry without approval. Preserve current incoming identity, relay-echo suppression, history ordering/deduplication, and real event times and durations. Do not invent historical events to fill empty cards.
+
+All 45 layout/history assertions passed; the bounded 10-scenario rerun exited successfully. Matrix and ST:ASL mobile/desktop sort recheck passed after an earlier timeout; standard dark/light and Deep Ocean sort scenarios passed in the original run. Frontend manifest and HTTP hashes verified on MasterHub. Backend producer retention changes remain source-only pending normal release qualification; no radio service restart or ASRPlus change occurred in this frontend review deployment.
