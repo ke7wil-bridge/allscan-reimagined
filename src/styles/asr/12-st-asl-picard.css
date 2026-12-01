@@ -54,6 +54,8 @@ html[data-asr-theme="lcars-frame"] body { background: var(--picard-black); }
 
   html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-corner {
     background: var(--picard-rail);
+    /* Tighten the inner elbow instead of pushing the dashboard down. */
+    clip-path: path('M 0 100 L 50 100 L 50 30 C 50 19, 59 10, 76 10 L 1920 10 L 1920 0 L 55 0 C 20 0, 0 20, 0 55 L 0 100 Z');
   }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels { gap: 4px; }
 
@@ -391,6 +393,8 @@ html[data-asr-theme="lcars-frame"] .asr-update-view-tabs button:not([aria-select
    the standard responsive geometry, and the four-menu navigation model. */
 html[data-asr-theme="lcars-frame"] {
   --picard-header-height: 112px;
+  --picard-header-top: 5px;
+  --picard-header-end: calc(var(--picard-header-top) + var(--picard-header-height));
   --picard-left-inset: 60px;
   --picard-right-inset: 24px;
   --picard-bottom-height: 20px;
@@ -420,10 +424,11 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
 
 @media (min-width: 1200px) {
   html[data-asr-theme="lcars-frame"] .allscan-lcars-arm {
-    top: var(--picard-header-height);
-    height: calc(100vh - var(--picard-header-height));
+    top: var(--picard-header-end);
+    height: calc(100vh - var(--picard-header-end));
   }
   html[data-asr-theme="lcars-frame"] .allscan-header {
+    top: var(--picard-header-top);
     left: var(--picard-left-inset);
     width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
     height: var(--picard-header-height);
@@ -432,7 +437,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     grid-template-columns: 300px minmax(0,1fr) 290px;
     padding: 0;
   }
-  html[data-asr-theme="lcars-frame"] .allscan-header::before { height: var(--picard-header-height); }
+  html[data-asr-theme="lcars-frame"] .allscan-header::before { height: var(--picard-header-end); }
   html[data-asr-theme="lcars-frame"] .allscan-brand {
     width: 300px;
     min-height: 88px;
@@ -492,7 +497,9 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
   }
   html[data-asr-theme="lcars-frame"] .allscan-app main {
     width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
-    margin: var(--picard-header-height) var(--picard-right-inset) 0 var(--picard-left-inset);
+    margin: var(--picard-header-end) var(--picard-right-inset) 0 var(--picard-left-inset);
+    /* Keep the square first module clear of the fixed rail’s inner elbow. */
+    padding-top: 24px;
   }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section) {
     width: min(1452px,100%) !important;
@@ -533,7 +540,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
   html[data-asr-theme="lcars-frame"] .allscan-lcars-arm {
     display: block;
     position: fixed;
-    inset: var(--picard-header-height) auto 0 0;
+    inset: var(--picard-header-end) auto 0 0;
     width: 100vw;
     z-index: 10;
     pointer-events: none;
@@ -543,7 +550,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     inset: 0 0 auto;
     height: 74px;
     background: var(--picard-rail);
-    clip-path: path('M 0 74 L 36 74 L 36 50 C 36 20, 52 8, 82 8 L 1920 8 L 1920 0 L 40 0 C 15 0, 0 15, 0 40 L 0 74 Z');
+    clip-path: path('M 0 74 L 36 74 L 36 25 C 36 15, 44 8, 60 8 L 1920 8 L 1920 0 L 40 0 C 15 0, 0 15, 0 40 L 0 74 Z');
   }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels {
     display: flex;
@@ -571,7 +578,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
   }
   html[data-asr-theme="lcars-frame"] .allscan-header {
     position: fixed;
-    inset: 0 0 auto;
+    inset: var(--picard-header-top) 0 auto;
     z-index: 20;
     height: var(--picard-header-height);
     min-height: var(--picard-header-height);
@@ -640,8 +647,9 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     box-sizing: border-box;
     width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
     max-width: none;
-    margin: var(--picard-header-height) var(--picard-right-inset) 0 var(--picard-left-inset);
-    padding: 12px 0 0;
+    margin: var(--picard-header-end) var(--picard-right-inset) 0 var(--picard-left-inset);
+    /* The compact elbow has a smaller radius but still needs clearance. */
+    padding: 22px 0 0;
   }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section,.allscan-bridge-section) {
     width: 100% !important;
