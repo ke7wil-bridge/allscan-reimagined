@@ -1,0 +1,173 @@
+/* ST:ASL Picard-era visual layer. Theme-only; keep shared dashboard geometry
+   and #384 command behavior in their owning stylesheets. */
+html[data-asr-theme="lcars-frame"] {
+  --picard-black: #000;
+  --picard-surface: #1e222a;
+  --picard-slate: #303646;
+  --picard-rail: #51566b;
+  --picard-muted: #aeb5c7;
+  --picard-text: #f1f2f5;
+  --picard-coral: #ff977c;
+  --picard-orange: #ff6655;
+  --picard-cyan: #3dbfe6;
+  --picard-blue: #35a3c7;
+  --picard-deep-blue: #1b3a50;
+  /* Legacy palette aliases keep existing controls and state logic intact. */
+  --lcars-tan: var(--picard-coral);
+  --lcars-gold: var(--picard-orange);
+  --lcars-cream: #d0d3dd;
+  --lcars-blue: var(--picard-cyan);
+  --lcars-brown: #9298ad;
+  --theme-bg: var(--picard-black);
+  --theme-panel: var(--picard-surface);
+  --theme-panel-solid: var(--picard-black);
+  --theme-panel-2: var(--picard-slate);
+  --theme-control: var(--picard-surface);
+  --theme-border: #51566b;
+  --theme-border-strong: var(--picard-cyan);
+  --theme-text: var(--picard-text);
+  --theme-muted: var(--picard-muted);
+  --theme-accent: var(--picard-cyan);
+  --theme-hover: #25475b;
+  --picard-band: linear-gradient(90deg, var(--picard-slate) 0 65%,
+    #000 65% 65.5%, var(--picard-rail) 65.5% 80%,
+    #000 80% 80.5%, var(--picard-blue) 80.5% 90%,
+    #000 90% 90.5%, var(--picard-coral) 90.5% 100%);
+  --picard-bottom-band: linear-gradient(90deg, var(--picard-rail) 0 20%,
+    #000 20% 20.5%, var(--picard-slate) 20.5% 80%,
+    #000 80% 80.5%, var(--picard-blue) 80.5% 90%,
+    #000 90% 90.5%, var(--picard-coral) 90.5% 100%);
+  --lcars-talkers-top-band: var(--picard-band);
+  --lcars-talkers-bottom-band: var(--picard-bottom-band);
+  --lcars-favorites-top-band: var(--picard-band);
+  --lcars-favorites-bottom-band: var(--picard-bottom-band);
+  --lcars-node-controls-top-band: var(--picard-band);
+  --lcars-node-controls-bottom-band: var(--picard-bottom-band);
+  background: var(--picard-black);
+}
+
+html[data-asr-theme="lcars-frame"] body { background: var(--picard-black); }
+
+@media (min-width: 1200px) {
+  html[data-asr-theme="lcars-frame"] .allscan-header,
+  html[data-asr-theme="lcars-frame"] .allscan-header::before {
+    background: var(--picard-black);
+  }
+
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-corner {
+    background: var(--picard-rail);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels { gap: 4px; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(n) {
+    background: var(--picard-rail);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(3),
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(8) {
+    background: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(4),
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(9) {
+    background: var(--picard-coral);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment::after { color: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:is(:nth-child(3), :nth-child(4), :nth-child(8), :nth-child(9))::after { color: #000; }
+
+  html[data-asr-theme="lcars-frame"] .allscan-brand { background: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-brand::after { background: #000; }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center {
+    border-top-color: var(--picard-rail);
+    border-bottom-color: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-title { color: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before,
+  html[data-asr-theme="lcars-frame"] .allscan-access-numbers { color: var(--picard-coral); }
+
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-resources { background: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-admin { background: #d0d3dd; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-theme { background: var(--picard-cyan); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-aux { background: var(--picard-rail); color: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button { border-radius: 5px; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:focus-visible {
+    outline: 2px solid var(--picard-text);
+    outline-offset: 2px;
+  }
+
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title {
+    background: var(--picard-band) !important;
+    color: var(--picard-text) !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module .allscan-module-drag-handle {
+    color: var(--picard-text) !important;
+  }
+  /* Bridge secondary status is right-aligned: keep its own legible surface. */
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section > .allscan-section-subtitle {
+    background: var(--picard-slate);
+    color: var(--picard-text);
+    padding-inline: 8px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-section .allscan-status-shell::after,
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section .allscan-bridge-grid::after {
+    background: var(--picard-bottom-band);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-status-shell thead tr {
+    background: var(--picard-slate) !important;
+    color: var(--picard-text) !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-sort-badge {
+    background: var(--picard-slate);
+    border-color: var(--picard-muted);
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-sort-icon { stroke: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel,
+  html[data-asr-theme="lcars-frame"] .allscan-submenu {
+    background: var(--picard-black);
+    border-color: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-submenu a,
+  html[data-asr-theme="lcars-frame"] .allscan-submenu button { color: var(--picard-cyan); }
+  html[data-asr-theme="lcars-frame"] .allscan-favs-button { background: var(--picard-cyan); }
+
+  /* A sixth card uses the same frame; do not change the existing five-card
+     geometry before the coordinated card-count change lands. */
+  html[data-asr-theme="lcars-frame"] .allscan-talker-cards:has(> .allscan-talker-card:nth-child(6)) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-talker-cards:has(> .allscan-talker-card:nth-child(6)) > .allscan-talker-card {
+    min-width: 0;
+    grid-column: auto;
+  }
+}
+
+html[data-asr-theme="lcars-frame"] .allscan-talker-card {
+  background: var(--picard-black);
+  color: var(--picard-text);
+  border-color: var(--picard-rail);
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card:nth-child(6) {
+  --lcars-talker-card-color: var(--picard-blue);
+  --lcars-talker-edge: var(--picard-blue);
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card-title {
+  background: var(--picard-surface) !important;
+  color: var(--picard-text) !important;
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card:not(.is-current) .allscan-talker-callsign,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-source,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-duration,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-duration strong {
+  color: var(--picard-text);
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-location,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card.is-empty .allscan-talker-source {
+  color: var(--picard-muted);
+}
+html[data-asr-theme="lcars-frame"] .allscan-bridge-card {
+  --lcars-card-accent: var(--picard-rail);
+  --lcars-card-head: var(--picard-slate);
+}
+html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title,
+html[data-asr-theme="lcars-frame"] .allscan-bridge-client-user,
+html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
+  color: var(--picard-text);
+}
