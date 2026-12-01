@@ -22,9 +22,9 @@ try {
     await page.addInitScript(({theme,mode,version})=>{
       localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
       localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
-      const Native=window.EventSource
-      window.EventSource=class extends Native {
-        constructor(...args){super(...args);if(String(args[0]).includes('astapi/server.php'))window.__source=this}
+      window.EventSource=class extends EventTarget {
+        constructor(url){super();this.url=url;this.readyState=1; if(String(url).includes('astapi/server.php'))window.__source=this}
+        close(){this.readyState=2}
       }
     },{theme,mode,version})
     let readOnly=false
@@ -70,8 +70,13 @@ try {
         assert.ok(geometry.scroll<=geometry.wrapper+1&&geometry.overflow.length===0,theme+' '+width+' '+JSON.stringify(geometry))
         assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times'])
         const target=table.locator('tr').filter({has:page.getByText('1234567',{exact:true})})
-        assert.ok((await target.innerText()).includes('Received'))
-        assert.ok((await target.innerText()).includes('Connected'))
+        assert.ok((await target.textContent()).includes('Received'))
+        assert.ok((await target.textContent()).includes('Connected'))
+        const cells=await target.locator('td').allTextContents()
+        assert.match(cells[0],/1234567.*Transceive.*IN/)
+        assert.match(cells[1],/LONGCALLSIGN.*Arizona, United States/)
+        assert.match(cells[2],/00:00:01.*123:45:01/)
+        assert.equal(await table.locator('tbody tr').filter({has:page.locator('.allscan-compact-times')}).count(),12)
         assert.equal(await target.getByRole('button',{name:'Manage connection 1234567'}).count(),1)
         assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),0)
         await target.getByRole('button',{name:'Manage connection 1234567'}).click()

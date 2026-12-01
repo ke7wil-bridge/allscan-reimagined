@@ -4017,7 +4017,8 @@ function App({ config }: { config: RuntimeConfig }) {
             </h2>
             {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
 
-            {compactConnections ? <div className="allscan-mobile-connection-toolbar">
+            <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
+              {compactConnections ? <div className="allscan-mobile-connection-toolbar">
                 <label className="allscan-mobile-connection-sort">
                   <span>Sort</span>
                   <select aria-label="Sort connections" value={connectionSort.key + ':' + connectionSort.direction}
@@ -4033,8 +4034,6 @@ function App({ config }: { config: RuntimeConfig }) {
                   </select>
                 </label>
             </div> : null}
-
-            <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
               <div className="allscan-status-table-wrap">
                 <table className={`allscan-connection-table w-full border-collapse text-center${compactConnections ? ' allscan-connection-table-compact' : ''}`}>
                   <thead>
@@ -4134,7 +4133,7 @@ function App({ config }: { config: RuntimeConfig }) {
                                       }}>⋮</button>
                                   ) : null}
                                 </div>
-                                {compactConnections ? <div className="allscan-compact-node-meta">{row.mode}<br />{row.direction}</div> : null}
+                                {compactConnections ? <div className="allscan-compact-node-meta"><span>{row.mode || '—'}</span><span>{row.direction || '—'}</span></div> : null}
                               </td>
                               <td className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
                                 {canViewNetworkMap ? (
@@ -4149,8 +4148,8 @@ function App({ config }: { config: RuntimeConfig }) {
                               </td>
                               {compactConnections ? <>
                                 <td className="allscan-compact-times">
-                                  <div><small>Received</small><span>{row.received}</span></div>
-                                  <div><small>Connected</small><span>{row.connected}</span></div>
+                                  <div><small><span className="allscan-time-full">Received</span><span className="allscan-time-short" aria-hidden="true">RX’d</span></small><span>{row.received || '—'}</span></div>
+                                  <div><small><span className="allscan-time-full">Connected</span><span className="allscan-time-short" aria-hidden="true">Conn</span></small><span>{row.connected || '—'}</span></div>
                                 </td>
                               </> : <>
                               <td className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
