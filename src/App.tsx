@@ -719,6 +719,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [openSubmenu, setOpenSubmenu] = useState<HeaderMenuKey | null>(null)
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => readThemeSettings())
   const [desktopThemeViewport, setDesktopThemeViewport] = useState(() => isDesktopThemeViewport())
+  const [compactConnections, setCompactConnections] = useState(() => window.matchMedia('(max-width: 700px)').matches)
   const [nodeValue, setNodeValue] = useState('')
   const [actionValue, setActionValue] = useState<NodeControlAction>(readActionPreference)
   const [permanent, setPermanent] = useState(readPermanentPreference)
@@ -1339,7 +1340,10 @@ function App({ config }: { config: RuntimeConfig }) {
   }, [themeSettings])
 
   useEffect(() => {
-    const handleResize = () => setDesktopThemeViewport(isDesktopThemeViewport())
+    const handleResize = () => {
+      setDesktopThemeViewport(isDesktopThemeViewport())
+      setCompactConnections(window.matchMedia('(max-width: 700px)').matches)
+    }
     handleResize()
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
@@ -3101,6 +3105,55 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
+  const connectionEntryControls = <>
+                <div className="allscan-node-field">
+                  <label className="allscan-control-label" htmlFor="allscan-node-box">Node#</label>
+                  <input
+                    id="allscan-node-box"
+                    ref={nodeInputRef}
+                    value={nodeValue}
+                    onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.repeat || event.nativeEvent.isComposing) return
+                      event.preventDefault()
+                      if (busy || !authStatus.canModify) return
+                      toggleNodeConnectionFromInput()
+                    }}
+                    maxLength={7}
+                    className="allscan-node-input"
+                    disabled={!authStatus.canModify}
+                  />
+                </div>
+                <button
+                  className="allscan-action-button allscan-connect-button"
+                  disabled={busy || !authStatus.canModify}
+                  onClick={() => void runCommand('connect')}
+                >
+                  Connect
+                </button>
+                <button
+                  className="allscan-action-button allscan-disconnect-button"
+                  disabled={busy || !authStatus.canModify}
+                  onClick={() => void runCommand('disconnect')}
+                >
+                  Disconnect
+                </button>
+  </>
+  const permanentConnectionControl = <label className="inline-flex items-center gap-[5px]">
+                  <input
+                    type="checkbox"
+                    className="allscan-checkbox"
+                    checked={permanent}
+                    onChange={(event) => {
+                      const checked = event.target.checked
+                      setPermanent(checked)
+                      writePermanentPreference(checked)
+                    }}
+                    disabled={!authStatus.canModify}
+                  />
+                  Permanent
+                </label>
+
   const favoritesPanel = favoritesOpen ? (
     <section
       id="allscan-favorites-panel"
@@ -3776,40 +3829,9 @@ function App({ config }: { config: RuntimeConfig }) {
             </h2>
 
             <div className={`allscan-controls-shell mx-auto rounded-[8px]${messagesOpen ? ' allscan-controls-shell-messages-open' : ''}`}>
-              <div className="allscan-controls-row flex flex-wrap items-center justify-center">
-                <div className="allscan-node-field">
-                  <label className="allscan-control-label" htmlFor="allscan-node-box">Node#</label>
-                  <input
-                    id="allscan-node-box"
-                    ref={nodeInputRef}
-                    value={nodeValue}
-                    onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter' || event.repeat || event.nativeEvent.isComposing) return
-                      event.preventDefault()
-                      if (busy || !authStatus.canModify) return
-                      toggleNodeConnectionFromInput()
-                    }}
-                    maxLength={7}
-                    className="allscan-node-input"
-                    disabled={!authStatus.canModify}
-                  />
-                </div>
-                <button
-                  className="allscan-action-button allscan-connect-button"
-                  disabled={busy || !authStatus.canModify}
-                  onClick={() => void runCommand('connect')}
-                >
-                  Connect
-                </button>
-                <button
-                  className="allscan-action-button allscan-disconnect-button"
-                  disabled={busy || !authStatus.canModify}
-                  onClick={() => void runCommand('disconnect')}
-                >
-                  Disconnect
-                </button>
-              </div>
+              {!compactConnections ? <div className="allscan-controls-row flex flex-wrap items-center justify-center">
+                  {connectionEntryControls}
+              </div> : null}
 
               <div className="allscan-controls-lower-row">
                 <div className="allscan-controls-action-group">
@@ -3859,20 +3881,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   />
                   Disc. before Connect
                 </label>
-                <label className="inline-flex items-center gap-[5px]">
-                  <input
-                    type="checkbox"
-                    className="allscan-checkbox"
-                    checked={permanent}
-                    onChange={(event) => {
-                      const checked = event.target.checked
-                      setPermanent(checked)
-                      writePermanentPreference(checked)
-                    }}
-                    disabled={!authStatus.canModify}
-                  />
-                  Permanent
-                </label>
+                {!compactConnections ? permanentConnectionControl : null}
                 <label className="inline-flex items-center gap-[5px]">
                   <input type="checkbox" className="allscan-checkbox" checked={talkersOpen} onChange={(event) => setTalkersOpen(event.target.checked)} aria-label="Show Talker Cards" />
                   Talkers
@@ -4013,12 +4022,33 @@ function App({ config }: { config: RuntimeConfig }) {
             </h2>
             {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
 
+            {compactConnections ? <div className="allscan-mobile-connection-toolbar">
+              <div className="allscan-mobile-connection-entry">{connectionEntryControls}</div>
+              <div className="allscan-mobile-connection-options">
+                {permanentConnectionControl}
+                <label className="allscan-mobile-connection-sort">
+                  <span>Sort</span>
+                  <select aria-label="Sort connections" value={connectionSort.key + ':' + connectionSort.direction}
+                    onChange={(event) => {
+                      const [key, direction] = event.target.value.split(':') as [ConnectionSortKey, SortDirection]
+                      setConnectionSort({ key, direction })
+                    }}>
+                    {connectionColumns.flatMap((column) => (['asc', 'desc'] as const).map((direction) =>
+                      <option key={column.key + ':' + direction} value={column.key + ':' + direction}>
+                        {column.label} {direction === 'asc' ? '↑' : '↓'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div> : null}
+
             <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
               <div className="allscan-status-table-wrap">
-                <table className="allscan-connection-table w-full border-collapse text-center">
+                <table className={`allscan-connection-table w-full border-collapse text-center${compactConnections ? ' allscan-connection-table-compact' : ''}`}>
                   <thead>
                     <tr className="bg-[rgba(255,255,255,.06)] text-[#edf4f8]">
-                      {connectionColumns.map((column) => (
+                      {compactConnections ? ['Node', 'Node Info', 'Times', 'Actions'].map((label) => <th key={label} scope="col">{label}</th>) : connectionColumns.map((column) => (
                         <th
                           key={column.key}
                           aria-sort={connectionSort.key === column.key ? (connectionSort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
@@ -4062,13 +4092,16 @@ function App({ config }: { config: RuntimeConfig }) {
                         ? localRowStyles[row.state as keyof typeof localRowStyles]
                         : undefined
 
+                      const canManageRow = authStatus.isAdmin && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node)
+                        && isBannableConnection(row) && !isProtectedBanConnection(row)
+
                       return (
                         <tr
                           key={`${row.bridgeId || row.node}-${row.direction}-${row.mode}-${row.sourceIndex ?? 'local'}`}
                           className={`allscan-connection-row allscan-connection-row-${isLocalRow ? 'local' : displayState} border-b border-[rgba(255,255,255,.12)] text-[14px] leading-[19px] ${isLocalRow ? '' : rowClasses[displayState]}`}
                         >
                           {row.state === 'message' ? (
-                            <td colSpan={6} className="px-4 py-[5px]">
+                            <td colSpan={compactConnections ? 4 : 6} className="px-4 py-[5px]">
                               {row.info}
                             </td>
                           ) : isLocalRow ? (
@@ -4079,7 +4112,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               <td style={localStyle} className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
                                 {row.info}
                               </td>
-                              <td style={localStyle} colSpan={4} className="px-4 py-[5px]">
+                              <td style={localStyle} colSpan={compactConnections ? 2 : 4} className="px-4 py-[5px]">
                                 {row.received}
                               </td>
                             </>
@@ -4096,8 +4129,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               >
                                 <div className="allscan-connection-node-cell">
                                   <span>{row.node}</span>
-                                  {authStatus.isAdmin && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node)
-                                    && isBannableConnection(row) && !isProtectedBanConnection(row) ? (
+                                  {!compactConnections && canManageRow ? (
                                     <button type="button" className="allscan-connection-more" aria-label={`Manage connection ${row.node}`}
                                       title={`Manage connection ${row.node}`}
                                       aria-expanded={rowActions?.row === row}
@@ -4111,6 +4143,7 @@ function App({ config }: { config: RuntimeConfig }) {
                                       }}>⋮</button>
                                   ) : null}
                                 </div>
+                                {compactConnections ? <div className="allscan-compact-node-meta">{row.mode}<br />{row.direction}</div> : null}
                               </td>
                               <td className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
                                 {canViewNetworkMap ? (
@@ -4123,6 +4156,24 @@ function App({ config }: { config: RuntimeConfig }) {
                                   >{displayName || `View network map for ${row.node}`}</a>
                                 ) : displayName}
                               </td>
+                              {compactConnections ? <>
+                                <td className="allscan-compact-times">
+                                  <div><small>Received</small><span>{row.received}</span></div>
+                                  <div><small>Connected</small><span>{row.connected}</span></div>
+                                </td>
+                                <td className="allscan-compact-actions">
+                                  {canManageRow ? <>
+                                    {/^[0-9]{3,10}$/.test(row.node) ? (
+                                      <button type="button" className="allscan-action-button allscan-disconnect-button" disabled={busy || !authStatus.canModify}
+                                        aria-label={'Disconnect ' + row.node} onClick={() => void runCommandForNode('disconnect', row.node)}>Disc</button>
+                                    ) : (
+                                      <button type="button" className="allscan-action-button" disabled={!authStatus.canModify}
+                                        aria-label={'Drop Client ' + row.node} onClick={() => { setDropClientOpen(true); void loadDropClients() }}>Drop</button>
+                                    )}
+                                    <button type="button" className="allscan-action-button allscan-compact-ban" aria-label={'Ban ' + row.node} onClick={() => openParticipantBan(row)}>Ban</button>
+                                  </> : <span aria-label="No connection actions">—</span>}
+                                </td>
+                              </> : <>
                               <td className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
                                 {row.received}
                               </td>
@@ -4135,6 +4186,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               <td className="px-4 py-[5px]">
                                 <span className="allscan-connection-mode">{row.mode}</span>
                               </td>
+                              </>}
                             </>
                           )}
                         </tr>
@@ -4142,7 +4194,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     })}
                     {connectionTotal.total > 0 ? (
                       <tr className="allscan-status-count-row border-b border-[rgba(255,255,255,.12)] text-[14px] leading-[19px] text-[#edf4f8]">
-                        <td colSpan={6} className="px-4 py-[5px]">
+                        <td colSpan={compactConnections ? 4 : 6} className="px-4 py-[5px]">
                           {connectionTotal.total} total linked ({connectionTotal.parts.join(', ')})
                         </td>
                       </tr>

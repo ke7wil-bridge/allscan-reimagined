@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { mkdirSync, readFileSync } from 'node:fs'
+const listener = createServer()
+await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
+const port=listener.address().port
+await new Promise(resolve=>listener.close(resolve))
+const url='http://127.0.0.1:'+port+'/asr/'
+const vite=spawn('./node_modules/.bin/vite',['--host','127.0.0.1','--port',String(port),'--strictPort'],{env:{...process.env,ASR_MOCK:'1'},stdio:'ignore'})
+const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
+const evidence=process.env.ASR_EVIDENCE_DIR
+if(evidence) mkdirSync(evidence,{recursive:true})
+let browser
+try {
+  for(let i=0;i<100;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)break}catch{} await new Promise(r=>setTimeout(r,100))}
+  browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
+  for(const [theme,mode] of [['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]){
+    const page=await browser.newPage({viewport:{width:390,height:844}})
+    await page.addInitScript(({theme,mode,version})=>{
+      localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
+      localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
+      const Native=window.EventSource
+      window.EventSource=class extends Native {
+        constructor(...args){super(...args);if(String(args[0]).includes('astapi/server.php'))window.__source=this}
+      }
+    },{theme,mode,version})
+    let readOnly=false
+    await page.route('**/asr-api.php?*',async route=>{
+      if(readOnly&&new URL(route.request().url()).searchParams.get('action')==='auth-status')
+        return route.fulfill({json:{ok:true,loggedIn:true,username:'reader',permission:1,publicPermission:0,canRead:true,canModify:false,canWrite:false,isAdmin:false}})
+      return route.continue()
+    })
+    const table=page.locator('.allscan-connection-table')
+    const toolbar=page.locator('.allscan-mobile-connection-toolbar')
+    const input=page.locator('#allscan-node-box')
+    const sort=page.getByLabel('Sort connections')
+    const feed=async (epoch,count=12)=>page.evaluate(({epoch,count})=>{
+      const rows=Array.from({length:count},(_,i)=>({node:i===0?'1234567':String(200000+i),info:i===0?'LONGCALLSIGN ExtraordinarilyLongUnbrokenStationDescription — Long location name, Arizona, United States':'Station '+i,keyed:i===0&&epoch%2?'yes':'no',mode:'T',direction:i%2?'OUT':'IN',elapsed:'123:45:'+String(epoch).padStart(2,'0'),last_keyed:'00:00:'+String(epoch).padStart(2,'0'),lnodes:[]}))
+      window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:count,lnodes:rows.map(r=>r.node)},...rows]}})}))
+    },{epoch,count})
+    for(const width of [320,360,390,412,430,768,1024,1440]){
+      await page.setViewportSize({width,height:844})
+      await page.goto(url,{waitUntil:'domcontentloaded'})
+      await table.waitFor()
+      await page.waitForFunction(()=>!!window.__source && !document.querySelector('#allscan-node-box')?.disabled)
+      await feed(1)
+      await table.getByText('1234567',{exact:true}).waitFor()
+      const compact=width<=700
+      assert.equal(await table.locator('thead th').count(),compact?4:6)
+      assert.equal(await toolbar.count(),compact?1:0)
+      const geometry=await table.evaluate(t=>{
+        const outer=t.closest('.allscan-status-table-wrap'), r=t.getBoundingClientRect()
+        const cells=[...t.querySelectorAll('th,td')].filter(e=>e.getBoundingClientRect().width>0)
+        return {table:r.width,wrapper:outer.clientWidth,scroll:outer.scrollWidth,viewport:innerWidth,doc:document.documentElement.scrollWidth,
+          overflow:cells.filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>({text:e.textContent.slice(0,45),scroll:e.scrollWidth,width:e.clientWidth}))}
+      })
+      if(compact){
+        assert.ok(geometry.scroll<=geometry.wrapper+1&&geometry.overflow.length===0,theme+' '+width+' '+JSON.stringify(geometry))
+        assert.deepEqual(await table.locator('thead th').allTextContents(),['Node','Node Info','Times','Actions'])
+        const target=table.locator('tr').filter({has:page.getByText('1234567',{exact:true})})
+        assert.ok((await target.innerText()).includes('Received'))
+        assert.ok((await target.innerText()).includes('Connected'))
+        assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),1)
+        assert.equal(await target.getByRole('button',{name:'Ban 1234567'}).count(),1)
+        assert.equal(await sort.locator('option').count(),12)
+        for(const option of await sort.locator('option').evaluateAll(options=>options.map(o=>o.value))) {
+          await sort.selectOption(option)
+          assert.equal(await sort.inputValue(),option)
+        }
+        await sort.selectOption('node:desc')
+        await input.fill('55553')
+        await input.focus()
+        const original=await input.elementHandle()
+        for(let epoch=2;epoch<=5;epoch++){await feed(epoch);await page.waitForTimeout(90)}
+        assert.equal(await input.inputValue(),'55553')
+        assert.equal(await sort.inputValue(),'node:desc')
+        assert.equal(await original.evaluate(el=>document.activeElement===el),true)
+        await sort.focus()
+        const y=await page.evaluate(()=>scrollY)
+        await feed(6)
+        await page.waitForTimeout(100)
+        assert.equal(await sort.evaluate(el=>document.activeElement===el),true)
+        assert.equal(await page.evaluate(()=>scrollY),y)
+        if(evidence&&width===390)await page.locator('[data-dashboard-module="connections"]').screenshot({path:evidence+'/'+theme+'-'+mode+'-390.png'})
+      }
+      console.log(theme,mode,width,'PASS')
+    }
+    await page.setViewportSize({width:390,height:844})
+    readOnly=true
+    await page.reload({waitUntil:'domcontentloaded'})
+    await table.waitFor()
+    await page.waitForFunction(()=>!!window.__source && !!document.querySelector('#allscan-node-box')?.disabled)
+    await feed(1)
+    await table.getByText('1234567',{exact:true}).waitFor()
+    assert.equal(await table.locator('.allscan-compact-actions button').count(),0)
+    await feed(2,0)
+    await page.waitForFunction(()=>!document.querySelector('.allscan-connection-table')?.textContent.includes('1234567'))
+    await page.close()
+  }
+  console.log('Responsive connection table #384 PASS')
+} finally {await browser?.close();vite.kill()}
