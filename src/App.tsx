@@ -4066,7 +4066,8 @@ function App({ config }: { config: RuntimeConfig }) {
             </h2>
             {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
 
-            <div className="allscan-status-shell allscan-integrated-connection-shell rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
+            <div className="allscan-connection-controls">
+              <div className="allscan-connection-control-layout">
               <form className="allscan-connection-command-bar" aria-label="Connection commands"
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -4126,6 +4127,9 @@ function App({ config }: { config: RuntimeConfig }) {
                   {nodeMessageRaw || nodeMessage || nodeMessageLatest}
                 </div>
               </details>
+              </div>
+            </div>
+            <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
               {compactConnections ? <div className="allscan-mobile-connection-toolbar">
                 <label className="allscan-mobile-connection-sort">
                   <span>Sort</span>

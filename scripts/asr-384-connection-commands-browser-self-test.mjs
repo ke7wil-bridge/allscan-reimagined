@@ -91,7 +91,16 @@ try {
         assert.ok(Math.abs(widths.messages-widths.top)<=3&&Math.abs(widths.messages-widths.bottom)<=3,'message bar should align with controls')
       }
 
-      assert.ok(await page.evaluate(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();return r('.allscan-connection-command-bar').bottom<=r('.allscan-connection-secondary-toolbar').top+1&&r('.allscan-connection-secondary-toolbar').bottom<=r('.allscan-connection-messages').top+1&&r('.allscan-connection-messages').bottom<=r('.allscan-status-table-wrap').top+1}))
+      const layout=await page.evaluate(()=>{
+        const r=s=>document.querySelector(s).getBoundingClientRect()
+        const frame=r('.allscan-connection-controls'), left=r('.allscan-connection-command-bar'), right=r('.allscan-connection-secondary-toolbar'), center=r('.allscan-connection-messages'), table=r('.allscan-status-shell')
+        const wide=frame.width>=1140
+        const ordered=wide ? left.right<=center.left+1&&center.right<=right.left+1&&Math.abs((left.top+left.bottom)-(center.top+center.bottom))<=4&&Math.abs((right.top+right.bottom)-(center.top+center.bottom))<=4 : left.bottom<=right.top+1&&right.bottom<=center.top+1
+        return {wide,ordered,contained:Math.abs(frame.left-table.left)<=2&&Math.abs(frame.right-table.right)<=2&&frame.bottom<=table.top+1,outside:!document.querySelector('.allscan-status-shell').contains(document.querySelector('.allscan-connection-controls')),frameWidth:frame.width}
+      })
+      assert.ok(layout.ordered&&layout.contained&&layout.outside,JSON.stringify(layout))
+      if(width===1440) assert.ok(layout.wide,'desktop must use a single toolbar row')
+      if(width<=768) assert.ok(!layout.wide,'mobile/tablet must retain stacked controls')
       await secondary.getByRole('button',{name:'Manage Kicks & Bans',exact:true}).click()
       await page.getByRole('dialog',{name:'Manage Kicks & Bans'}).waitFor()
       await page.getByRole('button',{name:'Named Client Channels',exact:true}).click()
@@ -117,6 +126,7 @@ try {
       await messages.locator('summary').click(); assert.equal(await messages.getAttribute('open'),'')
       assert.deepEqual(await tableGeometry(),beforeMessages,'opening message history moved the table')
       const history=messages.locator('.allscan-node-messages-body')
+      await history.scrollIntoViewIfNeeded()
       assert.ok(await history.evaluate(el=>{const r=el.getBoundingClientRect(),s=el.closest('details').getBoundingClientRect();return Math.abs(r.top-s.bottom)<=2 && document.elementFromPoint(r.left+r.width/2,r.top+8)?.closest('.allscan-node-messages-body')===el}),'history must overlay the table')
       await messages.locator('summary').click(); assert.equal(await messages.getAttribute('open'),null)
       assert.deepEqual(await tableGeometry(),beforeMessages,'closing message history moved the table')
