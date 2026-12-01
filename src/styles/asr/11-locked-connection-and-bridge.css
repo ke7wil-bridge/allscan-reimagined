@@ -692,8 +692,11 @@
   .allscan-compact-times small { font-size: 10px; font-weight: 500; white-space: nowrap; }
   .allscan-compact-times > div > span { font-size: 11px; font-weight: 700; text-align: right; }
   .allscan-time-short { display: none; }
+  .allscan-connection-table-compact tbody td:first-child { position: relative; }
+  .allscan-connection-table-compact .allscan-connection-node-cell { position: static; }
   .allscan-connection-table-compact .allscan-connection-more {
-    position: static; flex: 0 0 19px; width: 19px; height: 22px; margin: 0; font-size: 17px;
+    position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+    width: 18px; height: 28px; margin: 0; font-size: 17px;
   }
   .allscan-connection-table-compact .allscan-status-count-row td { text-align: center !important; }
 }

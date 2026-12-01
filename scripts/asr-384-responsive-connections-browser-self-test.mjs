@@ -79,6 +79,20 @@ try {
         assert.equal(await table.locator('tbody tr').filter({has:page.locator('.allscan-compact-times')}).count(),12)
         assert.equal(await target.getByRole('button',{name:'Manage connection 1234567'}).count(),1)
         assert.equal(await target.getByRole('button',{name:'Disconnect 1234567'}).count(),0)
+        const menuGeometry=await target.evaluate(row=>{
+          const cell=row.cells[0], button=cell.querySelector('.allscan-connection-more')
+          const label=cell.querySelector('.allscan-connection-node-cell > span')
+          const bounds=()=>[...row.cells].map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]})
+          const center=el=>{const r=el.getBoundingClientRect();return [(r.left+r.right)/2,(r.top+r.bottom)/2]}
+          const before=bounds(), labelBefore=center(label), cellCenter=center(cell), menuCenter=center(button)
+          button.style.display='none'
+          const after=bounds(), labelAfter=center(label)
+          button.style.removeProperty('display')
+          return {stable:JSON.stringify(before)===JSON.stringify(after)&&JSON.stringify(labelBefore)===JSON.stringify(labelAfter),
+            nodeCentered:Math.abs(labelBefore[0]-cellCenter[0])<=1,
+            menuCentered:Math.abs(menuCenter[1]-cellCenter[1])<=1}
+        })
+        assert.deepEqual(menuGeometry,{stable:true,nodeCentered:true,menuCentered:true})
         await target.getByRole('button',{name:'Manage connection 1234567'}).click()
         assert.equal(await page.getByRole('menuitem',{name:'Disconnect',exact:true}).count(),1)
         assert.equal(await page.getByRole('menuitem',{name:'Ban…',exact:true}).count(),1)
