@@ -26,3 +26,7 @@ The owner approved the updated regular ASR and ASRPlus ST:ASL visual previews. T
 - Menu dismissal clears submenu state. Keep menu permissions and all command semantics unchanged.
 
 Qualification: production builds and sixteen desktop resize/menu and simulated mobile checks passed on both the main-based candidate and an isolated integration of the approved #384 snapshot ee6f8f3 with main 20bfb78. Final integrated header typography and layout rechecked after restoring #384's shared stylesheets. Owner accepted synthetic-data screenshots at 1920, 1440 and 1024px. This does not authorize a live deployment or release publication; preserve the release gate and coordinate integration with #384.
+
+## Owner-approved Talkers elbow correction — December 1, 2026
+
+The decorative rail must not cover the first module's square title corner, including when notices are dismissed and the browser is zoomed. Preserve the outer curve and palette, tighten the inner curve and use 24px desktop / 22px compact dashboard top padding rather than the larger interim clearance. The owner approved the revised live MasterHub view. Scope: regular ASR CSS only; ASRPlus, radio services, command behavior and the existing release gates remain unchanged.

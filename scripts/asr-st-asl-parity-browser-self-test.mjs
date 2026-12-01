@@ -57,16 +57,25 @@ try {
       svg.append(path)
       document.body.append(svg)
       if (clip) path.setAttribute('d', clip[1])
-      const clear = [...document.querySelectorAll('.allscan-dashboard-module > .allscan-section-title')].every(e => {
+      const clear = () => [...document.querySelectorAll('.allscan-dashboard-module > .allscan-section-title')].every(e => {
         const r = box(e)
         if (r.top >= cornerBox.bottom) return true
         // The upper-left title corner must clear the decorative rail by 4px.
         return !path.isPointInFill(new DOMPoint(r.left - cornerBox.left - 4, r.top - cornerBox.top - 4))
       })
       const clipValid = !!clip && path.isPointInFill(new DOMPoint(20, 60))
+      const withNotices = clear()
+      // A dismissed notice must not conceal an elbow collision or excessive gap.
+      const notices = [...document.querySelectorAll('.allscan-update-notice,.allscan-tgif-notice')]
+      const oldStyles = notices.map(e => e.getAttribute('style'))
+      notices.forEach(e => e.style.setProperty('display','none','important'))
+      const withoutNotices = clear()
+      const firstTop = Math.min(...[...document.querySelectorAll('.allscan-dashboard-module > .allscan-section-title')].filter(e => e.getClientRects().length).map(e => box(e).top))
+      const topGap = firstTop - arm.top
+      notices.forEach((e,i) => oldStyles[i] === null ? e.removeAttribute('style') : e.setAttribute('style',oldStyles[i]))
       svg.remove()
       return {
-        elbowClear: clear && clipValid,
+        elbowClear: withNotices && withoutNotices && clipValid, topGap,
         theme: document.documentElement.dataset.asrTheme,
         overflow: document.documentElement.scrollWidth - innerWidth,
         headerHeight: header.height, armVisible: arm.width > 0,
@@ -86,7 +95,7 @@ try {
     assert.equal(metrics.buttons, width >= 851 ? 4 : 0)
     if (width >= 851) {
       assert.equal(metrics.headerHeight, 112)
-      assert.ok(metrics.elbowClear, JSON.stringify({width, metrics}))
+      assert.ok(metrics.elbowClear && metrics.topGap <= (width >= 1200 ? 25 : 44), JSON.stringify({width, metrics}))
       assert.ok(metrics.frameAligned && metrics.headerContained && metrics.numbersVisible)
       assert.equal(metrics.headerNumbers, 'rgb(53, 163, 199)')
       const access = await page.locator('.allscan-menu-slot').evaluate(e=>{
