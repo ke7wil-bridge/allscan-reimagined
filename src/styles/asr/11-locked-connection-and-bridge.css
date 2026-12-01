@@ -800,7 +800,7 @@
   }
 }
 
-/* #384: compact, theme-aware commands below Connection Status heading. */
+/* #384: compact, theme-aware commands below Command Center heading. */
 .allscan-connection-command-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 4px 9px; padding: 3px 6px 1px;
@@ -921,11 +921,11 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
 .allscan-connection-action-menu:has([aria-expanded="true"]) { z-index: 310; }
 .allscan-connection-command-entry .allscan-connection-action-trigger {
   display: inline-flex; align-items: center; justify-content: space-between;
-  gap: 3px; width: 83px !important; min-width: 83px !important;
-  max-width: 83px !important; padding: 2px 4px !important;
-  white-space: nowrap; font-weight: 400;
+  gap: 1px; width: 83px !important; min-width: 83px !important;
+  max-width: 83px !important; padding: 2px 1px !important;
+  white-space: nowrap; font-weight: 900;
 }
-.allscan-connection-action-trigger svg { width: 12px; height: 12px; flex: 0 0 12px; }
+.allscan-connection-action-trigger svg { width: 10px; height: 10px; flex: 0 0 10px; }
 .allscan-connection-action-options {
   position: absolute; top: calc(100% + 2px); left: 0;
   box-sizing: border-box; width: max-content; min-width: 100%;
@@ -937,7 +937,7 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
   display: grid; grid-template-columns: 12px max-content; align-items: center;
   gap: 3px; width: 100%; min-height: 23px; padding: 2px 3px;
   border: 0; border-radius: 3px; color: inherit; background: transparent;
-  font-size: 12px; font-weight: 400; white-space: nowrap; text-align: left;
+  font-size: 12px; font-weight: 900; white-space: nowrap; text-align: left;
   cursor: pointer;
 }
 .allscan-connection-action-options button:is(:hover, :focus-visible) {
@@ -951,5 +951,60 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
   .allscan-connection-secondary-toolbar .allscan-custom-commands-menu {
     left: auto; right: 0; transform: none;
     width: min(420px, 100%);
+  }
+}
+
+/* Stacked Command Center: shared row edges, compact controls, no empty gutters. */
+@container asr-connection-controls (max-width: 1139.98px) {
+  .allscan-connection-control-layout > :is(.allscan-connection-command-bar,.allscan-connection-secondary-toolbar) {
+    width: min(368px, calc(100% - 12px));
+    padding-inline: 0; flex-wrap: nowrap;
+  }
+  .allscan-connection-command-bar { gap: 8px; justify-content: space-between; }
+  .allscan-connection-command-entry { gap: 6px; flex: 0 0 auto; }
+  .allscan-connection-command-options { flex: 0 0 auto; flex-wrap: nowrap; }
+  .allscan-connection-secondary-toolbar:has(> .allscan-kicks-bans-button) {
+    gap: 6px; justify-content: space-between;
+  }
+}
+@container asr-connection-controls (max-width: 379.98px) {
+  .allscan-connection-command-bar { gap: 2px; }
+  .allscan-connection-command-entry, .allscan-connection-command-options { gap: 2px; }
+  .allscan-connection-command-entry .allscan-node-input {
+    width: clamp(55px, 18cqi, 67px) !important;
+    min-width: clamp(55px, 18cqi, 67px) !important;
+    max-width: clamp(55px, 18cqi, 67px) !important;
+    padding-inline: 1px !important;
+  }
+  .allscan-connection-command-entry > button[type="submit"] {
+    min-width: 25px !important; padding-inline: 3px !important;
+  }
+  .allscan-connection-command-options label, .allscan-connection-secondary-toolbar > label {
+    font-size: 11px; gap: 2px;
+  }
+  .allscan-connection-secondary-toolbar:has(> .allscan-kicks-bans-button) { gap: 2px; }
+  .allscan-connection-secondary-toolbar > .allscan-action-button,
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-button {
+    font-size: 11px !important; padding-inline: 3px !important;
+  }
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-button { gap: 2px; }
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-button svg {
+    width: 10px; height: 10px; flex: 0 0 10px;
+  }
+}
+@container asr-connection-controls (max-width: 330px) {
+  .allscan-connection-command-bar,
+  .allscan-connection-command-entry,
+  .allscan-connection-command-options,
+  .allscan-connection-command-options label { gap: 1px; }
+  .allscan-connection-command-entry .allscan-node-input {
+    width: 54px !important; min-width: 54px !important; max-width: 54px !important;
+  }
+  .allscan-connection-command-entry .allscan-connection-action-trigger {
+    width: 77px !important; min-width: 77px !important; max-width: 77px !important;
+    font-size: 11px !important;
+  }
+  .allscan-connection-command-entry > button[type="submit"] {
+    min-width: 23px !important; padding-inline: 2px !important;
   }
 }

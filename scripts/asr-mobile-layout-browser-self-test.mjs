@@ -23,7 +23,7 @@ try {
     await cdp.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<1000})
     await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000})
     let loaded=false
-    for (let i=0;i<100;i++) { await delay(100); try { if (await evaluate("document.readyState === 'complete' && document.body.innerText.includes('Connection Status')")) { loaded=true; break } } catch {} }
+    for (let i=0;i<100;i++) { await delay(100); try { if (await evaluate("document.readyState === 'complete' && document.body.innerText.includes('Command Center')")) { loaded=true; break } } catch {} }
     assert(loaded, name + ': dashboard failed to load')
     await evaluate(`(() => {
       const button=[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Connected Clients'));

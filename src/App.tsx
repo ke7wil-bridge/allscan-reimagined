@@ -4061,8 +4061,8 @@ function App({ config }: { config: RuntimeConfig }) {
             style={{ order: dashboardModuleOrder.indexOf('connections') + 10 }}
             className={`allscan-main-section allscan-connection-section allscan-dashboard-module${dashboardModuleDragging === 'connections' ? ' is-dragging' : ''}${dashboardModuleOver === 'connections' && dashboardModuleDragging !== 'connections' ? ' is-drag-over' : ''}`}
           >
-            <h2 className="allscan-section-title" data-lcars-title={`CONNECTION STATUS - NODE ${config.node}`}>
-              <span className="allscan-module-title-wrap">{dashboardModuleHandle('connections', 'Connection Status')}<span className="allscan-module-title-text">Connection Status</span></span>
+            <h2 className="allscan-section-title" data-lcars-title={`COMMAND CENTER - NODE ${config.node}`}>
+              <span className="allscan-module-title-wrap">{dashboardModuleHandle('connections', 'Command Center')}<span className="allscan-module-title-text">Command Center</span></span>
             </h2>
             {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
 

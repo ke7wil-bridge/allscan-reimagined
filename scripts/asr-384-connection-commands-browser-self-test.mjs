@@ -73,6 +73,8 @@ try {
       await feed(1)
       await table.getByText('1234567',{exact:true}).waitFor()
       assert.equal(await select.textContent(),'Connect')
+      assert.equal(await page.locator('[data-dashboard-module="connections"] .allscan-module-title-text').textContent(),'Command Center')
+      assert.ok(await page.locator('[data-dashboard-module="connections"] h2').getAttribute('data-lcars-title').then(s=>s.startsWith('COMMAND CENTER - NODE ')))
       assert.equal(await page.locator('[data-dashboard-module="controls"]').count(),1)
       assert.equal(await page.locator('#allscan-action-select').inputValue(),'monitor')
       const secondary=page.locator('.allscan-connection-secondary-toolbar')
@@ -99,6 +101,21 @@ try {
         return {wide,ordered,contained:Math.abs(frame.left-table.left)<=2&&Math.abs(frame.right-table.right)<=2&&frame.bottom<=table.top+1,outside:!document.querySelector('.allscan-status-shell').contains(document.querySelector('.allscan-connection-controls')),frameWidth:frame.width}
       })
       assert.ok(layout.ordered&&layout.contained&&layout.outside,JSON.stringify(layout))
+      if(!layout.wide){
+        const edges=await page.evaluate(()=>{
+          const form=document.querySelector('.allscan-connection-command-bar'), secondary=document.querySelector('.allscan-connection-secondary-toolbar'), msg=document.querySelector('.allscan-connection-messages')
+          const span=items=>{const rects=[...items].map(el=>el.getBoundingClientRect());return {left:Math.min(...rects.map(r=>r.left)),right:Math.max(...rects.map(r=>r.right)),sameLine:Math.max(...rects.map(r=>r.top))<Math.min(...rects.map(r=>r.bottom))}}
+          const a=span(form.children),b=span(secondary.children),r=msg.getBoundingClientRect()
+          const clipped=[form,secondary].flatMap(el=>[...el.querySelectorAll('button,input,label')].filter(x=>{const a=x.getBoundingClientRect(), b=el.getBoundingClientRect();return a.left<b.left-2||a.right>b.right+2}).map(x=>x.textContent))
+          return {a,b,msg:{left:r.left,right:r.right},clipped}
+        })
+        console.log('mobile edges',JSON.stringify(edges))
+        assert.ok(edges.a.sameLine&&edges.b.sameLine&&edges.clipped.length===0,'controls must not wrap or clip: '+JSON.stringify(edges))
+        for(const row of [edges.a,edges.b]) assert.ok(Math.abs(row.left-edges.msg.left)<=3&&Math.abs(row.right-edges.msg.right)<=3,'row edges must align with Node Messages: '+JSON.stringify(edges))
+      }
+      const weights=await page.evaluate(()=>({action:getComputedStyle(document.querySelector('.allscan-connection-action-trigger')).fontWeight,commands:getComputedStyle(document.querySelector('.allscan-connection-secondary-toolbar .allscan-custom-commands-button')).fontWeight}))
+      assert.equal(weights.action,weights.commands)
+
       if(width===1440) assert.ok(layout.wide,'desktop must use a single toolbar row')
       if(width<=768) assert.ok(!layout.wide,'mobile/tablet must retain stacked controls')
       await secondary.getByRole('button',{name:'Manage Kicks & Bans',exact:true}).click()
@@ -138,6 +155,7 @@ try {
       const items=actions.getByRole('menuitemradio')
       assert.deepEqual(await items.allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
       assert.equal(await items.first().getAttribute('aria-checked'),'true')
+      assert.equal(await items.first().evaluate(el=>getComputedStyle(el).fontWeight),weights.commands)
       await items.first().press('ArrowDown')
       assert.equal(await items.nth(1).evaluate(el=>el===document.activeElement),true)
       await items.nth(1).press('Escape')
@@ -154,6 +172,7 @@ try {
         await select.click()
         await actions.getByRole('menuitemradio',{name:label,exact:true}).click()
         assert.equal(await select.textContent(),label)
+        assert.ok(await select.evaluate(el=>{const text=el.querySelector('span').getBoundingClientRect(),icon=el.querySelector('svg').getBoundingClientRect(),r=el.getBoundingClientRect();return text.right<=icon.left+1&&icon.right<=r.right+1}),'selected action text must fit: '+label)
         assert.equal(await actions.count(),0)
         await input.fill(action==='dtmf'?'*123':'55553')
         await go.click()
