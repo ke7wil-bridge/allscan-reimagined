@@ -812,12 +812,8 @@
   min-width: 0;
 }
 .allscan-connection-command-entry .allscan-node-input {
-  box-sizing: border-box; width: 96px !important; min-width: 0 !important; max-width: 96px !important;
-  height: 25px !important; font-size: 12px !important;
-}
-.allscan-connection-command-entry .allscan-action-select {
-  box-sizing: border-box; width: 110px !important; min-width: 0 !important; max-width: 110px !important;
-  height: 25px !important; font-size: 12px !important; padding: 3px 6px !important;
+  box-sizing: border-box; width: 67px !important; min-width: 67px !important; max-width: 67px !important;
+  height: 25px !important; font-size: 12px !important; padding: 2px 3px !important; font-variant-numeric: tabular-nums;
 }
 .allscan-connection-command-entry .allscan-action-button {
   min-width: 40px !important; height: 25px !important; min-height: 25px !important;
@@ -885,3 +881,34 @@ html[data-asr-theme] .allscan-integrated-connection-shell .allscan-connection-me
   .allscan-connection-secondary-toolbar { gap: 3px 6px; padding: 2px 6px; }
   .allscan-connection-secondary-toolbar > label { gap: 4px; }
 }
+
+/* #384: use a compact themed action menu instead of the OS select popup. */
+.allscan-connection-action-menu { position: relative; flex: 0 0 auto; }
+.allscan-connection-action-menu:has([aria-expanded="true"]) { z-index: 310; }
+.allscan-connection-command-entry .allscan-connection-action-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between;
+  gap: 3px; width: 89px !important; min-width: 89px !important;
+  max-width: 89px !important; padding: 2px 4px !important;
+  white-space: nowrap; font-weight: 400;
+}
+.allscan-connection-action-trigger svg { width: 12px; height: 12px; flex: 0 0 12px; }
+.allscan-connection-action-options {
+  position: absolute; top: calc(100% + 2px); left: 0;
+  box-sizing: border-box; width: max-content; min-width: 100%;
+  padding: 2px; border: 1px solid var(--theme-border); border-radius: 5px;
+  background: var(--theme-panel-solid, #18181b); color: var(--theme-text, #eaf4f8);
+  box-shadow: 0 4px 12px var(--theme-shadow, #0006);
+}
+.allscan-connection-action-options button {
+  display: grid; grid-template-columns: 12px max-content; align-items: center;
+  gap: 3px; width: 100%; min-height: 23px; padding: 2px 3px;
+  border: 0; border-radius: 3px; color: inherit; background: transparent;
+  font-size: 12px; font-weight: 400; white-space: nowrap; text-align: left;
+  cursor: pointer;
+}
+.allscan-connection-action-options button:is(:hover, :focus-visible) {
+  background: var(--theme-control); outline: 1px solid var(--theme-accent);
+  outline-offset: -1px;
+}
+.allscan-connection-action-check { display: inline-flex; align-items: center; justify-content: center; }
+.allscan-connection-action-check svg { width: 12px; height: 12px; color: var(--theme-accent); }

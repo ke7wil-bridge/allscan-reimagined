@@ -62,8 +62,10 @@ try {
       assert.equal(await table.locator('thead th').count(),compact?4:7)
       assert.equal(await toolbar.count(),compact?1:0)
       const commands=page.getByRole('form',{name:'Connection commands'})
-      assert.equal(await commands.getByLabel('Connection action').inputValue(),'connect')
-      assert.deepEqual(await commands.getByLabel('Connection action').locator('option').allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      assert.equal(await commands.getByLabel('Connection action').textContent(),'Connect')
+      await commands.getByLabel('Connection action').click()
+      assert.deepEqual(await commands.getByRole('menuitemradio').allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      await commands.getByRole('menuitemradio').first().press('Escape')
       const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
       assert.equal(clipped,false,'command toolbar clipping')
 

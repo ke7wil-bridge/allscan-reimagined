@@ -3,6 +3,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, RotateCcw, Search, Trash2, Palette } from 'lucide-react'
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
+import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
@@ -4097,14 +4098,11 @@ function App({ config }: { config: RuntimeConfig }) {
                 <div className="allscan-connection-command-entry">
                   <input id="allscan-connection-node-box" ref={connectionInputRef}
                     className="allscan-node-input" aria-label={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Connection node number'}
-                    placeholder={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Node number'} value={nodeValue}
+                    placeholder={connectionCommand === 'dtmf' ? 'DTMF' : 'Node #'} value={nodeValue}
                     onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
                     maxLength={7} disabled={!authStatus.canModify} />
-                  <select className="allscan-action-select" aria-label="Connection action"
-                    value={connectionCommand} disabled={busy || !authStatus.canModify}
-                    onChange={(event) => setConnectionCommand(event.target.value as ConnectionCommand)}>
-                    {connectionCommandOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
+                  <ConnectionActionMenu options={connectionCommandOptions} value={connectionCommand}
+                    disabled={busy || !authStatus.canModify} onChange={setConnectionCommand} />
                   <button type="submit" className="allscan-action-button" disabled={busy || !authStatus.canModify}>Go</button>
                 </div>
                 <div className="allscan-connection-command-options">
