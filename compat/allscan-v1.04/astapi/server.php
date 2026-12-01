@@ -52,6 +52,7 @@ if(!getAmiCfg($msg)) {
 
 // Load ASL DB
 $astdb = readAstDb2();
+$asrAstDbState = [];
 
 $node = $passedNodes[0];
 if($node != $amicfg->node) {
@@ -138,6 +139,19 @@ $asrTalkerEventSequence = 0;
 $asrOriginEvents = [];
 //$n = 0;
 while(!empty($fp[$node])) {
+	// Refresh only directory metadata, never restart AMI or reset talker clocks.
+	if(asrRefreshAstDb($astdb, $asrAstDbState, $astdbtxt, $asdbfile2, hrtime(true) / 1e9)) {
+		$refreshIdentity = static function($row) use ($astdb) {
+			return is_array($row) && strcasecmp((string)($row['source'] ?? ''), 'AllStar') === 0
+				? asrEnrichAllStarTalker($row, $astdb) : $row;
+		};
+		$history = array_map($refreshIdentity, $asrTalkerHistory);
+		if($history !== $asrTalkerHistory) {
+			$asrTalkerHistory = $history;
+			writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
+		}
+		$asrCurrentTalker = $refreshIdentity($asrCurrentTalker);
+	}
 	$nodeResult = getNode($fp[$node], $node);
 	if(empty($nodeResult['ok'])) {
 		$reason = (string) ($nodeResult['error'] ?? 'Asterisk status request failed');

@@ -48,9 +48,11 @@ python3 scripts/asr-deployment-source-consistency-self-test.py
 # Always test repository Talker code. Never substitute the deployed copy.
 if command -v php >/dev/null 2>&1; then
   php scripts/asr-talker-identity-self-test.php
+  php scripts/asr-astdb-reload-self-test.php
 elif command -v docker >/dev/null 2>&1 && docker inspect allscan-reimagined-layered-allscan-1 >/dev/null 2>&1; then
   image=$(docker inspect -f '{{.Config.Image}}' allscan-reimagined-layered-allscan-1)
   docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-talker-identity-self-test.php
+  docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-astdb-reload-self-test.php
 else
   echo 'FAIL: PHP unavailable for Talker identity regression test' >&2
   exit 1
