@@ -34,7 +34,7 @@ try {
       const rows=names.map(node=>({node,info:'Test client',keyed:'no',mode:'T',direction:'IN',elapsed:'00:01:01',last_keyed:'00:01:01',lnodes:[]}))
       window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:rows.length,lnodes:names},...rows]}})}))
     },names)
-    const connect=async()=>{await page.goto(url);await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-node-box')?.disabled);await feed(['K1ABC','K1ABCD']);await page.getByRole('button',{name:'Disconnect K1ABC',exact:true}).waitFor()}
+    const connect=async()=>{await page.goto(url);await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-connection-node-box')?.disabled);await feed(['K1ABC','K1ABCD']);await page.getByRole('button',{name:'Disconnect K1ABC',exact:true}).waitFor()}
     await connect()
     const button=page.getByRole('button',{name:'Disconnect K1ABC',exact:true})
     assert.equal(await button.innerText(),width<1200?'Disc':'Disconnect')
@@ -66,7 +66,7 @@ try {
     await dialog.getByRole('button',{name:'Close',exact:true}).click()
     readOnly=true
     await page.reload()
-    await page.waitForFunction(()=>!!window.__source&&!!document.querySelector('#allscan-node-box')?.disabled)
+    await page.waitForFunction(()=>!!window.__source&&!!document.querySelector('#allscan-connection-node-box')?.disabled)
     await feed(['K1ABC'])
     await page.locator('.allscan-connection-table').getByText('K1ABC',{exact:true}).waitFor()
     assert.equal(await button.count(),0)

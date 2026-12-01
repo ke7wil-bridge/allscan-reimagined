@@ -39,8 +39,8 @@ try {
     if (width >= 361 && width <= 388 && height > width) {
       const manage = await page.locator('.allscan-kicks-bans-button').evaluate(button => {
         const rect=button.getBoundingClientRect();
-        const row=button.closest('.allscan-controls-lower-row').getBoundingClientRect();
-        const action=button.parentElement.querySelector('.allscan-controls-action-group').getBoundingClientRect();
+        const row=button.closest('.allscan-connection-secondary-toolbar').getBoundingClientRect();
+        const action=button.closest('.allscan-integrated-connection-shell').querySelector('.allscan-connection-command-bar').getBoundingClientRect();
         return {height:rect.height, width:rect.width, contained:rect.left>=row.left-1&&rect.right<=row.right+1, separateRow:rect.top>=action.bottom};
       });
       assert(manage.contained&&manage.separateRow&&manage.height>=29,name+': #329 management action overflow or lost touch target '+JSON.stringify(manage));

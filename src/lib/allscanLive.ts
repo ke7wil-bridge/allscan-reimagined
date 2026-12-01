@@ -709,7 +709,6 @@ type BridgeControlResponse = Record<string, {
 }>
 
 export const actionOptions = [
-  { value: 'dropclient', label: 'Drop Client' },
   { value: 'monitor', label: 'Monitor' },
   { value: 'localmonitor', label: 'Local Monitor' },
   { value: 'dtmf', label: 'Send DTMF' },

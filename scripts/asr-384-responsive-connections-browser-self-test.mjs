@@ -53,7 +53,7 @@ try {
       await page.setViewportSize({width,height:844})
       await page.goto(url,{waitUntil:'domcontentloaded'})
       await table.waitFor()
-      await page.waitForFunction(()=>!!window.__source && !document.querySelector('#allscan-node-box')?.disabled)
+      await page.waitForFunction(()=>!!window.__source && !document.querySelector('#allscan-connection-node-box')?.disabled)
       await feed(1)
       await page.waitForTimeout(150)
       await feed(1)
@@ -132,7 +132,7 @@ try {
     readOnly=true
     await page.reload({waitUntil:'domcontentloaded'})
     await table.waitFor()
-    await page.waitForFunction(()=>!!window.__source && !!document.querySelector('#allscan-node-box')?.disabled)
+    await page.waitForFunction(()=>!!window.__source && !!document.querySelector('#allscan-connection-node-box')?.disabled)
     await feed(1)
     await table.getByText('1234567',{exact:true}).waitFor()
     assert.equal(await table.locator('.allscan-connection-actions button').count(),0)

@@ -17,7 +17,6 @@ import { startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
 import { exactNamedClientMatches, identityFromConnection, isBannableConnection } from './lib/participantIdentity'
 import {
-  actionOptions,
   activateNetBridgeMode,
   asrPath,
   bridgeCardShowsClientDetails,
@@ -105,7 +104,6 @@ const BRIDGE_REFRESH_ERROR_BACKOFF_MS = 5000
 const TALKER_HISTORY_MAX_AGE_SECONDS = 24 * 60 * 60
 const THEME_SETTINGS_KEY = 'asrThemeSettings.v1'
 const AUTODISC_PREFERENCE_KEY = 'asrDisconnectBeforeConnect.v1'
-const ACTION_PREFERENCE_KEY = 'asrNodeControlAction.v1'
 const PERMANENT_PREFERENCE_KEY = 'asrPermanentConnection.v1'
 const FAVORITES_PLACEMENT_KEY = 'asrFavoritesPlacement.v1'
 const DASHBOARD_MODULE_ORDER_KEY = 'asrDashboardModuleOrder.v1'
@@ -161,9 +159,9 @@ type ThemeSettings = {
   reduceBrowserActivity?: boolean
 }
 
-type DashboardModuleKey = 'talkers' | 'controls' | 'favorites' | 'connections' | 'bridges'
+type DashboardModuleKey = 'talkers' | 'favorites' | 'connections' | 'bridges'
 
-const DASHBOARD_MODULES: DashboardModuleKey[] = ['talkers', 'controls', 'favorites', 'connections', 'bridges']
+const DASHBOARD_MODULES: DashboardModuleKey[] = ['talkers', 'favorites', 'connections', 'bridges']
 const themeOptions = [
   { value: 'standard', label: 'Dark Side', mode: 'dark' },
   { value: 'standard', label: 'Bright Side', mode: 'light' },
@@ -249,7 +247,6 @@ function writeAutodiscPreference(checked: boolean) {
   }
 }
 
-type NodeControlAction = (typeof actionOptions)[number]['value']
 const connectionCommandOptions = [
   { value: 'connect', label: 'Connect' },
   { value: 'monitor', label: 'Monitor' },
@@ -259,27 +256,6 @@ const connectionCommandOptions = [
   { value: 'delfav', label: 'Delete Fav' },
 ] as const
 type ConnectionCommand = (typeof connectionCommandOptions)[number]['value']
-
-function readActionPreference(): NodeControlAction {
-  if (typeof window === 'undefined') return 'dropclient'
-  try {
-    const saved = window.localStorage.getItem(ACTION_PREFERENCE_KEY)
-    return actionOptions.some((option) => option.value === saved)
-      ? saved as NodeControlAction
-      : 'dropclient'
-  } catch {
-    return 'dropclient'
-  }
-}
-
-function writeActionPreference(action: NodeControlAction) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(ACTION_PREFERENCE_KEY, action)
-  } catch {
-    // Ignore preference write failures.
-  }
-}
 
 function readPermanentPreference() {
   if (typeof window === 'undefined') return false
@@ -350,7 +326,7 @@ function readDashboardModuleOrder(): DashboardModuleKey[] {
     if (saved) return normalizeDashboardModuleOrder(JSON.parse(saved))
     const legacyPlacement = window.localStorage.getItem(FAVORITES_PLACEMENT_KEY)
     return legacyPlacement === 'below'
-      ? ['talkers', 'controls', 'connections', 'favorites', 'bridges']
+      ? ['talkers', 'connections', 'favorites', 'bridges']
       : [...DASHBOARD_MODULES]
   } catch {
     return [...DASHBOARD_MODULES]
@@ -730,7 +706,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const [desktopThemeViewport, setDesktopThemeViewport] = useState(() => isDesktopThemeViewport())
   const [compactConnections, setCompactConnections] = useState(() => window.matchMedia('(max-width: 700px)').matches)
   const [nodeValue, setNodeValue] = useState('')
-  const [actionValue, setActionValue] = useState<NodeControlAction>(readActionPreference)
   const [connectionCommand, setConnectionCommand] = useState<ConnectionCommand>('connect')
   const [permanent, setPermanent] = useState(readPermanentPreference)
   const [autodisc, setAutodisc] = useState(readAutodiscPreference)
@@ -768,7 +743,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const bridgeTalkerIdentityRef = useRef<Record<string, { callsign: string; source: string; description: string }>>({})
   const zelloFastRelayRef = useRef(false)
   const zelloFastRelayReadyRef = useRef(false)
-  const nodeInputRef = useRef<HTMLInputElement>(null)
   const connectionInputRef = useRef<HTMLInputElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const reportBugParamHandled = useRef(false)
@@ -2616,25 +2590,6 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function runCommand(action: string) {
-    return runCommandForNode(action, nodeValue)
-  }
-
-  function toggleNodeConnectionFromInput() {
-    const node = nodeValue.trim()
-    if (!canPopulateNodeControl(node) || node === config.node || config.bridges.some((bridge) => bridge.node === node)) {
-      appendNodeMessage('Enter a valid remote node number.')
-      return
-    }
-    const currentRows = connectionRowsRef.current
-    if (!currentRows.some((row) => row.node === config.node && row.state !== 'message')) {
-      appendNodeMessage('Connection status is still loading. Try again in a moment.')
-      return
-    }
-    const connected = currentRows.some((row) => row.node === node && row.state !== 'message' && !row.bridgeId)
-    void runCommandForNode(connected ? 'disconnect' : 'connect', node)
-  }
-
   async function runCommandForNode(
     action: string,
     node: string,
@@ -2662,12 +2617,6 @@ function App({ config }: { config: RuntimeConfig }) {
         }
       }
     }
-    if (action === 'dropclient') {
-      setDropClientOpen(true)
-      void loadDropClients()
-      return
-    }
-
     try {
       setBusy(true)
       const message = await sendNodeCommand({
@@ -3319,7 +3268,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   onClick={() => {
                     if (!canPopulateNodeControl(favorite.node)) return
                     setNodeValue(favorite.node)
-                    nodeInputRef.current?.focus()
+                    connectionInputRef.current?.focus()
                   }}
                   onDoubleClick={() => {
                     if (favoritesOpen && canPopulateNodeControl(favorite.node)) void runCommandForNode('connect', favorite.node)
@@ -3810,121 +3759,56 @@ function App({ config }: { config: RuntimeConfig }) {
             </div>
           </section> : null}
 
+          {favoritesPanel}
+
           <section
-            data-dashboard-module="controls"
-            style={{ order: dashboardModuleOrder.indexOf('controls') + 10 }}
-            className={`allscan-main-section allscan-controls-section allscan-dashboard-module${dashboardModuleDragging === 'controls' ? ' is-dragging' : ''}${dashboardModuleOver === 'controls' && dashboardModuleDragging !== 'controls' ? ' is-drag-over' : ''}`}
+            data-dashboard-module="connections"
+            style={{ order: dashboardModuleOrder.indexOf('connections') + 10 }}
+            className={`allscan-main-section allscan-connection-section allscan-dashboard-module${dashboardModuleDragging === 'connections' ? ' is-dragging' : ''}${dashboardModuleOver === 'connections' && dashboardModuleDragging !== 'connections' ? ' is-drag-over' : ''}`}
           >
-            <h2 className="allscan-section-title">
-              <span className="allscan-module-title-wrap">{dashboardModuleHandle('controls', 'Node Controls')}<span className="allscan-module-title-text">Node Controls</span></span>
+            <h2 className="allscan-section-title" data-lcars-title={`CONNECTION STATUS - NODE ${config.node}`}>
+              <span className="allscan-module-title-wrap">{dashboardModuleHandle('connections', 'Connection Status')}<span className="allscan-module-title-text">Connection Status</span></span>
             </h2>
+            {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
 
-            <div className={`allscan-controls-shell mx-auto rounded-[8px]${messagesOpen ? ' allscan-controls-shell-messages-open' : ''}`}>
-              <div className="allscan-controls-row flex flex-wrap items-center justify-center">
-                <div className="allscan-node-field">
-                  <label className="allscan-control-label" htmlFor="allscan-node-box">Node#</label>
-                  <input
-                    id="allscan-node-box"
-                    ref={nodeInputRef}
-                    value={nodeValue}
+            <div className="allscan-status-shell allscan-integrated-connection-shell rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
+              <form className="allscan-connection-command-bar" aria-label="Connection commands"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (busy || !authStatus.canModify) return
+                  const target = nodeValue.trim()
+                  if (!target || (connectionCommand !== 'dtmf' && !/^[0-9]{3,7}$/.test(target))) {
+                    appendNodeMessage(connectionCommand === 'dtmf' ? 'Enter DTMF digits first.' : 'Enter a valid node number.')
+                    return
+                  }
+                  void runCommandForNode(connectionCommand, target)
+                }}>
+                <div className="allscan-connection-command-entry">
+                  <input id="allscan-connection-node-box" ref={connectionInputRef}
+                    className="allscan-node-input" aria-label={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Connection node number'}
+                    placeholder={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Node number'} value={nodeValue}
                     onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter' || event.repeat || event.nativeEvent.isComposing) return
-                      event.preventDefault()
-                      if (busy || !authStatus.canModify) return
-                      toggleNodeConnectionFromInput()
-                    }}
-                    maxLength={7}
-                    className="allscan-node-input"
-                    disabled={!authStatus.canModify}
-                  />
+                    maxLength={7} disabled={!authStatus.canModify} />
+                  <select className="allscan-action-select" aria-label="Connection action"
+                    value={connectionCommand} disabled={busy || !authStatus.canModify}
+                    onChange={(event) => setConnectionCommand(event.target.value as ConnectionCommand)}>
+                    {connectionCommandOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                  <button type="submit" className="allscan-action-button" disabled={busy || !authStatus.canModify}>Go</button>
                 </div>
-                <button
-                  className="allscan-action-button allscan-connect-button"
-                  disabled={busy || !authStatus.canModify}
-                  onClick={() => void runCommand('connect')}
-                >
-                  Connect
-                </button>
-                <button
-                  className="allscan-action-button allscan-disconnect-button"
-                  disabled={busy || !authStatus.canModify}
-                  onClick={() => void runCommand('disconnect')}
-                >
-                  Disconnect
-                </button>
-              </div>
-
-              <div className="allscan-controls-lower-row">
-                <div className="allscan-controls-action-group">
-                  <div className="allscan-action-field">
-                    <label className="allscan-control-label" htmlFor="allscan-action-select">Action</label>
-                    <select
-                      id="allscan-action-select"
-                      className="allscan-action-select"
-                      value={actionValue}
-                      onChange={(event) => {
-                        const action = event.target.value as NodeControlAction
-                        setActionValue(action)
-                        writeActionPreference(action)
-                      }}
-                      disabled={!authStatus.canModify}
-                    >
-                      {actionOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <button
-                    className="allscan-action-button allscan-go-button min-w-[46px]"
-                    disabled={busy || !authStatus.canModify}
-                    onClick={() => void runCommand(actionValue)}
-                  >
-                    Go
-                  </button>
+                <div className="allscan-connection-command-options">
+                  <label><input type="checkbox" className="allscan-checkbox" checked={permanent}
+                    disabled={!authStatus.canModify} onChange={(event) => {
+                      setPermanent(event.target.checked); writePermanentPreference(event.target.checked)
+                    }} /> Permanent</label>
+                  <label><input type="checkbox" className="allscan-checkbox" checked={autodisc}
+                    disabled={!authStatus.canModify} onChange={(event) => {
+                      setAutodisc(event.target.checked); writeAutodiscPreference(event.target.checked)
+                    }} /> Disc. before Connect</label>
                 </div>
+              </form>
+              <div className="allscan-connection-secondary-toolbar">
                 {authStatus.isAdmin ? <button type="button" className="allscan-action-button allscan-kicks-bans-button" onClick={() => { setManagementTab('clients'); setBanAdminOpen(true); void loadAslBans() }}>Manage Kicks & Bans</button> : null}
-              </div>
-
-              <div className="allscan-checks-row allscan-checks-grid">
-                <label className="inline-flex items-center gap-[5px]">
-                  <input
-                    type="checkbox"
-                    className="allscan-checkbox"
-                    checked={autodisc}
-                    onChange={(event) => {
-                      const checked = event.target.checked
-                      setAutodisc(checked)
-                      writeAutodiscPreference(checked)
-                    }}
-                    disabled={!authStatus.canModify}
-                  />
-                  Disc. before Connect
-                </label>
-                <label className="inline-flex items-center gap-[5px]">
-                  <input
-                    type="checkbox"
-                    className="allscan-checkbox"
-                    checked={permanent}
-                    onChange={(event) => {
-                      const checked = event.target.checked
-                      setPermanent(checked)
-                      writePermanentPreference(checked)
-                    }}
-                    disabled={!authStatus.canModify}
-                  />
-                  Permanent
-                </label>
-                <label className="inline-flex items-center gap-[5px]">
-                  <input type="checkbox" className="allscan-checkbox" checked={talkersOpen} onChange={(event) => setTalkersOpen(event.target.checked)} aria-label="Show Talker Cards" />
-                  Talkers
-                </label>
-                <label className="inline-flex items-center gap-[5px]">
-                  <input type="checkbox" className="allscan-checkbox" checked={favoritesOpen} onChange={(event) => setFavoritesOpen(event.target.checked)} />
-                  Favs
-                </label>
                 {(authStatus.isAdmin || (customCommandsEnabled && customCommands.length > 0)) ? (
                   <div ref={customCommandsRef} className="allscan-custom-commands">
                     <button
@@ -4024,10 +3908,17 @@ function App({ config }: { config: RuntimeConfig }) {
                     ) : null}
                   </div>
                 ) : null}
+                <label className="inline-flex items-center gap-[5px]">
+                  <input type="checkbox" className="allscan-checkbox" checked={talkersOpen} onChange={(event) => setTalkersOpen(event.target.checked)} aria-label="Show Talker Cards" />
+                  Talkers
+                </label>
+                <label className="inline-flex items-center gap-[5px]">
+                  <input type="checkbox" className="allscan-checkbox" checked={favoritesOpen} onChange={(event) => setFavoritesOpen(event.target.checked)} />
+                  Favs
+                </label>
               </div>
-
               <details
-                className="allscan-node-messages mx-auto mt-[8px] rounded-[6px]"
+                className="allscan-node-messages allscan-connection-messages"
                 open={messagesOpen}
                 onToggle={(event) => setMessagesOpen((event.currentTarget as HTMLDetailsElement).open)}
               >
@@ -4041,58 +3932,6 @@ function App({ config }: { config: RuntimeConfig }) {
                   {nodeMessageRaw || nodeMessage || nodeMessageLatest}
                 </div>
               </details>
-            </div>
-
-          </section>
-
-          {favoritesPanel}
-
-          <section
-            data-dashboard-module="connections"
-            style={{ order: dashboardModuleOrder.indexOf('connections') + 10 }}
-            className={`allscan-main-section allscan-connection-section allscan-dashboard-module${dashboardModuleDragging === 'connections' ? ' is-dragging' : ''}${dashboardModuleOver === 'connections' && dashboardModuleDragging !== 'connections' ? ' is-drag-over' : ''}`}
-          >
-            <h2 className="allscan-section-title" data-lcars-title={`CONNECTION STATUS - NODE ${config.node}`}>
-              <span className="allscan-module-title-wrap">{dashboardModuleHandle('connections', 'Connection Status')}<span className="allscan-module-title-text">Connection Status</span></span>
-            </h2>
-            {banStatus && !banDialog ? <p role="status" className="allscan-connection-ban-status">{banStatus}</p> : null}
-
-            <div className="allscan-status-shell overflow-hidden rounded-[14px] border border-[rgba(255,255,255,.16)] bg-black/35 shadow-[0_6px_18px_rgba(0,0,0,0.22)]">
-              <form className="allscan-connection-command-bar" aria-label="Connection commands"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  if (busy || !authStatus.canModify) return
-                  const target = nodeValue.trim()
-                  if (!target || (connectionCommand !== 'dtmf' && !/^[0-9]{3,7}$/.test(target))) {
-                    appendNodeMessage(connectionCommand === 'dtmf' ? 'Enter DTMF digits first.' : 'Enter a valid node number.')
-                    return
-                  }
-                  void runCommandForNode(connectionCommand, target)
-                }}>
-                <div className="allscan-connection-command-entry">
-                  <input id="allscan-connection-node-box" ref={connectionInputRef}
-                    className="allscan-node-input" aria-label={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Connection node number'}
-                    placeholder={connectionCommand === 'dtmf' ? 'DTMF digits' : 'Node number'} value={nodeValue}
-                    onChange={(event) => setNodeValue(event.target.value.replace(/[^\dA-D#*]/gi, '').slice(0, 7))}
-                    maxLength={7} disabled={!authStatus.canModify} />
-                  <select className="allscan-action-select" aria-label="Connection action"
-                    value={connectionCommand} disabled={busy || !authStatus.canModify}
-                    onChange={(event) => setConnectionCommand(event.target.value as ConnectionCommand)}>
-                    {connectionCommandOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                  <button type="submit" className="allscan-action-button" disabled={busy || !authStatus.canModify}>Go</button>
-                </div>
-                <div className="allscan-connection-command-options">
-                  <label><input type="checkbox" className="allscan-checkbox" checked={permanent}
-                    disabled={!authStatus.canModify} onChange={(event) => {
-                      setPermanent(event.target.checked); writePermanentPreference(event.target.checked)
-                    }} /> Permanent</label>
-                  <label><input type="checkbox" className="allscan-checkbox" checked={autodisc}
-                    disabled={!authStatus.canModify} onChange={(event) => {
-                      setAutodisc(event.target.checked); writeAutodiscPreference(event.target.checked)
-                    }} /> Disc. before Connect</label>
-                </div>
-              </form>
               {compactConnections ? <div className="allscan-mobile-connection-toolbar">
                 <label className="allscan-mobile-connection-sort">
                   <span>Sort</span>
@@ -4299,6 +4138,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     <label>Ban duration<select value={globalBanDuration} disabled={banAdminBusy} onChange={(event) => setGlobalBanDuration(event.target.value as GlobalBanDuration)}>{GLOBAL_BAN_DURATIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
                     <button type="button" disabled={banAdminBusy || !globalBanRule.trim()} onClick={() => void changeGlobalBan('ban', globalBanRule, globalBanDuration)}>Ban</button>
                   </div>
+                  <button type="button" className="allscan-action-button" disabled={busy || !authStatus.canModify} onClick={() => { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() }}>Named Client Channels</button>
                   <div className="allscan-ban-admin-clients"><b>AllStar / EchoLink connections</b>{sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row) && row.node !== config.node && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node) && (!banClientFilter.trim() || `${row.node} ${row.info} ${row.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase()))).map((row, index) => <span key={`${row.node}-${row.mode}-${index}`}><code>{row.node}</code><small>{row.info} · {row.mode}</small><span className="allscan-bridge-client-admin-actions"><button type="button" onClick={() => { if (/^[0-9]{3,10}$/.test(row.node)) void runCommandForNode('disconnect', row.node); else { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() } }}>{/^[0-9]{3,10}$/.test(row.node) ? 'Disconnect' : 'Drop Client…'}</button>{isBannableConnection(row) && !isProtectedBanConnection(row) ? <button type="button" onClick={() => { setBanAdminOpen(false); openParticipantBan(row) }}>Ban…</button> : null}</span></span>)}</div>
                   <div className="allscan-ban-admin-clients"><b>Digital bridge clients</b>{managedConnectedCards.filter((managedCard) => managedCard.mode.toUpperCase() !== 'ZELLO').flatMap((managedCard) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === managedCard.id); const clientAdmin = bridgeConfig?.adminCapabilities?.clientAdmin || []; const canKick = clientAdmin.includes('kickClient'); const canBan = clientAdmin.includes('banClient'); return managedCard.detailRows.filter((detail) => !detail.empty).map((detail) => ({ ...detail, mode: managedCard.mode, bridgeId: managedCard.id, canKick, canBan })) }).filter((detail) => !banClientFilter.trim() || `${detail.label} ${detail.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase())).map((detail) => { const callsign = detail.label.replace(/\s+[A-Z]$/i, '').trim().toUpperCase(); const banned = globalBanRules.some((rule) => rule.endsWith('*') ? callsign.startsWith(rule.slice(0, -1)) : callsign === rule); return <span key={`${detail.mode}-${detail.key}`}><code>{detail.label}</code><small>{detail.mode.toUpperCase()}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{detail.canKick ? <button type="button" disabled={banAdminBusy} onClick={() => void kickBridgeConnectedClient(callsign, detail.bridgeId, detail.mode, detail.clientId)}>Kick</button> : null}{detail.canBan && !banned ? globalBanDurationSelect(callsign) : null}</span></span> })}</div>
                   {zelloTalkers.length ? <div className="allscan-ban-admin-clients"><b>Recent Zello Talkers</b>{zelloTalkers.filter(({ identity }) => !banClientFilter.trim() || `${identity} ZELLO`.includes(banClientFilter.trim().toUpperCase())).map(({ card, identity, active }) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id); const canKick = bridgeConfig?.adminCapabilities?.clientAdmin.includes('kickClient') === true; const banned = globalBanRules.some((rule) => rule.endsWith('*') ? identity.startsWith(rule.slice(0, -1)) : identity === rule); return <span key={`zello-${card.id}-${identity}`}><code>{identity}</code><small>ZELLO · {active ? 'CURRENT TRANSMISSION' : 'RECENT TALKER'}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{canKick ? <button type="button" title="Mute this Zello talker on this bridge for one minute" disabled={banAdminBusy || !/^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity)} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode)}>Kick</button> : null}{banned ? null : globalBanDurationSelect(identity, true)}</span></span> })}</div> : null}

@@ -837,3 +837,41 @@
     width: 100% !important; max-width: none !important;
   }
 }
+
+/* #384: consolidate dashboard controls without stretching the connection table. */
+.allscan-integrated-connection-shell { overflow: visible; }
+.allscan-connection-secondary-toolbar {
+  position: relative; display: flex; flex-wrap: wrap;
+  justify-content: center; align-items: center; gap: 6px 12px;
+  padding: 6px 8px; background: var(--theme-status-head-bg);
+  color: var(--theme-text); border-bottom: 1px solid var(--theme-status-border);
+}
+.allscan-connection-secondary-toolbar > .allscan-action-button,
+.allscan-connection-secondary-toolbar .allscan-custom-commands-button {
+  min-height: 30px !important; height: 30px !important; width: auto !important;
+  min-width: 0 !important; padding: 3px 8px !important; font-size: 12px !important;
+  white-space: nowrap;
+}
+.allscan-connection-secondary-toolbar > label { white-space: nowrap; font-size: 12px; }
+.allscan-connection-secondary-toolbar .allscan-custom-commands { position: static; }
+.allscan-connection-secondary-toolbar .allscan-custom-commands-menu {
+  position: absolute; box-sizing: border-box;
+  left: 50%; right: auto; transform: translateX(-50%); top: calc(100% + 4px);
+  width: min(420px, calc(100% - 12px)); max-height: min(65vh, 480px); overflow-y: auto;
+}
+.allscan-connection-messages {
+  box-sizing: border-box; width: calc(100% - 12px) !important;
+  max-width: none !important; margin: 5px 6px !important;
+}
+.allscan-connection-messages .allscan-node-messages-summary {
+  width: 100% !important; max-width: 100% !important; min-height: 25px;
+  height: auto; gap: 8px;
+}
+.allscan-connection-messages .allscan-node-messages-label { white-space: nowrap; }
+.allscan-connection-messages .allscan-node-messages-text {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+@media (max-width: 700px) {
+  .allscan-connection-secondary-toolbar { gap: 5px 8px; padding: 5px 6px; }
+  .allscan-connection-secondary-toolbar > label { gap: 4px; }
+}
