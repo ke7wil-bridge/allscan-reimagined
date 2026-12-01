@@ -126,13 +126,27 @@ html[data-asr-theme="lcars-frame"] body { background: var(--picard-black); }
     color: var(--picard-text);
   }
   html[data-asr-theme="lcars-frame"] .allscan-sort-icon { stroke: var(--picard-text); }
-  html[data-asr-theme="lcars-frame"] .allscan-menu-panel,
-  html[data-asr-theme="lcars-frame"] .allscan-submenu {
-    background: var(--picard-black);
-    border-color: var(--picard-cyan);
+  /* All desktop menu levels share the Picard navigation palette, including
+     the root proxy list which otherwise retains the legacy LCARS gold. */
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel {
+    background: transparent;
+    border: 0;
   }
-  html[data-asr-theme="lcars-frame"] .allscan-submenu a,
-  html[data-asr-theme="lcars-frame"] .allscan-submenu button { color: var(--picard-cyan); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel:not(.has-active-submenu) .allscan-menu-proxy-list,
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-submenu {
+    background: var(--picard-black);
+    border-color: var(--picard-rail);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button) {
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-menu-proxy-row::before {
+    color: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button):is(:hover,:focus-visible,.is-active,.is-selected) {
+    background: var(--picard-deep-blue);
+    color: var(--picard-cyan);
+  }
   html[data-asr-theme="lcars-frame"] .allscan-favs-button { background: var(--picard-cyan); }
 
   /* A sixth card uses the same frame; do not change the existing five-card
