@@ -85,3 +85,115 @@ with tempfile.TemporaryDirectory() as tmp:
     file(m["PENDING"]).unlink()
     assert preview()[0]["digest"]==result["digest"]
 print("Zello retirement ownership preview: real renderer, exact removal, unrelated edits preserved, ambiguous ownership refusal PASS")
+
+class Retiring:
+    def __init__(self,uid,fail=False):
+        self.uid=uid
+        self.active=True
+        self.firewall=True
+        self.events=[]
+        self.fail=fail
+    def stop(self):
+        self.events.append("stop")
+        if self.fail:
+            raise RuntimeError("injected stop refusal")
+        self.active=False
+    def assert_stopped(self):
+        assert not self.active
+    def restore_radio(self,changed):
+        assert not self.active
+        self.events.append("radio" if changed else "reload")
+    def verify_retired_node(self,node):
+        assert not self.active and node==1001
+        assert b"[1001]" not in file(planner.RPT).read_bytes()
+    def restore_firewall(self):
+        assert not self.active
+        self.firewall=False
+
+def retirement_fixture(root):
+    uid=os.getuid() or 1234
+    gid=os.getgid() or 1234
+    for p,raw in before.items():
+        write(p,raw)
+    r=json.loads(before[m["RECORD"]])
+    r["retirement"]["serviceUid"]=uid
+    write(m["RECORD"],json.dumps(r).encode())
+    for p in m["directory_spec"](uid,gid,gid):
+        d=file(p)
+        d.mkdir(parents=True,exist_ok=True)
+        d.chmod(0o750)
+        if p in (m["BASE"]+"/dashboard",m["STATE"]+"/history"):
+            if os.geteuid()==0:
+                os.chown(d,uid,gid)
+        else:
+            if os.geteuid()==0:
+                os.chown(d,0,0)
+    for p,names in m["retirement_generated"]().items():
+        for name in names:
+            f=file(p)/name
+            f.write_bytes(b"synthetic generated data")
+            f.chmod(0o600)
+            if os.geteuid()==0:
+                os.chown(f,file(p).stat().st_uid,file(p).stat().st_gid)
+    return Retiring(uid)
+
+def finish_check(lifecycle):
+    assert not lifecycle.active and not lifecycle.firewall
+    assert json.loads(file(planner.CONFIG).read_bytes())==config
+    assert b"[1999]" in file(planner.RPT).read_bytes() and b"[1002]" in file(planner.RPT).read_bytes()
+    assert b"[1001]" not in file(planner.RPT).read_bytes()
+    assert file(planner.MODULES).read_bytes()==before[planner.MODULES]
+    assert all(not file(p).exists() for p in dedicated|{m["RECORD"],m["RETIRE_PENDING"]})
+    assert all(not file(p).exists() for p in m["directory_spec"](1,1,1))
+
+def begin(lifecycle,checkpoint=lambda _:None):
+    digest=m["retirement_preview"](root,legacy,planner)[0]["digest"]
+    return m["retirement_begin"](root,legacy,planner,lifecycle,digest,checkpoint=checkpoint)
+
+# Record every checkpoint during one successful retirement and test a
+# simulated interruption at each one using separate temporary roots.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    lifecycle=retirement_fixture(root)
+    checkpoints=[]
+    assert begin(lifecycle,checkpoints.append)["retired"]
+    finish_check(lifecycle)
+for interrupt in checkpoints:
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        lifecycle=retirement_fixture(root)
+        def crash(phase):
+            if phase==interrupt:
+                raise RuntimeError("injected interruption")
+        refuse(lambda:begin(lifecycle,crash))
+        assert file(m["RETIRE_PENDING"]).is_file()
+        if interrupt=="journal":
+            assert lifecycle.active and file(m["RECORD"]).exists()
+        assert m["retirement_resume"](root,legacy,planner,lifecycle)["retired"]
+        finish_check(lifecycle)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    lifecycle=retirement_fixture(root)
+    digest=m["retirement_preview"](root,legacy,planner)[0]["digest"]
+    refuse(lambda:m["retirement_begin"](root,legacy,planner,lifecycle,"0"*64))
+    assert not file(m["RETIRE_PENDING"]).exists() and lifecycle.active
+    lifecycle.fail=True
+    refuse(lambda:m["retirement_begin"](root,legacy,planner,lifecycle,digest))
+    assert lifecycle.active and lifecycle.firewall and file(m["RECORD"]).exists()
+    assert file(planner.CONFIG).read_bytes()==before[planner.CONFIG]
+    lifecycle.fail=False
+    changed=before[planner.CONFIG]+b" "
+    write(planner.CONFIG,changed)
+    refuse(lambda:m["retirement_resume"](root,legacy,planner,lifecycle))
+    assert lifecycle.active and file(planner.CONFIG).read_bytes()==changed
+    write(planner.CONFIG,before[planner.CONFIG])
+    unexpected=file(m["BASE"])/"unrelated"
+    unexpected.write_bytes(b"preserve")
+    refuse(lambda:m["retirement_resume"](root,legacy,planner,lifecycle))
+    assert not lifecycle.active and lifecycle.firewall and unexpected.read_bytes()==b"preserve"
+    assert file(m["RECORD"]).exists()
+    unexpected.unlink()
+    assert m["retirement_resume"](root,legacy,planner,lifecycle)["retired"]
+    finish_check(lifecycle)
+print("Zello retirement forward recovery:",len(checkpoints),"interruption points, stop gate, stale digest and unrelated data refusal PASS")

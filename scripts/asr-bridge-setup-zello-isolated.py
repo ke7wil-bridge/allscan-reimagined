@@ -84,8 +84,8 @@ def inspect_images(metadata):
 
 def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
     metadata = read_manifest(root / MANIFEST.lstrip("/"), owner=owner)
-    if os.path.lexists(root / PENDING.lstrip("/")):
-        raise ValueError("unfinished isolated Zello install; recover before retry")
+    if any(os.path.lexists(root / p.lstrip("/")) for p in (PENDING,RETIRE_PENDING)):
+        raise ValueError("unfinished isolated Zello lifecycle; recover before retry")
     if settings.bridge_id != "zello" or settings.ws_endpoint != "wss://zello.io/ws":
         raise ValueError("isolated Zello requires the standard Zello identity and Free endpoint")
     if root == Path("/"):
@@ -344,8 +344,8 @@ def retirement_preview(root, legacy, planner):
     Refuse modified owned files or ambiguous identity. The removal executor
     remains gated pending forward-recovery transaction qualification.
     """
-    if os.path.lexists(legacy.rooted(root,PENDING)):
-        raise ValueError("unfinished installation must be recovered first")
+    if any(os.path.lexists(legacy.rooted(root,p)) for p in (PENDING,RETIRE_PENDING)):
+        raise ValueError("unfinished lifecycle must be recovered first")
     record_path=legacy.rooted(root,RECORD)
     fd=os.open(record_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as stream:
@@ -416,6 +416,221 @@ def retirement_preview(root, legacy, planner):
     result["digest"]=digest_bytes(json.dumps(result,sort_keys=True).encode())
     return result,{planner.CONFIG:(json.dumps(cfg,sort_keys=True,indent=2)+"\n").encode(),
                    planner.RPT:revised.encode()}
+
+
+
+# Forward-only retirement journal. Kept internal until native removal has
+# been qualified; never exposed through the generic Settings save handler.
+RETIRE_PENDING = "/etc/allscan-reimagined/zello-retire-pending.json"
+
+
+def retirement_paths(planner):
+    return fixed_paths(planner)-{planner.CONFIG,planner.RPT,planner.MODULES,RECORD}
+
+
+def retirement_generated():
+    """Exact generated file allowlist. Never recursively sweep directories."""
+    return {
+        BASE+"/dashboard": {"external-dashboard.json"},
+        STATE+"/history": {"history.json","status.json","zello-talkers.json",
+                           "zello-relay.json","audio-meter.json"},
+        STATE+"/generations": {"pair.lock"},
+    }
+
+
+def retirement_read(root, legacy, planner):
+    path=legacy.rooted(root,RETIRE_PENDING)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
+        info=os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=root.stat().st_uid
+                or info.st_nlink!=1 or info.st_mode&0o077 or info.st_size>16*1024*1024):
+            raise ValueError("unsafe retirement journal")
+        data=json.loads(stream.read(16*1024*1024+1))
+    shared={planner.CONFIG,planner.RPT}
+    owned=retirement_paths(planner)|{RECORD}
+    sha=lambda value:isinstance(value,str) and re.fullmatch(r"[a-f0-9]{64}",value)
+    if (not isinstance(data,dict) or set(data)!={"schema","phase","serviceUid","bridgeNode",
+                 "before","after","owned","directories","generated"}
+            or data["schema"]!=1 or data["phase"] not in ("stopping","stopped")
+            or type(data["serviceUid"]) is not int or data["serviceUid"]<=0
+            or type(data["bridgeNode"]) is not int or not 1001<=data["bridgeNode"]<=1998
+            or not isinstance(data["before"],dict) or set(data["before"])!=shared
+            or not all(sha(v) for v in data["before"].values())
+            or not isinstance(data["after"],dict) or set(data["after"])!=shared
+            or not isinstance(data["owned"],dict) or set(data["owned"])!=owned
+            or not all(sha(v) for v in data["owned"].values())
+            or not isinstance(data["directories"],dict)
+            or set(data["directories"])!=set(directory_spec(1,1,1))
+            or not isinstance(data["generated"],dict)):
+        raise ValueError("invalid retirement journal")
+    allowed={p+"/"+name for p,names in retirement_generated().items() for name in names}
+    if not set(data["generated"])<=allowed or not all(sha(v) for v in data["generated"].values()):
+        raise ValueError("invalid generated retirement file")
+    for p in shared:
+        if decode_prior(data["after"][p]) is None:
+            raise ValueError("missing retirement integration")
+    for logical,meta in data["directories"].items():
+        expected_uid=data["serviceUid"] if logical in (BASE+"/dashboard",STATE+"/history") else root.stat().st_uid
+        if (not isinstance(meta,list) or len(meta)!=3 or
+                any(type(v) is not int or v<0 for v in meta) or meta[0]!=expected_uid
+                or meta[2]>0o7777 or meta[2]&0o022):
+            raise ValueError("invalid retirement directory metadata")
+    if data["phase"]=="stopping" and data["generated"]:
+        raise ValueError("invalid retirement stop phase")
+    return data
+
+
+def retirement_save(root, legacy, data):
+    path=legacy.rooted(root,RETIRE_PENDING)
+    raw=(json.dumps(data,sort_keys=True)+"\n").encode()
+    if len(raw)>16*1024*1024:
+        raise ValueError("retirement journal exceeds size limit")
+    legacy.atomic(path,raw,0o600)
+    sync_dir(path.parent)
+
+
+def retirement_directory_metadata(root,legacy,uid):
+    result={}
+    for logical in directory_spec(1,1,1):
+        path=legacy.rooted(root,logical)
+        info=path.lstat()
+        expected_uid=uid if logical in (BASE+"/dashboard",STATE+"/history") else root.stat().st_uid
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=expected_uid
+                or info.st_mode&0o022 or os.path.ismount(path)):
+            raise ValueError("unsafe owned retirement directory")
+        result[logical]=[info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode)]
+    return result
+
+
+def retirement_scan(root,legacy,data,*,capture=False):
+    """Validate all paths before any unlink or shared configuration edit."""
+    dirs=data["directories"]
+    generated=retirement_generated()
+    fixed=set(data["owned"])
+    found={}
+    for logical,meta in dirs.items():
+        path=legacy.rooted(root,logical)
+        if not path.exists():
+            if capture:
+                raise ValueError("retirement directory missing before stop")
+            continue
+        info=path.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or os.path.ismount(path)
+                or [info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode)]!=meta):
+            raise ValueError("retirement directory ownership changed")
+        for child in path.iterdir():
+            name=logical+"/"+child.name
+            if name in dirs or name in fixed:
+                continue
+            if child.name not in generated.get(logical,set()):
+                raise ValueError("unexpected retirement directory contents")
+            info=child.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                    or info.st_uid!=meta[0] or info.st_mode&0o022):
+                raise ValueError("unsafe generated retirement file")
+            found[name]=digest_bytes(child.read_bytes())
+    if not capture and any(data["generated"].get(p)!=h for p,h in found.items()):
+        raise ValueError("generated retirement data changed")
+    return found
+
+
+def retirement_validate_files(root,legacy,data):
+    for p,old in data["before"].items():
+        f=legacy.rooted(root,p)
+        info=f.lstat()
+        desired=decode_prior(data["after"][p])
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                or (stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)!=desired[1:]
+                or digest_bytes(f.read_bytes()) not in (old,digest_bytes(desired[0]))):
+            raise ValueError("shared integration changed during retirement")
+    for p,expected in data["owned"].items():
+        f=legacy.rooted(root,p)
+        if not f.exists() and data["phase"]=="stopped":
+            continue
+        info=f.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                or info.st_uid!=root.stat().st_uid or info.st_mode&0o022
+                or digest_bytes(f.read_bytes())!=expected):
+            raise ValueError("owned file changed during retirement")
+
+
+def retirement_resume(root,legacy,planner,lifecycle,*,checkpoint=lambda _:None):
+    """Resume only forward; never restore an old credential or restart Zello."""
+    data=retirement_read(root,legacy,planner)
+    if lifecycle.uid!=data["serviceUid"]:
+        raise ValueError("retirement service identity changed")
+    retirement_validate_files(root,legacy,data)
+    if data["phase"]=="stopping":
+        lifecycle.stop()
+        lifecycle.assert_stopped()
+        data["generated"]=retirement_scan(root,legacy,data,capture=True)
+        data["phase"]="stopped"
+        retirement_save(root,legacy,data)
+        checkpoint("stopped")
+    lifecycle.assert_stopped()
+    retirement_scan(root,legacy,data)
+    # Only a verified stop permits changes. Resume tolerates our exact
+    # already-written bytes, never a concurrent unrelated configuration edit.
+    for p in (planner.RPT,planner.CONFIG):
+        f=legacy.rooted(root,p)
+        raw,mode,uid,gid=decode_prior(data["after"][p])
+        if f.read_bytes()!=raw:
+            legacy.atomic(f,raw,mode)
+            sync_dir(f.parent)
+        checkpoint(p)
+    lifecycle.restore_radio(True)
+    lifecycle.verify_retired_node(data["bridgeNode"])
+    lifecycle.restore_firewall()
+    checkpoint("radio")
+    # Remove only recorded files and exact known generated outputs. Unit and
+    # ownership record go last; the journal remains until final verification.
+    ordered=sorted((set(data["owned"])|set(data["generated"]))-{UNIT,RECORD})+[UNIT,RECORD]
+    for p in ordered:
+        f=legacy.rooted(root,p)
+        if f.exists():
+            expected=data["owned"].get(p,data["generated"].get(p))
+            if digest_bytes(f.read_bytes())!=expected:
+                raise ValueError("retirement file changed before removal")
+            f.unlink()
+            sync_dir(f.parent)
+        checkpoint(p)
+    for p in sorted(data["directories"],key=lambda x:x.count("/"),reverse=True):
+        f=legacy.rooted(root,p)
+        if f.exists():
+            f.rmdir()
+            sync_dir(f.parent)
+        checkpoint(p)
+    lifecycle.restore_radio(False)
+    lifecycle.assert_stopped()
+    lifecycle.verify_retired_node(data["bridgeNode"])
+    path=legacy.rooted(root,RETIRE_PENDING)
+    path.unlink()
+    sync_dir(path.parent)
+    return {"ok":True,"bridgeId":"zello","bridgeNode":data["bridgeNode"],"retired":True}
+
+
+def retirement_begin(root,legacy,planner,lifecycle,expected_digest,*,checkpoint=lambda _:None):
+    """Internal qualification entry; caller must hold the bridge setup lock."""
+    if os.path.lexists(legacy.rooted(root,RETIRE_PENDING)):
+        raise ValueError("unfinished retirement; resume before retry")
+    plan,revised=retirement_preview(root,legacy,planner)
+    if plan["digest"]!=expected_digest or lifecycle.uid!=plan["serviceUid"]:
+        raise ValueError("retirement preview or service identity changed")
+    record=json.loads(legacy.rooted(root,RECORD).read_bytes())
+    before={planner.CONFIG:plan["configSha256"],planner.RPT:plan["rptSha256"]}
+    after={}
+    for p,raw in revised.items():
+        info=legacy.rooted(root,p).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+            raise ValueError("unsafe shared integration file")
+        after[p]=encode_prior((raw,stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid))
+    data={"schema":1,"phase":"stopping","serviceUid":plan["serviceUid"],"bridgeNode":plan["bridgeNode"],
+          "before":before,"after":after,"owned":{**record["retirement"]["files"],RECORD:plan["recordSha256"]},
+          "directories":retirement_directory_metadata(root,legacy,lifecycle.uid),"generated":{}}
+    retirement_validate_files(root,legacy,data)
+    retirement_save(root,legacy,data)
+    checkpoint("journal")
+    return retirement_resume(root,legacy,planner,lifecycle,checkpoint=checkpoint)
 
 
 def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
@@ -669,6 +884,21 @@ class HostLifecycle:
                          "--cleanup",timeout=100)
         if self.containers():
             raise RuntimeError("isolated container cleanup not verified")
+
+    def assert_stopped(self):
+        if (self.property(self.SERVICE,"ActiveState") not in ("inactive","failed")
+                or self.property(self.SERVICE,"MainPID")!="0"
+                or self.property(self.SERVICE,"UnitFileState") in ("enabled","enabled-runtime","linked","linked-runtime")
+                or self.containers()):
+            raise RuntimeError("retired Zello service is not safely stopped")
+
+    def verify_retired_node(self,node):
+        out,rc=self.command("/usr/sbin/asterisk","-rx","rpt localnodes",check=False)
+        if (rc or self.property("asterisk.service","ActiveState")!="active"
+                or not re.search(r"(?m)^\s*Node\s*\n\s*-{4,}\s*$",out)):
+            raise RuntimeError("retired Zello Asterisk verification unavailable")
+        if re.search(rf"(?m)^\s*{node}\s*$",out):
+            raise RuntimeError("retired Zello private node is still registered")
 
     def restore_radio(self, changed):
         self.command("/usr/bin/systemctl","daemon-reload")
