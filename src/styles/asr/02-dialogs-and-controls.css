@@ -1039,3 +1039,6 @@ html[data-asr-theme] .allscan-checkbox:disabled { opacity: .55; }
   }
   html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active .allscan-sort-icon { stroke: currentColor !important; }
 }
+@media (min-width: 851px) {
+  html[data-asr-theme][data-asr-mode="light"] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active { color: #bde8fa !important; }
+}
