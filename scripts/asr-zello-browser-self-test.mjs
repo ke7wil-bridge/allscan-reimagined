@@ -9,6 +9,9 @@ const temp = await mkdtemp(join(tmpdir(), 'asr-zello-browser-'))
 try {
   for (const version of ['1.02','1.03','1.04','1.05','1.06']) {
     const source = await readFile(join(root,'compat/allscan-v'+version,'asr-settings/settings-controller.php'),'utf8')
+    if (!source.includes('data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"') ||
+        !source.includes('Use the dedicated Zello bridge account admitted to this channel.'))
+      throw new Error('Unsafe Zello username autofill or missing account guidance '+version)
     const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
     if (!match) throw new Error('Missing controller '+version)
     const controller=match[1].replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"')
@@ -25,7 +28,7 @@ try {
 <input data-bridge-setup-id value="zello">
 <input data-bridge-setup-title value="Zello">
 <input data-bridge-setup-node value="">
-<input data-bridge-setup-zello-username value="fixture">
+<label><input data-bridge-setup-zello-username value="fixture" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel.</small></label>
 <input data-bridge-setup-zello-channel value="fixture">
 <input data-bridge-setup-zello-issuer value="fixture">
 <input data-bridge-setup-zello-ws-endpoint value="wss://zello.io/ws">
@@ -37,7 +40,7 @@ try {
 <div data-bridge-setup-output hidden></div></div></form>
 <pre id="result">RUNNING</pre>
 <script>
-window.confirm=()=>true;
+let confirmations=[]; window.confirm=message=>{confirmations.push(String(message));return true;};
 let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false;
 window.fetch=(url,options)=>{
  const body=new URLSearchParams(options.body), action=body.get('asrAction');
@@ -56,10 +59,12 @@ ${controller}
 </script><script>
 (async()=>{
  const find=s=>document.querySelector('[data-bridge-setup-'+s+']');
- const preview=find('preview'), install=find('install'), output=find('output'), password=find('zello-password'), key=find('zello-private-key'), channel=find('zello-channel');
+ const preview=find('preview'), install=find('install'), output=find('output'), username=find('zello-username'), password=find('zello-password'), key=find('zello-private-key'), channel=find('zello-channel');
  const settle=()=>new Promise(r=>setTimeout(r,50));
  const check=(v,msg)=>{if(!v)throw Error(msg)};
  try{
+   check(username.getAttribute('autocomplete')==='off','Zello username may be replaced by browser login autofill');
+   check(username.closest('label').textContent.includes('dedicated Zello bridge account'),'missing Zello account eligibility guidance');
    const samplePassword='  fixture+'+String.fromCharCode(34,92,38,37,36)+'= end  '; const sampleKey='-----BEGIN PRIVATE KEY-----'+String.fromCharCode(10)+'fixture+/='+String.fromCharCode(10)+'-----END PRIVATE KEY-----'; password.value=samplePassword; key.value=sampleKey;
    preview.click(); await settle();
    check(requests.at(-1).action==='zello-plan','preview action');
@@ -73,6 +78,7 @@ ${controller}
    check(!install.disabled,'install-only input invalidated plan');
    install.click(); await settle();
    const request=requests.at(-1);
+   check(confirmations.at(-1).includes('Zello account "fixture"'),'install confirmation omitted Zello identity');
    check(request.action==='zello-install'&&request.body.get('setupPlanDigest')==='a'.repeat(64),'missing install digest');
    check(request.body.get('setupZelloPassword')===samplePassword&&request.body.get('setupZelloPrivateKey')===sampleKey,'incorrect install-only fields');
    check(output.getAttribute('role')==='alert'&&output.textContent.includes('auth_not_authorized'),'failure not shown');
