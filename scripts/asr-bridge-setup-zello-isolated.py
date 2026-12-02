@@ -615,12 +615,24 @@ class HostLifecycle:
     def verify(self, plan):
         # An active systemd unit is insufficient; require a fresh authenticated
         # sample after this attempt began and actual private node registration.
+        phases = {"awaiting_client","connecting_upstream","upstream_connect_failed",
+                  "awaiting_logon","invalid_logon","awaiting_auth_response","auth_rejected",
+                  "awaiting_channel","policy_invalid","ready","disconnected","relay_failed",
+                  "no_fresh_proxy_evidence"}
+        observed = set()
         for _ in range(80):
             snapshot = self.snapshot()
             now = self.wall()
             if isinstance(snapshot,dict):
                 sample = snapshot.get("sampleEpoch")
                 status = snapshot.get("status")
+                if (snapshot.get("schema")==1 and isinstance(status,dict)
+                        and type(sample) in (int,float) and self.started_at <= sample <= now
+                        and now-sample < 1):
+                    phase = status.get("qualificationPhase")
+                    if isinstance(phase,str) and phase in phases and phase not in observed:
+                        print("Zello qualification phase: "+phase,flush=True)
+                        observed.add(phase)
                 if (snapshot.get("schema")==1 and isinstance(status,dict)
                         and status.get("channelReady") is True
                         and type(sample) in (int,float)
@@ -629,6 +641,8 @@ class HostLifecycle:
                     break
             self.sleep(.5)
         else:
+            print("Zello readiness timeout: "+(", ".join(sorted(observed)) if observed
+                  else "no fresh service snapshot"),flush=True)
             raise RuntimeError("fresh Zello channel authentication not verified")
         node = int(plan["bridgeNode"])
         for _ in range(20):

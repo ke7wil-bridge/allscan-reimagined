@@ -29,7 +29,13 @@ with tempfile.TemporaryDirectory() as temp:
                 direction+"AudioPeak": 200}
     def send(s, p=None, incoming=False, outgoing=False):
         stage.update(s, p or {}, incoming, outgoing)
-    send(snapshot())
+    send({"sampleEpoch":t[0]-5,"phase":"auth_rejected"})
+    assert get("status.json")["qualificationPhase"]=="auth_rejected"
+    assert not get("status.json")["channelReady"]
+    send({"sampleEpoch":t[0],"phase":"untrusted payload"})
+    assert get("status.json")["qualificationPhase"]=="no_fresh_proxy_evidence"
+    send(snapshot(phase="ready"))
+    assert get("status.json")["qualificationPhase"]=="ready"
     assert get("status.json")["channelReady"]
     assert not get("zello-talkers.json")["active"]
     send(snapshot(), meter("inbound"), True)

@@ -171,6 +171,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
     up = asyncio.Lock()
     start = clock()
     ever_ready = False
+    auth_result = "awaiting_logon"
     last_report = -1.0
     last_signature = None
     session_id = uuid.uuid4().hex
@@ -182,11 +183,15 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
         now = clock()
         health = adapter.health()
         stream = adapter.current_stream()
+        phase = ("policy_invalid" if not policy.valid else
+                 "ready" if adapter.ready() else
+                 "awaiting_channel" if adapter.authenticated else auth_result)
         signature = (health["channelReady"], policy.valid, stream, adapter.stream_generation,
-                     adapter.attribution_ambiguous)
+                     adapter.attribution_ambiguous, phase)
         if force or signature != last_signature or last_report < 0 or now - last_report >= .25:
             diagnostic({"experimental": True, "epoch": int(time.time()),
                         "sampleEpoch": time.time(), "session": session_id,
+                        "phase": phase,
                         "channelReady": health["channelReady"] and policy.valid,
                         "state": health["state"] if policy.valid else "unknown",
                         "policyValid": policy.valid,
@@ -207,6 +212,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
             await asyncio.wait_for(local.send("text", json.dumps(event)), 5)
 
     async def local_loop():
+        nonlocal auth_result
         first = True
         while True:
             kind, data = await local.receive()
@@ -223,12 +229,16 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                     if (msg.get("command") != "logon"
                             or msg.get("channels") != [channel]
                             or type(msg.get("seq")) is not int or msg["seq"] < 0):
+                        auth_result = "invalid_logon"
+                        report(force=True)
                         return
                     first = False
                 elif msg.get("command") == "logon":
                     return
                 if msg.get("command") == "logon":
                     adapter.client_control(msg)
+                    auth_result = "awaiting_auth_response"
+                    report(force=True)
                 elif not adapter.ready():
                     continue
                 # Single-channel confinement for control messages.
@@ -244,7 +254,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                 return
 
     async def remote_loop():
-        nonlocal ever_ready
+        nonlocal ever_ready, auth_result
         while True:
             kind, data = await remote.receive()
             if kind == "close" or (ever_ready and not adapter.ready()):
@@ -260,7 +270,12 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                 if kind == "text":
                     msg = control(data)
                     previously_ready = adapter.ready()
+                    matching_logon = (adapter.logon_seq is not None
+                                      and msg.get("seq") == adapter.logon_seq
+                                      and not msg.get("command"))
                     allowed = adapter.server_control(msg)
+                    if matching_logon:
+                        auth_result = "awaiting_channel" if adapter.authenticated else "auth_rejected"
                     if allowed:
                         await asyncio.wait_for(local.send(kind, data), 5)
                     report()
@@ -305,6 +320,8 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if ever_ready:
+            auth_result = "disconnected"
         adapter.disconnect()
         try:
             report(force=True)
@@ -321,6 +338,11 @@ def run(args):
 
     tls = upstream_context(args.upstream)
     diagnostics = Diagnostics(args.diagnostics_dir) if args.diagnostics_dir else None
+    def startup_phase(phase):
+        if diagnostics:
+            diagnostics({"sampleEpoch":time.time(),"channelReady":False,
+                         "policyValid":False,"phase":phase})
+    startup_phase("awaiting_client")
     trace = aiohttp.TraceConfig()
 
     async def reject_redirect(*_):
@@ -352,19 +374,22 @@ def run(args):
         try:
             local = web.WebSocketResponse(autoping=False, max_msg_size=256 * 1024)
             await local.prepare(request)
+            startup_phase("connecting_upstream")
+            connected = False
             try:
                 async with aiohttp.ClientSession(
                         trust_env=False, trace_configs=[trace],
                         timeout=aiohttp.ClientTimeout(total=15)) as client:
                     async with client.ws_connect(args.upstream, ssl=tls, autoping=False,
                                                  max_msg_size=256 * 1024) as remote:
+                        connected = True
                         await relay_session(Peer(local), Peer(remote), args.channel,
                                             Policy(args.policy_dir),
                                             diagnostic=diagnostics)
             except Exception:
                 # Never log exception messages: third-party libraries may
                 # include endpoint URLs or sensitive control data.
-                pass
+                startup_phase("relay_failed" if connected else "upstream_connect_failed")
             finally:
                 await local.close()
             return local

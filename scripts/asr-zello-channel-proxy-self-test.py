@@ -154,6 +154,8 @@ async def exercise(root):
     ticks[0] += .25
     await asyncio.sleep(.05)
     assert reports[-1]["channelReady"] and reports[-1]["forwardedStreamSender"] == "ALICE 12"
+    assert reports[-1]["phase"] == "ready"
+    assert {"awaiting_logon","awaiting_auth_response","awaiting_channel","ready"} <= {r["phase"] for r in reports}
     # Kick an active talker even with no further incoming audio.
     kicks.write_text(json.dumps({"schema": 1, "sessions": {
         "ALICE 12": {"createdAt": 1000, "actor": "fixture"}}}))
@@ -193,8 +195,23 @@ async def exercise(root):
     # Policy files remain untouched by the read-only adapter.
     assert kicks.read_text() == "invalid JSON"
 
-    # Client cannot switch to an unconfigured channel.
+    # Rejected authentication remains a fixed diagnostic; no server error
+    # body or request fields may leak through the published diagnostic.
     kicks.unlink()
+    local, remote = Peer(), Peer()
+    reports.clear()
+    task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01, diagnostic=report))
+    local.text(command="logon", seq=5, channels=["Test"], password="synthetic")
+    assert (await remote.next())[1]["seq"] == 5
+    remote.text(seq=5, error="synthetic-server-error")
+    assert (await local.next())[1]["error"] == "synthetic-server-error"
+    local.incoming.put_nowait(("close", None))
+    await asyncio.wait_for(task, 1)
+    assert reports[-1]["phase"] == "auth_rejected"
+    assert not reports[-1]["channelReady"]
+    assert "synthetic" not in json.dumps(reports)
+
+    # Client cannot switch to an unconfigured channel.
     local, remote = Peer(), Peer()
     task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01))
     local.text(command="logon", seq=1, channels=["Other"])

@@ -16,6 +16,11 @@ import tempfile
 import time
 
 
+PHASES = frozenset(("awaiting_client","connecting_upstream","upstream_connect_failed",
+                    "awaiting_logon","invalid_logon","awaiting_auth_response","auth_rejected",
+                    "awaiting_channel","policy_invalid","ready","disconnected","relay_failed"))
+
+
 def number(x):
     return type(x) in (int, float) and math.isfinite(x)
 
@@ -201,8 +206,15 @@ class Stage:
                 value = pcm.get(direction+"Audio"+kind)
                 levels[direction+"Audio"+kind] = min(32768, max(0, value)) if valid and number(value) else 0
             levels[direction+"AudioEpoch"] = epoch if valid else 0
+        phase = snapshot.get("phase")
+        # Last observed diagnostic phase is not a readiness assertion.
+        # Keep a one-shot error visible long enough for installer polling.
+        if not isinstance(phase,str) or phase not in PHASES or not self.fresh(snapshot.get("sampleEpoch"), now, 60):
+            phase = "no_fresh_proxy_evidence"
+        if phase == "ready" and not ready:
+            phase = "no_fresh_proxy_evidence"
         status = {"epoch": int(now), "state": "online" if ready else "unknown",
-                  "channelReady": ready}
+                  "channelReady": ready, "qualificationPhase": phase}
         talkers = {"active": self.active is not None,
                    "current_user": self.active or "", "last_user": self.last_user,
                    "recent_users": rows, "tx_events": self.events}
