@@ -187,6 +187,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
     start = clock()
     ever_ready = False
     auth_result = "awaiting_logon"
+    channel_phase = "awaiting_channel"
     last_report = -1.0
     last_signature = None
     session_id = uuid.uuid4().hex
@@ -200,7 +201,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
         stream = adapter.current_stream()
         phase = ("policy_invalid" if not policy.valid else
                  "ready" if adapter.ready() else
-                 "awaiting_channel" if adapter.authenticated else auth_result)
+                 channel_phase if adapter.authenticated else auth_result)
         signature = (health["channelReady"], policy.valid, stream, adapter.stream_generation,
                      adapter.attribution_ambiguous, phase)
         if force or signature != last_signature or last_report < 0 or now - last_report >= .25:
@@ -269,7 +270,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                 return
 
     async def remote_loop():
-        nonlocal ever_ready, auth_result
+        nonlocal ever_ready, auth_result, channel_phase
         while True:
             kind, data = await remote.receive()
             if kind == "close" or (ever_ready and not adapter.ready()):
@@ -291,6 +292,21 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                     allowed = adapter.server_control(msg)
                     if matching_logon:
                         auth_result = "awaiting_channel" if adapter.authenticated else auth_failure_phase(msg)
+                    if msg.get("command") == "on_channel_status":
+                        # Fixed categories only; never publish a channel name,
+                        # server error string or other response contents.
+                        if msg.get("channel") != channel:
+                            channel_phase = "channel_status_mismatch"
+                        elif msg.get("error_type") == "configuration":
+                            channel_phase = "channel_configuration_rejected"
+                        elif msg.get("error"):
+                            channel_phase = "channel_error"
+                        elif msg.get("status") == "offline":
+                            channel_phase = "channel_offline"
+                        elif msg.get("status") == "online":
+                            channel_phase = "awaiting_channel"
+                        else:
+                            channel_phase = "channel_status_invalid"
                     if allowed:
                         await asyncio.wait_for(local.send(kind, data), 5)
                     report()

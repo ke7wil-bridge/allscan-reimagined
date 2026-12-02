@@ -138,6 +138,18 @@ async def exercise(root):
     assert (await remote.next())[1]["seq"] == 1
     remote.text(seq=1, success=True)
     assert (await local.next())[1]["success"]
+    for status, expected in [
+        ({"channel":"Other","status":"online"}, "channel_status_mismatch"),
+        ({"channel":"Test","status":"offline","error_type":"configuration","error":"synthetic-private"}, "channel_configuration_rejected"),
+        ({"channel":"Test","status":"offline","error":"synthetic-private"}, "channel_error"),
+        ({"channel":"Test","status":"offline"}, "channel_offline"),
+        ({"channel":"Test","status":"unexpected"}, "channel_status_invalid"),
+    ]:
+        remote.text(command="on_channel_status", **status)
+        assert (await local.next())[1]["status"] == status["status"]
+        assert reports[-1]["phase"] == expected
+        assert not reports[-1]["channelReady"]
+        assert "synthetic-private" not in json.dumps(reports)
     remote.text(command="on_channel_status", channel="Test", status="online")
     assert (await local.next())[1]["status"] == "online"
     remote.incoming.put_nowait(("ping", b"probe"))
