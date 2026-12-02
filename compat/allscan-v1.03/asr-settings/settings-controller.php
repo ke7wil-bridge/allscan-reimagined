@@ -172,7 +172,7 @@ function asrSettingsCleanBridgeId($value) {
 }
 
 function asrSettingsSupportedBridgeModes() {
-	return ['dmr', 'ysf', 'zello', 'p25', 'nxdn', 'm17'];
+	return ['dmr', 'ysf', 'zello', 'p25', 'nxdn', 'm17', 'beacon'];
 }
 
 function asrSettingsBridgeMode($bridge) {
@@ -403,6 +403,7 @@ function asrSettingsDefaultBridgeTitle($id) {
 		case 'ysf': return 'YSF Bridge';
 		case 'ysf_net': return 'YSF Net Bridge';
 		case 'zello': return 'Zello Bridge';
+		case 'beacon': return 'Beacon Bridge';
 		case 'p25': return 'P25 Bridge';
 		case 'm17': return 'M17 Bridge';
 		case 'nxdn': return 'NXDN Bridge';
@@ -413,6 +414,7 @@ function asrSettingsDefaultBridgeTitle($id) {
 function asrSettingsDefaultModeTitle($mode, $cardType) {
 	$label = strtoupper($mode);
 	if($mode === 'zello') $label = 'Zello';
+	if($mode === 'beacon') $label = 'Beacon';
 	return $label . ($cardType === 'standard' ? ' Bridge' : ' Net Bridge');
 }
 
@@ -647,14 +649,14 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 			continue;
 
 		if(!in_array($rawMode, asrSettingsSupportedBridgeModes(), true)) {
-			$error = 'Choose a supported Digital Mode: DMR, YSF, Zello, P25, NXDN, or M17.';
+			$error = 'Choose a supported Digital Mode: DMR, YSF, Zello, P25, NXDN, M17, or Beacon.';
 			return [];
 		}
 		if(!in_array($rawCardType, ['standard', 'net', 'dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net'], true))
 			$rawCardType = 'standard';
 		$rawCardType = $rawCardType === 'standard' ? 'standard' : $rawMode . '_net';
-		if($rawMode === 'zello' && $rawCardType !== 'standard') {
-			$error = 'Zello supports a Standard Bridge card only.';
+		if(in_array($rawMode, ['zello','beacon'], true) && $rawCardType !== 'standard') {
+			$error = 'This mode supports a Standard Bridge card only.';
 			return [];
 		}
 		$id = asrSettingsCleanBridgeId($rawId);
@@ -678,6 +680,11 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 		}
 		// Allow existing legacy assignments to be saved unchanged, never a new Standard 1999.
 		$priorNode = $existingById[$id] ?? [];
+		if($rawMode === 'beacon' && ($id !== 'beacon' || ($priorNode['mode'] ?? '') !== 'beacon'
+			|| (string)($priorNode['node'] ?? '') !== $rawNode)) {
+			$error = 'Use the Beacon setup wizard to install or change its private transport.';
+			return [];
+		}
 		if(ltrim($rawNode, '0') === '1999' && $rawCardType === 'standard'
 			&& !(ltrim((string)($priorNode['node'] ?? ''), '0') === '1999' && ($priorNode['cardType'] ?? 'standard') === 'standard')) {
 			$error = 'Node 1999 is reserved for the Unified Net Bridge. Choose another Standard Bridge node.';
@@ -985,7 +992,7 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 			'clientUrl' => $rawCardType === 'standard' ? $rawClientUrl : '',
 			'clientUsername' => $rawCardType === 'standard' ? $rawClientUsername : '',
 			'cardType' => $rawCardType,
-			'fixedBridgeRecovery' => $rawCardType === 'standard' && $rawFixedRecovery === '1',
+			'fixedBridgeRecovery' => $rawMode !== 'beacon' && $rawCardType === 'standard' && $rawFixedRecovery === '1',
 			'backendMode' => $rawCardType === 'standard' && $isNextDigitalMode ? $rawBackendMode : 'managed',
 			'abinfoPath' => $rawCardType === 'dmr_net' ? $rawAbinfoPath : '',
 			'dvswitchScript' => $rawCardType === 'dmr_net' ? $rawDvswitchScript : '',
@@ -1566,6 +1573,15 @@ function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges,
 		$id = is_array($bridge) ? asrSettingsCleanBridgeId($bridge['id'] ?? '') : '';
 		if($id !== '') $existing[$id] = $bridge;
 	}
+	if(isset($existing['beacon']) && ($existing['beacon']['mode'] ?? '') === 'beacon') {
+		$matches = array_values(array_filter((array)$nextBridges, static fn($row) => is_array($row) && ($row['id'] ?? '') === 'beacon'));
+		if(count($matches) !== 1 || ($matches[0]['mode'] ?? '') !== 'beacon'
+			|| (string)($matches[0]['node'] ?? '') !== (string)$existing['beacon']['node']
+			|| ($matches[0]['cardType'] ?? 'standard') !== 'standard') {
+			$error = 'Beacon removal or transport changes require its dedicated lifecycle controls.';
+			return false;
+		}
+	}
 	foreach((array)$postedIds as $index => $postedId) {
 		$id = asrSettingsCleanBridgeId($postedId);
 		$mustLock = isset($previews[$id]) || empty($lifecycle['available']);
@@ -1867,8 +1883,8 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 	$ownershipAvailable = !empty($lifecycle['available']);
 	$lifecyclePreview = is_array($lifecyclePreviews[$id] ?? null) ? $lifecyclePreviews[$id] : [];
 	$isAsrOwned = $id !== '' && !empty($lifecyclePreview['owned']);
-	$lockLifecycleShape = $isAsrOwned || ($id !== '' && !$ownershipAvailable);
-	$ownershipState = $id === '' ? 'new' : ($isAsrOwned ? 'owned' : ($ownershipAvailable ? 'external' : 'unknown'));
+	$lockLifecycleShape = $mode === 'beacon' || $isAsrOwned || ($id !== '' && !$ownershipAvailable);
+	$ownershipState = $mode === 'beacon' ? 'unknown' : ($id === '' ? 'new' : ($isAsrOwned ? 'owned' : ($ownershipAvailable ? 'external' : 'unknown')));
 	$deletePreviewJson = json_encode($lifecyclePreview, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	if(!is_string($deletePreviewJson)) $deletePreviewJson = '{}';
 	$directDmrEdit = [
@@ -1890,7 +1906,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 	$directDmrEditJson = json_encode($directDmrEdit, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	if(!is_string($directDmrEditJson)) $directDmrEditJson = '{}';
 	if($panelTitle === '') $panelTitle = $id !== '' ? strtoupper($id) . ' Bridge' : 'New Digital Bridge';
-	$modeLabel = $mode === 'zello' ? 'Zello' : strtoupper($mode);
+	$modeLabel = $mode === 'beacon' ? 'Beacon' : ($mode === 'zello' ? 'Zello' : strtoupper($mode));
 	$modePurpose = [
 		'dmr' => 'Connects an AllStar bridge node to DMR. A Standard bridge normally uses a fixed destination; a Net Bridge lets authorized operators change talkgroups.',
 		'ysf' => 'Connects an AllStar bridge node to YSF. A Standard bridge stays on its configured reflector; a Net Bridge provides controlled reflector selection.',
@@ -1928,6 +1944,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php echo asrSettingsSourceOption($mode, 'dmr', 'DMR'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'ysf', 'YSF'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'zello', 'Zello'); ?>
+					<?php if($mode === 'beacon') echo asrSettingsSourceOption($mode, 'beacon', 'Beacon'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'p25', 'P25'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'nxdn', 'NXDN'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'm17', 'M17'); ?>
@@ -1935,7 +1952,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				<?php if($lockLifecycleShape): ?><input name="bridgeCardType[]" type="hidden" value="<?php echo asrSettingsH($cardRole); ?>"><?php endif; ?>
 				<label><span>Bridge Role <small class="asr-field-requirement">Required</small></span><select name="bridgeCardType[]"<?php echo $lockLifecycleShape ? ' disabled title="Delete and save this managed bridge before changing its role."' : ''; ?>>
 					<?php echo asrSettingsSourceOption($cardRole, 'standard', 'Standard Bridge'); ?>
-					<?php if($mode !== 'zello'): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
+					<?php if(!in_array($mode, ['zello','beacon'], true)): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
 				</select><small>Standard represents one fixed or externally managed bridge. Net Bridge is the selectable digital bridge role; the Unified Net Bridge shares private transport node 1999 across DMR, YSF, P25, NXDN, and M17.</small></label>
 				<input name="bridgeId[]" type="hidden" value="<?php echo asrSettingsH($id); ?>">
 				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]" type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
@@ -2316,6 +2333,26 @@ function asrSettingsSavedBridgeGains($bridgeId) {
     return [0.0, 0.0];
 }
 
+function asrSettingsBeaconSetupPayload($install, &$error) {
+	$error = '';
+	$node = trim((string)($_POST['setupBridgeNode'] ?? ''));
+	$title = asrSettingsCleanText($_POST['setupTitle'] ?? '', 80);
+	$payload = ['bridgeNode' => $node === '' ? '1006' : $node, 'title' => $title === '' ? 'Beacon Bridge' : $title];
+	if(!preg_match('/^[0-9]{4}$/D', $payload['bridgeNode']) || (int)$payload['bridgeNode'] < 1001 || (int)$payload['bridgeNode'] > 1998)
+		$error = 'Choose a private node from 1001 to 1998.';
+	if($install) {
+		$digest = (string)($_POST['setupPlanDigest'] ?? '');
+		$key = (string)($_POST['setupBeaconLinkKey'] ?? '');
+		if(!preg_match('/^[a-f0-9]{64}$/D', $digest)) $error = 'Check Setup again before installing Beacon.';
+		elseif($key !== '' && !preg_match('/^QL1-[0-9]{3,10}-[A-Za-z0-9_-]{12,128}$/D', $key)) $error = 'Enter a valid Beacon link key.';
+		$payload['planDigest'] = $digest;
+		$payload['linkKey'] = $key;
+		$payload['allowRestart'] = ($_POST['setupBeaconRestartApproved'] ?? '') === '1';
+		$payload['vendorDownloadApproved'] = ($_POST['setupBeaconDownloadApproved'] ?? '') === '1';
+	}
+	return $payload;
+}
+
 function asrSettingsZelloSetupPayload($requireSecret, &$error) {
 	$error = '';
 	$payload = [
@@ -2422,7 +2459,7 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
@@ -2517,7 +2554,7 @@ $settingsSaveRequested = (string)($_POST['settingsAction'] ?? '') === 'save-sett
 $asrAction = $_POST['asrAction'] ?? null;
 $ysfImportBridgeId = trim((string)($_POST['ysfImportBridgeId'] ?? ''));
 
-$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
+$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
 	header('Content-Type: application/json; charset=utf-8');
 	$postedToken = (string)($_POST['settingsSaveCsrf'] ?? '');
 	$requestId = asrSettingsCleanText($_POST['setupRequestId'] ?? '', 48);
@@ -2536,6 +2573,7 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 		elseif($mode === 'net_bridge') $payload = asrSettingsNetBridgeSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
 		elseif($mode === 'm17') $payload = asrSettingsM17SetupPayload($error);		elseif($mode === 'dmr') $payload = asrSettingsDmrSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
 		elseif($mode === 'zello') $payload = asrSettingsZelloSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
+		elseif($mode === 'beacon') $payload = asrSettingsBeaconSetupPayload($asrAction === 'beacon-install', $error);
 		else $payload = asrSettingsDigitalSetupPayload($mode, $error);
 		$helperDiagnostic = null;
 		$payload['_requestId'] = $requestId;
@@ -2985,7 +3023,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			<strong>Bridge Setup Wizard</strong>
 			<p class="asr-settings-inline-note">Guided ASL3 provisioning uses Detect → Plan → Validate → Backup → Apply → Verify → Commit. Existing Asterisk configuration is protected and failed changes are rolled back.</p>
 			<div class="asr-bridge-fields-grid">
-				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="zello">Zello</option></select></label>
+				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
 				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select data-bridge-setup-path><option value="standard">Standard Bridge</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
 				<label class="asr-setup-field asr-setup-field-wide"><span>Card Title <small>(optional)</small></span><input data-bridge-setup-title type="text" maxlength="80" placeholder="Generated automatically"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-node-field hidden><span>Private Bridge Node <small>(advanced override)</small></span><input data-bridge-setup-node type="text" inputmode="numeric" pattern="[0-9]+" maxlength="7" placeholder="Automatic"><small>Leave blank and ASR allocates an unused private node automatically.</small></label>
@@ -3006,6 +3044,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span>TGIF Hotspot Security Key <small>(not the website password)</small></span><input data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
+				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key</span><input data-bridge-setup-beacon-key type="password" maxlength="150" autocomplete="new-password"><small>Copy the link key from your QSO One room → Linked systems. Leave blank to adopt an existing runtime. Not sent during Check Setup.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Username</span><input data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="username"></label>
 				<label data-bridge-setup-zello hidden><span>Zello Password</span><input data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
 				<label data-bridge-setup-zello hidden><span>Zello Channel</span><input data-bridge-setup-zello-channel type="text" maxlength="120"></label>
@@ -3259,6 +3298,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupAslToDmrGainDb: document.querySelector('[data-bridge-setup-asl-to-dmr-gain]'),
 		setupDmrUsername: document.querySelector('[data-bridge-setup-dmr-username]'),
 		setupTgifPassword: document.querySelector('[data-bridge-setup-tgif-password]'),
+		setupBeaconLinkKey: document.querySelector('[data-bridge-setup-beacon-key]'),
 		setupZelloUsername: document.querySelector('[data-bridge-setup-zello-username]'),
 		setupZelloPassword: document.querySelector('[data-bridge-setup-zello-password]'),
 		setupZelloChannel: document.querySelector('[data-bridge-setup-zello-channel]'),
@@ -3287,6 +3327,9 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var setupDmrNetwork = document.querySelector('[data-bridge-setup-dmr-network]');
 	var setupTgifAuthMode = setupFields.setupTgifAuthMode;
 	var setupPlanDigest = '';
+	var beaconPreview = null;
+	var beaconRestartApproved = false;
+	var beaconDownloadApproved = false;
 	var setupLastRequestId = '';
 	var deletionConfirmations = document.getElementById('asrBridgeDeletionConfirmations');
 	var orderStatus = document.getElementById('asr-bridge-order-status');
@@ -3492,11 +3535,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var fixedRecovery = row.querySelector('[data-fixed-recovery-checkbox]');
 			var fixedRecoveryValue = row.querySelector('input[name="bridgeFixedRecovery[]"]');
 			var netOption = select ? select.querySelector('option[value="net"]') : null;
-			var standardOnlyMode = !!mode && mode.value === 'zello';
+			var standardOnlyMode = !!mode && ['zello','beacon'].indexOf(mode.value) !== -1;
 			if(netOption) netOption.disabled = standardOnlyMode;
 			if(standardOnlyMode && select && select.value !== 'standard') {
 				select.value = 'standard';
-				select.setAttribute('aria-description', 'Zello is Standard-only; Net Bridge is unavailable.');
+				select.setAttribute('aria-description', 'This mode is Standard-only; Net Bridge is unavailable.');
 			}
 			var isStandard = !select || select.value === 'standard';
 			var currentMode = mode ? mode.value : 'dmr';
@@ -3506,7 +3549,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(tgifSettings) tgifSettings.hidden = !isStandard || currentMode !== 'dmr';
 			if(backendChoice) backendChoice.hidden = !isStandard || !isNextDigitalMode;
 			if(destinationSettings) destinationSettings.hidden = !(!isStandard || (isNextDigitalMode && isManaged));
-			if(!isStandard) {
+			if(!isStandard || currentMode === 'beacon') {
 				if(fixedRecovery) fixedRecovery.checked = false;
 				if(fixedRecoveryValue) fixedRecoveryValue.value = '0';
 			}
@@ -3973,7 +4016,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR' : mode.toUpperCase()) + ' Bridge';		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR' : (mode === 'beacon' ? 'Beacon' : mode.toUpperCase())) + ' Bridge';		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
 			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
@@ -3981,6 +4024,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var isM17 = mode === 'm17';
 		var isDmr = mode === 'dmr';
 		var isZello = mode === 'zello';
+		var isBeacon = mode === 'beacon';
 		var isDigital = ['p25','nxdn','ysf','dmr'].indexOf(mode) !== -1;
 		var defaults = {
 			m17: {port: '17000', destination: '', host: ''},
@@ -3994,6 +4038,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		document.querySelectorAll('[data-bridge-setup-module-field]').forEach(function(field) { field.hidden = !isM17; });
 		var setupNodeField = setupFields.setupBridgeNode ? setupFields.setupBridgeNode.closest('label') : null;
 		if(setupNodeField) setupNodeField.hidden = isUnifiedNet;
+		if(setupFields.setupBridgeNode) {
+			setupFields.setupBridgeNode.placeholder = isBeacon ? '1006' : 'Automatic';
+			var note = setupNodeField ? setupNodeField.querySelector(':scope > small') : null;
+			if(note) note.textContent = isBeacon ? 'Leave blank for Beacon node 1006.' : 'Leave blank and ASR allocates an unused private node automatically.';
+		}
 		document.querySelectorAll('[data-bridge-setup-digital]').forEach(function(field) { field.hidden = !isDigital; });
 		if(setupFields.setupDestination && setupFields.setupDestination.closest('label')) setupFields.setupDestination.closest('label').hidden = !isDigital;
 		document.querySelectorAll('[data-bridge-setup-dmr]').forEach(function(field) { field.hidden = !isDmr; });
@@ -4002,12 +4051,14 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		document.querySelectorAll('[data-bridge-setup-direct-dmr]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard'); });
 		document.querySelectorAll('[data-bridge-setup-dmr-username-field]').forEach(function(field) { field.hidden = !isDmr || dmrNetwork === 'tgif'; });
 		document.querySelectorAll('[data-bridge-setup-zello]').forEach(function(field) { field.hidden = !isZello; });
-		document.querySelectorAll('[data-bridge-setup-network]').forEach(function(field) { field.hidden = isZello; });
+		document.querySelectorAll('[data-bridge-setup-beacon]').forEach(function(field) { field.hidden = !isBeacon; });
+		if(!isBeacon && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
+		document.querySelectorAll('[data-bridge-setup-network]').forEach(function(field) { field.hidden = isZello || isBeacon; });
 		var label = document.querySelector('[data-bridge-setup-callsign-label]');
 		var digitalLabel = document.querySelector('[data-bridge-setup-digital-label]');
 		var destinationLabel = document.querySelector('[data-bridge-setup-destination-label]');
 		if(label) label.textContent = isM17 ? 'M17 Callsign' : 'Station Callsign';
-		if(setupFields.setupCallsign && setupFields.setupCallsign.closest('label')) setupFields.setupCallsign.closest('label').hidden = isZello;
+		if(setupFields.setupCallsign && setupFields.setupCallsign.closest('label')) setupFields.setupCallsign.closest('label').hidden = isZello || isBeacon;
 		if(digitalLabel) digitalLabel.textContent = isDmr ? 'DMR ID' : 'Digital ID';
 		var reflectorLabel = document.querySelector('[data-bridge-setup-reflector-label]');
 		if(reflectorLabel) reflectorLabel.textContent = mode.toUpperCase() + ' Reflector Name';
@@ -4033,7 +4084,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		});	}
 	if(setupPanel) setupPanel.addEventListener('input', function(event) {
 		if(event.target === setupTitle) setupTitle.dataset.userEdited = '1';
-		if(event.target && event.target.matches('[data-bridge-setup-tgif-password], [data-net-tgif-password], [data-net-tgif-static-token], [data-bridge-setup-zello-password], [data-bridge-setup-zello-private-key]')) return;
+		if(event.target && event.target.matches('[data-bridge-setup-tgif-password], [data-net-tgif-password], [data-net-tgif-static-token], [data-bridge-setup-zello-password], [data-bridge-setup-zello-private-key], [data-bridge-setup-beacon-key]')) return;
 		setupPlanDigest = '';
 		if(setupPreview) setupPreview.hidden = false;
 		if(setupInstall) { setupInstall.hidden = true; setupInstall.disabled = true; }
@@ -4081,7 +4132,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(setupPreview) setupPreview.focus();
 		});
 	});
-	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { setupPanel.hidden = true; });
+	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
 	document.querySelectorAll('[data-dmr-security-maintenance]').forEach(function(panel) {
 		var button = panel.querySelector('[data-dmr-security-update]');
 		var password = panel.querySelector('[data-dmr-hotspot-key]');
@@ -4168,10 +4219,15 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		// Callsign belongs to the node, not the bridge form. Always send the server-derived node callsign.
 		if(setupCallsign && <?php echo $setupCallsignDefault === 'SCRATCH' ? 'false' : 'true'; ?>) setupCallsign.value = <?php echo json_encode($setupCallsignDefault, JSON_UNESCAPED_SLASHES); ?>;
 		Object.keys(setupFields).forEach(function(key) {
+			if(key === 'setupBeaconLinkKey' && action !== 'beacon-install') return;
 			if(['setupTgifPassword','setupNetTgifPassword','setupNetTgifStaticToken','setupZelloPassword','setupZelloPrivateKey'].indexOf(key) !== -1 && !action.endsWith('-install')) return;
 			var rawValue = setupFields[key] ? setupFields[key].value : '';
 			values.set(key, ['setupZelloPassword','setupZelloPrivateKey'].indexOf(key) !== -1 ? rawValue : rawValue.trim());
 		});
+		if(action === 'beacon-install') {
+			values.set('setupBeaconRestartApproved', beaconRestartApproved ? '1' : '0');
+			values.set('setupBeaconDownloadApproved', beaconDownloadApproved ? '1' : '0');
+		}
 		if(currentSetupMode() === 'net_bridge') {
 			selectedNetModes(false).forEach(function(mode) { values.append('setupNetModes[]', mode); });
 			values.set('setupCallsign', setupFields.setupNetCallsign ? setupFields.setupNetCallsign.value.trim() : '');
@@ -4216,6 +4272,12 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			details = 'M17 UDP port: ' + ports.m17 + '\n' +
 				'USRP receive/transmit: ' + ports.usrpRx + ' / ' + ports.usrpTx + '\n' +
 				'Files to change:\n  ' + changed;
+		} else if(mode === 'beacon') {
+			beaconPreview = result;
+			details = (result.runtimePresent ? 'Existing vendor runtime detected' : 'Vendor runtime download required') +
+				'\nUSRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx +
+				'\nLocal IAX port: ' + result.iaxPort +
+				'\nAsterisk restart: ' + (result.asteriskRestartRequired ? 'Required — interrupts connections' : 'Not required');
 		} else if(mode === 'zello') {
 			details = 'Managed Zello runtime: yes\n' +
 				'USRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx;
@@ -4254,6 +4316,23 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				return;
 			}
 		}
+		if(mode === 'beacon') {
+			beaconRestartApproved = false;
+			beaconDownloadApproved = false;
+			if(!beaconPreview || beaconPreview.digest !== setupPlanDigest) return;
+			if(!beaconPreview.runtimePresent) {
+				if(!setupFields.setupBeaconLinkKey || !setupFields.setupBeaconLinkKey.value.trim()) {
+					renderBridgeSetupError(new Error('Enter the QSO One link key before installing.'), 'Beacon setup cannot start.');
+					return;
+				}
+				beaconDownloadApproved = window.confirm('Download the external Beacon runtime from QSO One? Proceed only if authorized to install it.');
+				if(!beaconDownloadApproved) return;
+			}
+			if(beaconPreview.asteriskRestartRequired) {
+				beaconRestartApproved = window.confirm('Restart Asterisk now? This temporarily disconnects existing AllStar links and bridges.');
+				if(!beaconRestartApproved) return;
+			}
+		}
 		if(!window.confirm('Install this ' + label + ' bridge using the validated plan?')) return;
 		var action = mode === 'net_bridge' ? 'net-bridge-install' : mode + '-install';
 		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(function(result) {			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
@@ -4261,6 +4340,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
 			if(mode === 'dmr' && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
+			if(mode === 'beacon') { setupPlanDigest = ''; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; }
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
 		}).catch(function(error) {
 			if(mode !== 'dmr') { renderBridgeSetupError(error, label + ' installation failed and was rolled back.'); return; }
@@ -4272,7 +4352,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	});
 	Object.keys(setupFields).forEach(function(key) {
 		if(setupFields[key]) setupFields[key].addEventListener('input', function() {
-			if(['setupTgifPassword','setupNetTgifPassword','setupNetTgifStaticToken','setupZelloPassword','setupZelloPrivateKey'].indexOf(key) !== -1) return;
+			if(['setupTgifPassword','setupNetTgifPassword','setupNetTgifStaticToken','setupZelloPassword','setupZelloPrivateKey','setupBeaconLinkKey'].indexOf(key) !== -1) return;
 			setupPlanDigest = '';
 			if(setupInstall) setupInstall.disabled = true;
 		});

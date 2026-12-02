@@ -232,6 +232,23 @@ function postedBridge(array $values, array $existing = [], string $mainNode = '1
 	return $rows[0];
 }
 
+// Beacon credentials must never leave the browser during preview.
+$_POST = ['setupBeaconLinkKey' => 'synthetic-preview-secret', 'setupTitle' => 'Beacon Bridge'];
+$preview = asrSettingsBeaconSetupPayload(false, $error);
+check($error === '' && $preview['bridgeNode'] === '1006' && !isset($preview['linkKey']), 'Beacon preview leaked a credential or default node.');
+$_POST = ['setupPlanDigest' => str_repeat('a', 64), 'setupBeaconLinkKey' => 'QL1-123456-synthetic-fixture', 'setupBeaconRestartApproved' => '1'];
+$apply = asrSettingsBeaconSetupPayload(true, $error);
+check($error === '' && $apply['allowRestart'] === true && $apply['vendorDownloadApproved'] === false, 'Beacon approval flags are not independent.');
+$_POST['setupBridgeNode'] = '1999';
+asrSettingsBeaconSetupPayload(true, $error);
+check($error !== '', 'Beacon reserved node accepted.');
+$beacon = ['id'=>'beacon', 'mode'=>'beacon', 'node'=>'1006', 'cardType'=>'standard', 'backendMode'=>'managed', 'setupPorts'=>['usrp_rx'=>34001,'usrp_tx'=>32001]];
+$row = postedBridge(['bridgeId'=>['beacon'],'bridgeMode'=>['beacon'],'bridgeNode'=>['1006'],'bridgeFixedRecovery'=>['1']], [$beacon]);
+check($row['setupPorts'] === $beacon['setupPorts'] && !$row['fixedBridgeRecovery'], 'Beacon settings lost runtime metadata or enabled generic recovery.');
+expectFailure(fn() => postedBridge(['bridgeId'=>['beacon'],'bridgeMode'=>['beacon'],'bridgeNode'=>['1007']], [$beacon]), 'Beacon setup wizard');
+check(!asrSettingsValidateOwnedBridgeMutations([$beacon], [], [], ['available'=>true], $error), 'Beacon removal allowed without lifecycle controls.');
+check(asrSettingsValidateOwnedBridgeMutations([$beacon], [$row], ['beacon'], ['available'=>true], $error), 'Ordinary Beacon settings save blocked.');
+
 foreach (['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello'] as $mode) {
     foreach (['1999', '01999'] as $reserved) {
         expectFailure(fn() => postedBridge(['bridgeMode'=>[$mode], 'bridgeNode'=>[$reserved]]), 'reserved for the Unified Net Bridge');
