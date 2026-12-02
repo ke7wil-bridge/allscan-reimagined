@@ -71,12 +71,8 @@ assert "RuntimeDirectory=asr-standalone-admin/%i" in unit and "ReadWritePaths=/r
 
 reapply = (ROOT / "scripts/asr-reapply.sh").read_text(encoding="utf-8")
 assert 'GLOBAL_BAN_DIR="$DATA_DIR/admin"' in reapply
-# Existing bans migrate once from the retired URF list name.
-assert 'cp -p "$GLOBAL_BAN_DIR/urfd.blacklist" "$GLOBAL_BAN_DIR/global-bans.list"' in reapply
-assert 'cp -p "$legacy_dir/urfd.blacklist" "$GLOBAL_BAN_DIR/global-bans.list"' in reapply
-# Read-only aliases remain for software outside ASR.
-assert 'ln -sfn global-bans.list "$GLOBAL_BAN_DIR/urfd.blacklist"' in reapply
-assert "L+ /run/urf-wil-config" in reapply and "systemd-tmpfiles --create" in reapply
+assert 'ln -sfn global-bans.list' not in reapply
+assert 'L+ /run/' not in reapply or 'allscan-reimagined-global-ban.conf' not in reapply.split("L+ /run/",1)[1].splitlines()[0]
 assert "/usr/local/sbin/allscan-reimagined-global-ban" in reapply
 assert "allscan-reimagined-urf-admin " not in reapply
 # Timed bans expire on a schedule, not only when the dashboard polls (#179).

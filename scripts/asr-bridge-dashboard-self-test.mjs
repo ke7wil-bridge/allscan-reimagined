@@ -750,7 +750,7 @@ try {
   )
   for (const api of ['asr-api.php', 'server/asr-api.php']) {
     const apiSource = readFileSync(new URL(`../${api}`, import.meta.url), 'utf8')
-    assert(apiSource.includes('!asr_is_retired_reflector_bridge($bridge)'),
+    assert(apiSource.includes("array_filter($storedBridges, 'asr_is_supported_bridge')"),
       `${api} displays retired URF reflector cards`)
   }
   assert(

@@ -406,10 +406,10 @@ def digital_command(payload: dict[str, Any], mode: str, apply: bool) -> dict[str
 
 
 def dmr_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
-    # URF reflector bridges were retired in Beta 8.5.1 (#177). Every DMR
+    # Every DMR
     # bridge is provisioned on the direct DVSwitch/TGIF runtime.
     if str(payload.get("bridgePath") or "standard") != "standard":
-        raise HelperError("URF reflector bridges are no longer supported; use a Standard or Net DMR bridge")
+        raise HelperError("Unsupported bridge path; use a Standard or Net DMR bridge")
     return direct_dmr_command(payload, apply)
 
 

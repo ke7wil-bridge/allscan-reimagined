@@ -65,126 +65,27 @@ repair_protected_config_metadata() {
 
 repair_protected_config_metadata
 
-# URF reflector support was retired in Beta 8.5.1 (#177). The old aggregate
-# reflector card (mode "urf") has no backend, so it moves out of config.json into
-# retired-urf-bridges.json after a full backup. Every other card is a working
-# bridge: leftover urfReflector/urfGroupId/urfName fields are dropped and the
-# card stays (#168). Bridges an earlier release moved out only because they
-# carried those fields are put back once.
-if [ "$WEB_ONLY" != "1" ] && [ -f /etc/allscan-reimagined/config.json ]; then
-  python3 -I - /etc/allscan-reimagined/config.json <<'PY_RETIRE_URF' || { echo "URF card retirement failed; config.json was not changed." >&2; exit 1; }
-import json, os, sys, tempfile, time
-path = sys.argv[1]
-with open(path, encoding="utf-8") as handle:
-    config = json.load(handle)
-bridges = config.get("bridges") if isinstance(config, dict) else None
-if not isinstance(bridges, list):
-    raise SystemExit(0)
-GROUPING = ("urfReflector", "urfGroupId", "urfName")
-def aggregate(bridge):
-    return isinstance(bridge, dict) and str(bridge.get("mode") or "").lower() == "urf"
-def clean(bridge):
-    return {key: value for key, value in bridge.items() if key not in GROUPING} if isinstance(bridge, dict) else bridge
-stamp = time.strftime("%Y%m%d-%H%M%S")
-directory = os.path.dirname(path)
-info = os.stat(path)
-retired_path = os.path.join(directory, "retired-urf-bridges.json")
-try:
-    with open(retired_path, encoding="utf-8") as handle:
-        archive = json.load(handle)
-    if not isinstance(archive, dict) or not isinstance(archive.get("retired"), list):
-        archive = None
-except (OSError, ValueError):
-    archive = None
-gone = [bridge for bridge in bridges if aggregate(bridge)]
-kept = [clean(bridge) for bridge in bridges if not aggregate(bridge)]
-cleaned = sum(1 for bridge in bridges
-              if isinstance(bridge, dict) and not aggregate(bridge) and any(key in bridge for key in GROUPING))
-restored = []
-archive_changed = False
-if archive is not None:
-    for batch in archive["retired"]:
-        batch_bridges = batch.get("bridges") if isinstance(batch, dict) else None
-        if not isinstance(batch_bridges, list) or batch.get("restoredAt"):
-            continue
-        present = {str(bridge.get("id") or "") for bridge in kept if isinstance(bridge, dict)}
-        back = [clean(bridge) for bridge in batch_bridges
-                if isinstance(bridge, dict) and not aggregate(bridge)
-                and str(bridge.get("id") or "") and str(bridge.get("id")) not in present]
-        kept.extend(back)
-        restored.extend(back)
-        batch["restoredAt"] = stamp
-        batch["restoredIds"] = [str(bridge.get("id")) for bridge in back]
-        archive_changed = True
-if gone:
-    if archive is None:
-        archive = {"schema": 1, "retired": []}
-    archive["retired"].append({"retiredAt": stamp, "bridges": gone})
-    archive_changed = True
-config_changed = bool(gone or cleaned or restored)
-if not config_changed and not archive_changed:
-    raise SystemExit(0)
-if config_changed:
-    with open(path, "rb") as source, open(os.path.join(directory, f"config.json.pre-urf-retirement-{stamp}"), "wb") as backup:
-        backup.write(source.read())
-    config["bridges"] = kept
-writes = []
-if archive_changed:
-    writes.append((retired_path, archive, 0o600))
-if config_changed:
-    writes.append((path, config, info.st_mode & 0o777))
-for target, payload, mode in writes:
-    descriptor, temporary = tempfile.mkstemp(prefix=".asr-urf-retire.", dir=directory)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    os.chmod(temporary, mode)
-    if target == path:
-        os.chown(temporary, info.st_uid, info.st_gid)
-    os.replace(temporary, target)
-if gone:
-    print(f"Retired {len(gone)} URF reflector card(s); backup config.json.pre-urf-retirement-{stamp}")
-if cleaned:
-    print(f"Removed leftover grouping fields from {cleaned} bridge card(s)")
-if restored:
-    print(f"Restored {len(restored)} bridge card(s) an earlier release moved out")
-PY_RETIRE_URF
-fi
-
-# Global Ban state lives under /var/lib/allscan-reimagined/admin and must
-# survive reboots. Beta 8.5.1 renamed the policy list from the retired URF
-# reflector's urfd.blacklist to global-bans.list; existing bans migrate here.
+# Persist Global Ban state independently of bridge runtimes.
 if [ "$WEB_ONLY" != "1" ] && [ ! -e /.dockerenv ]; then
   GLOBAL_BAN_DIR="$DATA_DIR/admin"
   install -d -o root -g root -m 755 "$GLOBAL_BAN_DIR"
-  for legacy_dir in /run/urf-wil-config "$DATA_DIR/global-ban"; do
-    [ -d "$legacy_dir" ] || continue
-    [ "$(readlink -f "$legacy_dir")" = "$GLOBAL_BAN_DIR" ] && continue
-    for state_file in asr-timed-bans.json asr-admin-audit.jsonl asr-asl-bans.json; do
-      [ -f "$legacy_dir/$state_file" ] && [ ! -e "$GLOBAL_BAN_DIR/$state_file" ] && cp -p "$legacy_dir/$state_file" "$GLOBAL_BAN_DIR/$state_file"
-    done
-    [ -f "$legacy_dir/urfd.blacklist" ] && [ ! -e "$GLOBAL_BAN_DIR/global-bans.list" ] && \
-      cp -p "$legacy_dir/urfd.blacklist" "$GLOBAL_BAN_DIR/global-bans.list"
+  for state_file in global-bans.list asr-timed-bans.json asr-admin-audit.jsonl asr-asl-bans.json; do
+    [ -f "$DATA_DIR/global-ban/$state_file" ] && [ ! -e "$GLOBAL_BAN_DIR/$state_file" ] && cp -p "$DATA_DIR/global-ban/$state_file" "$GLOBAL_BAN_DIR/$state_file"
   done
-  if [ -f "$GLOBAL_BAN_DIR/urfd.blacklist" ] && [ ! -L "$GLOBAL_BAN_DIR/urfd.blacklist" ]; then
-    [ -e "$GLOBAL_BAN_DIR/global-bans.list" ] || cp -p "$GLOBAL_BAN_DIR/urfd.blacklist" "$GLOBAL_BAN_DIR/global-bans.list"
-    mv "$GLOBAL_BAN_DIR/urfd.blacklist" "$GLOBAL_BAN_DIR/.urfd.blacklist.migrated-$(date +%s)"
-  fi
   [ -e "$GLOBAL_BAN_DIR/global-bans.list" ] || printf '%s\n' '# Managed by AllScan Reimagined Global Ban' > "$GLOBAL_BAN_DIR/global-bans.list"
   [ -e "$GLOBAL_BAN_DIR/asr-timed-bans.json" ] || printf '%s\n' '{}' > "$GLOBAL_BAN_DIR/asr-timed-bans.json"
   [ -e "$GLOBAL_BAN_DIR/asr-admin-audit.jsonl" ] || : > "$GLOBAL_BAN_DIR/asr-admin-audit.jsonl"
   chown root:root "$GLOBAL_BAN_DIR/global-bans.list" "$GLOBAL_BAN_DIR/asr-timed-bans.json" "$GLOBAL_BAN_DIR/asr-admin-audit.jsonl"
   chmod 644 "$GLOBAL_BAN_DIR/global-bans.list" "$GLOBAL_BAN_DIR/asr-timed-bans.json"
   chmod 640 "$GLOBAL_BAN_DIR/asr-admin-audit.jsonl"
-  # Legacy read-only aliases for software outside ASR that predates the rename
-  # (for example a hand-patched Zello bridge reading
-  # /run/urf-wil-config/urfd.blacklist). ASR itself uses only the paths above.
-  ln -sfn global-bans.list "$GLOBAL_BAN_DIR/urfd.blacklist"
-  if [ -d /run/urf-wil-config ] && [ ! -L /run/urf-wil-config ]; then
-    mv /run/urf-wil-config "/run/urf-wil-config.pre-asr-$(date +%s)"
+  rm -f /etc/tmpfiles.d/allscan-reimagined-global-ban.conf
+  # Remove only ASR-created legacy aliases, not real directories or saved bans.
+  if [ -L "$GLOBAL_BAN_DIR/urfd.blacklist" ] && [ "$(readlink "$GLOBAL_BAN_DIR/urfd.blacklist")" = global-bans.list ]; then
+    rm -f "$GLOBAL_BAN_DIR/urfd.blacklist"
   fi
-  printf '%s\n' 'L+ /run/urf-wil-config - - - - /var/lib/allscan-reimagined/admin' > /etc/tmpfiles.d/allscan-reimagined-global-ban.conf
-  systemd-tmpfiles --create /etc/tmpfiles.d/allscan-reimagined-global-ban.conf
+  if [ -L /run/urf-wil-config ] && [ "$(readlink -f /run/urf-wil-config)" = "$GLOBAL_BAN_DIR" ]; then
+    rm -f /run/urf-wil-config
+  fi
 fi
 
 safe_chown_files() {
@@ -529,8 +430,7 @@ if [ -f "$MASTER_DIR/scripts/bridge-relays/asr-tgif-standalone-relay.py" ]; then
   install -o root -g root -m 755 "$MASTER_DIR/scripts/bridge-relays/asr-tgif-standalone-relay.py" \
     /usr/local/libexec/allscan-reimagined/bridge-relays/asr-tgif-standalone-relay.py
 fi
-# URF reflector support was retired in Beta 8.5.1 (#177). Remove only the
-# ASR-shipped program copies; installed bridges, data and credentials stay.
+# Remove obsolete ASR-shipped program copies; leave user data untouched.
 rm -rf /usr/local/share/allscan-reimagined/runtime/urf
 rm -f /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf.py \
   /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf-install.py \

@@ -62,15 +62,9 @@ install_helper asr-m17-bridge-control.py allscan-reimagined-m17-bridge-control
 install_helper asr-m17-usrp-connector.py allscan-reimagined-m17-usrp-connector
 install_helper asr-global-ban.py allscan-reimagined-global-ban
 rm -f /usr/local/sbin/allscan-reimagined-urf-admin
-# Global Ban policy on the persistent ASR state volume. Bans saved by older
-# releases under the retired URF name migrate once.
+# Global Ban policy on the persistent ASR state volume.
 GLOBAL_BAN_DIR=/var/lib/allscan-reimagined/admin
 install -d -o root -g root -m 755 "$GLOBAL_BAN_DIR"
-for legacy in /run/urf-wil-config/urfd.blacklist "$GLOBAL_BAN_DIR/urfd.blacklist"; do
-  if [ -f "$legacy" ] && [ ! -L "$legacy" ] && [ ! -e "$GLOBAL_BAN_DIR/global-bans.list" ]; then
-    cp -p "$legacy" "$GLOBAL_BAN_DIR/global-bans.list"
-  fi
-done
 [ -e "$GLOBAL_BAN_DIR/global-bans.list" ] || printf '%s\n' '# Managed by AllScan Reimagined Global Ban' > "$GLOBAL_BAN_DIR/global-bans.list"
 [ -e "$GLOBAL_BAN_DIR/asr-timed-bans.json" ] || printf '%s\n' '{}' > "$GLOBAL_BAN_DIR/asr-timed-bans.json"
 [ -e "$GLOBAL_BAN_DIR/asr-admin-audit.jsonl" ] || : > "$GLOBAL_BAN_DIR/asr-admin-audit.jsonl"

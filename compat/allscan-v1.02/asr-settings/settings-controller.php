@@ -2235,13 +2235,8 @@ function asrSettingsSavedDmrGains($bridgeId) {
     return [0.0, 0.0];
 }
 
-function asrSettingsIsRetiredReflectorBridge($bridge) {
-	// Retired URF reflector cards (#177): only the old aggregate record,
-	// which has no backend.
-	if(!is_array($bridge)) return false;
-	$mode = strtolower((string)($bridge['mode'] ?? ''));
-	// Leftover grouping fields never drop a working bridge card (#168).
-	return $mode === 'urf';
+function asrSettingsIsSupportedBridge($bridge) {
+	return is_array($bridge) && in_array(strtolower((string)($bridge['mode'] ?? asrSettingsBridgeMode($bridge))), asrSettingsSupportedBridgeModes(), true);
 }
 
 function asrSettingsDmrSetupPayload($requireSecret, &$error) {
@@ -2275,7 +2270,7 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 	$managedEdit = false;
 	if(($_POST['setupManagedEdit'] ?? '') === '1') foreach((array)(asrSettingsReadConfig()['bridges'] ?? []) as $candidate) if(is_array($candidate) && ($candidate['id'] ?? '') === $payload['bridgeId'] && ($candidate['architecture'] ?? '') === 'direct-dvswitch') { $managedEdit = true; break; }
 	if($requireSecret && $authMode === 'secured' && $password !== '') $payload['tgifPassword'] = $password;
-	if($payload['bridgePath'] !== 'standard') $error = 'URF reflector bridges are no longer supported; select Standard Bridge or Net Bridge.';
+	if($payload['bridgePath'] !== 'standard') $error = 'Unsupported bridge path; select Standard Bridge or Net Bridge.';
 	elseif(!in_array($payload['bridgeRole'], ['standard', 'net'], true)) $error = 'Select Standard Bridge or Net Bridge.';
 	elseif($payload['bridgeId'] === '') $error = 'Bridge ID must begin with a letter and use only lowercase letters, numbers, _ or -.';
 	elseif($payload['title'] === '') $error = 'Bridge title is required.';
@@ -2678,9 +2673,8 @@ if($ysfImportBridgeId !== '') {
 		$isBridgeSave = !$modernSettings || $modernSettingsSection === 'bridges';
 		if($isBridgeSave) {
 			$netCardTypes = ['dmr_net','ysf_net','p25_net','nxdn_net','m17_net'];
-			// Retired URF reflector cards (#177) are never carried into a save.
-			$existingBridges = array_values(array_filter((array)($config['bridges'] ?? []), static fn($bridge) => !is_array($bridge)
-				|| !asrSettingsIsRetiredReflectorBridge($bridge)));
+			// Only supported bridge cards are editable.
+			$existingBridges = array_values(array_filter((array)($config['bridges'] ?? []), static fn($bridge) => asrSettingsIsSupportedBridge($bridge)));
 			$bridges = asrSettingsBridgeRowsFromPost(
 				$bridgeError,
 				$existingBridges,
@@ -2853,7 +2847,7 @@ $announceNoConnectedBridges = $announceStartupBridgeSummary && !empty($config['a
 $lowPowerMode = !empty($config['lowPowerMode']);
 $filterServiceStations = !array_key_exists('filterServiceStations', $config) || !empty($config['filterServiceStations']);
 $filteredStations = asrSettingsCleanFilteredStations(implode("\n", (array)($config['filteredStations'] ?? [])));
-$allBridgeRows = array_values(array_filter(is_array($config['bridges'] ?? null) ? $config['bridges'] : [], static fn($bridge) => !is_array($bridge) || !asrSettingsIsRetiredReflectorBridge($bridge)));
+$allBridgeRows = array_values(array_filter(is_array($config['bridges'] ?? null) ? $config['bridges'] : [], static fn($bridge) => asrSettingsIsSupportedBridge($bridge)));
 $netCardTypes = ['dmr_net','ysf_net','p25_net','nxdn_net','m17_net'];
 $netBridgeRows = array_values(array_filter($allBridgeRows, static fn($bridge) => is_array($bridge) && in_array(($bridge['cardType'] ?? ''), $netCardTypes, true)));
 $bridgeRows = array_values(array_filter($allBridgeRows, static fn($bridge) => !is_array($bridge) || !in_array(($bridge['cardType'] ?? ''), $netCardTypes, true)));

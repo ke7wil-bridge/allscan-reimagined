@@ -380,13 +380,8 @@ function asr_runtime_client_admin(string $id, string $mode): array {
     return array_values(array_unique($result));
 }
 
-function asr_is_retired_reflector_bridge($bridge): bool {
-    // Retired URF reflector cards: only the old aggregate record, which has
-    // no backend.
-    if (!is_array($bridge)) return false;
-    $mode = strtolower((string) ($bridge['mode'] ?? ''));
-    // Leftover grouping fields never hide a working bridge card (#168).
-    return $mode === 'urf';
+function asr_is_supported_bridge($bridge): bool {
+    return is_array($bridge) && in_array(asr_bridge_mode($bridge), ['dmr','ysf','p25','nxdn','m17','zello','beacon'], true);
 }
 
 function asr_standalone_client_admin(array $bridge): array {
@@ -476,10 +471,7 @@ function asr_runtime_config(): array {
     );
 
     $storedBridges = is_array($stored['bridges'] ?? null) ? $stored['bridges'] : asr_detect_bridges();
-    // URF reflector bridges were retired in Beta 8.5.1 (#177). Reapply moves
-    // any saved reflector card out of config.json; until then it is ignored.
-    $storedBridges = array_values(array_filter($storedBridges, static fn ($bridge): bool =>
-        !asr_is_retired_reflector_bridge($bridge)));
+    $storedBridges = array_values(array_filter($storedBridges, 'asr_is_supported_bridge'));
     $tgifSessionRequired = false;
     foreach ($storedBridges as $candidate) {
         if (!is_array($candidate)) continue;

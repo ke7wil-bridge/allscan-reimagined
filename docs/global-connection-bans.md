@@ -9,7 +9,7 @@ Their existing Kick controls remain available.
 
 ## Enforcement
 
-- ASR's existing URF-backed global blacklist remains the authority for exact
+- ASR's persistent global-bans.list remains the authority for exact
   digital callsign bans and durations. The global ban controller calls
   `asr-asl-ban sync` after list, ban, unban and timed expiry.
 - `asr-asl-ban.py` uses the existing AMI connection to maintain native Asterisk
@@ -19,7 +19,7 @@ Their existing Kick controls remain available.
   managed through AMI GetConfig/UpdateConfig and module reload. Manual tokens
   present before an ASR ban remain external. A failed write/reload is returned
   as a pending error and retried during subsequent reconciliation.
-- An ASR-owned ledger in the persistent URF configuration mount stores scoped
+- An ASR-owned ledger in the persistent ASR administration directory stores scoped
   node/callsign rules, expirations, reasons, actors, an action history and which native restrictions
   ASR created. Reconciliation expires scoped bans and calculates effective
   restrictions from the union of scoped rules and exact global callsigns.
