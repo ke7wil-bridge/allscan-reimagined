@@ -90,3 +90,7 @@ An isolated sandbox preserved the contents of 21 sampled user files through an u
 `package.json` is the build version source. Packaged API version metadata must match it. `install.sh` reads the packaged manifest; the release checker reads the installed master. Each published archive must be named `allscan-reimagined-<version>.tar.gz` and have a matching `.sha256` asset under the same GitHub release tag.
 
 If the update dialog says no update is available, check again after a release is published. If preflight fails, its reason is shown before any installation starts. If recovery needs attention, first review the available browser rollback backups; do not retry an update until the prior installation is healthy.
+
+## Optional QSO One Beacon bridge
+
+See the [Beacon operator guide](beacon-operator-guide.md) for installation, adoption, dashboard controls and ownership-aware lifecycle.
