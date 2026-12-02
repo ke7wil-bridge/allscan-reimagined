@@ -905,6 +905,35 @@ def dmr_diagnose(payload: dict[str, Any], runner=subprocess.run,
     return result
 
 
+def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+    """Separate explicit removal; never use generic bridge-card deletion."""
+    require_root()
+    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+        raise HelperError("isolated Zello retirement requires native ASL3")
+    expected_keys={"bridgeId","planDigest","confirmation"} if apply else {"bridgeId"}
+    if set(payload)!=expected_keys or payload.get("bridgeId")!="zello":
+        raise HelperError("invalid Zello retirement request")
+    digest=None
+    if apply:
+        digest=payload["planDigest"]
+        if (not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest)
+                or payload["confirmation"]!="REMOVE ZELLO"):
+            raise HelperError("Zello retirement requires confirmation and a current preview")
+    planner=load_module("asr_setup_zello_plan",ZELLO_PLAN_PATH)
+    legacy=load_module("asr_setup_zello_install",ZELLO_INSTALL_PATH)
+    isolated=load_module("asr_setup_zello_isolated",HERE/"asr-bridge-setup-zello-isolated.py")
+    try:
+        result=isolated.retirement_host(planner,legacy,expected_digest=digest)
+    except Exception:
+        if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
+            raise HelperError("Zello removal incomplete; administrator recovery required") from None
+        raise HelperError("Zello removal refused; check exact ownership and preview again") from None
+    if not apply:
+        # Do not expose private ownership metadata or file hashes to the browser.
+        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","preserve","digest")}
+    return {"ok":True,"retired":True,"bridgeId":result["bridgeId"],"bridgeNode":result["bridgeNode"]}
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("command", choices=(
@@ -913,6 +942,7 @@ def parser() -> argparse.ArgumentParser:
         "ysf-plan", "ysf-install", "dmr-plan", "dmr-install",
         "dmr-diagnose",
         "zello-plan", "zello-install",
+        "zello-retire-plan", "zello-retire",
         "net-bridge-plan", "net-bridge-install",
         "net-bridge-reset",
         "dmr-security-update",
@@ -957,6 +987,8 @@ def main() -> int:
                     result = dmr_diagnose(payload)
                 elif args.command in ("zello-plan", "zello-install"):
                     result = zello_command(payload, args.command == "zello-install")
+                elif args.command in ("zello-retire-plan","zello-retire"):
+                    result = zello_retirement_command(payload,args.command=="zello-retire")
                 else:
                     mode, operation = args.command.split("-", 1)
                     result = digital_command(payload, mode, operation == "install")

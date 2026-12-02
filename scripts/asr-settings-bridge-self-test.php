@@ -685,8 +685,9 @@ $markup=(string)ob_get_clean();
 check(!str_contains($markup,'class="asr-bridge-delete"')
     && str_contains($markup,'name="bridgeGainInDb[]" type="number" readonly')
     && str_contains($markup,'name="bridgeNode[]" readonly')
-    && str_contains($markup,'runtime changes and removal are unavailable'),
-    'Isolated Zello Settings did not explain its temporary lifecycle restrictions.');
+    && str_contains($markup,'data-zello-retire-preview')
+    && str_contains($markup,'data-zello-retire-apply hidden disabled'),
+    'Isolated Zello Settings did not expose separate guarded retirement controls.');
 foreach(['v1.02','v1.03','v1.04','v1.05','v1.06'] as $version) {
     $source=file_get_contents($root.'/compat/allscan-'.$version.'/asr-settings/settings-controller.php');
     check(str_contains($source,'function asrSettingsProtectIsolatedZello(')

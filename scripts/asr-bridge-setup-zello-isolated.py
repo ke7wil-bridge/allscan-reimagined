@@ -1011,6 +1011,32 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None):
                     retirement=evidence)
 
 
+def retirement_host(planner,legacy,*,expected_digest=None,recover_pending=False):
+    """Native retirement under the caller's setup lock and Settings interlock."""
+    import fcntl
+    if os.geteuid()!=0:
+        raise ValueError("retirement requires root")
+    root=Path("/")
+    config_fd=os.open(Path(planner.CONFIG).parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(config_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if os.path.lexists(legacy.rooted(root,PENDING)):
+            raise ValueError("unfinished installation; recover first")
+        uid,_=validate_account()
+        if recover_pending:
+            return retirement_resume(root,legacy,planner,HostLifecycle(uid))
+        plan,_=retirement_preview(root,legacy,planner)
+        if plan["serviceUid"]!=uid:
+            raise ValueError("retirement service account mismatch")
+        if expected_digest is None:
+            return plan
+        if not isinstance(expected_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",expected_digest):
+            raise ValueError("retirement requires a current plan digest")
+        return retirement_begin(root,legacy,planner,HostLifecycle(uid),expected_digest)
+    finally:
+        os.close(config_fd)
+
+
 def host_entry(*, apply=False, retire_plan=False, retire_digest=None, retire_recover=False):
     """Administrator-only qualification or explicit recovery under setup lock."""
     import fcntl
@@ -1030,28 +1056,8 @@ def host_entry(*, apply=False, retire_plan=False, retire_digest=None, retire_rec
             raise ValueError("unsafe bridge setup lock")
         fcntl.flock(fd,fcntl.LOCK_EX)
         if retire_plan or retire_digest is not None or retire_recover:
-            # Settings and bridge link control use the configuration-directory
-            # flock. Hold it throughout the native retirement transaction.
-            config_dir=Path(legacy.planner.CONFIG).parent
-            config_fd=os.open(config_dir,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-            try:
-                fcntl.flock(config_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                if os.path.lexists(legacy.rooted(root,PENDING)):
-                    raise ValueError("unfinished installation; recover first")
-                uid,_=validate_account()
-                if retire_plan:
-                    plan,_=retirement_preview(root,legacy,legacy.planner)
-                    if plan["serviceUid"]!=uid:
-                        raise ValueError("retirement service account mismatch")
-                    return plan
-                host=HostLifecycle(uid)
-                if retire_recover:
-                    return retirement_resume(root,legacy,legacy.planner,host)
-                if not isinstance(retire_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",retire_digest):
-                    raise ValueError("retirement requires a current plan digest")
-                return retirement_begin(root,legacy,legacy.planner,host,retire_digest)
-            finally:
-                os.close(config_fd)
+            return retirement_host(legacy.planner,legacy,expected_digest=retire_digest,
+                                   recover_pending=retire_recover)
         if apply:
             import sys
             raw=sys.stdin.buffer.read(65537)

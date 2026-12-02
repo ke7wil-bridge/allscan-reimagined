@@ -78,6 +78,32 @@ with tempfile.TemporaryDirectory() as raw:
         isolated.install_host=failure
         rc,data=invoke("zello-install",request)
         assert rc==1 and "auth_not_authorized" in data["error"]
+        def retire(module,legacy,*,expected_digest):
+            assert module is planner and legacy is compatible
+            calls.append("retire" if expected_digest else "retire-preview")
+            if expected_digest:
+                assert expected_digest=="b"*64
+                return {"retired":True,"bridgeId":"zello","bridgeNode":1001}
+            return {"bridgeId":"zello","bridgeNode":1001,"service":"fixture",
+                    "ownedFiles":["fixture"],"preserve":["other nodes"],"digest":"b"*64,
+                    "serviceUid":1234,"privateMetadata":"fixture-only"}
+        isolated.retirement_host=retire
+        rc,data=invoke("zello-retire-plan",{"bridgeId":"zello"})
+        assert rc==0 and data["digest"]=="b"*64 and "serviceUid" not in data
+        remove={"bridgeId":"zello","planDigest":"b"*64,"confirmation":"REMOVE ZELLO"}
+        for invalid in (dict(remove,confirmation=""),dict(remove,planDigest="bad"),
+                        dict(remove,bridgeId="other"),dict(remove,extra="fixture-only")):
+            rc,data=invoke("zello-retire",invalid)
+            assert rc==1 and calls[-1]=="retire-preview"
+        rc,data=invoke("zello-retire",remove)
+        assert rc==0 and data["retired"] and calls[-1]=="retire"
+        def retire_failure(*args,**kwargs):
+            retiring.touch()
+            raise RuntimeError("fixture-only")
+        isolated.retirement_host=retire_failure
+        rc,data=invoke("zello-retire",remove)
+        assert rc==1 and "administrator recovery" in data["error"]
+        retiring.unlink()
         with patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":"fixture"}):
             rc,data=invoke("zello-plan",payload)
             assert rc==1 and "native ASL3" in data["error"]

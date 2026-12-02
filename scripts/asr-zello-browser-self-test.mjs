@@ -15,7 +15,11 @@ try {
     const html=`<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
 <input name="settingsSaveCsrf" value="fixture-csrf">
-<div data-bridge-setup-panel>
+<div class="asr-bridge-panel-body">
+<button type="button" data-zello-retire-preview>Check Removal</button>
+<button type="button" data-zello-retire-apply hidden disabled>Remove Zello Bridge</button>
+<pre data-zello-retire-output hidden></pre>
+</div><div data-bridge-setup-panel>
 <select data-bridge-setup-mode><option value="zello" selected>Zello</option></select>
 <select data-bridge-setup-path><option value="standard" selected>Standard</option></select>
 <input data-bridge-setup-id value="zello">
@@ -34,11 +38,15 @@ try {
 <pre id="result">RUNNING</pre>
 <script>
 window.confirm=()=>true;
-let requests=[], rejectInstall=true, blocked=false;
+let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false;
 window.fetch=(url,options)=>{
  const body=new URLSearchParams(options.body), action=body.get('asrAction');
  requests.push({action,body});
- const result=action==='zello-plan'
+ const result=action==='zello-retire-plan'
+   ? (rejectRemoval ? {ok:false,error:'Ownership changed'} : {ok:true,result:{bridgeId:'zello',bridgeNode:1001,digest:'b'.repeat(64)}})
+   : action==='zello-retire'
+   ? {ok:false,error:'Administrator recovery required'}
+   : action==='zello-plan'
    ? {ok:true,result:{digest:'a'.repeat(64),bridgeNode:1001,activationBlocked:blocked,runtime:{contract:'external-isolated-v1',source:'local fixture',version:'fixture',path:'local',dependencies:['Docker','nftables']},ports:{usrp_rx:63620,usrp_tx:63621}}}
    : rejectInstall ? {ok:false,error:'Isolated Zello setup failed. auth_not_authorized'}
    : {ok:true,result:{bridgeNode:1001,provisioningVerified:true,liveAudioVerified:false}};
@@ -73,6 +81,19 @@ ${controller}
    check(!password.value&&!key.value,'successful setup did not clear fields');
    blocked=true; preview.click(); await settle();
    check(install.disabled&&output.textContent.includes('Installation is disabled'),'blocked plan enabled installation');
+   const removePreview=document.querySelector('[data-zello-retire-preview]'), remove=document.querySelector('[data-zello-retire-apply]'), removeOutput=document.querySelector('[data-zello-retire-output]');
+   check(remove.hidden&&remove.disabled,'removal enabled without preview');
+   removePreview.click(); await settle();
+   check(!remove.hidden&&!remove.disabled&&removeOutput.textContent.includes('restarts Asterisk'),'missing removal preview');
+   check(requests.at(-1).action==='zello-retire-plan'&&!requests.at(-1).body.has('setupZelloPassword'),'removal preview request');
+   window.confirm=()=>false;
+   const count=requests.length; remove.click(); await settle();
+   check(requests.length===count,'cancelled removal sent request');
+   window.confirm=()=>true; remove.click(); await settle();
+   check(requests.at(-1).action==='zello-retire'&&requests.at(-1).body.get('setupPlanDigest')==='b'.repeat(64)&&requests.at(-1).body.get('confirmation')==='REMOVE ZELLO','removal binding');
+   check(remove.hidden&&remove.disabled&&removeOutput.textContent.includes('Administrator recovery'),'failed removal did not invalidate preview');
+   rejectRemoval=true; removePreview.click(); await settle();
+   check(remove.hidden&&remove.disabled&&removeOutput.textContent.includes('Ownership changed'),'invalid removal preview enabled apply');
    document.getElementById('result').textContent='PASS';
  }catch(e){document.getElementById('result').textContent='FAIL: '+e.message;}
 })();
