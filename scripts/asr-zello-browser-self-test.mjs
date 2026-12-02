@@ -5,6 +5,9 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '..')
+const modern = await readFile(join(root,'public/js/asr-settings-modern.js'),'utf8')
+const dirtyGuard = modern.match(/^  function dirtyState\(\)\{.*\}$/m)?.[0]
+if (!dirtyGuard) throw Error('Missing actual Settings dirty guard')
 const temp = await mkdtemp(join(tmpdir(), 'asr-zello-browser-'))
 try {
   for (const version of ['1.02','1.03','1.04','1.05','1.06']) {
@@ -14,7 +17,9 @@ try {
       throw new Error('Unsafe Zello username autofill or missing account guidance '+version)
     const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
     if (!match) throw new Error('Missing controller '+version)
-    const controller=match[1].replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"')
+    const controller=match[1].replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
+      /if\(form\) form.dispatchEvent\(new Event\('asr:settings-discard-confirmed'\)\);\s*window.location.reload\(\);/,
+      "if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed')); window.removalReloads++;")
     const html=`<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
 <input name="settingsSaveCsrf" value="fixture-csrf">
@@ -41,14 +46,14 @@ try {
 <pre id="result">RUNNING</pre>
 <script>
 let confirmations=[]; window.confirm=message=>{confirmations.push(String(message));return true;};
-let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false;
+let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false, acceptRemoval=false; window.removalReloads=0;
 window.fetch=(url,options)=>{
  const body=new URLSearchParams(options.body), action=body.get('asrAction');
  requests.push({action,body});
  const result=action==='zello-retire-plan'
    ? (rejectRemoval ? {ok:false,error:'Ownership changed'} : {ok:true,result:{bridgeId:'zello',bridgeNode:1001,digest:'b'.repeat(64)}})
    : action==='zello-retire'
-   ? {ok:false,error:'Administrator recovery required'}
+   ? (acceptRemoval ? {ok:true,result:{retired:true,bridgeId:'zello'}} : {ok:false,error:'Administrator recovery required'})
    : action==='zello-plan'
    ? {ok:true,result:{digest:'a'.repeat(64),bridgeNode:1001,activationBlocked:blocked,runtime:{contract:'external-isolated-v1',source:'local fixture',version:'fixture',path:'local',dependencies:['Docker','nftables']},ports:{usrp_rx:63620,usrp_tx:63621}}}
    : rejectInstall ? {ok:false,error:'Isolated Zello setup failed. auth_not_authorized'}
@@ -56,6 +61,7 @@ window.fetch=(url,options)=>{
  return Promise.resolve({ok:result.ok,json:()=>Promise.resolve(result)});
 };
 ${controller}
+(function(){var form=document.querySelector('.asr-reimagined-settings-form'); ${dirtyGuard}; dirtyState();})();
 </script><script>
 (async()=>{
  const find=s=>document.querySelector('[data-bridge-setup-'+s+']');
@@ -93,13 +99,24 @@ ${controller}
    check(!remove.hidden&&!remove.disabled&&removeOutput.textContent.includes('restarts Asterisk'),'missing removal preview');
    check(requests.at(-1).action==='zello-retire-plan'&&!requests.at(-1).body.has('setupZelloPassword'),'removal preview request');
    window.confirm=()=>false;
+   const dirty=()=>{const e=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(e); return e.defaultPrevented;};
+   channel.dispatchEvent(new Event('change',{bubbles:true}));
+   check(dirty(),'ordinary settings changes must warn');
    const count=requests.length; remove.click(); await settle();
    check(requests.length===count,'cancelled removal sent request');
+   check(dirty()&&window.removalReloads===0,'cancelled removal cleared warning');
    window.confirm=()=>true; remove.click(); await settle();
    check(requests.at(-1).action==='zello-retire'&&requests.at(-1).body.get('setupPlanDigest')==='b'.repeat(64)&&requests.at(-1).body.get('confirmation')==='REMOVE ZELLO','removal binding');
    check(remove.hidden&&remove.disabled&&removeOutput.textContent.includes('Administrator recovery'),'failed removal did not invalidate preview');
+   check(dirty()&&window.removalReloads===0,'failed removal cleared warning');
    rejectRemoval=true; removePreview.click(); await settle();
    check(remove.hidden&&remove.disabled&&removeOutput.textContent.includes('Ownership changed'),'invalid removal preview enabled apply');
+   rejectRemoval=false; acceptRemoval=true; removePreview.click(); await settle();
+   remove.click(); await settle();
+   check(window.removalReloads===1&&removeOutput.textContent.includes('removed successfully'),'verified removal did not request reload');
+   check(!dirty(),'verified removal caused redundant unsaved changes warning');
+   channel.dispatchEvent(new Event('change',{bubbles:true}));
+   check(dirty(),'ordinary dirty warning not restored for later changes');
    document.getElementById('result').textContent='PASS';
  }catch(e){document.getElementById('result').textContent='FAIL: '+e.message;}
 })();

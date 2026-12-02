@@ -4634,6 +4634,9 @@ if($asrTimerSelected !== '') {
                 if(!result || result.retired !== true) throw new Error('Zello removal was not verified.');
                 digest = '';
                 output.textContent = 'Zello removed successfully. Reloading Settings…';
+                // The operator already confirmed discarding unsaved settings.
+                // Clear only the ordinary dirty-form warning after verified removal.
+                if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed'));
                 window.location.reload();
             }).catch(failed);
         });
