@@ -2793,17 +2793,6 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  function changeBeaconGain(direction: 'in' | 'out', gain: number | null | undefined) {
-    const value = window.prompt(direction === 'in' ? 'Beacon → AllStar gain (dB, -20 to +12)' : 'AllStar → Beacon gain (dB, -20 to +12)', String(gain ?? 0))
-    if (value === null || value.trim() === '') return
-    const number = Number(value)
-    if (!Number.isFinite(number) || number < -20 || number > 12 || number * 2 !== Math.round(number * 2)) {
-      appendNodeMessage('Enter gain between -20 and +12 dB in half-dB steps.')
-      return
-    }
-    void handleBeaconControl('gain', {direction, gainDb: String(number)})
-  }
-
   async function controlStandardLink(card: BridgeCardView, verb: 'connect' | 'disconnect') {
     const owner = `standard-link-${card.id}`
     if (!authStatus.canModify || !card.standardLinkControl || !beginBridgeControl(owner)) return
@@ -4230,6 +4219,10 @@ function App({ config }: { config: RuntimeConfig }) {
                   <button type="button" disabled={banAdminBusy} onClick={() => void changeExactZelloBan('unban', ban.rule)}>Unban</button>
                 </div>) : <p>No exact Zello policies.</p>}
               </> : null}
+              {bridgeState.cards.filter(card => card.mode === 'beacon').map(card => <div key={card.id}>
+                <strong>Beacon room bans</strong><span>QSO One room only</span>
+                <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy)} onClick={() => void handleBeaconControl('bans')}>Manage Beacon bans</button>
+              </div>)}
               <strong>AllStar / EchoLink native bans</strong>
               {aslBans.length ? aslBans.map((ban) => <div key={`asl-${ban.kind}-${ban.value}`}>
                 <strong>{ban.value}</strong><span>{ban.kind === 'node' ? 'AllStar node' : ban.kind === 'echolink-call' ? 'EchoLink callsign' : 'AllStar callsign'} · {formatGlobalBanRemaining(ban.expiresAt, clock)} · {formatGlobalBanExpiration(ban.expiresAt)}</span>
@@ -4317,21 +4310,15 @@ function App({ config }: { config: RuntimeConfig }) {
                   </div>
 
                   {card.mode === 'beacon' && authStatus.canModify ? (
-                    <div className="allscan-bridge-row allscan-standard-link-row">
-                      <span>Node {card.node}</span>
-                      <b>{card.beaconHeld ? 'Held' : card.digitalLinked ? 'Linked' : 'Unlinked'}</b>
-                      <button type="button" className="allscan-action-button" disabled={Boolean(bridgeControlBusy) || !card.beaconControlReady}
+                    <div className="allscan-bridge-row allscan-bridge-status-row allscan-standard-link-row">
+                      <span title={card.currentDestinationLabel || 'QSO One room'}>Node {card.node}</span>
+                      <i className="allscan-standard-link-dot" aria-hidden="true" />
+                      <b data-link-state={card.digitalLinked ? 'linked' : 'unlinked'} title={card.beaconHeld ? 'Manually disconnected' : undefined}>{card.digitalLinked ? 'Linked' : 'Unlinked'}</b>
+                      <button type="button" className="allscan-action-button" disabled={busy || Boolean(bridgeControlBusy) || !card.beaconControlReady}
                         onClick={() => void handleBeaconControl(card.digitalLinked ? 'disconnect' : 'connect')}>
-                        {card.digitalLinked ? 'Disconnect' : 'Connect'}
+                        {bridgeControlBusy === 'beacon-control' ? 'Working…' : card.digitalLinked ? 'Disconnect' : 'Reconnect'}
                       </button>
                     </div>
-                  ) : null}
-                  {card.mode === 'beacon' && authStatus.isAdmin ? (
-                    <>
-                      <div className="allscan-bridge-row allscan-bridge-status-row"><span>Beacon → ASL</span><button type="button" className="allscan-action-button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy)} onClick={() => changeBeaconGain('in',card.beaconGainIn)}>{card.beaconGainIn ?? '–'} dB</button></div>
-                      <div className="allscan-bridge-row allscan-bridge-status-row"><span>ASL → Beacon</span><button type="button" className="allscan-action-button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy)} onClick={() => changeBeaconGain('out',card.beaconGainOut)}>{card.beaconGainOut ?? '–'} dB</button></div>
-                      <div className="allscan-bridge-row allscan-bridge-status-row"><span>Room bans</span><button type="button" className="allscan-action-button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy)} onClick={() => void handleBeaconControl('bans')}>Manage</button></div>
-                    </>
                   ) : null}
                   {card.cardType === 'standard' && card.standardLinkControl && authStatus.canModify && connectionFeedReady ? (
                     <div className="allscan-bridge-row allscan-bridge-status-row allscan-standard-link-row">
@@ -4343,7 +4330,7 @@ function App({ config }: { config: RuntimeConfig }) {
                         {bridgeControlBusy === `standard-link-${card.id}` ? 'Working…' : bridgeLinked ? 'Disconnect' : 'Reconnect'}
                       </button>
                     </div>
-                  ) : standardLinkMissing && card.manualDisconnect ? (
+                  ) : standardLinkMissing && card.manualDisconnect && card.mode !== 'beacon' ? (
                     <div className="allscan-bridge-row allscan-bridge-status-row allscan-standard-link-row">
                       <span title={`AllStar link · Node ${card.node}`}>Node {card.node}</span>
                       <i className="allscan-standard-link-dot" aria-hidden="true" />
@@ -4363,16 +4350,6 @@ function App({ config }: { config: RuntimeConfig }) {
                   ) : null}
 
                   <div className="allscan-bridge-body">
-                    {card.mode === 'beacon' ? (
-                      <>
-                        <div className="allscan-bridge-row allscan-bridge-status-row">
-                          <span>Room</span><b title={card.currentDestinationLabel}>{card.currentDestinationLabel || '–'}</b>
-                        </div>
-                        <div className="allscan-bridge-row allscan-bridge-status-row">
-                          <span>Beacon</span><b>{card.runtimeOnline === true ? 'Online' : card.runtimeOnline === false ? 'Offline' : 'Unknown'}</b>
-                        </div>
-                      </>
-                    ) : null}
                     {card.cardType === 'dmr_net' ? (
                       <div className="allscan-bridge-row allscan-bridge-status-row allscan-bridge-current-row">
                         <span>Current TG</span>

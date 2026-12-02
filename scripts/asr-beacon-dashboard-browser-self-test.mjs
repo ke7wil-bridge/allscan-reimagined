@@ -34,6 +34,8 @@ try {
           const now=Math.floor(Date.now()/1000)
           return route.fulfill({json:{ok:true,bridge:{beacon:{role:'idle',online:linked&&!stale,linked,room_name:'SIMULATED QA',roster_authoritative:linked&&!stale,beacon_control_ready:!stale,beacon_held:held,beacon_gain_in:gainIn,beacon_gain_out:gainOut,last_source_user:callsign,last_source_epoch:now-5}},controls:{beacon:{digitalLinked:linked,allstarLinked:true,standardLinkControl:false}},clients:{beacon:linked&&!stale?[{callsign,connected_since_epoch:now-60,connection_time_source:'native'}]:[]},clientCounts:{beacon:linked&&!stale?1:0},clientMeta:{beacon:{kind:'current'}}}})
         }
+        if(action==='global-ban-list')return route.fulfill({json:{ok:true,rules:[],bans:[],audit:[],verified:true,standalone:{skipped:[]}}})
+        if(action==='asl-ban-list')return route.fulfill({json:{ok:true,bans:[],applied:{externalAst:[],externalEcho:[]}}})
         if(action==='beacon-control'){
           const body=Object.fromEntries(new URLSearchParams(req.postData()||''))
           requests.push({...body,method:req.method(),header:req.headers()['x-asr-requested-with']})
@@ -59,7 +61,7 @@ try {
       if(await rosterButton.getAttribute('aria-expanded')!=='true')await rosterButton.click()
       await card.getByText(callsign,{exact:true}).first().waitFor()
       if(!admin){
-        assert.equal(await card.getByRole('button',{name:/^(Kick|Ban|Manage|Connect|Disconnect)$/}).count(),0)
+        assert.equal(await card.getByRole('button',{name:/^(Kick|Ban|Manage|Connect|Reconnect|Disconnect)$/}).count(),0)
         assert.equal(requests.length,0)
         console.log('Beacon dashboard read-only authorization: PASS')
         continue
@@ -67,27 +69,28 @@ try {
       const click=async name=>card.getByRole('button',{name,exact:true}).click()
       const awaitRequest=async count=>{for(let i=0;i<100&&requests.length<count;i++)await page.waitForTimeout(100);assert.equal(requests.length,count)}
       await click('Disconnect');await awaitRequest(1)
-      await card.getByText('Held',{exact:true}).waitFor()
-      reject=true;await click('Connect');await awaitRequest(2)
+      await card.getByText('Unlinked',{exact:true}).waitFor()
+      reject=true;await click('Reconnect');await awaitRequest(2)
       await page.getByText('Fixture control rejected',{exact:false}).first().waitFor()
-      assert(await card.getByText('Held',{exact:true}).isVisible())
-      reject=false;await click('Connect');await awaitRequest(3)
+      assert(await card.getByText('Unlinked',{exact:true}).isVisible())
+      reject=false;await click('Reconnect');await awaitRequest(3)
       await card.getByRole('button',{name:'Disconnect',exact:true}).waitFor()
-      page.once('dialog',d=>d.accept('-2.5'))
-      await click('-4 dB');await awaitRequest(4)
-      await card.getByRole('button',{name:'-2.5 dB',exact:true}).waitFor()
-      await click('Kick');await awaitRequest(5)
+      assert.equal(await card.getByRole('button',{name:/dB$/}).count(),0)
+      assert.equal(await card.getByText('Room bans',{exact:true}).count(),0)
+      await click('Kick');await awaitRequest(4)
       page.once('dialog',d=>d.accept())
-      await click('Ban');await awaitRequest(6)
+      await click('Ban');await awaitRequest(5)
+      await page.getByRole('button',{name:'Manage Kicks & Bans',exact:true}).click()
+      await page.getByRole('tab',{name:'Bans',exact:true}).click()
       page.once('dialog',d=>d.accept(callsign))
-      await click('Manage');await awaitRequest(8)
-      assert.deepEqual(requests.map(r=>r.verb),['disconnect','connect','connect','gain','kick','ban','bans','unban'])
+      await page.getByRole('button',{name:'Manage Beacon bans',exact:true}).click();await awaitRequest(7)
+      await page.getByRole('button',{name:'Close Manage Kicks & Bans'}).click()
+      assert.deepEqual(requests.map(r=>r.verb),['disconnect','connect','connect','kick','ban','bans','unban'])
       assert(requests.every(r=>r.bridgeId==='beacon'&&r.method==='POST'&&r.header==='beacon-control'))
-      assert.equal(requests[3].direction,'in');assert.equal(requests[3].gainDb,'-2.5')
-      for(const i of [4,5,7])assert.equal(requests[i].callsign,callsign)
+      for(const i of [3,4,6])assert.equal(requests[i].callsign,callsign)
       stale=true
       await page.waitForFunction(()=>{const card=[...document.querySelectorAll('.allscan-bridge-card')].find(c=>c.querySelector('.allscan-bridge-head-title')?.textContent==='Beacon Bridge');return card&&[...card.querySelectorAll('button')].some(b=>b.textContent.trim()==='Disconnect'&&b.disabled)},null,{timeout:15000})
-      console.log('Beacon dashboard hold/reconnect, gain, exact moderation and stale controls: PASS')
+      console.log('Beacon dashboard standard card, hold/reconnect, exact moderation and stale controls: PASS')
     }finally{await page.close()}
   }
 }finally{await browser?.close();vite.kill('SIGTERM')}
