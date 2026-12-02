@@ -1367,6 +1367,35 @@ function asrSettingsSaveCsrfToken($user) {
 	return hash_hmac('sha256', 'asr-settings-save-v1|' . $userId, $loginSecret);
 }
 
+// Reverse proxy support is opt-in through a root-controlled host allowlist.
+// A direct remote client cannot use a forwarded header to assert TLS.
+function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null): string {
+	if(!empty($server['HTTPS']) && strtolower((string) $server['HTTPS']) !== 'off')
+		return 'https';
+	if(!in_array((string) ($server['REMOTE_ADDR'] ?? ''), ['127.0.0.1', '::1'], true)
+		|| ($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
+		return 'http';
+	if($trustedHosts === null) {
+		$path = '/etc/allscan-reimagined-trusted-loopback-tls-hosts';
+		$info = @lstat($path);
+		if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
+			|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
+			|| $info['size'] > 8192)
+			return 'http';
+		$trustedHosts = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+		if(!is_array($trustedHosts))
+			return 'http';
+	}
+	$host = strtolower(trim((string) ($server['HTTP_HOST'] ?? '')));
+	if(!preg_match('/^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?$/D', $host))
+		return 'http';
+	foreach($trustedHosts as $trusted) {
+		if(is_string($trusted) && hash_equals(strtolower(trim($trusted)), $host))
+			return 'https';
+	}
+	return 'http';
+}
+
 function asrSettingsRollbackPostIsSameOrigin($requireSource = false) {
 	$fetchSite = strtolower(trim((string) ($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '')));
 	if($fetchSite !== '' && !in_array($fetchSite, ['same-origin', 'none'], true))
@@ -1389,7 +1418,7 @@ function asrSettingsRollbackPostIsSameOrigin($requireSource = false) {
 		$port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
 		return $scheme . '://' . $host . ':' . $port;
 	};
-	$requestScheme = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off' ? 'https' : 'http';
+	$requestScheme = asrSettingsRequestScheme($_SERVER);
 	$requestOrigin = $normalizeOrigin($requestScheme . '://' . trim((string) ($_SERVER['HTTP_HOST'] ?? '')));
 	$sourceOrigin = $normalizeOrigin($source);
 	return $sourceOrigin !== '' && $requestOrigin !== '' && hash_equals($requestOrigin, $sourceOrigin);

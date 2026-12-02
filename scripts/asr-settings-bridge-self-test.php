@@ -530,6 +530,16 @@ $_SERVER = [
 check(asrSettingsRollbackPostIsSameOrigin(true), 'Matching Settings origin was rejected.');
 $_SERVER['HTTP_ORIGIN'] = 'https://attacker.example';
 check(!asrSettingsRollbackPostIsSameOrigin(true), 'Forged Settings origin was accepted.');
+// TLS termination must be explicitly enabled for the exact loopback host.
+$proxy = ['REMOTE_ADDR'=>'127.0.0.1', 'HTTP_HOST'=>'node.example', 'HTTP_X_FORWARDED_PROTO'=>'https'];
+check(asrSettingsRequestScheme($proxy, ['node.example']) === 'https', 'Opted-in loopback TLS rejected.');
+check(asrSettingsRequestScheme($proxy, []) === 'http', 'Unconfigured proxy trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['REMOTE_ADDR'=>'192.0.2.2']), ['node.example']) === 'http', 'Remote forwarded TLS spoof trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'other.example']), ['node.example']) === 'http', 'Unlisted proxy host trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'https,http']), ['node.example']) === 'http', 'Ambiguous forwarded scheme trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'http']), ['node.example']) === 'http', 'Plain HTTP treated as TLS.');
+check(asrSettingsRequestScheme(['HTTPS'=>'on'], []) === 'https', 'Direct TLS rejected.');
+
 
 $_POST = [
 	'setupBridgeId' => 'm17_test', 'setupTitle' => 'Test M17',
