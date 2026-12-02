@@ -21,6 +21,32 @@ def backend():
     return module
 
 
+def allowed_runtime_operation(args: list[str]) -> bool:
+    # Only the internal root adapter accepts multi-unit mode transactions.
+    # The externally exposed broker service-status program remains read-only.
+    if len(args) >= 4 and args[0] in {"enable", "disable"} and args[1] == "--now":
+        units = args[2:]
+        if len(units) > 5 or len(set(units)) != len(units):
+            return False
+        if not all(SERVICE.fullmatch(unit) for unit in units):
+            return False
+        # Every unit must belong to one bridge. Different bridge IDs cannot
+        # be combined, nor can a DMR/M17 family be mixed with digital units.
+        parts = [re.fullmatch(
+            r"(asr-dmr-(?:vocoder|mmdvm|analog|admin)|p25gateway|nxdngateway|ysfgateway|mmdvm-bridge|analog-bridge|md380-emu|asr-mqtt)-([a-z][a-z0-9_-]{1,31})\.service",
+            unit,
+        ) for unit in units]
+        if not all(parts) or len({part.group(2) for part in parts}) != 1:
+            return False
+        kinds = {part.group(1) for part in parts}
+        if any(kind.startswith("asr-dmr-") for kind in kinds):
+            return all(kind.startswith("asr-dmr-") for kind in kinds)
+        return len(kinds & {"p25gateway", "nxdngateway", "ysfgateway"}) <= 1
+    verbs = {"enable", "start", "restart", "disable", "is-active", "is-enabled"}
+    filtered = [arg for arg in args if arg not in {"--now", "--quiet"}]
+    return len(filtered) == 2 and filtered[0] in verbs and SERVICE.fullmatch(filtered[1]) is not None
+
+
 def main() -> int:
     args = sys.argv[1:]
     profile = backend().load_profile()
@@ -37,9 +63,7 @@ def main() -> int:
     if (len(args) == 9 and args[0] == "show" and SERVICE.fullmatch(args[1])
             and args[2] == "--no-pager" and args[3:] == show_properties):
         return subprocess.run(["/usr/bin/systemctl", *args]).returncode
-    verbs = {"enable", "start", "restart", "disable", "is-active", "is-enabled"}
-    filtered = [arg for arg in args if arg not in {"--now", "--quiet"}]
-    if len(filtered) != 2 or filtered[0] not in verbs or not SERVICE.fullmatch(filtered[1]):
+    if not allowed_runtime_operation(args):
         raise SystemExit("systemctl operation is not allowed")
     return subprocess.run(["/usr/bin/systemctl", *args]).returncode
 
