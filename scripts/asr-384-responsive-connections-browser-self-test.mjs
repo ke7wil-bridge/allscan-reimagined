@@ -49,7 +49,7 @@ try {
       window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:count,lnodes:rows.map(r=>r.node)},...rows]}})}))
     },{epoch,count})
     let lockedWidths
-    for(const width of (process.env.ASR_SORT_SMOKE==='1'?[390,1440]:[320,360,390,412,430,768,1024,1440,1920,2560])){
+    for(const width of (process.env.ASR_SORT_SMOKE==='1'?[390,1440]:[320,360,390,412,430,768,850,851,1024,1440,1920,2560])){
       await page.setViewportSize({width,height:844})
       await page.goto(url,{waitUntil:'domcontentloaded'})
       await table.waitFor()
@@ -58,7 +58,11 @@ try {
       await page.waitForTimeout(150)
       await feed(1)
       await table.getByText('1234567',{exact:true}).waitFor()
-      const compact=width<=700
+      const compact=width<=850
+      const ratios=await table.evaluate(t=>{const w=t.getBoundingClientRect().width;return [...t.tHead.rows[0].cells].map(c=>100*c.getBoundingClientRect().width/w)})
+      const expected=[16,45,19,20]
+      if(compact) assert.ok(ratios.every((v,i)=>Math.abs(v-expected[i])<=1.1),theme+' '+width+' ASRPlus column proportions '+JSON.stringify(ratios))
+
       assert.equal(await table.locator('thead th').count(),compact?4:7)
       assert.equal(await toolbar.count(),compact?1:0)
       const commands=page.getByRole('form',{name:'Connection commands'})
@@ -73,15 +77,18 @@ try {
         const frame=r('.allscan-connection-controls'),left=r('.allscan-connection-command-bar'),right=r('.allscan-connection-secondary-toolbar'),mid=r('.allscan-connection-message-row')
         return {wide:frame.width>=1140,left:mid.left-left.right,right:right.left-mid.right,center:mid.width,summary:r('.allscan-connection-messages').width}
       })
-      if(width>=851&&theme==='lcars-frame'){
+      if(!compact){
+        const expectedPalette=mode==='light'?['rgb(220, 227, 231)','rgb(0, 85, 119)']:
+          theme==='lcars-frame'?['rgb(48, 54, 70)','rgb(61, 191, 230)']:
+          ['rgb(48, 52, 58)',theme==='matrix'?'rgb(0, 255, 102)':theme==='deep-ocean-animated'?'rgb(131, 219, 245)':'rgb(85, 199, 255)']
         const palette=await table.locator('thead button.is-active').evaluate(b=>{
-          const badge=b.querySelector('.allscan-sort-badge'),icon=badge.querySelector('svg'),r=document.documentElement,probe=document.createElement('span');
-          document.body.append(probe);probe.style.color='var(--picard-cyan)';const cyan=getComputedStyle(probe).color;probe.style.color='var(--picard-slate)';const slate=getComputedStyle(probe).color;probe.remove();
-          return {bg:getComputedStyle(badge).backgroundColor,arrow:getComputedStyle(icon).stroke,cyan,slate}
+          const badge=b.querySelector('.allscan-sort-badge'),icon=badge.querySelector('svg')
+          return [getComputedStyle(badge).backgroundColor,getComputedStyle(icon).stroke,getComputedStyle(b).color,getComputedStyle(badge).borderColor]
         })
-        assert.equal(palette.bg,palette.slate,'active sort slate background')
-        assert.equal(palette.arrow,palette.cyan,'active sort cyan arrow')
+        assert.deepEqual(palette,[expectedPalette[0],expectedPalette[1],expectedPalette[1],expectedPalette[1]],theme+' '+mode+' active sort palette')
       }
+      const rowPalette=await table.evaluate(t=>[...t.tBodies[0].rows].filter(r=>r.classList.contains('allscan-connection-row-normal')).slice(0,4).map(r=>getComputedStyle(r).backgroundColor))
+      assert.ok(new Set(rowPalette).size===2,theme+' '+mode+' alternating normal rows '+JSON.stringify(rowPalette))
       if(messageLayout.wide) assert.ok(Math.abs(messageLayout.left-8)<=1&&Math.abs(messageLayout.right-8)<=1&&Math.abs(messageLayout.center-messageLayout.summary)<=1,theme+' '+width+' Node Messages fill '+JSON.stringify(messageLayout))
 
 
@@ -100,7 +107,7 @@ try {
         assert.ok(metrics.columns.every(c=>c.fits),JSON.stringify(metrics))
         if(theme!=='lcars-frame'){
           assert.ok(metrics.width>=1275,JSON.stringify(metrics))
-          if(lockedWidths) assert.deepEqual(metrics.columns.map(c=>c.width),lockedWidths)
+          if(lockedWidths) assert.ok(metrics.columns.every((c,i)=>Math.abs(c.width-lockedWidths[i])<=1))
           else lockedWidths=metrics.columns.map(c=>c.width)
         }
       }

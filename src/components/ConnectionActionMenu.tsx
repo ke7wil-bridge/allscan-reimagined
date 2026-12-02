@@ -11,6 +11,13 @@ export default function ConnectionActionMenu<T extends string>({ options, value,
   menuLabel?: string
 }) {
   const [open, setOpen] = useState(false)
+  const [previousDisabled, setPreviousDisabled] = useState(disabled)
+  // A disabled menu must stay closed when permissions/busy state recover.
+  // Adjust state with the prop transition instead of a cascading effect.
+  if (previousDisabled !== disabled) {
+    setPreviousDisabled(disabled)
+    if (disabled) setOpen(false)
+  }
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const itemsRef = useRef<Array<HTMLButtonElement | null>>([])
@@ -25,10 +32,6 @@ export default function ConnectionActionMenu<T extends string>({ options, value,
     document.addEventListener('pointerdown', outside)
     return () => document.removeEventListener('pointerdown', outside)
   }, [open, selectedIndex])
-
-  useEffect(() => {
-    if (disabled) setOpen(false)
-  }, [disabled])
 
   function close() {
     setOpen(false)

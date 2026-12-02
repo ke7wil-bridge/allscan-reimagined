@@ -24,6 +24,15 @@ try {
       localStorage.setItem('asrDashboardModuleOrder.v1',JSON.stringify(['talkers','controls','favorites','connections','bridges']))
       localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
       localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
+      window.__commandTrace=[]
+      document.addEventListener('submit',event=>{
+        window.__commandTrace.push({
+          form:event.target.getAttribute('aria-label'),
+          action:document.querySelector('.allscan-connection-action-trigger')?.textContent,
+          node:document.querySelector('#allscan-connection-node-box')?.value,
+          submitter:event.submitter?.textContent,
+        })
+      },true)
       window.EventSource=class extends EventTarget {
         constructor(url){super();this.url=url;this.readyState=1; if(String(url).includes('astapi/server.php'))window.__source=this}
         close(){this.readyState=2}
@@ -129,8 +138,8 @@ try {
 
       if(width===1440) assert.ok(layout.wide,'desktop must use a single toolbar row')
       if(width<=768) assert.ok(!layout.wide,'mobile/tablet must retain stacked controls')
-      assert.equal(await sort.count(),width<=700?1:0)
-      if(width<=700){
+      assert.equal(await sort.count(),width<=850?1:0)
+      if(width<=850){
         const placement=await toolbar.evaluate(el=>{
           const r=el.getBoundingClientRect(), row=el.parentElement.getBoundingClientRect(), msg=el.previousElementSibling.getBoundingClientRect()
           return !el.closest('.allscan-status-shell')&&Math.abs(r.right-row.right)<=1&&Math.abs(msg.left-row.left)<=1&&msg.right<r.left&&Math.abs((msg.top+msg.bottom)-(r.top+r.bottom))<=2
@@ -206,6 +215,7 @@ try {
       await commands.getByLabel('Permanent',{exact:true}).check()
       await commands.getByLabel('Disc. before Connect',{exact:true}).uncheck()
       for(const [action,label] of [['connect','Connect'],['monitor','Monitor'],['localmonitor','Local Mon'],['dtmf','Send DTMF'],['addfav','Add Fav'],['delfav','Delete Fav']]){
+        await page.evaluate(()=>{window.__commandTrace=[]})
         const n=sent.length
         await select.click()
         await actions.getByRole('menuitemradio',{name:label,exact:true}).click()
@@ -215,11 +225,14 @@ try {
         await input.fill(action==='dtmf'?'*123':'55553')
         await go.click()
         await page.waitForFunction(()=>!document.querySelector('.allscan-connection-command-entry button[type=submit]')?.disabled)
-        assert.equal(sent.length,n+1,action)
+        const trace=await page.evaluate(()=>window.__commandTrace)
+        const evidence=JSON.stringify({theme,width,action,requests:sent.slice(n),trace})
+        assert.equal(sent.length,n+1,evidence)
+        assert.deepEqual(trace,[{form:'Connection commands',action:label,node:action==='dtmf'?'*123':'55553',submitter:'Go'}],evidence)
         const last=sent.at(-1)
         if(action==='dtmf'){assert.equal(last.button,'dtmf');assert.equal(last.cmd,'*123')}
         else if(action.endsWith('fav')){assert.equal(last.favoriteAction,action);assert.equal(last.node,'55553')}
-        else {assert.equal(last.button,action);assert.equal(last.remotenode,'55553');assert.equal(last.perm,'true')}
+        else {assert.equal(last.button,action,evidence);assert.equal(last.remotenode,'55553',evidence);assert.equal(last.perm,'true',evidence)}
       }
       console.log(theme,mode,width,'all six commands PASS')
     }

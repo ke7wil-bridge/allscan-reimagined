@@ -500,6 +500,7 @@ const localRowStyles = {
   both: { backgroundColor: '#660', color: '#eaf4f8' },
 }
 
+const COMPACT_CONNECTIONS_QUERY = '(max-width: 850px)'
 const connectionColumns = [
   { key: 'node', label: 'Node', shortLabel: 'Node' },
   { key: 'info', label: 'Node Info', shortLabel: 'Info' },
@@ -714,7 +715,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [openSubmenu, setOpenSubmenu] = useState<HeaderMenuKey | null>(null)
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => readThemeSettings())
   const [desktopThemeViewport, setDesktopThemeViewport] = useState(() => isDesktopThemeViewport())
-  const [compactConnections, setCompactConnections] = useState(() => window.matchMedia('(max-width: 700px)').matches)
+  const [compactConnections, setCompactConnections] = useState(() => window.matchMedia(COMPACT_CONNECTIONS_QUERY).matches)
   const [nodeValue, setNodeValue] = useState('')
   const [connectionCommand, setConnectionCommand] = useState<ConnectionCommand>('connect')
   const [permanent, setPermanent] = useState(readPermanentPreference)
@@ -1342,7 +1343,7 @@ function App({ config }: { config: RuntimeConfig }) {
   useEffect(() => {
     const handleResize = () => {
       setDesktopThemeViewport(isDesktopThemeViewport())
-      setCompactConnections(window.matchMedia('(max-width: 700px)').matches)
+      setCompactConnections(window.matchMedia(COMPACT_CONNECTIONS_QUERY).matches)
     }
     handleResize()
     window.addEventListener('resize', handleResize)
@@ -4033,6 +4034,21 @@ function App({ config }: { config: RuntimeConfig }) {
                       const canManageRow = authStatus.isAdmin && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node)
                         && isBannableConnection(row) && !isProtectedBanConnection(row)
 
+                      const banButton = canManageRow ? (
+                        <button key="ban" type="button" className="allscan-action-button allscan-row-ban" aria-label={'Ban ' + row.node}
+                          title={'Ban ' + row.node} onClick={() => openParticipantBan(row)}>Ban</button>
+                      ) : null
+                      const disconnectButton = canManageRow ? (
+                        <button key="disconnect" type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
+                          aria-label={'Disconnect ' + row.node} title={'Disconnect ' + row.node}
+                          onClick={() => {
+                            if (/^[0-9]{3,10}$/.test(row.node)) void runCommandForNode('disconnect', row.node)
+                            else void dropNamedConnection(row)
+                          }}>
+                          <span className="allscan-row-action-full">Disconnect</span><span className="allscan-row-action-short" aria-hidden="true">Disc</span>
+                        </button>
+                      ) : null
+
                       return (
                         <tr
                           key={`${row.bridgeId || row.node}-${row.direction}-${row.mode}-${row.sourceIndex ?? 'local'}`}
@@ -4067,7 +4083,6 @@ function App({ config }: { config: RuntimeConfig }) {
                               >
                                 <div className="allscan-connection-node-cell">
                                   <span>{row.node}</span>
-
                                 </div>
                                 {compactConnections ? <div className="allscan-compact-node-meta"><span>{row.mode || '—'}</span><span>{row.direction || '—'}</span></div> : null}
                               </td>
@@ -4084,8 +4099,8 @@ function App({ config }: { config: RuntimeConfig }) {
                               </td>
                               {compactConnections ? <>
                                 <td className="allscan-compact-times">
-                                  <div><small><span className="allscan-time-full">Received</span><span className="allscan-time-short" aria-hidden="true">RX’d</span></small><span>{row.received || '—'}</span></div>
-                                  <div><small><span className="allscan-time-full">Connected</span><span className="allscan-time-short" aria-hidden="true">Conn</span></small><span>{row.connected || '—'}</span></div>
+                                  <div><small>Received</small><span>{row.received || '—'}</span></div>
+                                  <div><small>Connected</small><span>{row.connected || '—'}</span></div>
                                 </td>
                               </> : <>
                               <td className="border-r border-[rgba(255,255,255,.14)] px-4 py-[5px]">
@@ -4103,21 +4118,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               </>}
                               {showConnectionActions ? <td className="allscan-connection-actions-cell">
                                 {canManageRow ? <div className="allscan-connection-actions">
-                                  {/^[0-9]{3,10}$/.test(row.node) ? (
-                                    <button type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
-                                      aria-label={'Disconnect ' + row.node} title={'Disconnect ' + row.node}
-                                      onClick={() => void runCommandForNode('disconnect', row.node)}>
-                                      <span className="allscan-row-action-full">Disconnect</span><span className="allscan-row-action-short" aria-hidden="true">Disc</span>
-                                    </button>
-                                  ) : (
-                                    <button type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
-                                      aria-label={'Disconnect ' + row.node} title={'Disconnect ' + row.node}
-                                      onClick={() => void dropNamedConnection(row)}>
-                                      <span className="allscan-row-action-full">Disconnect</span><span className="allscan-row-action-short" aria-hidden="true">Disc</span>
-                                    </button>
-                                  )}
-                                  <button type="button" className="allscan-action-button allscan-row-ban" aria-label={'Ban ' + row.node}
-                                    title={'Ban ' + row.node} onClick={() => openParticipantBan(row)}>Ban</button>
+                                  {compactConnections ? [banButton, disconnectButton] : [disconnectButton, banButton]}
                                 </div> : <span aria-label="No connection actions">—</span>}
                               </td> : null}
                             </>

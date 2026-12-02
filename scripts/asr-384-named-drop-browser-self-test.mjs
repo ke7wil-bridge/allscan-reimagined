@@ -37,7 +37,7 @@ try {
     const connect=async()=>{await page.goto(url);await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-connection-node-box')?.disabled);await feed(['K1ABC','K1ABCD']);await page.getByRole('button',{name:'Disconnect K1ABC',exact:true}).waitFor()}
     await connect()
     const button=page.getByRole('button',{name:'Disconnect K1ABC',exact:true})
-    assert.equal(await button.innerText(),width<1200?'Disc':'Disconnect')
+    assert.equal(await button.innerText(),width>850&&width<1200?'Disc':'Disconnect')
     const dialog=page.locator('.allscan-drop-client-box')
     const target='IAX2/allstar-public-1234'
     const other={label:'K1ABCD (Web Transceiver)',channel:'IAX2/allstar-public-5678'}

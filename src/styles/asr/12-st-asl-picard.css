@@ -400,15 +400,6 @@ html[data-asr-theme="lcars-frame"] {
   --picard-bottom-height: 20px;
   --lcars-module-band-radius: 0px;
 }
-html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(odd) {
-  background: #000 !important;
-}
-html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(even) {
-  background: #191919 !important;
-}
-html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):hover {
-  background: #20303a !important;
-}
 html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title {
   background: var(--picard-slate) !important;
   color: var(--picard-text) !important;
