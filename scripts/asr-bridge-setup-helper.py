@@ -34,6 +34,7 @@ ZELLO_PLAN_PATH = HERE / "asr-bridge-setup-zello.py"
 ZELLO_INSTALL_PATH = HERE / "asr-bridge-setup-zello-install.py"
 ZELLO_LOCAL_MANIFEST = Path("/etc/allscan-reimagined/zello-local-runtime.json")
 ZELLO_PENDING_INSTALL = Path("/etc/allscan-reimagined/zello-install-pending.json")
+ZELLO_PENDING_RETIREMENT = Path("/etc/allscan-reimagined/zello-retire-pending.json")
 def provisioning_config_path(logical: str) -> Path:
     profile = os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE", "")
     if not profile:
@@ -933,6 +934,8 @@ def main() -> int:
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LOCK_PATH.open("a+") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
+                    raise HelperError("unfinished isolated Zello retirement; administrator recovery required")
                 if args.command == "backup":
                     result = backup(payload)
                 elif args.command == "m17-plan":

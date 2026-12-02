@@ -341,8 +341,7 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid):
 def retirement_preview(root, legacy, planner):
     """Read-only, exact retirement plan. Never remove shared ASL resources.
 
-    Refuse modified owned files or ambiguous identity. The removal executor
-    remains gated pending forward-recovery transaction qualification.
+    Refuse modified owned files or ambiguous identity. The native administrator executor is separate from generic Settings.
     """
     if any(os.path.lexists(legacy.rooted(root,p)) for p in (PENDING,RETIRE_PENDING)):
         raise ValueError("unfinished lifecycle must be recovered first")
@@ -419,8 +418,8 @@ def retirement_preview(root, legacy, planner):
 
 
 
-# Forward-only retirement journal. Kept internal until native removal has
-# been qualified; never exposed through the generic Settings save handler.
+# Forward-only retirement journal. Native administrator operations only;
+# never exposed through the generic Settings save handler.
 RETIRE_PENDING = "/etc/allscan-reimagined/zello-retire-pending.json"
 
 
@@ -1012,7 +1011,7 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None):
                     retirement=evidence)
 
 
-def host_entry(*, apply=False):
+def host_entry(*, apply=False, retire_plan=False, retire_digest=None, retire_recover=False):
     """Administrator-only qualification or explicit recovery under setup lock."""
     import fcntl
     import pwd
@@ -1030,6 +1029,29 @@ def host_entry(*, apply=False):
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o022:
             raise ValueError("unsafe bridge setup lock")
         fcntl.flock(fd,fcntl.LOCK_EX)
+        if retire_plan or retire_digest is not None or retire_recover:
+            # Settings and bridge link control use the configuration-directory
+            # flock. Hold it throughout the native retirement transaction.
+            config_dir=Path(legacy.planner.CONFIG).parent
+            config_fd=os.open(config_dir,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                fcntl.flock(config_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                if os.path.lexists(legacy.rooted(root,PENDING)):
+                    raise ValueError("unfinished installation; recover first")
+                uid,_=validate_account()
+                if retire_plan:
+                    plan,_=retirement_preview(root,legacy,legacy.planner)
+                    if plan["serviceUid"]!=uid:
+                        raise ValueError("retirement service account mismatch")
+                    return plan
+                host=HostLifecycle(uid)
+                if retire_recover:
+                    return retirement_resume(root,legacy,legacy.planner,host)
+                if not isinstance(retire_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",retire_digest):
+                    raise ValueError("retirement requires a current plan digest")
+                return retirement_begin(root,legacy,legacy.planner,host,retire_digest)
+            finally:
+                os.close(config_fd)
         if apply:
             import sys
             raw=sys.stdin.buffer.read(65537)
@@ -1065,12 +1087,19 @@ if __name__=="__main__":
                          help="Recover an unfinished isolated installation under the setup lock")
     actions.add_argument("--qualify-install",action="store_true",
                          help="Disposable ASL3 qualification only; JSON request on stdin")
+    actions.add_argument("--retire-plan",action="store_true",
+                         help="Root-only exact owned-resource retirement preview")
+    actions.add_argument("--retire",metavar="DIGEST",
+                         help="Root-only retirement using a current preview digest")
+    actions.add_argument("--recover-retirement",action="store_true",
+                         help="Root-only forward recovery of unfinished retirement")
     args=parser.parse_args()
     try:
-        result=host_entry(apply=args.qualify_install)
-        print(json.dumps(result) if args.qualify_install else
+        result=host_entry(apply=args.qualify_install,retire_plan=args.retire_plan,
+                          retire_digest=args.retire,retire_recover=args.recover_retirement)
+        print(json.dumps(result) if result is not None else
               "ASR isolated Zello installation recovery: PASS")
     except Exception:
         # Never print the prior config snapshot or new credentials.
-        print("ASR isolated Zello installation or recovery refused or incomplete; preserve any recovery journal",file=sys.stderr)
+        print("ASR isolated Zello lifecycle operation refused or incomplete; preserve any recovery journal",file=sys.stderr)
         raise SystemExit(1)

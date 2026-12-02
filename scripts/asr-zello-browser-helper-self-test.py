@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory() as raw:
     root=Path(raw)
     manifest=root/"manifest.json"
     pending=root/"pending.json"
+    retiring=root/"retiring.json"
     def invoke(action,body):
         stdout,stderr=io.StringIO(),io.StringIO()
         with patch.object(sys,"argv",["helper",action]),patch.object(helper,"read_request",return_value=dict(body)),contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
@@ -47,7 +48,7 @@ with tempfile.TemporaryDirectory() as raw:
         assert "fixture-only" not in json.dumps(data)
         return rc,data
     with patch.multiple(helper,ZELLO_LOCAL_MANIFEST=manifest,ZELLO_PENDING_INSTALL=pending,
-                        LOCK_PATH=root/"setup.lock",load_module=load,
+                        ZELLO_PENDING_RETIREMENT=retiring,LOCK_PATH=root/"setup.lock",load_module=load,
                         require_root=lambda:None,append_audit=lambda *_:None),patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":""}):
         rc,data=invoke("zello-plan",payload)
         assert rc==0 and data["legacy"]
@@ -65,6 +66,12 @@ with tempfile.TemporaryDirectory() as raw:
         rc,data=invoke("zello-install",request)
         assert rc==1 and "recovery required" in data["error"]
         pending.unlink()
+        retiring.touch()
+        rc,data=invoke("zello-plan",payload)
+        assert rc==1 and "retirement" in data["error"]
+        rc,data=invoke("zello-install",request)
+        assert rc==1 and "retirement" in data["error"]
+        retiring.unlink()
         def failure(*args,**kwargs):
             kwargs["report"]("Zello qualification phase: auth_not_authorized")
             raise RuntimeError("fixture-only")

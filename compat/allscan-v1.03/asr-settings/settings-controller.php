@@ -1186,6 +1186,10 @@ function asrSettingsWriteConfig(&$config, &$error) {
 		return false;
 	}
 	try {
+		if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+			$error = 'Isolated Zello retirement is incomplete. Administrator recovery is required before saving Settings.';
+			return false;
+		}
 		if(is_file(ASR_SETTINGS_FILE)) {
 			$current = json_decode((string) @file_get_contents(ASR_SETTINGS_FILE), true);
 			if(!is_array($current)) {
