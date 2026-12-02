@@ -3,7 +3,7 @@
 
 The local administrator supplies both image IDs and the provenance declaration.
 No source fetching, image building, retagging or third-party redistribution.
-This checkpoint deliberately does not activate the systemd service.
+Fresh installation verifies the isolated service before committing.
 """
 from __future__ import annotations
 
@@ -422,8 +422,7 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
              *, fail_after=None, ownership=os.chown, retirement=None):
     """Fresh-only transaction with durable write-ahead recovery metadata.
 
-    Caller holds the setup lock. The production lifecycle is not yet
-    reachable from browser apply.
+    Caller holds the setup lock. CLI and browser share this transaction.
     """
     existing_files={planner.CONFIG,planner.RPT,planner.MODULES}
     if set(outputs)|{RECORD}!=fixed_paths(planner):
@@ -765,8 +764,10 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None):
     if web_gid==gid:
         raise ValueError("service and web groups must be distinct")
     outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit)
+    evidence=retirement_evidence(root,plan,outputs,legacy,planner,uid)
     return transact(root,plan,outputs,directory_spec(uid,gid,web_gid),
-                    legacy,planner,HostLifecycle(uid,report=report))
+                    legacy,planner,HostLifecycle(uid,report=report),
+                    retirement=evidence)
 
 
 def host_entry(*, apply=False):
