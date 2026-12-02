@@ -68,6 +68,22 @@ try {
       await commands.getByRole('menuitemradio').first().press('Escape')
       const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
       assert.equal(clipped,false,'command toolbar clipping')
+      const messageLayout=await page.evaluate(()=>{
+        const r=s=>document.querySelector(s).getBoundingClientRect()
+        const frame=r('.allscan-connection-controls'),left=r('.allscan-connection-command-bar'),right=r('.allscan-connection-secondary-toolbar'),mid=r('.allscan-connection-message-row')
+        return {wide:frame.width>=1140,left:mid.left-left.right,right:right.left-mid.right,center:mid.width,summary:r('.allscan-connection-messages').width}
+      })
+      if(width>=851&&theme==='lcars-frame'){
+        const palette=await table.locator('thead button.is-active').evaluate(b=>{
+          const badge=b.querySelector('.allscan-sort-badge'),icon=badge.querySelector('svg'),r=document.documentElement,probe=document.createElement('span');
+          document.body.append(probe);probe.style.color='var(--picard-cyan)';const cyan=getComputedStyle(probe).color;probe.style.color='var(--picard-slate)';const slate=getComputedStyle(probe).color;probe.remove();
+          return {bg:getComputedStyle(badge).backgroundColor,arrow:getComputedStyle(icon).stroke,cyan,slate}
+        })
+        assert.equal(palette.bg,palette.slate,'active sort slate background')
+        assert.equal(palette.arrow,palette.cyan,'active sort cyan arrow')
+      }
+      if(messageLayout.wide) assert.ok(Math.abs(messageLayout.left-8)<=1&&Math.abs(messageLayout.right-8)<=1&&Math.abs(messageLayout.center-messageLayout.summary)<=1,theme+' '+width+' Node Messages fill '+JSON.stringify(messageLayout))
+
 
       const geometry=await table.evaluate(t=>{
         const outer=t.closest('.allscan-status-table-wrap'), r=t.getBoundingClientRect()
@@ -80,7 +96,7 @@ try {
       assert.equal(await table.locator('.allscan-connection-more').count(),0)
       if(width>=1440){
         const metrics=await table.evaluate(t=>({width:t.getBoundingClientRect().width,columns:[...t.querySelectorAll('thead th')].map(h=>{const r=h.getBoundingClientRect();return {width:r.width,fits:[...h.querySelectorAll('button > span')].filter(c=>c.getBoundingClientRect().width>0).every(c=>{const b=c.getBoundingClientRect();return b.left>=r.left-1&&b.right<=r.right+1&&getComputedStyle(c).whiteSpace==='nowrap'})}})}))
-        assert.ok(metrics.width<=1281,JSON.stringify(metrics))
+        assert.ok(metrics.width<=(theme==='lcars-frame'?1453:1281),JSON.stringify(metrics))
         assert.ok(metrics.columns.every(c=>c.fits),JSON.stringify(metrics))
         if(theme!=='lcars-frame'){
           assert.ok(metrics.width>=1275,JSON.stringify(metrics))

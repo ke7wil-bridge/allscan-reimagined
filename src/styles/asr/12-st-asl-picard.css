@@ -1,0 +1,819 @@
+/* ST:ASL Picard-era visual layer. Theme-only; keep shared dashboard geometry
+   and #384 command behavior in their owning stylesheets. */
+html[data-asr-theme="lcars-frame"] {
+  --picard-black: #000;
+  --picard-surface: #1e222a;
+  --picard-slate: #303646;
+  --picard-rail: #51566b;
+  --picard-muted: #aeb5c7;
+  --picard-text: #f1f2f5;
+  --picard-coral: #ff977c;
+  --picard-orange: #ff6655;
+  --picard-cyan: #3dbfe6;
+  --picard-blue: #35a3c7;
+  --picard-deep-blue: #1b3a50;
+  --picard-disconnect-text: #e78568;
+  --picard-disconnect-border: #c96155;
+  --picard-heading-font: "Arial Narrow", "Liberation Sans Narrow", "Roboto Condensed", sans-serif;
+  /* Legacy palette aliases keep existing controls and state logic intact. */
+  --lcars-tan: var(--picard-coral);
+  --lcars-gold: var(--picard-orange);
+  --lcars-cream: #d0d3dd;
+  --lcars-blue: var(--picard-cyan);
+  --lcars-brown: #9298ad;
+  --theme-bg: var(--picard-black);
+  --theme-panel: var(--picard-surface);
+  --theme-panel-solid: var(--picard-black);
+  --theme-panel-2: var(--picard-slate);
+  --theme-control: var(--picard-surface);
+  --theme-border: var(--picard-rail);
+  --theme-border-strong: var(--picard-cyan);
+  --theme-text: var(--picard-text);
+  --theme-muted: var(--picard-muted);
+  --theme-accent: var(--picard-cyan);
+  --theme-hover: #25475b;
+  /* Picard-era frames are neutral structure, not status decorations. */
+  --picard-band: var(--picard-slate);
+  --picard-bottom-band: var(--picard-slate);
+  --lcars-talkers-top-band: var(--picard-band);
+  --lcars-talkers-bottom-band: var(--picard-bottom-band);
+  --lcars-favorites-top-band: var(--picard-band);
+  --lcars-favorites-bottom-band: var(--picard-bottom-band);
+  --lcars-node-controls-top-band: var(--picard-band);
+  --lcars-node-controls-bottom-band: var(--picard-bottom-band);
+  background: var(--picard-black);
+}
+
+html[data-asr-theme="lcars-frame"] body { background: var(--picard-black); }
+
+@media (min-width: 1200px) {
+  html[data-asr-theme="lcars-frame"] .allscan-header,
+  html[data-asr-theme="lcars-frame"] .allscan-header::before {
+    background: var(--picard-black);
+  }
+
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-corner {
+    background: var(--picard-rail);
+    /* Tighten the inner elbow instead of pushing the dashboard down. */
+    clip-path: path('M 0 100 L 50 100 L 50 30 C 50 19, 59 10, 76 10 L 1920 10 L 1920 0 L 55 0 C 20 0, 0 20, 0 55 L 0 100 Z');
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels { gap: 4px; }
+
+
+  html[data-asr-theme="lcars-frame"] .allscan-brand::after { background: #000; }
+  html[data-asr-theme="lcars-frame"] .allscan-title { color: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before { color: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-access-numbers { color: var(--picard-blue); font-variant-numeric: tabular-nums; }
+
+  /* Normal navigation uses the reference palette's resting blue/gray
+     treatments. Cyan denotes interaction; coral is reserved for alerts. */
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button {
+    background: var(--picard-rail);
+    color: var(--picard-text);
+    border-radius: 5px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-admin { background: var(--picard-rail); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:not(:disabled):is(:hover,:focus-visible) {
+    background: var(--picard-cyan);
+    color: #000;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:is(.is-active,[aria-expanded="true"]):not(:disabled),
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot.is-open:not(:has(.allscan-lcars-access-button.is-active)) .allscan-lcars-access-admin {
+    background: var(--picard-cyan);
+    color: #000;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:focus-visible {
+    outline: 2px solid var(--picard-text);
+    outline-offset: 2px;
+  }
+
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title {
+    background: var(--picard-band) !important;
+    color: var(--picard-text) !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module .allscan-module-drag-handle {
+    color: var(--picard-text) !important;
+  }
+  /* Bridge secondary status is right-aligned: keep its own legible surface. */
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section > .allscan-section-subtitle {
+    background: var(--picard-slate);
+    color: var(--picard-text);
+    padding-inline: 8px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-section .allscan-status-shell::after,
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section .allscan-bridge-grid::after {
+    background: var(--picard-bottom-band);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-status-shell thead tr {
+    background: var(--picard-slate) !important;
+    color: var(--picard-text) !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-sort-badge {
+    background: var(--picard-slate);
+    border-color: var(--picard-muted);
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-sort-icon { stroke: var(--picard-text); }
+  /* All desktop menu levels share the Picard navigation palette, including
+     the root proxy list which otherwise retains the legacy LCARS gold. */
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel {
+    background: transparent;
+    border: 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel:not(.has-active-submenu) .allscan-menu-proxy-list,
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-submenu {
+    background: var(--picard-black);
+    border-color: var(--picard-rail);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button) {
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-menu-proxy-row::before {
+    color: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button):is(:hover,:focus-visible,.is-active,.is-selected) {
+    background: var(--picard-deep-blue);
+    color: var(--picard-cyan);
+  }
+
+  /* A sixth card uses the same frame; do not change the existing five-card
+     geometry before the coordinated card-count change lands. */
+  html[data-asr-theme="lcars-frame"] .allscan-talker-cards:has(> .allscan-talker-card:nth-child(6)) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-talker-cards:has(> .allscan-talker-card:nth-child(6)) > .allscan-talker-card {
+    min-width: 0;
+    grid-column: auto;
+  }
+}
+
+html[data-asr-theme="lcars-frame"] .allscan-talker-card {
+  background: var(--picard-black);
+  color: var(--picard-text);
+  border-color: var(--picard-rail);
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card:nth-child(6) {
+  --lcars-talker-card-color: var(--picard-blue);
+  --lcars-talker-edge: var(--picard-blue);
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card-title {
+  background: var(--picard-surface) !important;
+  color: var(--picard-text) !important;
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card:not(.is-current) .allscan-talker-callsign,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-source,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-duration,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-duration strong {
+  color: var(--picard-text);
+}
+html[data-asr-theme="lcars-frame"] .allscan-talker-card .allscan-talker-location,
+html[data-asr-theme="lcars-frame"] .allscan-talker-card.is-empty .allscan-talker-source {
+  color: var(--picard-muted);
+}
+html[data-asr-theme="lcars-frame"] .allscan-bridge-card {
+  --lcars-card-accent: var(--picard-rail);
+  --lcars-card-head: var(--picard-slate);
+}
+html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title,
+html[data-asr-theme="lcars-frame"] .allscan-bridge-client-user,
+html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
+  color: var(--picard-text);
+}
+
+/* Picard-style compact typography on decorative labels only. Preserve
+   data/command text metrics and the approved responsive toolbar geometry. */
+@media (min-width: 1200px) {
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before,
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title,
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module .allscan-module-title-text,
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section > .allscan-section-subtitle {
+    font-family: var(--picard-heading-font);
+    font-weight: 700;
+  }
+
+  /* Command Center controls: colors only, never override locked dimensions. */
+  html[data-asr-theme="lcars-frame"] .allscan-connection-controls .allscan-node-input,
+  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-node-input {
+    border-color: var(--picard-cyan);
+    background: var(--picard-black);
+    color: var(--picard-text);
+    border-radius: 4px;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-action-button,.allscan-custom-commands-button) {
+    /* Action palette is centralized below; keep only the local shape. */
+    border-radius: 4px;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-action-button,.allscan-custom-commands-button):focus-visible {
+    outline: 2px solid var(--picard-cyan);
+    outline-offset: 2px;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-connection-controls,.allscan-controls-shell) :is(.allscan-node-messages,.allscan-node-messages-summary,.allscan-node-messages-body) {
+    background: var(--picard-surface);
+    border-color: var(--picard-rail);
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-action-options {
+    background: var(--picard-surface);
+    border-color: var(--picard-cyan);
+  }
+}
+
+/* Update/What's New dialog: retain scrolling and safety indicators. */
+html[data-asr-theme="lcars-frame"] .asr-update-dialog {
+  background: var(--picard-black);
+  border-color: var(--picard-rail);
+  color: var(--picard-text);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-head h2 {
+  color: var(--picard-coral);
+  font-family: var(--picard-heading-font);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-view-tabs button[aria-selected="true"] {
+  background: var(--picard-cyan);
+  border-color: var(--picard-cyan);
+  color: #000;
+  box-shadow: inset 0 -3px 0 var(--picard-coral);
+}
+html[data-asr-theme="lcars-frame"] :is(.asr-whats-new,.asr-update-versions div,.asr-update-preflight,.asr-update-job,.asr-update-confirm) {
+  background: var(--picard-surface);
+  border-color: var(--picard-rail);
+}
+html[data-asr-theme="lcars-frame"] .asr-whats-new {
+  scrollbar-color: var(--picard-muted) var(--picard-surface);
+}
+html[data-asr-theme="lcars-frame"] .asr-update-dialog footer a { color: var(--picard-cyan); }
+
+/* Owner-approved frame corrections; preserve the #384 card size and rows. */
+@media (min-width: 1200px) {
+  html[data-asr-theme="lcars-frame"] .allscan-connection-section > .allscan-section-title {
+    box-sizing: border-box;
+    width: min(1280px, 100%);
+    margin-inline: auto !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section {
+    --picard-bridge-count: 1;
+    --picard-bridge-capacity: 4;
+    --picard-bridge-span: min(var(--picard-bridge-count), var(--picard-bridge-capacity));
+    box-sizing: border-box;
+    width: min(calc(100vw - 120px), calc(var(--picard-bridge-span) * 232px - 6px));
+    max-width: 100%;
+    margin-inline: auto !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:has(.allscan-bridge-grid > :nth-child(2 of .allscan-bridge-card:not(.allscan-net-bridge-card))) { --picard-bridge-count: 2; }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:has(.allscan-bridge-grid > :nth-child(3 of .allscan-bridge-card:not(.allscan-net-bridge-card))) { --picard-bridge-count: 3; }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:has(.allscan-bridge-grid > :nth-child(4 of .allscan-bridge-card:not(.allscan-net-bridge-card))) { --picard-bridge-count: 4; }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:has(.allscan-bridge-grid > :nth-child(5 of .allscan-bridge-card:not(.allscan-net-bridge-card))) { --picard-bridge-count: 5; }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:has(.allscan-bridge-grid > :nth-child(6 of .allscan-bridge-card:not(.allscan-net-bridge-card))) { --picard-bridge-count: 6; }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section > :is(.allscan-section-title,.allscan-bridge-grid) {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    margin-inline: auto !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section > .allscan-bridge-grid {
+    padding-inline: 0;
+    column-gap: 6px !important;
+  }
+  /* The fitted Picard frame retains compact card widths on wide monitors.
+     Use the existing compact info typography so both link states fit at
+     1920px without reducing touch targets, row heights or card widths. */
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-grid > .allscan-bridge-card {
+    --asr-bridge-info-font: 11px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:not(:has(.allscan-bridge-grid > :nth-child(3 of .allscan-bridge-card:not(.allscan-net-bridge-card)))) > .allscan-section-subtitle {
+    position: static;
+    width: 100%;
+    justify-content: center;
+    height: auto;
+    min-height: 20px;
+    margin: 0 0 6px;
+    box-sizing: border-box;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section:not(:has(.allscan-bridge-grid > :nth-child(2 of .allscan-bridge-card:not(.allscan-net-bridge-card)))) .allscan-module-title-text {
+    font-size: 12px !important;
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+  /* Neutral header frame, accent text, original wordmark identity. */
+  html[data-asr-theme="lcars-frame"] .allscan-brand {
+    background: var(--picard-slate);
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand::before {
+    background: var(--picard-rail);
+    color: var(--picard-text);
+    border-radius: 56px 0 0 56px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-wordmark-silver {
+    background: none;
+    -webkit-text-fill-color: var(--picard-coral);
+    color: var(--picard-coral);
+    text-shadow: none;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand .allscan-tagline { color: var(--picard-cyan); }
+  html[data-asr-theme="lcars-frame"] .allscan-brand :is(.allscan-brand-version,.allscan-byline) { color: var(--picard-muted); }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center :is(.allscan-cpu,.allscan-clockline) { color: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center .allscan-meta-label { color: var(--picard-muted); }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center {
+    border-top-color: var(--picard-slate);
+    border-bottom-color: var(--picard-slate);
+  }
+}
+@media (min-width: 1274px) {
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section { --picard-bridge-capacity: 5; }
+}
+@media (min-width: 1506px) {
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section { --picard-bridge-capacity: 6; }
+}
+
+/* Consistent action colors across the dashboard, Favorites and portaled
+   dialogs. Structural controls and meaningful status/swatch colors remain
+   untouched. */
+html[data-asr-theme="lcars-frame"] button:not(:is(.allscan-lcars-access-button,.allscan-bridge-status-control,.allscan-bridge-detail-toggle,.allscan-module-drag-handle,.allscan-favorite-drag,.allscan-connection-sort-button,.allscan-favorites-sort-button,.allscan-favorite-color-palette button,.allscan-connection-action-options button,.allscan-submenu button,.allscan-menu-proxy-row,.asr-update-view-tabs button)) {
+  background: var(--picard-action-bg, var(--picard-slate)) !important;
+  color: var(--picard-action-fg, var(--picard-text)) !important;
+  border-color: var(--picard-action-border, var(--picard-rail)) !important;
+  box-shadow: none !important;
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-connect-button,.allscan-go-button,.allscan-connection-command-entry > button[type="submit"],.allscan-favs-button) {
+  --picard-action-bg: var(--picard-cyan);
+  --picard-action-fg: #000;
+  --picard-action-border: var(--picard-cyan);
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect,.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button) {
+  border-radius: 4px !important;
+  /* Reinforce the border inward without changing locked table dimensions. */
+  box-shadow: inset 0 0 0 1px var(--picard-action-border) !important;
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect) {
+  --picard-action-bg: var(--picard-slate);
+  --picard-action-fg: var(--picard-disconnect-text);
+  --picard-action-border: var(--picard-disconnect-border);
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button) {
+  --picard-action-bg: var(--picard-slate);
+  --picard-action-fg: var(--picard-coral);
+  --picard-action-border: var(--picard-coral);
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-disconnect-button,.allscan-row-disconnect):not(:disabled):is(:hover,:focus-visible) {
+  --picard-action-bg: var(--picard-disconnect-border);
+  --picard-action-fg: #000;
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-row-ban,.allscan-connection-ban-dialog .allscan-drop-client-actions > button:first-child,.allscan-ban-admin-tools > button):not(:disabled):is(:hover,:focus-visible) {
+  --picard-action-bg: var(--picard-coral);
+  --picard-action-fg: #000;
+}
+html[data-asr-theme="lcars-frame"] button:not(:disabled):focus-visible {
+  outline: 2px solid var(--picard-cyan);
+  outline-offset: 2px;
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-bridge-detail-toggle,.allscan-connection-sort-button,.allscan-favorites-sort-button,.allscan-favorite-drag) {
+  color: var(--picard-text);
+}
+html[data-asr-theme="lcars-frame"] button:is(.allscan-bridge-detail-toggle,.allscan-connection-sort-button,.allscan-favorites-sort-button,.allscan-favorite-drag):is(:hover,:focus-visible,[aria-expanded="true"],.is-active) {
+  color: var(--picard-cyan);
+}
+html[data-asr-theme="lcars-frame"] :is(.allscan-bridge-inline-client-actions,.allscan-ban-admin-tools) select {
+  background: var(--picard-surface);
+  color: var(--picard-text);
+  border-color: var(--picard-rail);
+}
+html[data-asr-theme="lcars-frame"] .allscan-submenu button.is-selected {
+  color: var(--picard-cyan);
+  background: var(--picard-deep-blue);
+}
+/* Update tabs are excluded from the general action palette to preserve selection. */
+html[data-asr-theme="lcars-frame"] .asr-update-view-tabs button:not([aria-selected="true"]) {
+  background: var(--picard-slate);
+  color: var(--picard-text);
+  border-color: var(--picard-rail);
+}
+
+/* ASRPlus visual parity. Theme-scoped only; preserve functional row states,
+   the standard responsive geometry, and the four-menu navigation model. */
+html[data-asr-theme="lcars-frame"] {
+  --picard-header-height: 112px;
+  --picard-header-top: 5px;
+  --picard-header-end: calc(var(--picard-header-top) + var(--picard-header-height));
+  --picard-left-inset: 60px;
+  --picard-right-inset: 24px;
+  --picard-bottom-height: 20px;
+  --lcars-module-band-radius: 0px;
+}
+html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(odd) {
+  background: #000 !important;
+}
+html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(even) {
+  background: #191919 !important;
+}
+html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):hover {
+  background: #20303a !important;
+}
+html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title {
+  background: var(--picard-slate) !important;
+  color: var(--picard-text) !important;
+  border-radius: 0 !important;
+  font-family: var(--picard-heading-font);
+}
+html[data-asr-theme="lcars-frame"] .allscan-dashboard-module .allscan-module-title-text {
+  font-family: var(--picard-heading-font);
+  font-weight: 700;
+}
+html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment::after,
+html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeric: tabular-nums; }
+
+@media (min-width: 1200px) {
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-arm {
+    top: var(--picard-header-end);
+    height: calc(100vh - var(--picard-header-end));
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-header {
+    top: var(--picard-header-top);
+    left: var(--picard-left-inset);
+    width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
+    height: var(--picard-header-height);
+    min-height: var(--picard-header-height);
+    max-height: var(--picard-header-height);
+    grid-template-columns: 300px minmax(0,1fr) 290px;
+    padding: 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-header::before { height: var(--picard-header-end); }
+  html[data-asr-theme="lcars-frame"] .allscan-brand {
+    width: 300px;
+    min-height: 88px;
+    max-height: 88px;
+    padding: 7px 8px 7px 102px;
+    transform: translate(-52px, 8px);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand::before { width: 72px; height: 88px; }
+  html[data-asr-theme="lcars-frame"] .allscan-brand::after { left: 72px; width: 20px; }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center {
+    margin-top: 3px;
+    padding: 3px 0 4px;
+    border-top-width: 2px;
+    border-bottom-width: 2px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-title { font-size: clamp(21px, 1.7vw, 29px); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot {
+    width: 290px;
+    min-height: 106px;
+    padding: 0;
+    transform: none;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before {
+    content: "SYSTEM ACCESS" !important;
+    top: 8px;
+    right: 0;
+    width: 230px;
+    font: 700 17px/1 var(--picard-heading-font);
+    letter-spacing: .12em;
+    text-align: right;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-access-numbers {
+    top: 24px;
+    font-size: 10px;
+    line-height: 10px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-buttons {
+    top: 32px;
+    right: 0;
+    grid-template-columns: repeat(2, 112px);
+    grid-template-rows: repeat(2, 30px);
+    gap: 5px 6px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button {
+    width: 112px;
+    height: 30px;
+    font-size: 13px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel {
+    top: 100px;
+    right: 0;
+    width: 230px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-submenu {
+    width: 230px;
+    max-height: calc(100vh - 120px);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-app main {
+    width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
+    margin: var(--picard-header-end) var(--picard-right-inset) 0 var(--picard-left-inset);
+    /* Keep the square first module clear of the fixed rail’s inner elbow. */
+    padding-top: 24px;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section) {
+    width: min(1452px,100%) !important;
+    max-width: 1452px !important;
+    margin-inline: auto !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-controls { max-width: 100%; }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section) > .allscan-section-title,
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talker-cards,.allscan-favorites-inner,.allscan-connection-section .allscan-status-shell) {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title {
+    border-radius: 0 !important;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section .allscan-talker-cards,.allscan-favorites-panel .allscan-favorites-inner,.allscan-controls-section .allscan-controls-shell) {
+    margin-bottom: var(--picard-bottom-height);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-favorites-panel .allscan-favorites-inner {
+    margin-bottom: calc(var(--picard-bottom-height) + 6px);
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section .allscan-talker-cards,.allscan-controls-section .allscan-controls-shell)::after {
+    bottom: calc(-1 * var(--picard-bottom-height));
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-favorites-panel .allscan-favorites-inner::after {
+    bottom: calc(-1 * (var(--picard-bottom-height) + 6px));
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section .allscan-talker-cards,.allscan-favorites-panel .allscan-favorites-inner,.allscan-controls-section .allscan-controls-shell,.allscan-connection-section .allscan-status-shell,.allscan-bridge-section .allscan-bridge-grid)::after {
+    height: var(--picard-bottom-height);
+    border-radius: 0 !important;
+    transform: none;
+  }
+}
+@media (min-width: 851px) and (max-width: 1199px) {
+  html[data-asr-theme="lcars-frame"] {
+    --picard-left-inset: 44px;
+    --picard-right-inset: 12px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-arm {
+    display: block;
+    position: fixed;
+    inset: var(--picard-header-end) auto 0 0;
+    width: 100vw;
+    z-index: 10;
+    pointer-events: none;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-corner {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 74px;
+    background: var(--picard-rail);
+    clip-path: path('M 0 74 L 36 74 L 36 25 C 36 15, 44 8, 60 8 L 1920 8 L 1920 0 L 40 0 C 15 0, 0 15, 0 40 L 0 74 Z');
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-labels {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    inset: 52px auto 0 0;
+    width: 36px;
+    gap: 3px;
+    overflow: hidden;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment {
+    position: relative;
+    flex: 1;
+    width: 36px;
+    background: var(--picard-rail);
+    overflow: hidden;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment::after {
+    content: attr(data-lcars-num);
+    position: absolute;
+    bottom: 4px;
+    left: 2px;
+    font: 700 7px/1 Arial,sans-serif;
+    color: var(--picard-text);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-header {
+    position: fixed;
+    inset: var(--picard-header-top) 0 auto;
+    z-index: 20;
+    height: var(--picard-header-height);
+    min-height: var(--picard-header-height);
+    max-height: var(--picard-header-height);
+    grid-template-columns: minmax(100px,1fr) minmax(0,2fr) minmax(190px,1fr);
+    gap: 6px;
+    padding: 6px 12px;
+    background: #000;
+    border: 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center { transform: none; }
+  html[data-asr-theme="lcars-frame"] .allscan-header-ke7wil-logo { display: none; }
+  html[data-asr-theme="lcars-frame"] .allscan-title { color: var(--picard-coral); font-size: 22px; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    transform: none;
+    align-self: center;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before {
+    content: "SYSTEM ACCESS";
+    position: absolute;
+    right: 0;
+    top: 0;
+    color: var(--picard-coral);
+    font: 700 15px/1 var(--picard-heading-font);
+    letter-spacing: .12em;
+    text-align: right;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-buttons {
+    display: grid;
+    position: absolute;
+    inset: 22px 0 auto auto;
+    grid-template-columns: repeat(2,82px);
+    gap: 4px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 30px;
+    background: var(--picard-rail);
+    color: var(--picard-text);
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:is(:hover,:focus-visible,.is-active) {
+    background: var(--picard-cyan);
+    color: #000;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-menu-button,.allscan-lookup-main-button) { display: none !important; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel {
+    position: absolute;
+    top: 93px;
+    right: 0;
+    left: auto;
+    width: min(230px,calc(100vw - 24px));
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-app { padding-top: 0; }
+  html[data-asr-theme="lcars-frame"] .allscan-app main {
+    box-sizing: border-box;
+    width: calc(100% - var(--picard-left-inset) - var(--picard-right-inset));
+    max-width: none;
+    margin: var(--picard-header-end) var(--picard-right-inset) 0 var(--picard-left-inset);
+    /* The compact elbow has a smaller radius but still needs clearance. */
+    padding: 22px 0 0;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section,.allscan-bridge-section) {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin-inline: auto !important;
+  }
+}
+
+/* Compact desktop frame: preserve the full menu and station data at zoom. */
+@media (min-width: 851px) {
+  html[data-asr-theme="lcars-frame"] .allscan-header { overflow: visible; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot.is-open:not(:has(.allscan-lcars-access-button.is-active)) .allscan-lcars-access-admin,
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:not(:disabled):is(:hover,:focus-visible,.is-active,[aria-expanded="true"]) {
+    background: var(--picard-cyan);
+    color: #000;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-slot .allscan-menu-panel {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    padding: 0;
+    z-index: 80;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel:not(.has-active-submenu) .allscan-menu-proxy-list,
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-submenu {
+    background: var(--picard-black);
+    border: 1px solid var(--picard-rail);
+    border-radius: 4px;
+    padding: 7px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel:not(.has-active-submenu) .allscan-menu-proxy-list { display: grid !important; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel.has-active-submenu .allscan-menu-proxy-list { display: none !important; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-submenu { position: absolute; top: 0; right: 0; left: auto; width: 100%; max-height: calc(100vh - 120px); overflow-y: auto; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-submenu-back { display: none !important; }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button) { color: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button):is(:hover,:focus-visible,.is-active,.is-selected) {
+    background: var(--picard-deep-blue);
+    color: var(--picard-cyan);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-arm::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 110px;
+    right: 0;
+    height: 10px;
+    background: var(--picard-rail);
+  }
+}
+@media (min-width: 851px) and (max-width: 1199px) {
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-arm::before { left: 82px; height: 8px; }
+  html[data-asr-theme="lcars-frame"] .allscan-header { grid-template-columns: 190px minmax(0,1fr) 217px; }
+  html[data-asr-theme="lcars-frame"] .allscan-brand {
+    position: relative;
+    width: 184px;
+    height: 72px;
+    min-height: 72px;
+    max-height: 72px;
+    padding: 4px 3px 4px 48px;
+    background: var(--picard-slate);
+    border-radius: 42px 0 0 42px;
+    overflow: hidden;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand::before {
+    content: "COMM";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 38px;
+    display: grid;
+    place-items: center;
+    background: var(--picard-rail);
+    color: var(--picard-text);
+    font: 900 9px/1 var(--picard-heading-font);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 38px;
+    width: 8px;
+    background: #000;
+    border-radius: 0 16px 16px 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand-main { transform: none; }
+  html[data-asr-theme="lcars-frame"] .allscan-brand .allscan-wordmark { width: auto; }
+  html[data-asr-theme="lcars-frame"] .allscan-brand .allscan-wordmark-mark { font-size: 23px; }
+  html[data-asr-theme="lcars-frame"] .allscan-brand .allscan-tagline { color: var(--picard-cyan); }
+  html[data-asr-theme="lcars-frame"] .allscan-brand .allscan-wordmark-silver { background: none; -webkit-text-fill-color: var(--picard-coral); color: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center { width: 100%; min-width: 0; padding: 2px 0; }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center .allscan-title { font-size: clamp(17px,2vw,22px); }
+  html[data-asr-theme="lcars-frame"] .allscan-header-center .allscan-pill { padding: 2px 5px; font-size: 10px; }
+  html[data-asr-theme="lcars-frame"] .allscan-access-numbers {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 22px;
+    font: 800 8px/9px var(--picard-heading-font);
+    white-space: pre;
+    color: var(--picard-blue);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-theme { grid-column: 1; grid-row: 2; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-access-aux { grid-column: 2; grid-row: 2; }
+  html[data-asr-theme="lcars-frame"] .allscan-status-shell {
+    left: auto;
+    right: auto;
+    width: 100%;
+    max-width: 100%;
+    margin-inline: 0;
+  }
+  html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section .allscan-talker-cards,.allscan-favorites-panel .allscan-favorites-inner) {
+    width: 100%;
+    max-width: 100%;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module { max-width: 100%; }
+  html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title { width: 100%; }
+}
+@media (max-width: 850px) {
+  html[data-asr-theme="lcars-frame"] .allscan-header { border-bottom: 5px solid var(--picard-rail); }
+}
+
+@media (max-width: 850px) {
+  html[data-asr-theme="lcars-frame"] .allscan-controls-section { min-width: 0 !important; }
+  html[data-asr-theme="lcars-frame"] .allscan-controls-shell { max-width: 100%; }
+}
+
+/* Shared Picard arm sequence: stationary colors, animated numbers only. */
+@media (min-width: 851px) {
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(n) { background: var(--picard-rail); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:is(:nth-child(2),:nth-child(10)) { background: #777e94; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:is(:nth-child(3),:nth-child(8)) { background: var(--picard-cyan); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:is(:nth-child(4),:nth-child(9)) { background: var(--picard-coral); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(5) { background: #aeb5c7; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(6) { background: var(--picard-slate); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(7) { background: var(--picard-blue); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:nth-child(11) { background: #d0d3dd; }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment::after { color: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-lcars-left-arm-segment:is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(5),:nth-child(7),:nth-child(8),:nth-child(9),:nth-child(10),:nth-child(11))::after { color: #000; }
+}
+
+/* At extreme desktop zoom the arm is hidden; keep the single menu compact
+   and completely inside the viewport, with its normal back navigation. */
+@media (max-width: 850px) {
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel {
+    position: fixed;
+    left: auto;
+    right: 8px;
+    width: min(230px, calc(100vw - 16px));
+    max-height: calc(100dvh - 64px);
+    overflow-y: auto;
+    background: var(--picard-black);
+    border-color: var(--picard-rail);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel .allscan-submenu {
+    position: static;
+    width: 100%;
+    background: var(--picard-black);
+    border-color: var(--picard-rail);
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button,.allscan-submenu-back) { color: var(--picard-text); }
+  html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button,.allscan-submenu-back):is(:hover,:focus-visible,.is-selected,.is-active) { background: var(--picard-deep-blue); color: var(--picard-cyan); }
+}
+
+/* Active desktop sort: retain a slate badge and use the Picard cyan arrow. */
+html[data-asr-theme="lcars-frame"] {
+  --theme-sort-active-bg: var(--picard-slate);
+  --theme-sort-active-fg: var(--picard-cyan);
+}

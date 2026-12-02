@@ -671,7 +671,7 @@
     width: max-content; flex: 0 0 auto; flex-wrap: nowrap; padding-block: 2px;
   }
   .allscan-connection-control-layout > .allscan-connection-command-bar { order: 0; }
-  .allscan-connection-control-layout > .allscan-connection-message-row { order: 1; flex: 0 0 auto; }
+  .allscan-connection-control-layout > .allscan-connection-message-row { order: 1; flex: 1 1 0; width: auto; min-width: 0; max-width: none; margin-inline: 0; }
   .allscan-connection-control-layout > .allscan-connection-secondary-toolbar { order: 2; }
 }
 .allscan-connection-secondary-toolbar {

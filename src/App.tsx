@@ -186,7 +186,7 @@ function applyThemeSettings(settings: ThemeSettings) {
   const normalized = normalizeThemeSettings(settings)
   let theme = normalized.theme
   let mode = normalized.mode || 'dark'
-  if (theme === 'lcars-frame' && window.innerWidth < 1200) {
+  if (theme === 'lcars-frame' && !isDesktopThemeViewport()) {
     theme = 'standard'
     mode = 'dark'
   }
@@ -218,7 +218,9 @@ function readThemeSettings(): ThemeSettings {
 }
 
 function isDesktopThemeViewport() {
-  return typeof window === 'undefined' ? true : window.innerWidth >= 1200
+  if (typeof window === 'undefined') return true
+  return !(/Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
 }
 
 function writeThemeSettings(settings: ThemeSettings) {
@@ -508,6 +510,13 @@ const connectionColumns = [
 ] as const
 
 type ConnectionSortKey = (typeof connectionColumns)[number]['key']
+const connectionSortOptions = connectionColumns.flatMap((column) =>
+  (['asc', 'desc'] as const).map((direction) => ({
+    value: column.key + ':' + direction,
+    label: column.label + (direction === 'asc' ? ' ↑' : ' ↓'),
+  })),
+)
+
 
 const asset = (name: string) => `${import.meta.env.BASE_URL}${name}`
 
@@ -770,7 +779,10 @@ function App({ config }: { config: RuntimeConfig }) {
   const connectionColumnCount = (compactConnections ? 3 : 6) + (showConnectionActions ? 1 : 0)
   const browserTitle = config.browserTitle
   const titleText = config.headerTitle
-  const effectiveThemeSettings = normalizeThemeSettings(themeSettings)
+  const normalizedThemeSettings = normalizeThemeSettings(themeSettings)
+  const effectiveThemeSettings = normalizedThemeSettings.theme === 'lcars-frame' && !desktopThemeViewport
+    ? { ...normalizedThemeSettings, theme: 'standard', mode: 'dark' as const }
+    : normalizedThemeSettings
   const visibleThemeOptions = useMemo(
     () => themeOptions.filter((option) => desktopThemeViewport || option.value !== 'lcars-frame'),
     [desktopThemeViewport],
@@ -1433,7 +1445,10 @@ function App({ config }: { config: RuntimeConfig }) {
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false)
+        setOpenSubmenu(null)
+      }
       if (!customCommandsRef.current?.contains(event.target as Node)) {
         setCustomCommandsOpen(false)
         setCustomCommandsManaging(false)
@@ -1442,6 +1457,7 @@ function App({ config }: { config: RuntimeConfig }) {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setMenuOpen(false)
+      setOpenSubmenu(null)
       setCustomCommandsOpen(false)
       setCustomCommandsManaging(false)
     }
@@ -1871,19 +1887,33 @@ function App({ config }: { config: RuntimeConfig }) {
   }, [banAdminOpen, authStatus.isAdmin])
 
   useEffect(() => {
-    const armTimer = window.setInterval(() => {
-      setLcarsNumbers((current) => {
-        const next = [...current]
-        next[Math.floor(Math.random() * next.length)] = makeLcarsNumbers(1)[0]
-        return next
-      })
-    }, 800)
-    const headerTimer = window.setInterval(() => setLcarsHeaderNumbers(makeLcarsHeaderNumbers()), 1200)
+    if (effectiveThemeSettings.theme !== 'lcars-frame' || !desktopThemeViewport || effectiveThemeSettings.reduceBrowserActivity) return
+    const frame = window.matchMedia('(min-width: 851px)')
+    let armTimer: number | undefined
+    let headerTimer: number | undefined
+    const sync = () => {
+      window.clearInterval(armTimer)
+      window.clearInterval(headerTimer)
+      if (document.hidden || !frame.matches) return
+      armTimer = window.setInterval(() => {
+        setLcarsNumbers((current) => {
+          const next = [...current]
+          next[Math.floor(Math.random() * next.length)] = makeLcarsNumbers(1)[0]
+          return next
+        })
+      }, 800)
+      headerTimer = window.setInterval(() => setLcarsHeaderNumbers(makeLcarsHeaderNumbers()), 1200)
+    }
+    frame.addEventListener('change', sync)
+    document.addEventListener('visibilitychange', sync)
+    sync()
     return () => {
       window.clearInterval(armTimer)
       window.clearInterval(headerTimer)
+      frame.removeEventListener('change', sync)
+      document.removeEventListener('visibilitychange', sync)
     }
-  }, [])
+  }, [effectiveThemeSettings.theme, desktopThemeViewport, effectiveThemeSettings.reduceBrowserActivity])
 
   useEffect(() => {
     saveFavoriteStatsCache(favoriteStats)
@@ -3576,7 +3606,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   aria-expanded={menuOpen && openSubmenu === key ? 'true' : 'false'}
                   onClick={(event) => {
                     event.stopPropagation()
-                    const isLcarsDesktop = effectiveThemeSettings.theme === 'lcars-frame' && desktopThemeViewport
+                    const isLcarsDesktop = effectiveThemeSettings.theme === 'lcars-frame' && desktopThemeViewport && window.innerWidth >= 851
                     if (isLcarsDesktop && key === 'admin') {
                       const closeCurrentMenu = menuOpen && openSubmenu === null
                       setMenuOpen(!closeCurrentMenu)
@@ -3776,7 +3806,7 @@ function App({ config }: { config: RuntimeConfig }) {
               <span
                 className="allscan-lcars-left-arm-segment"
                 data-lcars-num={item}
-                key={`${index}-${item}`}
+                key={index}
               />
             ))}
           </div>
@@ -3938,10 +3968,7 @@ function App({ config }: { config: RuntimeConfig }) {
               </details>
                 {compactConnections ? <div className="allscan-mobile-connection-toolbar">
                   <ConnectionActionMenu
-                    options={connectionColumns.flatMap((column) => (['asc', 'desc'] as const).map((direction) => ({
-                      value: column.key + ':' + direction,
-                      label: column.label + (direction === 'asc' ? ' ↑' : ' ↓'),
-                    })))}
+                    options={connectionSortOptions}
                     value={connectionSort.key + ':' + connectionSort.direction}
                     disabled={false} triggerLabel="Sort" ariaLabel="Sort connections" menuLabel="Connection sorting"
                     onChange={(value) => {

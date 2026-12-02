@@ -484,7 +484,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
   }
   html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before {
     display: block !important;
-    content: "LCARS ACCESS" !important;
+    content: "SYSTEM ACCESS" !important;
   }
   html[data-asr-theme="lcars-frame"] .allscan-access-numbers { display: block !important; }
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-buttons { display: grid !important; }

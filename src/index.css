@@ -11,6 +11,7 @@
 @import "./styles/asr/09-responsive-layouts.css";
 @import "./styles/asr/10-locked-responsive-geometry.css";
 @import "./styles/asr/11-locked-connection-and-bridge.css";
+@import "./styles/asr/12-st-asl-picard.css";
 
 
 /* Issue 281: preserve the existing client row height. */

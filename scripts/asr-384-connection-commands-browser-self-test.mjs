@@ -92,7 +92,7 @@ try {
       console.log(theme,mode,width,'control widths',JSON.stringify(widths))
       if(width>=768){
         assert.ok(Math.abs(widths.top-widths.bottom)<=3,'control rows should be naturally balanced')
-        assert.ok(Math.abs(widths.messages-widths.top)<=3&&Math.abs(widths.messages-widths.bottom)<=3,'message bar should align with controls')
+        if(await page.locator('.allscan-connection-controls').evaluate(e=>e.clientWidth<1140)) assert.ok(Math.abs(widths.messages-widths.top)<=3&&Math.abs(widths.messages-widths.bottom)<=3,'message bar should align with controls')
       }
 
       const layout=await page.evaluate(()=>{
@@ -103,6 +103,15 @@ try {
         return {wide,ordered,contained:Math.abs(frame.left-table.left)<=2&&Math.abs(frame.right-table.right)<=2&&frame.bottom<=table.top+1,outside:!document.querySelector('.allscan-status-shell').contains(document.querySelector('.allscan-connection-controls')),frameWidth:frame.width}
       })
       assert.ok(layout.ordered&&layout.contained&&layout.outside,JSON.stringify(layout))
+      if(layout.wide){
+        const metrics=await page.evaluate(()=>{
+          const r=s=>document.querySelector(s).getBoundingClientRect()
+          const left=r('.allscan-connection-command-bar'),right=r('.allscan-connection-secondary-toolbar'),mid=r('.allscan-connection-message-row'),detail=r('.allscan-connection-messages')
+          return {left:mid.left-left.right,right:right.left-mid.right,detail:Math.abs(mid.width-detail.width)}
+        })
+        assert.ok(Math.abs(metrics.left-8)<=1&&Math.abs(metrics.right-8)<=1&&metrics.detail<=1,'Node Messages must fill available desktop space: '+JSON.stringify(metrics))
+      }
+
       if(!layout.wide){
         const edges=await page.evaluate(()=>{
           const form=document.querySelector('.allscan-connection-command-bar'), secondary=document.querySelector('.allscan-connection-secondary-toolbar'), msg=document.querySelector('.allscan-connection-message-row')

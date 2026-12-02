@@ -401,7 +401,7 @@ html[data-asr-theme="matrix"] .allscan-favorites-table thead th {
   }
 
   html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before {
-    content: "LCARS ACCESS";
+    content: "SYSTEM ACCESS";
     position: absolute;
     top: 3px;
     right: 4px;
