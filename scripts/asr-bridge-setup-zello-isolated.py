@@ -526,7 +526,8 @@ def retirement_scan(root,legacy,data,*,capture=False):
                 raise ValueError("unexpected retirement directory contents")
             info=child.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
-                    or info.st_uid!=meta[0] or info.st_mode&0o022):
+                    or info.st_uid!=meta[0] or info.st_mode&0o022
+                    or info.st_size>2*1024*1024):
                 raise ValueError("unsafe generated retirement file")
             found[name]=digest_bytes(child.read_bytes())
     if not capture and any(data["generated"].get(p)!=h for p,h in found.items()):
@@ -568,20 +569,31 @@ def retirement_resume(root,legacy,planner,lifecycle,*,checkpoint=lambda _:None):
         retirement_save(root,legacy,data)
         checkpoint("stopped")
     lifecycle.assert_stopped()
+    retirement_validate_files(root,legacy,data)
     retirement_scan(root,legacy,data)
     # Only a verified stop permits changes. Resume tolerates our exact
     # already-written bytes, never a concurrent unrelated configuration edit.
     for p in (planner.RPT,planner.CONFIG):
         f=legacy.rooted(root,p)
         raw,mode,uid,gid=decode_prior(data["after"][p])
-        if f.read_bytes()!=raw:
+        current=f.read_bytes()
+        if digest_bytes(current) not in (data["before"][p],digest_bytes(raw)):
+            raise ValueError("shared integration changed before retirement write")
+        if current!=raw:
             legacy.atomic(f,raw,mode)
             sync_dir(f.parent)
+        info=f.lstat()
+        if (f.read_bytes()!=raw or
+                (stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)!=(mode,uid,gid)):
+            raise RuntimeError("retirement integration verification failed")
         checkpoint(p)
     lifecycle.restore_radio(True)
     lifecycle.verify_retired_node(data["bridgeNode"])
     lifecycle.restore_firewall()
     checkpoint("radio")
+    lifecycle.assert_stopped()
+    retirement_validate_files(root,legacy,data)
+    retirement_scan(root,legacy,data)
     # Remove only recorded files and exact known generated outputs. Unit and
     # ownership record go last; the journal remains until final verification.
     ordered=sorted((set(data["owned"])|set(data["generated"]))-{UNIT,RECORD})+[UNIT,RECORD]
@@ -642,8 +654,8 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
     existing_files={planner.CONFIG,planner.RPT,planner.MODULES}
     if set(outputs)|{RECORD}!=fixed_paths(planner):
         raise ValueError("unexpected isolated installation file set")
-    if os.path.lexists(legacy.rooted(root,PENDING)):
-        raise ValueError("unfinished isolated Zello install; recover before retry")
+    if any(os.path.lexists(legacy.rooted(root,p)) for p in (PENDING,RETIRE_PENDING)):
+        raise ValueError("unfinished isolated Zello lifecycle; recover before retry")
     record_path=legacy.rooted(root,RECORD)
     if os.path.lexists(record_path):
         raise ValueError("existing isolated installation record")
