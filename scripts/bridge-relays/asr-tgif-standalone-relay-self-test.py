@@ -92,12 +92,12 @@ with tempfile.TemporaryDirectory() as directory:
     assert not relay.admin_allowed(packet, 128)
     relay.refresh_evidence(132)
     assert receipt()['appliedPolicyDigest'] == digest
-    Path(relay.ROSTER_FILE).write_text(json.dumps({'urf_dmr': [
+    Path(relay.ROSTER_FILE).write_text(json.dumps({'clients': [
         {'dmrid': sid, 'callsign': 'N1ABC', 'last_seen_epoch': 1}]}))
     os.utime(relay.ROSTER_FILE, (128, 128))
     policy(banned_callsigns=['OTHER'])
     assert not relay.admin_allowed(packet, 132), 'stale client row cannot bypass callsign policy'
-    Path(relay.ROSTER_FILE).write_text(json.dumps({'urf_dmr': [
+    Path(relay.ROSTER_FILE).write_text(json.dumps({'clients': [
         {'dmrid': sid, 'callsign': 'N1ABC', 'last_seen_epoch': 132}]}))
     os.utime(relay.ROSTER_FILE, (132, 132))
     policy(banned_callsigns=['OTHER'])

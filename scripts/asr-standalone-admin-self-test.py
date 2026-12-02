@@ -44,12 +44,12 @@ with tempfile.TemporaryDirectory(prefix="asr-standalone-admin-test-") as tempora
     bridge_dir.mkdir(parents=True)
     bridge_dir.chmod(0o755)
     config = base / "config.json"
-    blacklist = base / "urfd.blacklist"
+    blacklist = base / "global-bans.list"
     timed = base / "asr-timed-bans.json"
     audit = base / "audit.jsonl"
     write_json(config, {"bridges": [{
         "id": "ysf-local", "mode": "ysf", "node": "1201",
-        "cardType": "standard", "urfReflector": False,
+        "cardType": "standard",
     }]})
     blacklist.write_text("# managed\nN0CALL*\n", encoding="utf-8")
     timed.write_text("{}\n", encoding="utf-8")
@@ -146,14 +146,14 @@ with tempfile.TemporaryDirectory(prefix="asr-standalone-admin-test-") as tempora
         # A configured bridge without a live adapter must never produce a
         # globally verified policy result merely because it was skipped.
         write_json(config, {"bridges": [
-            {"id": "ysf-local", "mode": "ysf", "node": "1201", "cardType": "standard", "urfReflector": False},
-            {"id": "p25-missing", "mode": "p25", "node": "1202", "cardType": "standard", "urfReflector": False},
+            {"id": "ysf-local", "mode": "ysf", "node": "1201", "cardType": "standard"},
+            {"id": "p25-missing", "mode": "p25", "node": "1202", "cardType": "standard"},
         ]})
         incomplete = admin.reconcile_all("admin")
         check(incomplete["verified"] is False and "p25-missing" in incomplete["skipped"],
               "missing native adapter was falsely reported as globally verified")
         write_json(config, {"bridges": [
-            {"id": "ysf-local", "mode": "ysf", "node": "1201", "cardType": "standard", "urfReflector": False},
+            {"id": "ysf-local", "mode": "ysf", "node": "1201", "cardType": "standard"},
         ]})
         kicked = admin.kick("ysf-local", "N7TEST", "admin")
         check(kicked["removed"] == 1 and kicked["verified"], "verified Kick failed")
@@ -229,7 +229,7 @@ with tempfile.TemporaryDirectory(prefix="asr-standalone-admin-test-") as tempora
             "enforcementEvidence": "relay-observed-v1", "heartbeatEpoch": int(time.time())}
         write_json(dmr_dir / "capabilities.json", dmr_manifest)
         write_json(config, {"bridges": [{"id": "dmr-local", "mode": "dmr", "node": "1203",
-            "cardType": "standard", "urfReflector": False}]})
+            "cardType": "standard"}]})
         dmr_kick = admin.kick("dmr-local", "N1DMR", "admin", "1234567")
         check(dmr_kick["verified"] and dmr_kick["clientId"] == "1234567",
               "exact DMR ID was not preserved in the verified Kick result")

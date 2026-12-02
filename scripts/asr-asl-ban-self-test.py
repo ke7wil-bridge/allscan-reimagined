@@ -65,7 +65,7 @@ def run():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         ban.STATE = root / "state.json"
-        ban.GLOBAL = root / "urfd.blacklist"
+        ban.GLOBAL = root / "global-bans.list"
         ban.CONFIG = root / "config.json"
         ban.ASTDB_FILES = (root / "astdb.txt",)
         ban.EXTENSIONS = root / "no-extensions.conf"  # no web transceiver path

@@ -417,8 +417,7 @@ WantedBy=multi-user.target
 
 
 def dmr_net_watcher_unit(profile) -> str:
-    # Watch the direct DVSwitch logs on the host.  The old URF-specific log
-    # bind cannot survive URF retirement and must never be reconstructed.
+    # Watch the direct DVSwitch logs on the host.
     return f"""[Unit]
 Description=ASR DMR Net Bridge live status
 After=network.target

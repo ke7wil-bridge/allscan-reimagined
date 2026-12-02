@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Exercise fresh and adopted configuration with no network or host writes."""
+import importlib.util
+import json
+import tempfile
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("beacon_setup", Path(__file__).with_name("asr-bridge-setup-beacon.py"))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+def write(root, logical, value):
+    p = root / logical.lstrip("/")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(value)
+
+def reject(root, request):
+    try:
+        m.plan(root, request)
+    except (m.PlanError, ValueError):
+        return
+    raise AssertionError("unsafe plan accepted")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    cfg = {"node":"123456","bridges":[{"id":"dmr","mode":"dmr","node":"1001","setupPorts":{"usrp_rx":40000,"usrp_tx":40001}}]}
+    rpt = "[node-main](!)\nduplex=2\n[123456](node-main)\n[nodes]\n123456 = radio@127.0.0.1/123456,NONE\n"
+    write(root,m.CONFIG,json.dumps(cfg))
+    write(root,m.RPT,rpt)
+    write(root,m.IAX,"[general]\nbindport = 4574 ; custom\n")
+    write(root,m.MODULES,"[modules]\nautoload=yes\nload = chan_usrp.so\n")
+    p = m.plan(root,{})
+    assert p["bridgeNode"] == 1006 and p["iaxPort"] == 4574 and not p["runtimePresent"]
+    assert p["asteriskRestartRequired"] and not p["adoptExisting"]
+    outputs = m.integration_files(root,p)
+    assert "1006 = radio@127.0.0.1:4574/1006,NONE" in outputs[m.RPT].decode()
+    assert outputs[m.RPT].decode().startswith(rpt.rstrip())
+    assert json.loads(outputs[m.CONFIG])["bridges"][0] == cfg["bridges"][0]
+    assert json.loads(outputs[m.CONFIG])["bridges"][1]["mode"] == "beacon"
+    assert (root/m.RPT.lstrip("/")).read_text() == rpt
+    reject(root,{"bridgeNode":1999})
+    reject(root,{"bridgeNode":1001})
+    reject(root,{"unsupported":"field"})
+    write(root,m.RPT,rpt+"\n[1006](node-main)\n")
+    reject(root,{})
+    write(root,m.RPT,rpt+"\n[1100]\nrxchannel=USRP/127.0.0.1:34001:32100\n")
+    reject(root,{})
+    write(root,m.RPT,rpt+'\n#tryinclude "custom/*.conf"\n')
+    write(root,"/etc/asterisk/custom/extra.conf","[1006](node-main)\n")
+    reject(root,{})
+    (root/"etc/asterisk/custom/extra.conf").unlink()
+    assert m.plan(root,{})["bridgeNode"] == 1006
+    write(root,m.RPT,rpt)
+    write(root,m.CONFIG,json.dumps(dict(cfg,bridges=cfg["bridges"]+[{"id":"other","mode":"ysf","node":"1100","setupPorts":{"usrp_rx":32001}}])))
+    reject(root,{})
+    write(root,m.CONFIG,json.dumps(cfg))
+    write(root,m.IAX,"[general]\nbindport=4569\n")
+    try:
+        m.integration_files(root,p)
+    except m.PlanError:
+        pass
+    else:
+        raise AssertionError("stale plan accepted")
+    write(root,m.IAX,"[general]\nbindport=4574\n")
+    write(root,m.RPT,outputs[m.RPT].decode())
+    reject(root,{})
+    write(root,m.RUNTIME,"synthetic binary")
+    write(root,m.VENDOR_CONFIG,"private=1006\n")
+    write(root,m.UNIT,"[Service]\n")
+    p = m.plan(root,{})
+    assert p["adoptExisting"] and p["runtimePresent"] and not p["asteriskRestartRequired"]
+    assert m.integration_files(root,p)[m.RPT] == outputs[m.RPT]
+    write(root,m.CONFIG,outputs[m.CONFIG].decode())
+    assert m.plan(root,{})["adoptExisting"]
+    write(root,m.VENDOR_CONFIG,"private=1977\n")
+    reject(root,{})
+print("Beacon fresh/adopt preview, custom IAX, collisions, reserved node, stale plan, preserved config: PASS")

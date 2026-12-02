@@ -1,7 +1,7 @@
 # Standalone bridge administration contract
 
 This contract applies to independently installed standard DMR, YSF, P25,
-NXDN, and M17 cards. URF cards keep their existing administration path.
+NXDN, and M17 cards.
 
 An installer must not mark a standard bridge creation complete until it has
 created:
@@ -82,7 +82,7 @@ Global Ban may be advertised only with every field below:
 The digest is SHA-256 over these exact bytes:
 
 ```text
-asr-global-ban-v1 NUL urfd.blacklist-bytes NUL asr-timed-bans.json-bytes
+asr-global-ban-v1 NUL global-bans.list-bytes NUL asr-timed-bans.json-bytes
 ```
 
 The API hides Ban whenever the applied digest differs from the authoritative

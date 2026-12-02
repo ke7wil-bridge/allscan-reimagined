@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Prove URF reflector support is absent from shipped ASR code (#177).
 
-Only deliberate retirement handling may mention the retired reflector: the
-legacy-card filters and migration, the Global Ban list-name migration and its
-read-only compatibility aliases, legacy roster-key readers, and the refusal
-message. M17 reflectors that happen to be named URF... are M17, not URF.
+Only exact removal of previously installed files and aliases may mention
+the retired implementation. Historical documentation and negative tests
+are not active runtime support.
 """
 from __future__ import annotations
 
@@ -17,42 +16,8 @@ WORD = re.compile(r"urf", re.I)
 BENIGN = re.compile(r"surface", re.I)
 
 # path -> regexes that a URF-mentioning line must match to be allowed
-ALLOWED = {
-    "asr-api.php": [r"urfReflector'\]\)", r"=== 'urf'", r"URF reflector bridges were retired",
-                    r"Retired URF reflector cards", r"URF grouping flag"],
-    "server/asr-api.php": [r"urfReflector'\]\)", r"=== 'urf'", r"URF reflector bridges were retired",
-                           r"Retired URF reflector cards", r"URF grouping flag"],
-    "scripts/asr-bridge-setup-helper.py": [r"URF reflector bridges (were retired|are no longer supported)"],
-    "build-release.sh": [r'python3 "\$ROOT/scripts/asr-urf-absence-self-test\.py"'],
-    "scripts/asr-reapply.sh": [  # narrowly scoped retirement and migration only
-        r"^\s*#.*(?:URF|urf)",
-        r"^\s*python3 -I - /etc/allscan-reimagined/config.json <<'PY_RETIRE_URF'",
-        r"^\s*return isinstance\(bridge, dict\).*== \"urf\"$",
-        r"^\s*retired_path = os.path.join\(directory, \"retired-urf-bridges.json\"\)$",
-        r"^\s*GROUPING = ", r"^\s*with open\(path,.*config.json.pre-urf-retirement-",
-        r"^\s*descriptor, temporary = tempfile.mkstemp\(prefix=\".asr-urf-retire.",
-        r"^\s*print\(f\"Retired .* URF reflector card",
-        r"^PY_RETIRE_URF$", r"^\s*for legacy_dir in /run/urf-wil-config ",
-        r"^\s*\[ -f \"\$legacy_dir/urfd.blacklist\"", r"^\s*cp -p \"\$legacy_dir/urfd.blacklist\"",
-        r"^\s*if \[ -f \"\$GLOBAL_BAN_DIR/urfd.blacklist\"", r"^\s*\[ -e \"\$GLOBAL_BAN_DIR/global-bans.list\" \] \|\| cp -p ",
-        r"^\s*mv \"\$GLOBAL_BAN_DIR/urfd.blacklist\" ", r"^\s*ln -sfn global-bans.list ",
-        r"^\s*if \[ -d /run/urf-wil-config ", r"^\s*mv /run/urf-wil-config ",
-        r"^\s*printf .*'L\+ /run/urf-wil-config - - - - /var/lib/allscan-reimagined/admin'",
-        r"^rm -f /usr/local/sbin/allscan-reimagined-urf-admin$",
-        r"^rm -rf /usr/local/share/allscan-reimagined/runtime/urf$",
-        r"^rm -f /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf.py ",
-        r"^\s*/usr/local/libexec/allscan-reimagined/asr-(?:bridge-setup-urf-install|bridge-urf-native-runtime|tgif-urf-dmr-bridge)\.py(?: \\)?$",
-    ],
-    "scripts/asr-container-host-install.py": [r"^\s*# Watch the direct DVSwitch logs on the host\.  The old URF-specific log$", r"^\s*# bind cannot survive URF retirement and must never be reconstructed\.$"],
-    "docker/layered-reapply.sh": [r"urf-admin", r"URF name", r"urfd\.blacklist"],
-    "scripts/asr-dmr-standalone-admin-adapter.py": [r'"urf_dmr"'],
-    "scripts/bridge-relays/asr-tgif-standalone-relay.py": [r'"urf_dmr"', r"No URF dependency"],
-    "scripts/asr-tgif-user-session.py": [r"asr tgif to urf bri", r"ASR TGIF to URF bri"],
-    "scripts/asr-m17-usrp-connector.py": [r"URF921", r"urf_outbound"],
-    "scripts/asr-m17-hosts-update.py": [r"URF records"],
-}
-SETTINGS = [r"URF reflector bridges are no longer supported", r"Retired URF reflector cards",
-            r"urfReflector", r"=== 'urf'"]
+ALLOWED = {'scripts/asr-reapply.sh': ['^\\ \\ if\\ \\[\\ \\-L\\ "\\$GLOBAL_BAN_DIR/urfd\\.blacklist"\\ \\]\\ \\&\\&\\ \\[\\ "\\$\\(readlink\\ "\\$GLOBAL_BAN_DIR/urfd\\.blacklist"\\)"\\ =\\ global\\-bans\\.list\\ \\];\\ then$', '^\\ \\ \\ \\ rm\\ \\-f\\ "\\$GLOBAL_BAN_DIR/urfd\\.blacklist"$', '^\\ \\ if\\ \\[\\ \\-L\\ /run/urf\\-wil\\-config\\ \\]\\ \\&\\&\\ \\[\\ "\\$\\(readlink\\ \\-f\\ /run/urf\\-wil\\-config\\)"\\ =\\ "\\$GLOBAL_BAN_DIR"\\ \\];\\ then$', '^\\ \\ \\ \\ rm\\ \\-f\\ /run/urf\\-wil\\-config$', '^rm\\ \\-f\\ /usr/local/sbin/allscan\\-reimagined\\-urf\\-admin$', '^rm\\ \\-rf\\ /usr/local/share/allscan\\-reimagined/runtime/urf$', '^rm\\ \\-f\\ /usr/local/libexec/allscan\\-reimagined/asr\\-bridge\\-setup\\-urf\\.py\\ \\\\$', '^\\ \\ /usr/local/libexec/allscan\\-reimagined/asr\\-bridge\\-setup\\-urf\\-install\\.py\\ \\\\$', '^\\ \\ /usr/local/libexec/allscan\\-reimagined/asr\\-bridge\\-urf\\-native\\-runtime\\.py\\ \\\\$', '^\\ \\ /usr/local/libexec/allscan\\-reimagined/asr\\-tgif\\-urf\\-dmr\\-bridge\\.py$'], 'docker/layered-reapply.sh': ['^rm\\ \\-f\\ /usr/local/sbin/allscan\\-reimagined\\-urf\\-admin$'], 'build-release.sh': ['^python3\\ "\\$ROOT/scripts/asr\\-urf\\-absence\\-self\\-test\\.py"$'], 'scripts/asr-m17-usrp-connector.py': ['URF921', 'urf_outbound']}
+SETTINGS = []
 SKIP_PREFIXES = ("release-notes/", "docs/", "qa/", "CODEX_HANDOFF_147.md", "public/img/", "public/favicon")
 
 
