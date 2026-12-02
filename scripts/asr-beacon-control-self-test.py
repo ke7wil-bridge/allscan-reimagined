@@ -27,6 +27,18 @@ assert run("kick",callsign="N0QA")["ok"]
 assert run("ban",callsign="N0QA")["ok"]
 assert run("unban",callsign="N0QA")["ok"]
 assert run("bans")["bans"]==["N0OTHER","N0QA"]
+# Verified v1.1.2 wire shape on the authorized MasterHub (empty list).
+def ban_reply(payload):
+    return m.control({"bridgeId":"beacon","verb":"bans"},config=config,status_reader=lambda:status,caller=lambda _:payload,clock=lambda:now)
+assert ban_reply({"ok":True,"banned":[]})["bans"]==[]
+assert ban_reply({"ok":True,"banned":["N0QA",{"callsign":"N0OTHER","secret":"private"},"N0QA","invalid value"]})["bans"]==["N0OTHER","N0QA"]
+try:
+    ban_reply({"ok":True,"banned":None})
+except m.ControlError:
+    pass
+else:
+    raise AssertionError("malformed ban list accepted")
+
 reject("kick",callsign="N0LOCAL")
 reject("kick",callsign="N0UNKNOWN")
 reject("ban",callsign="N0QA;id")

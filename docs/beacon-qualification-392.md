@@ -47,15 +47,18 @@ Moderation requires the room owner's explicit linked-system permission.
   Reuse the existing test linked system in a controlled maintenance window
   only after protecting its original configuration and getting operator
   approval. Do not copy or publish credentials.
-- Live moderation: vendor rejected the read-only ban-list command because
-  room permission was not granted. Enable moderation on the test linked
-  system only with room-owner consent; use a consenting test participant,
+- Live moderation: vendor rejected the read-only ban-list command on the test linked
+  system with not_allowed. Operator confirms Netoholics
+  owns the room and has moderation rights. Read-only MasterHub vendor ban-list
+  query succeeded with the actual v1.1.2 shape {ok:true,banned:[]}; ASR
+  now accepts that shape. The test system's specific authorization remains
+  unverified. Use a consenting test participant,
   confirm kick, ban, ban list, unban, and successful rejoin. Do not target
   unrelated room users.
 - Installed authenticated browser/API acceptance; fixture browser tests and
   installed scoped helper tests are not substitutes.
-- Confirm vendor authorization for the proposed external download/integration
-  and review all release gates before publishing or merging.
+- Operator confirms vendor authorization for external download/integration;
+  review all remaining release gates before publishing or merging.
 
 ## Single-room test safety
 Pause production linked system in QSO One before enabling the isolated test

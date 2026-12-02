@@ -128,7 +128,8 @@ def control(request: dict, *, config: dict | None = None,
             raise ControlError("Beacon acknowledged the command, but status has not confirmed it.")
     # Native moderation is room-scoped; do not imply Global Ban or verified removal.
     if verb == "bans":
-        rows = reply.get("bans")
+        # Beacon v1.1.2 returns "banned"; retain the earlier fixture/compatibility shape.
+        rows = reply.get("banned", reply.get("bans"))
         if not isinstance(rows,list):
             raise ControlError("Beacon ban list format is not recognized.")
         bans = []
