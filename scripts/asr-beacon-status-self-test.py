@@ -65,3 +65,31 @@ assert entry(meter_fixture, transport=False)["audio_meter"] is None
 assert entry(meter_fixture, at=now+10)["audio_meter"] is None
 assert entry()["audio_meter"] is None
 print("Beacon PCM direction, amplitude conversion, unknown/stale meters: PASS")
+
+# Confirm the actual vendor event schema, with restart population and
+# synthetic teardown records deliberately interleaved.
+from datetime import datetime, timezone
+def iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+def event(kind, offset, **kwargs):
+    return dict(schema=1, type=kind, t=iso(now+offset), **kwargs)
+session = copy.deepcopy(fixture)
+session["bridge"]["connected_at"] = iso(now-60)
+join = event("participant_joined",-25,callsign="N0QA",participant_type="user",joined_at=iso(now-25))
+leave = event("participant_left",-8,callsign="N0QA",participant_type="user",connected_seconds=17)
+tx = event("keyup",-10,direction="beacon_to_link",talker="N0QA",started_at=iso(now-12),duration_seconds=2.0)
+rows = [join,join,leave,tx,tx,
+        event("participant_joined",-59,callsign="N0BASE",participant_type="user",joined_at=None),
+        event("participant_left",-7,callsign="N0BASE",participant_type="user",reason="bridge_disconnected"),
+        event("participant_joined",-6,callsign="N0BR",participant_type="bridge",joined_at=iso(now-6)),
+        event("participant_joined",-61,callsign="N0OLD",participant_type="user",joined_at=iso(now-61)),
+        event("keyup",-3,direction="link_to_beacon",talker="N0RELAY",started_at=iso(now-4),duration_seconds=1.0)]
+result = m.beacon_status_entry(card,"123456",now,True,session,rows)
+assert [(r["callsign"],r["event"]) for r in result["client_events"]] == [("N0QA","disconnect"),("N0QA","connect")]
+assert len(result["tx_events"]) == 1 and result["tx_events"][0]["callsign"] == "N0QA"
+assert result["tx_events"][0]["duration_seconds"] == 2.0
+assert m.beacon_status_entry(card,"123456",now+10,True,session,rows)["client_events"] == []
+session["bridge"]["connected_at"] = iso(now-5)
+result = m.beacon_status_entry(card,"123456",now,True,session,rows)
+assert not result["client_events"] and not result["tx_events"]
+print("Beacon Recent Activity: incoming TX, genuine CONN/DISC, dedupe, room-session boundary PASS")

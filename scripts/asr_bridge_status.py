@@ -28,6 +28,9 @@ STANDARD_STATUS_PATH = STANDARD_RUN_DIR / "bridge-live.json"
 HOST_DMR_ACTIVITY_PATH = Path("/run/allscan-reimagined-bridge-control/standard-dmr-activity.json")
 HOST_DMR_ACTIVITY_LIMIT = 256
 BEACON_STATUS_PATH = Path("/run/beacon-link/status.json")
+BEACON_EVENTS_PATH = Path("/var/log/beacon-link/events.jsonl")
+BEACON_EVENT_TAIL_BYTES = 512 * 1024
+_beacon_event_cache: dict[str, tuple] = {}
 BEACON_HEARTBEAT_MAX_AGE = 5
 CONTAINER_SERVICE_STATUS = Path("/usr/local/sbin/allscan-reimagined-service-status")
 HOST_CLIENT_ROSTER_DIR = Path("/run/allscan-reimagined-bridge-clients-host")
@@ -1381,8 +1384,101 @@ def configured_beacon_bridge(config: dict[str, Any]) -> dict[str, Any] | None:
     return card
 
 
+def beacon_event_rows(path: Path = BEACON_EVENTS_PATH) -> list[dict[str, Any]]:
+    """Bounded root-owned event tail; reuse unchanged files between polls."""
+    rows = []
+    for source in (path.with_name(path.name + ".1"), path):
+        try:
+            fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1
+                    or st.st_mode & 0o022):
+                continue
+            token = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+            cached = _beacon_event_cache.get(str(source))
+            if cached and cached[0] == token:
+                rows.extend(cached[1])
+                continue
+            offset = max(0, st.st_size - BEACON_EVENT_TAIL_BYTES)
+            os.lseek(fd, offset, os.SEEK_SET)
+            raw = os.read(fd, BEACON_EVENT_TAIL_BYTES)
+            lines = raw.splitlines()
+            if offset:
+                lines = lines[1:]
+            events = []
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except (ValueError, UnicodeError):
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+            _beacon_event_cache[str(source)] = (token, events)
+            rows.extend(events)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+    return rows
+
+
+def beacon_recent_activity(state: dict[str, Any], events: list[dict[str, Any]],
+                           session_epoch: int, now: int) -> None:
+    """Only actual incoming overs and real participant edges, not reconnect snapshots.
+
+    Vendor event records do not carry room IDs; constrain replay to the current
+    connection so an unrelated previous room cannot contaminate the card.
+    """
+    if not session_epoch:
+        return
+    seen = set()
+    clients = []
+    for row in sorted(events, key=lambda r: str(r.get("t", ""))):
+        if type(row.get("schema")) is not int or row["schema"] != 1:
+            continue
+        stamp = beacon_epoch(row.get("t"))
+        if not max(session_epoch, now - BRIDGE_RECENT_MAX_AGE_SECONDS) <= stamp <= now:
+            continue
+        kind = row.get("type")
+        if kind == "keyup" and row.get("direction") == "beacon_to_link":
+            duration = row.get("duration_seconds")
+            start = beacon_epoch(row.get("started_at"))
+            if type(duration) not in (int, float) or not math.isfinite(duration) or not 0 < duration <= 86400 or not session_epoch <= start <= stamp:
+                continue
+            call = row.get("talker")
+            call = call.upper() if isinstance(call, str) and re.fullmatch(r"[A-Za-z0-9/ -]{1,32}", call) and re.search(r"[A-Za-z]", call) else ""
+            record_transmission(state, call, start, stamp, now, duration, "incoming", "BEACON")
+            continue
+        if kind not in ("participant_joined", "participant_left") or row.get("participant_type") != "user":
+            continue
+        call = row.get("callsign")
+        if not isinstance(call, str) or not re.fullmatch(r"[A-Za-z0-9/ -]{1,32}", call) or not re.search(r"[A-Za-z]", call):
+            continue
+        if kind == "participant_joined":
+            joined = beacon_epoch(row.get("joined_at"))
+            # Initial room enumeration uses null joined_at, not a live join.
+            if not session_epoch <= joined <= stamp or stamp - joined > 2:
+                continue
+        else:
+            # Bulk teardown emits synthetic departures with a reason, no duration.
+            duration = row.get("connected_seconds")
+            if row.get("reason") or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+                continue
+        event = "connect" if kind == "participant_joined" else "disconnect"
+        token = (call.upper(), event, stamp)
+        if token in seen:
+            continue
+        seen.add(token)
+        clients.append({"callsign": token[0], "event": event, "epoch": stamp})
+    state["client_events"] = sorted(clients, key=lambda r: r["epoch"], reverse=True)[:100]
+
+
 def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
-                        transport: bool | None, payload: dict[str, Any] | None) -> dict[str, Any]:
+                        transport: bool | None, payload: dict[str, Any] | None,
+                        events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Translate schema 1 into a bounded ASR status entry without exposing raw data."""
     def obj(value: object) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
@@ -1428,6 +1524,8 @@ def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
         if candidates:
             stamp, call = max(candidates)
             state.update({"last_user": call, "last_source_user": call, "last_source_epoch": stamp})
+    if known and running and linked is True:
+        beacon_recent_activity(state, events or [], beacon_epoch(remote.get("connected_at")), now)
     entry = public_entry(bridge, state)
     participants = obj(data.get("participants"))
     roster = []
@@ -1685,7 +1783,7 @@ def standard_live_payload(
         evidence = astapi_bridge_evidence(local_node, {node}, now, cache_dir)
         entries[str(beacon["id"])] = beacon_status_entry(
             beacon, local_node, now, evidence["connected"].get(node),
-            _safe_json(BEACON_STATUS_PATH, required_uid=0),
+            _safe_json(BEACON_STATUS_PATH, required_uid=0), beacon_event_rows(),
         )
     return {"updated_epoch": now, "bridges": entries}
 

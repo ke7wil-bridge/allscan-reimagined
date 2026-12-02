@@ -1774,6 +1774,24 @@ function asr_beacon_card_entry(array $entry, int $now): array {
         $value = $entry['audio_meter'][$key] ?? null;
         if ((is_int($value) || is_float($value)) && is_finite((float)$value)) $meter[$key] = max(0.0, min(1.0, (float)$value));
     }
+    $txEvents = [];
+    foreach (array_slice((array)($entry['tx_events'] ?? []), 0, 100) as $event) {
+        if (!is_array($event) || ($event['direction'] ?? '') !== 'incoming' || ($event['source_protocol'] ?? '') !== 'BEACON') continue;
+        $when = $epoch($event['epoch'] ?? 0);
+        $duration = $event['duration_seconds'] ?? null;
+        if (!$when || !(is_int($duration) || is_float($duration)) || !is_finite((float)$duration) || $duration <= 0 || $duration > 86400) continue;
+        $identity = $call($event['callsign'] ?? '');
+        $txEvents[] = ['callsign'=>$identity,'identity_available'=>$identity !== '', 'event'=>'transmit',
+            'epoch'=>$when,'start_epoch'=>$epoch($event['start_epoch'] ?? 0),'duration_seconds'=>$duration,
+            'direction'=>'incoming','source_protocol'=>'BEACON'];
+    }
+    $clientEvents = [];
+    foreach (array_slice((array)($entry['client_events'] ?? []), 0, 100) as $event) {
+        if (!is_array($event) || !in_array($event['event'] ?? '', ['connect','disconnect'], true)) continue;
+        $when = $epoch($event['epoch'] ?? 0);
+        $identity = $call($event['callsign'] ?? '');
+        if ($when && $identity !== '') $clientEvents[] = ['callsign'=>$identity,'epoch'=>$when,'event'=>$event['event']];
+    }
     return [
         'role'=>$role, 'active'=>$role !== 'idle', 'state'=>$role === 'source' ? 'TX ACTIVE' : ($role === 'relay' ? 'RELAY' : 'Idle'),
         'online'=>$online, 'linked'=>is_bool($entry['linked'] ?? null) ? $entry['linked'] : null,
@@ -1784,6 +1802,7 @@ function asr_beacon_card_entry(array $entry, int $now): array {
         'room_name'=>is_string($entry['room_name'] ?? null) ? substr(trim($entry['room_name']), 0, 80) : '',
         'roster_authoritative'=>$authoritative, 'beacon_participants'=>array_values($rows),
         'audio_meter'=>$meter ?: null, 'link_protocol'=>'Beacon',
+        'tx_events'=>$txEvents, 'client_events'=>$clientEvents,
         'warning'=>$online === false ? 'Beacon room or AllStar transport is unavailable.' : '',
         'health_severity'=>$online === false ? 'offline' : null,
         'health_issues'=>$online === false ? ['Beacon room or AllStar transport is unavailable.'] : [],
