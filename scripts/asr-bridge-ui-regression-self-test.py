@@ -47,9 +47,25 @@ if node_cell < 0 or actions_cell < 0 or 'allscan-connection-more' in app:
     errors.append("Connection Status direct actions are missing or still share the Node cell")
 else:
     actions = app[actions_cell:app.find("</td>", actions_cell)]
-    if ("{canManageRow ?" not in actions or "runCommandForNode('disconnect', row.node)" not in actions
-            or "openParticipantBan(row)" not in actions or "dropNamedConnection(row)" not in actions
-            or "disabled={busy || !authStatus.canModify}" not in actions):
+    # The direct actions are constructed once per row before the JSX return.
+    # Verify both their definitions and the permission-gated mounting site.
+    row_start = app.rfind("const canManageRow =", 0, node_cell)
+    row_definition = app[row_start:node_cell] if row_start >= 0 else ""
+    ban_start = row_definition.find("const banButton = canManageRow ?")
+    disconnect_start = row_definition.find("const disconnectButton = canManageRow ?")
+    ban = row_definition[ban_start:disconnect_start] if 0 <= ban_start < disconnect_start else ""
+    disconnect = row_definition[disconnect_start:] if disconnect_start >= 0 else ""
+    if ("authStatus.isAdmin" not in row_definition
+            or "isBannableConnection(row)" not in row_definition
+            or "!isProtectedBanConnection(row)" not in row_definition
+            or "!row.bridgeId" not in row_definition
+            or "!config.bridges.some((bridge) => bridge.node === row.node)" not in row_definition
+            or "{canManageRow ?" not in actions
+            or "compactConnections ? [banButton, disconnectButton] : [disconnectButton, banButton]" not in actions
+            or "openParticipantBan(row)" not in ban
+            or "runCommandForNode('disconnect', row.node)" not in disconnect
+            or "dropNamedConnection(row)" not in disconnect
+            or "disabled={busy || !authStatus.canModify}" not in disconnect):
         errors.append("Connection Status actions lost permission gating or original handlers")
     if "onClick=" in app[node_cell:app.find("</td>", node_cell)]:
         errors.append("Connection Status management action can propagate to Node cell")
