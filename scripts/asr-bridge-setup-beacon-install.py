@@ -29,6 +29,7 @@ spec.loader.exec_module(planner)
 BASE = "https://tiles.qso1.net/beacon-link/"
 STATE = "/var/lib/allscan-reimagined/bridge-setup/installations/beacon.json"
 SERVICE = "beacon-link.service"
+COLLECTOR = "allscan-reimagined-standard-bridge-status.service"
 UNIT = b"""[Unit]
 Description=QSO One Beacon link
 After=network-online.target asterisk.service sound.target
@@ -201,6 +202,9 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     atomic(backup / "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode(), 0o600)
     was_active = is_service("is-active", SERVICE) if manage_services else False
     was_enabled = is_service("is-enabled", SERVICE) if manage_services else False
+    collector_active = is_service("is-active", COLLECTOR) if manage_services else False
+    collector_enabled = is_service("is-enabled", COLLECTOR) if manage_services else False
+    collector_touched = False
     service_touched = False
     asterisk_touched = False
     changed = []
@@ -227,6 +231,9 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
                 service_touched = True
                 run("systemctl", "enable", "--now", SERVICE)
             verify(plan)
+            if not collector_active or not collector_enabled:
+                collector_touched = True
+                run("systemctl", "enable", "--now", COLLECTOR)
         return {"ok": True, "bridgeId": "beacon", "bridgeNode": plan["bridgeNode"],
                 "backup": str(backup), "changedFiles": len(changed),
                 "provisioningVerified": manage_services, "adoptExisting": plan["adoptExisting"]}
@@ -242,6 +249,11 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
                 restore_service("systemctl", "stop", SERVICE)
                 if not was_enabled:
                     restore_service("systemctl", "disable", SERVICE)
+            if manage_services and collector_touched:
+                if not collector_active:
+                    restore_service("systemctl", "stop", COLLECTOR)
+                if not collector_enabled:
+                    restore_service("systemctl", "disable", COLLECTOR)
             for logical in reversed(changed):
                 original = before[logical]
                 if original is None:

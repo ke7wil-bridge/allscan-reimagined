@@ -48,6 +48,25 @@ try {
     talkerInfoParts,
   } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
 
+  const beaconOriginalFetch = globalThis.fetch
+  try {
+    const beaconConfig = { node: '674982', bridges: [{ id: 'beacon', mode: 'beacon', node: '1006', title: 'Beacon Bridge', detailTitle: 'Connected Clients', cardType: 'standard' }] }
+    const now = Math.floor(Date.now() / 1000)
+    globalThis.fetch = async () => ({ json: async () => ({
+      bridge: { beacon: { role: 'source', online: true, linked: true, current_user: 'N0QA', last_source_user: 'N0QA', last_source_epoch: now, room_name: 'Test Room', roster_authoritative: true } },
+      clients: { beacon: [{callsign: 'N0QA', connected_since_epoch: now - 15, connection_time_source: 'native'}] },
+      clientCounts: { beacon: 1 }, clientMeta: { beacon: {kind: 'current'} }
+    }) })
+    const card = (await fetchBridgeCards(beaconConfig)).cards[0]
+    assert(card.mode === 'beacon' && card.title === 'Beacon Bridge' && card.status === 'Source/TX' && card.currentDestinationLabel === 'Test Room', 'Beacon card not rendered correctly')
+    assert(card.detailAvailable && card.detailRows[0].connectedSince === now-15 && card.connectedClientCount === 1, 'Beacon roster unavailable or lost join time')
+    globalThis.fetch = async () => ({ json: async () => ({ bridge: { beacon: { online: false, roster_authoritative: false } } }) })
+    const offline = (await fetchBridgeCards(beaconConfig)).cards[0]
+    assert(!offline.detailAvailable && offline.runtimeOnline === false && offline.detailRows[0].label === 'Unavailable', 'Unknown Beacon roster displayed as empty current roster')
+  } finally {
+    globalThis.fetch = beaconOriginalFetch
+  }
+
   // VU values must originate in backend audio telemetry, never PTT/role.
   // The same schema applies to every bridge type, including future backends.
   const priorFetch = globalThis.fetch

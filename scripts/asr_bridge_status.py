@@ -8,6 +8,7 @@ import configparser
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 import pwd
 from pathlib import Path
@@ -1430,6 +1431,7 @@ def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
     entry = public_entry(bridge, state)
     participants = obj(data.get("participants"))
     roster = []
+    seen_calls = set()
     authoritative = known and running is True and linked is True and participants.get("authoritative") is True and fresh(participants.get("checked_at"), CLIENT_ROSTER_MAX_AGE_SECONDS)
     rows = participants.get("list")
     if authoritative and isinstance(rows, list):
@@ -1438,11 +1440,30 @@ def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
             call = identity(row.get("callsign"))
             if row.get("type") != "user" or row.get("this_bridge") is True or not call:
                 continue
+            if call in seen_calls:
+                continue
+            seen_calls.add(call)
             joined = beacon_epoch(row.get("joined_at"))
             roster.append({"callsign": call, "joined_epoch": joined if 0 < joined <= now else None})
     else:
         authoritative = False
-    entry.update({"transport_linked": transport, "runtime_running": running,
+    # Beacon labels directions from the room perspective: in is AllStar
+    # toward Beacon; out is Beacon toward AllStar (ASR inbound).
+    audio = obj(data.get("audio"))
+    def amplitude(value: object) -> float | None:
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return None
+        return 10 ** (max(-120.0, min(0.0, float(value))) / 20.0)
+    meter = {}
+    if online is True:
+        for vendor, asr in (("out", "inbound"), ("in", "outbound")):
+            side = obj(audio.get(vendor))
+            for metric, field in (("peak", "peak_dbfs"), ("rms", "level_dbfs")):
+                level = amplitude(side.get(field))
+                if level is not None:
+                    meter[asr + metric] = level
+    entry.update({"audio_meter": meter or None,
+                  "transport_linked": transport, "runtime_running": running,
                   "room_name": clean_caller(obj(remote.get("room")).get("name"), 80) if known else "",
                   "roster_authoritative": authoritative,
                   "participant_count": len(roster) if authoritative else None,

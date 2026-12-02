@@ -4259,7 +4259,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   className={`allscan-bridge-card${card.cardType !== 'standard' ? ' allscan-net-bridge-card' : ''}${bridgeClientsOpen.has(card.id) || bridgeHistoryOpen.has(card.id) ? ' is-detail-expanded' : ''} ${bridgeRoleClasses[card.status]}`}
                 >
                   <div className="allscan-bridge-head">
-                    <span className="allscan-bridge-head-title">{card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title}</span>
+                    <span className="allscan-bridge-head-title">{card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' && card.mode !== 'beacon' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title}</span>
                     <span className="allscan-bridge-head-actions">
                       <button
                         type="button"
@@ -4294,7 +4294,7 @@ function App({ config }: { config: RuntimeConfig }) {
                       <i className="allscan-standard-link-dot" aria-hidden="true" />
                       <b data-link-state="unlinked" title="Manually disconnected · control unavailable">Unlinked</b>
                     </div>
-                  ) : standardLinkMissing && authStatus.canModify ? (
+                  ) : standardLinkMissing && authStatus.canModify && card.mode !== 'beacon' ? (
                     <div className="allscan-bridge-row allscan-bridge-status-row allscan-standard-link-row">
                       <span title={`AllStar link · Node ${card.node}`}>Node {card.node}</span>
                       <i className="allscan-standard-link-dot" aria-hidden="true" />
@@ -4308,6 +4308,16 @@ function App({ config }: { config: RuntimeConfig }) {
                   ) : null}
 
                   <div className="allscan-bridge-body">
+                    {card.mode === 'beacon' ? (
+                      <>
+                        <div className="allscan-bridge-row allscan-bridge-status-row">
+                          <span>Room</span><b title={card.currentDestinationLabel}>{card.currentDestinationLabel || '–'}</b>
+                        </div>
+                        <div className="allscan-bridge-row allscan-bridge-status-row">
+                          <span>Beacon</span><b>{card.runtimeOnline === true ? 'Online' : card.runtimeOnline === false ? 'Offline' : 'Unknown'}</b>
+                        </div>
+                      </>
+                    ) : null}
                     {card.cardType === 'dmr_net' ? (
                       <div className="allscan-bridge-row allscan-bridge-status-row allscan-bridge-current-row">
                         <span>Current TG</span>

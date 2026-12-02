@@ -629,6 +629,8 @@ type BridgeEntry = {
   online?: boolean | null
   audio_meter?: { inboundpeak?: number; inboundrms?: number; outboundpeak?: number; outboundrms?: number } | null
   linked?: boolean | null
+  room_name?: string
+  roster_authoritative?: boolean
   reflector?: string
   module?: string
   link_protocol?: string
@@ -1480,6 +1482,7 @@ export function bridgeModeLabel(mode: string) {
     dmr: 'DMR',
     ysf: 'YSF',
     zello: 'Zello',
+    beacon: 'Beacon',
     p25: 'P25',
     nxdn: 'NXDN',
     m17: 'M17',
@@ -1869,7 +1872,7 @@ export async function fetchBridgeCards(
     const cachedDetailRows = clients[bridgeConfig.id] || []
     const zelloTalkers = bridgeConfig.id === 'zello' ? liveZelloRecentTalkers(bridge.zello) : []
     const detailRows = bridgeConfig.id === 'zello' ? zelloTalkers : cachedDetailRows
-    const detailAvailable = true
+    const detailAvailable = normalizedBridgeMode(bridgeConfig.mode, bridgeConfig.id) !== 'beacon' || entry?.roster_authoritative === true
     const detailKind = String(clientMeta[bridgeConfig.id]?.kind || '')
     const detailTitle = bridgeConfig.id === 'zello' || detailKind === 'recent'
       ? 'Recent Talkers'
@@ -1881,7 +1884,7 @@ export async function fetchBridgeCards(
     const cardType: BridgeCardType = supportedNetCardTypes.includes(bridgeConfig.cardType as BridgeCardType)
       ? bridgeConfig.cardType as BridgeCardType
       : 'standard'
-    const currentDestination = String(control.currentDestination || control.currentTg || '')
+    const currentDestination = String(mode === 'beacon' ? entry?.room_name || '' : control.currentDestination || control.currentTg || '')
     const rawLastTxEpoch = Number(entry?.last_source_epoch || 0)
     const lastTalkerIsFresh = rawLastTxEpoch > 0 && Date.now() / 1000 - rawLastTxEpoch <= BRIDGE_LAST_TALKER_MAX_AGE
     return {

@@ -55,3 +55,13 @@ with patch.object(m, "_safe_json", return_value=fixture), patch.object(m, "astap
     assert m.standard_live_payload(cfg, {}, [], now, health_snapshot={})["bridges"]["beacon"]["online"] is True
     assert "beacon" not in m.standard_live_payload({"node":"123456","bridges":[]}, {}, [], now, health_snapshot={})["bridges"]
 print("Beacon status, direction, silent roster, stale/invalid evidence and configuration isolation: PASS")
+
+meter_fixture = copy.deepcopy(fixture)
+meter_fixture["audio"] = {"in": {"level_dbfs": -20, "peak_dbfs": -6}, "out": {"level_dbfs": -40, "peak_dbfs": -12}}
+meter = entry(meter_fixture)["audio_meter"]
+assert abs(meter["inboundrms"] - 0.01) < 1e-9
+assert abs(meter["outboundrms"] - 0.1) < 1e-9
+assert entry(meter_fixture, transport=False)["audio_meter"] is None
+assert entry(meter_fixture, at=now+10)["audio_meter"] is None
+assert entry()["audio_meter"] is None
+print("Beacon PCM direction, amplitude conversion, unknown/stale meters: PASS")
