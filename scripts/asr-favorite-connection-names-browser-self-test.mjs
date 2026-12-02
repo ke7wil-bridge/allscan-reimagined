@@ -38,7 +38,7 @@ try {
     }
     return route.continue()
   })
-  const row=node=>page.locator('.allscan-connection-table tbody tr').filter({has:page.locator('td:first-child span',{hasText:new RegExp('^'+node+'$')})})
+  const row=node=>page.locator('.allscan-connection-table tbody tr').filter({has:page.locator('td:first-child .allscan-connection-node-cell > span',{hasText:new RegExp('^'+node+'$')})})
   const info=node=>row(node).locator('td').nth(1)
   async function expectText(locator,expected){await locator.waitFor({state:'visible'});await page.waitForFunction(({selector,text})=>[...document.querySelectorAll(selector)].some(e=>e.textContent.trim()===text),{selector:'.allscan-connection-table tbody tr td:nth-child(2)',text:expected});assert.equal((await locator.innerText()).trim(),expected)}
   await page.goto(url,{waitUntil:'domcontentloaded'})
@@ -65,7 +65,7 @@ try {
   await expectText(info('100010'),'Public Test Node')
   assert.equal(requests.at(-1).operation,'reset-favorite')
   assert.equal(await info('100010').locator('a').getAttribute('href'),'/asr/')
-  assert.equal(await row('100010').locator('td:first-child span').innerText(),'100010')
+  assert.equal(await row('100010').locator('td:first-child .allscan-connection-node-cell > span').innerText(),'100010')
   await page.reload({waitUntil:'domcontentloaded'})
   await expectText(info('100010'),'Public Test Node')
   console.log('PASS #135 desktop/mobile browser rename, reset, reload, file selection, protected bridge and stable node link (fixture)')

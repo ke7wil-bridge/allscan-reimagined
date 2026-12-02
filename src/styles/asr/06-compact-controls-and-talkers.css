@@ -1,43 +1,3 @@
-/* Compact Node Controls: Commands top-right with a single-row option block. */
-.allscan-controls-shell { position: relative; }
-.allscan-checks-grid {
-  display: flex !important;
-  flex-wrap: nowrap !important;
-  justify-content: center;
-  align-items: center;
-  column-gap: 12px !important;
-  row-gap: 0 !important;
-  min-height: 18px;
-  margin-top: 4px !important;
-  padding: 0 2px;
-}
-.allscan-checks-grid > label {
-  justify-self: start;
-  white-space: nowrap;
-}
-.allscan-checks-grid > .allscan-custom-commands {
-  position: absolute;
-  z-index: 60;
-  top: 7px;
-  right: 7px;
-  margin: 0;
-}
-.allscan-checks-grid > .allscan-custom-commands .allscan-custom-commands-button {
-  min-width: 52px;
-  padding-left: 6px;
-  padding-right: 6px;
-}
-/* Keep the shell at its established width; the top row reserves only the Commands button itself. */
-.allscan-controls-shell > .allscan-controls-row:first-child {
-  position: relative;
-  justify-content: flex-start !important;
-  column-gap: 6px;
-  padding-right: 58px;
-}
-.allscan-controls-shell > .allscan-controls-row:first-child .allscan-node-field {
-  margin-right: 0;
-}
-
 /* Beta 8 talker cards: five-card current/recent strip, native to every ASR theme. */
 .allscan-talkers-section { view-transition-name: asr-talkers-module; }
 .allscan-favorite-color-popover {
@@ -151,9 +111,10 @@ html[data-asr-theme] .allscan-favorite-drag-ghost > td.allscan-fav-cell-source {
 .allscan-favorite-color-popover.opens-up { top:auto; bottom:0; right:calc(100% + 7px); }
 
 /* Talker cards: authoritative dashboard-native mini bridge modules. */
+.allscan-talker-card:nth-child(6) { --lcars-talker-edge: var(--lcars-blue); --lcars-talker-card-color: var(--lcars-blue); }
 .allscan-talker-cards {
   display:grid; width:min(980px,calc(100vw - 40px));
-  grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; margin:0 auto;
+  grid-template-columns:repeat(6,minmax(0,1fr)); gap:7px; margin:0 auto;
 }
 .allscan-talker-card {
   min-height:102px; padding:8px 9px 7px; border:1px solid var(--theme-border);
@@ -303,15 +264,6 @@ html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorite-frequen
   opacity: 1 !important;
 }
 /* Action select: long labels fit while retaining normal separation from management controls. */
-.allscan-controls-lower-row { gap: 12px; }
-.allscan-action-select {
-  width: 160px;
-  min-width: 160px;
-  max-width: 160px;
-  padding-left: 12px;
-  padding-right: 16px;
-  background-position: right 3px center;
-}
 /* Dashboard module geometry: single non-LCARS source of truth. */
 .allscan-dashboard { row-gap: 18px; }
 .allscan-dashboard-module {
@@ -750,7 +702,8 @@ html[data-asr-mode="light"] .allscan-bridge-grid .allscan-bridge-card .allscan-s
    Each band includes its leading divider. The body no longer adds a separate one. */
 .allscan-bridge-grid > .allscan-bridge-card {
   --asr-bridge-info-height: 27px;
-  --asr-bridge-info-font: 13px;
+  /* The approved 226px card needs room for the full Unlinked/Reconnect pair. */
+  --asr-bridge-info-font: 11px;
 }
 .allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body {
   border-top: 0;

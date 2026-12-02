@@ -400,15 +400,6 @@ html[data-asr-theme="lcars-frame"] {
   --picard-bottom-height: 20px;
   --lcars-module-band-radius: 0px;
 }
-html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(odd) {
-  background: #000 !important;
-}
-html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(even) {
-  background: #191919 !important;
-}
-html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):hover {
-  background: #20303a !important;
-}
 html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title {
   background: var(--picard-slate) !important;
   color: var(--picard-text) !important;
@@ -506,6 +497,7 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
     max-width: 1452px !important;
     margin-inline: auto !important;
   }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-controls { max-width: 100%; }
   html[data-asr-theme="lcars-frame"] :is(.allscan-talkers-section,.allscan-favorites-panel,.allscan-connection-section) > .allscan-section-title,
   html[data-asr-theme="lcars-frame"] :is(.allscan-talker-cards,.allscan-favorites-inner,.allscan-connection-section .allscan-status-shell) {
     width: 100% !important;
@@ -809,4 +801,10 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
   }
   html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button,.allscan-submenu-back) { color: var(--picard-text); }
   html[data-asr-theme="lcars-frame"] .allscan-menu-panel :is(.allscan-menu-proxy-row,.allscan-submenu a,.allscan-submenu button,.allscan-submenu-back):is(:hover,:focus-visible,.is-selected,.is-active) { background: var(--picard-deep-blue); color: var(--picard-cyan); }
+}
+
+/* Active desktop sort: retain a slate badge and use the Picard cyan arrow. */
+html[data-asr-theme="lcars-frame"] {
+  --theme-sort-active-bg: var(--picard-slate);
+  --theme-sort-active-fg: var(--picard-cyan);
 }

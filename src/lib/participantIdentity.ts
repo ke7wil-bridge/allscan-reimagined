@@ -1,4 +1,4 @@
-import type { LiveConnectionRow } from './allscanLive'
+import type { DropClientEntry, LiveConnectionRow } from './allscanLive'
 
 export type ParticipantIdentity = {
   network: 'allstar' | 'echolink' | 'iax'
@@ -37,4 +37,15 @@ export function identityFromConnection(row: LiveConnectionRow): ParticipantIdent
 export function isBannableConnection(row: LiveConnectionRow) {
   const identity = identityFromConnection(row)
   return Boolean(identity.callsign || identity.nodeNumber)
+}
+
+// Match the installed helper's exact peer name or "<callsign> (Web Transceiver)".
+// Never infer identity from a substring, IP, or a single unrelated channel.
+export function exactNamedClientMatches(node: string, clients: DropClientEntry[]) {
+  const target = node.trim().toUpperCase()
+  if (!target || /^[0-9]+$/.test(target)) return []
+  return clients.filter(client =>
+    /^IAX2\/[A-Za-z0-9_.@:+-]+-[0-9]+$/.test(client.channel) &&
+    client.label.trim().replace(/\s+\(Web Transceiver\)$/i, '').toUpperCase() === target
+  )
 }

@@ -1,115 +1,10 @@
-/* ST:ASL Node Controls: Beta 8 geometry with a flush LCARS frame. */
+/* ST:ASL shared control and message styling. */
 @media (min-width: 1200px) {
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title {
-    box-sizing: border-box;
-    width: 456px;
-    height: var(--lcars-module-band-height);
-    min-height: var(--lcars-module-band-height);
-    margin: 0 auto !important;
-    padding: 0 14px;
-    border-radius: 18px 18px 0 0;
-    background: var(--lcars-node-controls-top-band);
-    color: #170b04;
-    font: 950 16px/18px Arial, Helvetica, sans-serif;
-    font-style: normal;
-    letter-spacing: .08em;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title::after {
-    content: none;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title > .allscan-module-title-wrap {
-    transform: translateX(-14px) !important;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title .allscan-module-drag-handle {
-    width: 24px;
-    height: 24px;
-    padding: 3px;
-    color: #170b04;
-    opacity: .7;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title .allscan-module-title-text {
-    -webkit-text-stroke: .15px currentColor;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title .allscan-module-drag-handle > .allscan-grip-dots {
-    grid-template-columns: repeat(2, 4px) !important;
-    grid-template-rows: repeat(3, 4px) !important;
-    width: 11px !important;
-    height: 18px !important;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title .allscan-module-drag-handle > .allscan-grip-dots > i {
-    width: 4px !important;
-    height: 4px !important;
-    min-width: 4px !important;
-    min-height: 4px !important;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell {
-    box-sizing: border-box;
-    width: 456px;
-    max-width: 456px;
-    height: auto;
-    min-height: 0;
-    margin: 0 auto var(--lcars-module-band-height);
-    padding: 6px;
-    border: 1px solid #cc9966;
-    border-right-color: transparent;
-    border-left-color: transparent;
-    border-radius: 0 !important;
-    background: #09080b;
-    box-shadow: 0 18px 38px rgba(0, 0, 0, .38);
-    overflow: visible;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell::before {
-    content: none;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell::after {
-    content: "";
-    position: absolute;
-    z-index: 0;
-    left: -1px;
-    width: 456px;
-    bottom: calc(-1 * var(--lcars-module-band-height));
-    height: var(--lcars-module-band-height);
-    border-radius: 0 0 18px 18px;
-    background: var(--lcars-node-controls-bottom-band);
-    pointer-events: none;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell > * {
-    position: relative;
-    z-index: 1;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell > .allscan-controls-row:first-child {
-    flex-wrap: nowrap;
-    gap: 7px 6px;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-checks-grid {
-    position: static;
-    font-family: Inter, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-    font-size: 13px;
-    line-height: 14.3px;
-  }
 
   html[data-asr-theme="lcars-frame"] .allscan-node-input {
     width: 76px;
     min-width: 76px;
     max-width: 76px;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-action-select {
-    width: 160px;
-    min-width: 160px;
-    max-width: 160px;
   }
 
   html[data-asr-theme="lcars-frame"] .allscan-connect-button {
@@ -122,7 +17,6 @@
     min-width: 100px;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-action-button,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button {
     border: 1px solid #cc9966;
     border-radius: 18px;
@@ -131,8 +25,6 @@
     box-shadow: none;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-action-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-action-button:focus-visible,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button:hover,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button:focus-visible {
     filter: brightness(1.08);
@@ -141,76 +33,13 @@
       0 0 16px rgba(204, 153, 102, .5);
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-connect-button {
-    border-color: #7799bb;
-    background: #7799bb;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-connect-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-connect-button:focus-visible {
-    box-shadow:
-      0 0 0 2px rgba(119, 153, 187, .62),
-      0 0 16px rgba(119, 153, 187, .56);
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-disconnect-button {
-    border-color: #887755;
-    background: #887755;
-    color: #09080b;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-disconnect-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-disconnect-button:focus-visible {
-    box-shadow:
-      0 0 0 2px rgba(136, 119, 85, .62),
-      0 0 16px rgba(136, 119, 85, .54);
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-custom-commands-button {
-    border-color: #ccaa44;
-    background: #ccaa44;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-custom-commands-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-custom-commands-button:focus-visible {
-    box-shadow:
-      0 0 0 2px rgba(204, 170, 68, .68),
-      0 0 16px rgba(204, 170, 68, .58);
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-go-button {
-    border-color: #ddcc99;
-    background: #ddcc99;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-go-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-go-button:focus-visible {
-    box-shadow:
-      0 0 0 2px rgba(221, 204, 153, .68),
-      0 0 16px rgba(221, 204, 153, .54);
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-kicks-bans-button {
-    border-color: #cc9966;
-    background: #cc9966;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-kicks-bans-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-kicks-bans-button:focus-visible {
-    box-shadow:
-      0 0 0 2px rgba(204, 153, 102, .58),
-      0 0 16px rgba(204, 153, 102, .5);
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-node-input,
-  html[data-asr-theme="lcars-frame"] .allscan-action-select {
+  html[data-asr-theme="lcars-frame"] .allscan-node-input {
     border: 2px solid #cc9966;
     border-radius: 18px;
     background: #0b0b0f;
     color: #f5eadc;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell > .allscan-node-messages,
   html[data-asr-theme="lcars-frame"] .allscan-node-messages,
   html[data-asr-theme="lcars-frame"] .allscan-node-messages[open] {
     box-sizing: border-box;
@@ -231,21 +60,9 @@
     background: #090608;
     color: #fff6c8;
   }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell-messages-open {
-    height: auto;
-    min-height: 0;
-    padding-bottom: 6px;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell-messages-open .allscan-node-messages-body {
-    max-height: 300px;
-    border-color: rgba(255, 255, 255, .16);
-  }
 }
 
-/* ST:ASL Talkers + Favorites: compact 28px LCARS module chrome.
-   Node Controls remains the authoritative geometry reference. */
+/* ST:ASL Talkers + Favorites: compact 28px LCARS module chrome. */
 @media (min-width: 1200px) {
   html[data-asr-theme="lcars-frame"] {
     --lcars-talkers-top-band: linear-gradient(90deg,
@@ -437,7 +254,7 @@
   }
 }
 
-/* ST:ASL module-title typography: Node Controls is the single visual reference. */
+/* ST:ASL module-title typography. */
 @media (min-width: 1200px) {
   html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title,
   html[data-asr-theme="lcars-frame"] .allscan-dashboard-module > .allscan-section-title .allscan-module-title-text,
@@ -752,7 +569,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
 @media (min-width: 1200px) {
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button,
   html[data-asr-theme="lcars-frame"] .allscan-favs-button,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-action-button,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button {
     box-shadow: none !important;
   }
@@ -763,8 +579,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
   html[data-asr-theme="lcars-frame"] .allscan-favs-button:focus-visible,
   html[data-asr-theme="lcars-frame"] .allscan-favs-button.is-open,
   html[data-asr-theme="lcars-frame"] .allscan-favs-button:active,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-action-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-shell .allscan-action-button:focus-visible,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button:hover,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button:focus-visible {
     box-shadow: none !important;
@@ -778,7 +592,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
     --lcars-module-band-radius: 18px;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section > .allscan-section-title,
   html[data-asr-theme="lcars-frame"] .allscan-talkers-section > .allscan-section-title,
   html[data-asr-theme="lcars-frame"] .allscan-favorites-panel > .allscan-section-title,
   html[data-asr-theme="lcars-frame"] .allscan-connection-section > .allscan-section-title,
@@ -794,8 +607,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
   html[data-asr-theme="lcars-frame"] .allscan-talkers-section .allscan-talker-cards::after,
   html[data-asr-theme="lcars-frame"] .allscan-favorites-panel .allscan-favorites-inner::after,
   html[data-asr-theme="lcars-frame"] .allscan-connection-section .allscan-status-shell::after,
-  html[data-asr-theme="lcars-frame"] .allscan-bridge-section .allscan-bridge-grid::after,
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section .allscan-controls-shell::after {
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section .allscan-bridge-grid::after {
     border-radius: var(--lcars-module-band-radius) var(--lcars-module-band-radius) 0 0 !important;
     transform: scaleY(-1);
     transform-origin: center;

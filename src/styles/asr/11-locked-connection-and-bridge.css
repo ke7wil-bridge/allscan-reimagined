@@ -45,9 +45,9 @@
   }
 
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
-    flex: 0 0 calc((100% - 18px) / 4) !important;
-    width: calc((100% - 18px) / 4) !important;
-    max-width: calc((100% - 18px) / 4) !important;
+    flex: 0 0 min(226px, calc((100% - 18px) / 4)) !important;
+    width: min(226px, calc((100% - 18px) / 4)) !important;
+    max-width: 226px !important;
     min-width: 0 !important;
     margin: 0 !important;
   }
@@ -86,181 +86,7 @@
   .allscan-menu-button { font-size: 19px; padding: 9px 11px; }
 }
 
-/* Very narrow phone fallback. Standard phones retain the previously accepted
-   compact Node Controls layout above; only widths <=360px switch to stacked
-   intrinsic tracks to prevent overlap on genuinely narrow viewports. */
-@media (max-width: 360px) {
-  .allscan-controls-section {
-    box-sizing: border-box !important;
-    width: calc(100vw - 16px) !important;
-    max-width: 430px !important;
-    margin-inline: auto !important;
-  }
-
-  .allscan-controls-shell {
-    box-sizing: border-box !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    padding: 6px !important;
-  }
-
-  .allscan-controls-shell > .allscan-controls-row:first-child {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) auto auto !important;
-    align-items: center !important;
-    justify-content: stretch !important;
-    gap: 6px !important;
-    padding-right: 0 !important;
-  }
-
-  .allscan-controls-shell .allscan-node-field {
-    display: flex !important;
-    min-width: 0 !important;
-    gap: 4px !important;
-  }
-
-  .allscan-controls-shell .allscan-node-input {
-    flex: 1 1 48px !important;
-    width: auto !important;
-    min-width: 42px !important;
-    max-width: 76px !important;
-  }
-
-  .allscan-controls-shell .allscan-connect-button,
-  .allscan-controls-shell .allscan-disconnect-button {
-    width: auto !important;
-    min-width: 0 !important;
-    padding-inline: 8px !important;
-    font-size: clamp(11px, 3.4vw, 14px) !important;
-  }
-
-  .allscan-controls-lower-row {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) !important;
-    align-items: stretch !important;
-    justify-content: stretch !important;
-    gap: 6px !important;
-    width: 100% !important;
-    margin-top: 6px !important;
-  }
-
-  .allscan-controls-action-group {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) auto !important;
-    gap: 6px !important;
-    width: 100% !important;
-    min-width: 0 !important;
-  }
-
-  .allscan-controls-shell .allscan-action-field {
-    display: flex !important;
-    min-width: 0 !important;
-    gap: 5px !important;
-  }
-
-  .allscan-controls-shell .allscan-action-select {
-    flex: 1 1 auto !important;
-    width: auto !important;
-    min-width: 0 !important;
-    max-width: none !important;
-  }
-
-  .allscan-controls-shell .allscan-go-button {
-    width: 46px !important;
-    min-width: 46px !important;
-  }
-
-  .allscan-controls-shell .allscan-kicks-bans-button {
-    box-sizing: border-box !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: 100% !important;
-    white-space: normal !important;
-  }
-
-  .allscan-controls-shell > .allscan-checks-row.allscan-checks-grid {
-    position: relative !important;
-    display: grid !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    align-items: center !important;
-    justify-content: stretch !important;
-    gap: 6px 10px !important;
-    width: 100% !important;
-    min-height: 0 !important;
-    margin-top: 7px !important;
-    padding: 0 !important;
-  }
-
-  .allscan-controls-shell .allscan-checks-grid > label {
-    justify-self: start !important;
-    min-width: 0 !important;
-    white-space: normal !important;
-  }
-
-  .allscan-checks-grid > .allscan-custom-commands {
-    position: static !important;
-    grid-column: 1 / -1 !important;
-    justify-self: stretch !important;
-    width: 100% !important;
-    margin: 0 !important;
-  }
-
-  .allscan-checks-grid > .allscan-custom-commands .allscan-custom-commands-button {
-    box-sizing: border-box !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: 100% !important;
-  }
-
-  .allscan-controls-shell .allscan-custom-commands-menu {
-    right: 0 !important;
-    left: 0 !important;
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-
-  .allscan-controls-shell > .allscan-node-messages {
-    box-sizing: border-box !important;
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-}
-
-/* #329: the compact portrait action row needs more than 388px of viewport
-   space. Keep the accepted 390px layout and narrow fallback unchanged, and
-   wrap just the administrator action onto its own row in between. */
-@media (min-width: 361px) and (max-width: 388px) and (orientation: portrait) {
-  .allscan-controls-lower-row {
-    flex-wrap: wrap;
-  }
-
-  .allscan-controls-shell .allscan-kicks-bans-button {
-    flex: 0 0 100%;
-    width: 100%;
-    min-width: 0;
-  }
-}
-
-@media (max-width: 340px) {
-  .allscan-controls-shell > .allscan-controls-row:first-child {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-
-  .allscan-controls-shell .allscan-node-field {
-    grid-column: 1 / -1 !important;
-  }
-
-  .allscan-controls-shell .allscan-node-input {
-    max-width: none !important;
-  }
-
-  .allscan-controls-shell .allscan-connect-button,
-  .allscan-controls-shell .allscan-disconnect-button {
-    width: 100% !important;
-  }
-}
-
-/* Beta 8 locked tablet-landscape Talkers: centered title, accepted header clearance, five cards across, readable typography. */
+/* Beta 8 locked tablet-landscape Talkers: centered title, accepted header clearance, six cards across, readable typography. */
 @media (min-width: 901px) and (max-width: 1199px) and (orientation: landscape) {
   .allscan-talkers-section { margin-top: 20px !important; }
 
@@ -292,13 +118,11 @@
   }
 
   .allscan-talker-cards {
-    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
     gap: 4px !important;
   }
 
-  .allscan-talker-card,
-  .allscan-talker-card:nth-child(4),
-  .allscan-talker-card:nth-child(5) { grid-column: auto !important; }
+  .allscan-talker-card { grid-column: auto !important; }
 
   .allscan-talker-card-title { font-size: 14px; }
   .allscan-talker-callsign { font-size: 17px; }
@@ -476,9 +300,9 @@
   }
 
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
-    flex: 0 0 calc((100% - 24px) / 5) !important;
-    width: calc((100% - 24px) / 5) !important;
-    max-width: calc((100% - 24px) / 5) !important;
+    flex: 0 0 min(226px, calc((100% - 24px) / 5)) !important;
+    width: min(226px, calc((100% - 24px) / 5)) !important;
+    max-width: 226px !important;
     min-width: 0 !important;
     margin: 0 !important;
   }
@@ -518,9 +342,9 @@
 .asr-audio-meter-peak { position: absolute; top: 0; bottom: 0; width: 2px; background: currentColor; }
 @media (prefers-reduced-motion: reduce) { .asr-audio-meter-rms { transition: none; } }
 
-/* #343 / #354: one six-across desktop geometry for every bridge count,
-   regardless of whether the optional Net Bridge is present. */
-@media (min-width:1201px) {
+/* #343 / #354 / #384: fixed desktop card geometry for every bridge count,
+   regardless of viewport size or whether the optional Net Bridge is present. */
+@media (min-width:1200px) {
   .allscan-bridge-grid {
     display:flex !important;
     flex-wrap:wrap;
@@ -529,29 +353,33 @@
   }
   .allscan-bridge-grid > .allscan-bridge-card:not(.allscan-net-bridge-card) {
     box-sizing:border-box;
-    flex:0 0 var(--asr-net-card-width);
-    width:var(--asr-net-card-width);
-    max-width:100%;
+    flex:0 0 var(--asr-net-card-width) !important;
+    width:var(--asr-net-card-width) !important;
+    max-width:var(--asr-net-card-width) !important;
     min-width:0;
+  }
+  html:not([data-asr-theme="lcars-frame"]) .allscan-bridge-section .allscan-bridge-grid {
+    width: min(1396px, calc(100vw - 40px)); max-width: 1396px;
+    left: 50%; right: auto; margin-left: max(-698px, calc(-50vw + 20px)); margin-right: 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-bridge-section .allscan-bridge-grid {
+    max-width: 1396px; margin-inline: auto;
   }
 }
 /* #343: Net Bridge occupies one complete row but matches Standard card width.
    The shared width follows the existing responsive Standard layout. */
 .allscan-bridge-grid { --asr-net-card-width: calc((100% - 6px) / 2); }
-@media (min-width:1201px) {
-  .allscan-bridge-grid { --asr-net-card-width: max(220px,calc((100% - 30px) / 6)); }
+@media (min-width:1200px) {
+  .allscan-bridge-grid { --asr-net-card-width: 226px; }
 }
 @media (min-width:701px) and (max-width:1199px) and (orientation:portrait) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 18px) / 4); }
+  .allscan-bridge-grid { --asr-net-card-width: min(226px, calc((100% - 18px) / 4)); }
 }
 @media (min-width:901px) and (max-width:1199px) and (orientation:landscape) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 24px) / 5); }
-}
-@media (width:1200px) and (orientation:landscape) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 12px) / 3); }
+  .allscan-bridge-grid { --asr-net-card-width: min(226px, calc((100% - 24px) / 5)); }
 }
 @media (orientation:landscape) and (pointer:coarse) and (max-height:520px) and (max-width:900px) {
-  .allscan-bridge-grid { --asr-net-card-width: calc((100% - 18px) / 4); }
+  .allscan-bridge-grid { --asr-net-card-width: min(226px, calc((100% - 18px) / 4)); }
 }
 .allscan-bridge-grid > .allscan-bridge-card.allscan-net-bridge-card {
   box-sizing: border-box !important;
@@ -643,4 +471,454 @@
 }
 .allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-detail-wrap > .allscan-bridge-detail-toggle > svg.is-open {
   transform: rotate(180deg) !important;
+}
+
+/* #384: compact phone connection rows, retaining native ASR controls. */
+@media (max-width: 850px) {
+  .allscan-connection-table.allscan-connection-table-compact { width: 100%; }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td) {
+    white-space: normal !important; overflow-wrap: anywhere; vertical-align: middle;
+    text-align: center !important;
+  }
+  .allscan-connection-table.allscan-connection-table-compact thead th {
+    font-weight: 800;
+  }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(1):not([colspan]) { width: 20% !important; }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(2):not([colspan]) { width: 56% !important; }
+  .allscan-connection-table.allscan-connection-table-compact :is(th, td):nth-child(3):not([colspan]) { width: 24% !important; }
+  .allscan-connection-table.allscan-connection-table-compact tbody td:nth-child(2) { text-align: left !important; }
+  .allscan-connection-table-compact .allscan-connection-node-cell { font-weight: 800; gap: 0; }
+  .allscan-connection-table-compact .allscan-connection-node-cell > span { min-width: 0; overflow-wrap: anywhere; }
+  .allscan-compact-node-meta { font-size: 10px; line-height: 12px; margin-top: 4px; font-weight: 500; text-align: center; }
+  .allscan-compact-node-meta > span { display: block; overflow-wrap: anywhere; }
+  .allscan-compact-times { font-variant-numeric: tabular-nums; }
+  .allscan-compact-times > div {
+    display: flex; flex-direction: column; align-items: center; gap: 0;
+    text-align: center; line-height: 1.2;
+  }
+  .allscan-compact-times > div + div { margin-top: 1px; }
+  .allscan-compact-times small { font-size: 10px; font-weight: 500; white-space: normal; opacity: .85; }
+  .allscan-compact-times > div > span { font-size: 11px; font-weight: 400; text-align: center; overflow-wrap: anywhere; }
+  .allscan-connection-table-compact .allscan-status-count-row td { text-align: center !important; }
+}
+
+/* #384 owner revision: direct, permission-gated row actions on every viewport. */
+.allscan-connection-table.allscan-connection-table-actions :is(th,td):not([colspan]) {
+  white-space: normal; overflow-wrap: anywhere;
+}
+.allscan-connection-table-actions .allscan-connection-actions-heading,
+.allscan-connection-table-actions .allscan-connection-actions-cell {
+  border-left: 1px solid var(--theme-status-border);
+  padding: 4px 3px !important;
+}
+.allscan-connection-actions {
+  display: flex; justify-content: center; align-items: center; gap: 4px;
+}
+.allscan-connection-actions .allscan-action-button {
+  min-width: 0 !important; width: auto !important; min-height: 28px;
+  padding: 3px 6px !important; font-size: 12px !important; line-height: 14px !important;
+  white-space: nowrap;
+}
+.allscan-connection-actions .allscan-row-ban { border-color: #a74a4a; }
+.allscan-connection-actions .allscan-row-disconnect { border-color: var(--theme-border-strong); }
+.allscan-connection-actions .allscan-action-button:focus-visible {
+  outline: 2px solid var(--theme-accent); outline-offset: -2px;
+}
+.allscan-row-action-short { display: none; }
+@media (min-width: 851px) {
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 10% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: 35% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 12% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(4):not([colspan]) { width: 7% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 14% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 10% !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 12% !important; text-align: center !important; }
+  .allscan-connection-table:not(.allscan-connection-table-compact) tbody td:not([colspan]):not(:nth-child(2)) { text-align: center !important; }
+  .allscan-connection-table:not(.allscan-connection-table-compact) tbody td:nth-child(2) { text-align: left !important; }
+  .allscan-connection-table:not(.allscan-connection-table-compact) .allscan-status-count-row td { text-align: center !important; }
+  .allscan-connection-table:not(.allscan-connection-table-compact) thead th {
+    padding-inline: 5px !important; white-space: nowrap !important; overflow-wrap: normal !important;
+  }
+  .allscan-connection-table:not(.allscan-connection-table-compact) .allscan-connection-sort-button {
+    gap: 4px; white-space: nowrap; overflow-wrap: normal;
+  }
+  .allscan-connection-table:not(.allscan-connection-table-compact) .allscan-connection-sort-button > span {
+    flex-shrink: 0; white-space: nowrap; overflow-wrap: normal;
+  }
+  .allscan-connection-actions { gap: 3px; }
+  .allscan-connection-actions .allscan-action-button {
+    min-height: 24px !important; height: 24px !important; padding: 2px 5px !important;
+    font-size: 10px !important; line-height: 16px !important;
+  }
+}
+@media (min-width: 1200px) {
+  /* #384: cap the desktop grid; keep short columns fixed and let Node Info absorb narrower viewports. */
+  html:not([data-asr-theme="lcars-frame"]) .allscan-connection-section .allscan-status-shell {
+    width: min(1280px, calc(100vw - 40px)); max-width: 1280px;
+    left: 50%; right: auto; margin-left: max(-640px, calc(-50vw + 20px)); margin-right: 0;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-section .allscan-status-shell {
+    max-width: 1280px; margin-inline: auto;
+  }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(1):not([colspan]) { width: 100px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(2):not([colspan]) { width: auto !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(3):not([colspan]) { width: 125px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(4):not([colspan]) { width: 76px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(5):not([colspan]) { width: 135px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(6):not([colspan]) { width: 112px !important; }
+  .allscan-connection-table.allscan-connection-table-actions :is(th,td):nth-child(7):not([colspan]) { width: 120px !important; }
+}
+@media (max-width: 1199px) {
+  .allscan-row-action-full { display: none; }
+  .allscan-row-action-short { display: inline; }
+}
+@media (max-width: 850px) {
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(1):not([colspan]) { width: 16% !important; }
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(2):not([colspan]) { width: 45% !important; }
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(3):not([colspan]) { width: 19% !important; }
+  .allscan-connection-table.allscan-connection-table-actions.allscan-connection-table-compact :is(th,td):nth-child(4):not([colspan]) { width: 20% !important; }
+  .allscan-connection-actions { flex-direction: column; gap: 3px; }
+  .allscan-connection-actions .allscan-action-button {
+    box-sizing: border-box; width: 100% !important; min-height: 25px;
+    padding: 2px 1px !important; font-size: 10px !important; max-width: 88px;
+  }
+}
+
+/* #384: do not stretch the approved two-column layout on wider phones/tablets. */
+@media (max-width: 700px) and (orientation: portrait), (max-width: 900px) and (orientation: landscape) and (pointer: fine), (max-width: 900px) and (orientation: landscape) and (min-height: 521px) {
+  .allscan-bridge-section .allscan-bridge-grid {
+    max-width: 458px !important; margin-inline: auto !important;
+  }
+}
+
+/* #384: compact, theme-aware commands below Command Center heading. */
+.allscan-connection-command-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 4px 9px; padding: 3px 6px 1px;
+  color: var(--theme-text); background: transparent;
+  border-bottom: 0;
+}
+.allscan-connection-command-entry, .allscan-connection-command-options {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 0;
+}
+.allscan-connection-command-entry .allscan-node-input {
+  box-sizing: border-box; width: 67px !important; min-width: 67px !important; max-width: 67px !important;
+  height: 25px !important; font-size: 12px !important; padding: 2px 3px !important; font-variant-numeric: tabular-nums;
+}
+.allscan-connection-command-entry .allscan-action-button {
+  min-width: 34px !important; height: 25px !important; min-height: 25px !important;
+  padding: 3px 8px !important; font-size: 12px !important;
+}
+.allscan-connection-command-options { flex-wrap: wrap; gap: 4px 8px; }
+.allscan-connection-command-options label {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap;
+}
+.allscan-connection-command-bar :is(input, select, button):focus-visible {
+  outline: 2px solid var(--theme-accent); outline-offset: -2px;
+}
+@media (max-width: 700px) {
+  .allscan-connection-command-bar { gap: 3px 8px; padding: 3px 5px 1px; }
+  .allscan-connection-command-entry { gap: 4px; }
+  .allscan-connection-command-options { gap: 4px 8px; }
+}
+
+/* #384: independent, unboxed toolbar; use the same frame width as the table. */
+.allscan-connection-controls {
+  position: relative; box-sizing: border-box; z-index: 20;
+  width: 100%; max-width: 100%; margin: 0 auto 5px;
+  container: asr-connection-controls / inline-size;
+}
+.allscan-connection-control-layout {
+  display: flex; flex-direction: column; align-items: center;
+}
+.allscan-connection-control-layout > :is(.allscan-connection-command-bar,.allscan-connection-secondary-toolbar) {
+  box-sizing: border-box; width: 100%;
+}
+@media (min-width: 901px) {
+  html:not([data-asr-theme="lcars-frame"]) .allscan-connection-section .allscan-connection-controls {
+    width: calc(100vw - 40px); max-width: calc(100vw - 40px);
+    left: 50%; margin-left: calc(-50vw + 20px); margin-right: 0;
+  }
+}
+@media (min-width: 1200px) {
+  html:not([data-asr-theme="lcars-frame"]) .allscan-connection-section .allscan-connection-controls {
+    width: min(1280px, calc(100vw - 40px)); max-width: 1280px;
+    margin-left: max(-640px, calc(-50vw + 20px));
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-controls { max-width: 1280px; }
+}
+@container asr-connection-controls (min-width: 1140px) {
+  .allscan-connection-control-layout {
+    flex-direction: row; justify-content: space-between; gap: 8px;
+  }
+  .allscan-connection-control-layout > :is(.allscan-connection-command-bar,.allscan-connection-secondary-toolbar) {
+    width: max-content; flex: 0 0 auto; flex-wrap: nowrap; padding-block: 2px;
+  }
+  .allscan-connection-control-layout > .allscan-connection-command-bar { order: 0; }
+  .allscan-connection-control-layout > .allscan-connection-message-row { order: 1; flex: 1 1 0; width: auto; min-width: 0; max-width: none; margin-inline: 0; }
+  .allscan-connection-control-layout > .allscan-connection-secondary-toolbar { order: 2; }
+}
+.allscan-connection-secondary-toolbar {
+  position: relative; display: flex; flex-wrap: wrap;
+  justify-content: center; align-items: center; gap: 4px 8px;
+  padding: 2px 6px; background: transparent;
+  color: var(--theme-text); border-bottom: 0;
+}
+.allscan-connection-secondary-toolbar > .allscan-action-button,
+.allscan-connection-secondary-toolbar .allscan-custom-commands-button {
+  min-height: 25px !important; height: 25px !important; width: auto !important;
+  min-width: 0 !important; padding: 3px 8px !important; font-size: 12px !important;
+  white-space: nowrap;
+}
+.allscan-connection-secondary-toolbar > label { white-space: nowrap; font-size: 12px; }
+.allscan-connection-secondary-toolbar .allscan-custom-commands { position: static; }
+.allscan-connection-secondary-toolbar .allscan-custom-commands-menu {
+  position: absolute; box-sizing: border-box;
+  left: 50%; right: auto; transform: translateX(-50%); top: calc(100% + 4px);
+  width: min(420px, calc(100% - 12px)); max-height: min(65vh, 480px); overflow-y: auto;
+}
+/* Match the compact control rows; expansion is a floating overlay. */
+.allscan-connection-message-row {
+  display: flex; align-items: center; gap: 6px;
+  box-sizing: border-box; width: 368px; max-width: calc(100% - 12px);
+  margin: 3px auto 4px;
+}
+html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
+.allscan-connection-controls .allscan-connection-messages {
+  position: relative; box-sizing: border-box;
+  width: 100% !important; min-width: 0; max-width: 100% !important; margin: 0 !important; flex: 1 1 0;
+  overflow: visible !important;
+}
+.allscan-connection-messages[open] { z-index: 250; }
+.allscan-connection-messages .allscan-node-messages-summary,
+.allscan-connection-messages[open] .allscan-node-messages-summary {
+  width: 100% !important; max-width: 100% !important; height: 22px !important;
+  min-height: 22px !important; gap: 8px;
+}
+.allscan-connection-messages .allscan-node-messages-label { white-space: nowrap; }
+.allscan-connection-messages .allscan-node-messages-text {
+  overflow: hidden !important; white-space: nowrap !important; text-overflow: ellipsis;
+}
+.allscan-connection-messages[open] .allscan-node-messages-body {
+  position: absolute; top: 100%; left: -1px; width: calc(100% + 2px);
+  max-width: none; max-height: min(300px, 48vh); overflow-y: auto;
+  background: var(--theme-panel-solid, #09090b);
+  border: 1px solid var(--theme-status-border); border-radius: 0 0 6px 6px;
+  box-shadow: 0 6px 16px #0006;
+}
+@media (max-width: 700px) {
+  .allscan-connection-secondary-toolbar { gap: 3px 6px; padding: 2px 6px; }
+  .allscan-connection-secondary-toolbar > label { gap: 4px; }
+}
+
+/* #384: use a compact themed action menu instead of the OS select popup. */
+.allscan-connection-action-menu { position: relative; flex: 0 0 auto; }
+.allscan-connection-action-menu:has([aria-expanded="true"]) { z-index: 310; }
+.allscan-connection-command-entry .allscan-connection-action-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between;
+  gap: 1px; width: 83px !important; min-width: 83px !important;
+  max-width: 83px !important; padding: 2px 1px !important;
+  white-space: nowrap; font-weight: 900;
+}
+.allscan-connection-action-trigger svg { width: 10px; height: 10px; flex: 0 0 10px; }
+.allscan-connection-action-options {
+  position: absolute; top: calc(100% + 2px); left: 0;
+  box-sizing: border-box; width: max-content; min-width: 100%;
+  padding: 2px; border: 1px solid var(--theme-border); border-radius: 5px;
+  background: var(--theme-panel-solid, #18181b); color: var(--theme-text, #eaf4f8);
+  box-shadow: 0 4px 12px var(--theme-shadow, #0006);
+}
+.allscan-connection-action-options button {
+  display: grid; grid-template-columns: 12px max-content; align-items: center;
+  gap: 3px; width: 100%; min-height: 23px; padding: 2px 3px;
+  border: 0; border-radius: 3px; color: inherit; background: transparent;
+  font-size: 12px; font-weight: 900; white-space: nowrap; text-align: left;
+  cursor: pointer;
+}
+.allscan-connection-action-options button:is(:hover, :focus-visible) {
+  background: var(--theme-control); outline: 1px solid var(--theme-accent);
+  outline-offset: -1px;
+}
+.allscan-connection-action-check { display: inline-flex; align-items: center; justify-content: center; }
+.allscan-connection-action-check svg { width: 12px; height: 12px; color: var(--theme-accent); }
+
+@container asr-connection-controls (min-width: 1140px) {
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-menu {
+    left: auto; right: 0; transform: none;
+    width: min(420px, 100%);
+  }
+}
+
+/* Stacked Command Center: shared row edges, compact controls, no empty gutters. */
+@container asr-connection-controls (max-width: 1139.98px) {
+  .allscan-connection-control-layout > :is(.allscan-connection-command-bar,.allscan-connection-secondary-toolbar) {
+    width: min(368px, calc(100% - 12px));
+    padding-inline: 0; flex-wrap: nowrap;
+  }
+  .allscan-connection-command-bar { gap: 8px; justify-content: space-between; }
+  .allscan-connection-command-entry { gap: 6px; flex: 0 0 auto; }
+  .allscan-connection-command-options { flex: 0 0 auto; flex-wrap: nowrap; }
+  .allscan-connection-secondary-toolbar:has(> .allscan-kicks-bans-button) {
+    gap: 6px; justify-content: space-between;
+  }
+}
+@container asr-connection-controls (max-width: 379.98px) {
+  .allscan-connection-command-bar { gap: 2px; }
+  .allscan-connection-command-entry, .allscan-connection-command-options { gap: 2px; }
+  .allscan-connection-command-entry .allscan-node-input {
+    width: clamp(55px, 18cqi, 67px) !important;
+    min-width: clamp(55px, 18cqi, 67px) !important;
+    max-width: clamp(55px, 18cqi, 67px) !important;
+    padding-inline: 1px !important;
+  }
+  .allscan-connection-command-entry > button[type="submit"] {
+    min-width: 25px !important; padding-inline: 3px !important;
+  }
+  .allscan-connection-command-options label, .allscan-connection-secondary-toolbar > label {
+    font-size: 11px; gap: 2px;
+  }
+  .allscan-connection-secondary-toolbar:has(> .allscan-kicks-bans-button) { gap: 2px; }
+  .allscan-connection-secondary-toolbar > .allscan-action-button,
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-button {
+    font-size: 11px !important; padding-inline: 3px !important;
+  }
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-button { gap: 2px; }
+  .allscan-connection-secondary-toolbar .allscan-custom-commands-button svg {
+    width: 10px; height: 10px; flex: 0 0 10px;
+  }
+}
+@container asr-connection-controls (max-width: 330px) {
+  .allscan-connection-command-bar,
+  .allscan-connection-command-entry,
+  .allscan-connection-command-options,
+  .allscan-connection-command-options label { gap: 1px; }
+  .allscan-connection-command-entry .allscan-node-input {
+    width: 54px !important; min-width: 54px !important; max-width: 54px !important;
+  }
+  .allscan-connection-command-entry .allscan-connection-action-trigger {
+    width: 77px !important; min-width: 77px !important; max-width: 77px !important;
+    font-size: 11px !important;
+  }
+  .allscan-connection-command-entry > button[type="submit"] {
+    min-width: 23px !important; padding-inline: 2px !important;
+  }
+}
+
+/* Touch devices have larger checkboxes than desktop emulation. Keep their
+   labels inside the shared row width without changing the desktop toolbar. */
+@media (pointer: coarse) {
+  @container asr-connection-controls (max-width: 1139.98px) {
+    .allscan-connection-command-bar { gap: 3px; }
+    .allscan-connection-command-entry,
+    .allscan-connection-command-options { gap: 3px; }
+    .allscan-connection-command-options label { gap: 3px; min-height: 25px; }
+    .allscan-connection-command-options .allscan-checkbox,
+    .allscan-connection-secondary-toolbar > label .allscan-checkbox {
+      width: 15px; height: 15px; flex: 0 0 15px;
+    }
+    .allscan-connection-command-entry > button[type="submit"] {
+      min-width: 31px !important; padding-inline: 5px !important;
+    }
+  }
+  @container asr-connection-controls (max-width: 379.98px) {
+    .allscan-connection-command-bar,
+    .allscan-connection-command-entry,
+    .allscan-connection-command-options { gap: 2px; }
+    .allscan-connection-command-options label { gap: 2px; }
+    .allscan-connection-command-entry > button[type="submit"] {
+      min-width: 25px !important; padding-inline: 3px !important;
+    }
+  }
+  @container asr-connection-controls (max-width: 330px) {
+    .allscan-connection-command-options .allscan-checkbox {
+      width: 14px; height: 14px; flex-basis: 14px;
+    }
+    .allscan-connection-command-bar,
+    .allscan-connection-command-entry,
+    .allscan-connection-command-options,
+    .allscan-connection-command-options label { gap: 1px; }
+    .allscan-connection-command-entry > button[type="submit"] {
+      min-width: 23px !important; padding-inline: 2px !important;
+    }
+  }
+}
+
+/* Use surplus phone-row space between the three command entry controls. */
+@media (max-width: 700px) {
+  @container asr-connection-controls (min-width: 350px) {
+    .allscan-connection-command-entry {
+      gap: clamp(3px, calc(3px + (100cqi - 350px) / 12), 6px);
+    }
+  }
+}
+
+/* Phone sorting shares the Node Messages row, not the table header. */
+.allscan-mobile-connection-toolbar { flex: 0 0 auto; }
+.allscan-mobile-connection-toolbar .allscan-connection-action-trigger {
+  box-sizing: border-box; height: 24px; min-height: 24px;
+  min-width: 62px; padding: 2px 7px; gap: 5px;
+  font-size: 12px; font-weight: 900; white-space: nowrap;
+}
+.allscan-mobile-connection-toolbar .allscan-connection-action-options {
+  left: auto; right: 0; max-height: min(55vh, 320px); overflow-y: auto;
+}
+
+/* #384: ASRPlus phone/tablet presentation; approved desktop untouched. */
+@media (max-width: 850px) {
+  .allscan-connection-table.allscan-connection-table-compact {
+    --asr-grid-line: #343c41;
+    border-collapse: separate; border-spacing: 0; table-layout: fixed;
+  }
+  html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-connection-table-compact { --asr-grid-line: #b6c7d0; }
+  html[data-asr-theme="deep-ocean-animated"] .allscan-connection-table-compact { --asr-grid-line: #21495e; }
+  html[data-asr-theme="matrix"] .allscan-connection-table-compact { --asr-grid-line: #1b4529; }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-table-compact { --asr-grid-line: #343841; }
+  html[data-asr-theme] .allscan-connection-table.allscan-connection-table-compact :is(th,td) {
+    border-top: 0 !important; border-left: 0 !important;
+    border-right: 1px solid var(--asr-grid-line) !important;
+    border-bottom: 1px solid var(--asr-grid-line) !important;
+    padding: 3px 4px !important; font-size: 11px !important; line-height: 1.2 !important;
+  }
+  html[data-asr-theme] .allscan-connection-table-compact :is(th,td):last-child { border-right: 0 !important; }
+  html[data-asr-theme] .allscan-connection-table-compact tbody tr:last-child td { border-bottom: 0 !important; }
+  html[data-asr-theme] .allscan-connection-table-compact tr { border-bottom: 0 !important; }
+  html[data-asr-theme] .allscan-connection-table.allscan-connection-table-compact :is(th,td):nth-child(1),
+  html[data-asr-theme] .allscan-connection-table.allscan-connection-table-compact :is(th,td):nth-child(3) { padding-inline: 2px !important; }
+  .allscan-connection-table-compact .allscan-connection-actions { align-items: center; }
+  .allscan-connection-table-compact .allscan-row-action-full { display: inline; }
+  .allscan-connection-table-compact .allscan-row-action-short { display: none; }
+  .allscan-connection-table-compact .allscan-row-disconnect { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Theme-specific alternating neutral connection rows. Status colors are not overridden. */
+html[data-asr-theme] .allscan-connection-table {
+  --asr-row-odd: #09090b; --asr-row-even: #1a1c20; --asr-row-hover: #24313a;
+}
+html[data-asr-theme][data-asr-mode="light"] .allscan-connection-table {
+  --asr-row-odd: #d4dadd; --asr-row-even: #c2cbd1; --asr-row-hover: #b5c5ce;
+}
+html[data-asr-theme="deep-ocean-animated"] .allscan-connection-table {
+  --asr-row-odd: #081822; --asr-row-even: #102b3a; --asr-row-hover: #193c4d;
+}
+html[data-asr-theme="matrix"] .allscan-connection-table {
+  --asr-row-odd: #020d04; --asr-row-even: #092211; --asr-row-hover: #12351b;
+}
+html[data-asr-theme="lcars-frame"] .allscan-connection-table {
+  --asr-row-odd: #000; --asr-row-even: #191919; --asr-row-hover: #20303a;
+}
+html[data-asr-theme] .allscan-connection-table tbody tr:is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(odd) {
+  background: var(--asr-row-odd) !important;
+}
+html[data-asr-theme] .allscan-connection-table tbody tr:is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):nth-child(even) {
+  background: var(--asr-row-even) !important;
+}
+html[data-asr-theme] .allscan-connection-table tbody tr:is(.allscan-connection-row-normal,.allscan-connection-row-message,.allscan-connection-row-unknown):hover {
+  background: var(--asr-row-hover) !important;
+}
+@media (min-width: 851px) {
+  html[data-asr-theme="lcars-frame"] .allscan-connection-table :is(th,td),
+  html[data-asr-theme="lcars-frame"] .allscan-connection-table tr {
+    border-color: #25272b !important;
+  }
 }
