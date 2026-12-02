@@ -542,28 +542,8 @@ body {
 }
 
 /* ==========================================================================
-   Node Controls And Bridge Cards
+   Dashboard And Bridge Cards
    ========================================================================== */
-
-.allscan-control-label {
-  color: rgb(234, 244, 248);
-  font-size: 13px;
-  font-weight: 720;
-  line-height: 14.3px;
-}
-
-.allscan-controls-shell {
-  border-top: 1px solid rgba(255, 255, 255, 0.18);
-  border-right: 1px solid rgba(255, 255, 255, 0.18);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
-  border-left: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(8, 8, 10, 0.82);
-  box-shadow: none;
-  width: fit-content;
-  min-width: 0;
-  max-width: calc(100vw - 80px);
-  padding: 6px;
-}
 
 .allscan-status-shell {
   position: relative;
@@ -948,17 +928,6 @@ body {
    Controls, Favorites, And Dialog Content
    ========================================================================== */
 
-.allscan-controls-row {
-  gap: 7px 10px;
-}
-
-.allscan-node-field,
-.allscan-action-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
 .allscan-node-input {
   height: 30px;
   width: 76px;
@@ -972,23 +941,6 @@ body {
   font-size: 14px;
   line-height: 15.4px;
   font-weight: 400;
-  outline: none;
-  box-shadow: none;
-}
-
-.allscan-action-select {
-  height: 30px;
-  width: 144px;
-  min-width: 144px;
-  max-width: 144px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 6px;
-  background: rgba(28, 28, 30, 0.96);
-  color: rgb(234, 244, 248);
-  padding: 3px 28px 3px 8px;
-  font-size: 14px;
-  line-height: 15.4px;
-  font-weight: 700;
   outline: none;
   box-shadow: none;
 }

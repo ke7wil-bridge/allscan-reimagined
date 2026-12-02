@@ -17,16 +17,6 @@ Beta 8.5 improves installer recovery, Favorites management, Support and
 Feedback, read-only diagnostics, and release-note accessibility. It preserves
 the published Beta 8.4.3 bridge configuration, services, transports, and APIs.
 
-Beta 8.4 introduced end-to-end URF installation request correlation, helper
-lifecycle auditing, bounded read-only runtime diagnostics, and persistent
-failure classification in the Bridge Setup Wizard. It retains the fresh-install
-ownership and Debian 13 corrections and the Beta 8.3 provisioning behavior for an ASR-managed URF
-transport block back to its authoritative node without taking over a Zello
-node. It also restores mobile Node Controls behavior, corrects bridge
-dashboard polling, and improves native URF runtime and Docker Apache/AMI
-reliability. It retains the diagnostics and recovery safeguards from Beta
-8.1.5.15.
-
 Beta 8.1.5.7 fixes native installation on nodes whose web server uses a
 nonstandard port, prevents a harmless unloaded DMR worker from rolling back a
 Net Bridge mode switch, remembers the selected Node Control action and Permanent

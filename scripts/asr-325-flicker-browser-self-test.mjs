@@ -48,7 +48,7 @@ try {
       return route.continue()
     })
     const activityLabel=page.locator('[data-dashboard-module="bridges"] .allscan-section-subtitle')
-    const controls=page.locator('[data-dashboard-module="controls"]')
+    const controls=page.locator('[data-dashboard-module="connections"]')
     await page.goto(url,{waitUntil:'domcontentloaded'})
     await controls.waitFor()
     await activityLabel.waitFor()
@@ -57,8 +57,8 @@ try {
       window.__flickerTrace=[]
       const sample=()=>{
         const activity=document.querySelector('[data-dashboard-module="bridges"] .allscan-section-subtitle')?.textContent
-        const controls=document.querySelector('[data-dashboard-module="controls"]')
-        const sample={activity,controls:!!controls,connectDisabled:controls?.querySelector('.allscan-connect-button')?.disabled}
+        const controls=document.querySelector('[data-dashboard-module="connections"]')
+        const sample={activity,controls:!!controls,connectDisabled:controls?.querySelector('.allscan-connection-command-entry button[type="submit"]')?.disabled}
         const value=JSON.stringify(sample)
         if(window.__flickerTrace.at(-1)?.value!==value)window.__flickerTrace.push({at:Date.now(),value})
       }
@@ -103,7 +103,7 @@ try {
     assert.equal(await activityLabel.innerText(),newer)
     // Identical verified auth snapshots must not remount controls or change
     // layout across normal polling and focus/visibility refreshes.
-    const connect=controls.locator('.allscan-connect-button')
+    const connect=controls.locator('.allscan-connection-command-entry button[type="submit"]')
     const before=await controls.boundingBox()
     const element=await controls.elementHandle()
     const count=authRequests
@@ -112,17 +112,17 @@ try {
       await page.waitForTimeout(300)
     }
     assert(authRequests>count,'auth refresh not observed')
-    assert(await element.evaluate(el=>el.isConnected && el===document.querySelector('[data-dashboard-module="controls"]')))
-    assert.deepEqual(await controls.boundingBox(),before,'verified auth polling moved Node Controls')
+    assert(await element.evaluate(el=>el.isConnected && el===document.querySelector('[data-dashboard-module="connections"]')))
+    assert.deepEqual(await controls.boundingBox(),before,'verified auth polling moved Connection Status')
     assert(await connect.isEnabled())
     // A real permission downgrade must take effect immediately.
     authMode='read-only'
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
-    await page.waitForFunction(()=>document.querySelector('.allscan-connect-button')?.disabled===true)
+    await page.waitForFunction(()=>document.querySelector('.allscan-connection-command-entry button[type="submit"]')?.disabled===true)
     assert.equal(await controls.getByRole('button',{name:'Manage Kicks & Bans'}).count(),0)
     authMode='admin'
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
-    await page.waitForFunction(()=>document.querySelector('.allscan-connect-button')?.disabled===false)
+    await page.waitForFunction(()=>document.querySelector('.allscan-connection-command-entry button[type="submit"]')?.disabled===false)
     // Uncertainty still closes the whole gate immediately. First transient
     // failure automatically retries quickly, without focus/wake assistance.
     authError=true

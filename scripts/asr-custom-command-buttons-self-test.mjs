@@ -75,9 +75,9 @@ assert(
 )
 assert(
   !app.includes('id="allscan-favorite-add"')
-    && live.includes("{ value: 'addfav', label: 'Add Favorite' }")
-    && live.includes("{ value: 'delfav', label: 'Delete Favorite' }"),
-  'Add/Remove Favorite was not correctly retained in Node Controls only',
+    && app.includes("{ value: 'addfav', label: 'Add Fav' }")
+    && app.includes("{ value: 'delfav', label: 'Delete Fav' }"),
+  'Add/Remove Favorite was not correctly retained in Command Center',
 )
 
 console.log('custom command buttons self-test: ok')

@@ -49,7 +49,6 @@ html[data-asr-theme="deep-ocean-animated"] .allscan-menu-button {
   color: #eaf4f8;
 }
 
-html[data-asr-theme="deep-ocean-animated"] .allscan-controls-shell,
 html[data-asr-theme="deep-ocean-animated"] .allscan-favorites-panel,
 html[data-asr-theme="deep-ocean-animated"] .allscan-favorites-inner,
 html[data-asr-theme="deep-ocean-animated"] .allscan-node-messages,
@@ -62,7 +61,6 @@ html[data-asr-theme="deep-ocean-animated"] .allscan-footer {
 html[data-asr-theme="deep-ocean-animated"] .allscan-action-button,
 html[data-asr-theme="deep-ocean-animated"] .allscan-lookup-main-button,
 html[data-asr-theme="deep-ocean-animated"] .allscan-favs-button,
-html[data-asr-theme="deep-ocean-animated"] .allscan-action-select,
 html[data-asr-theme="deep-ocean-animated"] .allscan-favorites-file-form select {
   background: #173d54;
   border-color: #2d6683;
@@ -113,7 +111,6 @@ html[data-asr-theme="matrix"] .allscan-menu-button {
   color: rgb(0, 255, 102);
 }
 
-html[data-asr-theme="matrix"] .allscan-controls-shell,
 html[data-asr-theme="matrix"] .allscan-favorites-panel,
 html[data-asr-theme="matrix"] .allscan-favorites-inner,
 html[data-asr-theme="matrix"] .allscan-node-messages,
@@ -127,7 +124,6 @@ html[data-asr-theme="matrix"] .allscan-footer {
 html[data-asr-theme="matrix"] .allscan-action-button,
 html[data-asr-theme="matrix"] .allscan-lookup-main-button,
 html[data-asr-theme="matrix"] .allscan-favs-button,
-html[data-asr-theme="matrix"] .allscan-action-select,
 html[data-asr-theme="matrix"] .allscan-favorites-file-form select {
   background: rgb(6, 59, 22);
   border-color: rgb(25, 230, 95);
@@ -405,7 +401,7 @@ html[data-asr-theme="matrix"] .allscan-favorites-table thead th {
   }
 
   html[data-asr-theme="lcars-frame"] .allscan-menu-slot::before {
-    content: "LCARS ACCESS";
+    content: "SYSTEM ACCESS";
     position: absolute;
     top: 3px;
     right: 4px;
@@ -860,10 +856,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     padding-top: 61px;
   }
 
-  .allscan-controls-section {
-    padding-top: 13px;
-  }
-
   .allscan-header-ke7wil-logo {
     width: 24px;
     height: 24px;
@@ -872,43 +864,13 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
 }
 
 @media (max-width: 900px) and (orientation: portrait) {
-  .allscan-controls-section {
-    margin-right: auto;
-    margin-left: auto;
-  }
 
-  .allscan-controls-shell {
-    width: fit-content;
-    padding: 6px;
-  }
-
-  .allscan-controls-row {
-    display: grid !important;
-    grid-template-columns: max-content max-content max-content;
-    gap: 6px;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .allscan-node-field,
   .allscan-favorites-wrap,
-  .allscan-action-field,
   .allscan-connect-button,
-  .allscan-disconnect-button,
-  .allscan-go-button {
+  .allscan-disconnect-button {
     width: auto;
     min-width: 0;
     justify-self: center;
-  }
-
-  .allscan-node-field,
-  .allscan-action-field {
-    gap: 4px;
-  }
-
-  .allscan-node-field {
-    grid-column: 1;
-    grid-row: 1;
   }
 
   .allscan-connect-button {
@@ -926,22 +888,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     grid-row: 2;
   }
 
-  .allscan-action-field {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
-  .allscan-go-button {
-    grid-column: 3;
-    grid-row: 2;
-  }
-
-  .allscan-control-label {
-    font-size: 11px;
-  }
-
   .allscan-node-input,
-  .allscan-action-select,
   .allscan-action-button,
   .allscan-favs-button {
     width: auto;
@@ -972,22 +919,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     flex: 0 0 68px;
     padding-right: 4px;
     padding-left: 4px;
-  }
-
-  .allscan-action-select {
-    width: 102px;
-    padding-right: 20px;
-  }
-
-  .allscan-go-button {
-    min-width: 46px;
-  }
-
-  .allscan-checks-row {
-    margin-top: 6px !important;
-    row-gap: 8px;
-    column-gap: 24px;
-    font-size: 12px;
   }
 
   .allscan-node-messages {
@@ -1045,19 +976,9 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
   text-overflow: ellipsis;
 }
 
-/* Mobile favorites should stay inside the Node Controls box without horizontal scrolling. */
+/* Mobile favorites should fit their container without horizontal scrolling. */
 
 @media (max-width: 900px) {
-  .allscan-controls-section {
-    width: min(754px, calc(100vw - 80px));
-    margin-right: auto;
-    margin-left: auto;
-  }
-
-  .allscan-controls-shell {
-    width: 100%;
-    max-width: 100%;
-  }
 
   .allscan-favorites-panel,
   .allscan-favorites-inner,
@@ -1359,14 +1280,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
 }
 
 @media (max-width: 900px) and (orientation: portrait) {
-  .allscan-controls-section {
-    width: 100%;
-  }
-
-  .allscan-controls-shell {
-    width: 100%;
-    max-width: 100%;
-  }
 
   .allscan-header-label-full {
     display: none;
@@ -1526,15 +1439,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     min-width: 0;
   }
 
-  .allscan-controls-row {
-    grid-template-columns: max-content max-content;
-  }
-
-  .allscan-node-field {
-    grid-column: 1 / 3;
-    grid-row: 1;
-  }
-
   .allscan-connect-button {
     grid-column: 1;
     grid-row: 2;
@@ -1549,20 +1453,10 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     grid-column: 1;
     grid-row: 3;
   }
-
-  .allscan-action-field {
-    grid-column: 2;
-    grid-row: 3;
-  }
-
-  .allscan-go-button {
-    grid-column: 1 / 3;
-    grid-row: 4;
-  }
 }
 
 /* Tunable digital-card controls remain comfortably usable after the compact
-   global mobile control rules above have reduced the main node controls. */
+   global mobile control rules above have reduced the main control sizes. */
 .allscan-bridge-tune select {
   appearance: auto;
   -webkit-appearance: menulist;

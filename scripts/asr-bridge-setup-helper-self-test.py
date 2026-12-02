@@ -108,7 +108,7 @@ def main() -> None:
         helper.dmr_command({**dmr_request, "bridgePath": "urf"}, False)
         raise AssertionError("retired URF DMR bridge path accepted")
     except helper.HelperError as error:
-        assert "no longer supported" in str(error)
+        assert "Unsupported bridge path" in str(error)
     try:
         helper.direct_dmr_command({**dmr_request, "reflector": "URFWIL"}, False)
         raise AssertionError("retired URF DMR field accepted")

@@ -162,10 +162,14 @@ def runtime_argv(mode: str, bridge: dict, verb: str) -> list[list[str]]:
     if verb not in {"start", "stop", "status"}:
         raise ModeError("invalid runtime operation")
     units = dmr_units(bridge) if mode == "dmr" else service_units(mode, bridge)
+    # One unit-file transaction per backend instead of one daemon reload per
+    # unit. Generated units declare After=/Requires= dependencies; systemd
+    # orders their start/stop jobs within the transaction. All units are still
+    # individually checked below before the next backend can start.
     if verb == "start":
-        return [[SYSTEMCTL, "enable", "--now", unit] for unit in units]
+        return [[SYSTEMCTL, "enable", "--now", *units]]
     if verb == "stop":
-        return [[SYSTEMCTL, "disable", "--now", unit] for unit in reversed(units)]
+        return [[SYSTEMCTL, "disable", "--now", *reversed(units)]]
     return [[SYSTEMCTL, "is-active", "--quiet", unit] for unit in units]
 
 
@@ -621,6 +625,13 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
     # available for the rollback path until readiness is confirmed.
     updated["netBridgeMode"] = mode
     staged_config = json.dumps(updated, sort_keys=True, indent=2) + "\n"
+    timings = {}
+    phase_start = time.monotonic()
+    def phase(name: str) -> None:
+        nonlocal phase_start
+        now = time.monotonic()
+        timings[name] = round(now - phase_start, 3)
+        phase_start = now
     try:
         prepare_backend(mode, runner)
         # Settings writes the persistent container volume. Publish that exact
@@ -630,13 +641,17 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
         if old_mode:
             disconnect_backend(old_mode, bridges[old_mode], profile, runner)
         disconnect_transport(config, old_node, runner)
+        phase("prepare_and_disconnect")
         for candidate, bridge in bridges.items():
             stop_backend(candidate, bridge, runner)
+        phase("stop_all_backends")
         atomic(rpt_path, new_rpt)
         atomic(config_path, staged_config)
         refresh_watch_snapshots(profile)
         reload_and_verify(runner, expected_ports=selected_ports(mode, bridges[mode]))
+        phase("configuration_and_transport")
         start_backend(mode, bridges[mode], runner)
+        phase("start_backend")
         # Selecting an already-qualified M17 mode is not an instruction to
         # connect its saved reflector. Only explicit qualification may do so.
         qualification_active = (mode == "m17"
@@ -650,6 +665,7 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
         updated["netBridgeMode"] = mode
         atomic(config_path, json.dumps(updated, sort_keys=True, indent=2) + "\n")
         refresh_watch_snapshots(profile)
+        phase("complete_selection")
     except Exception as exc:
         for candidate, bridge in bridges.items():
             try:
@@ -675,7 +691,8 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
             rollback_error = f"; rollback left all Net Bridge runtimes stopped: {rollback_exc}"
         raise ModeError(f"Net Bridge mode switch failed: {exc}{rollback_error}") from exc
     return {"ok": True, "mode": mode, "previousMode": old_mode or None,
-            "node": NODE, "bridgeId": bridges[mode]["id"], "ready": True}
+            "node": NODE, "bridgeId": bridges[mode]["id"], "ready": True,
+            "phaseSeconds": timings}
 
 
 def main() -> int:

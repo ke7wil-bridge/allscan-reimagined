@@ -146,7 +146,7 @@ check("PROTECTED_IDENTITIES" in GLOBAL_BAN and "assert_ban_allowed(rule)" in GLO
 check("filteredStations" in GLOBAL_BAN and "protected_identities()" in GLOBAL_BAN, "configured service identities are not protected by global Ban")
 check("isBannableConnection" in IDENTITY and "identity.callsign || identity.nodeNumber" in IDENTITY, "named service connections are not structurally excluded from management")
 check("sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row)" in APP, "service connections remain in Manage Kicks & Bans")
-check("&& isBannableConnection(row) && !isProtectedBanConnection(row) ? (" in APP, "service connection action menu remains visible")
+check("const canManageRow = authStatus.isAdmin && !row.bridgeId" in APP and "&& isBannableConnection(row) && !isProtectedBanConnection(row)" in APP and "{canManageRow ? <div className=" in APP, "service connection actions remain visible")
 check("append_audit_event" in GLOBAL_BAN and "--actor" in API, "administrator audit attribution is missing")
 check("Recent bridge actions" in APP and "allscan-management-history" in CSS, "bridge administration audit history is not visible")
 check("Manage Kicks & Bans" in APP and "managementTab === 'clients'" in APP and "managementTab === 'bans'" in APP, "unified connection management is missing")
@@ -161,7 +161,9 @@ check("pending[\"echolink\"]" in (ROOT / "scripts/asr-asl-ban.py").read_text(enc
       and "payload.get(\"applied\", {}).get(\"pending\", {})" in GLOBAL_BAN,
       "pending EchoLink reloads still invalidate an applied AllStar deny")
 check('>Manage Clients</button>' not in APP and '>Manage bans</button>' not in APP, "duplicate management buttons remain")
-check('allscan-connection-node-cell' in APP and '.allscan-connection-node-cell' in CSS and '.allscan-connection-more:hover' in CSS, "compact row menu beside the node number is missing")
+check('allscan-connection-node-cell' in APP and 'allscan-connection-actions-cell' in APP
+      and 'allscan-connection-more' not in APP and 'isProtectedBanConnection(row)' in APP,
+      "direct row actions or protected connection checks are missing")
 check("formatGlobalBanRemaining" in APP and "formatGlobalBanExpiration" in APP, "ban expiration display is missing")
 
 print("Bridge Admin Controls self-test: ok")

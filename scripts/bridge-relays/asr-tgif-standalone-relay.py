@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone TGIF UDP proxy for MMDVM_Bridge. No URF dependency.
+"""Standalone TGIF UDP proxy for MMDVM_Bridge.
 
 MMDVM handles TGIF authentication and ping; this proxy enforces the
 configured talkgroup and prevents unexpected inbound DMR groups.
@@ -118,7 +118,7 @@ def read_fresh_roster(now=None):
     if "updatedEpoch" in roster and (not isinstance(roster["updatedEpoch"], (int, float))
                                      or not 0 <= epoch - roster["updatedEpoch"] <= ROSTER_MAX_AGE):
         raise ValueError("DMR roster snapshot is stale")
-    rows = roster.get("clients", roster.get("urf_dmr"))
+    rows = roster.get("clients")
     if not isinstance(rows, list):
         raise ValueError("DMR roster clients are unavailable")
     return rows

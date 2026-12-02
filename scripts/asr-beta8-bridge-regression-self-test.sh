@@ -19,6 +19,7 @@ python3 scripts/asrplus-agent-ban-routing-self-test.py  # #291: ASRPlus callsign
 python3 scripts/asrplus-ban-fanout-self-test.py         # #291: every ban/unban reaches every hub
 python3 scripts/asr-node-ban-callsign-self-test.py      # #291: a node ban also bans its owner on EchoLink and bridges
 python3 scripts/asr-global-ban-storage-self-test.py  # #129: skipped wizard bridges = partial, not failure
+python3 scripts/asr-beacon-global-ban-self-test.py
 python3 scripts/asr-rollback.py self-test             # #129: restored scheduler state stays web-readable
 python3 scripts/asr-native-udp-admin-self-test.py
 python3 scripts/asr-bridge-control.py --self-test
@@ -48,9 +49,13 @@ python3 scripts/asr-deployment-source-consistency-self-test.py
 # Always test repository Talker code. Never substitute the deployed copy.
 if command -v php >/dev/null 2>&1; then
   php scripts/asr-talker-identity-self-test.php
+  php scripts/asr-astdb-reload-self-test.php
+  php scripts/asr-friendly-names.php --self-test
 elif command -v docker >/dev/null 2>&1 && docker inspect allscan-reimagined-layered-allscan-1 >/dev/null 2>&1; then
   image=$(docker inspect -f '{{.Config.Image}}' allscan-reimagined-layered-allscan-1)
   docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-talker-identity-self-test.php
+  docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-astdb-reload-self-test.php
+  docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-friendly-names.php --self-test
 else
   echo 'FAIL: PHP unavailable for Talker identity regression test' >&2
   exit 1

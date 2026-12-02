@@ -76,18 +76,23 @@
   width: 13px;
   height: 13px;
   margin: 0;
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  border: 1px solid var(--theme-border-strong, #8395a0);
   border-radius: 2px;
-  background: #ffffff;
+  background: var(--theme-control, #1c1c1e);
   position: relative;
+}
+
+.allscan-checkbox:checked {
+  background: var(--theme-accent, #55c7ff);
+  border-color: var(--theme-accent, #55c7ff);
 }
 
 .allscan-checkbox:checked::after {
   content: "";
   position: absolute;
   inset: 1px 3px 2px 3px;
-  border-right: 2px solid #111111;
-  border-bottom: 2px solid #111111;
+  border-right: 2px solid var(--theme-check-mark, #111111);
+  border-bottom: 2px solid var(--theme-check-mark, #111111);
   transform: rotate(45deg);
 }
 
@@ -179,36 +184,6 @@
   color: rgb(5, 11, 16);
   border-color: rgb(85, 199, 255);
   box-shadow: 0 0 0 1px rgba(85, 199, 255, 0.24);
-}
-
-.allscan-checks-row {
-  column-gap: 28px;
-  color: rgb(234, 244, 248);
-  font-size: 13px;
-  font-weight: 720;
-  line-height: 14.3px;
-}
-
-.allscan-checks-row input[type="checkbox"] {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 13px;
-  height: 13px;
-  margin: 0 3px 0 0;
-  border: 1px solid #111;
-  border-radius: 2px;
-  background: #fff;
-  box-shadow: none;
-  cursor: default;
-  position: relative;
-}
-
-.allscan-checks-row input[type="checkbox"]:checked {
-  background-color: #fff;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.2 8.2l2.5 2.6L12.8 4.9' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 10px 10px;
 }
 
 .allscan-node-messages {
@@ -895,18 +870,11 @@ html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-header {
 }
 
 html[data-asr-theme] .allscan-title,
-html[data-asr-theme] .allscan-control-label,
-html[data-asr-theme] .allscan-checks-row,
 html[data-asr-theme] .allscan-section-title,
 html[data-asr-theme] .allscan-clockline,
 html[data-asr-theme] .allscan-node-messages-label,
 html[data-asr-theme] .allscan-node-messages-text {
   color: var(--theme-text);
-}
-
-html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-controls-section > .allscan-section-title,
-html[data-asr-theme="deep-ocean-animated"] .allscan-controls-section > .allscan-section-title {
-  color: #ffffff !important;
 }
 
 html[data-asr-theme] .allscan-meta-label,
@@ -927,7 +895,6 @@ html[data-asr-theme] .allscan-menu-button,
 html[data-asr-theme] .allscan-action-button,
 html[data-asr-theme] .allscan-favs-button,
 html[data-asr-theme] .allscan-node-input,
-html[data-asr-theme] .allscan-action-select,
 html[data-asr-theme] .allscan-favorites-file-form select {
   background: var(--theme-control);
   border-color: var(--theme-border);
@@ -961,7 +928,6 @@ html[data-asr-theme] .allscan-submenu button:hover {
   color: var(--theme-text);
 }
 
-html[data-asr-theme] .allscan-controls-shell,
 html[data-asr-theme] .allscan-favorites-panel,
 html[data-asr-theme] .allscan-favorites-inner,
 html[data-asr-theme] .allscan-node-messages,
@@ -1057,4 +1023,37 @@ html[data-asr-theme] .allscan-favorites-table tbody td {
 
 html[data-asr-theme] .allscan-favorites-table tbody td a {
   color: inherit;
+}
+
+
+/* Neutral active sort badges with legible theme-specific arrows and labels. */
+html[data-asr-theme="standard"] {
+  --theme-sort-active-bg: #30343a;
+  --theme-sort-active-fg: #55c7ff;
+}
+html[data-asr-theme="standard"][data-asr-mode="light"] {
+  --theme-sort-active-bg: #dce3e7;
+  --theme-sort-active-fg: #005577;
+}
+html[data-asr-theme="matrix"] {
+  --theme-sort-active-bg: #30343a;
+  --theme-sort-active-fg: #00ff66;
+}
+html[data-asr-theme="deep-ocean-animated"] {
+  --theme-sort-active-bg: #30343a;
+  --theme-sort-active-fg: #83dbf5;
+}
+/* Theme-aware checkmarks and desktop active sort cues; no geometry changes. */
+html[data-asr-theme][data-asr-mode="light"] { --theme-check-mark: #ffffff; }
+html[data-asr-theme] .allscan-checkbox:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
+html[data-asr-theme] .allscan-checkbox:disabled { opacity: .55; }
+@media (min-width: 851px) {
+  html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active { color: var(--theme-sort-active-fg, var(--theme-accent)) !important; }
+  html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active .allscan-sort-badge {
+    color: var(--theme-sort-active-fg, var(--theme-check-mark, #111111)) !important;
+    background: var(--theme-sort-active-bg, var(--theme-accent)) !important;
+    border-color: var(--theme-sort-active-fg, var(--theme-accent)) !important;
+    filter: none;
+  }
+  html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active .allscan-sort-icon { stroke: currentColor !important; }
 }

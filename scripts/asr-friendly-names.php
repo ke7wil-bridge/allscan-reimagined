@@ -41,6 +41,23 @@ if (($argv[1] ?? '') === '--self-test') {
     ]) !== $expected) {
         throw new RuntimeException('Friendly-name merge is not stable and idempotent.');
     }
+    $fixture = sys_get_temp_dir() . '/asr-friendly-link-' . bin2hex(random_bytes(8));
+    mkdir($fixture);
+    try {
+        file_put_contents($fixture . '/canonical', "674984|KN4EWT|Current|Texas\n");
+        symlink($fixture . '/canonical', $fixture . '/linked');
+        symlink($fixture . '/missing', $fixture . '/dangling');
+        if (!asrPreservePublicDbLink($fixture . '/linked')
+            || !asrPreservePublicDbLink($fixture . '/dangling')
+            || asrPreservePublicDbLink($fixture . '/canonical')) {
+            throw new RuntimeException('Public directory link protection failed.');
+        }
+    } finally {
+        unlink($fixture . '/linked');
+        unlink($fixture . '/dangling');
+        unlink($fixture . '/canonical');
+        rmdir($fixture);
+    }
     echo "friendly-name stock-isolation self-test: ok" . PHP_EOL;
     exit(0);
 }
@@ -78,6 +95,10 @@ if (!$bridges) {
 }
 
 foreach (ASR_FRIENDLY_NAME_FILES as $file) {
+    // Public directory symlinks must remain attached to the ASL updater.
+    // Bridge names already live in the local override; replacing a symlink
+    // with a merged copy freezes the public directory (especially in Docker).
+    if (asrPreservePublicDbLink($file)) continue;
     if (!file_exists($file)) {
         if ($file !== ASR_LOCAL_DB_FILE) continue;
         if (!is_dir(dirname($file)) && !@mkdir(dirname($file), 0775, true)) continue;
@@ -109,6 +130,11 @@ foreach (ASR_FRIENDLY_NAME_FILES as $file) {
         @chgrp($file, webGroup());
         @chmod($file, 0664);
     }
+}
+
+function asrPreservePublicDbLink(string $file): bool
+{
+    return $file !== ASR_LOCAL_DB_FILE && is_link($file);
 }
 
 function asrMergeFriendlyNameLines(array $raw, array $bridges): array

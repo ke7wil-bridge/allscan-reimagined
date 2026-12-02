@@ -549,6 +549,61 @@ function readAstDb2() {
 	return $astdb;
 }
 
+
+// The ASTAPI process is long-lived: invalidate the in-memory node directory
+// independently of AMI polling. Track inode changes (atomic updater rename),
+// local overrides, and periodically re-read for same-timestamp edits.
+function asrRefreshAstDb(&$db, &$state, $paths, $override, $now) {
+	if($now < ($state['next'] ?? 0)) return false;
+	$state['next'] = $now + 5;
+	$signature = static function() use ($paths, $override) {
+		clearstatcache(true);
+		$out = [];
+		foreach(array_merge($paths, [$override]) as $path) {
+			$s = @stat($path);
+			$out[] = $s === false ? null : [$s['dev'], $s['ino'], $s['size'], $s['mtime'], $s['ctime']];
+		}
+		return $out;
+	};
+	$before = $signature();
+	if($before === ($state['signature'] ?? null) && $now < ($state['rescan'] ?? 0)) return false;
+	$selected = null;
+	foreach($paths as $i => $path) {
+		$s = $before[$i];
+		if($s !== null && $s[2] >= 1024 && ($selected === null || $s[3] > $before[$selected][3])) $selected = $i;
+	}
+	$read = static function($path) {
+		$raw = @file_get_contents($path);
+		if($raw === false) return false;
+		$rows = [];
+		foreach(explode("\n", $raw) as $line) {
+			$parts = explode('|', trim($line));
+			if(count($parts) >= 4 && is_numeric($parts[0])) $rows[$parts[0]] = $parts;
+		}
+		return $rows;
+	};
+	$base = [];
+	if($selected !== null) {
+		$base = $read($paths[$selected]);
+		// Reject failed/truncated public snapshots rather than wiping identities.
+		if($base === false || count($base) < max(25, (int)(($state['publicCount'] ?? 0) / 2))) return false;
+	} elseif(!empty($state['publicCount'])) return false;
+	$local = [];
+	$overrideStat = $before[count($paths)];
+	if($overrideStat !== null) {
+		$local = $read($override);
+		if($local === false || ($overrideStat[2] > 0 && !$local)) return false;
+	}
+	$candidate = array_replace($base, $local);
+	if(!$candidate || $signature() !== $before) return false;
+	$state['signature'] = $before;
+	$state['rescan'] = $now + 300;
+	$state['publicCount'] = count($base);
+	if($candidate === $db) return false;
+	$db = $candidate;
+	return true;
+}
+
 // Below reads a local database file (same format as astdb.txt) that allows private nodes
 // to be defined or for the text of existing nodes in astdb.txt to be overridden
 function readAsDb(&$astdb) {

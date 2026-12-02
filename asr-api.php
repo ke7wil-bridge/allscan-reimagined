@@ -380,13 +380,8 @@ function asr_runtime_client_admin(string $id, string $mode): array {
     return array_values(array_unique($result));
 }
 
-function asr_is_retired_reflector_bridge($bridge): bool {
-    // Retired URF reflector cards: only the old aggregate record, which has
-    // no backend.
-    if (!is_array($bridge)) return false;
-    $mode = strtolower((string) ($bridge['mode'] ?? ''));
-    // Leftover grouping fields never hide a working bridge card (#168).
-    return $mode === 'urf';
+function asr_is_supported_bridge($bridge): bool {
+    return is_array($bridge) && in_array(asr_bridge_mode($bridge), ['dmr','ysf','p25','nxdn','m17','zello','beacon'], true);
 }
 
 function asr_standalone_client_admin(array $bridge): array {
@@ -476,10 +471,7 @@ function asr_runtime_config(): array {
     );
 
     $storedBridges = is_array($stored['bridges'] ?? null) ? $stored['bridges'] : asr_detect_bridges();
-    // URF reflector bridges were retired in Beta 8.5.1 (#177). Reapply moves
-    // any saved reflector card out of config.json; until then it is ignored.
-    $storedBridges = array_values(array_filter($storedBridges, static fn ($bridge): bool =>
-        !asr_is_retired_reflector_bridge($bridge)));
+    $storedBridges = array_values(array_filter($storedBridges, 'asr_is_supported_bridge'));
     $tgifSessionRequired = false;
     foreach ($storedBridges as $candidate) {
         if (!is_array($candidate)) continue;
@@ -1412,6 +1404,15 @@ function asr_bridge_status_payload(): array {
                 && (!is_file('/.dockerenv') || ($configuredBridge['backendMode'] ?? '') === 'managed'),
         ]);
     }
+    foreach ($configuredBridges as $configuredBridge) {
+        if (asr_bridge_mode($configuredBridge) !== 'beacon') continue;
+        $id = (string)$configuredBridge['id'];
+        $standard = asr_standard_bridge_live_statuses();
+        $bridge[$id] = $standard[$id] ?? asr_beacon_card_entry(['online'=>false], time());
+        $controls[$id] = ['allstarLinked'=>($bridge[$id]['allstar_linked'] ?? false) === true,
+                          'digitalLinked'=>($bridge[$id]['linked'] ?? false) === true,
+                          'standardLinkControl'=>false];
+    }
     $clientState = asr_bridge_clients_state();
     $clients = (array) ($clientState['clients'] ?? []);
     $counts = (array) ($clientState['counts'] ?? []);
@@ -1784,6 +1785,77 @@ function asr_secure_service_runtime_json(string $path, string $runtimeDirectory)
     return is_array($decoded) ? $decoded : null;
 }
 
+// Beacon uses a separate, explicit allowlist: never pass through vendor
+// credentials, participant IDs, permission flags or unvalidated telemetry.
+function asr_beacon_card_entry(array $entry, int $now): array {
+    $call = static fn($v): string => is_string($v) && preg_match('#^[A-Za-z0-9/ -]{1,32}$#D', $v) && preg_match('/[A-Za-z]/', $v) ? strtoupper(trim($v)) : '';
+    $epoch = static function($v) use ($now): int {
+        return is_numeric($v) && (int)$v > 0 && (int)$v <= $now + 2 && $now - (int)$v <= 86400 ? (int)$v : 0;
+    };
+    $online = is_bool($entry['online'] ?? null) ? $entry['online'] : null;
+    $role = $online === true && in_array($entry['role'] ?? '', ['source','relay'], true) ? $entry['role'] : 'idle';
+    $last = $call($entry['last_source_user'] ?? '');
+    $lastEpoch = $epoch($entry['last_source_epoch'] ?? 0);
+    if (!$lastEpoch) $last = '';
+    $current = $role === 'source' ? $call($entry['current_user'] ?? '') : '';
+    $authoritative = ($entry['roster_authoritative'] ?? false) === true && ($entry['linked'] ?? null) === true && is_array($entry['beacon_participants'] ?? null);
+    $rows = [];
+    if ($authoritative) foreach (array_slice($entry['beacon_participants'], 0, 2000) as $row) {
+        if (!is_array($row) || ($identity = $call($row['callsign'] ?? '')) === '') continue;
+        $joined = $row['joined_epoch'] ?? null;
+        $client = ['callsign'=>$identity, 'connected'=>true];
+        if (is_numeric($joined) && (int)$joined > 0 && (int)$joined <= $now) {
+            $client['connected_since_epoch'] = (int)$joined;
+            $client['connection_time_source'] = 'native';
+        }
+        $rows[$identity] = $client;
+    }
+    $meter = [];
+    if ($online === true && is_array($entry['audio_meter'] ?? null)) foreach (['inboundpeak','inboundrms','outboundpeak','outboundrms'] as $key) {
+        $value = $entry['audio_meter'][$key] ?? null;
+        if ((is_int($value) || is_float($value)) && is_finite((float)$value)) $meter[$key] = max(0.0, min(1.0, (float)$value));
+    }
+    $txEvents = [];
+    foreach (array_slice((array)($entry['tx_events'] ?? []), 0, 100) as $event) {
+        if (!is_array($event) || ($event['direction'] ?? '') !== 'incoming' || ($event['source_protocol'] ?? '') !== 'BEACON') continue;
+        $when = $epoch($event['epoch'] ?? 0);
+        $duration = $event['duration_seconds'] ?? null;
+        if (!$when || !(is_int($duration) || is_float($duration)) || !is_finite((float)$duration) || $duration <= 0 || $duration > 86400) continue;
+        $identity = $call($event['callsign'] ?? '');
+        $txEvents[] = ['callsign'=>$identity,'identity_available'=>$identity !== '', 'event'=>'transmit',
+            'epoch'=>$when,'start_epoch'=>$epoch($event['start_epoch'] ?? 0),'duration_seconds'=>$duration,
+            'direction'=>'incoming','source_protocol'=>'BEACON'];
+    }
+    $clientEvents = [];
+    foreach (array_slice((array)($entry['client_events'] ?? []), 0, 100) as $event) {
+        if (!is_array($event) || !in_array($event['event'] ?? '', ['connect','disconnect'], true)) continue;
+        $when = $epoch($event['epoch'] ?? 0);
+        $identity = $call($event['callsign'] ?? '');
+        if ($when && $identity !== '') $clientEvents[] = ['callsign'=>$identity,'epoch'=>$when,'event'=>$event['event']];
+    }
+    return [
+        'role'=>$role, 'active'=>$role !== 'idle', 'state'=>$role === 'source' ? 'TX ACTIVE' : ($role === 'relay' ? 'RELAY' : 'Idle'),
+        'online'=>$online, 'linked'=>is_bool($entry['linked'] ?? null) ? $entry['linked'] : null,
+        'allstar_linked'=>is_bool($entry['transport_linked'] ?? null) ? $entry['transport_linked'] : null,
+        'current_user'=>$current, 'caller'=>$current, 'last_user'=>$last ?: '-', 'last_source_user'=>$last, 'last_source_epoch'=>$last ? $lastEpoch : 0,
+        'active_start_epoch'=>$role !== 'idle' ? $epoch($entry['active_start_epoch'] ?? 0) : 0,
+        'activity_epoch'=>$epoch($entry['activity_epoch'] ?? 0),
+        'room_name'=>is_string($entry['room_name'] ?? null) ? substr(trim($entry['room_name']), 0, 80) : '',
+        'roster_authoritative'=>$authoritative, 'beacon_participants'=>array_values($rows),
+        'audio_meter'=>$meter ?: null, 'link_protocol'=>'Beacon',
+        'beacon_control_ready'=>($entry['beacon_control_ready'] ?? false) === true,
+        'beacon_held'=>is_bool($entry['beacon_held'] ?? null) ? $entry['beacon_held'] : null,
+        'beacon_moderation'=>is_bool($entry['beacon_moderation'] ?? null) ? $entry['beacon_moderation'] : null,
+        'beacon_gain_in'=>is_numeric($entry['beacon_gain_in'] ?? null) ? max(-20,min(12,(float)$entry['beacon_gain_in'])) : null,
+        'beacon_gain_out'=>is_numeric($entry['beacon_gain_out'] ?? null) ? max(-20,min(12,(float)$entry['beacon_gain_out'])) : null,
+        'tx_events'=>$txEvents, 'client_events'=>$clientEvents,
+        'warning'=>$online === false ? 'Beacon room or AllStar transport is unavailable.' : '',
+        'health_severity'=>$online === false ? 'offline' : null,
+        'health_issues'=>$online === false ? ['Beacon room or AllStar transport is unavailable.'] : [],
+        'repair_available'=>false,
+    ];
+}
+
 function asr_standard_bridge_live_statuses(): array {
     $payload = asr_secure_root_json('/run/allscan-reimagined-standard-bridge-status/bridge-live.json');
     if (!is_array($payload) || !is_array($payload['bridges'] ?? null)) return [];
@@ -1796,7 +1868,7 @@ function asr_standard_bridge_live_statuses(): array {
         $id = (string) ($bridge['id'] ?? '');
         $mode = asr_bridge_mode($bridge);
         $node = (string) ($bridge['node'] ?? '');
-        if (in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)
+        if (in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'beacon'], true)
             && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
             && preg_match('/^[0-9]{3,10}$/D', $node)) {
             $allowed[$id] = ['node' => $node, 'mode' => $mode];
@@ -1809,6 +1881,7 @@ function asr_standard_bridge_live_statuses(): array {
         if (!isset($allowed[$id]) || !is_array($entry)
             || !hash_equals((string) $allowed[$id]['node'], (string) ($entry['node'] ?? ''))) continue;
         $mode = (string) $allowed[$id]['mode'];
+        if ($mode === 'beacon') { $clean[$id] = asr_beacon_card_entry($entry, time()); continue; }
         $role = strtolower((string) ($entry['role'] ?? 'idle'));
         if (!in_array($role, ['idle', 'source', 'relay'], true)) $role = 'idle';
         $caller = $role === 'source' ? substr(trim((string) ($entry['current_user'] ?? '')), 0, 120) : '';
@@ -2695,6 +2768,15 @@ function asr_bridge_clients_state(): array {
         $clients['zello'] = asr_zello_recent_talker_rows(is_array($rows) ? $rows : [], time());
         $counts['zello'] = 0;
         $meta['zello'] = ['kind' => 'recent', 'mode' => 'zello'];
+    }
+    foreach ((array)(asr_runtime_config()['bridges'] ?? []) as $configuredBridge) {
+        if (asr_bridge_mode($configuredBridge) !== 'beacon') continue;
+        $id = (string)$configuredBridge['id'];
+        $entry = asr_standard_bridge_live_statuses()[$id] ?? [];
+        $available = ($entry['roster_authoritative'] ?? false) === true;
+        $clients[$id] = $available ? $entry['beacon_participants'] : [];
+        $counts[$id] = count($clients[$id]);
+        $meta[$id] = ['kind'=>$available ? 'current' : 'unavailable', 'mode'=>'beacon'];
     }
     return ['clients' => $clients, 'counts' => $counts, 'meta' => $meta];
 }
@@ -4311,6 +4393,11 @@ if ($action === 'bridge-audio-meters') {
         if (!is_array($item)) continue;
         $id = (string) ($item['id'] ?? '');
         if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) continue;
+        if (asr_bridge_mode($item) === 'beacon') {
+            $entry = asr_standard_bridge_live_statuses()[$id] ?? [];
+            if (is_array($entry['audio_meter'] ?? null)) $meters[$id] = $entry['audio_meter'];
+            continue;
+        }
         $pcm = asr_bridge_audio_pcm($id);
         if (is_array($pcm)) $meters[$id] = asr_pcm_audio_meter($pcm, microtime(true));
     }
@@ -4635,12 +4722,49 @@ if ($action === 'bridge-diagnostics') {
     asr_require_admin();
     asr_json(asr_bridge_diagnostics());
 }
+if ($action === 'beacon-control') {
+    asr_require_post();
+    asr_require_same_origin();
+    $verb = (string)($_POST['verb'] ?? '');
+    if (in_array($verb, ['ban','unban'], true)) { asr_require_admin(); asr_error('Use Global Ban controls for all ASR bans and unbans.', 400); }
+    if (in_array($verb, ['kick','bans','gain'], true)) asr_require_admin();
+    else asr_require_modify();
+    if (($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'beacon-control'
+        || !in_array($verb, ['connect','disconnect','kick','bans','gain'], true)
+        || ($_POST['bridgeId'] ?? '') !== 'beacon') asr_error('Invalid Beacon control request.', 400);
+    if (is_file('/.dockerenv')) asr_error('Beacon native controls require a qualified host installation.', 503);
+    $bridge = asr_bridge_config_by_id('beacon');
+    if (!is_array($bridge) || asr_bridge_mode($bridge) !== 'beacon') asr_error('Beacon is not configured.', 404);
+    $request = ['bridgeId'=>'beacon','verb'=>$verb];
+    if ($verb === 'kick') $request['callsign'] = strtoupper(trim((string)($_POST['callsign'] ?? '')));
+    if ($verb === 'gain') {
+        $request['direction'] = (string)($_POST['direction'] ?? '');
+        $value = $_POST['gainDb'] ?? '';
+        if (!is_numeric($value)) asr_error('Invalid Beacon gain.', 400);
+        $request['gainDb'] = (float)$value;
+    }
+    $process = @proc_open(['sudo','-n','/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py','beacon-control'], [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']], $pipes);
+    if (!is_resource($process)) asr_error('Beacon control is unavailable.', 503);
+    fwrite($pipes[0],json_encode($request)); fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1],65536); fclose($pipes[1]);
+    $err = stream_get_contents($pipes[2],16384); fclose($pipes[2]);
+    $exit = proc_close($process);
+    $reply = json_decode($out,true);
+    if ($exit !== 0 || !is_array($reply) || ($reply['ok'] ?? false) !== true) {
+        $failure = json_decode($err,true);
+        $message = (string)($failure['error'] ?? '');
+        $allowed = ['Beacon room moderation is not authorized.','Exact current Beacon participant not found.','Local station identity is protected.','Beacon acknowledged the command, but status has not confirmed it.','Invalid exact Beacon callsign.','Beacon rejected the command.','Beacon status is stale or belongs to another node.','Beacon ban list format is not recognized.'];
+        asr_error(in_array($message,$allowed,true) ? $message : 'Beacon control could not be completed.',409);
+    }
+    asr_json($reply);
+}
 if ($action === 'standard-bridge-link') {
     asr_require_post();
     asr_require_same_origin();
     asr_require_modify();
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'asr-standard-link') asr_error('Invalid bridge link request.', 403);
     if (!asr_standard_link_control_available()) asr_error('Persistent Standard Bridge link control is unavailable on this installation.', 503);
+    if (asr_bridge_mode(asr_bridge_config_by_id((string)($_POST['bridgeId'] ?? '')) ?? []) === 'beacon') asr_error('Use Beacon room controls.',400);
     $bridgeId = (string) ($_POST['bridgeId'] ?? '');
     $verb = (string) ($_POST['verb'] ?? '');
     if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $bridgeId) || !in_array($verb, ['connect', 'disconnect'], true)) asr_error('Invalid Standard Bridge link request.');

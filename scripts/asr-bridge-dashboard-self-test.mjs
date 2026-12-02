@@ -48,6 +48,25 @@ try {
     talkerInfoParts,
   } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
 
+  const beaconOriginalFetch = globalThis.fetch
+  try {
+    const beaconConfig = { node: '674982', bridges: [{ id: 'beacon', mode: 'beacon', node: '1006', title: 'Beacon Bridge', detailTitle: 'Connected Clients', cardType: 'standard' }] }
+    const now = Math.floor(Date.now() / 1000)
+    globalThis.fetch = async () => ({ json: async () => ({
+      bridge: { beacon: { role: 'source', online: true, linked: true, current_user: 'N0QA', last_source_user: 'N0QA', last_source_epoch: now, room_name: 'Test Room', roster_authoritative: true } },
+      clients: { beacon: [{callsign: 'N0QA', connected_since_epoch: now - 15, connection_time_source: 'native'}] },
+      clientCounts: { beacon: 1 }, clientMeta: { beacon: {kind: 'current'} }
+    }) })
+    const card = (await fetchBridgeCards(beaconConfig)).cards[0]
+    assert(card.mode === 'beacon' && card.title === 'Beacon Bridge' && card.status === 'Source/TX' && card.currentDestinationLabel === 'Test Room', 'Beacon card not rendered correctly')
+    assert(card.detailAvailable && card.detailRows[0].connectedSince === now-15 && card.connectedClientCount === 1, 'Beacon roster unavailable or lost join time')
+    globalThis.fetch = async () => ({ json: async () => ({ bridge: { beacon: { online: false, roster_authoritative: false } } }) })
+    const offline = (await fetchBridgeCards(beaconConfig)).cards[0]
+    assert(!offline.detailAvailable && offline.runtimeOnline === false && offline.detailRows[0].label === 'Unavailable', 'Unknown Beacon roster displayed as empty current roster')
+  } finally {
+    globalThis.fetch = beaconOriginalFetch
+  }
+
   // VU values must originate in backend audio telemetry, never PTT/role.
   // The same schema applies to every bridge type, including future backends.
   const priorFetch = globalThis.fetch
@@ -481,7 +500,7 @@ try {
     assert(relayBlock.includes('=== "incoming"') && !relayBlock.includes('"outgoing"'),
       'relay echo edges must come from incoming digital transmissions only')
     const talkersBlock = live.slice(live.indexOf('recentTalkers: (Array.isArray(entry?.tx_events)'), live.indexOf('recentRows: formatBridgeRecentRows(entry, mode)'))
-    assert(talkersBlock.indexOf('Boolean(record.callsign)') < talkersBlock.indexOf('.slice(0, 4)')
+    assert(talkersBlock.indexOf('Boolean(record.callsign)') < talkersBlock.indexOf('.slice(0, 5)')
       && talkersBlock.includes('.sort((left, right) => right.eventEpoch - left.eventEpoch)'),
       'callsign-less relay events can push digital talkers out of the Talkers panel')
     const appText = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
@@ -722,62 +741,24 @@ try {
       && indexCssSource.includes('flex: 1 1 0;'),
     'unified Net Bridge controls do not keep mode/destination on top and actions on the bottom row',
   )
+  // #384 retired the row-actions popup in favor of direct Disconnect/Ban.
+  // The responsive browser qualification exercises both direct buttons.
   assert(
-    appSource.includes('{rowActions ? createPortal(')
-      && appSource.includes('</>, document.body'),
-    'Connection actions menu must render above the dashboard stacking context',
+    !appSource.includes('{rowActions ? createPortal(')
+      && !appSource.includes('allscan-connection-more'),
+    'Retired connection actions popup returned',
   )
   for (const api of ['asr-api.php', 'server/asr-api.php']) {
     const apiSource = readFileSync(new URL(`../${api}`, import.meta.url), 'utf8')
-    assert(apiSource.includes('!asr_is_retired_reflector_bridge($bridge)'),
+    assert(apiSource.includes("array_filter($storedBridges, 'asr_is_supported_bridge')"),
       `${api} displays retired URF reflector cards`)
   }
   assert(
-    appSource.includes('allscan-controls-lower-row')
+    !appSource.includes('data-dashboard-module="controls"')
+      && appSource.includes('allscan-connection-secondary-toolbar')
       && appSource.includes('Manage Kicks & Bans')
-      && indexCssSource.includes('.allscan-controls-lower-row'),
-    'current Node Controls management layout regressed',
-  )
-  const narrowControlsStart = indexCssSource.indexOf('/* Beta 8 locked narrow/tablet Node Controls: keep')
-  const narrowControlsEnd = indexCssSource.indexOf('/* Beta 8 locked mobile-landscape Node Controls geometry. */', narrowControlsStart)
-  const narrowControls = indexCssSource.slice(narrowControlsStart, narrowControlsEnd)
-  const authoritativeNarrowStart = indexCssSource.indexOf('/* Beta 8 locked narrow/tablet Node Controls: qualified')
-  const authoritativeNarrowEnd = indexCssSource.indexOf('/* Beta 8 locked non-desktop Connection Status readability. */', authoritativeNarrowStart)
-  const authoritativeNarrowControls = indexCssSource.slice(authoritativeNarrowStart, authoritativeNarrowEnd)
-  const mobileContainmentStart = indexCssSource.indexOf('/* Very narrow phone fallback.')
-  const mobileContainmentEnd = indexCssSource.indexOf('/* Beta 8 locked tablet-landscape Talkers:', mobileContainmentStart)
-  const mobileContainment = indexCssSource.slice(mobileContainmentStart, mobileContainmentEnd)
-  assert(
-    narrowControlsStart >= 0
-      && authoritativeNarrowStart >= 0
-      && narrowControls.includes('@media (min-width: 521px) and (max-width: 1199px)')
-      && !narrowControls.includes('(orientation: portrait)')
-      && narrowControls.includes('display: flex !important;')
-      && narrowControls.includes('flex-wrap: nowrap;')
-      && authoritativeNarrowControls.includes('@media (min-width: 521px) and (max-width: 1199px)')
-      && !authoritativeNarrowControls.includes('(orientation: portrait)')
-      && authoritativeNarrowControls.includes('width: 407px !important;')
-      && authoritativeNarrowControls.includes('padding-right: 102px;'),
-    'Node Controls does not preserve its compact accepted geometry across the 521-1199px resize range',
-  )
-  const phonePortraitControlsStart = indexCssSource.indexOf('/* Phone portrait Node Controls: preserve the desktop four-row organization. */')
-  const phonePortraitControlsEnd = indexCssSource.indexOf('/* Phone landscape:', phonePortraitControlsStart)
-  const phonePortraitControls = indexCssSource.slice(phonePortraitControlsStart, phonePortraitControlsEnd)
-  assert(
-    phonePortraitControlsStart >= 0
-      && phonePortraitControls.includes('@media (max-width: 520px) and (orientation: portrait)')
-      && phonePortraitControls.includes('flex-wrap: nowrap;')
-      && phonePortraitControls.includes('.allscan-controls-shell .allscan-kicks-bans-button')
-      && phonePortraitControls.includes('white-space: nowrap;')
-      && phonePortraitControls.includes('right: 5px;')
-      && mobileContainmentStart > authoritativeNarrowStart
-      && mobileContainment.includes('@media (max-width: 360px)')
-      && !mobileContainment.includes('pointer: coarse')
-      && mobileContainment.includes('grid-template-columns: minmax(0, 1fr) auto auto !important;')
-      && mobileContainment.includes('.allscan-controls-shell .allscan-kicks-bans-button')
-      && mobileContainment.includes('position: static !important;')
-      && mobileContainment.includes('@media (max-width: 340px)'),
-    'standard phones must retain the accepted compact Node Controls layout while very narrow phones remain contained',
+      && indexCssSource.includes('.allscan-connection-secondary-toolbar'),
+    'integrated Connection Status management layout regressed',
   )
   assert(
     !appSource.includes('fetchBridgeDestinations')
@@ -844,18 +825,16 @@ try {
 
   )
   assert(
-    appSource.includes('allscan-controls-lower-row')
+    appSource.includes('allscan-connection-secondary-toolbar')
       && appSource.includes('Manage Kicks & Bans'),
     'Node Controls lost centralized client administration access',
   )
   assert(
-    appSource.includes("const ACTION_PREFERENCE_KEY = 'asrNodeControlAction.v1'")
-      && appSource.includes('useState<NodeControlAction>(readActionPreference)')
-      && appSource.includes('writeActionPreference(action)')
+    appSource.includes("useState<ConnectionCommand>('connect')")
       && appSource.includes("const PERMANENT_PREFERENCE_KEY = 'asrPermanentConnection.v1'")
       && appSource.includes('useState(readPermanentPreference)')
-      && appSource.includes('writePermanentPreference(checked)'),
-    'Node Controls action or Permanent selection is not browser-persistent',
+      && appSource.includes('writePermanentPreference(event.target.checked)'),
+    'Connection Status default action or Permanent preference regressed',
   )
   assert(
     !appSource.includes('allscan-urf-mode-stack')

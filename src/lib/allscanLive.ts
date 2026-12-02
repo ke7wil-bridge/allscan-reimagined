@@ -199,6 +199,11 @@ export type BridgeCardView = {
   allstarLinked: boolean
   manualDisconnect?: boolean
   standardLinkControl?: boolean
+  beaconControlReady?: boolean
+  beaconHeld?: boolean | null
+  beaconModeration?: boolean | null
+  beaconGainIn?: number | null
+  beaconGainOut?: number | null
   detailTitle: string
   detailRows: BridgeDetailItem[]
   detailCount: number
@@ -629,6 +634,13 @@ type BridgeEntry = {
   online?: boolean | null
   audio_meter?: { inboundpeak?: number; inboundrms?: number; outboundpeak?: number; outboundrms?: number } | null
   linked?: boolean | null
+  room_name?: string
+  beacon_control_ready?: boolean
+  beacon_held?: boolean | null
+  beacon_moderation?: boolean | null
+  beacon_gain_in?: number | null
+  beacon_gain_out?: number | null
+  roster_authoritative?: boolean
   reflector?: string
   module?: string
   link_protocol?: string
@@ -707,15 +719,6 @@ type BridgeControlResponse = Record<string, {
   standardLinkControl?: boolean
   abinfoAvailable?: boolean
 }>
-
-export const actionOptions = [
-  { value: 'dropclient', label: 'Drop Client' },
-  { value: 'monitor', label: 'Monitor' },
-  { value: 'localmonitor', label: 'Local Monitor' },
-  { value: 'dtmf', label: 'Send DTMF' },
-  { value: 'addfav', label: 'Add Favorite' },
-  { value: 'delfav', label: 'Delete Favorite' },
-] as const
 
 const parser = new DOMParser()
 
@@ -951,12 +954,12 @@ function buildSnapshot(
   const currentTalker = serverCurrent?.node ? payloadTalkerEntry(serverCurrent) : (fallbackCurrent ? rowTalkerEntry(fallbackCurrent) : null)
   const recentTalkers = serverHistory.length
     // Up to 12 server events: the Talkers panel filters relay echoes and
-    // merges bridge events before showing the newest four (#168).
+    // merges bridge events before showing the newest five (#168).
     ? serverHistory.filter((entry) => entry?.node).map((entry) => payloadTalkerEntry(entry, true)).slice(0, 12)
     : talkerRows
       .filter((row) => row.received && row.received !== 'Never' && row.received !== 'N/A')
       .map(rowTalkerEntry)
-      .slice(0, 4)
+      .slice(0, 5)
 
   return {
     rows: [buildLocalRow(nodeKey, nodeData.remote_nodes), ...detailRows],
@@ -1489,6 +1492,7 @@ export function bridgeModeLabel(mode: string) {
     dmr: 'DMR',
     ysf: 'YSF',
     zello: 'Zello',
+    beacon: 'Beacon',
     p25: 'P25',
     nxdn: 'NXDN',
     m17: 'M17',
@@ -1878,7 +1882,7 @@ export async function fetchBridgeCards(
     const cachedDetailRows = clients[bridgeConfig.id] || []
     const zelloTalkers = bridgeConfig.id === 'zello' ? liveZelloRecentTalkers(bridge.zello) : []
     const detailRows = bridgeConfig.id === 'zello' ? zelloTalkers : cachedDetailRows
-    const detailAvailable = true
+    const detailAvailable = normalizedBridgeMode(bridgeConfig.mode, bridgeConfig.id) !== 'beacon' || entry?.roster_authoritative === true
     const detailKind = String(clientMeta[bridgeConfig.id]?.kind || '')
     const detailTitle = bridgeConfig.id === 'zello' || detailKind === 'recent'
       ? 'Recent Talkers'
@@ -1890,7 +1894,7 @@ export async function fetchBridgeCards(
     const cardType: BridgeCardType = supportedNetCardTypes.includes(bridgeConfig.cardType as BridgeCardType)
       ? bridgeConfig.cardType as BridgeCardType
       : 'standard'
-    const currentDestination = String(control.currentDestination || control.currentTg || '')
+    const currentDestination = String(mode === 'beacon' ? entry?.room_name || '' : control.currentDestination || control.currentTg || '')
     const rawLastTxEpoch = Number(entry?.last_source_epoch || 0)
     const lastTalkerIsFresh = rawLastTxEpoch > 0 && Date.now() / 1000 - rawLastTxEpoch <= BRIDGE_LAST_TALKER_MAX_AGE
     return {
@@ -1916,6 +1920,11 @@ export async function fetchBridgeCards(
       allstarLinked: control.allstarLinked === true,
       manualDisconnect: control.manualDisconnect ?? bridgeConfig.manualDisconnect,
       standardLinkControl: control.standardLinkControl === true,
+      beaconControlReady: entry?.beacon_control_ready === true,
+      beaconHeld: entry?.beacon_held ?? null,
+      beaconModeration: entry?.beacon_moderation ?? null,
+      beaconGainIn: entry?.beacon_gain_in ?? null,
+      beaconGainOut: entry?.beacon_gain_out ?? null,
       detailTitle,
       detailRows: formatBridgeDetailRows(
         detailRows,
@@ -1941,7 +1950,7 @@ export async function fetchBridgeCards(
         .filter((record) => String(record.direction || "").toLowerCase() === "incoming")
         .map((record) => Math.max(0, Number(record.epoch) || 0))
         .filter((epoch) => epoch > 0),
-      // Pick the newest four identified transmissions. Relayed AllStar audio
+      // Pick the newest five identified transmissions. Relayed AllStar audio
       // logs callsign-less "outgoing" events on every bridge, which must not
       // push a digital talker out of the Talkers panel (#168).
       recentTalkers: (Array.isArray(entry?.tx_events) ? entry.tx_events : []).map((record) => ({
@@ -1951,7 +1960,7 @@ export async function fetchBridgeCards(
         duration: Math.max(0, Number(record.duration_seconds) || 0),
       })).filter((record) => Boolean(record.callsign) && record.eventEpoch > 0)
         .sort((left, right) => right.eventEpoch - left.eventEpoch)
-        .slice(0, 4),
+        .slice(0, 5),
       recentRows: formatBridgeRecentRows(entry, mode),
       audioMeter: entry?.audio_meter ? {
         inboundPeak: safeAudioMeterLevel(entry.audio_meter.inboundpeak),
@@ -1978,6 +1987,17 @@ export async function fetchBridgeCards(
     : '--:--:--'
 
   return { activityScope: bridgeActivityScope(config), activityEpoch: latestActivityEpoch, updatedLabel, cards }
+}
+
+export async function controlBeacon(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}): Promise<{message:string; bans?:string[]}> {
+  const response = await fetch(ASR_API + '?action=beacon-control', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: {'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-ASR-Requested-With':'beacon-control'},
+    body: new URLSearchParams({...fields, bridgeId:'beacon', verb}).toString(),
+  })
+  const result = await response.json()
+  if (!response.ok || result.ok !== true) throw new Error(result.error || 'Beacon control failed.')
+  return result
 }
 
 export async function setStandardBridgeLink(bridgeId: string, verb: 'connect' | 'disconnect'): Promise<{ message: string }> {
@@ -2055,7 +2075,7 @@ export async function fetchFastNextModeActivity(signal?: AbortSignal): Promise<R
       callsign: String(raw?.callsign || ''),
       eventEpoch: Math.max(0, Number(raw?.eventEpoch) || 0),
       updatedEpochMs: Number.isSafeInteger(raw?.updatedEpochMs) ? Math.max(0, Number(raw.updatedEpochMs)) : 0,
-      recentTalkers: Array.isArray(raw?.recentTalkers) ? raw.recentTalkers.slice(0, 4).map((talker) => ({
+      recentTalkers: Array.isArray(raw?.recentTalkers) ? raw.recentTalkers.slice(0, 5).map((talker) => ({
         callsign: String(talker.callsign || '').slice(0, 20),
         sourceId: Math.max(0, Number(talker.sourceId) || 0),
         startEpoch: Math.max(0, Number(talker.startEpoch) || 0),

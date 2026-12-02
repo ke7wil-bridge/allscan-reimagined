@@ -1104,7 +1104,7 @@ class TalkerStream:
             })
         self.state.update({
             "eventEpoch": event_epoch,
-            "recentTalkers": recent[:4],
+            "recentTalkers": recent[:5],
             "provenance": str(payload.get("provenance", ""))[:40],
         })
 
@@ -1151,7 +1151,7 @@ class TalkerStream:
                 "eventEpoch": int(state.get("eventEpoch", 0) or 0),
                 "updatedEpochMs": int(time.time() * 1000),
                 "provenance": str(state.get("provenance", ""))[:40],
-                "recentTalkers": list(state.get("recentTalkers", []))[:4],
+                "recentTalkers": list(state.get("recentTalkers", []))[:5],
             }, self.expected_uid)
         except (ControlError, OSError):
             pass
@@ -1239,7 +1239,7 @@ class TalkerStream:
                                 (event_ms - int(current.get("startEpochMs", event_ms))) / 1000
                             ))),
                         })
-                        ended["recentTalkers"] = recent[:4]
+                        ended["recentTalkers"] = recent[:5]
                     ended.update({
                         "active": False, "talker": None, "sourceId": None,
                         "currentInbound": None,

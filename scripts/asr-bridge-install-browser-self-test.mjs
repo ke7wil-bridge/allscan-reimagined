@@ -13,27 +13,26 @@ const controller = match[1]
   .replace(/'<\?php[\s\S]*?\?>'/g, "'ROLLBACK'")
   .replace(/<\?php[\s\S]*?\?>/g, '"N1YKT"')
 
+const beacon = process.argv.includes('--beacon')
+const mode = beacon ? 'beacon' : 'dmr'
 const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
   <input name="settingsSaveCsrf" value="test-csrf">
-  <div data-urf-panel data-urf-bridge-id="urf" data-urf-runtime-name="URF073">
-    <input name="urfModes[]" value="dmr" type="checkbox" checked>
-  </div>
-  <input data-urf-enabled value="1">
   <div data-bridge-setup-panel>
-    <select data-bridge-setup-mode><option value="dmr" selected>DMR</option></select>
-    <select data-bridge-setup-path><option value="urf" selected>URF</option></select>
-    <input data-bridge-setup-id value="urf">
-    <input data-bridge-setup-title value="URF073">
-    <input data-bridge-setup-node value="1001">
+    <select data-bridge-setup-mode><option value="${mode}" selected>${mode.toUpperCase()}</option></select>
+    <select data-bridge-setup-path><option value="standard" selected>Standard Bridge</option></select>
+    <input data-bridge-setup-id value="${mode}">
+    <input data-bridge-setup-title value="${mode.toUpperCase()} Bridge">
+    <input data-bridge-setup-node value="${beacon ? 1006 : 1001}">
     <input data-bridge-setup-callsign value="N1YKT">
-    <input data-bridge-setup-reflector value="URF073">
+    <input data-bridge-setup-reflector value="">
     <input data-bridge-setup-digital-id value="3205161">
     <input data-bridge-setup-destination value="42450">
     <select data-bridge-setup-tgif-auth-mode><option value="secured" selected>Secured</option></select>
     <input data-bridge-setup-tgif-essid value="">
     <input data-bridge-setup-dmr-username value="N1YKT">
     <input data-bridge-setup-tgif-password type="password" value="">
+    <label data-bridge-setup-beacon hidden><input data-bridge-setup-beacon-key type="password" value=""></label>
     <select data-bridge-setup-dmr-network><option value="tgif" selected>TGIF</option></select>
     <input data-bridge-setup-host value="">
     <input data-bridge-setup-port value="">
@@ -47,12 +46,20 @@ const html = `<!doctype html><html><body>
 <pre id="result">RUNNING</pre>
 <script>
 window.__requests = [];
-window.confirm = function() { return true; };
+window.__confirmations = [];
+window.__decline = "";
+window.__beaconSuccess = false;
+window.alert = function() {};
+window.confirm = function(message) { window.__confirmations.push(message); return !window.__decline || !message.includes(window.__decline); };
 window.fetch = function(url, options) {
   var body = new URLSearchParams(options && options.body ? options.body : '');
   var action = body.get('asrAction') || '';
   window.__requests.push({action: action, body: body.toString()});
-  var response = action === 'dmr-plan'
+  var response = action === 'beacon-plan'
+    ? {ok:true, result:{digest:'b'.repeat(64), bridgeNode:1006, iaxPort:4569, runtimePresent:false, asteriskRestartRequired:true, ports:{usrp_rx:34001, usrp_tx:32001}}}
+    : action === 'beacon-install'
+      ? (window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
+    : action === 'dmr-plan'
     ? {ok:true, result:{digest:'a'.repeat(64), bridgeNode:1001, dmrNetworkId:'320516101', ports:{usrp_rx:37920, usrp_tx:37921, dmr:37923, tgif_local:37929, tgif_mmdvm:37930}}}
     : action === 'dmr-install'
       ? {ok:false, error:'simulated privileged helper failure'}
@@ -72,6 +79,58 @@ ${controller}
     var install = document.querySelector('[data-bridge-setup-install]');
     var key = document.querySelector('[data-bridge-setup-tgif-password]');
     var output = document.querySelector('[data-bridge-setup-output]');
+    if (${beacon}) {
+      var beaconKey = document.querySelector('[data-bridge-setup-beacon-key]');
+      beaconKey.value = 'synthetic-browser-fixture';
+      preview.click();
+      await settle();
+      var plan = window.__requests.find(function(item) { return item.action === 'beacon-plan'; });
+      check(plan && !new URLSearchParams(plan.body).has('setupBeaconLinkKey'), 'Beacon preview sent the install-only key.');
+      check(!install.hidden && !install.disabled, 'Beacon preview did not enable Install Bridge.');
+      check(output.textContent.includes('1006') && output.textContent.includes('34001') && output.textContent.includes('4569'), 'Beacon plan details missing.');
+      beaconKey.value = '';
+      install.click();
+      await settle();
+      check(!window.__requests.some(function(item) { return item.action === 'beacon-install'; }), 'Beacon install dispatched without key.');
+      beaconKey.value = 'synthetic-browser-fixture';
+      beaconKey.dispatchEvent(new Event('input', {bubbles:true}));
+      preview.click();
+      await settle();
+      window.__decline = 'Download';
+      install.click();
+      await settle();
+      check(!window.__requests.some(function(item) { return item.action === 'beacon-install'; }), 'Beacon ignored download denial.');
+      window.__decline = 'Restart Asterisk';
+      install.click();
+      await settle();
+      check(!window.__requests.some(function(item) { return item.action === 'beacon-install'; }), 'Beacon ignored restart denial.');
+      window.__decline = '';
+      install.click();
+      await settle();
+      var request = window.__requests.find(function(item) { return item.action === 'beacon-install'; });
+      check(request, 'Beacon install did not dispatch.');
+      var body = new URLSearchParams(request.body);
+      check(body.get('setupBeaconLinkKey') === 'synthetic-browser-fixture' && body.get('setupPlanDigest') === 'b'.repeat(64), 'Beacon install fields missing.');
+      check(body.get('setupBeaconRestartApproved') === '1' && body.get('setupBeaconDownloadApproved') === '1', 'Beacon approvals missing.');
+      check(output.getAttribute('role') === 'alert' && output.textContent.includes('simulated Beacon installation failure'), 'Beacon failure not displayed.');
+      document.querySelector('[data-bridge-setup-cancel]').click();
+      check(beaconKey.value === '', 'Beacon cancel did not clear key.');
+      document.querySelector('[data-bridge-setup-panel]').hidden = false;
+      beaconKey.value = 'synthetic-browser-fixture';
+      window.__beaconSuccess = true;
+      preview.click();
+      await settle();
+      install.click();
+      await settle();
+      check(beaconKey.value === '', 'Successful install retained key.');
+      check(!!output.querySelector('[data-beacon-reload-settings]'), 'Successful install omitted reload control.');
+      check(install.disabled && preview.disabled, 'Successful install left stale provisioning controls enabled.');
+      var staleSubmit = new Event('submit', {bubbles:true,cancelable:true});
+      check(!document.querySelector('form').dispatchEvent(staleSubmit), 'Stale Settings form was not blocked after successful install.');
+
+      document.getElementById('result').textContent = 'PASS';
+      return;
+    }
     preview.click();
     await settle();
     check(window.__requests.some(function(item) { return item.action === 'dmr-plan'; }), 'Check Setup did not dispatch dmr-plan.');
@@ -106,7 +165,7 @@ try {
   if (run.status !== 0) throw new Error(run.stderr.trim() || `Chrome exited ${run.status}`)
   const result = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/)?.[1] || 'missing result'
   if (result !== 'PASS') throw new Error(result)
-  console.log('URF Install Bridge browser self-test: PASS')
+  console.log(beacon ? 'Beacon Install Bridge browser self-test: PASS' : 'Standard DMR Install Bridge browser self-test: PASS')
 } finally {
   await rm(temporary, { recursive: true, force: true })
 }
