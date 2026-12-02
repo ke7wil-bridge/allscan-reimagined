@@ -2,6 +2,7 @@
 """Restricted local vendor command adapter. No raw vendor output is public."""
 from __future__ import annotations
 import json
+import grp
 import math
 import os
 import re
@@ -20,11 +21,20 @@ SOCKET = Path("/run/beacon-link/control.sock")
 class ControlError(RuntimeError):
     pass
 
-def secure_json(path: Path) -> dict:
+def secure_json(path: Path, *, settings_config: bool = False) -> dict:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022 or st.st_nlink != 1:
+        # Canonical ASR Settings config is root:web-group 0664; live
+        # runtime status and the installation record remain root-only writable.
+        allowed_group = False
+        if settings_config and st.st_mode & 0o020:
+            try:
+                allowed_group = grp.getgrgid(st.st_gid).gr_name in ("www-data", "apache", "http")
+            except KeyError:
+                pass
+        forbidden = 0o002 if allowed_group else 0o022
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & forbidden or st.st_nlink != 1:
             raise ControlError("Untrusted Beacon configuration or status.")
         raw = f.read(2 * 1024 * 1024 + 1)
         if len(raw) > 2 * 1024 * 1024:
@@ -90,7 +100,7 @@ def control(request: dict, *, config: dict | None = None,
             caller: Callable[[list[str]],dict] = vendor_call,
             clock: Callable[[],float] = time.time,
             sleeper: Callable[[float],None] = time.sleep) -> dict:
-    config = secure_json(CONFIG) if config is None else config
+    config = secure_json(CONFIG, settings_config=True) if config is None else config
     args = command_args(request,config)
     before = status_reader()
     if not valid_status(config,before,clock()):

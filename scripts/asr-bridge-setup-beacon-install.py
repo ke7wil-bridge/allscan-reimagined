@@ -16,7 +16,6 @@ import stat
 import subprocess
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
@@ -51,7 +50,7 @@ class InstallError(RuntimeError):
 
 
 def fetch_runtime() -> bytes:
-    arch = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "armv6", "armv6l": "armv6"}.get(platform.machine())
+    arch = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "armv6", "armv6l": "armv6", "armv8l": "armv6", "amd64": "amd64", "arm64": "arm64"}.get(platform.machine())
     if not arch:
         raise InstallError("unsupported Beacon runtime architecture")
     name = "beacon-link-" + arch
@@ -59,11 +58,18 @@ def fetch_runtime() -> bytes:
     def fetch(filename: str, maximum: int) -> bytes:
         url = BASE + filename
         try:
-            with urllib.request.urlopen(url, timeout=30) as response:
-                if response.geturl() != url:
-                    raise InstallError("unexpected vendor download redirect")
-                data = response.read(maximum + 1)
-        except Exception as exc:
+            # Use the same supported HTTPS client as the vendor installer.
+            # No redirect, no credentials, and a bounded temporary download.
+            with tempfile.TemporaryDirectory(prefix="asr-beacon-fetch-") as td:
+                target = Path(td) / "download"
+                result = subprocess.run(
+                    ["/usr/bin/curl", "-fsS", "--proto", "=https", "--max-time", "60",
+                     "--max-filesize", str(maximum), "-o", str(target), url],
+                    capture_output=True, timeout=65, check=False)
+                if result.returncode or not target.is_file() or target.stat().st_size > maximum:
+                    raise InstallError("Beacon vendor download failed")
+                data = target.read_bytes()
+        except (OSError, subprocess.SubprocessError) as exc:
             raise InstallError("Beacon vendor download failed") from exc
         if not data or len(data) > maximum:
             raise InstallError("invalid Beacon vendor download size")
