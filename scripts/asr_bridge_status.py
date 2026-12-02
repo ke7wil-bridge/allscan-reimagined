@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import calendar
 import configparser
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -25,6 +26,8 @@ STANDARD_RUN_DIR = Path("/run/allscan-reimagined-standard-bridge-status")
 STANDARD_STATUS_PATH = STANDARD_RUN_DIR / "bridge-live.json"
 HOST_DMR_ACTIVITY_PATH = Path("/run/allscan-reimagined-bridge-control/standard-dmr-activity.json")
 HOST_DMR_ACTIVITY_LIMIT = 256
+BEACON_STATUS_PATH = Path("/run/beacon-link/status.json")
+BEACON_HEARTBEAT_MAX_AGE = 5
 CONTAINER_SERVICE_STATUS = Path("/usr/local/sbin/allscan-reimagined-service-status")
 HOST_CLIENT_ROSTER_DIR = Path("/run/allscan-reimagined-bridge-clients-host")
 MANAGED_CLIENT_ROSTER_PATH = Path("/var/www/html/asr/asr-connected-clients.json")
@@ -1347,6 +1350,106 @@ def public_entry(bridge: dict[str, Any], state: dict[str, Any], units: list[str]
     }
 
 
+def beacon_epoch(value: object) -> int:
+    """Convert vendor UTC timestamps (including nanoseconds), not local time."""
+    if not isinstance(value, str) or not value.endswith("Z"):
+        return 0
+    try:
+        return max(0, int(datetime.fromisoformat(value[:-1] + "+00:00").timestamp()))
+    except (ValueError, OverflowError, OSError):
+        return 0
+
+
+def configured_beacon_bridge(config: dict[str, Any]) -> dict[str, Any] | None:
+    """The vendor runtime exposes one local room/transport per host."""
+    rows = config.get("bridges")
+    if not isinstance(rows, list):
+        return None
+    cards = [r for r in rows if isinstance(r, dict)]
+    candidates = [r for r in cards if str(r.get("mode", "")).lower() == "beacon"]
+    if len(candidates) != 1:
+        return None
+    card = candidates[0]
+    node, bridge_id = str(card.get("node", "")), str(card.get("id", ""))
+    if (card.get("cardType", "standard") != "standard"
+            or not NODE_RE.fullmatch(node) or node == str(config.get("node", ""))
+            or not BRIDGE_ID_RE.fullmatch(bridge_id)
+            or any(r is not card and (str(r.get("id", "")) == bridge_id
+                                     or str(r.get("node", "")) == node) for r in cards)):
+        return None
+    return card
+
+
+def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
+                        transport: bool | None, payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Translate schema 1 into a bounded ASR status entry without exposing raw data."""
+    def obj(value: object) -> dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
+    def identity(value: object) -> str:
+        return clean_caller(value, 32).upper() if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9/ -]{1,32}", value) and re.search(r"[A-Za-z]", value) else ""
+
+    def fresh(value: object, age: int = BEACON_HEARTBEAT_MAX_AGE) -> bool:
+        stamp = beacon_epoch(value)
+        return stamp > 0 and -2 <= now - stamp <= age
+
+    state = initial_activity_state()
+    data = obj(payload)
+    runtime = obj(data.get("runtime"))
+    remote = obj(data.get("bridge"))
+    known = (type(data.get("schema")) is int and data["schema"] == 1
+             and fresh(data.get("heartbeat"))
+             and runtime.get("name") == "beacon-link"
+             and remote.get("kind") == "allstar"
+             and str(remote.get("target", "")) == local_node)
+    running = runtime.get("running") is True if known else None
+    linked = remote.get("connected") if known and running and isinstance(remote.get("connected"), bool) else False if known and not running else None
+    online = False if not known or running is False or linked is False or transport is False else True if linked is True and transport is True else None
+    state.update({"online": online, "linked": linked, "link_protocol": "Beacon"})
+    tx = obj(data.get("transmission"))
+    if online is True and tx.get("active") is True:
+        direction = tx.get("direction")
+        started = beacon_epoch(obj(tx.get("current")).get("started_at") or tx.get("started_at"))
+        if direction in ("beacon_to_link", "link_to_beacon") and (not started or 0 <= now - started <= ACTIVE_STATE_MAX_AGE_SECONDS):
+            source = direction == "beacon_to_link"
+            state.update({"role": "source" if source else "relay",
+                          "current_user": identity(tx.get("talker")) if source else "",
+                          "active_start_epoch": started, "activity_epoch": started})
+    if known and running:
+        talkers = data.get("talkers")
+        candidates = []
+        for row in talkers if isinstance(talkers, list) else []:
+            row = obj(row)
+            call = identity(row.get("talker"))
+            stamp = beacon_epoch(row.get("last_at"))
+            if row.get("direction") == "beacon_to_link" and call and fresh(row.get("last_at"), BRIDGE_RECENT_MAX_AGE_SECONDS):
+                candidates.append((stamp, call))
+        if candidates:
+            stamp, call = max(candidates)
+            state.update({"last_user": call, "last_source_user": call, "last_source_epoch": stamp})
+    entry = public_entry(bridge, state)
+    participants = obj(data.get("participants"))
+    roster = []
+    authoritative = known and running is True and linked is True and participants.get("authoritative") is True and fresh(participants.get("checked_at"), CLIENT_ROSTER_MAX_AGE_SECONDS)
+    rows = participants.get("list")
+    if authoritative and isinstance(rows, list):
+        for row in rows:
+            row = obj(row)
+            call = identity(row.get("callsign"))
+            if row.get("type") != "user" or row.get("this_bridge") is True or not call:
+                continue
+            joined = beacon_epoch(row.get("joined_at"))
+            roster.append({"callsign": call, "joined_epoch": joined if 0 < joined <= now else None})
+    else:
+        authoritative = False
+    entry.update({"transport_linked": transport, "runtime_running": running,
+                  "room_name": clean_caller(obj(remote.get("room")).get("name"), 80) if known else "",
+                  "roster_authoritative": authoritative,
+                  "participant_count": len(roster) if authoritative else None,
+                  "beacon_participants": roster})
+    return entry
+
+
 def standard_live_payload(
     config: dict[str, Any],
     states: dict[str, dict[str, Any]],
@@ -1554,6 +1657,15 @@ def standard_live_payload(
         states.pop(bridge_id, None)
     for bridge_id in set(health_cache) - valid_ids:
         health_cache.pop(bridge_id, None)
+    beacon = configured_beacon_bridge(config)
+    if beacon is not None:
+        local_node = str(config.get("node", ""))
+        node = str(beacon["node"])
+        evidence = astapi_bridge_evidence(local_node, {node}, now, cache_dir)
+        entries[str(beacon["id"])] = beacon_status_entry(
+            beacon, local_node, now, evidence["connected"].get(node),
+            _safe_json(BEACON_STATUS_PATH, required_uid=0),
+        )
     return {"updated_epoch": now, "bridges": entries}
 
 
