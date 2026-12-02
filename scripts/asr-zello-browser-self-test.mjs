@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+// Execute each real Settings controller in Chrome with synthetic API responses.
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+const root = resolve(import.meta.dirname, '..')
+const temp = await mkdtemp(join(tmpdir(), 'asr-zello-browser-'))
+try {
+  for (const version of ['1.02','1.03','1.04','1.05','1.06']) {
+    const source = await readFile(join(root,'compat/allscan-v'+version,'asr-settings/settings-controller.php'),'utf8')
+    const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
+    if (!match) throw new Error('Missing controller '+version)
+    const controller=match[1].replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"')
+    const html=`<!doctype html><html><body>
+<form class="asr-reimagined-settings-form" data-max-bridges="16">
+<input name="settingsSaveCsrf" value="fixture-csrf">
+<div data-bridge-setup-panel>
+<select data-bridge-setup-mode><option value="zello" selected>Zello</option></select>
+<select data-bridge-setup-path><option value="standard" selected>Standard</option></select>
+<input data-bridge-setup-id value="zello">
+<input data-bridge-setup-title value="Zello">
+<input data-bridge-setup-node value="">
+<input data-bridge-setup-zello-username value="fixture">
+<input data-bridge-setup-zello-channel value="fixture">
+<input data-bridge-setup-zello-issuer value="fixture">
+<input data-bridge-setup-zello-ws-endpoint value="wss://zello.io/ws">
+<input type="password" data-bridge-setup-zello-password value="">
+<textarea data-bridge-setup-zello-private-key></textarea>
+<button type="button" data-bridge-setup-preview>Check Setup</button>
+<button type="button" data-bridge-setup-install disabled hidden>Install Bridge</button>
+<button type="button" data-bridge-setup-cancel>Cancel</button>
+<div data-bridge-setup-output hidden></div></div></form>
+<pre id="result">RUNNING</pre>
+<script>
+window.confirm=()=>true;
+let requests=[], rejectInstall=true, blocked=false;
+window.fetch=(url,options)=>{
+ const body=new URLSearchParams(options.body), action=body.get('asrAction');
+ requests.push({action,body});
+ const result=action==='zello-plan'
+   ? {ok:true,result:{digest:'a'.repeat(64),bridgeNode:1001,activationBlocked:blocked,runtime:{contract:'external-isolated-v1',source:'local fixture',version:'fixture',path:'local',dependencies:['Docker','nftables']},ports:{usrp_rx:63620,usrp_tx:63621}}}
+   : rejectInstall ? {ok:false,error:'Isolated Zello setup failed. auth_not_authorized'}
+   : {ok:true,result:{bridgeNode:1001,provisioningVerified:true,liveAudioVerified:false}};
+ return Promise.resolve({ok:result.ok,json:()=>Promise.resolve(result)});
+};
+${controller}
+</script><script>
+(async()=>{
+ const find=s=>document.querySelector('[data-bridge-setup-'+s+']');
+ const preview=find('preview'), install=find('install'), output=find('output'), password=find('zello-password'), key=find('zello-private-key'), channel=find('zello-channel');
+ const settle=()=>new Promise(r=>setTimeout(r,50));
+ const check=(v,msg)=>{if(!v)throw Error(msg)};
+ try{
+   password.value='synthetic-password'; key.value='synthetic-key';
+   preview.click(); await settle();
+   check(requests.at(-1).action==='zello-plan','preview action');
+   check(!requests.at(-1).body.has('setupZelloPassword')&&!requests.at(-1).body.has('setupZelloPrivateKey'),'preview leaked install-only fields');
+   check(!install.disabled&&!install.hidden,'valid local image plan did not enable install');
+   check(output.textContent.includes('Locally supplied isolated Zello images')&&output.textContent.includes('nftables'),'missing prerequisites');
+   channel.value='new fixture'; channel.dispatchEvent(new Event('input',{bubbles:true}));
+   check(install.disabled,'changed channel did not invalidate plan');
+   preview.click(); await settle();
+   password.dispatchEvent(new Event('input',{bubbles:true})); key.dispatchEvent(new Event('input',{bubbles:true}));
+   check(!install.disabled,'install-only input invalidated plan');
+   install.click(); await settle();
+   const request=requests.at(-1);
+   check(request.action==='zello-install'&&request.body.get('setupPlanDigest')==='a'.repeat(64),'missing install digest');
+   check(request.body.get('setupZelloPassword')==='synthetic-password'&&request.body.get('setupZelloPrivateKey')==='synthetic-key','incorrect install-only fields');
+   check(output.getAttribute('role')==='alert'&&output.textContent.includes('auth_not_authorized'),'failure not shown');
+   rejectInstall=false; install.click(); await settle();
+   check(output.textContent.includes('committed successfully')&&output.textContent.includes('still pending'),'missing provisioning-only qualification');
+   check(!password.value&&!key.value,'successful setup did not clear fields');
+   blocked=true; preview.click(); await settle();
+   check(install.disabled&&output.textContent.includes('Installation is disabled'),'blocked plan enabled installation');
+   document.getElementById('result').textContent='PASS';
+ }catch(e){document.getElementById('result').textContent='FAIL: '+e.message;}
+})();
+</script></body></html>`
+    const fixture=join(temp,'fixture.html')
+    await writeFile(fixture,html,{mode:0o600})
+    const run=spawnSync(process.env.ASR_CHROME_BIN || '/usr/bin/google-chrome',['--headless=new','--no-sandbox','--disable-gpu','--disable-network','--user-data-dir='+join(temp,'profile-'+version),'--virtual-time-budget=2500','--dump-dom','file://'+fixture],{encoding:'utf8',timeout:45000})
+    if(run.error)throw run.error
+    const result=run.stdout?.match(/<pre id="result">([^<]+)<\/pre>/)?.[1]
+    if(run.status!==0||result!=='PASS')throw Error(version+': '+(result||'browser failed'))
+    console.log('Zello Settings Chrome flow '+version+': PASS (synthetic backend)')
+  }
+} finally {await rm(temp,{recursive:true,force:true})}
