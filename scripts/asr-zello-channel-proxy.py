@@ -157,6 +157,21 @@ class Diagnostics:
             Path(name).unlink(missing_ok=True)
 
 
+def auth_failure_phase(message):
+    # Zello Channel API logon response error codes. Never reflect arbitrary
+    # response text, tokens, usernames or fields into diagnostics.
+    error = message.get("error")
+    known = {
+        "not authorized": "auth_not_authorized",
+        "not enough params": "auth_missing_parameters",
+        "internal server error": "auth_server_error",
+        "channels limit exceeded": "auth_channel_limit",
+    }
+    if isinstance(error, str) and error:
+        return known.get(error, "auth_unknown_error")
+    return "auth_unexpected_response"
+
+
 async def relay_session(local, remote, channel, policy, *, tick=0.25,
                         clock=time.monotonic, diagnostic=None):
     """Relay WS messages with timer-driven moderation and authenticated liveness.
@@ -275,7 +290,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                                       and not msg.get("command"))
                     allowed = adapter.server_control(msg)
                     if matching_logon:
-                        auth_result = "awaiting_channel" if adapter.authenticated else "auth_rejected"
+                        auth_result = "awaiting_channel" if adapter.authenticated else auth_failure_phase(msg)
                     if allowed:
                         await asyncio.wait_for(local.send(kind, data), 5)
                     report()

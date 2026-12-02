@@ -195,6 +195,12 @@ async def exercise(root):
     # Policy files remain untouched by the read-only adapter.
     assert kicks.read_text() == "invalid JSON"
 
+    assert m["auth_failure_phase"]({"error":"not authorized"}) == "auth_not_authorized"
+    assert m["auth_failure_phase"]({"error":"not enough params"}) == "auth_missing_parameters"
+    assert m["auth_failure_phase"]({"error":"internal server error"}) == "auth_server_error"
+    assert m["auth_failure_phase"]({"error":"channels limit exceeded"}) == "auth_channel_limit"
+    assert m["auth_failure_phase"]({"success":1}) == "auth_unexpected_response"
+    assert m["auth_failure_phase"]({"error":{"unexpected":"payload"}}) == "auth_unexpected_response"
     # Rejected authentication remains a fixed diagnostic; no server error
     # body or request fields may leak through the published diagnostic.
     kicks.unlink()
@@ -207,7 +213,7 @@ async def exercise(root):
     assert (await local.next())[1]["error"] == "synthetic-server-error"
     local.incoming.put_nowait(("close", None))
     await asyncio.wait_for(task, 1)
-    assert reports[-1]["phase"] == "auth_rejected"
+    assert reports[-1]["phase"] == "auth_unknown_error"
     assert not reports[-1]["channelReady"]
     assert "synthetic" not in json.dumps(reports)
 

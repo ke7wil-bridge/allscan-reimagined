@@ -18,6 +18,8 @@ import time
 
 PHASES = frozenset(("awaiting_client","connecting_upstream","upstream_connect_failed",
                     "awaiting_logon","invalid_logon","awaiting_auth_response","auth_rejected",
+                  "auth_not_authorized","auth_missing_parameters","auth_server_error",
+                  "auth_channel_limit","auth_unknown_error","auth_unexpected_response",
                     "awaiting_channel","policy_invalid","ready","disconnected","relay_failed"))
 
 
