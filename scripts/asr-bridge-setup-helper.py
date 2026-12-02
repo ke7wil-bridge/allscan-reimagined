@@ -31,6 +31,7 @@ DYNAMIC_DMR_INSTALL_PATH = HERE / "asr-bridge-setup-dmr-install.py"
 DIGITAL_STAGE_ROOT = Path("/var/cache/allscan-reimagined/bridge-runtime")
 DMR_RUNTIME_BASE = "/opt/allscan-reimagined-bridges"
 BEACON_PLAN_PATH = HERE / "asr-bridge-setup-beacon.py"
+BEACON_INSTALL_PATH = HERE / "asr-bridge-setup-beacon-install.py"
 ZELLO_PLAN_PATH = HERE / "asr-bridge-setup-zello.py"
 ZELLO_INSTALL_PATH = HERE / "asr-bridge-setup-zello-install.py"
 def provisioning_config_path(logical: str) -> Path:
@@ -877,7 +878,7 @@ def parser() -> argparse.ArgumentParser:
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
         "ysf-plan", "ysf-install", "dmr-plan", "dmr-install",
         "dmr-diagnose",
-        "zello-plan", "zello-install", "beacon-plan",
+        "zello-plan", "zello-install", "beacon-plan", "beacon-install",
         "net-bridge-plan", "net-bridge-install",
         "net-bridge-reset",
         "dmr-security-update",
@@ -922,6 +923,10 @@ def main() -> int:
                     planner = load_module("asr_setup_beacon_plan", BEACON_PLAN_PATH)
                     result = planner.plan(Path("/"), payload)
                     append_audit({"action": "beacon-plan", "bridgeId": "beacon", "result": "ok"})
+                elif args.command == "beacon-install":
+                    installer = load_module("asr_setup_beacon_install", BEACON_INSTALL_PATH)
+                    result = installer.install(Path("/"), payload, manage_services=True)
+                    append_audit({"action": "beacon-install", "bridgeId": "beacon", "result": "ok"})
                 elif args.command in ("zello-plan", "zello-install"):
                     result = zello_command(payload, args.command == "zello-install")
                 else:
