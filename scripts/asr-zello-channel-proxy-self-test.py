@@ -255,6 +255,39 @@ async def exercise(root):
     assert not reports[-1]["channelReady"]
     assert "synthetic" not in json.dumps(reports)
 
+    # Idle upstream remains verified over multiple liveness windows.
+    # Local runtime pings are not upstream evidence; mismatched pongs do
+    # not satisfy a challenge, and missing replies force a clean reconnect.
+    local, remote = Peer(), Peer()
+    reports.clear()
+    ticks = [0.0]
+    task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01,
+                                    clock=lambda: ticks[0], diagnostic=report))
+    local.text(command="logon", seq=7, channels=["Test"])
+    assert (await remote.next())[1]["seq"] == 7
+    remote.text(seq=7, success=True)
+    assert (await local.next())[1]["success"]
+    remote.text(command="on_channel_status", channel="Test", status="online")
+    assert (await local.next())[1]["status"] == "online"
+    for when in (20, 40, 60, 80, 100, 120):
+        ticks[0] = when
+        kind, nonce = await remote.next()
+        assert kind == "ping" and len(nonce) == 16
+        remote.incoming.put_nowait(("pong", nonce))
+        await asyncio.sleep(.03)
+        assert reports[-1]["channelReady"]
+    ticks[0] = 140
+    kind, nonce = await remote.next()
+    assert kind == "ping"
+    remote.incoming.put_nowait(("pong", b"wrong"))
+    local.incoming.put_nowait(("ping", b"local"))
+    assert await local.next() == ("pong", b"local")
+    ticks[0] = 151
+    await asyncio.wait_for(task, 1)
+    assert reports[-1]["endPhase"] == "upstream_pong_timeout"
+    assert not reports[-1]["channelReady"]
+    assert local.closed and remote.closed
+
     # Client cannot switch to an unconfigured channel.
     local, remote = Peer(), Peer()
     task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01))

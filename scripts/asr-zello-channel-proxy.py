@@ -226,6 +226,11 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
     auth_result = "awaiting_logon"
     channel_phase = "awaiting_channel"
     end_phase = None
+    # The runtime pings its local socket, not the remote TLS socket.
+    # Maintain independently verified upstream liveness even in a quiet room.
+    next_ping = start + 20
+    pending_ping = None
+    pong_deadline = None
     last_report = -1.0
     last_signature = None
     session_id = uuid.uuid4().hex
@@ -272,8 +277,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
         while True:
             kind, data = await local.receive()
             if kind == "close":
-                if not ever_ready:
-                    end_phase = "local_closed_before_ready"
+                end_phase = "local_closed_after_ready" if ever_ready else "local_closed_before_ready"
                 return
             if kind == "ping":
                 await send(local, down, "pong", data)
@@ -312,18 +316,23 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
 
     async def remote_loop():
         nonlocal ever_ready, auth_result, channel_phase, end_phase
+        nonlocal pending_ping, pong_deadline
         while True:
             kind, data = await remote.receive()
             if kind == "close" or (ever_ready and not adapter.ready()):
-                if kind == "close" and not ever_ready:
-                    end_phase = "upstream_closed_before_ready"
+                if kind == "close":
+                    end_phase = "upstream_closed_after_ready" if ever_ready else "upstream_closed_before_ready"
+                else:
+                    end_phase = "upstream_liveness_expired"
                 return
             if kind == "ping":
                 adapter.heartbeat()
                 await send(remote, up, "pong", data)
                 continue
             if kind == "pong":
-                adapter.heartbeat()
+                if pending_ping is not None and data == pending_ping:
+                    adapter.heartbeat()
+                    pending_ping = pong_deadline = None
                 continue
             async with down:
                 if kind == "text":
@@ -356,9 +365,18 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                     return
 
     async def watchdog():
-        nonlocal end_phase
+        nonlocal end_phase, next_ping, pending_ping, pong_deadline
         while True:
             await asyncio.sleep(tick)
+            now = clock()
+            if pending_ping is not None and now >= pong_deadline:
+                end_phase = "upstream_pong_timeout"
+                return
+            if pending_ping is None and now >= next_ping:
+                pending_ping = os.urandom(16)
+                pong_deadline = now + 10
+                next_ping = now + 20
+                await send(remote, up, "ping", pending_ping)
             policy.refresh()
             async with down:
                 await stops(adapter.revoke())
@@ -366,6 +384,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                 if not policy.valid:
                     return
                 if ever_ready and not adapter.ready():
+                    end_phase = "upstream_liveness_expired"
                     return
                 if not ever_ready and clock() - start > 45:
                     end_phase = "channel_wait_timeout"
