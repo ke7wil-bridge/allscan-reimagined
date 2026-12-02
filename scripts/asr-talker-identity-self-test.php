@@ -244,3 +244,23 @@ check(asr_dmr_talker_locations(['role'=>'relay','current_user'=>'KO6LUZ'], $astd
 unlink($astdb);
 
 echo "PASS: persisted bridge talker identity\n";
+
+// Beacon's room/transport label was previously latched as a station.
+$beaconConfig = ['bridges'=>[['id'=>'beacon','mode'=>'beacon','node'=>'1006','title'=>'Beacon','friendlyName'=>'Beacon Netoholics Room Bridge']]];
+$beaconEntry = ['node'=>'1006','active'=>true,'role'=>'relay','current_user'=>'N0BAD', 'tx_events'=>[
+    ['callsign'=>'BEACON NETOHOLICS ROOM BRIDGE','identity_available'=>true,'direction'=>'incoming','source_protocol'=>'BEACON','start_epoch'=>100,'epoch'=>104],
+    ['callsign'=>'N0BAD','identity_available'=>true,'direction'=>'outgoing','source_protocol'=>'BEACON','start_epoch'=>100,'epoch'=>104],
+    ['callsign'=>'N0BAD','identity_available'=>false,'direction'=>'incoming','source_protocol'=>'BEACON','start_epoch'=>100,'epoch'=>104],
+    ['callsign'=>'KN4EWT','identity_available'=>true,'direction'=>'incoming','source_protocol'=>'BEACON','start_epoch'=>100,'epoch'=>104],
+]];
+$beaconEvidence = asrBridgeTalkerEvidenceFromPayloads($beaconConfig, [['bridges'=>['beacon'=>$beaconEntry]]]);
+check(count($beaconEvidence['transmissions']) === 1, 'Beacon accepted relay/room/unverified evidence');
+$beaconRow = ['node'=>'1006','info'=>'BEACON NETOHOLICS ROOM BRIDGE','source'=>'BEACON','started_epoch'=>101,'event_epoch'=>104];
+$repaired = asrEnrichBridgeTalker($beaconRow, [], '/dev/null', $beaconEvidence);
+check($repaired['info'] === 'KN4EWT' && $repaired['source'] === 'BEACON', 'Beacon room label was not repaired from matching incoming event');
+check(asrEnrichBridgeTalker($beaconRow, [], '/dev/null', ['nodes'=>$beaconEvidence['nodes']]) === null, 'unverified Beacon room label leaked into talkers');
+$beaconEntry['role']='source'; $beaconEntry['current_user']='N0QA/7'; $beaconEntry['active_start_epoch']=200;
+$beaconEvidence=asrBridgeTalkerEvidenceFromPayloads($beaconConfig,[['bridges'=>['beacon'=>$beaconEntry]]]);
+$live=asrEnrichBridgeTalker(['node'=>'1006','info'=>'Beacon Netoholics Room Bridge','source'=>'AllStar','started_epoch'=>200], [], '/dev/null', $beaconEvidence);
+check($live['info']==='N0QA/7', 'Beacon incoming current callsign lost');
+echo "Beacon authoritative identity cases PASS\n";
