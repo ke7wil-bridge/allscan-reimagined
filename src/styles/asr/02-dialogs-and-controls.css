@@ -76,18 +76,23 @@
   width: 13px;
   height: 13px;
   margin: 0;
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  border: 1px solid var(--theme-border-strong, #8395a0);
   border-radius: 2px;
-  background: #ffffff;
+  background: var(--theme-control, #1c1c1e);
   position: relative;
+}
+
+.allscan-checkbox:checked {
+  background: var(--theme-accent, #55c7ff);
+  border-color: var(--theme-accent, #55c7ff);
 }
 
 .allscan-checkbox:checked::after {
   content: "";
   position: absolute;
   inset: 1px 3px 2px 3px;
-  border-right: 2px solid #111111;
-  border-bottom: 2px solid #111111;
+  border-right: 2px solid var(--theme-check-mark, #111111);
+  border-bottom: 2px solid var(--theme-check-mark, #111111);
   transform: rotate(45deg);
 }
 
@@ -1018,4 +1023,19 @@ html[data-asr-theme] .allscan-favorites-table tbody td {
 
 html[data-asr-theme] .allscan-favorites-table tbody td a {
   color: inherit;
+}
+
+/* Theme-aware checkmarks and desktop active sort cues; no geometry changes. */
+html[data-asr-theme][data-asr-mode="light"] { --theme-check-mark: #ffffff; }
+html[data-asr-theme] .allscan-checkbox:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
+html[data-asr-theme] .allscan-checkbox:disabled { opacity: .55; }
+@media (min-width: 851px) {
+  html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active { color: var(--theme-accent) !important; }
+  html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active .allscan-sort-badge {
+    color: var(--theme-check-mark, #111111) !important;
+    background: var(--theme-accent) !important;
+    border-color: var(--theme-accent) !important;
+    filter: none;
+  }
+  html[data-asr-theme] :is(.allscan-connection-sort-button,.allscan-favorites-sort-button).is-active .allscan-sort-icon { stroke: currentColor !important; }
 }
