@@ -48,6 +48,8 @@ const html = `<!doctype html><html><body>
 window.__requests = [];
 window.__confirmations = [];
 window.__decline = "";
+window.__beaconSuccess = false;
+window.alert = function() {};
 window.confirm = function(message) { window.__confirmations.push(message); return !window.__decline || !message.includes(window.__decline); };
 window.fetch = function(url, options) {
   var body = new URLSearchParams(options && options.body ? options.body : '');
@@ -56,7 +58,7 @@ window.fetch = function(url, options) {
   var response = action === 'beacon-plan'
     ? {ok:true, result:{digest:'b'.repeat(64), bridgeNode:1006, iaxPort:4569, runtimePresent:false, asteriskRestartRequired:true, ports:{usrp_rx:34001, usrp_tx:32001}}}
     : action === 'beacon-install'
-      ? {ok:false, error:'simulated Beacon installation failure'}
+      ? (window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
     : action === 'dmr-plan'
     ? {ok:true, result:{digest:'a'.repeat(64), bridgeNode:1001, dmrNetworkId:'320516101', ports:{usrp_rx:37920, usrp_tx:37921, dmr:37923, tgif_local:37929, tgif_mmdvm:37930}}}
     : action === 'dmr-install'
@@ -113,6 +115,19 @@ ${controller}
       check(output.getAttribute('role') === 'alert' && output.textContent.includes('simulated Beacon installation failure'), 'Beacon failure not displayed.');
       document.querySelector('[data-bridge-setup-cancel]').click();
       check(beaconKey.value === '', 'Beacon cancel did not clear key.');
+      document.querySelector('[data-bridge-setup-panel]').hidden = false;
+      beaconKey.value = 'synthetic-browser-fixture';
+      window.__beaconSuccess = true;
+      preview.click();
+      await settle();
+      install.click();
+      await settle();
+      check(beaconKey.value === '', 'Successful install retained key.');
+      check(!!output.querySelector('[data-beacon-reload-settings]'), 'Successful install omitted reload control.');
+      check(install.disabled && preview.disabled, 'Successful install left stale provisioning controls enabled.');
+      var staleSubmit = new Event('submit', {bubbles:true,cancelable:true});
+      check(!document.querySelector('form').dispatchEvent(staleSubmit), 'Stale Settings form was not blocked after successful install.');
+
       document.getElementById('result').textContent = 'PASS';
       return;
     }

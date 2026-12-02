@@ -1578,7 +1578,7 @@ function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges,
 		if(count($matches) !== 1 || ($matches[0]['mode'] ?? '') !== 'beacon'
 			|| (string)($matches[0]['node'] ?? '') !== (string)$existing['beacon']['node']
 			|| ($matches[0]['cardType'] ?? 'standard') !== 'standard') {
-			$error = 'Beacon removal or transport changes require its dedicated lifecycle controls.';
+			$error = 'Beacon removal or transport changes require its dedicated lifecycle controls. If you just installed Beacon, reload Settings before saving.';
 			return false;
 		}
 	}
@@ -3335,6 +3335,13 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var setupTgifAuthMode = setupFields.setupTgifAuthMode;
 	var setupPlanDigest = '';
 	var beaconPreview = null;
+	var beaconSettingsReloadRequired = false;
+	if(form) form.addEventListener('submit', function(event) {
+		if(!beaconSettingsReloadRequired) return;
+		event.preventDefault();
+		window.alert('Beacon is already installed. Reload Settings before saving bridge changes.');
+	});
+
 	var beaconRestartApproved = false;
 	var beaconDownloadApproved = false;
 	var setupLastRequestId = '';
@@ -4374,7 +4381,20 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
 			if(mode === 'dmr' && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
-			if(mode === 'beacon') { setupPlanDigest = ''; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; }
+			if(mode === 'beacon') {
+				setupPlanDigest = '';
+				beaconSettingsReloadRequired = true;
+				if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
+				if(setupInstall) setupInstall.disabled = true;
+				if(setupPreview) setupPreview.disabled = true;
+				var reload = document.createElement('button');
+				reload.type = 'button';
+				reload.dataset.beaconReloadSettings = '1';
+				reload.textContent = 'Reload Settings';
+				reload.addEventListener('click', function() { window.location.reload(); });
+				setupOutput.appendChild(document.createElement('br'));
+				setupOutput.appendChild(reload);
+			}
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
 		}).catch(function(error) {
 			if(mode !== 'dmr') { renderBridgeSetupError(error, label + ' installation failed and was rolled back.'); return; }
