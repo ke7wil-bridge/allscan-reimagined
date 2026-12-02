@@ -67,3 +67,44 @@ with tempfile.TemporaryDirectory() as tmp:
     assert again["adoptExisting"] and (root/p.VENDOR_CONFIG.lstrip("/")).read_bytes()==prior
     assert again["changedFiles"]==0
 print("Beacon transaction: restart/download consent, stale plan, all seven rollback points, secure config, idempotent adoption PASS")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    init(root)
+    m.install(root,request(root),runtime_source=fake)
+    preview=m.lifecycle(root,{"operation":"preview"})
+    assert preview["runtimeOwned"] and preview["updateAvailable"]
+    update={"operation":"update","planDigest":preview["digest"],"vendorDownloadApproved":True}
+    newer=lambda:b"\x7fELF updated fixture"
+    reject(lambda:m.lifecycle(root,dict(update,vendorDownloadApproved=False),runtime_source=newer))
+    reject(lambda:m.lifecycle(root,update,runtime_source=newer,fail_after=1))
+    assert (root/p.RUNTIME.lstrip("/")).read_bytes()==fake()
+    assert m.lifecycle(root,update,runtime_source=newer)["ok"]
+    assert (root/p.RUNTIME.lstrip("/")).read_bytes()==newer()
+    reject(lambda:m.lifecycle(root,update,runtime_source=newer))
+    preview=m.lifecycle_plan(root)
+    remove={"operation":"uninstall","planDigest":preview["digest"],"allowRestart":True}
+    reject(lambda:m.lifecycle(root,dict(remove,allowRestart=False)))
+    for n in range(1,7):
+        reject(lambda:m.lifecycle(root,remove,fail_after=n))
+        assert m.lifecycle_plan(root)["digest"]==preview["digest"]
+    assert m.lifecycle(root,remove)["ok"]
+    assert not (root/p.RUNTIME.lstrip("/")).exists()
+    assert not (root/p.VENDOR_CONFIG.lstrip("/")).exists()
+    assert not (root/m.STATE.lstrip("/")).exists()
+    assert "1006" not in (root/p.RPT.lstrip("/")).read_text()
+    assert json.loads((root/p.CONFIG.lstrip("/")).read_text())["bridges"]==[]
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    init(root)
+    m.install(root,request(root),runtime_source=fake)
+    record=root/m.STATE.lstrip("/")
+    data=json.loads(record.read_text());data["vendorRuntimeOwned"]=False
+    record.write_text(json.dumps(data))
+    preview=m.lifecycle_plan(root)
+    assert preview["detachAvailable"] and not preview["uninstallAvailable"]
+    reject(lambda:m.lifecycle(root,{"operation":"uninstall","planDigest":preview["digest"],"allowRestart":True}))
+    assert m.lifecycle(root,{"operation":"detach","planDigest":preview["digest"]})["ok"]
+    assert (root/p.RUNTIME.lstrip("/")).exists()
+    assert "1006" in (root/p.RPT.lstrip("/")).read_text()
+print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach PASS")

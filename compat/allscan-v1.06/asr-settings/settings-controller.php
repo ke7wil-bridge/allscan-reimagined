@@ -1966,6 +1966,14 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
+		<?php if($mode === 'beacon'): ?>
+		<div class="asr-bridge-panel-section">
+			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
+			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>
+			<p data-beacon-lifecycle-result role="status">Externally installed runtimes can be detached without deleting their files.</p>
+		</div>
+		<?php endif; ?>
+
 		<div class="asr-bridge-panel-section asr-card-basics-section" data-bridge-tab-label="Basics">
 			<div class="asr-bridge-section-copy">
 				<strong><?php echo asrSettingsH($modeLabel); ?> bridge basics</strong>
@@ -2487,7 +2495,7 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
@@ -2782,7 +2790,7 @@ $settingsSaveRequested = (string)($_POST['settingsAction'] ?? '') === 'save-sett
 $asrAction = $_POST['asrAction'] ?? null;
 $ysfImportBridgeId = trim((string)($_POST['ysfImportBridgeId'] ?? ''));
 
-$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
+$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
 	header('Content-Type: application/json; charset=utf-8');
 	$postedToken = (string)($_POST['settingsSaveCsrf'] ?? '');
 	$requestId = asrSettingsCleanText($_POST['setupRequestId'] ?? '', 48);
@@ -2801,6 +2809,11 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 		elseif($mode === 'net_bridge') $payload = asrSettingsNetBridgeSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
 		elseif($mode === 'm17') $payload = asrSettingsM17SetupPayload($error);		elseif($mode === 'dmr') $payload = asrSettingsDmrSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
 		elseif($mode === 'zello') $payload = asrSettingsZelloSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
+		elseif($asrAction === 'beacon-lifecycle') {
+			$payload = ['operation'=>(string)($_POST['beaconOperation'] ?? ''), 'planDigest'=>(string)($_POST['setupPlanDigest'] ?? ''),
+				'allowRestart'=>($_POST['setupBeaconRestartApproved'] ?? '') === '1',
+				'vendorDownloadApproved'=>($_POST['setupBeaconDownloadApproved'] ?? '') === '1'];
+		}
 		elseif($mode === 'beacon') $payload = asrSettingsBeaconSetupPayload($asrAction === 'beacon-install', $error);
 		else $payload = asrSettingsDigitalSetupPayload($mode, $error);
 		$helperDiagnostic = null;
@@ -4559,6 +4572,33 @@ if($asrTimerSelected !== '') {
 			.then(function(response) { return response.json().then(function(data) { return data && data.ok ? data.result : null; }); })
 			.catch(function() { return null; });
 	}
+	document.querySelectorAll('[data-beacon-lifecycle]').forEach(function(button) {
+		button.addEventListener('click', async function() {
+			var panel = button.closest('.asr-bridge-panel-body');
+			var output = panel.querySelector('[data-beacon-lifecycle-result]');
+			var buttons = panel.querySelectorAll('[data-beacon-lifecycle]');
+			buttons.forEach(function(b) { b.disabled = true; });
+			async function call(operation, extra) {
+				var values = new URLSearchParams(Object.assign({asrAction:'beacon-lifecycle', beaconOperation:operation, settingsSaveCsrf:form.querySelector('input[name="settingsSaveCsrf"]').value}, extra || {}));
+				var response = await fetch(window.location.href.split('#')[0], {method:'POST', credentials:'same-origin', cache:'no-store', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'}, body:values.toString()});
+				var data = await response.json();
+				if(!response.ok || !data.ok) throw new Error(data.error || 'Beacon lifecycle failed.');
+				return data.result;
+			}
+			try {
+				output.textContent = 'Checking Beacon ownership…';
+				var plan = await call('preview');
+				var op = button.dataset.beaconLifecycle === 'update' ? 'update' : (plan.runtimeOwned ? 'uninstall' : 'detach');
+				if(op === 'update' && !plan.updateAvailable) throw new Error('Update this externally installed runtime using its vendor installer.');
+				var message = op === 'update' ? 'Download the authorized Beacon runtime and restart only Beacon if active?' : op === 'uninstall' ? 'Remove the ASR-owned Beacon runtime and restart Asterisk? Existing connections will temporarily disconnect. A protected backup is retained.' : 'Remove only the ASR card? The external Beacon runtime and Asterisk transport will remain active.';
+				if(!window.confirm(message)) { output.textContent = 'Cancelled.'; return; }
+				var result = await call(op, {setupPlanDigest:plan.digest, setupBeaconRestartApproved:op === 'uninstall' ? '1':'0', setupBeaconDownloadApproved:op === 'update' ? '1':'0'});
+				output.textContent = result.message || 'Beacon lifecycle completed.';
+				if(op !== 'update') window.location.reload();
+			} catch(error) { output.textContent = error.message || 'Beacon lifecycle failed.'; }
+			finally { buttons.forEach(function(b) { b.disabled = false; }); }
+		});
+	});
 	function bridgeSetupRequest(action) {
 		var requestDispatched = false;
 		var values = new URLSearchParams();

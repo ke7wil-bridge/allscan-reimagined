@@ -279,3 +279,165 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
         except Exception as rollback:
             raise InstallError(f"Beacon installation failed; rollback requires review of {backup}") from rollback
         raise InstallError("Beacon installation failed; previous configuration restored") from exc
+
+
+def lifecycle_plan(root: Path) -> dict[str, Any]:
+    """Only manage an explicitly enrolled installation; never claim external files."""
+    record_path = planner.path(root, STATE, required=True)
+    record = json.loads(record_path.read_text())
+    if record.get("schema") != 1 or record.get("bridgeType") != "beacon" or record.get("bridgeId") != "beacon":
+        raise InstallError("Invalid Beacon ownership record.")
+    cfg = json.loads(planner.path(root, planner.CONFIG, required=True).read_text())
+    cards = [b for b in cfg.get("bridges", []) if isinstance(b, dict) and b.get("id") == "beacon" and b.get("mode") == "beacon"]
+    if len(cards) != 1 or str(cards[0].get("node")) != str(record.get("bridgeNode")):
+        raise InstallError("Beacon ownership does not match configured card.")
+    plan = planner.plan(root, {"bridgeNode": record["bridgeNode"], "title": cards[0].get("title", "Beacon")})
+    if not plan["adoptExisting"] or not plan["runtimePresent"]:
+        raise InstallError("Beacon installation differs from its enrolled configuration.")
+    owned = record.get("vendorRuntimeOwned") is True
+    # Fingerprint the executable and unit, never publish a credential-file hash.
+    for logical in (planner.RUNTIME, planner.UNIT, STATE):
+        file = planner.path(root, logical, required=True)
+        st = file.stat()
+        if st.st_mode & 0o022 or (root == Path("/") and st.st_uid != 0):
+            raise InstallError("Beacon runtime ownership is unsafe.")
+        plan["hostState"][logical] = hashlib.sha256(file.read_bytes()).hexdigest()
+    plan.pop("digest", None)
+    plan["runtimeOwned"] = owned
+    plan["updateAvailable"] = owned
+    plan["uninstallAvailable"] = owned
+    plan["detachAvailable"] = not owned
+    plan["asteriskRestartRequired"] = owned
+    plan["digest"] = planner.digest(plan)
+    # Only the digest and actionable facts leave this helper.
+    plan.pop("hostState", None)
+    return plan
+
+
+def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = False,
+              runtime_source: Callable[[], bytes] = fetch_runtime,
+              fail_after: int | None = None) -> dict[str, Any]:
+    if set(request) - {"operation", "planDigest", "allowRestart", "vendorDownloadApproved"}:
+        raise InstallError("Unsupported Beacon lifecycle fields.")
+    if (root == Path("/")) != manage_services or (manage_services and os.geteuid() != 0):
+        raise InstallError("Live lifecycle requires the native root helper.")
+    operation = request.get("operation")
+    plan = lifecycle_plan(root)
+    if operation == "preview":
+        return plan
+    if operation not in ("update", "uninstall", "detach") or request.get("planDigest") != plan["digest"]:
+        raise InstallError("Beacon lifecycle preview is stale or invalid.")
+    if operation == "detach" and not plan["detachAvailable"] or operation != "detach" and not plan["runtimeOwned"]:
+        raise InstallError("External Beacon runtime is not owned by ASR; detach its card instead.")
+    if operation == "uninstall" and request.get("allowRestart") is not True:
+        raise InstallError("Asterisk restart requires explicit approval.")
+    outputs: dict[str, bytes | None] = {}
+    if operation == "update":
+        if request.get("vendorDownloadApproved") is not True:
+            raise InstallError("Vendor download authorization is required.")
+        binary = runtime_source()
+        if not isinstance(binary, bytes) or not binary.startswith(b"\x7fELF"):
+            raise InstallError("Invalid Beacon executable.")
+        outputs[planner.RUNTIME] = binary
+    else:
+        cfg = json.loads(planner.path(root, planner.CONFIG, required=True).read_text())
+        cfg["bridges"] = [b for b in cfg["bridges"] if not isinstance(b, dict) or b.get("id") != "beacon"]
+        outputs[planner.CONFIG] = (json.dumps(cfg, sort_keys=True, indent=2) + "\n").encode()
+        outputs[STATE] = None
+        if operation == "uninstall":
+            rpt = planner.path(root, planner.RPT, required=True).read_text()
+            block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+            if rpt.count(block) != 1:
+                raise InstallError("Beacon transport block changed; removal refused.")
+            outputs[planner.RPT] = rpt.replace(block, "", 1).encode()
+            outputs.update({planner.RUNTIME: None, planner.VENDOR_CONFIG: None, planner.UNIT: None})
+    if lifecycle_plan(root)["digest"] != plan["digest"]:
+        raise InstallError("Beacon installation changed; preview again.")
+    paths = {key: planner.path(root, key, required=True) for key in outputs}
+    before = {}
+    for key, path in paths.items():
+        st = path.stat()
+        before[key] = (path.read_bytes(), stat.S_IMODE(st.st_mode), (st.st_uid, st.st_gid))
+    if operation == "update" and before[planner.RUNTIME][0] == outputs[planner.RUNTIME]:
+        return {"ok":True, "message":"Beacon runtime is already current.", "changedFiles":0}
+    base = root / "var/lib/allscan-reimagined/bridge-setup/backups"
+    for parent in (base, *base.parents):
+        if parent == root:
+            break
+        if parent.is_symlink():
+            raise InstallError("Unsafe backup directory.")
+    backup = base / f"{time.time_ns()}-beacon-{operation}"
+    backup.mkdir(parents=True, mode=0o700)
+    manifest = {}
+    for i, (logical, (data, mode, owner)) in enumerate(before.items()):
+        name = f"file-{i}"
+        atomic(backup / name, data, 0o600)
+        manifest[logical] = {"file":name,"mode":mode,"uid":owner[0],"gid":owner[1],"sha256":hashlib.sha256(data).hexdigest()}
+    atomic(backup / "manifest.json", json.dumps(manifest,sort_keys=True).encode(),0o600)
+    active = is_service("is-active", SERVICE) if manage_services else False
+    if manage_services and active and operation == "update":
+        try:
+            live = json.loads(Path("/run/beacon-link/status.json").read_text())
+            from datetime import datetime
+            heartbeat = datetime.fromisoformat(live["heartbeat"].replace("Z", "+00:00")).timestamp()
+            if not (-2 <= time.time() - heartbeat <= 5 and live["bridge"]["connected"] is True and live["bridge"]["held"] is False and str(live["bridge"]["target"]) == plan["mainNode"]):
+                raise InstallError("Reconnect Beacon before updating an active runtime.")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise InstallError("Cannot verify active Beacon state before update.")
+    enabled = is_service("is-enabled", SERVICE) if manage_services else False
+    changed = []
+    service_touched = False
+    asterisk_touched = False
+    try:
+        if manage_services and operation != "detach":
+            service_touched = True
+            if active:
+                run("systemctl","stop",SERVICE)
+            if operation == "uninstall" and enabled:
+                run("systemctl","disable",SERVICE)
+        for key, data in outputs.items():
+            if data is None:
+                paths[key].unlink()
+            else:
+                atomic(paths[key],data,*before[key][1:])
+            changed.append(key)
+            if fail_after is not None and len(changed) >= fail_after:
+                raise InstallError("Injected lifecycle failure.")
+        if manage_services and operation == "update" and active:
+            run("systemctl","start",SERVICE)
+            verify(plan)
+        if manage_services and operation == "uninstall":
+            run("systemctl","daemon-reload")
+            asterisk_touched = True
+            run("systemctl","restart","asterisk.service")
+            if is_service("is-active",SERVICE):
+                raise InstallError("Beacon service still active.")
+            nodes = run("/usr/sbin/asterisk","-rx","rpt localnodes")
+            if re.search(r"\b"+str(plan["bridgeNode"])+r"\b",nodes):
+                raise InstallError("Beacon private node still loaded.")
+        return {"ok":True,"message":"Beacon "+operation+" completed.","changedFiles":len(changed),"backup":str(backup)}
+    except Exception as exc:
+        errors = []
+        def restore(*args):
+            try:
+                run(*args)
+            except Exception:
+                errors.append(args[1])
+        if manage_services and service_touched:
+            restore("systemctl","stop",SERVICE)
+        for key in reversed(changed):
+            try:
+                atomic(paths[key],*before[key])
+            except Exception:
+                errors.append(key)
+        if manage_services and operation == "uninstall":
+            restore("systemctl","daemon-reload")
+            if asterisk_touched:
+                restore("systemctl","restart","asterisk.service")
+            if enabled:
+                restore("systemctl","enable",SERVICE)
+        if manage_services and service_touched and active:
+            restore("systemctl","start",SERVICE)
+        if errors:
+            raise InstallError(f"Beacon lifecycle failed; review protected backup {backup}") from exc
+        raise InstallError("Beacon lifecycle failed; prior files restored.") from exc
