@@ -195,8 +195,11 @@ def main() -> None:
                 "--allow-unconfirmed",
             ]
             dmr_commands = [" ".join(command) for command in runner.commands]
-            assert any(command.endswith("disable --now asr-dmr-mmdvm-dmr_net.service")
-                       for command in dmr_commands)
+            assert sum(command.startswith(control.SYSTEMCTL + " disable --now") for command in dmr_commands) == 5
+            assert [control.SYSTEMCTL, "disable", "--now", *reversed(control.dmr_units(bridge("dmr", "86753")))] in runner.commands
+            assert [control.SYSTEMCTL, "enable", "--now", *control.service_units("ysf", bridge("ysf", "64189"))] in runner.commands
+            assert set(result["phaseSeconds"]) == {"prepare_and_disconnect", "stop_all_backends", "configuration_and_transport", "start_backend", "complete_selection"}
+            assert all(value >= 0 for value in result["phaseSeconds"].values())
             assert sum(" reset-failed asr-dmr-" in command for command in dmr_commands) == 4
             assert not any("urf" in command or "docker compose" in command for command in dmr_commands)
             assert not any("channel request hangup" in " ".join(command)
@@ -303,8 +306,7 @@ def main() -> None:
             restored = json.loads((profile.asr_config / "config.json").read_text())
             assert restored["netBridgeMode"] == "dmr"
             assert runner.active == {mode: mode == "dmr" for mode in control.MODES}
-            assert any(" ".join(command).endswith("enable --now asr-dmr-mmdvm-dmr_net.service")
-                       for command in runner.commands)
+            assert [control.SYSTEMCTL, "enable", "--now", *control.dmr_units(bridge("dmr", "86753"))] in runner.commands
 
         with tempfile.TemporaryDirectory() as temporary:
             profile, original = fixture(Path(temporary))
@@ -333,6 +335,45 @@ def main() -> None:
                            for cmd in runner.commands)
             assert json.loads((profile.asr_config / "config.json").read_text())["netBridgeMode"] == "m17"
 
+        with tempfile.TemporaryDirectory() as temporary:
+            profile, _original = fixture(Path(temporary))
+            runner = FakeRunner()
+            base = runner.__call__
+            def stuck(argv, check):
+                if argv[0] == control.SYSTEMCTL and argv[1] == "is-active" and argv[-1] == "asr-dmr-admin-dmr_net.service":
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                return base(argv, check)
+            rejected(control.switch_mode, "ysf", profile, stuck)
+            assert not any(cmd[0] == control.SYSTEMCTL and cmd[1] == "enable" and "ysfgateway-ysf_net.service" in cmd for cmd in runner.commands)
+        systemctl = control.load("asr_net_mode_test_systemctl", "asr-container-systemctl.py")
+        # Every generated batch must be accepted by the host adapter, for all
+        # protocols, with no expansion of the broker-facing service-status API.
+        for mode in control.MODES:
+            for verb in ("start", "stop"):
+                commands = control.runtime_argv(mode, bridge(mode, "12345"), verb)
+                assert len(commands) == 1
+                assert systemctl.allowed_runtime_operation(commands[0][1:])
+        assert systemctl.allowed_runtime_operation(["enable", "--now",
+            "asr-dmr-mmdvm-qa_dmr.service", "asr-dmr-admin-qa_dmr.service"])
+        assert systemctl.allowed_runtime_operation(["disable", "--now",
+            "p25gateway-qa_p25.service", "mmdvm-bridge-qa_p25.service", "asr-mqtt-qa_p25.service"])
+        for args in (
+            ["enable", "--now", "asr-dmr-mmdvm-qa_dmr.service", "asr-dmr-admin-other.service"],
+            ["disable", "--now", "p25gateway-qa_p25.service", "nxdngateway-qa_p25.service"],
+            ["enable", "--now", "asr-dmr-mmdvm-qa_dmr.service", "p25gateway-qa_dmr.service"],
+            ["enable", "--now", "p25gateway-qa_p25.service", "asterisk.service"],
+            ["enable", "--now", "p25gateway-qa_p25.service", "p25gateway-qa_p25.service"],
+            ["restart", "p25gateway-qa_p25.service", "asr-mqtt-qa_p25.service"],
+            ["enable", "--now", "p25gateway-qa_p25.service", "--force"],
+        ):
+            assert not systemctl.allowed_runtime_operation(args), args
+        broker = control.load("asr_net_mode_test_broker", "asr-container-host-broker.py")
+        try:
+            broker.validate_control("service-status", ["enable", "--now", "asr-dmr-mmdvm-qa_dmr.service", "asr-dmr-admin-qa_dmr.service"])
+        except (ValueError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("broker exposed a mutating service operation")
         rejected(control.switch_mode, "shell", SimpleNamespace())
         bad = bridge("ysf", "64189")
         bad["gatewayService"] = "sshd.service"
