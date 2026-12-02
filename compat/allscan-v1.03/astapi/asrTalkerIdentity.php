@@ -7,6 +7,12 @@ function asrBridgeIdentityText($value) {
 	return in_array($value, ['', '-', '--', 'UNKNOWN', 'NONE', 'N/A', 'NULL'], true) ? '' : $value;
 }
 
+// Beacon transport/room names must never become station identities.
+function asrBeaconStationIdentity($value) {
+	$value = asrBridgeIdentityText($value);
+	return preg_match('/^(?=.*[A-Z])(?=.*[0-9])[A-Z0-9][A-Z0-9.\/-]{1,31}$/D', $value) ? $value : '';
+}
+
 function asrBridgeTalkerEvidenceFromPayloads($config, $payloads, $zello = []) {
 	$nodes = [];
 	$transmissions = [];
@@ -24,7 +30,7 @@ function asrBridgeTalkerEvidenceFromPayloads($config, $payloads, $zello = []) {
 		$nodes[$node] = ['mode'=>$mode, 'title'=>$title];
 	}
 	$append = static function($bridge, $callsign, $start, $end = 0) use (&$transmissions, &$seen) {
-		$callsign = asrBridgeIdentityText($callsign);
+		$callsign = $bridge['mode'] === 'BEACON' ? asrBeaconStationIdentity($callsign) : asrBridgeIdentityText($callsign);
 		$start = (int)$start;
 		$end = (int)$end;
 		if($callsign === '' || $start <= 0) return;
@@ -49,6 +55,9 @@ function asrBridgeTalkerEvidenceFromPayloads($config, $payloads, $zello = []) {
 			if($entryNode !== '' && $entryNode !== $bridge['node']) continue;
 			foreach((array)($entry['tx_events'] ?? $entry['recentTalkers'] ?? []) as $event) {
 				if(!is_array($event)) continue;
+				if($bridge['mode'] === 'BEACON' && (($event['direction'] ?? '') !== 'incoming'
+					|| strtoupper((string)($event['source_protocol'] ?? '')) !== 'BEACON'
+					|| ($event['identity_available'] ?? false) !== true)) continue;
 				$end = (int)($event['epoch'] ?? $event['event_epoch'] ?? $event['eventEpoch'] ?? $event['last_tx_epoch'] ?? 0);
 				$start = (int)($event['start_epoch'] ?? $event['started_epoch'] ?? $event['startEpoch'] ?? 0);
 				if($start <= 0 && $end > 0)
@@ -56,9 +65,10 @@ function asrBridgeTalkerEvidenceFromPayloads($config, $payloads, $zello = []) {
 				$append($bridge, $event['callsign'] ?? $event['call'] ?? $event['name'] ?? $event['user'] ?? $event['talker'] ?? '', $start, $end);
 			}
 			$role = strtolower(trim((string)($entry['role'] ?? '')));
-			if($role === 'source' || !empty($entry['active'])) {
+			if($bridge['mode'] === 'BEACON' ? ($role === 'source' && ($entry['active'] ?? false) === true) : ($role === 'source' || !empty($entry['active']))) {
 				$append($bridge, $entry['current_user'] ?? $entry['caller'] ?? $entry['talker'] ?? '', $entry['active_start_epoch'] ?? $entry['inboundStartEpoch'] ?? $entry['activity_epoch'] ?? $entry['eventEpoch'] ?? 0, 0);
 			}
+			if($bridge['mode'] === 'BEACON') continue; // No roster or last-user inference.
 			$lastEpoch = (int)($entry['last_source_epoch'] ?? $entry['last_time_epoch'] ?? 0);
 			$append($bridge, $entry['last_source_user'] ?? $entry['last_user'] ?? '', $lastEpoch, $lastEpoch);
 			foreach((array)($entry['recent_users'] ?? []) as $recent) {
@@ -253,6 +263,8 @@ function asrEnrichBridgeTalker($row, $events, $astdbPath = '/var/lib/asterisk/as
 	$info = strtoupper(trim((string)($row['info'] ?? '')));
 	$hasRealIdentity = $source !== '' && $source !== 'ALLSTAR'
 		&& $info !== '';
+	if(($bridgeNode['mode'] ?? '') === 'BEACON' || $source === 'BEACON')
+		$hasRealIdentity = $source === 'BEACON' && asrBeaconStationIdentity($info) !== '';
 	$best = $hasRealIdentity ? [
 		'callsign'=>$info,
 		'mode'=>$source,
