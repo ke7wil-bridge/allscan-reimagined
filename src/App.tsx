@@ -4360,11 +4360,14 @@ function App({ config }: { config: RuntimeConfig }) {
                       <b>{card.lastCaller === '-' ? '–' : card.lastCaller}</b>
                     </div>
                     {card.cardType === 'standard' ? (
-                      <div className="allscan-bridge-row allscan-bridge-status-row">
+                      <div className="allscan-bridge-row allscan-bridge-status-row allscan-bridge-last-talker-row">
                         <span>Last Talker</span>
-                        <b title={card.lastTxEpoch > 0 ? bridgeLastTalker(card) : undefined}>{card.lastTxEpoch > 0
-                          ? bridgeLastTalker(card)
-                          : '–'}</b>
+                        <b title={card.lastTxEpoch > 0 ? bridgeLastTalker(card) : undefined}>
+                          {card.lastTxEpoch > 0 && card.lastTransmitter !== '-' ? <>
+                            <span className="allscan-bridge-last-talker-name">{card.lastTransmitter}</span>
+                            <span className="allscan-bridge-last-talker-age">· {relativeBridgeTime(card.lastTxEpoch)}</span>
+                          </> : '–'}
+                        </b>
                       </div>
                     ) : null}
                   </div>

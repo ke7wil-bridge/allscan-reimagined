@@ -478,3 +478,42 @@ html[data-asr-theme="lcars-frame"] .allscan-ban-admin-clients > span { backgroun
   scrollbar-gutter: stable;
   align-content: start;
 }
+
+/* Reserve the complete elapsed-time label, allowing only unusually long
+   talker names to truncate. Keep the existing information-band height. */
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body > .allscan-bridge-last-talker-row.allscan-bridge-status-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 5px;
+  transform: none !important;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body > .allscan-bridge-last-talker-row.allscan-bridge-status-row > span:first-child {
+  width: auto;
+  white-space: nowrap;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body > .allscan-bridge-last-talker-row.allscan-bridge-status-row > b:last-child {
+  display: flex;
+  position: static;
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  align-items: baseline;
+  gap: 3px;
+  transform: none !important;
+  overflow: hidden;
+}
+html .allscan-bridge-card .allscan-bridge-last-talker-row > b > span {
+  color: inherit;
+  font-weight: inherit;
+  font-size: inherit;
+  white-space: nowrap;
+}
+.allscan-bridge-last-talker-row > b > .allscan-bridge-last-talker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.allscan-bridge-last-talker-row > b > .allscan-bridge-last-talker-age {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
