@@ -2767,7 +2767,7 @@ function App({ config }: { config: RuntimeConfig }) {
     setBridgeControlBusy('')
   }
 
-  async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'ban' | 'unban' | 'bans' | 'gain', fields: Record<string,string> = {}) {
+  async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}) {
     const owner = 'beacon-control'
     if (!authStatus.canModify || (!['connect','disconnect'].includes(verb) && !authStatus.isAdmin) || !beginBridgeControl(owner)) return
     try {
@@ -2775,14 +2775,7 @@ function App({ config }: { config: RuntimeConfig }) {
       appendNodeMessage(result.message)
       if (verb === 'bans') {
         const names = result.bans || []
-        if (names.length === 0) window.alert('No Beacon room bans.')
-        else {
-          const call = window.prompt('Beacon room bans (room only): ' + names.join(', ') + '. Enter an exact callsign to unban, or Cancel.')
-          if (call && names.includes(call.trim().toUpperCase())) {
-            const removed = await controlBeacon('unban', {callsign:call.trim().toUpperCase()})
-            appendNodeMessage(removed.message)
-          }
-        }
+        window.alert(names.length ? 'QSO One room ban list (read-only): ' + names.join(', ') + '. Remove ASR-created bans from the Global Ban list.' : 'No Beacon room bans.')
       }
     } catch (error) {
       appendNodeMessage(error instanceof Error ? error.message : 'Beacon control failed.')
@@ -3097,9 +3090,13 @@ function App({ config }: { config: RuntimeConfig }) {
         : tgif.noDmrId?.includes(normalized) ? ' TGIF has no DMR ID for this callsign, so the TGIF talkgroup ban list was not changed.'
         : verb === 'ban' ? ` Also banned on TGIF talkgroup ${tgif.talkgroup || ''}.`.replace(' .', '.')
         : ` Removed from the TGIF talkgroup ${tgif.talkgroup || ''} ban list.`.replace('  ', ' ')
-      setBanAdminStatus(`${normalized} was ${action} the ASR Global Ban List${durationLabel}${result.verified ? ' and the saved logical/backend state was verified' : ''}.${removal}${aslLimit}${tgifNote}`)
+      const message = `${normalized} was ${action} the ASR Global Ban List${durationLabel}${result.verified ? ' and the saved logical/backend state was verified' : ''}.${removal}${aslLimit}${tgifNote}`
+      setBanAdminStatus(message)
+      appendNodeMessage(message)
     } catch (error) {
-      setBanAdminStatus(error instanceof Error ? error.message : 'Global Ban update failed.')
+      const message = error instanceof Error ? error.message : 'Global Ban update failed.'
+      setBanAdminStatus(message)
+      appendNodeMessage(message)
     } finally { setBanAdminBusy(false) }
   }
 
@@ -4220,8 +4217,8 @@ function App({ config }: { config: RuntimeConfig }) {
                 </div>) : <p>No exact Zello policies.</p>}
               </> : null}
               {bridgeState.cards.filter(card => card.mode === 'beacon').map(card => <div key={card.id}>
-                <strong>Beacon room bans</strong><span>QSO One room only</span>
-                <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy)} onClick={() => void handleBeaconControl('bans')}>Manage Beacon bans</button>
+                <strong>Beacon room bans</strong><span>Read-only vendor list</span>
+                <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy)} onClick={() => void handleBeaconControl('bans')}>View Beacon bans</button>
               </div>)}
               <strong>AllStar / EchoLink native bans</strong>
               {aslBans.length ? aslBans.map((ban) => <div key={`asl-${ban.kind}-${ban.value}`}>
@@ -4576,7 +4573,7 @@ function App({ config }: { config: RuntimeConfig }) {
                             {detail.meta && !isZello && compactBridgeDetailTitle(card.detailTitle) !== 'Connected Clients' && <div className="allscan-bridge-client-meta">{detail.meta}</div>}
                             {!detail.empty && authStatus.isAdmin && card.mode === 'beacon' ? <div className="allscan-bridge-inline-client-actions">
                               <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy) || !/^[A-Z0-9][A-Z0-9/.-]{1,31}$/.test(identity)} title="Kick from QSO One room; requires room moderation permission" onClick={() => void handleBeaconControl('kick',{callsign:identity})}>Kick</button>
-                              <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy) || !/^[A-Z0-9][A-Z0-9/.-]{1,31}$/.test(identity)} title="Ban from QSO One room only" onClick={() => {if(window.confirm('Ban ' + identity + ' from the QSO One room?')) void handleBeaconControl('ban',{callsign:identity})}}>Ban</button>
+                              {card.beaconControlReady && !bridgeControlBusy ? globalBanDurationSelect(identity) : null}
                             </div> : null}
                             {!detail.empty && authStatus.isAdmin && card.mode !== 'beacon' && (supportsKick || supportsBan) ? <div className="allscan-bridge-inline-client-actions">{supportsKick ? <button type="button" title={card.mode.toUpperCase() === 'DMR' ? 'Disconnect this station from TGIF and mute it on this bridge for one minute' : (isZello ? 'Mute this Zello talker on this bridge for one minute' : 'Disconnect this station and refuse it for one minute')} disabled={banAdminBusy || !kickAvailable} aria-label={isZello && !kickAvailable ? 'Kick unavailable for this Zello name' : undefined} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode, detail.clientId)}>Kick</button> : null}{supportsBan ? (isZello && banned ? <span className="asr-zello-moderation-status" data-status="banned" title="Saved Global Ban policy; live enforcement is not verified by this read-only status">Ban saved</span> : isZello && !zelloBanSupported ? (exactZelloBanSelect(identity) ?? <span className="asr-zello-moderation-status" data-status="unavailable" title="Exact-name policy unavailable; no linked radio callsign">N/A</span>) : !banned ? globalBanDurationSelect(identity, isZello) : null) : null}</div> : null}
                           </div>

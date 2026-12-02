@@ -4670,16 +4670,17 @@ if ($action === 'beacon-control') {
     asr_require_post();
     asr_require_same_origin();
     $verb = (string)($_POST['verb'] ?? '');
-    if (in_array($verb, ['kick','ban','unban','bans','gain'], true)) asr_require_admin();
+    if (in_array($verb, ['ban','unban'], true)) { asr_require_admin(); asr_error('Use Global Ban controls for all ASR bans and unbans.', 400); }
+    if (in_array($verb, ['kick','bans','gain'], true)) asr_require_admin();
     else asr_require_modify();
     if (($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'beacon-control'
-        || !in_array($verb, ['connect','disconnect','kick','ban','unban','bans','gain'], true)
+        || !in_array($verb, ['connect','disconnect','kick','bans','gain'], true)
         || ($_POST['bridgeId'] ?? '') !== 'beacon') asr_error('Invalid Beacon control request.', 400);
     if (is_file('/.dockerenv')) asr_error('Beacon native controls require a qualified host installation.', 503);
     $bridge = asr_bridge_config_by_id('beacon');
     if (!is_array($bridge) || asr_bridge_mode($bridge) !== 'beacon') asr_error('Beacon is not configured.', 404);
     $request = ['bridgeId'=>'beacon','verb'=>$verb];
-    if (in_array($verb,['kick','ban','unban'],true)) $request['callsign'] = strtoupper(trim((string)($_POST['callsign'] ?? '')));
+    if ($verb === 'kick') $request['callsign'] = strtoupper(trim((string)($_POST['callsign'] ?? '')));
     if ($verb === 'gain') {
         $request['direction'] = (string)($_POST['direction'] ?? '');
         $value = $_POST['gainDb'] ?? '';

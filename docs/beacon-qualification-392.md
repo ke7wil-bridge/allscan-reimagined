@@ -66,3 +66,22 @@ system. Verify production room disconnected and test runtime isolated.
 Never run both paths into the same AllStar network. When finished, stop and
 disable test runtime first, pause test linked system, enable production
 linked system, and verify production room plus T1006 and other links.
+
+### Global Ban acceptance (owner clarification)
+
+All ASR/ASRPlus Beacon Ban controls use the existing Global Ban callsign
+policy and durations (15m, 1h, 1w, 30d, permanent). Kick remains exact
+and room-scoped. Vendor room ban inventory is read-only from dashboards.
+The Global Ban helper mirrors exact base calls and observed normalized
+aliases through the room adapter, retains ASR-owned entries until global
+unban/expiry, preserves pre-existing vendor bans, and reports incomplete
+enforcement when the room, roster, acknowledgement or ownership is
+uncertain. Unsupported prefix/other identities are not reported verified
+on Beacon.
+
+Release gates: isolated authorized vendor-room validation of offline
+callsign bans and alias behavior, exact ban-list confirmation, actual
+blocked rejoin, expiry/unban and rejoin, interrupted reconciliation,
+network hub fan-out and existing policy migration review. Do not exercise
+these against non-consenting live participants. Existing external bans
+must not be silently adopted or removed.

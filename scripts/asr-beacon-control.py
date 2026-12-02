@@ -54,7 +54,7 @@ def command_args(request: dict, config: dict) -> list[str]:
     verb = request.get("verb")
     if verb in ("connect","disconnect","bans"):
         return [verb]
-    if verb in ("kick","ban","unban"):
+    if verb == "kick":
         call = request.get("callsign")
         if not isinstance(call, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9/.-]{1,31}", call) or not re.search(r"[A-Z]",call):
             raise ControlError("Invalid exact Beacon callsign.")
@@ -106,7 +106,7 @@ def control(request: dict, *, config: dict | None = None,
     if not valid_status(config,before,clock()):
         raise ControlError("Beacon status is stale or belongs to another node.")
     verb = args[0]
-    if verb in ("kick","ban"):
+    if verb == "kick":
         roster = before.get("participants",{})
         if roster.get("authoritative") is not True or not any(isinstance(r,dict) and r.get("type") == "user" and r.get("this_bridge") is not True and str(r.get("callsign","")).upper() == args[1] for r in roster.get("list",[])):
             raise ControlError("Exact current Beacon participant not found.")

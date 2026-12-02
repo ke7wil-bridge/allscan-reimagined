@@ -8,6 +8,7 @@ Zello reads it directly. Zello Kick suppresses the current or next stream.
 """
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -160,6 +161,68 @@ def reconcile_standalone_bans(actor="system"):
         if not isinstance(skipped, list) or not skipped:
             raise RuntimeError(str(payload.get("error") or "Standalone bridge Global Ban reconciliation failed."))
     return payload
+
+
+def reconcile_beacon_bans(rules):
+    """Return explicit pending status, never certify an unavailable room."""
+    state_path = GLOBAL_BAN_ROOT / "beacon-global-bans.json"
+    try:
+        config = json.loads(Path(CONFIG).read_text())
+        cards = [b for b in config.get("bridges", []) if isinstance(b, dict) and b.get("mode") == "beacon"]
+        if not cards and not state_path.exists() and not state_path.is_symlink():
+            return {"status": "not-configured", "verified": True}
+        if len(cards) != 1 or cards[0].get("id") != "beacon":
+            raise ValueError("Beacon room configuration unavailable")
+        def load(name):
+            path = Path("/usr/local/libexec/allscan-reimagined") / (name + ".py")
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+        ctl = load("asr-beacon-control")
+        adapter = load("asr-beacon-global-ban")
+        config = ctl.secure_json(Path(CONFIG), settings_config=True)
+        def current_status():
+            status = ctl.secure_json(ctl.STATUS)
+            if not ctl.valid_status(config, status, time.time()) or status["bridge"].get("connected") is not True:
+                raise ValueError("Beacon room unavailable")
+            room = status["bridge"].get("room")
+            identity = room.get("id") if isinstance(room, dict) else None
+            if type(identity) not in (int, str) or not str(identity):
+                raise ValueError("Beacon room identity unavailable")
+            return str(identity), status
+        room, snapshot = current_status()
+        def guard():
+            if current_status()[0] != room:
+                raise ValueError("Beacon room changed")
+        participants = None
+        roster = snapshot.get("participants", {})
+        if isinstance(roster, dict) and roster.get("authoritative") is True and isinstance(roster.get("list"), list):
+            from datetime import datetime
+            try:
+                age = time.time() - datetime.fromisoformat(roster["checked_at"].replace("Z", "+00:00")).timestamp()
+                if -2 <= age <= 75:
+                    participants = {r["callsign"] for r in roster["list"] if isinstance(r, dict)
+                                    and r.get("type") == "user" and r.get("this_bridge") is not True
+                                    and isinstance(r.get("callsign"), str) and adapter.ROOM_CALL.fullmatch(r["callsign"])}
+            except (KeyError, ValueError, TypeError, AttributeError):
+                pass
+        return adapter.reconcile(state_path, room, rules, protected_identities(), ctl.vendor_call, guard, participants)
+    except Exception:
+        # Vendor messages may contain private identifiers. Do not forward them.
+        return {"status": "pending", "verified": False,
+                "error": "Beacon room enforcement or ownership could not be verified."}
+
+
+def reconcile_global_backends(rules, actor="system"):
+    standalone = reconcile_standalone_bans(actor)
+    beacon = reconcile_beacon_bans(rules)
+    if beacon.get("verified") is not True:
+        standalone = dict(standalone)
+        standalone["skipped"] = sorted(set(standalone.get("skipped") or []) | {"beacon"})
+        standalone["verified"] = False
+    standalone["beacon"] = beacon
+    return standalone
 
 
 def global_enforcement_verified(asl, standalone):
@@ -661,7 +724,7 @@ def main():
     timed = read_timed_bans()
     rules, timed, expired = expire_timed_bans(rules, timed)
     if args.action in {"expire", "list"}:
-        standalone = reconcile_standalone_bans(args.actor)
+        standalone = reconcile_global_backends(rules, args.actor)
         asl = reconcile_asl_bans()
         verified = global_enforcement_verified(asl, standalone)
         enforcement = "immediate_global" if verified else "partial_pending_enforcement"
@@ -692,7 +755,7 @@ def main():
     expected = sorted(set(rules))
     if read_rules() != expected:
         raise RuntimeError("Global Ban list write could not be verified.")
-    standalone = reconcile_standalone_bans(args.actor)
+    standalone = reconcile_global_backends(rules, args.actor)
     asl = reconcile_asl_bans()
     verified = global_enforcement_verified(asl, standalone)
     refresh_connected_clients()

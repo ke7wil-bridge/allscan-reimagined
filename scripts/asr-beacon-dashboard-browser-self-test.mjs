@@ -18,7 +18,7 @@ try {
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
   for(const admin of [true,false]){
     const page=await browser.newPage({viewport:{width:390,height:844}})
-    const requests=[]
+    const requests=[]; let globalRules=[]
     let linked=true, held=false, gainIn=-4, gainOut=-3, stale=false, reject=false
     const callsign='N0QA/7'
     try {
@@ -34,7 +34,14 @@ try {
           const now=Math.floor(Date.now()/1000)
           return route.fulfill({json:{ok:true,bridge:{beacon:{role:'idle',online:linked&&!stale,linked,room_name:'SIMULATED QA',roster_authoritative:linked&&!stale,beacon_control_ready:!stale,beacon_held:held,beacon_gain_in:gainIn,beacon_gain_out:gainOut,last_source_user:callsign,last_source_epoch:now-5}},controls:{beacon:{digitalLinked:linked,allstarLinked:true,standardLinkControl:false}},clients:{beacon:linked&&!stale?[{callsign,connected_since_epoch:now-60,connection_time_source:'native'}]:[]},clientCounts:{beacon:linked&&!stale?1:0},clientMeta:{beacon:{kind:'current'}}}})
         }
-        if(action==='global-ban-list')return route.fulfill({json:{ok:true,rules:[],bans:[],audit:[],verified:true,standalone:{skipped:[]}}})
+        if(action==='global-ban-list')return route.fulfill({json:{ok:true,rules:globalRules,bans:globalRules.map(rule=>({rule,expiresAt:Math.floor(Date.now()/1000)+900})),audit:[],verified:true,standalone:{skipped:[]}}})
+        if(action==='global-ban-control'){
+          const body=Object.fromEntries(new URLSearchParams(req.postData()||''))
+          requests.push({...body,method:req.method(),header:req.headers()['x-asr-requested-with']})
+          if(!admin||reject)return route.fulfill({status:403,json:{ok:false,error:'Fixture control rejected'}})
+          globalRules=body.verb==='ban'?[body.rule]:[]
+          return route.fulfill({json:{ok:true,rules:globalRules,bans:globalRules.map(rule=>({rule,expiresAt:Math.floor(Date.now()/1000)+900})),audit:[],verified:true,standalone:{skipped:[]}}})
+        }
         if(action==='asl-ban-list')return route.fulfill({json:{ok:true,bans:[],applied:{externalAst:[],externalEcho:[]}}})
         if(action==='beacon-control'){
           const body=Object.fromEntries(new URLSearchParams(req.postData()||''))
@@ -78,16 +85,20 @@ try {
       assert.equal(await card.getByRole('button',{name:/dB$/}).count(),0)
       assert.equal(await card.getByText('Room bans',{exact:true}).count(),0)
       await click('Kick');await awaitRequest(4)
-      page.once('dialog',d=>d.accept())
-      await click('Ban');await awaitRequest(5)
+      await card.getByLabel('Ban N0QA',{exact:true}).selectOption('15m');await awaitRequest(5)
+      assert.equal(requests[4].rule,'N0QA')
+      assert.equal(requests[4].duration,'15m')
+      assert.equal(requests[4].header,'global-ban-control')
       await page.getByRole('button',{name:'Manage Kicks & Bans',exact:true}).click()
       await page.getByRole('tab',{name:'Bans',exact:true}).click()
-      page.once('dialog',d=>d.accept(callsign))
-      await page.getByRole('button',{name:'Manage Beacon bans',exact:true}).click();await awaitRequest(7)
+      const globalRow=page.locator('.allscan-connection-ban-list > div').filter({has:page.getByText('N0QA',{exact:true})})
+      await globalRow.getByRole('button',{name:'Unban',exact:true}).click();await awaitRequest(6)
+      assert.equal(requests[5].header,'global-ban-control')
+      assert.equal(requests[5].rule,'N0QA')
       await page.getByRole('button',{name:'Close Manage Kicks & Bans'}).click()
-      assert.deepEqual(requests.map(r=>r.verb),['disconnect','connect','connect','kick','ban','bans','unban'])
-      assert(requests.every(r=>r.bridgeId==='beacon'&&r.method==='POST'&&r.header==='beacon-control'))
-      for(const i of [3,4,6])assert.equal(requests[i].callsign,callsign)
+      assert.deepEqual(requests.map(r=>r.verb),['disconnect','connect','connect','kick','ban','unban'])
+      assert(requests.slice(0,4).every(r=>r.bridgeId==='beacon'&&r.method==='POST'&&r.header==='beacon-control'))
+      assert.equal(requests[3].callsign,callsign)
       stale=true
       await page.waitForFunction(()=>{const card=[...document.querySelectorAll('.allscan-bridge-card')].find(c=>c.querySelector('.allscan-bridge-head-title')?.textContent==='Beacon Bridge');return card&&[...card.querySelectorAll('button')].some(b=>b.textContent.trim()==='Disconnect'&&b.disabled)},null,{timeout:15000})
       console.log('Beacon dashboard standard card, hold/reconnect, exact moderation and stale controls: PASS')

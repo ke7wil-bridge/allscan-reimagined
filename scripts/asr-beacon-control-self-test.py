@@ -24,8 +24,8 @@ assert run("disconnect")["ok"]
 status["bridge"].update(connected=True,held=False)
 assert run("gain",direction="in",gainDb=-3)["ok"] and calls[-1]==["gain","out","-3"]
 assert run("kick",callsign="N0QA")["ok"]
-assert run("ban",callsign="N0QA")["ok"]
-assert run("unban",callsign="N0QA")["ok"]
+reject("ban",callsign="N0QA")
+reject("unban",callsign="N0QA")
 assert run("bans")["bans"]==["N0OTHER","N0QA"]
 # Verified v1.1.2 wire shape on the authorized MasterHub (empty list).
 def ban_reply(payload):

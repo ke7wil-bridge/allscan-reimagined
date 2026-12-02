@@ -1989,7 +1989,7 @@ export async function fetchBridgeCards(
   return { activityScope: bridgeActivityScope(config), activityEpoch: latestActivityEpoch, updatedLabel, cards }
 }
 
-export async function controlBeacon(verb: 'connect' | 'disconnect' | 'kick' | 'ban' | 'unban' | 'bans' | 'gain', fields: Record<string,string> = {}): Promise<{message:string; bans?:string[]}> {
+export async function controlBeacon(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}): Promise<{message:string; bans?:string[]}> {
   const response = await fetch(ASR_API + '?action=beacon-control', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
     headers: {'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-ASR-Requested-With':'beacon-control'},
