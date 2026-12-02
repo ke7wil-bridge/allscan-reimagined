@@ -878,7 +878,7 @@ def parser() -> argparse.ArgumentParser:
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
         "ysf-plan", "ysf-install", "dmr-plan", "dmr-install",
         "dmr-diagnose",
-        "zello-plan", "zello-install", "beacon-plan", "beacon-install",
+        "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control",
         "net-bridge-plan", "net-bridge-install",
         "net-bridge-reset",
         "dmr-security-update",
@@ -923,6 +923,10 @@ def main() -> int:
                     planner = load_module("asr_setup_beacon_plan", BEACON_PLAN_PATH)
                     result = planner.plan(Path("/"), payload)
                     append_audit({"action": "beacon-plan", "bridgeId": "beacon", "result": "ok"})
+                elif args.command == "beacon-control":
+                    adapter = load_module("asr_beacon_control", HERE / "asr-beacon-control.py")
+                    result = adapter.control(payload)
+                    append_audit({"action": "beacon-control", "bridgeId": "beacon", "verb": payload.get("verb"), "result": "ok"})
                 elif args.command == "beacon-install":
                     installer = load_module("asr_setup_beacon_install", BEACON_INSTALL_PATH)
                     result = installer.install(Path("/"), payload, manage_services=True)

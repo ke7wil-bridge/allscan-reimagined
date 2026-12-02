@@ -1560,7 +1560,14 @@ def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
                 level = amplitude(side.get(field))
                 if level is not None:
                     meter[asr + metric] = level
-    entry.update({"audio_meter": meter or None,
+    def gain(side: str) -> float | None:
+        value = obj(audio.get(side)).get("gain_db")
+        return float(value) if known and running and type(value) in (int, float) and math.isfinite(value) and -20 <= value <= 12 else None
+    entry.update({"beacon_control_ready": known and running is True,
+                  "beacon_held": remote.get("held") is True if known and running else None,
+                  "beacon_moderation": obj(data.get("moderation")).get("available") if known and running else None,
+                  "beacon_gain_in": gain("out"), "beacon_gain_out": gain("in"),
+                  "audio_meter": meter or None,
                   "transport_linked": transport, "runtime_running": running,
                   "room_name": clean_caller(obj(remote.get("room")).get("name"), 80) if known else "",
                   "roster_authoritative": authoritative,

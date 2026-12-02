@@ -1794,6 +1794,11 @@ function asr_beacon_card_entry(array $entry, int $now): array {
         'room_name'=>is_string($entry['room_name'] ?? null) ? substr(trim($entry['room_name']), 0, 80) : '',
         'roster_authoritative'=>$authoritative, 'beacon_participants'=>array_values($rows),
         'audio_meter'=>$meter ?: null, 'link_protocol'=>'Beacon',
+        'beacon_control_ready'=>($entry['beacon_control_ready'] ?? false) === true,
+        'beacon_held'=>is_bool($entry['beacon_held'] ?? null) ? $entry['beacon_held'] : null,
+        'beacon_moderation'=>is_bool($entry['beacon_moderation'] ?? null) ? $entry['beacon_moderation'] : null,
+        'beacon_gain_in'=>is_numeric($entry['beacon_gain_in'] ?? null) ? max(-20,min(12,(float)$entry['beacon_gain_in'])) : null,
+        'beacon_gain_out'=>is_numeric($entry['beacon_gain_out'] ?? null) ? max(-20,min(12,(float)$entry['beacon_gain_out'])) : null,
         'tx_events'=>$txEvents, 'client_events'=>$clientEvents,
         'warning'=>$online === false ? 'Beacon room or AllStar transport is unavailable.' : '',
         'health_severity'=>$online === false ? 'offline' : null,
@@ -4661,12 +4666,48 @@ if ($action === 'bridge-diagnostics') {
     asr_require_admin();
     asr_json(asr_bridge_diagnostics());
 }
+if ($action === 'beacon-control') {
+    asr_require_post();
+    asr_require_same_origin();
+    $verb = (string)($_POST['verb'] ?? '');
+    if (in_array($verb, ['kick','ban','unban','bans','gain'], true)) asr_require_admin();
+    else asr_require_modify();
+    if (($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'beacon-control'
+        || !in_array($verb, ['connect','disconnect','kick','ban','unban','bans','gain'], true)
+        || ($_POST['bridgeId'] ?? '') !== 'beacon') asr_error('Invalid Beacon control request.', 400);
+    if (is_file('/.dockerenv')) asr_error('Beacon native controls require a qualified host installation.', 503);
+    $bridge = asr_bridge_config_by_id('beacon');
+    if (!is_array($bridge) || asr_bridge_mode($bridge) !== 'beacon') asr_error('Beacon is not configured.', 404);
+    $request = ['bridgeId'=>'beacon','verb'=>$verb];
+    if (in_array($verb,['kick','ban','unban'],true)) $request['callsign'] = strtoupper(trim((string)($_POST['callsign'] ?? '')));
+    if ($verb === 'gain') {
+        $request['direction'] = (string)($_POST['direction'] ?? '');
+        $value = $_POST['gainDb'] ?? '';
+        if (!is_numeric($value)) asr_error('Invalid Beacon gain.', 400);
+        $request['gainDb'] = (float)$value;
+    }
+    $process = @proc_open(['sudo','-n','/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py','beacon-control'], [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']], $pipes);
+    if (!is_resource($process)) asr_error('Beacon control is unavailable.', 503);
+    fwrite($pipes[0],json_encode($request)); fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1],65536); fclose($pipes[1]);
+    $err = stream_get_contents($pipes[2],16384); fclose($pipes[2]);
+    $exit = proc_close($process);
+    $reply = json_decode($out,true);
+    if ($exit !== 0 || !is_array($reply) || ($reply['ok'] ?? false) !== true) {
+        $failure = json_decode($err,true);
+        $message = (string)($failure['error'] ?? '');
+        $allowed = ['Beacon room moderation is not authorized.','Exact current Beacon participant not found.','Local station identity is protected.','Beacon acknowledged the command, but status has not confirmed it.','Invalid exact Beacon callsign.','Beacon rejected the command.','Beacon status is stale or belongs to another node.','Beacon ban list format is not recognized.'];
+        asr_error(in_array($message,$allowed,true) ? $message : 'Beacon control could not be completed.',409);
+    }
+    asr_json($reply);
+}
 if ($action === 'standard-bridge-link') {
     asr_require_post();
     asr_require_same_origin();
     asr_require_modify();
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'asr-standard-link') asr_error('Invalid bridge link request.', 403);
     if (!asr_standard_link_control_available()) asr_error('Persistent Standard Bridge link control is unavailable on this installation.', 503);
+    if (asr_bridge_mode(asr_bridge_config_by_id((string)($_POST['bridgeId'] ?? '')) ?? []) === 'beacon') asr_error('Use Beacon room controls.',400);
     $bridgeId = (string) ($_POST['bridgeId'] ?? '');
     $verb = (string) ($_POST['verb'] ?? '');
     if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $bridgeId) || !in_array($verb, ['connect', 'disconnect'], true)) asr_error('Invalid Standard Bridge link request.');

@@ -199,6 +199,11 @@ export type BridgeCardView = {
   allstarLinked: boolean
   manualDisconnect?: boolean
   standardLinkControl?: boolean
+  beaconControlReady?: boolean
+  beaconHeld?: boolean | null
+  beaconModeration?: boolean | null
+  beaconGainIn?: number | null
+  beaconGainOut?: number | null
   detailTitle: string
   detailRows: BridgeDetailItem[]
   detailCount: number
@@ -630,6 +635,11 @@ type BridgeEntry = {
   audio_meter?: { inboundpeak?: number; inboundrms?: number; outboundpeak?: number; outboundrms?: number } | null
   linked?: boolean | null
   room_name?: string
+  beacon_control_ready?: boolean
+  beacon_held?: boolean | null
+  beacon_moderation?: boolean | null
+  beacon_gain_in?: number | null
+  beacon_gain_out?: number | null
   roster_authoritative?: boolean
   reflector?: string
   module?: string
@@ -1910,6 +1920,11 @@ export async function fetchBridgeCards(
       allstarLinked: control.allstarLinked === true,
       manualDisconnect: control.manualDisconnect ?? bridgeConfig.manualDisconnect,
       standardLinkControl: control.standardLinkControl === true,
+      beaconControlReady: entry?.beacon_control_ready === true,
+      beaconHeld: entry?.beacon_held ?? null,
+      beaconModeration: entry?.beacon_moderation ?? null,
+      beaconGainIn: entry?.beacon_gain_in ?? null,
+      beaconGainOut: entry?.beacon_gain_out ?? null,
       detailTitle,
       detailRows: formatBridgeDetailRows(
         detailRows,
@@ -1972,6 +1987,17 @@ export async function fetchBridgeCards(
     : '--:--:--'
 
   return { activityScope: bridgeActivityScope(config), activityEpoch: latestActivityEpoch, updatedLabel, cards }
+}
+
+export async function controlBeacon(verb: 'connect' | 'disconnect' | 'kick' | 'ban' | 'unban' | 'bans' | 'gain', fields: Record<string,string> = {}): Promise<{message:string; bans?:string[]}> {
+  const response = await fetch(ASR_API + '?action=beacon-control', {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: {'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-ASR-Requested-With':'beacon-control'},
+    body: new URLSearchParams({...fields, bridgeId:'beacon', verb}).toString(),
+  })
+  const result = await response.json()
+  if (!response.ok || result.ok !== true) throw new Error(result.error || 'Beacon control failed.')
+  return result
 }
 
 export async function setStandardBridgeLink(bridgeId: string, verb: 'connect' | 'disconnect'): Promise<{ message: string }> {
