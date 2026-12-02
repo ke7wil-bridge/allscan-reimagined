@@ -30,6 +30,8 @@ DYNAMIC_DMR_PLAN_PATH = HERE / "asr-bridge-setup-dmr.py"
 DYNAMIC_DMR_INSTALL_PATH = HERE / "asr-bridge-setup-dmr-install.py"
 DIGITAL_STAGE_ROOT = Path("/var/cache/allscan-reimagined/bridge-runtime")
 DMR_RUNTIME_BASE = "/opt/allscan-reimagined-bridges"
+BEACON_PLAN_PATH = HERE / "asr-bridge-setup-beacon.py"
+BEACON_INSTALL_PATH = HERE / "asr-bridge-setup-beacon-install.py"
 ZELLO_PLAN_PATH = HERE / "asr-bridge-setup-zello.py"
 ZELLO_INSTALL_PATH = HERE / "asr-bridge-setup-zello-install.py"
 def provisioning_config_path(logical: str) -> Path:
@@ -404,10 +406,10 @@ def digital_command(payload: dict[str, Any], mode: str, apply: bool) -> dict[str
 
 
 def dmr_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
-    # URF reflector bridges were retired in Beta 8.5.1 (#177). Every DMR
+    # Every DMR
     # bridge is provisioned on the direct DVSwitch/TGIF runtime.
     if str(payload.get("bridgePath") or "standard") != "standard":
-        raise HelperError("URF reflector bridges are no longer supported; use a Standard or Net DMR bridge")
+        raise HelperError("Unsupported bridge path; use a Standard or Net DMR bridge")
     return direct_dmr_command(payload, apply)
 
 
@@ -876,7 +878,7 @@ def parser() -> argparse.ArgumentParser:
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
         "ysf-plan", "ysf-install", "dmr-plan", "dmr-install",
         "dmr-diagnose",
-        "zello-plan", "zello-install",
+        "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
         "net-bridge-plan", "net-bridge-install",
         "net-bridge-reset",
         "dmr-security-update",
@@ -917,6 +919,22 @@ def main() -> int:
                     result = dmr_command(payload, args.command == "dmr-install")
                 elif args.command == "dmr-diagnose":
                     result = dmr_diagnose(payload)
+                elif args.command == "beacon-plan":
+                    planner = load_module("asr_setup_beacon_plan", BEACON_PLAN_PATH)
+                    result = planner.plan(Path("/"), payload)
+                    append_audit({"action": "beacon-plan", "bridgeId": "beacon", "result": "ok"})
+                elif args.command == "beacon-lifecycle":
+                    installer = load_module("asr_setup_beacon_lifecycle", BEACON_INSTALL_PATH)
+                    result = installer.lifecycle(Path("/"), payload, manage_services=True)
+                    append_audit({"action": "beacon-lifecycle", "bridgeId": "beacon", "operation": payload.get("operation"), "result": "ok"})
+                elif args.command == "beacon-control":
+                    adapter = load_module("asr_beacon_control", HERE / "asr-beacon-control.py")
+                    result = adapter.control(payload)
+                    append_audit({"action": "beacon-control", "bridgeId": "beacon", "verb": payload.get("verb"), "result": "ok"})
+                elif args.command == "beacon-install":
+                    installer = load_module("asr_setup_beacon_install", BEACON_INSTALL_PATH)
+                    result = installer.install(Path("/"), payload, manage_services=True)
+                    append_audit({"action": "beacon-install", "bridgeId": "beacon", "result": "ok"})
                 elif args.command in ("zello-plan", "zello-install"):
                     result = zello_command(payload, args.command == "zello-install")
                 else:

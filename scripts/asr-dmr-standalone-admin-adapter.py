@@ -77,7 +77,7 @@ def current_rows(roster: Path) -> list[dict[str, Any]]:
     payload = read(roster, {})
     rows = []
     if isinstance(payload, dict):
-        rows = payload.get("clients") if isinstance(payload.get("clients"), list) else payload.get("urf_dmr", [])
+        rows = payload.get("clients") if isinstance(payload.get("clients"), list) else []
     return [row for row in rows if isinstance(row, dict)]
 
 

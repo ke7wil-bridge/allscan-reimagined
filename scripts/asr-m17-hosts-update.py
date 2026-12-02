@@ -30,7 +30,7 @@ def validated(raw: bytes) -> bytes:
         if not isinstance(entry, dict):
             raise ValueError("M17 reflector catalog contains an invalid entry")
         designator = str(entry.get("designator", "")).upper()
-        # The upstream document also includes URF records.  This client accepts
+        # The upstream document includes other protocols. This client accepts
         # M17 designators only, and currently has an IPv4 socket boundary.
         if not DESIGNATOR_RE.fullmatch(designator):
             continue

@@ -58,4 +58,25 @@ foreach (['asr_require_post()', 'asr_require_same_origin()', 'asr_require_modify
     assertPrivacy(str_contains($route, $guard), 'standard link action missing guard: ' . $guard);
 }
 }
+$api = file_get_contents(__DIR__ . '/../server/asr-api.php');
+$start = strpos($api, 'function asr_beacon_card_entry(');
+$end = strpos($api, 'function asr_standard_bridge_live_statuses()', $start);
+assertPrivacy($start !== false && $end !== false, 'Beacon card sanitizer missing');
+eval(substr($api, $start, $end - $start));
+$now = time();
+$entry = ['online'=>true, 'linked'=>true, 'transport_linked'=>true, 'role'=>'relay',
+    'current_user'=>'N0RELAY', 'last_source_user'=>'N0QA', 'last_source_epoch'=>$now-2,
+    'roster_authoritative'=>true, 'beacon_participants'=>[
+        ['callsign'=>'N0QA/P', 'joined_epoch'=>$now-20, 'id'=>'private-id'],
+        ['callsign'=>'N0QA/P', 'joined_epoch'=>$now-20]],
+    'audio_meter'=>['inboundpeak'=>0.5, 'outboundrms'=>0.1, 'secret'=>999],
+    'key'=>'synthetic-secret'];
+$clean = asr_beacon_card_entry($entry, $now);
+assertPrivacy($clean['role'] === 'relay' && $clean['current_user'] === '' && $clean['last_source_user'] === 'N0QA', 'Beacon relay identity incorrect');
+assertPrivacy(count($clean['beacon_participants']) === 1 && $clean['beacon_participants'][0]['connected_since_epoch'] === $now-20, 'Beacon roster or join time incorrect');
+assertPrivacy(!str_contains(json_encode($clean), 'private-id') && !str_contains(json_encode($clean), 'synthetic-secret'), 'Beacon private metadata leaked');
+assertPrivacy($clean['audio_meter'] === ['inboundpeak'=>0.5, 'outboundrms'=>0.1], 'Beacon meter validation failed');
+$entry['online'] = false; $entry['roster_authoritative'] = false;
+$clean = asr_beacon_card_entry($entry, $now);
+assertPrivacy($clean['role'] === 'idle' && $clean['audio_meter'] === null && !$clean['beacon_participants'], 'Beacon offline data not suppressed');
 echo "ASR bridge-status privacy self-test: ok\n";

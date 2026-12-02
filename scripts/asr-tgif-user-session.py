@@ -453,8 +453,7 @@ def is_local_bridge_session(item: dict, node_callsign: str) -> bool:
     if not callsign or callsign != node_callsign.strip().upper():
         return False
     description = ' '.join(str(item.get('description') or '').strip().lower().split())
-    if (description.startswith(f'{callsign.lower()} asl to dmr b')
-            or description.startswith('asr tgif to urf bri')):
+    if description.startswith(f'{callsign.lower()} asl to dmr b'):
         return True
     # Managed bridges advertise ASR and their generated bridge title. Match
     # the configured DMR identity AND the transport metadata, not callsign
@@ -1245,7 +1244,6 @@ def self_test() -> None:
     assert update_session_roster(sessions, {'uuid': '999', 'callsign': 'TALKER-ONLY', 'state': '1'}, test_tg, 105) == 'talker-only'
     assert sessions == before
     assert is_local_bridge_session({'callsign': 'KE7WIL', 'description': 'KE7WIL ASL to DMR B'}, 'KE7WIL')
-    assert is_local_bridge_session({'callsign': 'KE7WIL', 'description': 'ASR TGIF to URF bri'}, 'KE7WIL')
     assert not is_local_bridge_session({'callsign': 'N1ABC', 'description': 'N1ABC ASL to DMR B'}, 'KE7WIL')
     assert not is_local_bridge_session({'callsign': 'KE7WIL', 'description': 'Personal hotspot'}, 'KE7WIL')
     fixture = {'bridges': [{'mode': 'dmr', 'backendMode': 'managed', 'cardType': 'standard',

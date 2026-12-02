@@ -232,6 +232,23 @@ function postedBridge(array $values, array $existing = [], string $mainNode = '1
 	return $rows[0];
 }
 
+// Beacon credentials must never leave the browser during preview.
+$_POST = ['setupBeaconLinkKey' => 'synthetic-preview-secret', 'setupTitle' => 'Beacon Bridge'];
+$preview = asrSettingsBeaconSetupPayload(false, $error);
+check($error === '' && $preview['bridgeNode'] === '1006' && !isset($preview['linkKey']), 'Beacon preview leaked a credential or default node.');
+$_POST = ['setupPlanDigest' => str_repeat('a', 64), 'setupBeaconLinkKey' => 'QL1-123456-synthetic-fixture', 'setupBeaconRestartApproved' => '1'];
+$apply = asrSettingsBeaconSetupPayload(true, $error);
+check($error === '' && $apply['allowRestart'] === true && $apply['vendorDownloadApproved'] === false, 'Beacon approval flags are not independent.');
+$_POST['setupBridgeNode'] = '1999';
+asrSettingsBeaconSetupPayload(true, $error);
+check($error !== '', 'Beacon reserved node accepted.');
+$beacon = ['id'=>'beacon', 'mode'=>'beacon', 'node'=>'1006', 'cardType'=>'standard', 'backendMode'=>'managed', 'setupPorts'=>['usrp_rx'=>34001,'usrp_tx'=>32001]];
+$row = postedBridge(['bridgeId'=>['beacon'],'bridgeMode'=>['beacon'],'bridgeNode'=>['1006'],'bridgeFixedRecovery'=>['1']], [$beacon]);
+check($row['setupPorts'] === $beacon['setupPorts'] && !$row['fixedBridgeRecovery'], 'Beacon settings lost runtime metadata or enabled generic recovery.');
+expectFailure(fn() => postedBridge(['bridgeId'=>['beacon'],'bridgeMode'=>['beacon'],'bridgeNode'=>['1007']], [$beacon]), 'Beacon setup wizard');
+check(!asrSettingsValidateOwnedBridgeMutations([$beacon], [], [], ['available'=>true], $error), 'Beacon removal allowed without lifecycle controls.');
+check(asrSettingsValidateOwnedBridgeMutations([$beacon], [$row], ['beacon'], ['available'=>true], $error), 'Ordinary Beacon settings save blocked.');
+
 foreach (['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello'] as $mode) {
     foreach (['1999', '01999'] as $reserved) {
         expectFailure(fn() => postedBridge(['bridgeMode'=>[$mode], 'bridgeNode'=>[$reserved]]), 'reserved for the Unified Net Bridge');
@@ -513,6 +530,16 @@ $_SERVER = [
 check(asrSettingsRollbackPostIsSameOrigin(true), 'Matching Settings origin was rejected.');
 $_SERVER['HTTP_ORIGIN'] = 'https://attacker.example';
 check(!asrSettingsRollbackPostIsSameOrigin(true), 'Forged Settings origin was accepted.');
+// TLS termination must be explicitly enabled for the exact loopback host.
+$proxy = ['REMOTE_ADDR'=>'127.0.0.1', 'HTTP_HOST'=>'node.example', 'HTTP_X_FORWARDED_PROTO'=>'https'];
+check(asrSettingsRequestScheme($proxy, ['node.example']) === 'https', 'Opted-in loopback TLS rejected.');
+check(asrSettingsRequestScheme($proxy, []) === 'http', 'Unconfigured proxy trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['REMOTE_ADDR'=>'192.0.2.2']), ['node.example']) === 'http', 'Remote forwarded TLS spoof trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'other.example']), ['node.example']) === 'http', 'Unlisted proxy host trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'https,http']), ['node.example']) === 'http', 'Ambiguous forwarded scheme trusted.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_X_FORWARDED_PROTO'=>'http']), ['node.example']) === 'http', 'Plain HTTP treated as TLS.');
+check(asrSettingsRequestScheme(['HTTPS'=>'on'], []) === 'https', 'Direct TLS rejected.');
+
 
 $_POST = [
 	'setupBridgeId' => 'm17_test', 'setupTitle' => 'Test M17',
