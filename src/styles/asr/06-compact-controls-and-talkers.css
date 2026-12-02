@@ -702,7 +702,8 @@ html[data-asr-mode="light"] .allscan-bridge-grid .allscan-bridge-card .allscan-s
    Each band includes its leading divider. The body no longer adds a separate one. */
 .allscan-bridge-grid > .allscan-bridge-card {
   --asr-bridge-info-height: 27px;
-  --asr-bridge-info-font: 13px;
+  /* The approved 226px card needs room for the full Unlinked/Reconnect pair. */
+  --asr-bridge-info-font: 11px;
 }
 .allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body {
   border-top: 0;
