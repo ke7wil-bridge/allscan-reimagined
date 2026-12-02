@@ -846,7 +846,9 @@ class HostLifecycle:
                   "auth_not_authorized","auth_missing_parameters","auth_server_error",
                   "auth_channel_limit","auth_unknown_error","auth_unexpected_response",
                   "awaiting_channel","channel_status_mismatch","channel_configuration_rejected",
-                    "channel_error","channel_offline","channel_status_invalid","policy_invalid","ready","disconnected","relay_failed",
+                    "channel_error","channel_offline","channel_status_invalid",
+                  "local_closed_before_ready","upstream_closed_before_ready",
+                  "channel_wait_timeout","relay_task_failed","policy_invalid","ready","disconnected","relay_failed",
                   "no_fresh_proxy_evidence"}
         observed = set()
         for _ in range(80):
@@ -858,10 +860,14 @@ class HostLifecycle:
                 if (snapshot.get("schema")==1 and isinstance(status,dict)
                         and type(sample) in (int,float) and self.started_at <= sample <= now
                         and now-sample < 1):
-                    phase = status.get("qualificationPhase")
-                    if isinstance(phase,str) and phase in phases and phase not in observed:
-                        self.report("Zello qualification phase: "+phase)
-                        observed.add(phase)
+                    history = status.get("qualificationObserved")
+                    candidates = [status.get("qualificationPhase")]
+                    if isinstance(history,list) and len(history) <= 64:
+                        candidates.extend(history)
+                    for phase in candidates:
+                        if isinstance(phase,str) and phase in phases and phase not in observed:
+                            self.report("Zello qualification phase: "+phase)
+                            observed.add(phase)
                 if (snapshot.get("schema")==1 and isinstance(status,dict)
                         and status.get("channelReady") is True
                         and type(sample) in (int,float)

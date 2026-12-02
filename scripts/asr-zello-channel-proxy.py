@@ -143,8 +143,17 @@ class Diagnostics:
                 or info.st_uid != os.geteuid() or info.st_mode & 0o077):
             raise ValueError("diagnostics require a private, owned directory")
         self.directory = directory
+        self.observed = set()
 
     def __call__(self, state):
+        # Only locally generated fixed phase labels enter the bounded history.
+        # A fast transition must survive a later snapshot or reconnect.
+        for key in ("phase", "endPhase"):
+            phase = state.get(key)
+            if (isinstance(phase, str) and re.fullmatch(r"[a-z_]{1,48}", phase)
+                    and len(self.observed) < 64):
+                self.observed.add(phase)
+        state = dict(state, phaseHistory=sorted(self.observed))
         fd, name = tempfile.mkstemp(prefix=".proxy-", dir=self.directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -188,6 +197,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
     ever_ready = False
     auth_result = "awaiting_logon"
     channel_phase = "awaiting_channel"
+    end_phase = None
     last_report = -1.0
     last_signature = None
     session_id = uuid.uuid4().hex
@@ -203,11 +213,12 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                  "ready" if adapter.ready() else
                  channel_phase if adapter.authenticated else auth_result)
         signature = (health["channelReady"], policy.valid, stream, adapter.stream_generation,
-                     adapter.attribution_ambiguous, phase)
+                     adapter.attribution_ambiguous, phase, end_phase)
         if force or signature != last_signature or last_report < 0 or now - last_report >= .25:
             diagnostic({"experimental": True, "epoch": int(time.time()),
                         "sampleEpoch": time.time(), "session": session_id,
                         "phase": phase,
+                        "endPhase": end_phase,
                         "channelReady": health["channelReady"] and policy.valid,
                         "state": health["state"] if policy.valid else "unknown",
                         "policyValid": policy.valid,
@@ -228,11 +239,13 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
             await asyncio.wait_for(local.send("text", json.dumps(event)), 5)
 
     async def local_loop():
-        nonlocal auth_result
+        nonlocal auth_result, end_phase
         first = True
         while True:
             kind, data = await local.receive()
             if kind == "close":
+                if not ever_ready:
+                    end_phase = "local_closed_before_ready"
                 return
             if kind == "ping":
                 await send(local, down, "pong", data)
@@ -270,10 +283,12 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                 return
 
     async def remote_loop():
-        nonlocal ever_ready, auth_result, channel_phase
+        nonlocal ever_ready, auth_result, channel_phase, end_phase
         while True:
             kind, data = await remote.receive()
             if kind == "close" or (ever_ready and not adapter.ready()):
+                if kind == "close" and not ever_ready:
+                    end_phase = "upstream_closed_before_ready"
                 return
             if kind == "ping":
                 adapter.heartbeat()
@@ -326,6 +341,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                     return
 
     async def watchdog():
+        nonlocal end_phase
         while True:
             await asyncio.sleep(tick)
             policy.refresh()
@@ -337,6 +353,7 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
                 if ever_ready and not adapter.ready():
                     return
                 if not ever_ready and clock() - start > 45:
+                    end_phase = "channel_wait_timeout"
                     return
 
     tasks = []
@@ -346,7 +363,9 @@ async def relay_session(local, remote, channel, policy, *, tick=0.25,
             return
         tasks = [asyncio.create_task(coro()) for coro in
                  (local_loop, remote_loop, watchdog)]
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if any(not task.cancelled() and task.exception() is not None for task in done):
+            end_phase = "relay_task_failed"
     finally:
         for task in tasks:
             task.cancel()

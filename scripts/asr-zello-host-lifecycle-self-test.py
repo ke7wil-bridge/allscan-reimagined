@@ -106,6 +106,17 @@ for field in ("loaded","legacy","firewall"):
     assert not any("start" in c for c in f.commands)
 f=Fixture()
 f.host.start(True)
+messages = []
+f.host.report = messages.append
+f.sample = {"schema":1,"sampleEpoch":100.5,
+            "status":{"channelReady":False,"qualificationPhase":"awaiting_client",
+                      "qualificationObserved":["ready","upstream_closed_before_ready","private payload",{}]}}
+reject(lambda:f.host.verify({"bridgeNode":1889}))
+assert not f.enabled
+assert any("upstream_closed_before_ready" in m for m in messages)
+assert not any("private payload" in m for m in messages)
+f=Fixture()
+f.host.start(True)
 reject(lambda:f.host.verify({"bridgeNode":1889})) # stale sample
 assert not f.enabled
 f.sample["sampleEpoch"]=100.5

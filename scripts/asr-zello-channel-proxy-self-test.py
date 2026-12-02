@@ -192,7 +192,9 @@ async def exercise(root):
     assert local.closed and remote.closed
     assert not reports[-1]["channelReady"] and reports[-1]["forwardedStreamSender"] == ""
     evidence_file = evidence / "proxy-diagnostic.json"
-    assert json.loads(evidence_file.read_text()) == reports[-1]
+    published = json.loads(evidence_file.read_text())
+    assert "ready" in published.pop("phaseHistory")
+    assert published == reports[-1]
     assert stat.S_IMODE(evidence_file.stat().st_mode) == 0o600
     assert "synthetic" not in evidence_file.read_text()
 
@@ -226,6 +228,23 @@ async def exercise(root):
     local.incoming.put_nowait(("close", None))
     await asyncio.wait_for(task, 1)
     assert reports[-1]["phase"] == "auth_unknown_error"
+    assert reports[-1]["endPhase"] == "local_closed_before_ready"
+    history = json.loads((evidence / "proxy-diagnostic.json").read_text())["phaseHistory"]
+    assert {"auth_unknown_error","local_closed_before_ready","ready","channel_status_mismatch"} <= set(history)
+    assert "synthetic" not in json.dumps(history)
+    # Remote closure after accepted authentication but before channel status
+    # must remain distinguishable from an authentication rejection.
+    local, remote = Peer(), Peer()
+    reports.clear()
+    task = asyncio.create_task(relay(local, remote, "Test", p, tick=.01, diagnostic=report))
+    local.text(command="logon", seq=6, channels=["Test"])
+    assert (await remote.next())[1]["seq"] == 6
+    remote.text(seq=6, success=True)
+    assert (await local.next())[1]["success"]
+    remote.incoming.put_nowait(("close", None))
+    await asyncio.wait_for(task, 1)
+    assert reports[-1]["endPhase"] == "upstream_closed_before_ready"
+    assert not reports[-1]["channelReady"]
     assert not reports[-1]["channelReady"]
     assert "synthetic" not in json.dumps(reports)
 

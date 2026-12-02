@@ -21,7 +21,9 @@ PHASES = frozenset(("awaiting_client","connecting_upstream","upstream_connect_fa
                   "auth_not_authorized","auth_missing_parameters","auth_server_error",
                   "auth_channel_limit","auth_unknown_error","auth_unexpected_response",
                     "awaiting_channel","channel_status_mismatch","channel_configuration_rejected",
-                    "channel_error","channel_offline","channel_status_invalid","policy_invalid","ready","disconnected","relay_failed"))
+                    "channel_error","channel_offline","channel_status_invalid",
+                    "local_closed_before_ready","upstream_closed_before_ready",
+                    "channel_wait_timeout","relay_task_failed","policy_invalid","ready","disconnected","relay_failed"))
 
 
 def number(x):
@@ -216,8 +218,14 @@ class Stage:
             phase = "no_fresh_proxy_evidence"
         if phase == "ready" and not ready:
             phase = "no_fresh_proxy_evidence"
+        history = snapshot.get("phaseHistory")
+        observed = []
+        if (isinstance(history, list) and len(history) <= 64
+                and self.fresh(snapshot.get("sampleEpoch"), now, 60)):
+            observed = sorted({v for v in history if isinstance(v, str) and v in PHASES})
         status = {"epoch": int(now), "state": "online" if ready else "unknown",
-                  "channelReady": ready, "qualificationPhase": phase}
+                  "channelReady": ready, "qualificationPhase": phase,
+                  "qualificationObserved": observed}
         talkers = {"active": self.active is not None,
                    "current_user": self.active or "", "last_user": self.last_user,
                    "recent_users": rows, "tx_events": self.events}

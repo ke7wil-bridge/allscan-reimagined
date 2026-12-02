@@ -39,6 +39,13 @@ with tempfile.TemporaryDirectory() as temp:
         send({"sampleEpoch":t[0],"phase":phase})
         assert get("status.json")["qualificationPhase"] == phase
         assert not get("status.json")["channelReady"]
+    send({"sampleEpoch":t[0],"phase":"awaiting_client",
+          "phaseHistory":["upstream_closed_before_ready","channel_error","private payload",None]})
+    assert get("status.json")["qualificationObserved"] == ["channel_error","upstream_closed_before_ready"]
+    assert not get("status.json")["channelReady"]
+    send({"sampleEpoch":t[0]-61,"phase":"awaiting_client","phaseHistory":["ready"]})
+    assert get("status.json")["qualificationObserved"] == []
+    assert not get("status.json")["channelReady"]
     send(snapshot(phase="ready"))
     assert get("status.json")["qualificationPhase"]=="ready"
     assert get("status.json")["channelReady"]
