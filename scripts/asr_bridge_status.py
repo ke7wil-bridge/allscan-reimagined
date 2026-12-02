@@ -99,6 +99,9 @@ KEYED_SAMPLE_GRACE_SECONDS = 3.0
 ACTIVE_STATE_MAX_AGE_SECONDS = 300
 BRIDGE_RECENT_MAX_AGE_SECONDS = 86400
 CLIENT_ROSTER_MAX_AGE_SECONDS = 45
+# Beacon v1.1.2 refreshes the authoritative participant snapshot every 60 s.
+# Allow 15 s scheduling margin, but still require a fresh heartbeat and link.
+BEACON_ROSTER_MAX_AGE_SECONDS = 75
 ASTAPI_MAX_AGE_SECONDS = 5.0
 MAX_JSON_BYTES = 2 * 1024 * 1024
 INITIAL_TAIL_BYTES = 262_144
@@ -1530,7 +1533,7 @@ def beacon_status_entry(bridge: dict[str, Any], local_node: str, now: int,
     participants = obj(data.get("participants"))
     roster = []
     seen_calls = set()
-    authoritative = known and running is True and linked is True and participants.get("authoritative") is True and fresh(participants.get("checked_at"), CLIENT_ROSTER_MAX_AGE_SECONDS)
+    authoritative = known and running is True and linked is True and participants.get("authoritative") is True and fresh(participants.get("checked_at"), BEACON_ROSTER_MAX_AGE_SECONDS)
     rows = participants.get("list")
     if authoritative and isinstance(rows, list):
         for row in rows:

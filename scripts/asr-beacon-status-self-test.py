@@ -48,6 +48,15 @@ for d in (None, dict(fixture, schema=2), dict(fixture, bridge={"kind":"allstar",
 d = copy.deepcopy(fixture)
 d["participants"]["authoritative"] = False
 assert entry(d)["participant_count"] is None
+# Fresh heartbeat with a roster between normal 60-second vendor polls.
+from datetime import datetime, timezone
+for age, expected in [(45, 1), (46, 1), (60, 1), (75, 1), (76, None), (120, None)]:
+    d = copy.deepcopy(fixture)
+    d["heartbeat"] = datetime.fromtimestamp(now+age, timezone.utc).isoformat().replace("+00:00", "Z")
+    assert entry(d, at=now+age)["participant_count"] == expected, age
+    d["bridge"]["connected"] = False
+    assert entry(d, at=now+age)["participant_count"] is None, age
+
 assert m.configured_beacon_bridge(cfg) == card
 assert m.configured_beacon_bridge(dict(cfg, bridges=[card, dict(card, id="other")])) is None
 assert m.configured_beacon_bridge(dict(cfg, bridges=[card, {"id":"dmr","mode":"dmr","node":"1006"}])) is None
