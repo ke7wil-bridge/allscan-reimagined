@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Exercise the actual browser helper dispatch and JSON output contract."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+HERE=Path(__file__).resolve().parent
+spec=importlib.util.spec_from_file_location("zello_browser_helper",HERE/"asr-bridge-setup-helper.py")
+helper=importlib.util.module_from_spec(spec)
+sys.modules[spec.name]=helper
+spec.loader.exec_module(helper)
+planner=helper.load_module("fixture_zello_planner",helper.ZELLO_PLAN_PATH)
+calls=[]
+def preview(root,settings,module):
+    calls.append("preview")
+    assert root==Path("/") and module is planner
+    return {"bridgeNode":1001,"digest":"a"*64,"runtime":{"contract":"external-isolated-v1"}}
+def install(settings,fields,digest,module,legacy,*,report):
+    calls.append("install")
+    assert digest=="a"*64 and module is planner and legacy is compatible
+    assert fields=={"password":"fixture-only","privateKey":"fixture-only"}
+    report("Zello qualification phase: ready")
+    return {"ok":True,"bridgeNode":1001,"provisioningVerified":True,"liveAudioVerified":False}
+compatible=SimpleNamespace(runtime_plan=lambda *_:calls.append("legacy-preview") or {"legacy":True})
+isolated=SimpleNamespace(preview=preview,install_host=install)
+def load(name,path):
+    return {helper.ZELLO_PLAN_PATH:planner,helper.ZELLO_INSTALL_PATH:compatible,
+            HERE/"asr-bridge-setup-zello-isolated.py":isolated}[path]
+payload={"bridgeId":"zello","username":"fixture","channel":"fixture",
+         "issuer":"fixture","wsEndpoint":"wss://zello.io/ws"}
+with tempfile.TemporaryDirectory() as raw:
+    root=Path(raw)
+    manifest=root/"manifest.json"
+    pending=root/"pending.json"
+    def invoke(action,body):
+        stdout,stderr=io.StringIO(),io.StringIO()
+        with patch.object(sys,"argv",["helper",action]),patch.object(helper,"read_request",return_value=dict(body)),contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
+            rc=helper.main()
+        data=json.loads(stdout.getvalue() if rc==0 else stderr.getvalue())
+        assert "fixture-only" not in json.dumps(data)
+        return rc,data
+    with patch.multiple(helper,ZELLO_LOCAL_MANIFEST=manifest,ZELLO_PENDING_INSTALL=pending,
+                        LOCK_PATH=root/"setup.lock",load_module=load,
+                        require_root=lambda:None,append_audit=lambda *_:None),patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":""}):
+        rc,data=invoke("zello-plan",payload)
+        assert rc==0 and data["legacy"]
+        manifest.write_text("{}")
+        rc,data=invoke("zello-plan",payload)
+        assert rc==0 and data.get("activationBlocked") is not True
+        assert calls==["legacy-preview","preview"]
+        rc,data=invoke("zello-install",payload)
+        assert rc==1 and "preview digest" in data["error"] and calls[-1]=="preview"
+        request={**payload,"planDigest":"a"*64,"password":"fixture-only","privateKey":"fixture-only"}
+        rc,data=invoke("zello-install",request)
+        assert rc==0 and data["provisioningVerified"] and data["qualificationPhases"]==["Zello qualification phase: ready"]
+        assert not data["liveAudioVerified"] and calls[-1]=="install"
+        pending.touch()
+        rc,data=invoke("zello-install",request)
+        assert rc==1 and "recovery required" in data["error"]
+        pending.unlink()
+        def failure(*args,**kwargs):
+            kwargs["report"]("Zello qualification phase: auth_not_authorized")
+            raise RuntimeError("fixture-only")
+        isolated.install_host=failure
+        rc,data=invoke("zello-install",request)
+        assert rc==1 and "auth_not_authorized" in data["error"]
+        with patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":"fixture"}):
+            rc,data=invoke("zello-plan",payload)
+            assert rc==1 and "native ASL3" in data["error"]
+print("Zello browser helper: native dispatch, digest, recovery, clean JSON and redaction PASS")

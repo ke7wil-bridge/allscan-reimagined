@@ -539,8 +539,8 @@ class HostLifecycle:
     """Fresh-only host lifecycle adapter. No shell, pulls or production defaults.
 
     The dedicated service account must already exist. A separate installer
-    provisioning step will own its allocation. This class is intentionally
-    not reachable from browser apply until disposable-host qualification.
+    provisioning step owns its allocation. CLI and browser setup use the
+    same verified startup and rollback contract.
     """
     SERVICE = "allscan-reimagined-zello-isolated.service"
     LEGACY = "allscan-reimagined-zello.service"
@@ -548,7 +548,7 @@ class HostLifecycle:
     LIB = Path("/usr/local/libexec/allscan-reimagined/zello-isolated")
 
     def __init__(self, uid, *, runner=subprocess.run, egress=None,
-                 wall=None, sleep=None, snapshot=None):
+                 wall=None, sleep=None, snapshot=None, report=None):
         import time
         import runpy
         self.uid = uid
@@ -558,6 +558,7 @@ class HostLifecycle:
         self.sleep = sleep or time.sleep
         self.snapshot = snapshot or self.read_snapshot
         self.started_at = None
+        self.report = report or (lambda message: print(message, flush=True))
 
     def command(self, *args, check=True, timeout=30):
         result = self.runner(list(args), capture_output=True, text=True, timeout=timeout)
@@ -633,7 +634,7 @@ class HostLifecycle:
                         and now-sample < 1):
                     phase = status.get("qualificationPhase")
                     if isinstance(phase,str) and phase in phases and phase not in observed:
-                        print("Zello qualification phase: "+phase,flush=True)
+                        self.report("Zello qualification phase: "+phase)
                         observed.add(phase)
                 if (snapshot.get("schema")==1 and isinstance(status,dict)
                         and status.get("channelReady") is True
@@ -643,8 +644,8 @@ class HostLifecycle:
                     break
             self.sleep(.5)
         else:
-            print("Zello readiness timeout: "+(", ".join(sorted(observed)) if observed
-                  else "no fresh service snapshot"),flush=True)
+            self.report("Zello readiness timeout: "+(", ".join(sorted(observed)) if observed
+                         else "no fresh service snapshot"))
             raise RuntimeError("fresh Zello channel authentication not verified")
         node = int(plan["bridgeNode"])
         for _ in range(20):
@@ -734,11 +735,8 @@ def provision_account():
     return validate_account()
 
 
-def install_host(settings,secrets,expected_digest,planner,legacy):
-    """Root host transaction for disposable qualification; caller holds lock.
-
-    Browser activation remains gated until actual installed-host tests pass.
-    """
+def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None):
+    """Fresh native host transaction; caller holds the setup lock."""
     import grp
     if os.geteuid()!=0:
         raise ValueError("isolated installation requires root")
@@ -768,7 +766,7 @@ def install_host(settings,secrets,expected_digest,planner,legacy):
         raise ValueError("service and web groups must be distinct")
     outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit)
     return transact(root,plan,outputs,directory_spec(uid,gid,web_gid),
-                    legacy,planner,HostLifecycle(uid))
+                    legacy,planner,HostLifecycle(uid,report=report))
 
 
 def host_entry(*, apply=False):

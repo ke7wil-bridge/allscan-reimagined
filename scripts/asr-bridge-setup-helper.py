@@ -32,6 +32,8 @@ DIGITAL_STAGE_ROOT = Path("/var/cache/allscan-reimagined/bridge-runtime")
 DMR_RUNTIME_BASE = "/opt/allscan-reimagined-bridges"
 ZELLO_PLAN_PATH = HERE / "asr-bridge-setup-zello.py"
 ZELLO_INSTALL_PATH = HERE / "asr-bridge-setup-zello-install.py"
+ZELLO_LOCAL_MANIFEST = Path("/etc/allscan-reimagined/zello-local-runtime.json")
+ZELLO_PENDING_INSTALL = Path("/etc/allscan-reimagined/zello-install-pending.json")
 def provisioning_config_path(logical: str) -> Path:
     profile = os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE", "")
     if not profile:
@@ -541,18 +543,39 @@ def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     installer = load_module("asr_setup_zello_install", ZELLO_INSTALL_PATH)
     # A root-owned local-image declaration selects the independent profile.
     # Never silently fall back to the compatible-source installer when that
-    # declaration exists but is invalid. Activation is gated until the
-    # isolated provisioning and service rollback transaction is qualified.
-    manifest = Path("/etc/allscan-reimagined/zello-local-runtime.json")
-    pending = Path("/etc/allscan-reimagined/zello-install-pending.json")
+    # declaration exists but is invalid. Native authenticated provisioning
+    # and rollback passed on the disposable VM; use the same transaction.
+    manifest = ZELLO_LOCAL_MANIFEST
+    pending = ZELLO_PENDING_INSTALL
     if pending.exists() or pending.is_symlink():
         raise HelperError("unfinished isolated Zello install; administrator recovery required")
     if manifest.exists() or manifest.is_symlink():
         isolated = load_module("asr_setup_zello_isolated", HERE / "asr-bridge-setup-zello-isolated.py")
-        if apply:
-            raise HelperError("isolated Zello activation is not yet qualified; no changes made")
-        result = isolated.preview(Path("/"), settings, planner)
-        result["activationBlocked"] = True
+        if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+            raise HelperError("isolated Zello setup requires native ASL3")
+        if not apply:
+            result = isolated.preview(Path("/"), settings, planner)
+        else:
+            require_root()
+            expected = payload.get("planDigest")
+            if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+                raise HelperError("Zello installation requires a current preview digest")
+            phases = []
+            try:
+                result = isolated.install_host(
+                    settings,
+                    {"password": payload.get("password", ""),
+                     "privateKey": payload.get("privateKey", "")},
+                    expected, planner, installer, report=phases.append,
+                )
+            except Exception:
+                # No raw exception text or input can escape this credential
+                # boundary. The transaction owns rollback and recovery.
+                if pending.exists() or pending.is_symlink():
+                    raise HelperError("Isolated Zello setup incomplete; administrator recovery required") from None
+                detail = phases[-1] if phases else "Check the native prerequisites and preview again."
+                raise HelperError("Isolated Zello setup failed. "+detail) from None
+            result["qualificationPhases"] = phases
     elif not apply:
         result = installer.runtime_plan(Path("/"), settings)
     else:
