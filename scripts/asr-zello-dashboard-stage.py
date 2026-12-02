@@ -22,6 +22,8 @@ PHASES = frozenset(("awaiting_client","connecting_upstream","upstream_connect_fa
                   "auth_channel_limit","auth_unknown_error","auth_unexpected_response",
                     "awaiting_channel","channel_status_mismatch","channel_configuration_rejected",
                     "channel_error","channel_offline","channel_status_invalid",
+                    "channel_invalid_password","channel_not_authorized","channel_not_found",
+                    "channel_not_ready","channel_server_error","channel_server_closed","channel_kicked",
                     "local_closed_before_ready","upstream_closed_before_ready",
                     "channel_wait_timeout","relay_task_failed","policy_invalid","ready","disconnected","relay_failed"))
 

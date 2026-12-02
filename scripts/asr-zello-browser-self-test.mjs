@@ -60,7 +60,7 @@ ${controller}
  const settle=()=>new Promise(r=>setTimeout(r,50));
  const check=(v,msg)=>{if(!v)throw Error(msg)};
  try{
-   password.value='synthetic-password'; key.value='synthetic-key';
+   const samplePassword='  fixture+'+String.fromCharCode(34,92,38,37,36)+'= end  '; const sampleKey='-----BEGIN PRIVATE KEY-----'+String.fromCharCode(10)+'fixture+/='+String.fromCharCode(10)+'-----END PRIVATE KEY-----'; password.value=samplePassword; key.value=sampleKey;
    preview.click(); await settle();
    check(requests.at(-1).action==='zello-plan','preview action');
    check(!requests.at(-1).body.has('setupZelloPassword')&&!requests.at(-1).body.has('setupZelloPrivateKey'),'preview leaked install-only fields');
@@ -74,7 +74,7 @@ ${controller}
    install.click(); await settle();
    const request=requests.at(-1);
    check(request.action==='zello-install'&&request.body.get('setupPlanDigest')==='a'.repeat(64),'missing install digest');
-   check(request.body.get('setupZelloPassword')==='synthetic-password'&&request.body.get('setupZelloPrivateKey')==='synthetic-key','incorrect install-only fields');
+   check(request.body.get('setupZelloPassword')===samplePassword&&request.body.get('setupZelloPrivateKey')===sampleKey,'incorrect install-only fields');
    check(output.getAttribute('role')==='alert'&&output.textContent.includes('auth_not_authorized'),'failure not shown');
    rejectInstall=false; install.click(); await settle();
    check(output.textContent.includes('committed successfully')&&output.textContent.includes('still pending'),'missing provisioning-only qualification');

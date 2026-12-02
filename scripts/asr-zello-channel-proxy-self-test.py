@@ -142,6 +142,13 @@ async def exercise(root):
         ({"channel":"Other","status":"online"}, "channel_status_mismatch"),
         ({"channel":"Test","status":"offline","error_type":"configuration","error":"synthetic-private"}, "channel_configuration_rejected"),
         ({"channel":"Test","status":"offline","error":"synthetic-private"}, "channel_error"),
+        ({"channel":"Test","status":"offline","error":"invalid password"}, "channel_invalid_password"),
+        ({"channel":"Test","status":"offline","error":"not authorized"}, "channel_not_authorized"),
+        ({"channel":"Test","status":"offline","error":"channel not found"}, "channel_not_found"),
+        ({"channel":"Test","status":"offline","error":"channel is not ready"}, "channel_not_ready"),
+        ({"channel":"Test","status":"offline","error":"internal server error"}, "channel_server_error"),
+        ({"channel":"Test","status":"offline","error":"server closed connection"}, "channel_server_closed"),
+        ({"channel":"Test","status":"offline","error":"kicked"}, "channel_kicked"),
         ({"channel":"Test","status":"offline"}, "channel_offline"),
         ({"channel":"Test","status":"unexpected"}, "channel_status_invalid"),
     ]:

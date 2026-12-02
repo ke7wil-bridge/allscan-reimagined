@@ -35,7 +35,9 @@ with tempfile.TemporaryDirectory() as temp:
     send({"sampleEpoch":t[0],"phase":"untrusted payload"})
     assert get("status.json")["qualificationPhase"]=="no_fresh_proxy_evidence"
     for phase in ("channel_status_mismatch","channel_configuration_rejected",
-                  "channel_error","channel_offline","channel_status_invalid"):
+                  "channel_error","channel_offline","channel_status_invalid",
+                  "channel_invalid_password","channel_not_authorized","channel_not_found",
+                  "channel_not_ready","channel_server_error","channel_server_closed","channel_kicked"):
         send({"sampleEpoch":t[0],"phase":phase})
         assert get("status.json")["qualificationPhase"] == phase
         assert not get("status.json")["channelReady"]
