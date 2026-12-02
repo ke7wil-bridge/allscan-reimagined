@@ -16,18 +16,14 @@ const controller = match[1]
 const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
   <input name="settingsSaveCsrf" value="test-csrf">
-  <div data-urf-panel data-urf-bridge-id="urf" data-urf-runtime-name="URF073">
-    <input name="urfModes[]" value="dmr" type="checkbox" checked>
-  </div>
-  <input data-urf-enabled value="1">
   <div data-bridge-setup-panel>
     <select data-bridge-setup-mode><option value="dmr" selected>DMR</option></select>
-    <select data-bridge-setup-path><option value="urf" selected>URF</option></select>
-    <input data-bridge-setup-id value="urf">
-    <input data-bridge-setup-title value="URF073">
+    <select data-bridge-setup-path><option value="standard" selected>Standard Bridge</option></select>
+    <input data-bridge-setup-id value="dmr">
+    <input data-bridge-setup-title value="DMR Bridge">
     <input data-bridge-setup-node value="1001">
     <input data-bridge-setup-callsign value="N1YKT">
-    <input data-bridge-setup-reflector value="URF073">
+    <input data-bridge-setup-reflector value="">
     <input data-bridge-setup-digital-id value="3205161">
     <input data-bridge-setup-destination value="42450">
     <select data-bridge-setup-tgif-auth-mode><option value="secured" selected>Secured</option></select>
@@ -106,7 +102,7 @@ try {
   if (run.status !== 0) throw new Error(run.stderr.trim() || `Chrome exited ${run.status}`)
   const result = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/)?.[1] || 'missing result'
   if (result !== 'PASS') throw new Error(result)
-  console.log('URF Install Bridge browser self-test: PASS')
+  console.log('Standard DMR Install Bridge browser self-test: PASS')
 } finally {
   await rm(temporary, { recursive: true, force: true })
 }
