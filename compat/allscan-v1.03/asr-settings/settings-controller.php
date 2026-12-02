@@ -1193,12 +1193,17 @@ function asrSettingsWriteConfig(&$config, &$error) {
 		return false;
 	}
 	try {
+		if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+			$error = 'Isolated Zello retirement is incomplete. Administrator recovery is required before saving Settings.';
+			return false;
+		}
 		if(is_file(ASR_SETTINGS_FILE)) {
 			$current = json_decode((string) @file_get_contents(ASR_SETTINGS_FILE), true);
 			if(!is_array($current)) {
 				$error = 'Current Settings could not be read safely.';
 				return false;
 			}
+			if(!asrSettingsProtectIsolatedZello($current['bridges'] ?? [], $config['bridges'] ?? [], $error)) return false;
 			$config = asrSettingsPreserveManualHolds($config, $current);
 			$config = asrSettingsPreserveM17Qualification($config, $current);
 		}
@@ -1527,12 +1532,43 @@ function asrSettingsBridgeLifecyclePreviews(&$error) {
 	return ['available' => true, 'bridges' => $result];
 }
 
+// The independent profile has a dedicated service, credential store and
+// UID-scoped firewall table. Generic card removal cannot retire them.
+function asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, &$error) {
+	$next = [];
+	foreach((array)$nextBridges as $bridge) {
+		if(is_array($bridge)) $next[(string)($bridge['id'] ?? '')][] = $bridge;
+	}
+	foreach((array)$existingBridges as $before) {
+		if(!is_array($before) || ($before['zelloRuntimeProfile'] ?? '') !== 'external-isolated-v1') continue;
+		$id = (string)($before['id'] ?? '');
+		if(count($next[$id] ?? []) !== 1) {
+			$error = 'Isolated Zello removal requires its dedicated service and firewall cleanup.';
+			return false;
+		}
+		$after = $next[$id][0];
+		foreach(['zelloRuntimeProfile','node','mode','cardType','backendMode','clientSource','clientUrl','clientUsername','zelloChannel','instance'] as $key) {
+			if((string)($after[$key] ?? '') !== (string)($before[$key] ?? '')) {
+				$error = 'Isolated Zello runtime settings require a qualified service reconfiguration. No settings were saved.';
+				return false;
+			}
+		}
+		if((float)asrSettingsBridgeGainValue($after, 'in') !== (float)asrSettingsBridgeGainValue($before, 'in')
+			|| (float)asrSettingsBridgeGainValue($after, 'out') !== (float)asrSettingsBridgeGainValue($before, 'out')
+			|| ($after['setupPorts'] ?? []) != ($before['setupPorts'] ?? [])) {
+			$error = 'Isolated Zello runtime settings require a qualified service reconfiguration. No settings were saved.';
+			return false;
+		}
+	}
+	return true;
+}
+
 function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
 	$error = '';
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
 		$id = is_array($bridge) ? asrSettingsCleanBridgeId($bridge['id'] ?? '') : '';
-		if($id !== '') $existing[$id] = true;
+		if($id !== '') $existing[$id] = $bridge;
 	}
 	$remaining = [];
 	foreach((array)$nextBridges as $bridge) {
@@ -1541,6 +1577,12 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	}
 	$missing = array_values(array_diff(array_keys($existing), array_keys($remaining)));
 	sort($missing, SORT_STRING);
+	foreach($missing as $id) {
+		if(($existing[$id]['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1') {
+			$error = 'Isolated Zello removal requires its dedicated service and firewall cleanup. Settings removal is disabled until that operation is qualified.';
+			return null;
+		}
+	}
 	if(!is_string($rawConfirmations) || strlen($rawConfirmations) > 65536) {
 		$error = 'Bridge deletion confirmations were invalid.';
 		return null;
@@ -1596,6 +1638,7 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 
 function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges, $postedIds, $lifecycle, &$error) {
 	$error = '';
+	if(!asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, $error)) return false;
 	$previews = is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : [];
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
@@ -1613,7 +1656,8 @@ function asrSettingsValidateOwnedBridgeMutations($existingBridges, $nextBridges,
 	}
 	foreach((array)$postedIds as $index => $postedId) {
 		$id = asrSettingsCleanBridgeId($postedId);
-		$mustLock = isset($previews[$id]) || empty($lifecycle['available']);
+		$isolatedZello = ($existing[$id]['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1';
+		$mustLock = $isolatedZello || isset($previews[$id]) || empty($lifecycle['available']);
 		if($id === '' || !$mustLock || !isset($existing[$id]) || !isset($nextBridges[$index])) continue;
 		$before = $existing[$id];
 		$after = $nextBridges[$index];
@@ -1912,8 +1956,10 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 	$ownershipAvailable = !empty($lifecycle['available']);
 	$lifecyclePreview = is_array($lifecyclePreviews[$id] ?? null) ? $lifecyclePreviews[$id] : [];
 	$isAsrOwned = $id !== '' && !empty($lifecyclePreview['owned']);
-	$lockLifecycleShape = $mode === 'beacon' || $isAsrOwned || ($id !== '' && !$ownershipAvailable);
-	$ownershipState = $mode === 'beacon' ? 'unknown' : ($id === '' ? 'new' : ($isAsrOwned ? 'owned' : ($ownershipAvailable ? 'external' : 'unknown')));
+	$isolatedZello = ($bridge['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1';
+	$lockLifecycleShape = $isolatedZello || $mode === 'beacon' || $isAsrOwned || ($id !== '' && !$ownershipAvailable);
+	$ownershipState = $id === '' ? 'new' : ($isAsrOwned ? 'owned' : ($ownershipAvailable ? 'external' : 'unknown'));
+	if($isolatedZello || $mode === 'beacon') $ownershipState = 'unknown';
 	$deletePreviewJson = json_encode($lifecyclePreview, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	if(!is_string($deletePreviewJson)) $deletePreviewJson = '{}';
 	$directDmrEdit = [
@@ -1957,11 +2003,17 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				</span>
 				<?php if(!$modernUi): ?><span class="asr-settings-toggle-icon" aria-hidden="true">+</span><?php endif; ?>
 			</button>
-			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown'); ?>
+			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
 		</div>
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
+		<?php if($isolatedZello): ?>
+            <p class="asr-bridge-section-note">Isolated Zello: use the dedicated removal preview to remove and reinstall this bridge. Display names and card order can still be changed.</p>
+            <button type="button" data-zello-retire-preview>Check Removal</button>
+            <button type="button" data-zello-retire-apply hidden disabled>Remove Zello Bridge</button>
+            <pre data-zello-retire-output hidden role="status" style="white-space:pre-wrap"></pre>
+        <?php endif; ?>
 		<?php if($mode === 'beacon'): ?>
 		<div class="asr-bridge-panel-section">
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
@@ -1992,10 +2044,10 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php if(!in_array($mode, ['zello','beacon'], true)): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
 				</select><small>Standard represents one fixed or externally managed bridge. Net Bridge is the selectable digital bridge role; the Unified Net Bridge shares private transport node 1999 across DMR, YSF, P25, NXDN, and M17.</small></label>
 				<input name="bridgeId[]" type="hidden" value="<?php echo asrSettingsH($id); ?>">
-				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]" type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
+				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.</small></label>
 				<label><span>Dashboard Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeTitle[]" type="text" placeholder="New Digital Bridge" value="<?php echo asrSettingsH($bridge['title'] ?? ''); ?>"><small>The name operators see on the Bridges dashboard. Leave blank while adding a card to keep the draft label until you choose its mode.</small></label>
-                <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number" min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
-                <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number" min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button></label>
+                <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
+                <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?></label>
 				<label><span>Connection Status Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeFriendlyName[]" type="text" placeholder="Same as Dashboard Name" value="<?php echo asrSettingsH($bridge['friendlyName'] ?? ''); ?>"><small>Used in connection summaries and announcements. Leave blank to reuse the dashboard name.</small></label>
 			</div>
 		</div>
@@ -2038,12 +2090,14 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				<span><?php echo $backendMode === 'display_only' ? 'ASR can display this bridge but will not start, stop, or retune its externally installed service.' : 'Save the bridge first. ASR will then report whether the required service and AllStar link can be verified.'; ?></span>
 			</div>
 			<div class="asr-bridge-ownership <?php echo $ownershipState === 'owned' ? 'is-owned' : ($ownershipState === 'unknown' ? 'is-unknown' : 'is-external'); ?>">
-				<strong><?php echo $ownershipState === 'owned' ? 'Managed by ASR' : ($ownershipState === 'unknown' ? 'Management state unavailable' : 'Installed outside ASR'); ?></strong>
-				<span><?php echo $ownershipState === 'owned'
+				<strong><?php echo $isolatedZello ? 'ASR isolated runtime' : ($ownershipState === 'owned' ? 'Managed by ASR' : ($ownershipState === 'unknown' ? 'Management state unavailable' : 'Installed outside ASR')); ?></strong>
+				<span><?php echo $isolatedZello
+					? 'Use Check Removal to verify the dedicated shutdown and owned-resource cleanup. Generic card deletion remains disabled.'
+					: ($ownershipState === 'owned'
 					? 'ASR may operate this bridge and can remove only the dedicated resources recorded in its ownership manifest.'
 					: ($ownershipState === 'unknown'
 						? 'ASR cannot safely determine whether it owns the runtime. Removal remains disabled until the ownership record can be checked.'
-						: 'ASR can display status, but it will not start, stop, retune, or delete the external bridge service. Removing the card removes ASR metadata only.'); ?></span>
+						: 'ASR can display status, but it will not start, stop, retune, or delete the external bridge service. Removing the card removes ASR metadata only.')); ?></span>
 			</div>
 		</div>
 
@@ -2491,7 +2545,7 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
@@ -2586,7 +2640,7 @@ $settingsSaveRequested = (string)($_POST['settingsAction'] ?? '') === 'save-sett
 $asrAction = $_POST['asrAction'] ?? null;
 $ysfImportBridgeId = trim((string)($_POST['ysfImportBridgeId'] ?? ''));
 
-$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
+$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
 	header('Content-Type: application/json; charset=utf-8');
 	$postedToken = (string)($_POST['settingsSaveCsrf'] ?? '');
 	$requestId = asrSettingsCleanText($_POST['setupRequestId'] ?? '', 48);
@@ -2604,6 +2658,15 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 		elseif($mode === 'net_bridge_reset') $payload = asrSettingsNetBridgeResetPayload($error);
 		elseif($mode === 'net_bridge') $payload = asrSettingsNetBridgeSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
 		elseif($mode === 'm17') $payload = asrSettingsM17SetupPayload($error);		elseif($mode === 'dmr') $payload = asrSettingsDmrSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
+		elseif(in_array($asrAction, ['zello-retire-plan','zello-retire'], true)) {
+            $payload = ['bridgeId'=>'zello'];
+            if($asrAction === 'zello-retire') {
+                $payload['planDigest'] = (string)($_POST['setupPlanDigest'] ?? '');
+                $payload['confirmation'] = (string)($_POST['confirmation'] ?? '');
+                if(!preg_match('/^[a-f0-9]{64}$/D', $payload['planDigest']) || $payload['confirmation'] !== 'REMOVE ZELLO')
+                    $error = 'Zello removal confirmation or preview is invalid.';
+            }
+        }
 		elseif($mode === 'zello') $payload = asrSettingsZelloSetupPayload(str_ends_with((string)$asrAction, '-install'), $error);
 		elseif($asrAction === 'beacon-lifecycle') {
 			$payload = ['operation'=>(string)($_POST['beaconOperation'] ?? ''), 'planDigest'=>(string)($_POST['setupPlanDigest'] ?? ''),
@@ -3081,7 +3144,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span>TGIF Hotspot Security Key <small>(not the website password)</small></span><input data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
 				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key</span><input data-bridge-setup-beacon-key type="password" maxlength="150" autocomplete="new-password"><small>Copy the link key from your QSO One room → Linked systems. Leave blank to adopt an existing runtime. Not sent during Check Setup.</small></label>
-				<label data-bridge-setup-zello hidden><span>Zello Username</span><input data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="username"></label>
+				<label data-bridge-setup-zello hidden><span>Zello Username</span><input data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Password</span><input data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
 				<label data-bridge-setup-zello hidden><span>Zello Channel</span><input data-bridge-setup-zello-channel type="text" maxlength="120"></label>
 				<label data-bridge-setup-zello hidden><span>Developer Issuer</span><input data-bridge-setup-zello-issuer type="text" maxlength="160"></label>
@@ -4248,6 +4311,70 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			.then(function(response) { return response.json().then(function(data) { return data && data.ok ? data.result : null; }); })
 			.catch(function() { return null; });
 	}
+	// Dedicated immediate operation, separate from unsaved Settings changes.
+    document.querySelectorAll('[data-zello-retire-preview]').forEach(function(previewButton) {
+        var row = previewButton.closest('.asr-bridge-panel-body');
+        var applyButton = row.querySelector('[data-zello-retire-apply]');
+        var output = row.querySelector('[data-zello-retire-output]');
+        var digest = '';
+        function request(action) {
+            var body = new URLSearchParams();
+            body.set('asrAction', action);
+            body.set('setupRequestId', bridgeSetupRequestId());
+            var token = form ? form.querySelector('input[name="settingsSaveCsrf"]') : null;
+            body.set('settingsSaveCsrf', token ? token.value : '');
+            if(action === 'zello-retire') {
+                body.set('setupPlanDigest', digest);
+                body.set('confirmation', 'REMOVE ZELLO');
+            }
+            previewButton.disabled = applyButton.disabled = true;
+            output.hidden = false;
+            output.textContent = action === 'zello-retire' ? 'Removing Zello. Do not close this page…' : 'Checking exact Zello ownership…';
+            return fetch(window.location.href.split('#')[0], {
+                method:'POST', credentials:'same-origin', cache:'no-store',
+                headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body:body.toString()
+            }).then(function(response) {
+                return response.json().then(function(data) {
+                    if(!response.ok || !data.ok) throw new Error(data.error || 'Zello removal failed.');
+                    return data.result;
+                });
+            });
+        }
+        function failed(error) {
+            digest = '';
+            applyButton.hidden = true;
+            applyButton.disabled = true;
+            previewButton.disabled = false;
+            output.textContent = error.message || 'Zello removal status unavailable. Reload and check ownership before retrying.';
+        }
+        previewButton.addEventListener('click',function() {
+            digest = '';
+            applyButton.hidden = true;
+            request('zello-retire-plan').then(function(result) {
+                if(!result || result.bridgeId !== 'zello' || !/^[a-f0-9]{64}$/.test(result.digest)) throw new Error('Invalid Zello removal preview.');
+                digest = result.digest;
+                output.textContent = 'Remove Zello bridge node ' + result.bridgeNode +
+                    '\nStops the service, removes its card, dedicated files and firewall fence, and restarts Asterisk.' +
+                    '\nPreserves other bridges, local images and shared policy. Other connections may briefly disconnect.' +
+                    '\nNo changes have been applied. Unsaved Settings changes will not be saved.';
+                previewButton.disabled = false;
+                applyButton.hidden = false;
+                applyButton.disabled = false;
+            }).catch(failed);
+        });
+        applyButton.addEventListener('click',function() {
+            if(!digest || !window.confirm('Remove the Zello bridge now? This restarts Asterisk and discards unsaved Settings changes on reload.')) return;
+            request('zello-retire').then(function(result) {
+                if(!result || result.retired !== true) throw new Error('Zello removal was not verified.');
+                digest = '';
+                output.textContent = 'Zello removed successfully. Reloading Settings…';
+                // The operator already confirmed discarding unsaved settings.
+                // Clear only the ordinary dirty-form warning after verified removal.
+                if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed'));
+                window.location.reload();
+            }).catch(failed);
+        });
+    });
 	document.querySelectorAll('[data-beacon-lifecycle]').forEach(function(button) {
 		button.addEventListener('click', async function() {
 			var panel = button.closest('.asr-bridge-panel-body');
@@ -4349,7 +4476,13 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				'\nLocal IAX port: ' + result.iaxPort +
 				'\nAsterisk restart: ' + (result.asteriskRestartRequired ? 'Required — interrupts connections' : 'Not required');
 		} else if(mode === 'zello') {
-			details = 'Managed Zello runtime: yes\n' +
+			var runtime = result.runtime || {};
+			details = (runtime.contract === 'external-isolated-v1'
+				? 'Locally supplied isolated Zello images: validated manifest\n'
+				: 'External Zello runtime: validated manifest and Docker/Compose\n') +
+				'Source: ' + (runtime.source || 'unavailable') + ' · Version: ' + (runtime.version || 'unavailable') + '\n' +
+				'Path: ' + (runtime.path || 'unavailable') + '\n' +
+				(Array.isArray(runtime.dependencies) ? 'Prerequisites: ' + runtime.dependencies.join(', ') + '\n' : '') +
 				'USRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx;
 		} else if(mode === 'dmr') {
 			details = 'Managed direct DVSwitch/TGIF runtime: yes\n' +
@@ -4366,10 +4499,15 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupOutput.textContent = 'Validated ' + label + ' installation plan\n' +
 			'Bridge node: ' + result.bridgeNode + '\n' + details +
 			'\n\nNo changes have been applied. Live audio qualification remains a separate status.';
+		if(result.activationBlocked === true) {
+			setupPlanDigest = '';
+			setupOutput.textContent += '\n\nIsolated runtime activation is not yet qualified. Installation is disabled.';
+		}
 		if(setupInstall) { setupInstall.hidden = false; setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest); }
 	}
 	if(setupPreview && setupOutput) setupPreview.addEventListener('click', function () {
 		var mode = currentSetupMode();
+		if(mode === 'zello') setupPlanDigest = '';
 		var action = mode === 'net_bridge' ? 'net-bridge-plan' : mode + '-plan';
 		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(renderBridgeSetupPlan)
 			.catch(function(error) { renderBridgeSetupError(error, mode.toUpperCase() + ' plan failed.'); });
@@ -4403,7 +4541,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				if(!beaconRestartApproved) return;
 			}
 		}
-		if(!window.confirm('Install this ' + label + ' bridge using the validated plan?')) return;
+		var identity = mode === 'zello' && setupFields.setupZelloUsername ? ' as Zello account "' + setupFields.setupZelloUsername.value.trim() + '"' : '';
+		if(!window.confirm('Install this ' + label + ' bridge' + identity + ' using the validated plan?')) return;
 		var action = mode === 'net_bridge' ? 'net-bridge-install' : mode + '-install';
 		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(function(result) {			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +

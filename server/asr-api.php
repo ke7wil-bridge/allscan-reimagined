@@ -501,6 +501,8 @@ function asr_runtime_config(): array {
         $bridges[] = [
             'id' => (string) $bridge['id'],
             'mode' => $mode,
+            'zelloRuntimeProfile' => $mode === 'zello' && ($bridge['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1'
+                ? 'external-isolated-v1' : '',
             'node' => $bridgeNode,
             'linkAlias' => $linkAlias,
             'title' => substr(trim((string) ($bridge['title'] ?? 'Bridge')), 0, 80),
@@ -1416,10 +1418,21 @@ function asr_bridge_status_payload(): array {
     $counts = (array) ($clientState['counts'] ?? []);
     $clientMeta = (array) ($clientState['meta'] ?? []);
 
+    $externalZello = asr_zello_external_profile($configuredBridges);
+    $externalSnapshot = $externalZello ? asr_zello_external_dashboard() : null;
+    if ($externalZello) {
+        // No fallback to legacy web-root files or stale bridge-live data.
+        $allstarLinked = $bridge['zello']['allstar_linked'] ?? null;
+        $bridge['zello'] = $allstarLinked === null ? [] : ['allstar_linked' => $allstarLinked];
+        $clients['zello'] = [];
+        $counts['zello'] = 0;
+        $clientMeta['zello'] = ['kind' => 'recent', 'mode' => 'zello'];
+    }
     // Zello publishes its own authoritative talker/activity feed.
     $zelloPath = asrRuntimeFilePath('zello-talkers.json');
-    if (is_readable($zelloPath)) {
-        $zelloPayload = json_decode((string) @file_get_contents($zelloPath), true);
+    if ($externalZello || is_readable($zelloPath)) {
+        $zelloPayload = $externalZello ? ($externalSnapshot['talkers'] ?? null)
+            : json_decode((string) @file_get_contents($zelloPath), true);
         if (is_array($zelloPayload)) {
             $zelloRows = is_array($zelloPayload['recent_users'] ?? null) ? $zelloPayload['recent_users'] : [];
             foreach ($zelloRows as &$zelloRow) {
@@ -1444,7 +1457,8 @@ function asr_bridge_status_payload(): array {
             $lastEpoch = $zelloEvents ? (int) ($zelloEvents[0]['epoch'] ?? 0) : 0;
             if ($lastEpoch <= 0 && isset($zelloRows[0]) && is_array($zelloRows[0])) $lastEpoch = asr_client_epoch_value($zelloRows[0]['last_seen_epoch'] ?? 0);
             $zelloUpdated = (int) @filemtime($zelloPath);
-            $zelloActiveFresh = $zelloUpdated > 0 && abs(time() - $zelloUpdated) <= 30;
+            $zelloActiveFresh = $externalZello ? ($externalSnapshot['status']['channelReady'] ?? false) === true
+                : $zelloUpdated > 0 && abs(time() - $zelloUpdated) <= 30;
             $active = !empty($zelloPayload['active']) && $zelloActiveFresh;
             $current = $active ? substr(trim((string) ($zelloPayload['current_user'] ?? '')), 0, 120) : '';
             $bridge['zello'] = array_merge(is_array($bridge['zello'] ?? null) ? $bridge['zello'] : [], [
@@ -1473,9 +1487,12 @@ function asr_bridge_status_payload(): array {
         $zelloRuntime = asr_secure_service_runtime_json(
             $zelloRuntimeDirectory . '/status.json', $zelloRuntimeDirectory
         );
-        $zelloOnline = asr_zello_connection_evidence($zelloRuntime, time());
+        $zelloOnline = $externalZello
+            ? ($externalSnapshot === null ? null : $externalSnapshot['status']['channelReady'])
+            : asr_zello_connection_evidence($zelloRuntime, time());
         $relayPath = asrRuntimeFilePath('zello-relay.json');
-        $relayPayload = is_readable($relayPath) ? json_decode((string) @file_get_contents($relayPath), true) : [];
+        $relayPayload = $externalZello ? ($externalSnapshot['relay'] ?? [])
+            : (is_readable($relayPath) ? json_decode((string) @file_get_contents($relayPath), true) : []);
         $relayEpochMs = max(0, (int) ($relayPayload['updated_epoch_ms'] ?? 0));
         if ($relayEpochMs > (int) floor((microtime(true) + 300) * 1000)) $relayEpochMs = 0;
         $relayEpoch = intdiv($relayEpochMs, 1000);
@@ -1483,7 +1500,8 @@ function asr_bridge_status_payload(): array {
         // disappears. Completed activity timestamps remain retained below.
         $relayFresh = $relayEpochMs > 0 && $relayEpochMs <= (int) (microtime(true) * 1000)
             && (int) (microtime(true) * 1000) - $relayEpochMs <= 30000;
-        $relayActive = is_array($relayPayload) && !empty($relayPayload['active']) && $relayFresh;
+        $relayActive = is_array($relayPayload) && !empty($relayPayload['active']) && $relayFresh
+            && (!$externalZello || $zelloOnline === true);
         $zelloEntry = is_array($bridge['zello'] ?? null) ? $bridge['zello'] : [];
         $sourceActive = strtolower((string) ($zelloEntry['role'] ?? '')) === 'source';
         $role = $sourceActive ? 'source' : ($relayActive ? 'relay' : 'idle');
@@ -1499,6 +1517,7 @@ function asr_bridge_status_payload(): array {
             '/opt/allscan-reimagined-bridges/zello/runtime/audio-meter.json',
             '/opt/allscan-reimagined-bridges/zello/runtime'
         );
+        if ($externalZello) $zelloAudio = $zelloOnline === true ? ($externalSnapshot['pcm'] ?? null) : null;
         $zelloMeter = is_array($zelloAudio)
             ? asr_pcm_audio_meter($zelloAudio, microtime(true)) : null;
         $bridge['zello'] = array_merge([
@@ -1527,6 +1546,30 @@ function asr_bridge_status_payload(): array {
     ];
 }
 
+
+function asr_zello_external_profile(array $bridges): bool {
+    foreach ($bridges as $bridge) {
+        if (is_array($bridge) && ($bridge['id'] ?? '') === 'zello'
+            && ($bridge['mode'] ?? '') === 'zello'
+            && ($bridge['zelloRuntimeProfile'] ?? '') === 'external-isolated-v1') return true;
+    }
+    return false;
+}
+
+function asr_zello_external_dashboard(?float $now = null): ?array {
+    $directory = '/opt/allscan-reimagined-bridges/zello/dashboard';
+    $payload = asr_secure_service_runtime_json($directory . '/external-dashboard.json', $directory);
+    $now = $now ?? microtime(true);
+    if (!is_array($payload) || ($payload['schema'] ?? null) !== 1) return null;
+    $sample = $payload['sampleEpoch'] ?? null;
+    if ((!is_int($sample) && !is_float($sample)) || !is_finite($sample)
+        || $sample > $now || $now - $sample >= 1.0) return null;
+    foreach (['status','talkers','relay','pcm'] as $key) {
+        if (!is_array($payload[$key] ?? null)) return null;
+    }
+    if (!is_bool($payload['status']['channelReady'] ?? null)) return null;
+    return $payload;
+}
 
 function asr_fast_standard_activity_payload(): array {
     $configured = (array) (asr_runtime_config()['bridges'] ?? []);
@@ -1599,6 +1642,12 @@ function asr_fast_next_mode_activity_payload(): array {
 }
 
 function asr_zello_fast_relay_payload(): array {
+    if (asr_zello_external_profile((array) (asr_runtime_config()['bridges'] ?? []))) {
+        $snapshot = asr_zello_external_dashboard();
+        return ['ok' => true, 'active' => ($snapshot['status']['channelReady'] ?? false) === true
+            && ($snapshot['relay']['active'] ?? false) === true,
+            'updatedEpochMs' => max(0, (int) ($snapshot['relay']['updated_epoch_ms'] ?? 0))];
+    }
     $path = asrRuntimeFilePath('zello-relay.json');
     $payload = is_readable($path) ? json_decode((string) @file_get_contents($path), true) : [];
     return [
@@ -2712,6 +2761,13 @@ function asr_bridge_clients_state(): array {
     }
     foreach (array_keys($dmrStandardIds) as $id) {
         $meta[$id] = ['kind' => $tgifConfigured ? 'current' : 'unavailable', 'mode' => 'dmr'];
+    }
+    if (asr_zello_external_profile((array) (asr_runtime_config()['bridges'] ?? []))) {
+        $snapshot = asr_zello_external_dashboard();
+        $rows = $snapshot['talkers']['recent_users'] ?? [];
+        $clients['zello'] = asr_zello_recent_talker_rows(is_array($rows) ? $rows : [], time());
+        $counts['zello'] = 0;
+        $meta['zello'] = ['kind' => 'recent', 'mode' => 'zello'];
     }
     foreach ((array)(asr_runtime_config()['bridges'] ?? []) as $configuredBridge) {
         if (asr_bridge_mode($configuredBridge) !== 'beacon') continue;

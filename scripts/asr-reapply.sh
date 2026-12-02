@@ -385,7 +385,7 @@ if ! getent passwd asr-bridge >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin asr-bridge
   fi
 fi
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-lifecycle.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-beacon-control.py asr-beacon-global-ban.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-lifecycle.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-beacon-control.py asr-beacon-global-ban.py; do
   [ -f "$MASTER_DIR/scripts/$setup_script" ] && \
     install -o root -g root -m 755 "$MASTER_DIR/scripts/$setup_script" "/usr/local/libexec/allscan-reimagined/$setup_script"
 done
@@ -393,6 +393,13 @@ done
 # Keep the existing sbin entry point and install the matching sibling too.
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-zello-session-patch.py" \
   /usr/local/libexec/allscan-reimagined/asr-zello-session-patch.py
+# Stage ASR-owned candidate service files only. Do not provision accounts,
+# install/enable a unit, touch firewall rules or fetch an external image.
+install -d -o root -g root -m 755 /usr/local/libexec/allscan-reimagined/zello-isolated
+for zello_script in asr-zello-service-manager.py asr-zello-service-peer.py asr-zello-channel-proxy.py asr-zello-channel-adapter.py asr-zello-dashboard-stage.py asr-zello-namespace-transport.py asr-zello-usrp-adapter.py asr-zello-runtime-supervisor.py asr-zello-docker-pair.py asr-zello-pair-lifecycle.py asr-zello-egress.py; do
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/$zello_script" "/usr/local/libexec/allscan-reimagined/zello-isolated/$zello_script"
+done
+install -o root -g root -m 644 "$MASTER_DIR/scripts/systemd/allscan-reimagined-zello-isolated.service" /usr/local/libexec/allscan-reimagined/zello-isolated/allscan-reimagined-zello-isolated.service
 # Running DMR admin adapters keep the code they started with, so an upgrade
 # that changes the adapter must refresh every installed copy and restart the
 # services using it; otherwise the dashboard keeps reading the old capability
@@ -436,14 +443,8 @@ rm -f /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf.py \
   /usr/local/libexec/allscan-reimagined/asr-bridge-setup-urf-install.py \
   /usr/local/libexec/allscan-reimagined/asr-bridge-urf-native-runtime.py \
   /usr/local/libexec/allscan-reimagined/asr-tgif-urf-dmr-bridge.py
-if [ -d "$MASTER_DIR/runtime/zello" ]; then
-  install -d -o root -g root -m 755 /usr/local/share/allscan-reimagined/runtime
-  rm -rf /usr/local/share/allscan-reimagined/runtime/zello.new
-  cp -a "$MASTER_DIR/runtime/zello" /usr/local/share/allscan-reimagined/runtime/zello.new
-  chown -R root:root /usr/local/share/allscan-reimagined/runtime/zello.new
-  rm -rf /usr/local/share/allscan-reimagined/runtime/zello
-  mv /usr/local/share/allscan-reimagined/runtime/zello.new /usr/local/share/allscan-reimagined/runtime/zello
-fi
+# #376: Zello runtime sources are administrator-supplied, not ASR payload.
+# Never copy, replace or remove them during reapply/upgrade/rollback.
 [ -f "$MASTER_DIR/scripts/asr-fixed-bridge-recovery.py" ] && \
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-fixed-bridge-recovery.py" /usr/local/sbin/allscan-reimagined-fixed-bridge-recovery
 [ -f "$MASTER_DIR/scripts/asr-bridge-lifecycle.py" ] && \
@@ -1347,6 +1348,8 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py dmr-security-update
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-plan
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-install
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-retire-plan
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-retire
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py beacon-plan
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py beacon-install
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py beacon-control

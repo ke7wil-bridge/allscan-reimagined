@@ -32,6 +32,8 @@ to start browser updates. It retains the Beta 8.1.5.3 DMR and digital-bridge
 Talkers-card repair and the AllScan v1.04 compatibility and reliability work
 from previous releases.
 
+Native Zello setup requires an [authorized external runtime](docs/development/issue-376-zello-external-runtime.md); ASR does not redistribute it.
+
 ## What's New in Beta 8.1
 
 - Connection Status can now recover safely from a transient Asterisk Manager

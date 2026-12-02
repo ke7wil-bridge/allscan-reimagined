@@ -33,11 +33,11 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     env: { ...process.env, ASR_MOCK: '1', ASR_MOCK_UNAUTHORIZED: unauthorized ? '1' : '0' },
     stdio: 'ignore',
   })
-  let browser
+  let browser, page
   try {
     await waitFor(appUrl)
     browser = await chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {})})
-    const page = await browser.newPage({viewport:{width:1440,height:1000}})
+    page = await browser.newPage({viewport:{width:1440,height:1000}})
     const evaluate = expression => page.evaluate(expression)
     const waitUntil = async (expression, message, timeout = 8000) => {
       const deadline = Date.now() + timeout
@@ -427,7 +427,13 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     console.log('PASS: partial Global Ban mutation and saved-list scope')
 
   } finally {
-    await browser?.close()
+    // Drain active intercepted requests before destroying the context.
+    // The dashboard continuously polls, so closing first can reject route.fetch.
+    try {
+      if (page && !page.isClosed()) await page.unrouteAll({behavior:'wait'})
+    } finally {
+      await browser?.close()
+    }
     vite.kill('SIGTERM')
     await delay(400)
 

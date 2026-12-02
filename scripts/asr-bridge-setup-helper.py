@@ -34,6 +34,9 @@ BEACON_PLAN_PATH = HERE / "asr-bridge-setup-beacon.py"
 BEACON_INSTALL_PATH = HERE / "asr-bridge-setup-beacon-install.py"
 ZELLO_PLAN_PATH = HERE / "asr-bridge-setup-zello.py"
 ZELLO_INSTALL_PATH = HERE / "asr-bridge-setup-zello-install.py"
+ZELLO_LOCAL_MANIFEST = Path("/etc/allscan-reimagined/zello-local-runtime.json")
+ZELLO_PENDING_INSTALL = Path("/etc/allscan-reimagined/zello-install-pending.json")
+ZELLO_PENDING_RETIREMENT = Path("/etc/allscan-reimagined/zello-retire-pending.json")
 def provisioning_config_path(logical: str) -> Path:
     profile = os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE", "")
     if not profile:
@@ -540,16 +543,49 @@ def zello_settings(module, payload: dict[str, Any]):
 def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     planner = load_module("asr_setup_zello_plan", ZELLO_PLAN_PATH)
     settings = zello_settings(planner, payload)
-    if not apply:
-        result = planner.plan(Path("/"), settings)
+    installer = load_module("asr_setup_zello_install", ZELLO_INSTALL_PATH)
+    # A root-owned local-image declaration selects the independent profile.
+    # Never silently fall back to the compatible-source installer when that
+    # declaration exists but is invalid. Native authenticated provisioning
+    # and rollback passed on the disposable VM; use the same transaction.
+    manifest = ZELLO_LOCAL_MANIFEST
+    pending = ZELLO_PENDING_INSTALL
+    if pending.exists() or pending.is_symlink():
+        raise HelperError("unfinished isolated Zello install; administrator recovery required")
+    if manifest.exists() or manifest.is_symlink():
+        isolated = load_module("asr_setup_zello_isolated", HERE / "asr-bridge-setup-zello-isolated.py")
+        if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+            raise HelperError("isolated Zello setup requires native ASL3")
+        if not apply:
+            result = isolated.preview(Path("/"), settings, planner)
+        else:
+            require_root()
+            expected = payload.get("planDigest")
+            if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+                raise HelperError("Zello installation requires a current preview digest")
+            phases = []
+            try:
+                result = isolated.install_host(
+                    settings,
+                    {"password": payload.get("password", ""),
+                     "privateKey": payload.get("privateKey", "")},
+                    expected, planner, installer, report=phases.append,
+                )
+            except Exception:
+                # No raw exception text or input can escape this credential
+                # boundary. The transaction owns rollback and recovery.
+                if pending.exists() or pending.is_symlink():
+                    raise HelperError("Isolated Zello setup incomplete; administrator recovery required") from None
+                detail = phases[-1] if phases else "Check the native prerequisites and preview again."
+                raise HelperError("Isolated Zello setup failed. "+detail) from None
+            result["qualificationPhases"] = phases
+    elif not apply:
+        result = installer.runtime_plan(Path("/"), settings)
     else:
         require_root()
         expected = str(payload.get("planDigest", ""))
         if not re.fullmatch(r"[a-f0-9]{64}", expected):
             raise HelperError("Zello installation requires a current preview digest")
-        if planner.plan(Path("/"), settings)["digest"] != expected:
-            raise HelperError("preview is stale; preview again")
-        installer = load_module("asr_setup_zello_install", ZELLO_INSTALL_PATH)
         result = installer.install(
             Path("/"), settings,
             {"password": str(payload.get("password") or ""),
@@ -871,6 +907,35 @@ def dmr_diagnose(payload: dict[str, Any], runner=subprocess.run,
     return result
 
 
+def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+    """Separate explicit removal; never use generic bridge-card deletion."""
+    require_root()
+    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+        raise HelperError("isolated Zello retirement requires native ASL3")
+    expected_keys={"bridgeId","planDigest","confirmation"} if apply else {"bridgeId"}
+    if set(payload)!=expected_keys or payload.get("bridgeId")!="zello":
+        raise HelperError("invalid Zello retirement request")
+    digest=None
+    if apply:
+        digest=payload["planDigest"]
+        if (not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest)
+                or payload["confirmation"]!="REMOVE ZELLO"):
+            raise HelperError("Zello retirement requires confirmation and a current preview")
+    planner=load_module("asr_setup_zello_plan",ZELLO_PLAN_PATH)
+    legacy=load_module("asr_setup_zello_install",ZELLO_INSTALL_PATH)
+    isolated=load_module("asr_setup_zello_isolated",HERE/"asr-bridge-setup-zello-isolated.py")
+    try:
+        result=isolated.retirement_host(planner,legacy,expected_digest=digest)
+    except Exception:
+        if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
+            raise HelperError("Zello removal incomplete; administrator recovery required") from None
+        raise HelperError("Zello removal refused; check exact ownership and preview again") from None
+    if not apply:
+        # Do not expose private ownership metadata or file hashes to the browser.
+        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","preserve","digest")}
+    return {"ok":True,"retired":True,"bridgeId":result["bridgeId"],"bridgeNode":result["bridgeNode"]}
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("command", choices=(
@@ -879,6 +944,7 @@ def parser() -> argparse.ArgumentParser:
         "ysf-plan", "ysf-install", "dmr-plan", "dmr-install",
         "dmr-diagnose",
         "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
+        "zello-retire-plan", "zello-retire",
         "net-bridge-plan", "net-bridge-install",
         "net-bridge-reset",
         "dmr-security-update",
@@ -900,6 +966,8 @@ def main() -> int:
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LOCK_PATH.open("a+") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
+                    raise HelperError("unfinished isolated Zello retirement; administrator recovery required")
                 if args.command == "backup":
                     result = backup(payload)
                 elif args.command == "m17-plan":
@@ -937,6 +1005,8 @@ def main() -> int:
                     append_audit({"action": "beacon-install", "bridgeId": "beacon", "result": "ok"})
                 elif args.command in ("zello-plan", "zello-install"):
                     result = zello_command(payload, args.command == "zello-install")
+                elif args.command in ("zello-retire-plan","zello-retire"):
+                    result = zello_retirement_command(payload,args.command=="zello-retire")
                 else:
                     mode, operation = args.command.split("-", 1)
                     result = digital_command(payload, mode, operation == "install")

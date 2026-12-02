@@ -169,3 +169,6 @@ try {
 } finally {
   await rm(temporary, { recursive: true, force: true })
 }
+
+// Exercise the local-image Zello setup path in every supported Settings controller.
+await import("./asr-zello-browser-self-test.mjs")

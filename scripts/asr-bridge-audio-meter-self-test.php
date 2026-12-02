@@ -58,6 +58,10 @@ if (!str_contains($api, "'/opt/allscan-reimagined-bridges/zello/runtime/audio-me
     || !str_contains($api, 'asr_secure_service_runtime_json('))
     throw new RuntimeException('Zello audio telemetry is not securely integrated');
 
+// Retired reflector telemetry must not be reintroduced (#177).
+if (str_contains($api, "'/opt/allscan-reimagined-bridges/urf/'")
+    || str_contains($api, '$urfMeter'))
+    throw new RuntimeException('Retired reflector PCM telemetry was reintroduced');
 // Every protocol's collector may consume PCM only when its own backend
 // supplies it; these source contracts intentionally do not fabricate data.
 $contracts = [

@@ -1,0 +1,30 @@
+[Unit]
+Description=AllScan Reimagined isolated external Zello bridge
+Wants=network-online.target
+After=network-online.target docker.service asterisk.service
+Requires=docker.service
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+ExecStartPre=/usr/bin/python3 /usr/local/libexec/allscan-reimagined/zello-isolated/asr-zello-service-manager.py --check
+ExecStart=/usr/bin/python3 /usr/local/libexec/allscan-reimagined/zello-isolated/asr-zello-service-manager.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/allscan-reimagined/zello-pair
+
+[Install]
+WantedBy=multi-user.target
