@@ -7,12 +7,25 @@ function check($condition, $label) {
 function arrayToObj($a,$keys) {
     return (object)array_intersect_key($a,array_flip($keys));
 }
-function validDbID($id) { return false; }
+function validDbID($id) { return $id === 1; }
 function validIpAddr($ip) { return filter_var($ip,FILTER_VALIDATE_IP)!==false; }
+function diffSecs($stamp) { return time() - (int)$stamp; }
+function checkIntVals($obj,$keys) {}
+function arrayToCsv($values) { return is_array($values) ? implode(',', $values) : $values; }
+class FakeDb {
+    public $error;
+    public $updates=[];
+    function getColList($table) { return ['auth_revision']; }
+    function exec($sql) { return true; }
+    function updateRow($table,$cols,$vals,$where) {
+        $this->updates=array_combine($cols,$vals);
+        return 1;
+    }
+}
 class FakePrivateUserModel extends UserModel {
     public $account;
     function getUsers($where=null,$orderBy=null,$minPermission=PERMISSION_NONE) {
-        return $this->account ? [$this->account] : null;
+        return $this->account ? [clone $this->account] : null;
     }
 }
 $dir=sys_get_temp_dir().'/asr-login-test-'.bin2hex(random_bytes(12));
@@ -33,10 +46,10 @@ $_SERVER['SERVER_ADDR']='192.0.2.11';
 check(!asrPrivateLoginEnabled(),'non-loopback listener must not enable policy');
 $_SERVER['SERVER_ADDR']='127.0.0.1';
 check(asrPrivateLoginEnabled(),'trusted configured listener');
-$model=new FakePrivateUserModel(null);
-$model->account=(object)['name'=>'TestUser','hash'=>password_hash('test-pass',PASSWORD_BCRYPT),'permission'=>PERMISSION_ADMIN,'user_id'=>0];
+$fakeDb=new FakeDb();
+$model=new FakePrivateUserModel($fakeDb);
+$model->account=(object)['name'=>'TestUser','hash'=>password_hash('test-pass',PASSWORD_BCRYPT),'email'=>'','location'=>'','nodenums'=>[],'permission'=>PERMISSION_ADMIN,'user_id'=>1,'timezone_id'=>0,'last_login'=>0,'last_ip_addr'=>'','auth_revision'=>0];
 $issue=new ReflectionMethod(UserModel::class,'issuePrivateLogin');
-$issue->setAccessible(true);
 try {
     $token=$issue->invoke($model,$model->account);
     check(preg_match('/^asrp1[.][0-9a-f]{64}$/D',$token)===1,'opaque token format');
@@ -71,6 +84,14 @@ try {
     check($model->validate()===null,'disabled account denied');
     $model->account->permission=PERMISSION_ADMIN;
     check($model->validate()===null,'observed disabled session revoked');
+    $_COOKIE['cpass']=$issue->invoke($model,$model->account);
+    $changed=clone $model->account;
+    $changed->permission=PERMISSION_NONE;
+    $model->update($changed);
+    check(($fakeDb->updates['auth_revision'] ?? null)===1,'permission change advances account revision');
+    $model->account->auth_revision=1;
+    $model->account->permission=PERMISSION_ADMIN;
+    check($model->validate()===null,'disable and re-enable cannot revive unobserved token');
     $_COOKIE['cpass']=$issue->invoke($model,$model->account);
     chmod($dir,0755);
     check($model->validate()===null,'unsafe store fails closed');

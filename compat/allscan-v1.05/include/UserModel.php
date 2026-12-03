@@ -123,11 +123,18 @@ function update($u) {
 		return null;
 	if(!$this->validateFields($u))
 		return null;
+	$current = $this->getUserById($u->user_id);
 	checkIntVals($u, ['timezone_id', 'last_login']);
 	// Convert arrays to csv
 	$u->nodenums = arrayToCsv($u->nodenums);
 	$cols = ['name', 'email', 'location', 'nodenums', 'permission', 'timezone_id'];
 	$vals = [$u->name, $u->email, $u->location, $u->nodenums, $u->permission, $u->timezone_id];
+	// Permission changes revoke every private session, including a disable and
+	// re-enable completed before an old token is presented to the validator.
+	if($current && isset($current->auth_revision) && (int)$current->permission !== (int)$u->permission) {
+		$cols[] = 'auth_revision';
+		$vals[] = (int)$current->auth_revision + 1;
+	}
 	if($u->last_login) {
 		$cols[] = 'last_login';
 		$vals[] = $u->last_login;
@@ -369,6 +376,15 @@ private function privateLoginDb() {
 	} finally {
 		umask($oldMask);
 	}
+	if($this->db !== null) {
+		$cols = $this->db->getColList(self::TABLENAME);
+		if(!is_array($cols) || !empty($this->db->error))
+			throw new RuntimeException('Account revision lookup failed');
+		if(!in_array('auth_revision', $cols, true) && !$this->db->exec('ALTER TABLE user ADD COLUMN auth_revision INTEGER NOT NULL DEFAULT 0'))
+			throw new RuntimeException('Account revision initialization failed');
+		if(!$this->db->exec('CREATE TRIGGER IF NOT EXISTS asr_private_login_permission_revision AFTER UPDATE OF permission ON user WHEN OLD.permission <> NEW.permission BEGIN UPDATE user SET auth_revision=OLD.auth_revision+1 WHERE user_id=NEW.user_id; END'))
+			throw new RuntimeException('Account revision trigger initialization failed');
+	}
 	return $db;
 }
 
@@ -378,7 +394,7 @@ private function privateLoginToken() {
 }
 
 private function privateAccountFingerprint($user) {
-	return hash('sha256', 'asr-private-account-v1|' . $user->hash);
+	return hash('sha256', 'asr-private-account-v2|' . (int)($user->user_id ?? 0) . '|' . $user->hash . '|' . (int)($user->auth_revision ?? 0));
 }
 
 private function privateLoginCookies($name, $token, $expires) {
