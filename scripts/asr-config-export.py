@@ -4,16 +4,24 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import hmac
+import secrets
+import gzip
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import platform
 import stat
+import re
 import tarfile
 
 FILES = ("config.json", "secrets.json", "station-map-cache.json")
 SCHEMA = 1
+MAX_FILE = 16 * 1024 * 1024
+MAX_MANIFEST = 64 * 1024
+MAX_ARCHIVE = 3 * MAX_FILE + MAX_MANIFEST + 1024 * 1024
 
 
 def export(source: Path, destination: Path, version: str) -> dict:
@@ -23,23 +31,21 @@ def export(source: Path, destination: Path, version: str) -> dict:
         raise ValueError("Destination already exists; refusing overwrite")
     if destination.parent.is_symlink() or not destination.parent.is_dir():
         raise ValueError("Destination parent must be an existing real directory")
-    if not version or len(version) > 128:
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9_.:+ -]{1,128}", version):
         raise ValueError("Invalid version")
     records = {}
     data = {}
-    for name in FILES:
-        path = source / name
-        if path.is_symlink():
-            raise ValueError("Refusing symlink: " + name)
-        if not path.exists():
-            continue
-        if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
-            raise ValueError("Invalid config file: " + name)
-        content = path.read_bytes()
-        if name.endswith(".json"):
-            json.loads(content)
-        data[name] = content
-        records[name] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+    directory = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        for name in FILES:
+            content = read_config_file(directory, name)
+            if content is None:
+                continue
+            data[name] = content
+            records[name] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+    finally:
+        os.close(directory)
     if "config.json" not in data:
         raise ValueError("ASR config.json is required")
     manifest = {"schema": SCHEMA, "createdUtc": datetime.now(timezone.utc).isoformat(),
@@ -64,16 +70,320 @@ def export(source: Path, destination: Path, version: str) -> dict:
             "containsSensitiveData": True, "restoreSupported": False}
 
 
+def read_config_file(directory: int, name: str) -> bytes | None:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("Cannot safely read configuration member") from None
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > MAX_FILE:
+            raise ValueError("Invalid configuration member")
+        content = stream.read(MAX_FILE + 1)
+        after = os.fstat(stream.fileno())
+        if len(content) != before.st_size or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("Configuration changed during read")
+    strict_object(content)
+    return content
+
+
+def strict_object(raw: bytes) -> dict:
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError("Non-finite JSON number")
+
+    try:
+        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid_constant)
+    except (ValueError, UnicodeError, RecursionError):
+        raise ValueError("Invalid JSON object") from None
+    if not isinstance(value, dict):
+        raise ValueError("Expected JSON object")
+    return value
+
+
+def _read_backup(path: Path) -> tuple[dict, dict]:
+    """Read and verify a legacy export, never extract or apply it."""
+    members = {}
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARCHIVE:
+                raise ValueError("Invalid backup file")
+            with gzip.GzipFile(fileobj=stream) as compressed:
+                raw = compressed.read(MAX_ARCHIVE + 1)
+            if len(raw) > MAX_ARCHIVE:
+                raise ValueError("Backup exceeds decompressed size limit")
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+                for member in archive:
+                    name = member.name
+                    if name not in ("manifest.json", *FILES) or name in members:
+                        raise ValueError("Unexpected or duplicate archive member")
+                    limit = MAX_MANIFEST if name == "manifest.json" else MAX_FILE
+                    if not member.isfile() or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or not 0 <= member.size <= limit:
+                        raise ValueError("Invalid archive member type or size")
+                    source = archive.extractfile(member)
+                    if source is None:
+                        raise ValueError("Unreadable archive member")
+                    with source:
+                        content = source.read(limit + 1)
+                    if len(content) != member.size:
+                        raise ValueError("Archive member size mismatch")
+                    members[name] = content
+    except (OSError, tarfile.TarError, EOFError, OverflowError):
+        raise ValueError("Could not read backup archive") from None
+
+    if not {"manifest.json", "config.json"} <= members.keys():
+        raise ValueError("Missing required backup member")
+    manifest = strict_object(members.pop("manifest.json"))
+    if type(manifest.get("schema")) is not int or manifest["schema"] != SCHEMA:
+        raise ValueError("Unsupported backup schema")
+    if manifest.get("containsSensitiveData") is not True or manifest.get("restoreSupported") is not False:
+        raise ValueError("Unsupported backup flags")
+    records = manifest.get("files")
+    if not isinstance(records, dict) or records.keys() != members.keys():
+        raise ValueError("Archive and manifest file lists differ")
+    for name, content in members.items():
+        record = records[name]
+        if not isinstance(record, dict) or type(record.get("bytes")) is not int or record["bytes"] != len(content):
+            raise ValueError("Manifest size mismatch")
+        if record.get("sha256") != hashlib.sha256(content).hexdigest():
+            raise ValueError("Manifest checksum mismatch")
+        strict_object(content)
+    metadata = {}
+    for field in ("asrVersion", "createdUtc", "architecture", "system"):
+        value = manifest.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:+ -]{1,128}", value):
+            raise ValueError("Invalid backup metadata")
+        metadata[field] = value
+    config = strict_object(members["config.json"])
+    bridges = config.get("bridges", [])
+    if not isinstance(bridges, list) or any(not isinstance(row, dict) for row in bridges):
+        raise ValueError("Invalid bridge list")
+    return {
+        "ok": True, "schema": SCHEMA, **metadata, "files": sorted(members),
+        "bridgeCount": len(bridges), "containsSensitiveData": True,
+        "restoreSupported": False,
+        "architectureMatches": metadata["architecture"] == platform.machine(),
+        "systemMatches": metadata["system"] == platform.system(),
+    }, config
+
+
+def inspect_backup(path: Path) -> dict:
+    return _read_backup(path)[0]
+
+
+def node_number(value):
+    if isinstance(value, (str, int)) and not isinstance(value, bool) and re.fullmatch(r"[0-9]{1,10}", str(value)):
+        number = int(value)
+        return number if number > 0 else None
+    return None
+
+
+def node_layout(config: dict) -> tuple[int | None, set[int], list[str]]:
+    issues = []
+    primary = node_number(config.get("node"))
+    if primary is None:
+        issues.append("missing-or-invalid-primary-node")
+    bridges = config.get("bridges", [])
+    if not isinstance(bridges, list):
+        return primary, set(), [*issues, "invalid-bridge-list"]
+    nodes = set()
+    ids = set()
+    for row in bridges:
+        if not isinstance(row, dict):
+            issues.append("invalid-bridge")
+            continue
+        bridge_id = row.get("id")
+        if not isinstance(bridge_id, str) or not bridge_id or bridge_id in ids:
+            issues.append("missing-or-duplicate-bridge-id")
+        else:
+            ids.add(bridge_id)
+        node = node_number(row.get("node"))
+        if node is None:
+            issues.append("missing-or-invalid-bridge-node")
+        else:
+            if node == primary:
+                issues.append("primary-bridge-node-conflict")
+            # Net Bridge rows can intentionally share their transport node.
+            nodes.add(node)
+    return primary, nodes, sorted(set(issues))
+
+
+def preview_backup(path: Path, target: Path, version: str) -> dict:
+    """Read-only comparison; not authorization to install or migrate."""
+    result, source_config = _read_backup(path)
+    directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        content = read_config_file(directory, "config.json")
+    finally:
+        os.close(directory)
+    if content is None:
+        raise ValueError("Target configuration is missing")
+    current = strict_object(content)
+    source_node, source_bridges, source_issues = node_layout(source_config)
+    current_node, current_bridges, current_issues = node_layout(current)
+    blockers = ["restore-not-implemented", "runtime-ownership-and-dependencies-not-verified"]
+    if version != result["asrVersion"]:
+        blockers.append("version-mismatch")
+    if not result["architectureMatches"] or not result["systemMatches"]:
+        blockers.append("platform-mismatch")
+    if source_node != current_node:
+        blockers.append("primary-node-mismatch")
+    if source_node in current_bridges or current_node in source_bridges:
+        blockers.append("target-primary-bridge-conflict")
+    if source_bridges != current_bridges:
+        blockers.append("bridge-node-layout-differs")
+    blockers.extend("source-" + item for item in source_issues)
+    blockers.extend("target-" + item for item in current_issues)
+    return {**result, "previewOnly": True, "primaryNodeMatches": source_node is not None and source_node == current_node,
+            "bridgeNodeLayoutMatches": source_bridges == current_bridges,
+            "versionMatches": version == result["asrVersion"],
+            "blockers": sorted(set(blockers))}
+
+
+# Only these presentation settings are portable without runtime reconciliation.
+# Do not accept service paths, authentication, credentials, node assignments,
+# or bridge definitions in this operation.
+DISPLAY_FIELDS = {"headerTitle": str, "maintainFriendlyNames": bool, "lowPowerMode": bool}
+
+
+def display_plan(archive: Path, directory: int, version: str):
+    info, source = _read_backup(archive)
+    original = read_config_file(directory, "config.json")
+    if original is None:
+        raise ValueError("Target configuration is missing")
+    current = strict_object(original)
+    source_node, _, source_issues = node_layout(source)
+    current_node, _, current_issues = node_layout(current)
+    if (info["asrVersion"] != version or not info["systemMatches"] or not info["architectureMatches"]
+            or source_node != current_node or source_issues or current_issues):
+        raise ValueError("Display restore requires compatible version, platform and primary node")
+    updated = dict(current)
+    changed = []
+    for key, expected in DISPLAY_FIELDS.items():
+        if key not in source:
+            continue
+        value = source[key]
+        if type(value) is not expected:
+            raise ValueError("Invalid display preference type")
+        if expected is str and (not 1 <= len(value) <= 100 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            raise ValueError("Invalid display preference text")
+        if key not in current or type(current[key]) is not expected or current[key] != value:
+            updated[key] = value
+            changed.append(key)
+    encoded = (json.dumps(updated, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode()
+    digest = hashlib.sha256(b"asr-display-restore-v1\0" + hashlib.sha256(original).digest() + hashlib.sha256(encoded).digest() + version.encode()).hexdigest()
+    return original, encoded, {"ok": True, "scope": "display-preferences-only",
+                               "changedFields": sorted(changed), "confirmation": digest,
+                               "fullRestoreSupported": False}
+
+
+def private_write(directory: int, name: str, data: bytes, mode: int = 0o600, owner=None):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            if owner is not None:
+                os.fchown(stream.fileno(), *owner)
+            os.fchmod(stream.fileno(), mode)
+            os.fsync(stream.fileno())
+    except BaseException:
+        os.unlink(name, dir_fd=directory)
+        raise
+
+
+def display_restore(archive: Path, target: Path, version: str, confirmation: str | None = None):
+    """Preview or atomically replace one file with explicitly scoped preferences."""
+    directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    staged = None
+    try:
+        fcntl.flock(directory, (fcntl.LOCK_EX if confirmation is not None else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        original, encoded, plan = display_plan(archive, directory, version)
+        if confirmation is None:
+            return {**plan, "previewOnly": True}
+        if not hmac.compare_digest(confirmation, plan["confirmation"]):
+            raise ValueError("Restore preview expired or confirmation did not match")
+        if not plan["changedFields"]:
+            return {**plan, "applied": False, "reason": "no-changes"}
+        # Preserve ownership and mode, never broaden access. Save an exclusive,
+        # private pre-restore copy before the single atomic replacement.
+        info = os.stat("config.json", dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o7002:
+            raise ValueError("Unsafe target configuration metadata")
+        nonce = secrets.token_hex(12)
+        backup = "config-before-display-restore-" + nonce + ".json"
+        private_write(directory, backup, original)
+        os.fsync(directory)
+        staging_name = ".asr-display-restore-" + nonce
+        private_write(directory, staging_name, encoded, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid))
+        staged = staging_name
+        latest = read_config_file(directory, "config.json")
+        now = os.stat("config.json", dir_fd=directory, follow_symlinks=False)
+        if latest != original or (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode) != (now.st_dev, now.st_ino, now.st_uid, now.st_gid, now.st_mode):
+            raise ValueError("Target configuration changed during restore")
+        os.replace(staged, "config.json", src_dir_fd=directory, dst_dir_fd=directory)
+        staged = None
+        try:
+            os.fsync(directory)
+        except OSError:
+            # Replacement has already happened; distinguish durability warning
+            # from an unapplied restore. Keep the pre-restore copy.
+            return {**plan, "applied": True, "safetyCopy": backup, "durabilityWarning": True}
+        return {**plan, "applied": True, "safetyCopy": backup}
+    finally:
+        if staged is not None:
+            try:
+                os.unlink(staged, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+        os.close(directory)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export ASR config to a local mode-0600 archive. Treat as sensitive.")
     parser.add_argument("--source", type=Path, default=Path("/etc/allscan-reimagined"))
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--version", required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--output", type=Path)
+    group.add_argument("--inspect", type=Path, help="Validate an existing archive without extracting it")
+    group.add_argument("--preview", type=Path, help="Compare backup to local config without applying it")
+    group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
+    group.add_argument("--restore-display", type=Path, help="Apply confirmed display preferences only")
+    parser.add_argument("--confirm", help="Confirmation from the display preview")
+    parser.add_argument("--version")
     args = parser.parse_args()
+    if args.confirm is not None and args.restore_display is None:
+        parser.error("--confirm is only valid for --restore-display")
     try:
-        result = export(args.source, args.output, args.version)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}))
+        if args.preview_display is not None or args.restore_display is not None:
+            if args.version is None:
+                parser.error("Display restore requires --version")
+            if args.restore_display is not None and args.confirm is None:
+                parser.error("--restore-display requires --confirm from a fresh preview")
+            result = display_restore(args.preview_display or args.restore_display, args.source, args.version, args.confirm)
+        elif args.inspect is not None:
+            result = inspect_backup(args.inspect)
+        elif args.preview is not None:
+            if args.version is None:
+                parser.error("--preview requires --version")
+            result = preview_backup(args.preview, args.source, args.version)
+        else:
+            if args.version is None:
+                parser.error("--output requires --version")
+            result = export(args.source, args.output, args.version)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0
