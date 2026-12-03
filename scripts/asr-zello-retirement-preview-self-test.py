@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write(planner.RPT,original)
     write(planner.MODULES,b"load = chan_usrp.so\n")
     settings=planner.ZelloSettings("zello","fixture","fixture","fixture")
-    plan={"settings":dataclasses.asdict(settings),"bridgeNode":1001,"ports":planner.port_block("zello"),"digest":"fixture"}
+    plan={"settings":dataclasses.asdict(settings),"bridgeNode":1001,"iaxBindPort":4569,"ports":planner.port_block("zello"),"digest":"fixture"}
     outputs={p:(v[0],v[1],None,None) for p,v in planner.integration_files(root,plan).items()}
     cfg=json.loads(outputs[planner.CONFIG][0])
     cfg["bridges"][-1]["zelloRuntimeProfile"]=m["PROFILE"]
