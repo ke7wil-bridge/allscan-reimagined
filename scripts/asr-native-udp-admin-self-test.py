@@ -154,3 +154,56 @@ with tempfile.TemporaryDirectory(prefix="asr-native-admin-test-") as raw:
         nxdn.process.wait(timeout=5)
         nxdn.client.close()
     print("native admin proxy reports unhealthy with no reflector listener: PASS")
+
+    # #410: use two real native proxies, a shared isolated policy and real
+    # administrative request/acknowledgment files. Lose and restore only
+    # the NXDN reflector listener; the YSF proxy must remain operational.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("outage_admin", HERE / "asr-standalone-admin.py")
+    admin = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(admin)
+    shared = root / "outage"
+    a = Harness("nxdn", shared)
+    b = Harness("ysf", shared)
+    try:
+        admin.RUNTIME_ROOT = a.runtime
+        admin.TRUSTED_UID = os.geteuid()
+        admin.BLACKLIST = a.policy / "global-bans.list"
+        admin.TIMED_BANS = a.policy / "asr-timed-bans.json"
+        admin.AUDIT_LOG = shared / "audit.jsonl"
+        admin.CONFIG_PATH = shared / "config.json"
+        admin.CONFIG_PATH.write_text(json.dumps({"bridges": [
+            {"id": "nxdn", "mode": "nxdn", "node": "1201"},
+            {"id": "ysf", "mode": "ysf", "node": "1202"}]}))
+        def await_health(mode, healthy):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                manifest = json.loads((a.runtime / mode / "capabilities.json").read_text())
+                if manifest["healthy"] is healthy:
+                    return
+                time.sleep(0.1)
+            raise AssertionError(f"{mode} did not report health={healthy}")
+        await_health("nxdn", True)
+        await_health("ysf", True)
+        assert admin.reconcile_all()["verified"]
+        address = a.upstream.getsockname()
+        a.upstream.close()
+        await_health("nxdn", False)
+        a.set_bans(["N0TEST"])
+        partial = admin.reconcile_all()
+        assert not partial["verified"] and partial["failures"]["nxdn"]["transient"]
+        assert [item["bridgeId"] for item in partial["applied"]] == ["ysf"]
+        assert b.send(b"YSFP" + b"N0TEST    ") is None
+        assert b.send(b"YSFP" + b"N0OTHER   ")
+        a.upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        a.upstream.bind(address)
+        a.upstream.settimeout(0.2)
+        await_health("nxdn", True)
+        restored = admin.reconcile_all()
+        assert restored["verified"] and not restored["failures"]
+        assert {item["bridgeId"] for item in restored["applied"]} == {"nxdn", "ysf"}
+        assert admin.BLACKLIST.read_text() == "N0TEST\n"
+    finally:
+        a.close()
+        b.close()
+    print("native proxy outage isolation and recovery (#410): PASS")
