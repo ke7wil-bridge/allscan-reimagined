@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import tarfile
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 
 spec = importlib.util.spec_from_file_location("asr_config_export", Path(__file__).with_name("asr-config-export.py"))
@@ -947,9 +948,46 @@ else:
     assert module.runtime_install_evidence("dmr", {"provisioningVerified":True}) == (True,False)
     assert module.runtime_install_evidence("dmr", {}) == (False,False)
     assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"ysf",
-        "results":{"ysf":{"provisioningVerified":False}}}) == (True,False)
+        "results":{"ysf":{"ok":True,"backup":"/fixture/backup","provisioningVerified":False}}}) == (True,False)
     assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"m17",
-        "results":{"m17":{"qualificationRequired":True}}}) == (False,True)
+        "results":{"m17":{"ok":True,"backup":"/fixture/backup","qualificationRequired":True}}}) == (False,True)
+    for credentials, count in (({},0), ({"tgifPassword":"fixture"},1),
+                               ({"tgifStaticToken":"fixture"},1),
+                               ({"tgifPassword":"fixture","tgifStaticToken":"fixture"},2)):
+        required, supplied = module.runtime_credentials("net-bridge", {"modes":{"dmr":credentials}}, {})
+        assert len(required) == 2 and len(supplied) == count
+    assert module.runtime_credentials("dmr", {"tgifStaticToken":"fixture"}, {})[1] == []
+    inactive = {"installed":True,"activeMode":"p25","preservedActiveMode":True,
+                "inactiveProvisioningVerified":True,"results":{"dmr":{"ok":True,"backup":"/fixture/backup"}}}
+    assert module.runtime_install_evidence("net-bridge", inactive) == (True,False)
+    assert module.runtime_install_evidence("net-bridge", dict(inactive,inactiveProvisioningVerified=False)) == (False,False)
+    assert module.runtime_install_evidence("net-bridge", dict(inactive,preservedActiveMode=False)) == (False,False)
+    # Exercise the actual wrapper against the installed Beacon helper's strict
+    # preview/install field split without contacting the vendor or host services.
+    beacon_source = {"node":"55551","callsign":"N0TEST","bridges":[{"id":"beacon","mode":"beacon","node":"1006","cardType":"standard"}]}
+    beacon_current = {"node":"55552","callsign":"N0TEST","bridges":[]}
+    (runtime_target / "config.json").write_bytes(module.json_bytes(beacon_current))
+    beacon_request = {"schema":1,"operation":{"kind":"beacon","bridgeId":"beacon","payload":{
+        "bridgeId":"beacon","bridgeNode":1006,"title":"Beacon","allowRestart":True,
+        "vendorDownloadApproved":True,"linkKey":"SYNTHETIC-FIXTURE"}}}
+    setup.write_bytes(module.json_bytes(beacon_request))
+    calls = []
+    def beacon_helper(command,payload,helper):
+        calls.append((command,dict(payload)))
+        if command == "beacon-plan":
+            assert set(payload) == {"bridgeNode","title"}
+            return {"digest":"a"*64,"runtimePresent":False,"asteriskRestartRequired":True}
+        assert command == "beacon-install" and set(payload) == {"bridgeNode","title","allowRestart","vendorDownloadApproved","linkKey","planDigest"}
+        current = dict(beacon_current,bridges=beacon_source["bridges"])
+        (runtime_target / "config.json").write_bytes(module.json_bytes(current))
+        return {"ok":True,"backup":"/fixture/backup","provisioningVerified":True}
+    report = {"encrypted":True,"asrVersion":version,"architectureMatches":True,"systemMatches":True,"distributionMatches":True}
+    with patch.object(module,"_read_backup",return_value=(report,beacon_source)), patch.object(module,"invoke_setup_helper",side_effect=beacon_helper):
+        preview = module.native_runtime_recovery(from_archive,password,setup,expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        assert preview["credentialsSupplied"] and "SYNTHETIC" not in json.dumps(preview)
+        result = module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        assert result["installed"] and result["provisioningVerified"]
+        assert [command for command,_ in calls] == ["beacon-plan","beacon-plan","beacon-install"]
     (source / "secrets.json").unlink()
     (source / "secrets.json").symlink_to(source / "config.json")
     try:

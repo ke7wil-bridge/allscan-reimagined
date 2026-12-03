@@ -666,6 +666,19 @@ def net_bridge_mode_payloads(payload: dict[str, Any]) -> dict[str, dict[str, Any
     return result
 
 
+def net_active_selection(config: dict, selected: list[str]) -> tuple[str, bool]:
+    """Add one missing backend without switching an already selected Net mode."""
+    active = str(config.get("netBridgeMode") or "").lower()
+    configured = [row for row in config.get("bridges", []) if isinstance(row, dict)
+                  and row.get("cardType") == f"{active}_net" and row.get("mode") == active
+                  and str(row.get("node")) == "1999"]
+    if len(configured) > 1:
+        raise HelperError("Multiple active Net Bridge definitions")
+    if active in NET_MODE_IDS and configured and len(selected) == 1 and active not in selected:
+        return active, True
+    return (active if active in selected else selected[0]), False
+
+
 def net_bridge_plan(payload: dict[str, Any]) -> dict[str, Any]:
     per_mode = net_bridge_mode_payloads(payload)
     sanitized = json.loads(json.dumps(payload))
@@ -683,16 +696,14 @@ def net_bridge_plan(payload: dict[str, Any]) -> dict[str, Any]:
     for mode in ("ysf", "p25", "nxdn"):
         if mode in per_mode:
             host_plans[mode] = digital.plan(Path("/"), digital_settings(digital, mode, per_mode[mode]))
-    material = {"request": sanitized, "plans": {mode: item["digest"] for mode, item in host_plans.items()}}
-    digest = hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    active_mode = next(iter(per_mode))
     config_path = provisioning_config_path("/etc/allscan-reimagined/config.json")
-    if config_path.is_file():
-        configured_mode = str(json.loads(config_path.read_text()).get("netBridgeMode") or "").lower()
-        if configured_mode in per_mode:
-            active_mode = configured_mode
+    config = json.loads(config_path.read_text()) if config_path.is_file() else {}
+    active_mode, preserved = net_active_selection(config, list(per_mode))
+    material = {"request": sanitized, "plans": {mode: item["digest"] for mode, item in host_plans.items()},
+                "activeMode": active_mode, "preservedActiveMode": preserved}
+    digest = hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"ok": True, "schema": 1, "bridgeType": "net_bridge", "bridgeNode": 1999,
-            "modes": list(per_mode), "activeMode": active_mode, "digest": digest}
+            "modes": list(per_mode), "activeMode": active_mode, "preservedActiveMode": preserved, "digest": digest}
 
 
 def sync_net_ysf_custom_hosts(runner=subprocess.run) -> None:
@@ -731,6 +742,23 @@ def net_bridge_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
             results[mode] = digital_command(request, mode, True)
     if "ysf" in per_mode:
         sync_net_ysf_custom_hosts()
+    if preview["preservedActiveMode"]:
+        config = json.loads(provisioning_config_path("/etc/allscan-reimagined/config.json").read_text())
+        if net_active_selection(config, list(per_mode)) != (preview["activeMode"], True):
+            raise HelperError("Existing active Net Bridge mode changed during provisioning")
+        result = next(iter(results.values()))
+        services = result.get("services") or [result.get("service")]
+        if (result.get("ok") is not True or not result.get("backup") or not services
+                or not all(isinstance(service, str) and service.endswith(".service") for service in services)):
+            raise HelperError("Inactive Net Bridge installation evidence is incomplete")
+        for service in services:
+            state = subprocess.run(["systemctl", "show", "--property=ActiveState", "--property=UnitFileState", service],
+                                   capture_output=True, text=True)
+            fields = dict(line.split("=", 1) for line in state.stdout.splitlines() if "=" in line)
+            if state.returncode or fields.get("ActiveState") != "inactive" or fields.get("UnitFileState") not in {"disabled", "static"}:
+                raise HelperError("New inactive Net Bridge service did not remain safely stopped")
+        append_audit({"action": "net-bridge-install", "bridgeId": "net_bridge", "result": "ok"})
+        return {**preview, "installed": True, "inactiveProvisioningVerified": True, "results": results}
     controller = Path("/usr/local/sbin/allscan-reimagined-net-bridge-mode-control")
     if not controller.is_file() or controller.is_symlink():
         raise HelperError("Net Bridge lifecycle controller is unavailable")

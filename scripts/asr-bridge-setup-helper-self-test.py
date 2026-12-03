@@ -7,6 +7,7 @@ import sys
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 
@@ -147,6 +148,38 @@ def main() -> None:
         raise AssertionError("unrestricted Net Bridge command field accepted")
     except helper.HelperError:
         pass
+    active_config = {"netBridgeMode":"p25", "bridges":[{"id":"p25_net","mode":"p25","cardType":"p25_net","node":"1999"}]}
+    assert helper.net_active_selection(active_config, ["dmr"]) == ("p25", True)
+    assert helper.net_active_selection(active_config, ["p25"]) == ("p25", False)
+    assert helper.net_active_selection(active_config, ["dmr","p25"]) == ("p25", False)
+    assert helper.net_active_selection({"netBridgeMode":"p25","bridges":[]}, ["dmr"]) == ("dmr", False)
+    assert helper.net_active_selection({}, ["p25"]) == ("p25", False)
+    # A one-mode add to a configured P25 Net must not call the mode
+    # controller or reconnect an existing manually disconnected transport.
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = Path(tmp) / "config.json"
+        config_path.write_text(json.dumps(active_config))
+        digest = "a" * 64
+        dmr_plan = type("Planner", (), {"plan": staticmethod(lambda *_: {"digest":digest})})()
+        preview = {"digest":digest,"activeMode":"p25","preservedActiveMode":True}
+        result = {"ok":True,"backup":"/fixture/backup","services":["fixture-dmr.service"]}
+        with patch.object(helper,"net_bridge_plan",return_value=preview), \
+             patch.object(helper,"net_bridge_mode_payloads",return_value={"dmr":{}}), \
+             patch.object(helper,"require_root"), patch.object(helper,"load_module",return_value=dmr_plan), \
+             patch.object(helper,"direct_dmr_settings",return_value={}), \
+             patch.object(helper,"direct_dmr_command",return_value=result), \
+             patch.object(helper,"provisioning_config_path",return_value=config_path), \
+             patch.object(helper,"append_audit"), \
+             patch.object(helper.subprocess,"run",return_value=helper.subprocess.CompletedProcess([],0,"ActiveState=inactive\nUnitFileState=disabled\n","")) as runner:
+            installed = helper.net_bridge_command({"planDigest":digest},True)
+            assert installed["activeMode"] == "p25" and installed["inactiveProvisioningVerified"]
+            assert runner.call_count == 1 and runner.call_args.args[0][:2] == ["systemctl","show"]
+            runner.return_value = helper.subprocess.CompletedProcess([],0,"ActiveState=active\nUnitFileState=enabled\n","")
+            try:
+                helper.net_bridge_command({"planDigest":digest},True)
+                raise AssertionError("Unsafe inactive Net service was credited")
+            except helper.HelperError:
+                pass
     sync_calls = []
     def sync_runner(argv, **kwargs):
         sync_calls.append((argv, kwargs))

@@ -969,6 +969,10 @@ def runtime_recovery_operation(source: dict, current: dict, request: dict) -> tu
         if payload.get("bridgeId",identity) != identity:
             raise ValueError("Runtime payload identity does not match the backup")
         command = kind
+        if kind == "beacon":
+            if identity != "beacon" or set(payload) - {"bridgeId", "bridgeNode", "title", "allowRestart", "linkKey", "vendorDownloadApproved"}:
+                raise ValueError("Unsupported Beacon runtime recovery fields")
+            payload.pop("bridgeId", None)
         expected = [{"bridgeId":identity,"mode":kind,"role":"standard"}]
     callsign = current.get("callsign")
     if "callsign" in payload and payload["callsign"] != callsign:
@@ -979,17 +983,23 @@ def runtime_recovery_operation(source: dict, current: dict, request: dict) -> tu
 def runtime_credentials(command: str, payload: dict, plan: dict) -> tuple[list[str],list[str]]:
     required, supplied = [], []
     if command == "dmr":
-        required = ["authorized TGIF hotspot key or static token"]
-        if payload.get("tgifPassword") or payload.get("tgifStaticToken"):
+        required = ["authorized TGIF hotspot key"]
+        if payload.get("tgifPassword"):
             supplied = list(required)
     elif command == "net-bridge" and "dmr" in payload.get("modes",{}):
-        required = ["authorized TGIF hotspot key or static token"]
+        required = ["authorized TGIF hotspot key", "authorized TGIF Static TG API token"]
         dmr = payload["modes"]["dmr"]
-        if dmr.get("tgifPassword") or dmr.get("tgifStaticToken"):
-            supplied = list(required)
+        if dmr.get("tgifPassword"):
+            supplied.append(required[0])
+        if dmr.get("tgifStaticToken"):
+            supplied.append(required[1])
     elif command == "beacon":
         required = ["authorized Beacon link key or enrolled destination runtime"]
-        if payload.get("linkKey") or plan.get("runtimePresent") is True:
+        if plan.get("runtimePresent") is True:
+            if payload.get("linkKey"):
+                raise ValueError("Existing Beacon adoption does not accept a replacement link key")
+            supplied = list(required)
+        elif payload.get("linkKey"):
             supplied = list(required)
     elif command == "zello":
         required = ["authorized Zello password", "authorized Zello private key"]
@@ -1008,12 +1018,17 @@ def runtime_install_evidence(command: str, result: dict) -> tuple[bool, bool]:
         nested = result.get("results")
         active = result.get("activeMode")
         if (result.get("installed") is not True or not isinstance(nested, dict)
-                or len(nested) != 1 or active not in nested
-                or not isinstance(nested[active], dict)):
+                or len(nested) != 1 or not all(isinstance(item, dict) for item in nested.values())):
             return False, False
-        qualification = nested[active].get("qualificationRequired") is True
-        # The Net Bridge helper activates the selected mode only after its
-        # installer succeeds. M17 still retains its explicit qualification gate.
+        mode, item = next(iter(nested.items()))
+        if mode not in NET_RUNTIME_IDS or active not in NET_RUNTIME_IDS or item.get("ok") is not True or not item.get("backup"):
+            return False, False
+        if active != mode:
+            if result.get("preservedActiveMode") is not True or result.get("inactiveProvisioningVerified") is not True:
+                return False, False
+        qualification = item.get("qualificationRequired") is True
+        # The helper verifies activation or verifies an inactive installation
+        # without switching the existing mode. M17 retains its qualification gate.
         return not qualification, qualification
     qualification = result.get("qualificationRequired") is True
     return result.get("provisioningVerified") is True and not qualification, qualification
@@ -1042,7 +1057,11 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
         command, identity, payload, expected = runtime_recovery_operation(source,current,request)
     finally:
         os.close(fd)
-    plan = invoke_setup_helper(command+"-plan",payload,helper)
+    # Beacon's preview accepts presentation/node inputs only. Install-only
+    # consent and secret fields stay private and are bound to the outer token.
+    plan_payload = ({k: payload[k] for k in ("bridgeNode", "title") if k in payload}
+                    if command == "beacon" else payload)
+    plan = invoke_setup_helper(command+"-plan",plan_payload,helper)
     digest = plan.get("digest")
     if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Supported setup preview did not return a confirmation digest")
@@ -1062,6 +1081,11 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
         raise ValueError("Live runtime recovery preview expired or confirmation did not match")
     if len(supplied) != len(required):
         raise ValueError("Fresh authorized runtime credentials are required")
+    if command == "beacon":
+        if plan.get("runtimePresent") is not True and payload.get("vendorDownloadApproved") is not True:
+            raise ValueError("Beacon vendor download authorization is required")
+        if plan.get("asteriskRestartRequired") is True and payload.get("allowRestart") is not True:
+            raise ValueError("Beacon installation requires explicit Asterisk restart approval")
     payload["planDigest"] = digest
     result = invoke_setup_helper(command+"-install",payload,helper)
     fd = os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -1076,8 +1100,16 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     provisioning_verified, qualification_required = runtime_install_evidence(command,result)
     if not provisioning_verified and not qualification_required:
         raise ValueError("Supported installer did not verify runtime readiness")
+    install_backup = result.get("backup")
+    mode_evidence = {}
+    if command == "net-bridge":
+        mode, item = next(iter(result["results"].items()))
+        install_backup = item.get("backup")
+        mode_evidence = {"installedMode":mode,"activeMode":result.get("activeMode"),
+                         "activeModePreserved":result.get("preservedActiveMode") is True,
+                         "inactiveProvisioningVerified":result.get("inactiveProvisioningVerified") is True}
     return {**preview,"previewOnly":False,"installed":True,"credentialsSupplied":True,
-            "installerBackup":result.get("backup"),
+            **mode_evidence,"installerBackup":install_backup,
             "provisioningVerified":provisioning_verified,
             "qualificationRequired":qualification_required}
 
