@@ -927,7 +927,7 @@ else:
  config=json.loads(target.read_text())
  config[\"bridges\"].append({\"id\":\"dmr\",\"mode\":\"dmr\",\"node\":\"1001\",\"cardType\":\"standard\"})
  target.write_text(json.dumps(config)+\"\\n\")
- print(json.dumps({\"ok\":True,\"backup\":\"/fixture/private-backup\",\"provisioningVerified\":True}))
+ print(json.dumps({\"ok\":True,\"backup\":\"/fixture/private-backup\",\"bridgeNode\":1001,\"provisioningVerified\":True}))
 """ % str(runtime_target / "config.json")); helper.chmod(0o700)
     preview = module.native_runtime_recovery(from_archive,password,setup,helper=helper,
         expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
@@ -978,11 +978,11 @@ else:
         calls.append((command,dict(payload)))
         if command == "beacon-plan":
             assert set(payload) == {"bridgeNode","title"}
-            return {"digest":"a"*64,"runtimePresent":False,"asteriskRestartRequired":True}
+            return {"digest":"a"*64,"runtimePresent":False,"asteriskRestartRequired":True,"bridgeNode":1006,"mainNode":"55552"}
         assert command == "beacon-install" and set(payload) == {"bridgeNode","title","allowRestart","vendorDownloadApproved","linkKey","planDigest"}
         current = dict(beacon_current,bridges=beacon_source["bridges"])
         (runtime_target / "config.json").write_bytes(module.json_bytes(current))
-        return {"ok":True,"backup":"/fixture/backup","provisioningVerified":True}
+        return {"ok":True,"backup":"/fixture/backup","bridgeNode":1006,"provisioningVerified":True}
     report = {"encrypted":True,"asrVersion":version,"architectureMatches":True,"systemMatches":True,"distributionMatches":True}
     with patch.object(module,"_read_backup",return_value=(report,beacon_source)), patch.object(module,"invoke_setup_helper",side_effect=beacon_helper):
         preview = module.native_runtime_recovery(from_archive,password,setup,expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
@@ -990,6 +990,40 @@ else:
         result = module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
         assert result["installed"] and result["provisioningVerified"]
         assert [command for command,_ in calls] == ["beacon-plan","beacon-plan","beacon-install"]
+    # The exact destination node, existing mappings and active Net mode must
+    # agree with preview and actual installer evidence, not just the mode name.
+    old={"node":"55552","callsign":"N0TEST","netBridgeMode":"p25","bridges":[
+        {"id":"p25_net","mode":"p25","node":"1999","cardType":"p25_net"},
+        {"id":"ysf","mode":"ysf","node":"1001","cardType":"standard"}]}
+    incoming={"node":"55551","callsign":"N1TEST","bridges":[
+        {"id":"dmr_tgif_net","mode":"dmr","node":"1999","cardType":"dmr_net"}]}
+    req={"schema":1,"operation":{"kind":"net","bridgeId":"net_bridge","payload":{
+        "callsign":"N0TEST","mainNode":"55552","modes":{"dmr":{}}}}}
+    command,identity,payload,expected=module.runtime_recovery_operation(incoming,old,req)
+    plan={"bridgeNode":1999,"modes":["dmr"],"activeMode":"p25","preservedActiveMode":True}
+    expected=module.runtime_destination_mapping(command,plan,old,payload,expected)
+    new=dict(old,bridges=[*old["bridges"],incoming["bridges"][0]])
+    evidence={"activeMode":"p25","preservedActiveMode":True,
+        "results":{"dmr":{"ok":True,"backup":"/fixture/backup","bridgeNode":1999}}}
+    module.verify_runtime_destination(command,plan,evidence,old,new,expected)
+    def reject_runtime(action):
+        try:
+            action()
+        except ValueError:
+            return
+        raise AssertionError("Unconfirmed runtime mapping was accepted")
+    reject_runtime(lambda:module.runtime_recovery_operation(incoming,old,
+        dict(req,operation=dict(req["operation"],payload=dict(payload,mainNode="55551")))))
+    for bad in (dict(plan,bridgeNode=1002),dict(plan,activeMode="dmr"),dict(plan,preservedActiveMode=False),dict(plan,modes=["ysf"])):
+        reject_runtime(lambda:module.runtime_destination_mapping(command,bad,old,payload,expected))
+    for bad in (dict(new,node="55551"),dict(new,callsign="N1TEST"),dict(new,netBridgeMode="dmr"),
+        dict(new,bridges=[new["bridges"][0],dict(new["bridges"][1],node="1002"),new["bridges"][2]]),
+        dict(new,bridges=[*new["bridges"],{"id":"m17","mode":"m17","node":"1003","cardType":"standard"}])):
+        reject_runtime(lambda:module.verify_runtime_destination(command,plan,evidence,old,bad,expected))
+    for bad in (dict(evidence,activeMode="dmr"),dict(evidence,results={"ysf":evidence["results"]["dmr"]}),
+        dict(evidence,results={"dmr":dict(evidence["results"]["dmr"],bridgeNode=1002)}),
+        dict(evidence,results={"dmr":dict(evidence["results"]["dmr"],backup="")})):
+        reject_runtime(lambda:module.verify_runtime_destination(command,plan,bad,old,new,expected))
     (source / "secrets.json").unlink()
     (source / "secrets.json").symlink_to(source / "config.json")
     try:

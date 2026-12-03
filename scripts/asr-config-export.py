@@ -977,6 +977,11 @@ def runtime_recovery_operation(source: dict, current: dict, request: dict) -> tu
     callsign = current.get("callsign")
     if "callsign" in payload and payload["callsign"] != callsign:
         raise ValueError("Runtime recovery must use the destination callsign")
+    primary = node_number(current.get("node"))
+    if ("mainNode" in payload or command == "net-bridge") and node_number(payload.get("mainNode")) != primary:
+        raise ValueError("Runtime recovery must use the destination primary node")
+    if command == "net-bridge" and primary == 1999:
+        raise ValueError("Unified Net recovery requires a distinct primary node")
     return command, identity, payload, expected
 
 
@@ -1040,6 +1045,59 @@ def runtime_install_evidence(command: str, result: dict) -> tuple[bool, bool]:
     return result.get("provisioningVerified") is True and not qualification, qualification
 
 
+def runtime_destination_mapping(command: str, plan: dict, current: dict, payload: dict, expected: list[dict]) -> list[dict]:
+    """Bind installer-selected doorway and existing mappings to the confirmation."""
+    primary=node_number(current.get("node"))
+    node=node_number(plan.get("bridgeNode"))
+    if primary is None or node is None or node==primary:
+        raise ValueError("Installer preview did not select a distinct destination bridge node")
+    if "mainNode" in plan and node_number(plan["mainNode"])!=primary:
+        raise ValueError("Installer preview selected a different destination primary node")
+    if command=="net-bridge":
+        if node!=1999 or plan.get("modes")!=list(payload["modes"]):
+            raise ValueError("Unified Net preview did not match the requested backend")
+        existing={row["mode"] for row in migration_rows(current).values() if row["role"]=="net"}
+        mode=next(iter(payload["modes"]))
+        active=current.get("netBridgeMode") if existing else mode
+        if (existing and active not in existing or plan.get("activeMode")!=active
+                or plan.get("preservedActiveMode") is not bool(existing)):
+            raise ValueError("Unified Net preview did not preserve the destination selection")
+    else:
+        if "bridgeNode" in payload and node_number(payload["bridgeNode"])!=node:
+            raise ValueError("Installer preview did not honor the requested destination bridge node")
+        if any(row["node"]==node for row in migration_rows(current).values()):
+            raise ValueError("Installer preview overlaps an existing destination bridge")
+    return [{**row,"node":node} for row in expected]
+
+
+def verify_runtime_destination(command: str, plan: dict, result: dict, current: dict,
+                               updated: dict, expected: list[dict]) -> None:
+    """Accept only the exact confirmed addition, preserving prior node assignments."""
+    if (node_number(updated.get("node"))!=node_number(current.get("node"))
+            or updated.get("callsign")!=current.get("callsign")):
+        raise ValueError("Supported installer changed destination identity")
+    rows=migration_rows(current)
+    for row in expected:
+        rows[row["bridgeId"]]={k:row[k] for k in ("mode","role","node")}
+    if migration_rows(updated)!=rows:
+        raise ValueError("Supported installer completed without the exact destination bridge mapping")
+    evidence=result
+    if command=="net-bridge":
+        mode=expected[0]["mode"]
+        nested=result.get("results")
+        if (not isinstance(nested,dict) or set(nested)!={mode} or not isinstance(nested[mode],dict)
+                or result.get("activeMode")!=plan.get("activeMode")
+                or result.get("preservedActiveMode") is not plan.get("preservedActiveMode")
+                or updated.get("netBridgeMode")!=plan.get("activeMode")):
+            raise ValueError("Supported installer changed the confirmed Net selection")
+        evidence=nested[mode]
+    elif updated.get("netBridgeMode")!=current.get("netBridgeMode"):
+        raise ValueError("Supported installer changed an unrelated Net selection")
+    if (evidence.get("ok") is not True or not isinstance(evidence.get("backup"),str) or not evidence["backup"]
+            or node_number(evidence.get("bridgeNode"))!=expected[0]["node"]):
+        raise ValueError("Supported installer did not return matching node and backup evidence")
+
+
 def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
                             confirmation: str | None=None, *, helper=SETUP_HELPER,
                             expected_uid=0, target: Path | None=None,
@@ -1071,6 +1129,7 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     digest = plan.get("digest")
     if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Supported setup preview did not return a confirmation digest")
+    expected = runtime_destination_mapping(command,plan,current,payload,expected)
     required, supplied = runtime_credentials(command,payload,plan)
     material = json_bytes({"scope":"native-runtime-recovery-v1",
                            "archive":hashlib.sha256(json_bytes(report)+json_bytes(source)).hexdigest(),
@@ -1099,10 +1158,7 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
         updated = strict_object(read_config_file(fd,"config.json"))
     finally:
         os.close(fd)
-    rows = migration_rows(updated)
-    if any(rows.get(row["bridgeId"],{}).get("mode") != row["mode"]
-           or rows.get(row["bridgeId"],{}).get("role") != row["role"] for row in expected):
-        raise ValueError("Supported installer completed without the expected destination bridge mapping")
+    verify_runtime_destination(command,plan,result,current,updated,expected)
     provisioning_verified, qualification_required = runtime_install_evidence(command,result)
     if not provisioning_verified and not qualification_required:
         raise ValueError("Supported installer did not verify runtime readiness")
