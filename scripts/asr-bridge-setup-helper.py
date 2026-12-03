@@ -997,7 +997,11 @@ def main() -> int:
                     append_audit({"action": "beacon-lifecycle", "bridgeId": "beacon", "operation": payload.get("operation"), "result": "ok"})
                 elif args.command == "beacon-control":
                     adapter = load_module("asr_beacon_control", HERE / "asr-beacon-control.py")
-                    result = adapter.control(payload)
+                    if payload.get("verb") in ("connect", "disconnect"):
+                        with adapter.transport_lock():
+                            result = adapter.control(payload)
+                    else:
+                        result = adapter.control(payload)
                     append_audit({"action": "beacon-control", "bridgeId": "beacon", "verb": payload.get("verb"), "result": "ok"})
                 elif args.command == "beacon-install":
                     installer = load_module("asr_setup_beacon_install", BEACON_INSTALL_PATH)

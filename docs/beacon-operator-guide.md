@@ -44,3 +44,7 @@ If a change fails, preserve the backup and investigate before retrying.
 See [qualification and outstanding tests](beacon-qualification-392.md).
 A real replacement upgrade and live global ban/unban/expiry tests are still
 outstanding; implementation merge is not a release-approval decision.
+
+### Automatic AllStar transport recovery
+
+ASR checks both the Beacon room and the local AllStar doorway. A connected room alone does not mean the bridge is online. For a uniquely configured managed Beacon bridge, the shared recovery timer can restore a missing local link after fresh vendor status confirms the room is connected, automatic reconnect is enabled, and the bridge is neither held nor paused. It checks both local nodes before and after each attempt, tries the doorway direction if the main-node attempt does not establish, and backs off on repeated failure. It does not restart Asterisk or change room membership. An intentional vendor hold prevents new attempts; ASR room controls share the recovery lock. Direct vendor actions are not under that lock, so the helper rechecks vendor intent before issuing commands and while observing the result. A native permanent startup link or ambiguous evidence is not eligible for this recovery.

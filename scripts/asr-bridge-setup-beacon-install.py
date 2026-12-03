@@ -210,6 +210,10 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     was_enabled = is_service("is-enabled", SERVICE) if manage_services else False
     collector_active = is_service("is-active", COLLECTOR) if manage_services else False
     collector_enabled = is_service("is-enabled", COLLECTOR) if manage_services else False
+    recovery_timer = "allscan-reimagined-fixed-bridge-recovery.timer"
+    recovery_active = is_service("is-active", recovery_timer) if manage_services else False
+    recovery_enabled = is_service("is-enabled", recovery_timer) if manage_services else False
+    recovery_touched = False
     collector_touched = False
     service_touched = False
     asterisk_touched = False
@@ -240,6 +244,9 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
             if not collector_active or not collector_enabled:
                 collector_touched = True
                 run("systemctl", "enable", "--now", COLLECTOR)
+            if not recovery_active or not recovery_enabled:
+                recovery_touched = True
+                run("systemctl", "enable", "--now", recovery_timer)
         return {"ok": True, "bridgeId": "beacon", "bridgeNode": plan["bridgeNode"],
                 "backup": str(backup), "changedFiles": len(changed),
                 "provisioningVerified": manage_services, "adoptExisting": plan["adoptExisting"]}
@@ -251,6 +258,11 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
                     run(*args)
                 except Exception:
                     service_errors.append(args[1])
+            if manage_services and recovery_touched:
+                if not recovery_active:
+                    restore_service("systemctl", "stop", recovery_timer)
+                if not recovery_enabled:
+                    restore_service("systemctl", "disable", recovery_timer)
             if manage_services and service_touched:
                 restore_service("systemctl", "stop", SERVICE)
                 if not was_enabled:

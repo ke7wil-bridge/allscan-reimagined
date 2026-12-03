@@ -2,6 +2,8 @@
 """Restricted local vendor command adapter. No raw vendor output is public."""
 from __future__ import annotations
 import json
+import fcntl
+from contextlib import contextmanager
 import grp
 import math
 import os
@@ -20,6 +22,18 @@ SOCKET = Path("/run/beacon-link/control.sock")
 
 class ControlError(RuntimeError):
     pass
+
+@contextmanager
+def transport_lock(path=Path("/run/lock/allscan-reimagined-fixed-bridge/recovery.lock")):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+            raise ControlError("Unsafe Beacon transport lock.")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 def secure_json(path: Path, *, settings_config: bool = False) -> dict:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
