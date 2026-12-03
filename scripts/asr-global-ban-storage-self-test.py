@@ -143,7 +143,7 @@ assert json.loads(json.dumps(admin.ban_payload(["KE7WIL"], {}, now=1))) == [
 live = (ROOT / "src/lib/allscanLive.ts").read_text(encoding="utf-8")
 app = (ROOT / "src/App.tsx").read_text(encoding="utf-8")
 assert "skippedBridges: Array.isArray(payload.standalone?.skipped)" in live
-assert "no native ban adapter on this node" in live
+assert "native ban enforcement unavailable or unverified" in live
 assert app.count("globalBanPendingReason(result,") >= 3
 assert "globalBanScope(globalBanEnforcement)" in app
 assert "Global policy applied everywhere" not in app
@@ -153,3 +153,34 @@ assert "setGlobalBanEnforcement(result)" in app
 assert "verified=verified, enforcement=enforcement" in (ROOT / "scripts/asr-global-ban.py").read_text()
 
 print("global ban storage self-test: ok")
+
+# #410: each healthy backend keeps running during an outage; timer retries
+# and alerts are separate from policy state.
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    with patch.object(admin, "GLOBAL_BAN_ROOT", root), patch.object(admin, "OUTAGE_STATE", root / "outages.json"), \
+         patch.object(admin, "reconcile_global_backends") as native, \
+         patch.object(admin, "reconcile_asl_bans", return_value={"status": "applied"}) as asl, \
+         patch.object(admin, "reconcile_tgif_bans") as tgif:
+        native.return_value = {"verified": False, "skipped": ["dmr"],
+                               "failures": {"dmr": {"transient": True}}}
+        tgif.return_value = {"status": "failed", "reason": "timeout"}
+        first = admin.expiration_reconciliation(["N0TEST"], "system", None, now=1000)
+        assert first[3]["pending"] == ["native:dmr", "tgif"] and not first[3]["alert"]
+        second = admin.expiration_reconciliation(["N0TEST"], "system", None, now=1010)
+        assert second[2]["status"] == "pending" and tgif.call_count == 1
+        for now in (1060, 1120, 1240, 1300):
+            result = admin.expiration_reconciliation(["N0TEST"], "system", None, now=now)
+        assert result[3]["alert"] == ["native:dmr", "tgif"]
+        assert not admin.expiration_reconciliation(["N0TEST"], "system", None, now=1360)[3]["alert"]
+        assert asl.call_count == native.call_count
+        native.return_value = {"verified": True, "skipped": [], "failures": {}}
+        tgif.return_value = {"status": "applied"}
+        recovered = admin.expiration_reconciliation(["N0TEST"], "system", None, now=1600)
+        assert recovered[3]["recovered"] == ["native:dmr", "tgif"]
+        assert not recovered[3]["pending"]
+        native.return_value = {"verified": False, "skipped": ["dmr"],
+                               "failures": {"dmr": {"transient": False}}}
+        assert admin.expiration_reconciliation([], "system", None, now=1660)[3]["alert"] == ["native:dmr"]
+print("global ban outage self-test: ok")
