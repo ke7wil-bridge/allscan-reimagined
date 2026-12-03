@@ -47,7 +47,7 @@ jobs:
           cache: pnpm
 
       - name: Install Linux test dependencies
-        run: sudo apt-get update && sudo apt-get install -y php-cli
+        run: sudo apt-get update && sudo apt-get install -y php-cli python3-cryptography
 
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile

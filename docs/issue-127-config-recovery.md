@@ -4,9 +4,38 @@
 
 The existing version-1 local configuration export remains compatible.
 It contains config.json and, when present, secrets.json and station-map-cache.json.
-Archives are mode 0600 but **not encrypted**. Keep them on trusted encrypted
-storage, never in a web directory, issue attachment, email, or diagnostic bundle.
-Archive checksums detect corruption, not authenticity. Use only trusted backups.
+Legacy archives are mode 0600 but **not encrypted**. Prefer the new
+authenticated encrypted format for any backup containing credentials.
+Never place backups in a web directory, issue attachment, email, or diagnostic
+bundle. Legacy archive checksums detect corruption, not authenticity.
+
+## Encrypted local backups (development only)
+
+Requires the distribution's `python3-cryptography` package. The release build
+also requires this dependency to run the encrypted backup tests. If encryption
+support is unavailable, the encrypted command fails closed; it never writes a
+plaintext fallback.
+
+    python3 scripts/asr-config-export.py --encrypted --output /private/path/backup.asrb --version VERSION
+    python3 scripts/asr-config-export.py --encrypted --inspect /private/path/backup.asrb
+    python3 scripts/asr-config-export.py --encrypted --preview /private/path/backup.asrb --version VERSION
+
+The passphrase is entered without echo on a terminal, twice when exporting,
+never as a command-line argument or environment variable. Use a unique, strong
+passphrase of at least 16 characters and store it separately. There is no
+passphrase recovery. Encrypted backups use AES-256-GCM with a random 96-bit
+nonce, a random 128-bit salt, and scrypt (N=131072, r=8, p=1). The versioned
+envelope header is authenticated; plaintext archive contents are handled in
+memory, not written to a temporary plaintext archive. Protect host memory,
+swap, crash dumps, and local recovery files as well. The existing unencrypted
+export remains available for compatibility and must be handled as sensitive.
+
+The encrypted format supports inspection, compatibility preview, and the
+limited display-only recovery described below. It does not restore credentials
+or full bridge configurations. A display recovery's local pre-restore copy is
+still unencrypted and requires protected storage. Native and container
+qualification and security review remain required.
+
 
 The command below validates an archive without extracting any files:
 
@@ -41,8 +70,9 @@ Recovery copies require an explicit retention policy.
 
 ## Release gates still open
 
-- Authenticated, encrypted credential backup; consistent snapshots across all
-  relevant writers and all files, including selected Favorites (#408).
+- Independent review and installed-system qualification of authenticated encrypted
+  backups; consistent snapshots across all relevant writers and all files,
+  including selected Favorites (#408).
 - Full ownership-aware bridge recovery, transactional multi-file restore with
   interrupted-operation recovery, and actual local dependency and node checks.
 - Supported migration and user-reviewed mapping of node-specific settings.

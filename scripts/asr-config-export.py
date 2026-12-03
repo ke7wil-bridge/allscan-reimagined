@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit, local-only, sensitive ASR configuration export (#127). No restore."""
+"""Local ASR backup, authenticated encryption, validation and scoped recovery (#127)."""
 from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
@@ -7,6 +7,9 @@ import hashlib
 import hmac
 import secrets
 import gzip
+import getpass
+import warnings
+import sys
 import fcntl
 import io
 import json
@@ -22,15 +25,16 @@ SCHEMA = 1
 MAX_FILE = 16 * 1024 * 1024
 MAX_MANIFEST = 64 * 1024
 MAX_ARCHIVE = 3 * MAX_FILE + MAX_MANIFEST + 1024 * 1024
+ENCRYPTED_MAGIC = b'ASRBACKUP\x02'
+SALT_BYTES = 16
+NONCE_BYTES = 12
+HEADER_BYTES = len(ENCRYPTED_MAGIC) + SALT_BYTES + NONCE_BYTES
+MAX_ENCRYPTED = MAX_ARCHIVE + HEADER_BYTES + 16
 
 
-def export(source: Path, destination: Path, version: str) -> dict:
+def snapshot(source: Path, version: str) -> tuple[dict, dict]:
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Configuration directory is missing or a symlink")
-    if destination.exists() or destination.is_symlink():
-        raise ValueError("Destination already exists; refusing overwrite")
-    if destination.parent.is_symlink() or not destination.parent.is_dir():
-        raise ValueError("Destination parent must be an existing real directory")
     if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9_.:+ -]{1,128}", version):
         raise ValueError("Invalid version")
     records = {}
@@ -52,22 +56,93 @@ def export(source: Path, destination: Path, version: str) -> dict:
                 "asrVersion": version, "architecture": platform.machine(),
                 "system": platform.system(), "files": records,
                 "containsSensitiveData": True, "restoreSupported": False}
+    return manifest, data
+
+
+def archive_bytes(manifest: dict, data: dict) -> bytes:
     payload = json.dumps(manifest, indent=2, sort_keys=True).encode() + b"\n"
-    fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for name, content in [("manifest.json", payload), *data.items()]:
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.mode = stat.S_IRUSR | stat.S_IWUSR
+            info.mtime = 0
+            archive.addfile(info, io.BytesIO(content))
+    result = stream.getvalue()
+    if len(result) > MAX_ARCHIVE:
+        raise ValueError("Backup exceeds size limit")
+    return result
+
+
+def write_archive(destination: Path, data: bytes):
+    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        with os.fdopen(fd, "wb") as stream, tarfile.open(fileobj=stream, mode="w:gz") as archive:
-            for name, content in [("manifest.json", payload), *data.items()]:
-                info = tarfile.TarInfo(name)
-                info.size = len(content)
-                info.mode = stat.S_IRUSR | stat.S_IWUSR
-                info.mtime = 0
-                archive.addfile(info, io.BytesIO(content))
-        os.chmod(destination, 0o600)
-    except BaseException:
-        destination.unlink(missing_ok=True)
-        raise
+        private_write(directory, destination.name, data)
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def export(source: Path, destination: Path, version: str, password: bytes | None = None) -> dict:
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("Destination already exists; refusing overwrite")
+    manifest, data = snapshot(source, version)
+    payload = archive_bytes(manifest, data)
+    if password is not None:
+        payload = encrypt_archive(payload, password)
+    write_archive(destination, payload)
     return {"ok": True, "archive": str(destination), "files": sorted(data),
-            "containsSensitiveData": True, "restoreSupported": False}
+            "containsSensitiveData": True, "restoreSupported": False,
+            "encrypted": password is not None}
+
+
+def encryption_backend():
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+        from cryptography.exceptions import InvalidTag
+    except ImportError:
+        raise ValueError("Encrypted backups require the python3-cryptography package") from None
+    return AESGCM, Scrypt, InvalidTag
+
+
+def derive_key(password: bytes, salt: bytes, creating: bool = False) -> bytes:
+    if not isinstance(password, bytes) or not (1 <= len(password) <= 1024):
+        raise ValueError("Invalid backup passphrase")
+    if creating and len(password.decode("utf-8", errors="ignore")) < 16:
+        raise ValueError("Choose a backup passphrase of at least 16 characters")
+    _, Scrypt, _ = encryption_backend()
+    return Scrypt(salt=salt, length=32, n=2**17, r=8, p=1).derive(password)
+
+
+def encrypt_archive(payload: bytes, password: bytes) -> bytes:
+    AESGCM, _, _ = encryption_backend()
+    salt = secrets.token_bytes(SALT_BYTES)
+    nonce = secrets.token_bytes(NONCE_BYTES)
+    header = ENCRYPTED_MAGIC + salt + nonce
+    key = derive_key(password, salt, creating=True)
+    return header + AESGCM(key).encrypt(nonce, payload, header)
+
+
+def decrypt_archive(payload: bytes, password: bytes | None) -> tuple[bytes, bool]:
+    if not payload.startswith(ENCRYPTED_MAGIC):
+        if password is not None:
+            raise ValueError("Expected an encrypted ASR backup")
+        return payload, False
+    if password is None:
+        raise ValueError("Encrypted backup requires --encrypted")
+    if not HEADER_BYTES + 16 <= len(payload) <= MAX_ENCRYPTED:
+        raise ValueError("Invalid encrypted backup size")
+    AESGCM, _, InvalidTag = encryption_backend()
+    header = payload[:HEADER_BYTES]
+    salt = header[len(ENCRYPTED_MAGIC):len(ENCRYPTED_MAGIC)+SALT_BYTES]
+    nonce = header[-NONCE_BYTES:]
+    try:
+        plain = AESGCM(derive_key(password, salt)).decrypt(nonce, payload[HEADER_BYTES:], header)
+    except InvalidTag:
+        raise ValueError("Backup authentication failed: incorrect passphrase or damaged backup") from None
+    return plain, True
 
 
 def read_config_file(directory: int, name: str) -> bytes | None:
@@ -110,16 +185,20 @@ def strict_object(raw: bytes) -> dict:
     return value
 
 
-def _read_backup(path: Path) -> tuple[dict, dict]:
+def _read_backup(path: Path, password: bytes | None = None) -> tuple[dict, dict]:
     """Read and verify a legacy export, never extract or apply it."""
     members = {}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARCHIVE:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ENCRYPTED:
                 raise ValueError("Invalid backup file")
-            with gzip.GzipFile(fileobj=stream) as compressed:
+            payload = stream.read(MAX_ENCRYPTED + 1)
+            if len(payload) != info.st_size:
+                raise ValueError("Backup changed during read")
+            payload, encrypted = decrypt_archive(payload, password)
+            with gzip.GzipFile(fileobj=io.BytesIO(payload)) as compressed:
                 raw = compressed.read(MAX_ARCHIVE + 1)
             if len(raw) > MAX_ARCHIVE:
                 raise ValueError("Backup exceeds decompressed size limit")
@@ -171,15 +250,15 @@ def _read_backup(path: Path) -> tuple[dict, dict]:
         raise ValueError("Invalid bridge list")
     return {
         "ok": True, "schema": SCHEMA, **metadata, "files": sorted(members),
-        "bridgeCount": len(bridges), "containsSensitiveData": True,
+        "bridgeCount": len(bridges), "containsSensitiveData": True, "encrypted": encrypted,
         "restoreSupported": False,
         "architectureMatches": metadata["architecture"] == platform.machine(),
         "systemMatches": metadata["system"] == platform.system(),
     }, config
 
 
-def inspect_backup(path: Path) -> dict:
-    return _read_backup(path)[0]
+def inspect_backup(path: Path, password: bytes | None = None) -> dict:
+    return _read_backup(path, password)[0]
 
 
 def node_number(value):
@@ -219,9 +298,9 @@ def node_layout(config: dict) -> tuple[int | None, set[int], list[str]]:
     return primary, nodes, sorted(set(issues))
 
 
-def preview_backup(path: Path, target: Path, version: str) -> dict:
+def preview_backup(path: Path, target: Path, version: str, password: bytes | None = None) -> dict:
     """Read-only comparison; not authorization to install or migrate."""
-    result, source_config = _read_backup(path)
+    result, source_config = _read_backup(path, password)
     directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -258,8 +337,8 @@ def preview_backup(path: Path, target: Path, version: str) -> dict:
 DISPLAY_FIELDS = {"headerTitle": str, "maintainFriendlyNames": bool, "lowPowerMode": bool}
 
 
-def display_plan(archive: Path, directory: int, version: str):
-    info, source = _read_backup(archive)
+def display_plan(archive: Path, directory: int, version: str, password: bytes | None = None):
+    info, source = _read_backup(archive, password)
     original = read_config_file(directory, "config.json")
     if original is None:
         raise ValueError("Target configuration is missing")
@@ -304,16 +383,16 @@ def private_write(directory: int, name: str, data: bytes, mode: int = 0o600, own
         raise
 
 
-def display_restore(archive: Path, target: Path, version: str, confirmation: str | None = None):
+def display_restore(archive: Path, target: Path, version: str, confirmation: str | None = None, password: bytes | None = None):
     """Preview or atomically replace one file with explicitly scoped preferences."""
     directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     staged = None
     try:
         fcntl.flock(directory, (fcntl.LOCK_EX if confirmation is not None else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        original, encoded, plan = display_plan(archive, directory, version)
+        original, encoded, plan = display_plan(archive, directory, version, password)
         if confirmation is None:
             return {**plan, "previewOnly": True}
-        if not hmac.compare_digest(confirmation, plan["confirmation"]):
+        if not re.fullmatch(r"[0-9a-f]{64}", confirmation) or not hmac.compare_digest(confirmation, plan["confirmation"]):
             raise ValueError("Restore preview expired or confirmation did not match")
         if not plan["changedFields"]:
             return {**plan, "applied": False, "reason": "no-changes"}
@@ -362,29 +441,43 @@ def main() -> int:
     group.add_argument("--restore-display", type=Path, help="Apply confirmed display preferences only")
     parser.add_argument("--confirm", help="Confirmation from the display preview")
     parser.add_argument("--version")
+    parser.add_argument("--encrypted", action="store_true", help="Use authenticated encryption; prompt on terminal for passphrase")
     args = parser.parse_args()
     if args.confirm is not None and args.restore_display is None:
         parser.error("--confirm is only valid for --restore-display")
     try:
+        password = None
+        if args.encrypted:
+            # Never fall back to echoed input or accept secrets on argv.
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                try:
+                    password = getpass.getpass("Backup passphrase: ").encode("utf-8")
+                    if args.output is not None and not hmac.compare_digest(password, getpass.getpass("Repeat passphrase: ").encode("utf-8")):
+                        raise ValueError("Passphrases do not match")
+                except (getpass.GetPassWarning, EOFError):
+                    raise ValueError("Encrypted backup requires a secure interactive terminal") from None
         if args.preview_display is not None or args.restore_display is not None:
             if args.version is None:
                 parser.error("Display restore requires --version")
             if args.restore_display is not None and args.confirm is None:
                 parser.error("--restore-display requires --confirm from a fresh preview")
-            result = display_restore(args.preview_display or args.restore_display, args.source, args.version, args.confirm)
+            result = display_restore(args.preview_display or args.restore_display, args.source, args.version, args.confirm, password)
         elif args.inspect is not None:
-            result = inspect_backup(args.inspect)
+            result = inspect_backup(args.inspect, password)
         elif args.preview is not None:
             if args.version is None:
                 parser.error("--preview requires --version")
-            result = preview_backup(args.preview, args.source, args.version)
+            result = preview_backup(args.preview, args.source, args.version, password)
         else:
             if args.version is None:
                 parser.error("--output requires --version")
-            result = export(args.source, args.output, args.version)
+            result = export(args.source, args.output, args.version, password)
     except (OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
         return 1
+    if args.output is not None and not args.encrypted:
+        print("WARNING: this legacy backup is unencrypted and contains sensitive data.", file=sys.stderr)
     print(json.dumps(result, sort_keys=True))
     return 0
 

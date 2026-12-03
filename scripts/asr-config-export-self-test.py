@@ -25,6 +25,54 @@ with TemporaryDirectory() as tmp:
     result = module.export(source, archive, "1.0.0-beta.8.4")
     assert result["containsSensitiveData"] and not result["restoreSupported"]
     assert archive.stat().st_mode & 0o777 == 0o600
+    # Exercise only synthetic credentials, never the host's configuration.
+    password = b"synthetic fixture long passphrase"
+    encrypted = root / "protected.asrb"
+    result = module.export(source, encrypted, "1.0.0-beta.8.4", password)
+    assert result["encrypted"] and encrypted.stat().st_mode & 0o777 == 0o600
+    raw = encrypted.read_bytes()
+    assert raw.startswith(module.ENCRYPTED_MAGIC)
+    assert b"TEST-SECRET" not in raw and b"secrets.json" not in raw and password not in raw
+    assert module.inspect_backup(encrypted, password)["encrypted"]
+    other = root / "other.asrb"
+    module.export(source, other, "1.0.0-beta.8.4", password)
+    assert other.read_bytes() != raw
+    for path, supplied in ((encrypted, None), (encrypted, b"incorrect passphrase"), (archive, password)):
+        try:
+            module.inspect_backup(path, supplied)
+        except ValueError as error:
+            assert "TEST-SECRET" not in str(error)
+        else:
+            raise AssertionError("Wrong or missing encryption mode accepted")
+    modified = root / "modified.asrb"
+    for offset in (len(module.ENCRYPTED_MAGIC), module.HEADER_BYTES, len(raw)-1):
+        broken = bytearray(raw)
+        broken[offset] ^= 1
+        modified.write_bytes(broken)
+        try:
+            module.inspect_backup(modified, password)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Modified encrypted backup accepted")
+    modified.write_bytes(raw[:-1])
+    try:
+        module.inspect_backup(modified, password)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Truncated encrypted backup accepted")
+    try:
+        module.export(source, root / "weak.asrb", "1.0.0-beta.8.4", b"short")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Weak passphrase accepted")
+    assert not (root / "weak.asrb").exists()
+    # A noninteractive invocation must fail rather than echo or accept a password.
+    proc = subprocess.run([sys.executable, str(Path(module.__file__)), "--inspect", str(encrypted), "--encrypted"],
+                          input=password+b"\n", capture_output=True, start_new_session=True)
+    assert proc.returncode != 0 and password not in proc.stdout+proc.stderr
     with tarfile.open(archive) as stream:
         assert sorted(stream.getnames()) == ["config.json", "manifest.json", "secrets.json"]
         manifest = json.load(stream.extractfile("manifest.json"))
@@ -147,7 +195,12 @@ with TemporaryDirectory() as tmp:
     target_secret = target / "secrets.json"
     target_secret.write_text('{"password":"LOCAL-SECRET"}')
     before = target_file.read_bytes()
+    encrypted_display = root / "display.asrb"
+    module.export(source, encrypted_display, "1.0.0-beta.8.8", password)
+    assert module.preview_backup(encrypted_display, target, "1.0.0-beta.8.8", password)["encrypted"]
+    encrypted_plan = module.display_restore(encrypted_display, target, "1.0.0-beta.8.8", password=password)
     plan = module.display_restore(display_archive, target, "1.0.0-beta.8.8")
+    assert plan == encrypted_plan
     assert plan["previewOnly"] and plan["changedFields"] == ["headerTitle", "lowPowerMode", "maintainFriendlyNames"]
     assert target_file.read_bytes() == before
     assert not list(target.glob("config-before-*"))
@@ -176,7 +229,7 @@ with TemporaryDirectory() as tmp:
         module.os.replace = old_replace
     assert target_file.read_bytes() == before
     assert not list(target.glob(".asr-display-restore-*"))
-    result = module.display_restore(display_archive, target, "1.0.0-beta.8.8", plan["confirmation"])
+    result = module.display_restore(encrypted_display, target, "1.0.0-beta.8.8", plan["confirmation"], password)
     assert result["applied"]
     safety_copy = target / result["safetyCopy"]
     assert safety_copy.read_bytes() == before and safety_copy.stat().st_mode & 0o777 == 0o600
