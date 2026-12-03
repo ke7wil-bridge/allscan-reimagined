@@ -305,11 +305,18 @@ def digital_credentials(mode: str, bridge_id: str) -> dict[str, str]:
         secure_parent(DIGITAL_STAGE_ROOT, 0o700)
         with tempfile.TemporaryDirectory(prefix="asr-mqtt-password-", dir=DIGITAL_STAGE_ROOT) as temporary:
             password_file = Path(temporary) / "passwords"
+            if not username or any(c in username for c in ":\r\n\0") or any(c in password for c in "\r\n\0"):
+                raise HelperError("invalid broker credential")
+            fd=os.open(password_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            with os.fdopen(fd,"w",encoding="utf-8") as handle:
+                handle.write(f"{username}:{password}\n")
             subprocess.run(
-                ["mosquitto_passwd", "-b", "-c", str(password_file), username, password],
+                ["mosquitto_passwd", "-U", str(password_file)],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            hashed = password_file.read_text(encoding="utf-8").strip().partition(":")[2]
+            account,separator,hashed=password_file.read_text(encoding="utf-8").strip().partition(":")
+            if not separator or account!=username:
+                raise HelperError("broker password conversion failed")
     if not hashed.startswith("$"):
         raise HelperError("failed to generate broker credential hash")
     return {"username": username, "password": password, "passwordHash": hashed}
@@ -373,9 +380,22 @@ def rollback_packages(before: set[str]) -> None:
 def recovery_stage(source, mode: str) -> Path:
     """No package mutation inside a durable bridge install transaction."""
     destination = DIGITAL_STAGE_ROOT / mode
-    if destination.is_symlink() or not destination.is_dir():
-        raise HelperError("Native recovery prerequisites are not staged")
+    # Native recovery consumes only the administrator's private, immutable
+    # runtime cache; never traverse a symlink or a writable directory.
+    for parent in (DIGITAL_STAGE_ROOT,*DIGITAL_STAGE_ROOT.parents,destination):
+        try:
+            info=parent.lstat()
+        except OSError as exc:
+            raise HelperError("Native recovery prerequisites are not staged") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_mode & 0o022:
+            raise HelperError("Native recovery runtime cache has unsafe ownership or permissions")
+    if DIGITAL_STAGE_ROOT.stat().st_mode & 0o077:
+        raise HelperError("Native recovery runtime cache must be private")
     source.verify(destination,mode)
+    for path in destination.rglob("*"):
+        info=path.lstat()
+        if info.st_uid!=0 or info.st_mode & 0o022:
+            raise HelperError("Native recovery runtime cache contains a writable or unowned entry")
     for package in source.runtime_packages():
         result=subprocess.run(["dpkg-query","-W","-f=${Status}",package],
                               capture_output=True,text=True)
