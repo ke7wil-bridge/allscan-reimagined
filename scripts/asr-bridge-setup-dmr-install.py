@@ -199,7 +199,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             for prefix in (m17.MANAGED_PREFIX, "; ASR MANAGED "):
                 begin, end = f"{prefix}BEGIN {old_id}", f"{prefix}END {old_id}"
                 rpt_text = re.sub(rf"(?ms)^[ \t]*{re.escape(begin)}\n.*?^[ \t]*{re.escape(end)}[ \t]*\n?", "", rpt_text)
-    rpt = m17.insert_nodes_mapping(rpt_text, plan["bridgeNode"])
+    rpt = m17.insert_nodes_mapping(rpt_text, plan["bridgeNode"], m17.checked_iax_port(root, plan["iaxBindPort"]))
     # Convert only this bridge's exact owned block to the M17 helper's
     # temporary marker format, so an update can replace its existing node.
     owned_begin = f"; BEGIN ASR BRIDGE {identity} {creation_id}"

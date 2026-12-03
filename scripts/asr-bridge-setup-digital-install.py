@@ -242,7 +242,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
                     begin = f"{prefix}BEGIN {old_id}"
                     end = f"{prefix}END {old_id}"
                     rpt = re.sub(rf"(?ms)^[ \t]*{re.escape(begin)}\n.*?^[ \t]*{re.escape(end)}[ \t]*\n?", "", rpt)
-        rpt = m17.insert_nodes_mapping(rpt, plan["bridgeNode"])
+        rpt = m17.insert_nodes_mapping(rpt, plan["bridgeNode"], m17.checked_iax_port(root, plan["iaxBindPort"]))
         rpt = m17.upsert_node_section(rpt, identity, plan["bridgeNode"], ports["usrp_rx"], ports["usrp_tx"])
         rpt = rpt.replace(f"[{plan['bridgeNode']}] ; M17 Bridge ({identity})", f"[{plan['bridgeNode']}] ; {mode.upper()} Bridge ({identity})")
         outputs[planner.RPT] = rpt.encode(), rpt_path.stat().st_mode & 0o777

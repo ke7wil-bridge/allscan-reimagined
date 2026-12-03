@@ -381,7 +381,7 @@ def migrate_transport(profile, runner: Runner = run) -> dict:
             bridge["setupPorts"]["usrp_rx"] = rx
             bridge["setupPorts"]["usrp_tx"] = tx
     updated_bridges = net_bridges(updated)
-    new_rpt = unified_rpt(original_rpt, updated_bridges, mode)
+    new_rpt = unified_rpt(original_rpt, updated_bridges, mode, m17.configured_iax_port(profile.asterisk_config, container=CONTAINERIZED))
     stopped = False
     try:
         for candidate, bridge in bridges.items():
@@ -427,7 +427,7 @@ def strip_managed(text: str, bridge_ids: list[str]) -> str:
     return text
 
 
-def unified_rpt(text: str, bridges: dict[str, dict], selected_mode: str) -> str:
+def unified_rpt(text: str, bridges: dict[str, dict], selected_mode: str, iax_port: int = 4569) -> str:
     selected = bridges[selected_mode]
     rx, tx = selected_ports(selected_mode, selected)
     old_nodes = {str(bridge.get("node", "")) for bridge in bridges.values()}
@@ -435,10 +435,10 @@ def unified_rpt(text: str, bridges: dict[str, dict], selected_mode: str) -> str:
     for node in old_nodes | {str(NODE)}:
         if node.isdigit():
             text = re.sub(
-                rf"(?m)^\s*{re.escape(node)}\s*=\s*radio@127\.0\.0\.1(?::(?:4569|4572))?/{re.escape(node)},NONE\s*$\n?",
+                rf"(?m)^\s*{re.escape(node)}\s*=\s*radio@127\.0\.0\.1(?::(?:4569|4572|{iax_port}))?/{re.escape(node)},NONE\s*$\n?",
                 "", text,
             )
-    text = m17.insert_nodes_mapping(text, NODE)
+    text = m17.insert_nodes_mapping(text, NODE, iax_port)
     text = m17.upsert_node_section(text, str(selected["id"]), NODE, rx, tx)
     label = f"{selected_mode.upper()} Net Bridge ({selected['id']})"
     return text.replace(f"[{NODE}] ; M17 Bridge ({selected['id']})", f"[{NODE}] ; {label}")
@@ -614,7 +614,7 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
             rollback_bridge.update(m17Reflector=target.get("reflector"), m17Module=target.get("module"))
         else:
             previous_linked = False
-    new_rpt = unified_rpt(original_rpt, bridges, mode)
+    new_rpt = unified_rpt(original_rpt, bridges, mode, m17.configured_iax_port(profile.asterisk_config, container=CONTAINERIZED))
     updated = json.loads(original_config)
     for bridge in updated["bridges"]:
         if isinstance(bridge, dict) and bridge.get("cardType") in NET_CARD_TYPES:
