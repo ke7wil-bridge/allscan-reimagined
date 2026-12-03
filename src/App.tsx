@@ -2280,7 +2280,7 @@ function App({ config }: { config: RuntimeConfig }) {
     try {
       setBusy(true)
       const preview = await recoverFavoritesFile({ operation: 'preview-recovery', favsfile, source })
-      if (!preview.token || !preview.target || !preview.entryCount) throw new Error('The recovery preview is incomplete; no changes were made.')
+      if (!preview.token || !preview.target || preview.entryCount === undefined) throw new Error('The recovery preview is incomplete; no changes were made.')
       setFavoriteRecoveryPreview({ ...preview, source, favsfile, token: preview.token })
       setFavoriteStatus('')
     } catch (error) {
@@ -3331,7 +3331,7 @@ function App({ config }: { config: RuntimeConfig }) {
             <p>Modified: {favoriteRecoveryPreview.modified || 'Unknown'} · {favoriteRecoveryPreview.entryCount} entries · {favoriteRecoveryPreview.bytes} bytes</p>
             <pre tabIndex={0} role="region" aria-label="Recovery entries (read only)" className="allscan-favorites-file-preview">{(favoriteRecoveryPreview.entries || []).map((entry) => `[${entry.section}] ${entry.label} — ${entry.command}`).join('\n')}</pre>
             {(favoriteRecoveryPreview.entryCount || 0) > (favoriteRecoveryPreview.entries?.length || 0) ? <p>Preview limited to the first {favoriteRecoveryPreview.entries?.length || 0} entries.</p> : null}
-            <p>This replaces the target file ({favoriteRecoveryPreview.existingBytes || 0} bytes). Its current contents will be backed up first.</p>
+            <p>{favoriteRecoveryPreview.entryCount === 0 ? 'This rollback restores an empty Favorites list. ' : ''}This replaces the target file ({favoriteRecoveryPreview.existingBytes || 0} bytes). Its current contents will be backed up first.</p>
             <div className="allscan-favorites-editor-actions">
               <button type="button" disabled={busy} onClick={() => void confirmFavoritesRestore()}>Restore selected backup</button>
               <button type="button" disabled={busy} onClick={() => setFavoriteRecoveryPreview(null)}>Skip recovery</button>

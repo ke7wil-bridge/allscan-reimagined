@@ -4646,6 +4646,8 @@ if ($action === 'favorites-recovery') {
     asr_require_post();
     asr_require_same_origin();
     asr_require_admin();
+    if (($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'favorites-recovery')
+        asr_error('Invalid Favorites recovery request.', 403);
     $requested = (string) ($_POST['favsfile'] ?? '');
     $available = array_map('basename', asr_favorites_files());
     if (!in_array($requested, $available, true) && $requested !== 'favorites.ini')

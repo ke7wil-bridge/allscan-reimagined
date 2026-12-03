@@ -47,6 +47,7 @@ try {
           const form = Object.fromEntries(new URLSearchParams(req.postData() || ''))
           operations.push(form)
           assert.equal(req.method(), 'POST')
+          assert.equal(req.headers()['x-asr-requested-with'], 'favorites-recovery')
           assert.equal(form.favsfile, 'favorites.ini')
           assert.equal(form.source, legacy)
           if (form.operation === 'preview-recovery') {

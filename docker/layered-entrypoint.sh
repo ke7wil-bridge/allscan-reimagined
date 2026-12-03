@@ -62,6 +62,13 @@ fi
 # Refuse a stale or mixed frontend before any live web-tree changes.
 python3 /opt/asr-source/scripts/asr-frontend-lock.py verify /opt/asr-source/frontend-manifest.json /opt/asr-ui-dist
 mkdir -p "$STOCK_DIR" "$ASR_DIR"
+# Capture persistent web-volume Favorites before either rsync can replace them.
+# The snapshots live on the separate ASR state volume and are not auto-selected.
+for favorites_root in "$STOCK_DIR" "$ASR_DIR"; do
+  python3 /opt/asr-source/scripts/asr-favorites-source.py --capture-legacy \
+    --stock-favorites "$favorites_root/favorites.ini" \
+    --migration-dir /var/lib/allscan-reimagined/migrations
+done
 RUNTIME_EXCLUDES="--exclude=bridge-live.json --exclude=connected-clients.json --exclude=asr-connected-clients.json --exclude=zello-talkers.json --exclude=zello-relay.json --exclude=zello-status-data.json"
 # These bounded runtime artifacts are produced in the persistent shared web
 # volume. An upstream refresh or container recreation must not erase completed
@@ -217,6 +224,12 @@ if [ ! -f /etc/allscan/favorites.ini ]; then
     chmod 664 /etc/allscan/favorites.ini
   fi
 fi
+# Both PHP interfaces must resolve the same persistent primary, including an
+# intentionally empty one. Preserve other database configuration and login policy.
+python3 /opt/asr-source/scripts/asr-favorites-source.py --apply \
+  --database /etc/allscan/allscan.db --canonical /etc/allscan/favorites.ini \
+  --stock-favorites "$STOCK_DIR/favorites.ini" \
+  --migration-dir /var/lib/allscan-reimagined/migrations
 if [ ! -f /etc/allscan/asdb.txt ]; then
   if [ -f /opt/asr-source/personalization/asdb.txt ]; then
     install -o www-data -g www-data -m 664 /opt/asr-source/personalization/asdb.txt /etc/allscan/asdb.txt
@@ -249,7 +262,10 @@ cat > /usr/local/etc/php/conf.d/allscan-include-path.ini <<EOF
 include_path=".:/usr/local/lib/php:/var/www/html/asr/include:/var/www/html/allscan/include"
 EOF
 
-chown -R www-data:www-data /etc/allscan /etc/allscan-reimagined "$ASR_DIR" "$STOCK_DIR"
+# Do not change ownership of private root-created recovery rollback files
+# on restart; an empty rollback is trusted only with its original metadata.
+find /etc/allscan -name 'favorites*.ini.asr-backup-*' -prune -o -exec chown -h www-data:www-data {} +
+chown -R www-data:www-data /etc/allscan-reimagined "$ASR_DIR" "$STOCK_DIR"
 chmod 664 /etc/allscan/favorites.ini /etc/allscan/allscan.db /etc/allscan-reimagined/config.json || true
 
 # All web entry points use the database maintained by the ASL3 updater. The

@@ -1307,7 +1307,7 @@ export async function inspectFavoritesFiles(): Promise<{ files: Array<{ path: st
 export async function recoverFavoritesFile(args: { operation: 'preview-recovery' | 'restore-backup'; favsfile: string; source: string; token?: string }): Promise<{ token?: string; changed?: boolean; backup?: string; target?: string; bytes?: number; existingBytes?: number; modified?: string; entryCount?: number; entries?: Array<{ section: string; label: string; command: string }> }> {
   const response = await fetch(`${ASR_API}?action=favorites-recovery`, {
     method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-ASR-Requested-With': 'favorites-recovery' },
     body: new URLSearchParams({ action: 'favorites-recovery', ...args, token: args.token || '' }).toString(),
   })
   const payload = await response.json() as { ok?: boolean; error?: string; token?: string; changed?: boolean; backup?: string; target?: string; bytes?: number; existingBytes?: number; modified?: string; entryCount?: number; entries?: Array<{ section: string; label: string; command: string }> }

@@ -202,6 +202,19 @@ class LegacyRecovery(unittest.TestCase):
             self.capture()
         self.assertEqual(live.read_bytes(), favorites())
 
+    def test_explicit_empty_rollback(self):
+        self.primary.write_bytes(b"")
+        restore = self.recover("restore-backup", token=self.preview()["token"])
+        rollback = Path(restore["backup"])
+        self.assertEqual(rollback.read_bytes(), b"")
+        preview = self.preview(rollback)
+        self.assertEqual(preview["entryCount"], 0)
+        self.recover("restore-backup", rollback, preview["token"])
+        self.assertEqual(self.primary.read_bytes(), b"")
+        self.old.write_bytes(b"")
+        with self.assertRaises(ValueError):
+            self.preview()
+
     def test_missing_target_creation(self):
         preview = self.preview()
         self.recover("restore-backup", token=preview["token"])

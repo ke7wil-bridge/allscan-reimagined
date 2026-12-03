@@ -131,7 +131,7 @@ def read_recovery_file(path: Path) -> tuple[bytes, os.stat_result]:
         os.close(directory)
 
 
-def recovery_entries(data: bytes) -> list[dict[str, str]]:
+def recovery_entries(data: bytes, *, allow_empty: bool = False) -> list[dict[str, str]]:
     """Strictly validate stock INI pairs and supported link commands, without execution."""
     text = data.decode("utf-8-sig")
     if any(unicodedata.category(char) in ("Cc", "Cf") and char not in "\n\r\t" for char in text):
@@ -178,7 +178,7 @@ def recovery_entries(data: bytes) -> list[dict[str, str]]:
         value = decode_ini_value(raw)
         (labels if match.group(1).lower() == "label" else commands).append(value)
     flush()
-    if not rows:
+    if not rows and not allow_empty:
         raise ValueError("Recovery file has no supported Favorites entries.")
     return rows
 
@@ -222,7 +222,13 @@ def validate_recovery_source(source: Path, allowed_root: Path = Path("/var/www/h
 def recovery_payload(source: Path, **kwargs: Any) -> tuple[bytes, os.stat_result, list[dict[str, str]]]:
     validate_recovery_source(source, **kwargs)
     recovered, metadata = read_recovery_file(source)
-    rows = recovery_entries(recovered)
+    # Only an explicit, private ASR-generated rollback may restore an empty
+    # primary; arbitrary empty legacy candidates are never offered.
+    canonical_root = kwargs.get("canonical_root", ALLOWED_DIRECTORY)
+    allow_empty = (source.parent == canonical_root and
+                   bool(re.fullmatch(r"favorites[\w.\-\[\]]*\.ini\.asr-backup-[0-9]{8}T[0-9]{12}Z", source.name, re.I))
+                   and metadata.st_uid == os.geteuid() and stat.S_IMODE(metadata.st_mode) == 0o600)
+    rows = recovery_entries(recovered, allow_empty=allow_empty)
     if sample_fingerprint(rows) in PRISTINE_SAMPLE_FINGERPRINTS:
         raise ValueError("This matches a verified pristine stock demo sample; it is not a personal Favorites backup.")
     return recovered, metadata, rows
