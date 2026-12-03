@@ -41,39 +41,39 @@ def snapshot(source: Path, version: str, favorites: Path | None = None, selected
         raise ValueError("Invalid version")
     records = {}
     data = {}
-    directory = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    config_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    favorite_fd = None
     try:
-        fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(config_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         for name in FILES:
-            content = read_config_file(directory, name)
+            content = read_config_file(config_fd, name)
             if content is None:
                 continue
             data[name] = content
-            records[name] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
-    finally:
-        os.close(directory)
-    if selected:
-        if (favorites is None or len(selected) > MAX_FAVORITES or len(set(selected)) != len(selected)
-                or any(not favorite_name(name) for name in selected)):
-            raise ValueError("Invalid Favorites selection")
-        directory = os.open(favorites, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
+        if selected:
+            if (favorites is None or len(selected) > MAX_FAVORITES or len(set(selected)) != len(selected)
+                    or any(not favorite_name(name) for name in selected)):
+                raise ValueError("Invalid Favorites selection")
+            favorite_fd = os.open(favorites, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             for name in (*selected, "favorites-user.json"):
-                if name != "favorites-user.json" and not favorite_name(name):
-                    raise ValueError("Invalid Favorites filename")
-                content = read_config_file(directory, name, MAX_FAVORITE_BYTES, name.endswith(".json"))
+                content = read_config_file(favorite_fd, name, MAX_FAVORITE_BYTES, name.endswith(".json"))
                 if content is None:
                     if name == "favorites-user.json":
                         continue
                     raise ValueError("Selected Favorites file missing")
-                member = "favorites/" + name
-                data[member] = content
-                records[member] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+                data["favorites/" + name] = content
             for name in (*selected, "favorites-user.json"):
-                if read_config_file(directory, name, MAX_FAVORITE_BYTES, name.endswith(".json")) != data.get("favorites/" + name):
+                if read_config_file(favorite_fd, name, MAX_FAVORITE_BYTES, name.endswith(".json")) != data.get("favorites/" + name):
                     raise ValueError("Favorites changed during snapshot")
-        finally:
-            os.close(directory)
+        for name in FILES:
+            if read_config_file(config_fd, name) != data.get(name):
+                raise ValueError("Configuration changed during snapshot")
+        records = {name: {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+                   for name, content in data.items()}
+    finally:
+        if favorite_fd is not None:
+            os.close(favorite_fd)
+        os.close(config_fd)
     if "config.json" not in data:
         raise ValueError("ASR config.json is required")
     manifest = {"schema": 2 if selected else SCHEMA, "createdUtc": datetime.now(timezone.utc).isoformat(),
@@ -338,8 +338,8 @@ def node_layout(config: dict) -> tuple[int | None, set[int], list[str]]:
                 issues.append("primary-bridge-node-conflict")
             # Match the Settings controller's explicit unified transport rule.
             unified = (node == 1999 and str(row.get("node")) == "1999"
-                       and row.get("mode") in {"dmr", "ysf", "p25", "nxdn", "m17"}
-                       and row.get("cardType") in {"net", "dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})
+                       and isinstance(row.get("mode"), str) and row.get("mode") in {"dmr", "ysf", "p25", "nxdn", "m17"}
+                       and isinstance(row.get("cardType"), str) and row.get("cardType") in {"net", "dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})
             if node in assignments and not (unified and assignments[node]):
                 issues.append("duplicate-bridge-node")
             assignments[node] = unified
@@ -628,6 +628,487 @@ def stage_recovery(archive: Path, destination: Path, password: bytes) -> dict:
         os.close(parent)
 
 
+# A prepared recovery tree is deliberately separate from a running ASR node.
+# Only portable application data is changed; no service or host configuration
+# is installed. This also permits a durable, reversible multi-file operation.
+PORTABLE_PREFS = {
+    "headerTitle": str, "maintainFriendlyNames": bool, "lowPowerMode": bool,
+    "announceStartupBridgeSummary": bool, "announceNoConnectedBridges": bool,
+    "filterServiceStations": bool, "filteredStations": list,
+}
+PORTABLE_BRIDGE_LABELS = ("title", "detailTitle", "friendlyName")
+PREPARED_JOURNAL = ".asr-recovery-pending"
+
+
+def json_bytes(value: dict) -> bytes:
+    return (json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False) + "\n").encode()
+
+
+def portable_text(value, limit, allow_empty=True):
+    if (not isinstance(value, str) or len(value.encode("utf-8")) > limit
+            or (not allow_empty and not value) or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+        raise ValueError("Invalid portable text preference")
+    return value
+
+
+def merge_portable(source: dict, target: dict, migrate: bool) -> dict:
+    source_rows, target_rows = migration_rows(source), migration_rows(target)
+    if not migrate and (node_number(source.get("node")) != node_number(target.get("node"))
+                        or source.get("callsign") != target.get("callsign") or source_rows != target_rows):
+        raise ValueError("Restore target must have the same provisioned node and bridge layout")
+    for identity, row in source_rows.items():
+        other = target_rows.get(identity)
+        if other is None or (row["mode"], row["role"]) != (other["mode"], other["role"]):
+            raise ValueError("Target bridge provisioning does not match source identities")
+    if migrate:
+        routes, reverse = {}, {}
+        for identity, row in source_rows.items():
+            src, dst = row["node"], target_rows[identity]["node"]
+            routes.setdefault(src, set()).add(dst)
+            reverse.setdefault(dst, set()).add(src)
+        if any(len(nodes) != 1 for nodes in (*routes.values(), *reverse.values())):
+            raise ValueError("Ambiguous shared bridge transport mapping")
+    result = dict(target)
+    for key, expected in PORTABLE_PREFS.items():
+        if key not in source:
+            continue
+        value = source[key]
+        if type(value) is not expected:
+            raise ValueError("Invalid portable preference type")
+        if key == "headerTitle":
+            # A migrated heading may contain the old node or callsign.
+            if migrate:
+                continue
+            portable_text(value, 100, False)
+        if key == "filteredStations":
+            if len(value) > 64 or any(not isinstance(item, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9_./-]{0,14}", item) for item in value):
+                raise ValueError("Invalid station filter list")
+        result[key] = value
+    source_by_id = {row["id"]: row for row in source.get("bridges", [])}
+    updated = []
+    for row in target.get("bridges", []):
+        entry = dict(row)
+        saved = source_by_id.get(row["id"])
+        if saved:
+            for field in PORTABLE_BRIDGE_LABELS:
+                if field in saved:
+                    entry[field] = portable_text(saved[field], 80)
+            if not migrate:
+                # Never overwrite installer-managed paths, permissions, gains,
+                # endpoints, qualification, or live holds by copying raw JSON.
+                a = {k: v for k, v in saved.items() if k not in PORTABLE_BRIDGE_LABELS}
+                b = {k: v for k, v in row.items() if k not in PORTABLE_BRIDGE_LABELS}
+                if a != b:
+                    raise ValueError("Bridge runtime settings differ; reconcile through the supported setup wizard")
+        updated.append(entry)
+    if not migrate:
+        order = {row["id"]: index for index, row in enumerate(source.get("bridges", []))}
+        updated.sort(key=lambda row: order[row["id"]])
+        # Preserve target access policy and runtime metadata, never resurrect
+        # private login sessions or other security state from a backup.
+        ignore = set(PORTABLE_PREFS) | {"bridges", "bridgeOrderVersion", "requireLogin"}
+        if {k:v for k,v in source.items() if k not in ignore} != {k:v for k,v in target.items() if k not in ignore}:
+            raise ValueError("Nonportable configuration differs; reconcile the target before restoring")
+    result["bridges"] = updated
+    if not migrate and "bridgeOrderVersion" in source:
+        if type(source["bridgeOrderVersion"]) is not int or source["bridgeOrderVersion"] not in (1, 2):
+            raise ValueError("Invalid bridge ordering version")
+        result["bridgeOrderVersion"] = source["bridgeOrderVersion"]
+    return result
+
+
+def merge_portable_secrets(source: dict, target: dict, source_config: dict, target_config: dict, migrate: bool) -> dict:
+    result = dict(target)
+    if "qrz" in source:
+        qrz = {} if source["qrz"] == [] else source["qrz"]
+        if not isinstance(qrz, dict) or set(qrz) - {"username", "password"}:
+            raise ValueError("Unsupported QRZ credential format")
+        for value in qrz.values():
+            portable_text(value, 1024)
+        result["qrz"] = qrz
+    if "bridgeClientPasswords" in source:
+        values = {} if source["bridgeClientPasswords"] == [] else source["bridgeClientPasswords"]
+        existing = target.get("bridgeClientPasswords", {})
+        if existing == []:
+            existing = {}
+        if not isinstance(values, dict) or not isinstance(existing, dict):
+            raise ValueError("Unsupported bridge credential format")
+        before = {row["id"]: row for row in source_config.get("bridges", [])}
+        after = {row["id"]: row for row in target_config.get("bridges", [])}
+        merged = dict(existing)
+        for identity, value in values.items():
+            if identity not in before or identity not in after:
+                raise ValueError("Credential does not match a provisioned bridge")
+            portable_text(value, 4096)
+            if before[identity].get("cardType", "standard") != "standard" or after[identity].get("cardType", "standard") != "standard":
+                raise ValueError("Unsupported credential scope")
+            if any(before[identity].get(key) != after[identity].get(key) for key in ("mode", "clientSource", "clientUrl", "clientUsername")):
+                raise ValueError("Credential endpoint or account differs; use the target setup wizard")
+            merged[identity] = value
+        result["bridgeClientPasswords"] = merged
+    if not migrate and set(source) - {"qrz", "bridgeClientPasswords"}:
+        raise ValueError("Unsupported credential fields require separate recovery")
+    return result
+
+
+PREPARED_RECEIPT = "recovery-complete.json"
+
+
+def prepared_member(name: str) -> bool:
+    return name in (*FILES, PREPARED_RECEIPT) or favorite_member(name)
+
+
+def member_location(name: str, config_fd: int, favorite_fd: int | None):
+    if name in FILES:
+        return config_fd, name, MAX_FILE, True
+    if name == PREPARED_RECEIPT:
+        return config_fd, name, MAX_MANIFEST, True
+    if favorite_member(name) and favorite_fd is not None:
+        return favorite_fd, name.split("/", 1)[1], MAX_FAVORITE_BYTES, name.endswith(".json")
+    raise ValueError("Invalid prepared recovery member")
+
+
+def prepared_open(target: Path) -> int:
+    # Offline trees must be explicitly private. Reject the actual installed
+    # configuration directory and symlink aliases before any write.
+    fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("Prepared target must be an operator-owned 0700 offline directory")
+        live = Path("/etc/allscan-reimagined")
+        if live.exists() and os.path.samestat(info, live.stat()):
+            raise ValueError("Prepared recovery cannot modify the running ASR installation")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def prepared_favorites(config_fd: int) -> int | None:
+    try:
+        fd = os.open("favorites", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=config_fd)
+    except FileNotFoundError:
+        return None
+    info = os.fstat(fd)
+    live = Path("/etc/allscan")
+    if (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+            or (live.exists() and os.path.samestat(info, live.stat()))):
+        os.close(fd)
+        raise ValueError("Prepared Favorites directory must be private and offline")
+    return fd
+
+
+def read_prepared(name: str, config_fd: int, favorite_fd: int | None):
+    directory, leaf, limit, json_required = member_location(name, config_fd, favorite_fd)
+    content = read_config_file(directory, leaf, limit, json_required)
+    if content is not None:
+        info = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError("Prepared member must be operator-owned and mode 0600")
+    return content
+
+
+def read_prepared_receipt(config_fd: int, favorite_fd: int | None):
+    raw = read_prepared(PREPARED_RECEIPT, config_fd, favorite_fd)
+    if raw is None:
+        raise ValueError("Target must be created by staged recovery")
+    receipt = strict_object(raw)
+    checksums = receipt.get("checksums")
+    names = receipt.get("files")
+    if (receipt.get("stagedOnly") is not True or receipt.get("installed") is not False
+            or receipt.get("encrypted") is not True or not isinstance(checksums, dict)
+            or "config.json" not in checksums or not isinstance(names, list)
+            or any(not isinstance(name, str) for name in names) or len(set(names)) != len(names)
+            or set(names) != set(checksums)
+            or len(checksums) > len(FILES) + MAX_FAVORITES + 1):
+        raise ValueError("Invalid prepared recovery receipt")
+    actual = {name for name in FILES if read_prepared(name, config_fd, favorite_fd) is not None}
+    if favorite_fd is not None:
+        actual.update("favorites/" + name for name in os.listdir(favorite_fd)
+                      if favorite_member("favorites/" + name))
+    if actual != set(checksums):
+        raise ValueError("Prepared target file list changed")
+    for name, digest in checksums.items():
+        if name == PREPARED_RECEIPT or not prepared_member(name) or not isinstance(digest, str):
+            raise ValueError("Invalid prepared recovery receipt member")
+        content = read_prepared(name, config_fd, favorite_fd)
+        if content is None or hashlib.sha256(content).hexdigest() != digest:
+            raise ValueError("Prepared target no longer matches its recovery receipt")
+    return receipt, raw
+
+
+def prepared_plan(archive: Path, config_fd: int, favorite_fd: int | None, version: str,
+                  password: bytes, migrate: bool, include_credentials: bool):
+    if password is None:
+        raise ValueError("Prepared recovery requires authenticated encryption")
+    report, source, members = _read_backup(archive, password, include_members=True)
+    if not report["encrypted"] or report["asrVersion"] != version or not report["architectureMatches"] or not report["systemMatches"]:
+        raise ValueError("Prepared recovery requires compatible encrypted backup")
+    receipt, receipt_raw = read_prepared_receipt(config_fd, favorite_fd)
+    if receipt.get("asrVersion") != version:
+        raise ValueError("Prepared target version does not match")
+    current_raw = read_prepared("config.json", config_fd, favorite_fd)
+    if current_raw is None:
+        raise ValueError("Prepare the destination configuration first")
+    current = strict_object(current_raw)
+    updated = merge_portable(source, current, migrate)
+    changes = {"config.json": current_raw if updated == current else json_bytes(updated)}
+    if include_credentials and "secrets.json" in members:
+        target_raw = read_prepared("secrets.json", config_fd, favorite_fd)
+        old = strict_object(target_raw) if target_raw is not None else {}
+        changes["secrets.json"] = json_bytes(merge_portable_secrets(
+            strict_object(members["secrets.json"]), old, source, current, migrate))
+    if not migrate and "station-map-cache.json" in members:
+        changes["station-map-cache.json"] = members["station-map-cache.json"]
+    favorites = {name: content for name, content in members.items()
+                 if favorite_member(name) and name != "favorites/favorites-user.json"}
+    if favorites and favorite_fd is None:
+        raise ValueError("Prepare a private Favorites directory before recovery")
+    changes.update(favorites)
+    if favorites and "favorites/favorites-user.json" in members:
+        state = strict_object(members["favorites/favorites-user.json"])
+        old_raw = read_prepared("favorites/favorites-user.json", config_fd, favorite_fd)
+        old = strict_object(old_raw) if old_raw is not None else {"version":1, "files":{}}
+        if (state.get("version", 1) != 1 or old.get("version", 1) != 1
+                or not isinstance(state.get("files", {}), dict) or not isinstance(old.get("files", {}), dict)):
+            raise ValueError("Unsupported Favorites metadata version")
+        state_files = dict(old.get("files", {}))
+        for name in favorites:
+            leaf = name.split("/", 1)[1]
+            if leaf in state.get("files", {}):
+                if not isinstance(state["files"][leaf], dict):
+                    raise ValueError("Invalid Favorites metadata")
+                state_files[leaf] = state["files"][leaf]
+            else:
+                state_files.pop(leaf, None)
+        changes["favorites/favorites-user.json"] = json_bytes({**old, "version":1, "files":state_files})
+    originals = {name:read_prepared(name, config_fd, favorite_fd) for name in changes}
+    changes = {name:data for name,data in changes.items() if originals[name] != data}
+    originals = {name:originals[name] for name in changes}
+    def digest(data):
+        return None if data is None else hashlib.sha256(data).hexdigest()
+    scope = "prepared-migration" if migrate else "prepared-restore"
+    changed_files = sorted(changes)
+    if changes:
+        next_checksums = dict(receipt["checksums"])
+        next_checksums.update({name:digest(data) for name,data in changes.items()})
+        if len(next_checksums) > len(FILES) + MAX_FAVORITES + 1:
+            raise ValueError("Prepared destination exceeds supported file count")
+        updated_receipt = {**receipt, "checksums":next_checksums, "files":sorted(next_checksums),
+                           "preparedOperation":scope, "sourceBackupCreatedUtc":report["createdUtc"]}
+        changes[PREPARED_RECEIPT] = json_bytes(updated_receipt)
+        originals[PREPARED_RECEIPT] = receipt_raw
+    records = {name:{"before":digest(originals[name]), "after":digest(changes[name])} for name in sorted(changes)}
+    identity = os.fstat(config_fd)
+    confirmation = hashlib.sha256(json_bytes({"scope":scope, "target":[identity.st_dev, identity.st_ino],
+                                             "version":version, "credentials":include_credentials,
+                                             "source":{name:digest(data) for name,data in sorted(members.items())},
+                                             "targetReceipt":digest(receipt_raw), "records":records})).hexdigest()
+    plan = {"ok":True, "scope":scope, "installed":False, "sourceVersion":report["asrVersion"],
+            "targetVersion":version, "sourceNode":node_number(source["node"]), "targetNode":node_number(current["node"]),
+            "changedFiles":changed_files, "confirmation":confirmation, "credentialsIncluded":include_credentials,
+            "runtimeProvisioningRequired":True}
+    return plan, originals, changes, records
+
+
+def prepared_replace(name: str, data: bytes | None, config_fd: int, favorite_fd: int | None):
+    directory, leaf, _, _ = member_location(name, config_fd, favorite_fd)
+    if data is None:
+        os.unlink(leaf, dir_fd=directory)
+    else:
+        temporary = ".asr-prepared-" + secrets.token_hex(12)
+        private_write(directory, temporary, data)
+        try:
+            os.replace(temporary, leaf, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    os.fsync(directory)
+
+
+def write_prepared_journal(config_fd: int, originals: dict, records: dict) -> int:
+    building = ".asr-recovery-building-" + secrets.token_hex(12)
+    os.mkdir(building, 0o700, dir_fd=config_fd)
+    journal = os.open(building, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=config_fd)
+    published = False
+    try:
+        manifest = {}
+        for index, name in enumerate(sorted(records)):
+            entry = dict(records[name], slot=str(index))
+            manifest[name] = entry
+            if originals[name] is not None:
+                private_write(journal, str(index), originals[name])
+        private_write(journal, "journal.json", json_bytes({"schema":1, "records":manifest}))
+        os.fsync(journal)
+        os.rename(building, PREPARED_JOURNAL, src_dir_fd=config_fd, dst_dir_fd=config_fd)
+        published = True
+        os.fsync(config_fd)
+        return journal
+    except BaseException:
+        if not published:
+            for name in os.listdir(journal):
+                os.unlink(name, dir_fd=journal)
+            os.rmdir(building, dir_fd=config_fd)
+        os.close(journal)
+        raise
+
+
+def remove_prepared_journal(config_fd: int, journal: int):
+    for name in os.listdir(journal):
+        if not re.fullmatch(r"[0-9]+|journal.json|committed", name):
+            raise ValueError("Unexpected recovery journal contents")
+    # Retire the complete journal atomically before deleting private copies.
+    # If cleanup is interrupted, the remaining retired directory is not an
+    # active transaction and can be inspected by the operator.
+    retired = ".asr-recovery-finished-" + secrets.token_hex(12)
+    os.rename(PREPARED_JOURNAL, retired, src_dir_fd=config_fd, dst_dir_fd=config_fd)
+    os.fsync(config_fd)
+    try:
+        for name in os.listdir(journal):
+            os.unlink(name, dir_fd=journal)
+        os.fsync(journal)
+        os.rmdir(retired, dir_fd=config_fd)
+        os.fsync(config_fd)
+    except OSError:
+        return retired
+    return None
+
+
+def rollback_prepared(config_fd: int, favorite_fd: int | None, journal: int):
+    info = os.fstat(journal)
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("Unsafe prepared recovery journal")
+    committed = read_config_file(journal, "committed", 16, False)
+    raw = read_config_file(journal, "journal.json", MAX_MANIFEST)
+    if raw is None:
+        raise ValueError("Incomplete recovery journal; manual offline review required")
+    manifest = strict_object(raw)
+    records = manifest.get("records")
+    if manifest.get("schema") != 1 or not isinstance(records, dict) or len(records) > len(FILES) + MAX_FAVORITES + 2:
+        raise ValueError("Invalid prepared recovery journal")
+    restore = {}
+    slots = set()
+    for name, entry in records.items():
+        if not prepared_member(name) or not isinstance(entry, dict) or set(entry) != {"slot","before","after"}:
+            raise ValueError("Invalid prepared recovery record")
+        slot = entry["slot"]
+        if not isinstance(slot, str) or not re.fullmatch(r"[0-9]{1,3}", slot) or slot in slots:
+            raise ValueError("Invalid prepared recovery slot")
+        slots.add(slot)
+        if (not isinstance(entry["after"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["after"])
+                or (entry["before"] is not None and (not isinstance(entry["before"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", entry["before"])))):
+            raise ValueError("Invalid recovery checksum")
+        original = read_config_file(journal, slot, MAX_FILE, False)
+        current = read_prepared(name, config_fd, favorite_fd)
+        before = None if original is None else hashlib.sha256(original).hexdigest()
+        actual = None if current is None else hashlib.sha256(current).hexdigest()
+        allowed = (entry["after"],) if committed == b"committed\n" else (entry["before"], entry["after"])
+        if before != entry["before"] or actual not in allowed:
+            raise ValueError("Prepared recovery journal or target changed; refusing overwrite")
+        restore[name] = (original, current)
+    if committed == b"committed\n":
+        residue = remove_prepared_journal(config_fd, journal)
+        return "already-committed" if residue is None else "already-committed-cleanup-pending"
+    for name, (original, current) in restore.items():
+        if original != current:
+            prepared_replace(name, original, config_fd, favorite_fd)
+    residue = remove_prepared_journal(config_fd, journal)
+    return "rolled-back" if residue is None else "rolled-back-cleanup-pending"
+
+
+def prepared_recovery(archive: Path | None, target: Path, version: str | None, password: bytes | None,
+                      migrate=False, include_credentials=False, confirmation: str | None=None, recover=False):
+    config_fd = prepared_open(target)
+    favorite_fd = None
+    journal = None
+    try:
+        fcntl.flock(config_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        favorite_fd = prepared_favorites(config_fd)
+        if favorite_fd is not None:
+            fcntl.flock(favorite_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            journal = os.open(PREPARED_JOURNAL, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=config_fd)
+        except FileNotFoundError:
+            journal = None
+        if recover:
+            return {"ok":True, "installed":False, "recovery":
+                    rollback_prepared(config_fd, favorite_fd, journal) if journal is not None else "no-pending-transaction"}
+        if journal is not None:
+            raise ValueError("Prepared recovery pending; recover it before another operation")
+        plan, originals, changes, records = prepared_plan(archive, config_fd, favorite_fd, version, password, migrate, include_credentials)
+        if confirmation is None:
+            return {**plan, "previewOnly":True}
+        if not re.fullmatch(r"[0-9a-f]{64}", confirmation) or not hmac.compare_digest(confirmation, plan["confirmation"]):
+            raise ValueError("Prepared recovery confirmation expired or does not match")
+        if not changes:
+            return {**plan, "applied":False}
+        journal = write_prepared_journal(config_fd, originals, records)
+        try:
+            for name, data in changes.items():
+                if read_prepared(name, config_fd, favorite_fd) != originals[name]:
+                    raise ValueError("Prepared target changed during recovery")
+                prepared_replace(name, data, config_fd, favorite_fd)
+            for name, data in changes.items():
+                if read_prepared(name, config_fd, favorite_fd) != data:
+                    raise ValueError("Prepared recovery verification failed")
+        except BaseException:
+            rollback_prepared(config_fd, favorite_fd, journal)
+            raise
+        try:
+            private_write(journal, "committed", b"committed\n")
+            os.fsync(journal)
+        except OSError:
+            return {**plan, "applied":True, "recoveryPending":True,
+                    "warning":"Commit durability uncertain; run prepared recovery before use"}
+        residue = remove_prepared_journal(config_fd, journal)
+        return {**plan, "applied":True, "cleanupPending":residue is not None}
+    finally:
+        if journal is not None:
+            os.close(journal)
+        if favorite_fd is not None:
+            os.close(favorite_fd)
+        os.close(config_fd)
+
+
+BROWSER_MAX_ARCHIVE = 8 * 1024 * 1024
+
+
+def installed_version(release: Path) -> str:
+    """Resolve the installed master version, never a browser-supplied value."""
+    release = release.resolve(strict=True)
+    if release == Path("/opt/asr-source"):
+        info = strict_object((release / "package.json").read_bytes())
+        version = info.get("version")
+    elif release.parent == Path("/opt/allscan-reimagined/releases"):
+        version = release.name
+    else:
+        raise ValueError("Installed release location not recognized")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+(?:[-+][A-Za-z0-9.-]+)?", version):
+        raise ValueError("Installed version not recognized")
+    return version
+
+
+def browser_backup(source: Path, favorites: Path, version: str, selected: tuple[str, ...], password: bytes) -> bytes:
+    """Return only the authenticated encrypted envelope; no server-side archive."""
+    if len(password) < 16 or len(password) > 1024:
+        raise ValueError("Invalid backup passphrase")
+    manifest, data = snapshot(source, version, favorites, selected)
+    envelope = encrypt_archive(archive_bytes(manifest, data), password)
+    if len(envelope) > BROWSER_MAX_ARCHIVE:
+        raise ValueError("Backup exceeds browser limit; use the local utility")
+    return envelope
+
+
+def export_browser_download(selected: tuple[str, ...]) -> bytes:
+    password = sys.stdin.buffer.read(1025)
+    version = installed_version(Path(__file__).resolve().parent.parent)
+    return browser_backup(Path("/etc/allscan-reimagined"), Path("/etc/allscan"), version, selected, password)
+
+
 def inspect_browser_upload(path: Path) -> dict:
     """Internal web adapter: authenticated encrypted archive, read-only.
     The caller authenticates the administrator and enforces HTTPS and CSRF.
@@ -642,18 +1123,42 @@ def inspect_browser_upload(path: Path) -> dict:
             "architectureMatches", "systemMatches")}
 
 
+def browser_display_plan(path: Path, target: Path, version: str, password: bytes) -> dict:
+    if not isinstance(password, bytes) or not 1 <= len(password) <= 1024:
+        raise ValueError("Invalid backup passphrase")
+    directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        original, encoded, plan = display_plan(path, directory, version, password)
+    finally:
+        os.close(directory)
+    updated = strict_object(encoded)
+    return {**plan, "encrypted":True, "restoreSupported":False,
+            "expectedConfigSha256":hashlib.sha256(original).hexdigest(),
+            "preferences":{key:updated[key] for key in plan["changedFields"]}}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export ASR config to a local mode-0600 archive. Treat as sensitive.")
     parser.add_argument("--source", type=Path, default=Path("/etc/allscan-reimagined"))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--output", type=Path)
+    group.add_argument("--export-download", action="store_true", help=argparse.SUPPRESS)
+    group.add_argument("--preview-display-upload", type=Path, help=argparse.SUPPRESS)
     group.add_argument("--inspect-upload", type=Path, help=argparse.SUPPRESS)
     group.add_argument("--inspect", type=Path, help="Validate an existing archive without extracting it")
     group.add_argument("--preview", type=Path, help="Compare backup to local config without applying it")
     group.add_argument("--preview-migration", type=Path, help="Review encrypted backup node mappings without applying changes")
     group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
     group.add_argument("--restore-display", type=Path, help="Apply confirmed display preferences only")
+    group.add_argument("--preview-prepared-restore", type=Path, help="Review restoration into a private staged recovery tree")
+    group.add_argument("--apply-prepared-restore", type=Path, help="Confirm restoration into a private staged recovery tree")
+    group.add_argument("--preview-prepared-migration", type=Path, help="Review portable migration into a private staged destination")
+    group.add_argument("--apply-prepared-migration", type=Path, help="Confirm migration into a private staged destination")
+    group.add_argument("--recover-prepared", action="store_true", help="Recover an interrupted prepared-tree transaction")
     group.add_argument("--stage-recovery", type=Path, help="Recover encrypted backup to a new private offline directory")
+    parser.add_argument("--prepared-target", type=Path, help="Operator-owned 0700 offline recovery tree")
+    parser.add_argument("--include-credentials", action="store_true", help="Explicitly include portable credential fields in prepared recovery")
     parser.add_argument("--destination", type=Path, help="New offline recovery directory")
     parser.add_argument("--confirm", help="Confirmation from the display preview")
     parser.add_argument("--version")
@@ -661,16 +1166,36 @@ def main() -> int:
     parser.add_argument("--favorite", action="append", default=[], help="Explicit Favorites filename to include in encrypted export")
     parser.add_argument("--encrypted", action="store_true", help="Use authenticated encryption; prompt on terminal for passphrase")
     args = parser.parse_args()
+    prepared_archive = args.preview_prepared_restore or args.apply_prepared_restore or args.preview_prepared_migration or args.apply_prepared_migration
+    prepared_apply = args.apply_prepared_restore is not None or args.apply_prepared_migration is not None
+    prepared_migrate = args.preview_prepared_migration is not None or args.apply_prepared_migration is not None
+    if (prepared_archive is not None or args.recover_prepared) != (args.prepared_target is not None):
+        parser.error("Prepared recovery requires an explicit --prepared-target")
+    if prepared_archive is not None and (not args.encrypted or args.version is None):
+        parser.error("Prepared recovery requires --encrypted and --version")
+    if prepared_apply and args.confirm is None:
+        parser.error("Prepared apply requires the confirmation from a fresh preview")
+    if args.include_credentials and prepared_archive is None:
+        parser.error("--include-credentials is only for prepared recovery")
     if (args.stage_recovery is None) != (args.destination is None):
         parser.error("--stage-recovery and --destination must be used together")
     if (args.stage_recovery is not None or args.preview_migration is not None) and not args.encrypted:
         parser.error("Staged recovery and migration preview require --encrypted")
-    if args.favorite and (args.output is None or not args.encrypted):
+    if args.favorite and not (args.export_download or (args.output is not None and args.encrypted)):
         parser.error("--favorite requires encrypted export")
-    if args.confirm is not None and args.restore_display is None:
-        parser.error("--confirm is only valid for --restore-display")
+    if args.confirm is not None and args.restore_display is None and not prepared_apply:
+        parser.error("--confirm is only valid for a restore or migration apply operation")
     try:
         password = None
+        if args.export_download:
+            sys.stdout.buffer.write(export_browser_download(tuple(args.favorite)))
+            return 0
+        if args.preview_display_upload is not None:
+            supplied = sys.stdin.buffer.read(1025)
+            result = browser_display_plan(args.preview_display_upload, Path("/etc/allscan-reimagined"),
+                                          installed_version(Path(__file__).resolve().parent.parent), supplied)
+            print(json.dumps(result, sort_keys=True))
+            return 0
         if args.inspect_upload is not None:
             result = inspect_browser_upload(args.inspect_upload)
             print(json.dumps(result, sort_keys=True))
@@ -685,7 +1210,12 @@ def main() -> int:
                         raise ValueError("Passphrases do not match")
                 except (getpass.GetPassWarning, EOFError):
                     raise ValueError("Encrypted backup requires a secure interactive terminal") from None
-        if args.stage_recovery is not None:
+        if args.recover_prepared:
+            result = prepared_recovery(None, args.prepared_target, None, None, recover=True)
+        elif prepared_archive is not None:
+            result = prepared_recovery(prepared_archive, args.prepared_target, args.version, password,
+                                       prepared_migrate, args.include_credentials, args.confirm if prepared_apply else None)
+        elif args.stage_recovery is not None:
             result = stage_recovery(args.stage_recovery, args.destination, password)
         elif args.preview_migration is not None:
             if args.version is None:
@@ -708,7 +1238,9 @@ def main() -> int:
                 parser.error("--output requires --version")
             result = export(args.source, args.output, args.version, password, args.favorites_dir, tuple(args.favorite))
     except (OSError, ValueError) as exc:
-        print(json.dumps({"ok": False, "error": ("Backup validation failed" if args.inspect_upload is not None else str(exc)) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
+        if args.export_download:
+            return 1
+        print(json.dumps({"ok": False, "error": ("Backup validation failed" if args.inspect_upload is not None or args.preview_display_upload is not None else str(exc)) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
         return 1
     if args.output is not None and not args.encrypted:
         print("WARNING: this legacy backup is unencrypted and contains sensitive data.", file=sys.stderr)

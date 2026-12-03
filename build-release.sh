@@ -181,6 +181,7 @@ python3 "$ROOT/scripts/asr-broadcastify-health-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-module-health-self-test.py"
 python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
+node "$ROOT/scripts/asr-config-backup-browser-self-test.mjs"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
 python3 "$ROOT/scripts/asr-standard-bridge-repair.py" --self-test
 python3 "$ROOT/scripts/asr-patch-html-nullability.py" --self-test
@@ -396,6 +397,7 @@ install -m 755 scripts/asr-instructions-self-test.py "$STAGE/payload/scripts/asr
 install -m 755 scripts/asr-stock-count-helper.py "$STAGE/payload/scripts/asr-stock-count-helper.py"
 install -m 755 scripts/asr-lookup-map-self-test.php "$STAGE/payload/scripts/asr-lookup-map-self-test.php"
 install -m 755 scripts/asr-lookup-map-browser-self-test.mjs "$STAGE/payload/scripts/asr-lookup-map-browser-self-test.mjs"
+install -m 644 scripts/asr-config-backup-browser-self-test.mjs "$STAGE/payload/scripts/asr-config-backup-browser-self-test.mjs"
 install -m 755 scripts/asr-access-policy-self-test.php "$STAGE/payload/scripts/asr-access-policy-self-test.php"
 install -m 755 scripts/asr-runtime-source-self-test.php "$STAGE/payload/scripts/asr-runtime-source-self-test.php"
 install -m 644 scripts/asr-cpu-temperature-consumers-self-test.mjs "$STAGE/payload/scripts/asr-cpu-temperature-consumers-self-test.mjs"

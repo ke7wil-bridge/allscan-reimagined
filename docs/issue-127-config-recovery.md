@@ -74,22 +74,40 @@ recovered files. Full live restoration and migration remain disabled.
 Snapshot rereads can detect concurrent Favorites changes but do not yet provide
 a single lock across all independent ASR and Favorites writers.
 
-## Settings integration (validation only)
+## Settings integration
 
-System & Recovery now provides Configuration Backup & Recovery in all five
-AllScan compatibility versions. A signed-in administrator can validate an
-encrypted .asrb archive over verified HTTPS, using the dedicated upload form.
-The result shows version, creation time, bridge count and platform only.
-The password is passed to the unprivileged validator through a private pipe;
-no passwords are placed in command arguments, URLs or validation results.
-The application does not persist the password or archive. Normal PHP upload
+System & Recovery provides Configuration Backup & Recovery in all five
+AllScan compatibility versions. An authenticated administrator on verified
+HTTPS can download an encrypted configuration archive, select canonical
+Favorites, validate an existing .asrb archive, preview display restoration,
+and explicitly confirm the three supported display preferences. Browser
+actions require independent forms, same-origin checks and session-bound CSRF
+tokens. They never submit ordinary unsaved Settings values.
+
+Backup creation uses the installed release version and fixed configuration
+paths. The unprivileged helper returns only encrypted archive bytes; no
+server-side plaintext archive is created. Validation reports version, creation
+time, bridge count and platform. Passphrases travel through a private pipe,
+never command arguments, URLs, or validation output. Normal PHP upload
 temporary-file handling applies; review server request logging before use.
-Inspection is limited to 8 MB, subject to PHP upload limits. Concurrent
-inspection is refused and a command timeout limits work. Missing dependencies
-or unverified HTTPS fail closed. The local CLI remains available for larger
-archives and offline recovery. No browser restore, migration or backup export
-is enabled yet. Actual native and container HTTPS upload and browser layout
-qualification remain pending.
+Both browser download and inspection are limited to 8 MB, subject to PHP
+upload limits. A shared lock and command timeout bound concurrent operations.
+Missing dependencies or unverified HTTPS fail closed. Native installation and
+both container build paths include the distribution crypto package.
+
+Display restore requires reselecting the encrypted archive and entering its
+passphrase again after preview. A fresh preview digest, explicit confirmation,
+and exact current-config checksum are checked before writing. Only the
+header title, friendly-name preference and low-power mode are changed. A
+private safety copy is made first; the replacement is atomic and retains
+the normal Settings group and mode. Native installations must also qualify
+the existing metadata repair behavior after a web-account write. No service
+restart is requested.
+
+Desktop, portrait-mobile and landscape-mobile markup fixtures exercise the
+actual PHP section across all five compatibility versions. These fixtures
+do not substitute for installed native or container HTTPS authentication and
+upload/download acceptance.
 
 ## Server migration preview
 
@@ -105,6 +123,49 @@ are reported. No target settings, services, credentials or Asterisk files
 are changed. The preview does not prove physical node availability, runtime
 ownership, dependency compatibility or successful audio operation; all such
 gates must pass before live migration can be supported.
+
+## Prepared-tree restore and migration execution
+
+First recover the destination's encrypted backup into a new private offline
+tree with --stage-recovery. The target receipt must match the exact existing
+files; never point this operation at the running ASR configuration directory.
+For same-node restoration, use:
+
+    python3 scripts/asr-config-export.py --encrypted --preview-prepared-restore /private/source.asrb --prepared-target /private/prepared --version VERSION
+
+After reviewing the file list and consequences, use --apply-prepared-restore
+instead of --preview-prepared-restore, with --confirm DIGEST from that preview.
+For a separately provisioned destination, use --preview-prepared-migration
+and --apply-prepared-migration. The operator must first provision corresponding
+bridges with the supported setup tools. Migration preserves destination node
+and callsign, heading, service paths, endpoints, permissions, access policy,
+runtime qualification and target-only bridges. Portable display and announcement
+preferences, bridge labels and explicitly selected Favorites are copied.
+
+To include portable QRZ and bridge client credentials, add
+--include-credentials to both the preview and apply commands. A bridge's
+client endpoint and account must match exactly; otherwise recovery is refused.
+Target runtime credentials, MQTT credentials, TGIF sessions, externally managed
+bridge sign-in, private ASRPlus login tokens, user/account database and unrelated
+Asterisk or OS configuration are never transplanted. Unknown same-node
+configuration or credential fields that require runtime reconciliation block
+automatic recovery instead of being silently overwritten.
+
+Prepared restore/migration is a multi-file transaction in an operator-owned
+0700 tree, with 0600 files. The validated pre-image journal is durably published
+before application writes, individual replacements are atomic, the receipt
+is updated, and a failed write rolls back. For an interrupted operation, run:
+
+    python3 scripts/asr-config-export.py --recover-prepared --prepared-target /private/prepared
+
+Recovery refuses a target that was independently modified after the transaction.
+A completed transaction is not rolled back during cleanup. Interrupted cleanup
+may leave a private .asr-recovery-building-* or .asr-recovery-finished-* directory;
+inspect and dispose of it on protected storage. Prepared data and journal
+pre-images contain plaintext sensitive information. Keep the tree on encrypted
+storage; re-encrypt the reviewed candidate with the local backup utility when
+appropriate. This workflow changes the offline candidate only, not installed
+services. It is not yet a full live bridge installation or migration mechanism.
 
 ## Limited display recovery (development only)
 
@@ -127,17 +188,21 @@ Recovery copies require an explicit retention policy.
 
 ## Release gates still open
 
-- Independent review and installed-system qualification of authenticated encrypted
-  backups; consistent snapshots across all relevant writers and all files,
-  including selected Favorites (#408); offline recovery is implemented, but live
-  Favorites restoration and upgrade qualification are pending.
-- Full ownership-aware bridge recovery, transactional multi-file restore with
-  interrupted-operation recovery, and actual local dependency and node checks.
-- Supported migration and user-reviewed mapping of node-specific settings.
-- Administrator Settings controls: read-only encrypted validation implemented;
-  backup creation, confirmed restoration, safe migration and actual desktop/mobile
-  browser qualification remain open.
-- Installed-version verification, native and container qualification, upgrade
-  and rollback tests, independent review, and explicit owner approval.
+- Independent security review, native and container installed-system HTTPS
+  qualification, and verification of crypto dependency installation on supported
+  architectures.
+- Single coherent snapshot across all independent configuration and Favorites
+  writers; the current double-read and directory lock cover cooperating writers
+  and detect observed changes but cannot prove universal consistency.
+- Full live ownership-aware restoration and migration of protocol runtimes.
+  Existing archives do not contain all separately managed runtime credentials,
+  ownership manifests, custom assets, upstream scheduling/account data or
+  external service state. Do not install those records by copying raw JSON or
+  overwriting unrelated Asterisk settings. Use supported setup/reconciliation,
+  with per-protocol dependency, service and audio acceptance.
+- Full live Favorites and portable credential restoration (prepared-tree
+  transaction is implemented, tested offline).
+- Upgrade/rollback qualification of the complete installed feature set,
+  independent review, exact-head owner approval and explicit deployment approval.
 
 No production restore or deployment is approved by this document.

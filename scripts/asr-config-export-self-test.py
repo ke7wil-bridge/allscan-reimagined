@@ -54,7 +54,13 @@ with TemporaryDirectory() as tmp:
         assert "hash_equals($saveCsrfToken, $token)" in text
         assert "unset($_POST['backupInspectPassphrase']);" in text
         assert "form=\"asrBackupInspectForm\"" in text
-        assert "if($asrAction === 'inspect-encrypted-backup') {\n    // Read-only result is rendered below." in text
+        assert "if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 'preview-display-backup', 'restore-display-backup'], true)) {\n    // Dedicated backup operation result is rendered below." in text
+        assert 'name="backupCreatePassphrase" type="password"' in text
+        assert "hash_equals($password, $confirmation)" in text
+        assert "'--export-download'" in text
+    downloaded = root / "browser-download.asrb"
+    downloaded.write_bytes(module.browser_backup(source, root, "1.0.0-beta.8.4", (), password))
+    assert module.inspect_backup(downloaded, password)["encrypted"]
     other = root / "other.asrb"
     module.export(source, other, "1.0.0-beta.8.4", password)
     assert other.read_bytes() != raw
@@ -332,6 +338,50 @@ with TemporaryDirectory() as tmp:
     encrypted_plan = module.display_restore(encrypted_display, target, "1.0.0-beta.8.8", password=password)
     plan = module.display_restore(display_archive, target, "1.0.0-beta.8.8")
     assert plan == encrypted_plan
+    browser_plan = module.browser_display_plan(encrypted_display, target, "1.0.0-beta.8.8", password)
+    assert browser_plan["confirmation"] == plan["confirmation"]
+    assert browser_plan["expectedConfigSha256"] == hashlib.sha256(before).hexdigest()
+    assert browser_plan["preferences"] == {"headerTitle":"Saved dashboard","lowPowerMode":True,"maintainFriendlyNames":True}
+    # Test the actual PHP scoped writer for each compatibility adapter, with
+    # a disposable file and the real Python-produced plan. No host data.
+    php_fixture = r'''
+define("ASR_SETTINGS_FUNCTIONS_ONLY", true);
+require $argv[1];
+$plan = json_decode(file_get_contents($argv[2]), true);
+$path = $argv[3];
+$before = file_get_contents($path);
+$error = "";
+function verify($value) { if(!$value) throw new RuntimeException("Scoped restore fixture failed"); }
+verify(!asrSettingsApplyBackupDisplay($plan, str_repeat("0",64), $error, $path));
+verify(file_get_contents($path) === $before);
+$invalid = $plan;
+$invalid["preferences"]["requireLogin"] = false;
+verify(!asrSettingsApplyBackupDisplay($invalid, $plan["confirmation"], $error, $path));
+verify(file_get_contents($path) === $before);
+file_put_contents($path, $before . " ");
+verify(!asrSettingsApplyBackupDisplay($plan, $plan["confirmation"], $error, $path));
+file_put_contents($path, $before);
+verify(asrSettingsApplyBackupDisplay($plan, $plan["confirmation"], $error, $path));
+$next = json_decode(file_get_contents($path), true);
+$old = json_decode($before, true);
+verify($next["headerTitle"] === "Saved dashboard");
+verify($next["lowPowerMode"] === true && $next["maintainFriendlyNames"] === true);
+verify($next["bridges"] === $old["bridges"] && $next["requireLogin"] === $old["requireLogin"]);
+$copies = glob(dirname($path)."/config-before-display-restore-*.json");
+verify(count($copies) === 1 && file_get_contents($copies[0]) === $before);
+verify((fileperms($copies[0]) & 0777) === 0600);
+echo "PASS";
+'''
+    for settings in sorted(root_dir.glob("compat/allscan-*/asr-settings/settings-controller.php")):
+        fixture = root / ("php-" + settings.parents[1].name)
+        fixture.mkdir(mode=0o700)
+        fixture_config = fixture / "config.json"
+        fixture_config.write_bytes(before)
+        fixture_config.chmod(0o640)
+        fixture_plan = fixture / "plan.json"
+        fixture_plan.write_text(json.dumps(browser_plan))
+        result = subprocess.check_output(["php", "-r", php_fixture, str(settings), str(fixture_plan), str(fixture_config)])
+        assert result == b"PASS", result
     assert plan["previewOnly"] and plan["changedFields"] == ["headerTitle", "lowPowerMode", "maintainFriendlyNames"]
     assert target_file.read_bytes() == before
     assert not list(target.glob("config-before-*"))
@@ -371,6 +421,133 @@ with TemporaryDirectory() as tmp:
     plan = module.display_restore(display_archive, target, "1.0.0-beta.8.8")
     assert not plan["changedFields"]
     assert not module.display_restore(display_archive, target, "1.0.0-beta.8.8", plan["confirmation"])["applied"]
+    # Full prepared-tree transaction, including interruption and recovery.
+    source_config = {"node":"55551","callsign":"N0TEST","headerTitle":"Saved",
+                     "requireLogin":False,"lowPowerMode":True,"maintainFriendlyNames":True,
+                     "bridges":[{"id":"dmr","mode":"dmr","node":"1001","title":"Saved bridge",
+                                 "clientSource":"http_api","clientUrl":"https://example.invalid/api",
+                                 "clientUsername":"fixture"}]}
+    target_config = json.loads(json.dumps(source_config))
+    target_config.update(headerTitle="Current", requireLogin=True, lowPowerMode=False)
+    target_config["bridges"][0]["title"] = "Current bridge"
+    for where, config, secret in ((source, source_config, "SYNTHETIC-SAVED"),
+                                  (target, target_config, "SYNTHETIC-LOCAL")):
+        (where / "config.json").write_bytes(module.json_bytes(config))
+        (where / "secrets.json").write_bytes(module.json_bytes({"bridgeClientPasswords":{"dmr":secret},
+                                                                "qrz":{"username":"fixture","password":secret}}))
+    source_favs = root / "source-favs"
+    target_favs = root / "target-favs"
+    source_favs.mkdir()
+    target_favs.mkdir()
+    (source_favs / "favorites.ini").write_text("saved fixture favorites")
+    (target_favs / "favorites.ini").write_text("local fixture favorites")
+    (target_favs / "favorites-other.ini").write_text("preserve unrelated")
+    (source_favs / "favorites-user.json").write_text('{"version":1,"files":{"favorites.ini":{"order":["55551"]}}}')
+    (target_favs / "favorites-user.json").write_text('{"version":1,"files":{"favorites.ini":{"order":["55552"]},"favorites-other.ini":{"order":["55553"]}}}')
+    from_archive = root / "prepared-source.asrb"
+    to_archive = root / "prepared-target.asrb"
+    version = "1.0.0-beta.8.8"
+    module.export(source, from_archive, version, password, source_favs, ("favorites.ini",))
+    module.export(target, to_archive, version, password, target_favs, ("favorites.ini","favorites-other.ini"))
+    prepared = root / "prepared"
+    module.stage_recovery(to_archive, prepared, password)
+    def tree_state():
+        return {str(p.relative_to(prepared)):p.read_bytes() for p in prepared.rglob("*") if p.is_file()}
+    before = tree_state()
+    plan = module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True)
+    assert plan["previewOnly"] and not plan["installed"]
+    assert set(plan["changedFiles"]) == {"config.json","secrets.json","favorites/favorites.ini","favorites/favorites-user.json"}
+    assert "SYNTHETIC" not in json.dumps(plan) and tree_state() == before
+    try:
+        module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True, confirmation="0"*64)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Stale prepared confirmation accepted")
+    assert tree_state() == before
+    real_replace = module.prepared_replace
+    attempts = [0]
+    def fail_second(*args, **kwargs):
+        attempts[0] += 1
+        if attempts[0] == 2:
+            raise OSError("injected transaction failure")
+        return real_replace(*args, **kwargs)
+    module.prepared_replace = fail_second
+    try:
+        try:
+            module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True, confirmation=plan["confirmation"])
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Injected transaction failure ignored")
+    finally:
+        module.prepared_replace = real_replace
+    assert tree_state() == before and not (prepared / module.PREPARED_JOURNAL).exists()
+    # Emulate a process interruption after the first committed file replacement.
+    fd = module.prepared_open(prepared)
+    favfd = module.prepared_favorites(fd)
+    try:
+        _, originals, changes, records = module.prepared_plan(from_archive, fd, favfd, version, password, False, True)
+        journal = module.write_prepared_journal(fd, originals, records)
+        try:
+            name = next(iter(changes))
+            module.prepared_replace(name, changes[name], fd, favfd)
+        finally:
+            os.close(journal)
+    finally:
+        os.close(favfd)
+        os.close(fd)
+    try:
+        module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Pending transaction allowed a new restore")
+    assert module.prepared_recovery(None, prepared, None, None, recover=True)["recovery"] == "rolled-back"
+    assert tree_state() == before
+    applied = module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True, confirmation=plan["confirmation"])
+    assert applied["applied"] and not applied["installed"] and not applied["cleanupPending"]
+    restored = json.loads((prepared / "config.json").read_bytes())
+    assert restored["headerTitle"] == "Saved" and restored["requireLogin"] is True
+    assert restored["bridges"][0]["title"] == "Saved bridge"
+    assert json.loads((prepared / "secrets.json").read_bytes())["qrz"]["password"] == "SYNTHETIC-SAVED"
+    assert (prepared / "favorites/favorites.ini").read_text() == "saved fixture favorites"
+    assert (prepared / "favorites/favorites-other.ini").read_text() == "preserve unrelated"
+    assert "favorites-other.ini" in json.loads((prepared / "favorites/favorites-user.json").read_bytes())["files"]
+    assert not module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True)["changedFiles"]
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in prepared.rglob("*") if p.is_file())
+    # Migrate onto a separately staged target with different node assignments.
+    target_config.update(node="55552", callsign="N1TEST", headerTitle="Target identity")
+    target_config["bridges"][0]["node"] = "1002"
+    target_config["bridges"][0]["clientUrl"] = "https://example.invalid/other"
+    (target / "config.json").write_bytes(module.json_bytes(target_config))
+    migration_target_archive = root / "migration-target.asrb"
+    module.export(target, migration_target_archive, version, password, target_favs, ("favorites.ini","favorites-other.ini"))
+    migration_tree = root / "prepared-migration"
+    module.stage_recovery(migration_target_archive, migration_tree, password)
+    try:
+        module.prepared_recovery(from_archive, migration_tree, version, password, migrate=True, include_credentials=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Credential endpoint mismatch accepted")
+    plan = module.prepared_recovery(from_archive, migration_tree, version, password, migrate=True)
+    assert plan["sourceNode"] == 55551 and plan["targetNode"] == 55552
+    result = module.prepared_recovery(from_archive, migration_tree, version, password, migrate=True, confirmation=plan["confirmation"])
+    assert result["applied"] and not result["installed"]
+    moved = json.loads((migration_tree / "config.json").read_bytes())
+    assert moved["node"] == "55552" and moved["callsign"] == "N1TEST" and moved["headerTitle"] == "Target identity"
+    assert moved["bridges"][0]["node"] == "1002" and moved["bridges"][0]["clientUrl"] == "https://example.invalid/other"
+    assert moved["bridges"][0]["title"] == "Saved bridge"
+    assert json.loads((migration_tree / "secrets.json").read_bytes())["qrz"]["password"] == "SYNTHETIC-LOCAL"
+    # An edited prepared tree is no longer eligible without a fresh receipt.
+    (migration_tree / "config.json").write_bytes(module.json_bytes(dict(moved,headerTitle="edited")))
+    try:
+        module.prepared_recovery(from_archive, migration_tree, version, password, migrate=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Receipt mismatch accepted")
     (source / "secrets.json").unlink()
     (source / "secrets.json").symlink_to(source / "config.json")
     try:
