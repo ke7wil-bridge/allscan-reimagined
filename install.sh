@@ -1083,6 +1083,13 @@ systemctl stop \
 systemctl stop 'allscan-reimagined-m17-bridge@*.service' >/dev/null 2>&1 || true
 
 echo "[2/8] Checking the official AllScan backend..."
+echo "Checking and preserving eligible legacy Favorites before any stock upgrade..."
+python3 "$PAYLOAD_DIR/scripts/asr-favorites-source.py" \
+  --capture-legacy --stock-favorites "$STOCK_ALLSCAN_DIR/favorites.ini" \
+  --migration-dir /var/lib/allscan-reimagined/migrations \
+  || fail "Legacy Favorites snapshot failed; the stock upgrade was not started."
+echo "If recovery candidates are listed, use ASR Favorites > Find backups to preview and explicitly restore or skip them."
+echo "Optional OS/package updates may disconnect Cockpit. Reconnect and check package status before retrying; never kill package managers or remove their locks."
 if [ "$STOCK_OVERLAY_DETECTED" -eq 1 ]; then
   echo "The current /allscan contains the older Reimagined overlay."
   echo "A clean official /allscan is required before creating the side-by-side /asr tree."
@@ -1205,7 +1212,7 @@ if python3 "$RELEASE_DIR/scripts/asr-favorites-source.py" \
   --check \
   --database /etc/allscan/allscan.db \
   --canonical /etc/allscan/favorites.ini >/dev/null; then
-  echo "Stock AllScan and ASR already use the preserved canonical Favorites source."
+  echo "Stock AllScan and ASR already point to the canonical Favorites source; its contents are unchanged."
 else
   echo
   echo "SHARED FAVORITES (REQUIRED)"
@@ -1217,8 +1224,8 @@ else
   echo
   echo "The installer will preserve an existing primary Favorites list. If none"
   echo "exists, it will use an existing stock Favorites list or create a new empty"
-  echo "personal list. favorites-Sample.ini remains available separately and will"
-  echo "not replace personal Favorites."
+  echo "personal list. Customized legacy samples and versioned backups are"
+  echo "offered for explicit recovery in Find backups; demo samples are not adopted."
   echo
   echo "Any differing stock Favorites file will be backed up before configuration."
   echo "No existing Favorites will be deleted. This required configuration is"
