@@ -3427,11 +3427,28 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var setupTgifAuthMode = setupFields.setupTgifAuthMode;
 	var setupPlanDigest = '';
 	var beaconPreview = null;
-	var beaconSettingsReloadRequired = false;
+	var bridgeSettingsReloadRequired = false;
+	var bridgeInstallInProgress = false;
+	var initialSettingsSnapshot = '';
+	function settingsSnapshot() {
+		return form ? JSON.stringify(Array.from(new FormData(form).entries())) : '';
+	}
+	function refreshProvisionedSettings() {
+		if(settingsSnapshot() !== initialSettingsSnapshot &&
+			!window.confirm('Bridge installation is saved. Reload Settings and discard unrelated unsaved Settings changes?')) return;
+		if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed'));
+		var refreshUrl = new URL(window.location.href);
+		refreshUrl.searchParams.set('asrSetupRefresh', String(Date.now()));
+		window.location.replace(refreshUrl.href); // bridge setup refresh (GET, never replay a previous POST)
+	}
 	if(form) form.addEventListener('submit', function(event) {
-		if(!beaconSettingsReloadRequired) return;
+		if(!bridgeSettingsReloadRequired && !bridgeInstallInProgress) return;
 		event.preventDefault();
-		window.alert('Beacon is already installed. Reload Settings before saving bridge changes.');
+		if(bridgeInstallInProgress) {
+			window.alert('Bridge installation is in progress. Wait for it to finish before saving.');
+			return;
+		}
+		refreshProvisionedSettings();
 	});
 
 	var beaconRestartApproved = false;
@@ -4506,6 +4523,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(setupInstall) { setupInstall.hidden = false; setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest); }
 	}
 	if(setupPreview && setupOutput) setupPreview.addEventListener('click', function () {
+		if(bridgeSettingsReloadRequired || bridgeInstallInProgress) return;
 		var mode = currentSetupMode();
 		if(mode === 'zello') setupPlanDigest = '';
 		var action = mode === 'net_bridge' ? 'net-bridge-plan' : mode + '-plan';
@@ -4513,6 +4531,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			.catch(function(error) { renderBridgeSetupError(error, mode.toUpperCase() + ' plan failed.'); });
 	});
 	if(setupInstall && setupOutput) setupInstall.addEventListener('click', function () {
+		if(bridgeSettingsReloadRequired || bridgeInstallInProgress) return;
+		if(settingsSnapshot() !== initialSettingsSnapshot) {
+			window.alert('Save or discard unrelated Settings changes before installing a bridge.');
+			return;
+		}
 		var mode = currentSetupMode();
 		var label = mode.toUpperCase();
 		if(mode === 'dmr' && setupTgifAuthMode && setupTgifAuthMode.value === 'secured') {
@@ -4544,27 +4567,30 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var identity = mode === 'zello' && setupFields.setupZelloUsername ? ' as Zello account "' + setupFields.setupZelloUsername.value.trim() + '"' : '';
 		if(!window.confirm('Install this ' + label + ' bridge' + identity + ' using the validated plan?')) return;
 		var action = mode === 'net_bridge' ? 'net-bridge-install' : mode + '-install';
-		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(function(result) {			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
+		bridgeInstallInProgress = true;
+		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(function(result) {
+			bridgeInstallInProgress = false;
+			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +
 				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
 			if(mode === 'dmr' && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
-			if(mode === 'beacon') {
-				setupPlanDigest = '';
-				beaconSettingsReloadRequired = true;
-				if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
-				if(setupInstall) setupInstall.disabled = true;
-				if(setupPreview) setupPreview.disabled = true;
-				var reload = document.createElement('button');
-				reload.type = 'button';
-				reload.dataset.beaconReloadSettings = '1';
-				reload.textContent = 'Reload Settings';
-				reload.addEventListener('click', function() { window.location.reload(); });
-				setupOutput.appendChild(document.createElement('br'));
-				setupOutput.appendChild(reload);
-			}
+			if(mode === 'beacon' && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
+			setupPlanDigest = '';
+			bridgeSettingsReloadRequired = true;
+			if(setupInstall) setupInstall.disabled = true;
+			if(setupPreview) setupPreview.disabled = true;
+			var reload = document.createElement('button');
+			reload.type = 'button';
+			reload.dataset.bridgeReloadSettings = '1';
+			reload.textContent = 'Reload Settings';
+			reload.addEventListener('click', refreshProvisionedSettings);
+			setupOutput.appendChild(document.createElement('br'));
+			setupOutput.appendChild(reload);
+			refreshProvisionedSettings();
 		}).catch(function(error) {
+			bridgeInstallInProgress = false;
 			if(mode !== 'dmr') { renderBridgeSetupError(error, label + ' installation failed and was rolled back.'); return; }
 			collectDmrInstallDiagnostics(setupLastRequestId).then(function(runtimeDiagnostic) {
 				error.runtimeDiagnostic = runtimeDiagnostic;
@@ -4606,6 +4632,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	updateRollbackButton();
 	loadBridgeDiagnostics();
 	pollRollbackStatus();
+	initialSettingsSnapshot = settingsSnapshot();
 })();
 </script>
 <?php if($modernSettings): ?>

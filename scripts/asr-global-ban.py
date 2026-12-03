@@ -136,7 +136,7 @@ def reconcile_standalone_bans(actor="system"):
     try:
         completed = subprocess.run(
             [STANDALONE_ADMIN_HELPER, "reconcile-all", "--actor", actor],
-            check=False, capture_output=True, text=True, timeout=30,
+            check=False, capture_output=True, text=True, timeout=75,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError("Standalone bridge Global Ban reconciliation failed.") from exc
@@ -231,6 +231,7 @@ def global_enforcement_verified(asl, standalone):
             and not ((asl.get("applied") or {}).get("unmappedGlobalRules"))
             and standalone.get("verified") is True
             and not standalone.get("skipped")
+            and not standalone.get("failures")
             and not standalone.get("unavailable"))
 
 
@@ -242,6 +243,8 @@ def reconcile_asl_bans():
         payload = json.loads(result.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
         return {"status": "failed", "error": "AllStar/EchoLink ban reconciliation did not complete."}
+    if not isinstance(payload, dict):
+        return {"status": "failed", "error": "AllStar/EchoLink ban reconciliation returned invalid output."}
     if result.returncode != 0 or payload.get("ok") is not True:
         return {"status": "failed", "error": str(payload.get("error") or "AllStar/EchoLink ban reconciliation failed.")[:180]}
     applied = payload.get("applied") if isinstance(payload.get("applied"), dict) else {}
@@ -272,8 +275,10 @@ def reconcile_tgif_bans(force=False):
     command = [TGIF_SESSION_HELPER, "ban-sync", "node"] + (["--force"] if force else [])
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return {"status": "failed", "error": "TGIF ban sync did not finish."}
+    except subprocess.TimeoutExpired:
+        return {"status": "failed", "reason": "timeout", "error": "TGIF ban sync timed out."}
+    except OSError:
+        return {"status": "failed", "reason": "launch_failed", "error": "TGIF ban sync could not start."}
     payload = None
     for line in reversed(completed.stdout.splitlines()):
         try:
@@ -284,12 +289,107 @@ def reconcile_tgif_bans(force=False):
             payload = candidate
             break
     if not isinstance(payload, dict):
-        return {"status": "failed", "error": "TGIF ban sync returned no result."}
+        return {"status": "failed", "reason": "invalid_output", "exitStatus": completed.returncode,
+                "error": "TGIF ban sync returned no result."}
     if payload.get("configured") is False:
         return {"status": "not-configured", "error": str(payload.get("error") or "")[:180]}
     keep = {key: payload[key] for key in ("talkgroup", "rules", "added", "removed", "noDmrId", "errors", "cached") if key in payload}
-    status = "applied" if payload.get("ok") is True and payload.get("verified") is True else "failed"
+    status = "applied" if (completed.returncode == 0 and payload.get("configured") is True
+                           and payload.get("ok") is True and payload.get("verified") is True) else "failed"
+    if status == "failed":
+        reason = payload.get("reason")
+        return {"status": status, "reason": reason if reason in ("timeout", "sync_unverified") else "sync_unverified",
+                "exitStatus": completed.returncode, "error": "TGIF ban synchronization could not be verified."}
     return {"status": status, **keep}
+
+
+# Called under the Global Ban lock. Timer retries are independent of local
+# policy expiration; an explicit administrator action always bypasses backoff.
+OUTAGE_STATE = GLOBAL_BAN_ROOT / "global-ban-outages.json"
+ALERT_AFTER = 300
+ALERT_REPEAT = 900
+
+
+def read_outages():
+    try:
+        state = json.loads(OUTAGE_STATE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(state, dict):
+        raise RuntimeError("Global Ban outage state is invalid.")
+    return state
+
+
+def write_outages(state):
+    fd, tmp = tempfile.mkstemp(prefix=".global-ban-outages.", dir=GLOBAL_BAN_ROOT)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+        os.replace(tmp, OUTAGE_STATE)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def expiration_reconciliation(rules, actor, zello_error, now=None):
+    now = int(time.time()) if now is None else now
+    previous = read_outages()
+    current = {}
+    try:
+        standalone = reconcile_global_backends(rules, actor)
+    except (OSError, RuntimeError, ValueError):
+        # The helper itself may fail before returning per-adapter results.
+        # Continue other independent backends, but escalate this immediately.
+        standalone = {"verified": False, "applied": [], "skipped": [],
+                      "failures": {"helper": {"reason": "helper_unverified", "transient": False}},
+                      "beacon": reconcile_beacon_bans(rules)}
+    asl = reconcile_asl_bans()
+    prior_tgif = previous.get("tgif", {})
+    if now < int(prior_tgif.get("retryAt", 0)):
+        tgif = {"status": "pending", "reason": "retry_backoff",
+                "retryAt": prior_tgif["retryAt"]}
+        current["tgif"] = prior_tgif
+    else:
+        tgif = reconcile_tgif_bans()
+        if tgif.get("status") == "failed" or (prior_tgif and tgif.get("status") in {"unavailable", "not-configured"}):
+            count = min(int(prior_tgif.get("attempts", 0)) + 1, 10)
+            current["tgif"] = {**prior_tgif, "attempts": count,
+                               "retryAt": now + min(300, 30 * 2 ** (count - 1))}
+    failures = standalone.get("failures") or {}
+    if standalone.get("unavailable") and "native:helper" in previous:
+        current["native:helper"] = {"immediate": True}
+    for bridge, failure in failures.items():
+        current["native:" + bridge] = {"immediate": not failure.get("transient")}
+    # A skipped adapter or a failed parent helper is not recovery evidence.
+    # Only a positive per-adapter acknowledgment clears an adapter outage.
+    acknowledged = {item.get("bridgeId") for item in standalone.get("applied", [])
+                    if isinstance(item, dict)}
+    for key in previous:
+        if (key.startswith("native:") and key != "native:helper"
+                and key not in current and key[7:] not in acknowledged):
+            current[key] = {"immediate": previous[key].get("immediate", False)}
+    if standalone.get("beacon", {}).get("verified") is False:
+        current["beacon"] = {"immediate": False}
+    if asl.get("status") in {"failed", "unavailable"}:
+        current["asl"] = {"immediate": True}
+    if zello_error:
+        current["zello"] = {"immediate": True}
+
+    alert = []
+    for target, record in current.items():
+        prior = previous.get(target, {})
+        first = min(now, int(prior.get("firstFailure", now)))
+        last = int(prior.get("lastAlert", 0))
+        record.update(firstFailure=first, lastAlert=last)
+        if (record.get("immediate") and not prior.get("immediate")) or (
+                (record.get("immediate") or now - first >= ALERT_AFTER) and
+                (not last or now - last >= ALERT_REPEAT)):
+            alert.append(target)
+            record["lastAlert"] = now
+    write_outages(current)
+    return standalone, asl, tgif, {"pending": sorted(current), "alert": sorted(alert),
+                                  "recovered": sorted(target for target in set(previous) - set(current)
+                                                      if target != "tgif" or tgif.get("status") == "applied")}
 
 
 def read_rules():
@@ -724,14 +824,19 @@ def main():
     timed = read_timed_bans()
     rules, timed, expired = expire_timed_bans(rules, timed)
     if args.action in {"expire", "list"}:
-        standalone = reconcile_global_backends(rules, args.actor)
-        asl = reconcile_asl_bans()
-        verified = global_enforcement_verified(asl, standalone)
+        if args.action == "expire":
+            standalone, asl, tgif, outages = expiration_reconciliation(rules, args.actor, zello_expiry_error)
+        else:
+            standalone = reconcile_global_backends(rules, args.actor)
+            asl = reconcile_asl_bans()
+        verified = global_enforcement_verified(asl, standalone) and not zello_expiry_error
         enforcement = "immediate_global" if verified else "partial_pending_enforcement"
         if args.action == "expire":
             emit(ok=True, asl=asl, verified=verified, enforcement=enforcement, action="expire", expired=expired, zelloExactExpiryError=zello_expiry_error, rules=sorted(set(rules)),
-                 bans=ban_payload(rules, timed), standalone=standalone, tgif=reconcile_tgif_bans(),
+                 bans=ban_payload(rules, timed), standalone=standalone, tgif=tgif, outages=outages,
                  serverEpoch=int(time.time()))
+            if outages["alert"]:
+                raise SystemExit(1)
         else:
             emit(ok=True, asl=asl, verified=verified, enforcement=enforcement, rules=sorted(set(rules)), bans=ban_payload(rules, timed),
                  audit=read_audit_events(), standalone=standalone, serverEpoch=int(time.time()), reloadSeconds=30)

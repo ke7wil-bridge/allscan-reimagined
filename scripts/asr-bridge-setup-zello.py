@@ -174,7 +174,13 @@ def plan(root: Path, settings: ZelloSettings, *, require_compose: bool = True) -
         "rpt": RPT,
         "modules": MODULES,
     }
+    m17 = load("asr_iax_port_zello", "asr-bridge-setup-m17.py")
+    try:
+        iax_port = m17.provisioning_iax_port(root)
+    except (m17.InstallError, OSError, ValueError) as exc:
+        raise PlanError(str(exc)) from exc
     result = {
+        "iaxBindPort": iax_port,
         "schema": 1, "bridgeType": "zello", "settings": asdict(settings),
         "mainNode": main_node, "bridgeNode": node, "ports": ports,
         "resources": resources, "image": "allscan-reimagined/zello:managed",
@@ -221,7 +227,7 @@ def integration_files(root: Path, plan: dict[str, Any]) -> dict[str, tuple[bytes
     else:
         bridges.append(entry)
     m17 = load("asr_setup_m17_zello", "asr-bridge-setup-m17.py")
-    rpt = m17.insert_nodes_mapping(rpt_path.read_text(encoding="utf-8"), node)
+    rpt = m17.insert_nodes_mapping(rpt_path.read_text(encoding="utf-8"), node, m17.checked_iax_port(root, plan["iaxBindPort"]))
     rpt = m17.upsert_node_section(rpt, settings["bridge_id"], node, ports["usrp_rx"], ports["usrp_tx"])
     rpt = rpt.replace(f"[{node}] ; M17 Bridge ({settings['bridge_id']})",
                       f"[{node}] ; Zello Bridge ({settings['bridge_id']})")

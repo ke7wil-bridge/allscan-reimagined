@@ -155,6 +155,26 @@ with tempfile.TemporaryDirectory(prefix="asr-standalone-admin-test-") as tempora
         write_json(config, {"bridges": [
             {"id": "ysf-local", "mode": "ysf", "node": "1201", "cardType": "standard"},
         ]})
+        # An unhealthy adapter must not stop a healthy peer from reconciling.
+        from unittest.mock import patch
+        real_manifest = admin.manifest_for
+        def flapping_manifest(bridge):
+            if bridge["id"] == "p25-flap":
+                raise admin.AdminError("Standalone bridge adapter is unhealthy.")
+            return real_manifest(bridge)
+        write_json(config, {"bridges": [
+            {"id": "p25-flap", "mode": "p25", "node": "1202"},
+            {"id": "ysf-local", "mode": "ysf", "node": "1201"},
+        ]})
+        with patch.object(admin, "manifest_for", side_effect=flapping_manifest):
+            partial = admin.reconcile_all("admin")
+            check(not partial["verified"] and partial["failures"]["p25-flap"]["transient"],
+                  "unhealthy adapter was not reported")
+            check([item["bridgeId"] for item in partial["applied"]] == ["ysf-local"],
+                  "healthy peer did not reconcile during outage")
+        write_json(config, {"bridges": [
+            {"id": "ysf-local", "mode": "ysf", "node": "1201"},
+        ]})
         kicked = admin.kick("ysf-local", "N7TEST", "admin")
         check(kicked["removed"] == 1 and kicked["verified"], "verified Kick failed")
         reconciled = admin.reconcile_all("admin")
