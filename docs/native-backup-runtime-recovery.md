@@ -1,0 +1,25 @@
+# Native backup-driven bridge recovery (#127)
+
+The encrypted recovery wrapper selects the native write-ahead installation path for Standard DMR/YSF/P25/NXDN/M17, a single missing Unified Net backend, and Beacon. Zello retains its separate qualified recovery transaction. Ordinary wizard and container provisioning are not switched to the native journal.
+
+Before recovery of a digital runtime, stage its pinned dependencies separately as the native administrator if the verified runtime cache or installed dependencies are missing:
+
+```sh
+printf '%s\n' '{"mode":"p25"}' | sudo /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py prepare-native-runtime
+```
+
+Substitute only dmr, ysf, p25 or nxdn. This prerequisite can install dependencies; it does not create a bridge or carry credentials. The subsequent recovery apply refuses unstaged dependencies rather than changing packages inside the journaled transaction. No credential is supplied on the command line.
+
+During installation the private journal records original bytes, mode and ownership, exact proposed outputs, and service-change intent. DMR ownership and creation-intent writes are included. Normal setup refuses further changes if an interrupted native journal is present. Only a native root administrator may invoke recovery, under the existing setup lock:
+
+```sh
+sudo /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py recover-native-install
+```
+
+Use this only on the affected isolated or explicitly authorized target, after the installer has stopped. Recovery refuses unknown file changes or corrupt pre-images instead of overwriting unrelated edits. Preserve the journal if recovery fails. It restores the recorded file and service states; an Asterisk restart is attempted only if the installation recorded a radio mutation. Successful transactions retain private journal evidence. These commands are intentionally not in the web sudo allowlist.
+
+## Qualification boundary
+
+Offline fixtures simulate abrupt interruption at file and ownership-record boundaries and test the service restoration adapter. They are not live SIGKILL, reboot, network, or service qualification. The outer Unified Net first-mode activation and YSF catalog synchronization occur after nested installation commit and still need end-to-end interruption reconciliation and live acceptance. Live credential-dependent Standard/Net DMR, Beacon and Zello backup-driven provisioning, and isolated hard-process tests remain release gates. No earlier audio evidence is discarded unless runtime/media configuration changes.
+
+Do not merge #418 until these gates, exact-head owner approval, and the full release gate pass.

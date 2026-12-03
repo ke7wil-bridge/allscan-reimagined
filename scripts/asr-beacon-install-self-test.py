@@ -2,6 +2,7 @@
 """Offline transaction tests. No real credentials, downloads or service changes."""
 import importlib.util
 import json
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -108,3 +109,47 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (root/p.RUNTIME.lstrip("/")).exists()
     assert "1006" in (root/p.RPT.lstrip("/")).read_text()
 print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach PASS")
+
+# Hard interruption is simulated by a BaseException from the write boundary,
+# so the normal Exception rollback is not reached. No host service is touched.
+# Native installation uses a root-owned, non-group-writable state tree.
+os.umask(0o022)
+journal_module = p.load("beacon_test_native_journal", "asr-native-install-journal.py")
+class SimulatedInterruption(BaseException):
+    pass
+for boundary in range(1,8):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        originals = init(root)
+        req = request(root)
+        expected_modes = {logical:(root/logical.lstrip("/")).stat().st_mode & 0o777 for logical in originals}
+        original_loader = p.load
+        original_write = journal_module.Journal.write
+        count = [0]
+        def write_and_interrupt(self, logical, data):
+            original_write(self,logical,data)
+            count[0] += 1
+            if count[0] == boundary:
+                raise SimulatedInterruption()
+        def loader(name, filename):
+            return journal_module if filename == "asr-native-install-journal.py" else original_loader(name,filename)
+        with patch.object(p,"load",side_effect=loader), patch.object(journal_module.Journal,"write",write_and_interrupt):
+            try:
+                m.install(root,req,runtime_source=fake,durable=True)
+            except SimulatedInterruption:
+                pass
+            else:
+                raise AssertionError("No simulated interruption")
+        assert journal_module.pending(root)
+        persisted = journal_module.Journal.open(root)
+        assert persisted.record["kind"]=="beacon"
+        persisted.recover()
+        assert not journal_module.pending(root)
+        for logical,value in originals.items():
+            path=root/logical.lstrip("/")
+            assert path.read_bytes()==value and path.stat().st_mode & 0o777 == expected_modes[logical]
+        for logical in (p.RUNTIME,p.VENDOR_CONFIG,p.UNIT,m.STATE):
+            assert not (root/logical.lstrip("/")).exists(), logical
+        assert m.install(root,request(root),runtime_source=fake,durable=True)["ok"]
+        assert not journal_module.pending(root)
+print("Beacon durable installation: seven simulated interruption boundaries, exact rollback, clean retry PASS")

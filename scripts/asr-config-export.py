@@ -912,7 +912,7 @@ def invoke_setup_helper(command: str, payload: dict, helper=SETUP_HELPER) -> dic
         raise ValueError("Unsupported runtime recovery operation")
     try:
         result = subprocess.run(
-            [str(helper), command], input=json_bytes(payload), capture_output=True,
+            [str(helper), command, *(["--native-recovery"] if command.endswith("-install") and command != "zello-install" else [])], input=json_bytes(payload), capture_output=True,
             timeout=900 if command.endswith("-install") else 60, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Supported bridge setup helper was unavailable") from exc

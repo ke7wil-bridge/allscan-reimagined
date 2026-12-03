@@ -223,7 +223,7 @@ def m17_settings(module, payload: dict[str, Any]):
     )
 
 
-def m17_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+def m17_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
     module = load_m17()
     settings = m17_settings(module, payload)
     if apply:
@@ -233,7 +233,7 @@ def m17_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
             raise HelperError("M17 installation requires a current preview digest")
         result = module.install(
             Path("/"), settings, manage_services=True,
-            expected_digest=expected_digest,
+            expected_digest=expected_digest, durable=durable,
         )
     else:
         result = module.plan(Path("/"), settings)
@@ -369,7 +369,21 @@ def rollback_packages(before: set[str]) -> None:
         raise HelperError(f"package rollback failed: {result.stderr[-500:]}")
 
 
-def digital_command(payload: dict[str, Any], mode: str, apply: bool) -> dict[str, Any]:
+def recovery_stage(source, mode: str) -> Path:
+    """No package mutation inside a durable bridge install transaction."""
+    destination = DIGITAL_STAGE_ROOT / mode
+    if destination.is_symlink() or not destination.is_dir():
+        raise HelperError("Native recovery prerequisites are not staged")
+    source.verify(destination,mode)
+    for package in source.runtime_packages():
+        result=subprocess.run(["dpkg-query","-W","-f=${Status}",package],
+                              capture_output=True,text=True)
+        if result.returncode or result.stdout.strip()!="install ok installed":
+            raise HelperError("Native recovery runtime dependencies are not installed")
+    return destination
+
+
+def digital_command(payload: dict[str, Any], mode: str, apply: bool, *, durable=False) -> dict[str, Any]:
     planner = load_module(f"asr_setup_{mode}_plan", DIGITAL_PLAN_PATH)
     settings = digital_settings(planner, mode, payload)
     if not apply:
@@ -384,18 +398,19 @@ def digital_command(payload: dict[str, Any], mode: str, apply: bool) -> dict[str
         if current_plan["digest"] != expected:
             raise HelperError("preview is stale; preview again")
         source = load_module(f"asr_setup_{mode}_source", DIGITAL_SOURCE_PATH)
-        packages_before = installed_packages()
+        packages_before = None if durable else installed_packages()
         try:
-            stage = prepare_digital_stage(source, mode)
+            stage = recovery_stage(source,mode) if durable else prepare_digital_stage(source, mode)
             credentials = digital_credentials(mode, settings.bridge_id)
             installer = load_module(f"asr_setup_{mode}_install", DIGITAL_INSTALL_PATH)
             result = installer.install(
                 Path("/"), settings, stage, credentials,
-                expected_digest=expected, manage_services=True,
+                expected_digest=expected, manage_services=True, durable=durable,
             )
         except Exception as original:
             try:
-                rollback_packages(packages_before)
+                if packages_before is not None:
+                    rollback_packages(packages_before)
             except Exception as rollback:
                 raise HelperError(
                     f"installation failed ({original}); package rollback failed ({rollback})"
@@ -408,15 +423,15 @@ def digital_command(payload: dict[str, Any], mode: str, apply: bool) -> dict[str
     return result
 
 
-def dmr_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+def dmr_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
     # Every DMR
     # bridge is provisioned on the direct DVSwitch/TGIF runtime.
     if str(payload.get("bridgePath") or "standard") != "standard":
         raise HelperError("Unsupported bridge path; use a Standard or Net DMR bridge")
-    return direct_dmr_command(payload, apply)
+    return direct_dmr_command(payload, apply, durable=durable)
 
 
-def direct_dmr_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+def direct_dmr_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
     allowed = {
         "bridgeId", "callsign", "digitalId", "destination", "title", "bridgePath",
         "bridgeNode", "bridgeRole", "planDigest", "tgifPassword", "network",
@@ -434,7 +449,7 @@ def direct_dmr_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     if not apply:
         result = planner.plan(Path("/"), settings)
     else:
-        result = direct_dmr_apply(planner, settings, payload, net)
+        result = direct_dmr_apply(planner, settings, payload, net, durable=durable)
     append_audit({"action": "direct-dmr-install" if apply else "direct-dmr-plan",
                   "bridgeId": settings.bridge_id, "result": "ok"})
     return result
@@ -475,7 +490,7 @@ def existing_managed_secret(current: dict[str, Any], logical: str, label: str) -
     return value
 
 
-def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool) -> dict[str, Any]:
+def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool, *, durable=False) -> dict[str, Any]:
     require_root()
     expected = str(payload.get("planDigest") or "")
     if not re.fullmatch(r"[a-f0-9]{64}", expected):
@@ -501,16 +516,17 @@ def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool) -> d
             raise HelperError("the DMR Net Bridge requires a TGIF Static TG API token")
         static_token = existing_managed_secret(current, token_path, "TGIF Static TG API token")
     source = load_module("asr_setup_direct_dmr_source", DIGITAL_SOURCE_PATH)
-    packages_before = installed_packages()
+    packages_before = None if durable else installed_packages()
     try:
-        stage = prepare_digital_stage(source, "dmr")
+        stage = recovery_stage(source,"dmr") if durable else prepare_digital_stage(source, "dmr")
         installer = load_module("asr_setup_direct_dmr_install", DYNAMIC_DMR_INSTALL_PATH)
         result = installer.install(Path("/"), settings, stage, password,
                                    expected_digest=expected, manage_services=True,
-                                   static_token=static_token)
+                                   static_token=static_token,durable=durable)
     except Exception as original:
         try:
-            rollback_packages(packages_before)
+            if packages_before is not None:
+                rollback_packages(packages_before)
         except Exception as rollback:
             raise HelperError(f"installation failed ({original}); package rollback failed ({rollback})") from rollback
         raise
@@ -717,7 +733,7 @@ def sync_net_ysf_custom_hosts(runner=subprocess.run) -> None:
         raise HelperError(f"Net Bridge YSF catalog activation failed: {detail}")
 
 
-def net_bridge_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+def net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
     preview = net_bridge_plan(payload)
     if not apply:
         return preview
@@ -725,21 +741,24 @@ def net_bridge_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     if payload.get("planDigest") != preview["digest"]:
         raise HelperError("Net Bridge preview is stale; preview again")
     per_mode = net_bridge_mode_payloads(payload)
+    if durable and len(per_mode)!=1:
+        raise HelperError("Native recovery requires exactly one missing Net mode")
+    options={"durable":True} if durable else {}
     results = {}
     for mode in per_mode:
         request = per_mode[mode]
         if mode == "dmr":
             module = load_module("asr_net_dmr_apply_plan", DYNAMIC_DMR_PLAN_PATH)
             request["planDigest"] = module.plan(Path("/"), direct_dmr_settings(module, request))["digest"]
-            results[mode] = direct_dmr_command(request, True)
+            results[mode] = direct_dmr_command(request, True, **options)
         elif mode == "m17":
             module = load_m17()
             request["planDigest"] = module.plan(Path("/"), m17_settings(module, request))["digest"]
-            results[mode] = m17_command(request, True)
+            results[mode] = m17_command(request, True, **options)
         else:
             module = load_module(f"asr_net_{mode}_apply_plan", DIGITAL_PLAN_PATH)
             request["planDigest"] = module.plan(Path("/"), digital_settings(module, mode, request))["digest"]
-            results[mode] = digital_command(request, mode, True)
+            results[mode] = digital_command(request, mode, True, **options)
     if "ysf" in per_mode:
         sync_net_ysf_custom_hosts()
     if preview["preservedActiveMode"]:
@@ -975,14 +994,31 @@ def parser() -> argparse.ArgumentParser:
         "zello-retire-plan", "zello-retire",
         "net-bridge-plan", "net-bridge-install",
         "net-bridge-reset",
-        "dmr-security-update",
+        "dmr-security-update", "recover-native-install", "prepare-native-runtime",
     ))
+    result.add_argument("--native-recovery", action="store_true")
     return result
 
 
 def main() -> int:
     args = parser().parse_args()
     try:
+        if args.native_recovery and (args.command not in {"beacon-install","dmr-install","ysf-install","p25-install","nxdn-install","m17-install","net-bridge-install"} or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")):
+            raise HelperError("Unsupported native recovery installation command")
+        if args.command == "recover-native-install":
+            require_root()
+            if args.native_recovery or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+                raise HelperError("Native recovery requires a native root administrator")
+            LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with LOCK_PATH.open("a+") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                module = load_module("asr_native_recovery_journal", HERE / "asr-native-install-journal.py")
+                if not module.pending():
+                    print(json.dumps({"ok":True,"recovery":"no-pending-transaction"}))
+                    return 0
+                module.Journal.open(Path("/"), module.Systemd()).recover()
+                print(json.dumps({"ok":True,"recovery":"verified-rollback"}))
+                return 0
         payload = read_request()
         request_id = str(payload.pop("_requestId", ""))
         if request_id and not re.fullmatch(r"[a-zA-Z0-9._:-]{8,48}", request_id):
@@ -994,16 +1030,27 @@ def main() -> int:
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LOCK_PATH.open("a+") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+                    journal_module = load_module("asr_native_setup_journal", HERE / "asr-native-install-journal.py")
+                    if journal_module.pending():
+                        raise HelperError("Unfinished native bridge installation; administrator recovery required")
                 if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
                     raise HelperError("unfinished isolated Zello retirement; administrator recovery required")
-                if args.command == "backup":
+                if args.command == "prepare-native-runtime":
+                    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE") or set(payload)!={"mode"} or payload["mode"] not in {"dmr","ysf","p25","nxdn"}:
+                        raise HelperError("Unsupported native prerequisite request")
+                    source=load_module("asr_native_recovery_source",DIGITAL_SOURCE_PATH)
+                    prepare_digital_stage(source,payload["mode"])
+                    recovery_stage(source,payload["mode"])
+                    result={"ok":True,"mode":payload["mode"],"prepared":True}
+                elif args.command == "backup":
                     result = backup(payload)
                 elif args.command == "m17-plan":
                     result = m17_command(payload, False)
                 elif args.command == "m17-install":
-                    result = m17_command(payload, True)
+                    result = m17_command(payload, True, durable=args.native_recovery)
                 elif args.command in ("net-bridge-plan", "net-bridge-install"):
-                    result = net_bridge_command(payload, args.command == "net-bridge-install")
+                    result = net_bridge_command(payload, args.command == "net-bridge-install", durable=args.native_recovery)
                 elif args.command == "net-bridge-reset":
                     result = net_bridge_reset(payload)
                 elif args.command == "dmr-security-update":
@@ -1012,7 +1059,7 @@ def main() -> int:
                     if args.command == "dmr-install":
                         append_audit({"action": "dmr-install", "bridgeId": str(payload.get("bridgeId") or ""),
                                       "requestId": request_id, "result": "started"})
-                    result = dmr_command(payload, args.command == "dmr-install")
+                    result = dmr_command(payload, args.command == "dmr-install", durable=args.native_recovery)
                 elif args.command == "dmr-diagnose":
                     result = dmr_diagnose(payload)
                 elif args.command == "beacon-plan":
@@ -1033,7 +1080,7 @@ def main() -> int:
                     append_audit({"action": "beacon-control", "bridgeId": "beacon", "verb": payload.get("verb"), "result": "ok"})
                 elif args.command == "beacon-install":
                     installer = load_module("asr_setup_beacon_install", BEACON_INSTALL_PATH)
-                    result = installer.install(Path("/"), payload, manage_services=True)
+                    result = installer.install(Path("/"), payload, manage_services=True, durable=args.native_recovery)
                     append_audit({"action": "beacon-install", "bridgeId": "beacon", "result": "ok"})
                 elif args.command in ("zello-plan", "zello-install"):
                     result = zello_command(payload, args.command == "zello-install")
@@ -1041,7 +1088,7 @@ def main() -> int:
                     result = zello_retirement_command(payload,args.command=="zello-retire")
                 else:
                     mode, operation = args.command.split("-", 1)
-                    result = digital_command(payload, mode, operation == "install")
+                    result = digital_command(payload, mode, operation == "install", durable=args.native_recovery)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (HelperError, OSError, ValueError, Exception) as exc:

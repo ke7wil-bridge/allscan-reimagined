@@ -1010,7 +1010,7 @@ def validate_pending_deletion(
 def preflight_creation(
     request: dict[str, Any], *, intent_root: Path = CREATION_INTENT_ROOT,
     manifest_root: Path = MANIFEST_ROOT, now: int | None = None,
-    root_map: RootMap = RootMap(),
+    root_map: RootMap = RootMap(), persist: bool = True,
 ) -> dict[str, Any]:
     require_keys_only(
         request,
@@ -1108,14 +1108,43 @@ def preflight_creation(
     destination = intent_root / f"{bridge_id}.json"
     if destination.exists():
         raise LifecycleError("A bridge creation preflight is already pending.")
-    atomic_json(destination, intent, 0o600)
+    if persist:
+        atomic_json(destination, intent, 0o600)
     return {"ok": True, **intent}
+
+
+def verify_inactive_net_dmr(manifest: dict[str, Any], root_map: RootMap, runner: Runner) -> None:
+    """An inactive Net DMR owns installed files, not a fabricated live admin record."""
+    if manifest.get("mode") != "dmr" or manifest.get("role") != "net" or str(manifest.get("bridgeNode")) != "1999":
+        raise LifecycleError("Inactive runtime registration is limited to Unified Net DMR.")
+    config = read_json_regular(root_map.path(CONFIG_PATH))
+    active = config.get("netBridgeMode")
+    rows = config.get("bridges")
+    if active not in {"ysf","p25","nxdn","m17"} or not isinstance(rows,list):
+        raise LifecycleError("Inactive DMR requires a different selected Net mode.")
+    selected = [r for r in rows if isinstance(r,dict) and r.get("mode")==active
+                and r.get("cardType")==f"{active}_net" and str(r.get("node"))=="1999"]
+    dmr = [r for r in rows if isinstance(r,dict) and r.get("id")==manifest["bridgeId"]
+           and r.get("mode")=="dmr" and r.get("cardType")=="dmr_net" and str(r.get("node"))=="1999"]
+    if len(selected)!=1 or len(dmr)!=1:
+        raise LifecycleError("Inactive DMR ownership does not match the configured Net modes.")
+    expected_runtime = f"/run/asr-standalone-admin/{manifest['bridgeId']}/capabilities.json"
+    if [r["path"] for r in manifest.get("runtimePaths",[])] != [expected_runtime]:
+        raise LifecycleError("Inactive DMR runtime reservation is not exact.")
+    for entry in manifest.get("units",[]):
+        result = runner(["systemctl","show","--property=ActiveState","--property=UnitFileState",entry["name"]])
+        state = dict(line.split("=",1) for line in result.stdout.splitlines() if "=" in line)
+        if result.returncode or state.get("ActiveState")!="inactive" or state.get("UnitFileState") not in {"disabled","static"}:
+            raise LifecycleError("Inactive DMR service is not safely stopped.")
 
 
 def verify_created_resources(
     manifest: dict[str, Any], root_map: RootMap = RootMap(), runner: Runner = default_runner,
+    *, inactive_net_dmr: bool = False,
 ) -> None:
     """Prove creation markers before accepting a new ownership manifest."""
+    if inactive_net_dmr:
+        verify_inactive_net_dmr(manifest, root_map, runner)
     bridge_id = manifest["bridgeId"]
     creation_id = manifest["creationId"]
     for unit in manifest.get("units", []):
@@ -1161,6 +1190,10 @@ def verify_created_resources(
     for entry in manifest.get("runtimePaths", []):
         path = root_map.path(Path(entry["path"]))
         marker = root_map.path(Path(entry["marker"]))
+        if inactive_net_dmr:
+            if any(candidate.exists() or candidate.is_symlink() for candidate in (path,marker)):
+                raise LifecycleError("Inactive DMR runtime reservation must not contain live artifacts.")
+            continue
         if path.is_symlink() or not path.is_file():
             raise LifecycleError(f"Created runtime record cannot be proven: {path}")
         marker_payload = read_json_regular(marker, root_only=False)
@@ -1255,7 +1288,7 @@ def register_created_manifest(
     manifest: dict[str, Any], *, manifest_root: Path = MANIFEST_ROOT,
     tombstone_root: Path = TOMBSTONE_ROOT, intent_root: Path = CREATION_INTENT_ROOT,
     now: int | None = None, runner: Runner = default_runner,
-    root_map: RootMap = RootMap(),
+    root_map: RootMap = RootMap(), inactive_net_dmr: bool = False, commit_writer=None,
 ) -> dict[str, Any]:
     manifest = validate_manifest(manifest)
     bridge_id = manifest["bridgeId"]
@@ -1298,9 +1331,12 @@ def register_created_manifest(
     destination = manifest_root / f"{bridge_id}.json"
     if destination.exists():
         raise LifecycleError("An ownership manifest already exists for this bridge.")
-    verify_created_resources(manifest, root_map=root_map, runner=runner)
-    atomic_json(destination, manifest, 0o600)
-    intent_path.unlink()
+    verify_created_resources(manifest, root_map=root_map, runner=runner, inactive_net_dmr=inactive_net_dmr)
+    if commit_writer is None:
+        atomic_json(destination, manifest, 0o600)
+        intent_path.unlink()
+    else:
+        commit_writer(destination, manifest, intent_path)
     return manifest_preview(manifest)
 
 

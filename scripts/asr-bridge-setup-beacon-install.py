@@ -133,7 +133,7 @@ def verify(plan: dict[str, Any]) -> None:
 
 def install(root: Path, request: dict[str, Any], *, manage_services: bool = False,
             runtime_source: Callable[[], bytes] = fetch_runtime,
-            fail_after: int | None = None) -> dict[str, Any]:
+            fail_after: int | None = None, durable: bool = False) -> dict[str, Any]:
     if set(request) - {"bridgeNode", "title", "planDigest", "allowRestart", "linkKey", "vendorDownloadApproved"}:
         raise InstallError("unsupported Beacon install fields")
     if manage_services and (root != Path("/") or os.geteuid() != 0):
@@ -217,9 +217,23 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     collector_touched = False
     service_touched = False
     asterisk_touched = False
+    journal = None
+    if durable:
+        module = planner.load("asr_native_beacon_journal", "asr-native-install-journal.py")
+        expected = {}
+        for logical, data in outputs.items():
+            original = before[logical]
+            mode = modes.get(logical, original[1] if original else 0o640)
+            uid, gid = original[2] if original else (os.geteuid(), os.getegid())
+            expected[logical] = (data, mode, uid, gid)
+        journal = module.Journal.prepare(root, "beacon", "beacon", expected,
+            (SERVICE, COLLECTOR, recovery_timer) if manage_services else (),
+            systemd=module.Systemd() if manage_services else None)
     changed = []
     try:
         if manage_services and plan["asteriskRestartRequired"] and was_active:
+            if journal:
+                journal.touch((SERVICE,))
             service_touched = True
             run("systemctl", "stop", SERVICE)
         for logical, data in outputs.items():
@@ -227,30 +241,51 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
             mode = modes.get(logical, original[1] if original else 0o640)
             if original is not None and original[:2] == (data, mode):
                 continue
-            atomic(paths[logical], data, mode, original[2] if original else None)
+            if journal:
+                journal.write(logical, data)
+            else:
+                atomic(paths[logical], data, mode, original[2] if original else None)
             changed.append(logical)
             if fail_after is not None and len(changed) >= fail_after:
                 raise InstallError("injected transaction failure")
         if manage_services:
             if fresh:
+                if journal:
+                    journal.touch(reload=True)
                 run("systemctl", "daemon-reload")
             if plan["asteriskRestartRequired"]:
+                if journal:
+                    journal.touch(radio=True)
                 asterisk_touched = True
                 run("systemctl", "restart", "asterisk.service")
             if not was_enabled or not was_active or plan["asteriskRestartRequired"]:
+                if journal:
+                    journal.touch((SERVICE,))
                 service_touched = True
                 run("systemctl", "enable", "--now", SERVICE)
             verify(plan)
             if not collector_active or not collector_enabled:
+                if journal:
+                    journal.touch((COLLECTOR,))
                 collector_touched = True
                 run("systemctl", "enable", "--now", COLLECTOR)
             if not recovery_active or not recovery_enabled:
+                if journal:
+                    journal.touch((recovery_timer,))
                 recovery_touched = True
                 run("systemctl", "enable", "--now", recovery_timer)
+        if journal:
+            journal.commit()
         return {"ok": True, "bridgeId": "beacon", "bridgeNode": plan["bridgeNode"],
                 "backup": str(backup), "changedFiles": len(changed),
                 "provisioningVerified": manage_services, "adoptExisting": plan["adoptExisting"]}
     except Exception as exc:
+        if journal:
+            try:
+                journal.recover()
+            except Exception as rollback:
+                raise InstallError("Beacon installation interrupted; preserve native recovery journal") from rollback
+            raise InstallError("Beacon installation failed; previous configuration restored") from exc
         try:
             service_errors = []
             def restore_service(*args: str) -> None:

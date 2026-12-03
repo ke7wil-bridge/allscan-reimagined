@@ -311,7 +311,7 @@ def ownership_manifest(plan: dict, creation_id: str) -> dict:
 
 def install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
             manage_services: bool = False, fail_after: int | None = None,
-            static_token: str = "") -> dict:
+            static_token: str = "", durable: bool = False) -> dict:
     if manage_services and root != Path("/"):
         raise InstallError("service management is valid only on the real host")
     plan = planner.plan(root, settings)
@@ -322,6 +322,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
     record_path = rooted(root, record_logical)
     old_record = json.loads(record_path.read_text()) if record_path.is_file() else None
     new_lifecycle = False
+    intent = None
     creation_id = "0" * 32
     if manage_services:
         manifest_path = lifecycle.MANIFEST_ROOT / f"{settings.bridge_id}.json"
@@ -337,7 +338,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                 "units": plan["services"],
                 "runtimePaths": [f"/run/asr-standalone-admin/{settings.bridge_id}/capabilities.json"],
                 "firewallFiles": [], "credentialEntry": True,
-            })
+            }, persist=not durable)
             creation_id = intent["creationId"]
             new_lifecycle = True
     outputs = file_spec(plan, stage, password, creation_id, static_token)
@@ -387,17 +388,56 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             if not parent.exists() and not parent.is_symlink():
                 absent_directories.add(parent)
             parent = parent.parent
+    net_inactive = is_net(plan) and str(json.loads(outputs[planner.CONFIG][0]).get("netBridgeMode") or "").lower() != "dmr"
+    record = {"schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
+              "role": plan.get("role", "standard"),
+              "bridgeId": settings.bridge_id, "bridgeNode": plan["bridgeNode"],
+              "dmrNetworkId": plan["dmrNetworkId"], "ports": plan["ports"],
+              "services": plan["services"], "credentialRef": f"{plan['resources']['root']}/secrets/master-password",
+              "creationId": creation_id, "lifecycleOwned": manage_services,
+              "ownedFiles": sorted(path for path in outputs if path not in shared),
+              "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False,
+              "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time())}
+    record_bytes=(json.dumps(record,indent=2,sort_keys=True)+"\n").encode()
+    journal = None
+    intent_logical = str(lifecycle.CREATION_INTENT_ROOT / f"{settings.bridge_id}.json")
+    ownership_logical = str(lifecycle.MANIFEST_ROOT / f"{settings.bridge_id}.json")
+    intent_bytes = None
+    if durable:
+        module = load("native_dmr_journal", "asr-native-install-journal.py")
+        expected = {}
+        for logical,(data,mode) in {**outputs,record_logical:(record_bytes,0o600)}.items():
+            uid,gid = owners[logical] or (os.geteuid(),os.getegid())
+            if root == Path("/") and logical.startswith(plan["resources"]["root"] + "/"):
+                uid,gid=0,grp.getgrnam("asr-bridge").gr_gid
+            expected[logical]=(data,mode,uid,gid)
+        if new_lifecycle:
+            # These directories are root-private lifecycle infrastructure,
+            # not bridge-owned runtime paths; ensure their required mode.
+            lifecycle.ensure_safe_state_root(lifecycle.MANIFEST_ROOT,create=True)
+            intent_bytes=(json.dumps({k:v for k,v in intent.items() if k!="ok"},indent=2,sort_keys=True)+"\n").encode()
+            expected[intent_logical]=(intent_bytes,0o600,0,0)
+            expected[ownership_logical]=None
+        journal=module.Journal.prepare(root,"dmr",settings.bridge_id,expected,
+            plan["services"] if manage_services else (),systemd=module.Systemd() if manage_services else None)
     changed = 0
     asterisk_changed = False
     try:
+        if journal and intent_bytes is not None:
+            journal.write(intent_logical,intent_bytes)
         for logical, (data, mode) in outputs.items():
-            if before[logical] == (data, mode):
-                continue
-            atomic(rooted(root, logical), data, mode); changed += 1
+            if journal:
+                if not journal.write(logical,data):
+                    continue
+            else:
+                if before[logical] == (data, mode):
+                    continue
+                atomic(rooted(root, logical), data, mode)
+            changed += 1
             asterisk_changed |= logical in {planner.RPT, planner.MODULES}
             if fail_after is not None and changed >= fail_after:
                 raise InstallError("injected apply failure")
-        if root == Path("/"):
+        if root == Path("/") and not journal:
             group = grp.getgrnam("asr-bridge").gr_gid
             for logical in outputs:
                 if logical.startswith(plan["resources"]["root"] + "/"):
@@ -405,27 +445,34 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
         net_inactive = is_net(plan) and str(json.loads(rooted(root, planner.CONFIG).read_text()).get(
             "netBridgeMode") or "").lower() != "dmr"
         if manage_services:
+            if journal:
+                journal.touch(plan["services"],radio=asterisk_changed and not net_inactive,reload=True)
             if net_inactive:
                 stop_services(plan)
             else:
                 apply_services(plan, asterisk_changed)
         if new_lifecycle:
-            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id))
-        record = {"schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
-                  "role": plan.get("role", "standard"),
-                  "bridgeId": settings.bridge_id, "bridgeNode": plan["bridgeNode"],
-                  "dmrNetworkId": plan["dmrNetworkId"], "ports": plan["ports"],
-                  "services": plan["services"], "credentialRef": f"{plan['resources']['root']}/secrets/master-password",
-                  "creationId": creation_id, "lifecycleOwned": manage_services,
-                  "ownedFiles": sorted(path for path in outputs if path not in shared),
-                  "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False,
-                  "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time())}
-        atomic(record_path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode(), 0o600)
+            def journal_ownership(destination,manifest,intent_path):
+                data=(json.dumps(manifest,indent=2,sort_keys=True)+"\n").encode()
+                journal.update_expected(str(destination),(data,0o600,0,0))
+                journal.write(str(destination),data)
+                journal.update_expected(str(intent_path),None)
+                journal.remove(str(intent_path))
+            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id),
+                inactive_net_dmr=net_inactive,commit_writer=journal_ownership if journal else None)
+        if journal:
+            journal.write(record_logical,record_bytes)
+            journal.commit()
+        else:
+            atomic(record_path,record_bytes,0o600)
         return {"ok": True, "digest": plan["digest"], "bridgeId": settings.bridge_id,
                 "bridgeNode": plan["bridgeNode"], "dmrNetworkId": str(plan["dmrNetworkId"]),
                 "services": plan["services"], "changedFiles": changed, "backup": str(backup),
                 "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False}
     except Exception:
+        if journal:
+            journal.recover()
+            raise
         for logical in reversed(paths):
             target, original = rooted(root, logical), before[logical]
             if original is None:
