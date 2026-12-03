@@ -356,13 +356,20 @@ def expiration_reconciliation(rules, actor, zello_error, now=None):
             current["tgif"] = {**prior_tgif, "attempts": count,
                                "retryAt": now + min(300, 30 * 2 ** (count - 1))}
     failures = standalone.get("failures") or {}
+    if standalone.get("unavailable") and "native:helper" in previous:
+        current["native:helper"] = {"immediate": True}
     for bridge, failure in failures.items():
         current["native:" + bridge] = {"immediate": not failure.get("transient")}
-    # A previously failing adapter disappearing is not evidence of recovery.
-    for bridge in standalone.get("skipped", []):
-        key = "native:" + bridge
-        if key in previous and key not in current:
-            current[key] = {"immediate": False}
+    # A skipped adapter or a failed parent helper is not recovery evidence.
+    # Only a positive per-adapter acknowledgment clears an adapter outage.
+    acknowledged = {item.get("bridgeId") for item in standalone.get("applied", [])
+                    if isinstance(item, dict)}
+    for key in previous:
+        if (key.startswith("native:") and key != "native:helper"
+                and key not in current and key[7:] not in acknowledged):
+            current[key] = {"immediate": previous[key].get("immediate", False)}
+    if standalone.get("beacon", {}).get("verified") is False:
+        current["beacon"] = {"immediate": False}
     if asl.get("status") in {"failed", "unavailable"}:
         current["asl"] = {"immediate": True}
     if zello_error:

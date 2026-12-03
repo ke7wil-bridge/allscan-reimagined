@@ -175,7 +175,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert result[3]["alert"] == ["native:dmr", "tgif"]
         assert not admin.expiration_reconciliation(["N0TEST"], "system", None, now=1360)[3]["alert"]
         assert asl.call_count == native.call_count
-        native.return_value = {"verified": True, "skipped": [], "failures": {}}
+        native.return_value = {"verified": True, "skipped": [], "failures": {},
+                               "applied": [{"bridgeId": "dmr"}]}
         tgif.return_value = {"status": "applied"}
         recovered = admin.expiration_reconciliation(["N0TEST"], "system", None, now=1600)
         assert recovered[3]["recovered"] == ["native:dmr", "tgif"]
@@ -183,6 +184,15 @@ with tempfile.TemporaryDirectory() as directory:
         native.return_value = {"verified": False, "skipped": ["dmr"],
                                "failures": {"dmr": {"transient": False}}}
         assert admin.expiration_reconciliation([], "system", None, now=1660)[3]["alert"] == ["native:dmr"]
+        native.side_effect = RuntimeError("helper failed")
+        with patch.object(admin, "reconcile_beacon_bans", return_value={"verified": True}):
+            failed = admin.expiration_reconciliation([], "system", None, now=1670)
+        assert failed[3]["pending"] == ["native:dmr", "native:helper"]
+        assert "native:dmr" not in failed[3]["recovered"]
+        native.side_effect = None
+        native.return_value = {"verified": True, "skipped": [], "failures": {},
+                               "applied": [{"bridgeId": "dmr"}]}
+        assert admin.expiration_reconciliation([], "system", None, now=1680)[3]["recovered"] == ["native:dmr", "native:helper"]
 print("global ban outage self-test: ok")
 
 # A missing/malformed TGIF result, or contradictory nonzero exit, cannot
