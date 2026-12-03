@@ -10,6 +10,7 @@ const source = await readFile(join(root, 'compat/allscan-v1.06/asr-settings/sett
 const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
 if (!match) throw new Error('Settings browser controller was not found.')
 const controller = match[1]
+  .replace('window.location.reload(); // bridge setup refresh', 'window.__setupReloads++;')
   .replace(/'<\?php[\s\S]*?\?>'/g, "'ROLLBACK'")
   .replace(/<\?php[\s\S]*?\?>/g, '"N1YKT"')
 
@@ -45,6 +46,7 @@ const html = `<!doctype html><html><body>
 </form>
 <pre id="result">RUNNING</pre>
 <script>
+window.__setupReloads = 0;
 window.__requests = [];
 window.__confirmations = [];
 window.__decline = "";
@@ -123,8 +125,8 @@ ${controller}
       install.click();
       await settle();
       check(beaconKey.value === '', 'Successful install retained key.');
-      check(!!output.querySelector('[data-beacon-reload-settings]'), 'Successful install omitted reload control.');
-      check(install.disabled && preview.disabled, 'Successful install left stale provisioning controls enabled.');
+      check(!!output.querySelector('[data-bridge-reload-settings]'), 'Successful install omitted reload control.');
+      check(install.disabled && preview.disabled && window.__setupReloads===1, 'Successful install did not refresh or left stale provisioning controls enabled.');
       var staleSubmit = new Event('submit', {bubbles:true,cancelable:true});
       check(!document.querySelector('form').dispatchEvent(staleSubmit), 'Stale Settings form was not blocked after successful install.');
 

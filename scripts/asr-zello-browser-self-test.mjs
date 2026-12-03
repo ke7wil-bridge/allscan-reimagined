@@ -17,12 +17,13 @@ try {
       throw new Error('Unsafe Zello username autofill or missing account guidance '+version)
     const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
     if (!match) throw new Error('Missing controller '+version)
-    const controller=match[1].replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
+    const controller=match[1].replace('window.location.reload(); // bridge setup refresh','window.setupReloads++;').replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
       /if\(form\) form.dispatchEvent\(new Event\('asr:settings-discard-confirmed'\)\);\s*window.location.reload\(\);/,
       "if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed')); window.removalReloads++;")
     const html=`<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
 <input name="settingsSaveCsrf" value="fixture-csrf">
+<input name="fixtureSetting" value="original">
 <div class="asr-bridge-panel-body">
 <button type="button" data-zello-retire-preview>Check Removal</button>
 <button type="button" data-zello-retire-apply hidden disabled>Remove Zello Bridge</button>
@@ -46,7 +47,7 @@ try {
 <pre id="result">RUNNING</pre>
 <script>
 let confirmations=[]; window.confirm=message=>{confirmations.push(String(message));return true;};
-let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false, acceptRemoval=false; window.removalReloads=0;
+let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false, acceptRemoval=false; window.removalReloads=0; window.setupReloads=0; window.alert=()=>{};
 window.fetch=(url,options)=>{
  const body=new URLSearchParams(options.body), action=body.get('asrAction');
  requests.push({action,body});
@@ -88,11 +89,29 @@ ${controller}
    check(request.action==='zello-install'&&request.body.get('setupPlanDigest')==='a'.repeat(64),'missing install digest');
    check(request.body.get('setupZelloPassword')===samplePassword&&request.body.get('setupZelloPrivateKey')===sampleKey,'incorrect install-only fields');
    check(output.getAttribute('role')==='alert'&&output.textContent.includes('auth_not_authorized'),'failure not shown');
+   blocked=true; preview.click(); await settle();
+   check(install.disabled&&output.textContent.includes('Installation is disabled'),'blocked plan enabled installation');
+   blocked=false; preview.click(); await settle();
+   const setting=document.querySelector('[name="fixtureSetting"]');
+   setting.value='unsaved'; setting.dispatchEvent(new Event('input',{bubbles:true}));
+   const previousCount=requests.length;
+   install.click(); await settle();
+   check(requests.length===previousCount&&setting.value==='unsaved','install discarded unrelated changes or dispatched dirty form');
+   setting.value='original'; setting.dispatchEvent(new Event('input',{bubbles:true}));
    rejectInstall=false; install.click(); await settle();
    check(output.textContent.includes('committed successfully')&&output.textContent.includes('still pending'),'missing provisioning-only qualification');
    check(!password.value&&!key.value,'successful setup did not clear fields');
-   blocked=true; preview.click(); await settle();
-   check(install.disabled&&output.textContent.includes('Installation is disabled'),'blocked plan enabled installation');
+   check(window.setupReloads===1&&install.disabled&&preview.disabled,'successful setup did not refresh or retained stale controls');
+   setting.value='changed during refresh'; setting.dispatchEvent(new Event('input',{bubbles:true}));
+   window.confirm=()=>false;
+   const staleSubmit=new Event('submit',{bubbles:true,cancelable:true});
+   check(!document.querySelector('form').dispatchEvent(staleSubmit),'stale form could submit');
+   check(window.setupReloads===1&&setting.value==='changed during refresh','declined refresh discarded unsaved setting');
+   const dirtyAfterBlocked=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(dirtyAfterBlocked);
+   check(dirtyAfterBlocked.defaultPrevented,'blocked save cleared dirty warning');
+   window.confirm=()=>true;
+   output.querySelector('[data-bridge-reload-settings]').click();
+   check(window.setupReloads===2,'confirmed refresh did not reload');
    const removePreview=document.querySelector('[data-zello-retire-preview]'), remove=document.querySelector('[data-zello-retire-apply]'), removeOutput=document.querySelector('[data-zello-retire-output]');
    check(remove.hidden&&remove.disabled,'removal enabled without preview');
    removePreview.click(); await settle();
