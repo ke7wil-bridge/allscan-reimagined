@@ -10,7 +10,7 @@ const source = await readFile(join(root, 'compat/allscan-v1.06/asr-settings/sett
 const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
 if (!match) throw new Error('Settings browser controller was not found.')
 const controller = match[1]
-  .replace('window.location.reload(); // bridge setup refresh', 'window.__setupReloads++;')
+  .replace('window.location.replace(refreshUrl.href); // bridge setup refresh (GET, never replay a previous POST)', 'window.__setupReloads++;')
   .replace(/'<\?php[\s\S]*?\?>'/g, "'ROLLBACK'")
   .replace(/<\?php[\s\S]*?\?>/g, '"N1YKT"')
 
@@ -51,6 +51,7 @@ window.__requests = [];
 window.__confirmations = [];
 window.__decline = "";
 window.__beaconSuccess = false;
+window.__dmrSuccess = false;
 window.alert = function() {};
 window.confirm = function(message) { window.__confirmations.push(message); return !window.__decline || !message.includes(window.__decline); };
 window.fetch = function(url, options) {
@@ -64,7 +65,7 @@ window.fetch = function(url, options) {
     : action === 'dmr-plan'
     ? {ok:true, result:{digest:'a'.repeat(64), bridgeNode:1001, dmrNetworkId:'320516101', ports:{usrp_rx:37920, usrp_tx:37921, dmr:37923, tgif_local:37929, tgif_mmdvm:37930}}}
     : action === 'dmr-install'
-      ? {ok:false, error:'simulated privileged helper failure'}
+      ? (window.__dmrSuccess ? {ok:true,result:{bridgeNode:1001}} : {ok:false, error:'simulated privileged helper failure'})
       : action === 'dmr-diagnose'
         ? {ok:true, result:{classification:'missing_runtime_files', runtimePresent:false, services:[]}}
       : {ok:true, result:{}};
@@ -148,6 +149,14 @@ ${controller}
     check(window.__requests.some(function(item) { return item.action === 'dmr-diagnose'; }), 'Failed install did not collect read-only runtime diagnostics.');
     check(output.getAttribute('role') === 'alert' && output.textContent.indexOf('simulated privileged helper failure') !== -1, 'Backend failure was not displayed as a persistent alert.');
     check(output.textContent.indexOf('missing runtime files') !== -1, 'Runtime failure classification was not displayed.');
+    window.__dmrSuccess = true;
+    preview.click();
+    await settle();
+    key.value = 'browser-test-key';
+    install.click();
+    await settle();
+    check(window.__setupReloads===1 && key.value==='' && preview.disabled && install.disabled, 'DMR successful provisioning did not refresh Settings.');
+    check(!document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})), 'DMR stale form submitted.');
     document.getElementById('result').textContent = 'PASS';
   } catch (error) {
     document.getElementById('result').textContent = 'FAIL: ' + (error && error.message ? error.message : String(error));
@@ -161,7 +170,7 @@ try {
   await writeFile(fixture, html, { mode: 0o600 })
   const run = spawnSync(process.env.ASR_CHROME_BIN || '/usr/bin/google-chrome', [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-network',
-    '--virtual-time-budget=2000', '--dump-dom', `file://${fixture}`,
+    '--user-data-dir='+join(temporary,'chrome-profile'), '--virtual-time-budget=2000', '--dump-dom', `file://${fixture}`,
   ], { encoding: 'utf8', timeout: 45000 })
   if (run.error) throw run.error
   if (run.status !== 0) throw new Error(run.stderr.trim() || `Chrome exited ${run.status}`)

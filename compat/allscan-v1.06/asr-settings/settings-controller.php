@@ -3797,7 +3797,9 @@ if($asrTimerSelected !== '') {
 		if(settingsSnapshot() !== initialSettingsSnapshot &&
 			!window.confirm('Bridge installation is saved. Reload Settings and discard unrelated unsaved Settings changes?')) return;
 		if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed'));
-		window.location.reload(); // bridge setup refresh
+		var refreshUrl = new URL(window.location.href);
+		refreshUrl.searchParams.set('asrSetupRefresh', String(Date.now()));
+		window.location.replace(refreshUrl.href); // bridge setup refresh (GET, never replay a previous POST)
 	}
 	if(form) form.addEventListener('submit', function(event) {
 		if(!bridgeSettingsReloadRequired && !bridgeInstallInProgress) return;

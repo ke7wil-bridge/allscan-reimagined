@@ -17,7 +17,7 @@ try {
       throw new Error('Unsafe Zello username autofill or missing account guidance '+version)
     const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
     if (!match) throw new Error('Missing controller '+version)
-    const controller=match[1].replace('window.location.reload(); // bridge setup refresh','window.setupReloads++;').replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
+    const controller=match[1].replace('window.location.replace(refreshUrl.href); // bridge setup refresh (GET, never replay a previous POST)','window.setupReloads++;').replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
       /if\(form\) form.dispatchEvent\(new Event\('asr:settings-discard-confirmed'\)\);\s*window.location.reload\(\);/,
       "if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed')); window.removalReloads++;")
     const html=`<!doctype html><html><body>
