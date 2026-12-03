@@ -272,7 +272,9 @@
   function saveLanguage(){var category=shell.dataset.settingsCategory;var labels={appearance:'Save Appearance Settings',bridges:'Save All Bridge Changes',lookup:'Save Lookup & Map Settings',access:'Save Access Settings'};if(labels[category])form.querySelectorAll('input[type="submit"][name="Submit"]').forEach(function(button){button.value=labels[category]})}
   function loadReleaseStatus(){var target=document.querySelector('[data-release-status]');if(!target)return;fetch(base+'/asr-api.php?action=release-status',{credentials:'same-origin',cache:'no-store'}).then(function(response){return response.json().then(function(data){if(!response.ok)throw new Error();return data})}).then(function(data){target.textContent=data.updateAvailable?'Update available':data.checked?'Up to date':'Unable to check'}).catch(function(){target.textContent='Unable to check'})}
   function dirtyState() {
-    if (!form) return
+    if (!form || form.hidden) return
+    // The Settings Home contains an entire hidden, non-editable form.
+    // Do not let hidden category fields or background initialization warn.
     // Compare the actual persistent controls, not whether a change event fired.
     // Setup/login widgets and restored/cancelled edits must not dirty Settings.
     // Stable control identities also survive moving a bridge editor into its modal.
@@ -286,7 +288,7 @@
         return field.name && /^(INPUT|SELECT|TEXTAREA)$/.test(field.tagName)
           && !/^(submit|reset|button|image)$/.test(field.type)
           && field.name !== 'ysfImportBridgeId'
-          && !field.closest('.asr-rollback-section, .asr-bridge-setup-panel')
+          && !field.closest('.asr-rollback-section, .asr-bridge-setup-panel, .asr-settings-section[hidden]')
       }).map(function(field) {
         var value = field.value
         if (field.type === 'checkbox' || field.type === 'radio') value = [field.checked, field.checked ? value : '']
@@ -297,7 +299,9 @@
         var disabled = field.matches(':disabled')
         return [id(field), field.name, disabled, disabled ? null : value]
       }).sort(function(a,b) { return a[0] - b[0] })
-      var order = Array.from(form.querySelectorAll('.asr-bridge-settings-row')).map(id)
+      var order = Array.from(form.querySelectorAll('.asr-bridge-settings-row')).filter(function(row) {
+        return !row.closest('.asr-settings-section[hidden]')
+      }).map(id)
       return JSON.stringify([fields, order])
     }
     var saved = snapshot()
