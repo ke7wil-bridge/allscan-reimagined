@@ -100,18 +100,17 @@ for($event = 1; $event <= 14; $event++) {
 check(count($state['history']) === 12, 'talker history did not remain capped at twelve transmission events');
 check(array_slice(array_column($state['history'], 'duration'), 0, 4) === [14, 13, 12, 11], 'repeated local transmissions were lost, deduplicated, or misordered');
 
-// A re-key by the same node within three seconds continues one transmission;
-// a later re-key is a new transmission event (#168).
+// Every observed release/re-key is a distinct transmission.
 $allstar = ['node'=>'674981', 'info'=>'KN4EWT', 'source'=>'AllStar'];
 $rekey = asrAdvanceTalkerState(null, $allstar, [], 1791835000);
 $rekey = asrAdvanceTalkerState($rekey['current'], null, $rekey['history'], 1791835010);
 $rekey = asrAdvanceTalkerState($rekey['current'], $allstar, $rekey['history'], 1791835012);
-check(count($rekey['history']) === 0 && $rekey['current']['started_epoch'] === 1791835000 && $rekey['history_changed'],
-	'a quick re-key created a duplicate Last Talker');
+check(count($rekey['history']) === 1 && $rekey['current']['started_epoch'] === 1791835012 && !$rekey['history_changed'],
+	'a quick re-key did not reset the clock and preserve history');
 $rekey = asrAdvanceTalkerState($rekey['current'], null, $rekey['history'], 1791835020);
-check(count($rekey['history']) === 1 && $rekey['history'][0]['duration'] === 20, 'merged transmission lost its full duration');
+check(array_column($rekey['history'], 'duration') === [8, 10], 'separate transmission durations were lost');
 $rekey = asrAdvanceTalkerState($rekey['current'], $allstar, $rekey['history'], 1791835030);
-check(count($rekey['history']) === 1 && $rekey['current']['started_epoch'] === 1791835030, 'a separate re-key was merged');
+check(count($rekey['history']) === 2 && $rekey['current']['started_epoch'] === 1791835030, 'a separate re-key was merged');
 check(count(array_unique(array_column($state['history'], 'info'))) === 1 && $state['history'][0]['info'] === 'NY7S', 'local callsign did not survive repeated talker history events');
 
 $latched = asrEnrichBridgeTalker([
