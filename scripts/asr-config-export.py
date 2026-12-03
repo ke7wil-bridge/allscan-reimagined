@@ -24,7 +24,9 @@ FILES = ("config.json", "secrets.json", "station-map-cache.json")
 SCHEMA = 1
 MAX_FILE = 16 * 1024 * 1024
 MAX_MANIFEST = 64 * 1024
-MAX_ARCHIVE = 3 * MAX_FILE + MAX_MANIFEST + 1024 * 1024
+MAX_FAVORITES = 16
+MAX_FAVORITE_BYTES = 2 * 1024 * 1024
+MAX_ARCHIVE = 3 * MAX_FILE + (MAX_FAVORITES + 1) * MAX_FAVORITE_BYTES + MAX_MANIFEST + 1024 * 1024
 ENCRYPTED_MAGIC = b'ASRBACKUP\x02'
 SALT_BYTES = 16
 NONCE_BYTES = 12
@@ -32,7 +34,7 @@ HEADER_BYTES = len(ENCRYPTED_MAGIC) + SALT_BYTES + NONCE_BYTES
 MAX_ENCRYPTED = MAX_ARCHIVE + HEADER_BYTES + 16
 
 
-def snapshot(source: Path, version: str) -> tuple[dict, dict]:
+def snapshot(source: Path, version: str, favorites: Path | None = None, selected: tuple[str, ...] = ()) -> tuple[dict, dict]:
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Configuration directory is missing or a symlink")
     if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9_.:+ -]{1,128}", version):
@@ -50,9 +52,30 @@ def snapshot(source: Path, version: str) -> tuple[dict, dict]:
             records[name] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
     finally:
         os.close(directory)
+    if selected:
+        if favorites is None or len(selected) > MAX_FAVORITES or len(set(selected)) != len(selected):
+            raise ValueError("Invalid Favorites selection")
+        directory = os.open(favorites, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for name in (*selected, "favorites-user.json"):
+                if name != "favorites-user.json" and not favorite_name(name):
+                    raise ValueError("Invalid Favorites filename")
+                content = read_config_file(directory, name, MAX_FAVORITE_BYTES, name.endswith(".json"))
+                if content is None:
+                    if name == "favorites-user.json":
+                        continue
+                    raise ValueError("Selected Favorites file missing")
+                member = "favorites/" + name
+                data[member] = content
+                records[member] = {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+            for name in (*selected, "favorites-user.json"):
+                if read_config_file(directory, name, MAX_FAVORITE_BYTES, name.endswith(".json")) != data.get("favorites/" + name):
+                    raise ValueError("Favorites changed during snapshot")
+        finally:
+            os.close(directory)
     if "config.json" not in data:
         raise ValueError("ASR config.json is required")
-    manifest = {"schema": SCHEMA, "createdUtc": datetime.now(timezone.utc).isoformat(),
+    manifest = {"schema": 2 if selected else SCHEMA, "createdUtc": datetime.now(timezone.utc).isoformat(),
                 "asrVersion": version, "architecture": platform.machine(),
                 "system": platform.system(), "files": records,
                 "containsSensitiveData": True, "restoreSupported": False}
@@ -84,10 +107,12 @@ def write_archive(destination: Path, data: bytes):
         os.close(directory)
 
 
-def export(source: Path, destination: Path, version: str, password: bytes | None = None) -> dict:
+def export(source: Path, destination: Path, version: str, password: bytes | None = None, favorites: Path | None = None, selected: tuple[str, ...] = ()) -> dict:
+    if selected and password is None:
+        raise ValueError("Favorites backups require authenticated encryption")
     if destination.exists() or destination.is_symlink():
         raise ValueError("Destination already exists; refusing overwrite")
-    manifest, data = snapshot(source, version)
+    manifest, data = snapshot(source, version, favorites, selected)
     payload = archive_bytes(manifest, data)
     if password is not None:
         payload = encrypt_archive(payload, password)
@@ -145,7 +170,15 @@ def decrypt_archive(payload: bytes, password: bytes | None) -> tuple[bytes, bool
     return plain, True
 
 
-def read_config_file(directory: int, name: str) -> bytes | None:
+def favorite_name(name: str) -> bool:
+    return bool(re.fullmatch(r"favorites[A-Za-z0-9_.\-\[\]]{0,100}\.ini", name, re.I))
+
+
+def favorite_member(name: str) -> bool:
+    return name.startswith("favorites/") and (name == "favorites/favorites-user.json" or favorite_name(name[len("favorites/"):]))
+
+
+def read_config_file(directory: int, name: str, limit: int = MAX_FILE, json_required: bool = True) -> bytes | None:
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     except FileNotFoundError:
@@ -154,13 +187,14 @@ def read_config_file(directory: int, name: str) -> bytes | None:
         raise ValueError("Cannot safely read configuration member") from None
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > MAX_FILE:
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
             raise ValueError("Invalid configuration member")
-        content = stream.read(MAX_FILE + 1)
+        content = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
         if len(content) != before.st_size or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns):
             raise ValueError("Configuration changed during read")
-    strict_object(content)
+    if json_required:
+        strict_object(content)
     return content
 
 
@@ -185,7 +219,7 @@ def strict_object(raw: bytes) -> dict:
     return value
 
 
-def _read_backup(path: Path, password: bytes | None = None) -> tuple[dict, dict]:
+def _read_backup(path: Path, password: bytes | None = None, include_members: bool = False):
     """Read and verify a legacy export, never extract or apply it."""
     members = {}
     try:
@@ -205,9 +239,9 @@ def _read_backup(path: Path, password: bytes | None = None) -> tuple[dict, dict]
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
                 for member in archive:
                     name = member.name
-                    if name not in ("manifest.json", *FILES) or name in members:
+                    if (name not in ("manifest.json", *FILES) and not favorite_member(name)) or name in members:
                         raise ValueError("Unexpected or duplicate archive member")
-                    limit = MAX_MANIFEST if name == "manifest.json" else MAX_FILE
+                    limit = MAX_MANIFEST if name == "manifest.json" else MAX_FAVORITE_BYTES if favorite_member(name) else MAX_FILE
                     if not member.isfile() or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or not 0 <= member.size <= limit:
                         raise ValueError("Invalid archive member type or size")
                     source = archive.extractfile(member)
@@ -224,10 +258,15 @@ def _read_backup(path: Path, password: bytes | None = None) -> tuple[dict, dict]
     if not {"manifest.json", "config.json"} <= members.keys():
         raise ValueError("Missing required backup member")
     manifest = strict_object(members.pop("manifest.json"))
-    if type(manifest.get("schema")) is not int or manifest["schema"] != SCHEMA:
+    if type(manifest.get("schema")) is not int or manifest["schema"] not in (SCHEMA, 2):
         raise ValueError("Unsupported backup schema")
     if manifest.get("containsSensitiveData") is not True or manifest.get("restoreSupported") is not False:
         raise ValueError("Unsupported backup flags")
+    favorites = [name for name in members if favorite_member(name)]
+    if favorites and (not encrypted or manifest["schema"] != 2 or len(favorites) > MAX_FAVORITES + 1):
+        raise ValueError("Invalid Favorites archive scope")
+    if manifest["schema"] == 2 and not any(name.lower().endswith(".ini") for name in favorites):
+        raise ValueError("Missing selected Favorites files")
     records = manifest.get("files")
     if not isinstance(records, dict) or records.keys() != members.keys():
         raise ValueError("Archive and manifest file lists differ")
@@ -237,7 +276,8 @@ def _read_backup(path: Path, password: bytes | None = None) -> tuple[dict, dict]
             raise ValueError("Manifest size mismatch")
         if record.get("sha256") != hashlib.sha256(content).hexdigest():
             raise ValueError("Manifest checksum mismatch")
-        strict_object(content)
+        if name.endswith(".json"):
+            strict_object(content)
     metadata = {}
     for field in ("asrVersion", "createdUtc", "architecture", "system"):
         value = manifest.get(field)
@@ -248,13 +288,14 @@ def _read_backup(path: Path, password: bytes | None = None) -> tuple[dict, dict]
     bridges = config.get("bridges", [])
     if not isinstance(bridges, list) or any(not isinstance(row, dict) for row in bridges):
         raise ValueError("Invalid bridge list")
-    return {
-        "ok": True, "schema": SCHEMA, **metadata, "files": sorted(members),
+    result = {
+        "ok": True, "schema": manifest["schema"], **metadata, "files": sorted(members),
         "bridgeCount": len(bridges), "containsSensitiveData": True, "encrypted": encrypted,
         "restoreSupported": False,
         "architectureMatches": metadata["architecture"] == platform.machine(),
         "systemMatches": metadata["system"] == platform.system(),
-    }, config
+    }
+    return (result, config, members) if include_members else (result, config)
 
 
 def inspect_backup(path: Path, password: bytes | None = None) -> dict:
@@ -277,6 +318,7 @@ def node_layout(config: dict) -> tuple[int | None, set[int], list[str]]:
     if not isinstance(bridges, list):
         return primary, set(), [*issues, "invalid-bridge-list"]
     nodes = set()
+    assignments = {}
     ids = set()
     for row in bridges:
         if not isinstance(row, dict):
@@ -293,7 +335,13 @@ def node_layout(config: dict) -> tuple[int | None, set[int], list[str]]:
         else:
             if node == primary:
                 issues.append("primary-bridge-node-conflict")
-            # Net Bridge rows can intentionally share their transport node.
+            # Match the Settings controller's explicit unified transport rule.
+            unified = (node == 1999 and str(row.get("node")) == "1999"
+                       and row.get("mode") in {"dmr", "ysf", "p25", "nxdn", "m17"}
+                       and row.get("cardType") in {"net", "dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})
+            if node in assignments and not (unified and assignments[node]):
+                issues.append("duplicate-bridge-node")
+            assignments[node] = unified
             nodes.add(node)
     return primary, nodes, sorted(set(issues))
 
@@ -430,6 +478,70 @@ def display_restore(archive: Path, target: Path, version: str, confirmation: str
         os.close(directory)
 
 
+def stage_recovery(archive: Path, destination: Path, password: bytes) -> dict:
+    """Recover exact validated bytes to a new private directory, not a live install."""
+    if password is None:
+        raise ValueError("Staged recovery requires an authenticated encrypted backup")
+    report, _, members = _read_backup(archive, password, include_members=True)
+    if not report["encrypted"]:
+        raise ValueError("Staged recovery requires an authenticated encrypted backup")
+    if not destination.name or destination.name in {".", ".."}:
+        raise ValueError("Recovery destination must be a new directory")
+    parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory = None
+    favorites = None
+    created = False
+    written = []
+    favorites_written = []
+    try:
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("Recovery parent must be owned by the operator and private (0700)")
+        os.mkdir(destination.name, 0o700, dir_fd=parent)
+        created = True
+        directory = os.open(destination.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        if any(favorite_member(name) for name in members):
+            os.mkdir("favorites", 0o700, dir_fd=directory)
+            favorites = os.open("favorites", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+        for name, content in sorted(members.items()):
+            if favorite_member(name):
+                local_name = name.split("/", 1)[1]
+                private_write(favorites, local_name, content)
+                favorites_written.append(local_name)
+            else:
+                private_write(directory, name, content)
+                written.append(name)
+        if favorites is not None:
+            os.fsync(favorites)
+        receipt = {**report, "stagedOnly": True, "installed": False,
+                   "warning": "Recovered files contain plaintext sensitive data. Do not copy into a live installation.",
+                   "checksums": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(members.items())}}
+        # Marker written last. An interrupted directory without this receipt is not complete.
+        private_write(directory, "recovery-complete.json", (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode())
+        written.append("recovery-complete.json")
+        os.fsync(directory)
+        os.fsync(parent)
+        return receipt
+    except BaseException:
+        if favorites is not None:
+            for name in favorites_written:
+                os.unlink(name, dir_fd=favorites)
+        if directory is not None:
+            for name in written:
+                os.unlink(name, dir_fd=directory)
+            if favorites is not None:
+                os.rmdir("favorites", dir_fd=directory)
+        if created:
+            os.rmdir(destination.name, dir_fd=parent)
+        raise
+    finally:
+        if favorites is not None:
+            os.close(favorites)
+        if directory is not None:
+            os.close(directory)
+        os.close(parent)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export ASR config to a local mode-0600 archive. Treat as sensitive.")
     parser.add_argument("--source", type=Path, default=Path("/etc/allscan-reimagined"))
@@ -439,10 +551,20 @@ def main() -> int:
     group.add_argument("--preview", type=Path, help="Compare backup to local config without applying it")
     group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
     group.add_argument("--restore-display", type=Path, help="Apply confirmed display preferences only")
+    group.add_argument("--stage-recovery", type=Path, help="Recover encrypted backup to a new private offline directory")
+    parser.add_argument("--destination", type=Path, help="New offline recovery directory")
     parser.add_argument("--confirm", help="Confirmation from the display preview")
     parser.add_argument("--version")
+    parser.add_argument("--favorites-dir", type=Path, default=Path("/etc/allscan"))
+    parser.add_argument("--favorite", action="append", default=[], help="Explicit Favorites filename to include in encrypted export")
     parser.add_argument("--encrypted", action="store_true", help="Use authenticated encryption; prompt on terminal for passphrase")
     args = parser.parse_args()
+    if (args.stage_recovery is None) != (args.destination is None):
+        parser.error("--stage-recovery and --destination must be used together")
+    if args.stage_recovery is not None and not args.encrypted:
+        parser.error("Staged recovery requires --encrypted")
+    if args.favorite and (args.output is None or not args.encrypted):
+        parser.error("--favorite requires encrypted export")
     if args.confirm is not None and args.restore_display is None:
         parser.error("--confirm is only valid for --restore-display")
     try:
@@ -457,7 +579,9 @@ def main() -> int:
                         raise ValueError("Passphrases do not match")
                 except (getpass.GetPassWarning, EOFError):
                     raise ValueError("Encrypted backup requires a secure interactive terminal") from None
-        if args.preview_display is not None or args.restore_display is not None:
+        if args.stage_recovery is not None:
+            result = stage_recovery(args.stage_recovery, args.destination, password)
+        elif args.preview_display is not None or args.restore_display is not None:
             if args.version is None:
                 parser.error("Display restore requires --version")
             if args.restore_display is not None and args.confirm is None:
@@ -472,7 +596,7 @@ def main() -> int:
         else:
             if args.version is None:
                 parser.error("--output requires --version")
-            result = export(args.source, args.output, args.version, password)
+            result = export(args.source, args.output, args.version, password, args.favorites_dir, tuple(args.favorite))
     except (OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
         return 1

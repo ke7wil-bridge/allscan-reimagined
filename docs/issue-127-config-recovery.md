@@ -49,6 +49,31 @@ node layout:
 VERSION must be the actual installed version; the current preview does not
 independently verify it. The preview is not clearance to restore all settings.
 
+## Selected Favorites and offline recovery
+
+Encrypted exports can include explicitly selected canonical Favorites INI files
+from /etc/allscan, plus the existing favorites-user.json metadata if present.
+For example, append --favorite favorites.ini to the encrypted export command.
+Repeat --favorite for additional files. The full metadata file is preserved;
+unselected INI files are not included. No automatic discovery or modification
+of legacy Supermon sources is attempted. This does not replace #408's upgrade
+preservation work. The schema-2 archive is accepted only when authenticated
+and encrypted. Selection and size limits apply.
+
+For recovery to an offline, newly created directory inside an operator-owned
+private directory (0700), use:
+
+    python3 scripts/asr-config-export.py --encrypted --stage-recovery /private/path/backup.asrb --destination /private/path/new-recovery
+
+This recovers the validated bytes, including credentials, as private plaintext
+files (0600). Use trusted encrypted storage. It never overwrites an existing
+destination, installs services, or applies live settings. A recovery-complete.json
+receipt is written last; an interrupted directory lacking that receipt must
+not be considered complete. Compare the receipt's checksums before using the
+recovered files. Full live restoration and migration remain disabled.
+Snapshot rereads can detect concurrent Favorites changes but do not yet provide
+a single lock across all independent ASR and Favorites writers.
+
 ## Limited display recovery (development only)
 
 The same-version, same-node display recovery supports only headerTitle,
@@ -72,7 +97,8 @@ Recovery copies require an explicit retention policy.
 
 - Independent review and installed-system qualification of authenticated encrypted
   backups; consistent snapshots across all relevant writers and all files,
-  including selected Favorites (#408).
+  including selected Favorites (#408); offline recovery is implemented, but live
+  Favorites restoration and upgrade qualification are pending.
 - Full ownership-aware bridge recovery, transactional multi-file restore with
   interrupted-operation recovery, and actual local dependency and node checks.
 - Supported migration and user-reviewed mapping of node-specific settings.

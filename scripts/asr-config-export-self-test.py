@@ -73,6 +73,80 @@ with TemporaryDirectory() as tmp:
     proc = subprocess.run([sys.executable, str(Path(module.__file__)), "--inspect", str(encrypted), "--encrypted"],
                           input=password+b"\n", capture_output=True, start_new_session=True)
     assert proc.returncode != 0 and password not in proc.stdout+proc.stderr
+    favorites = root / "favorites"
+    favorites.mkdir()
+    (favorites / "favorites.ini").write_bytes(b"; custom order\nlabel[]=Custom\n")
+    (favorites / "favorites[2].ini").write_bytes(b"; another list\n")
+    (favorites / "favorites-user.json").write_text('{"version":1,"files":{}}')
+    (favorites / "favorites-other.ini").write_text("not selected")
+    complete = root / "selected.asrb"
+    selection = ("favorites.ini", "favorites[2].ini")
+    module.export(source, complete, "1.0.0-beta.8.4", password, favorites, selection)
+    report, _, data = module._read_backup(complete, password, include_members=True)
+    assert report["schema"] == 2 and report["encrypted"]
+    assert data["favorites/favorites.ini"] == (favorites / "favorites.ini").read_bytes()
+    assert data["favorites/favorites[2].ini"] == (favorites / "favorites[2].ini").read_bytes()
+    assert data["favorites/favorites-user.json"] == (favorites / "favorites-user.json").read_bytes()
+    assert "favorites/favorites-other.ini" not in data
+    recovery = root / "recovered"
+    receipt = module.stage_recovery(complete, recovery, password)
+    assert receipt["stagedOnly"] and not receipt["installed"]
+    assert recovery.stat().st_mode & 0o777 == 0o700
+    assert (recovery / "favorites").stat().st_mode & 0o777 == 0o700
+    for name, content in data.items():
+        assert (recovery / name).read_bytes() == content
+        assert (recovery / name).stat().st_mode & 0o777 == 0o600
+    assert json.loads((recovery / "recovery-complete.json").read_text()) == receipt
+    for dest, supplied in ((recovery, password), (root / "wrong-password", b"incorrect passphrase"), (root / "no-password", None)):
+        try:
+            module.stage_recovery(complete, dest, supplied)
+        except (ValueError, OSError):
+            pass
+        else:
+            raise AssertionError("Unsafe staged recovery accepted")
+    assert not (root / "wrong-password").exists()
+    assert not (root / "no-password").exists()
+    public_parent = root / "public"
+    public_parent.mkdir(mode=0o755)
+    try:
+        module.stage_recovery(complete, public_parent / "recovered", password)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Nonprivate parent accepted")
+    original_write = module.private_write
+    def fail_receipt(directory, name, content, *args):
+        if name == "recovery-complete.json":
+            raise OSError("simulated stage failure")
+        return original_write(directory, name, content, *args)
+    module.private_write = fail_receipt
+    try:
+        try:
+            module.stage_recovery(complete, root / "incomplete", password)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Injected staging failure ignored")
+    finally:
+        module.private_write = original_write
+    assert not (root / "incomplete").exists()
+    assert (source / "config.json").read_bytes() == data["config.json"]
+    assert (source / "secrets.json").read_bytes() == data["secrets.json"]
+    for names, supplied in ((selection, None), (("../favorites.ini",), password), (("favorites-missing.ini",), password), (("favorites.ini", "favorites.ini"), password)):
+        try:
+            module.export(source, root / "bad-favorites.asrb", "1.0.0-beta.8.4", supplied, favorites, names)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid Favorites selection accepted")
+        assert not (root / "bad-favorites.asrb").exists()
+    (favorites / "favorites-link.ini").symlink_to(favorites / "favorites.ini")
+    try:
+        module.export(source, root / "bad-favorites.asrb", "1.0.0-beta.8.4", password, favorites, ("favorites-link.ini",))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Favorites symlink accepted")
     with tarfile.open(archive) as stream:
         assert sorted(stream.getnames()) == ["config.json", "manifest.json", "secrets.json"]
         manifest = json.load(stream.extractfile("manifest.json"))
@@ -143,7 +217,7 @@ with TemporaryDirectory() as tmp:
         raise AssertionError("overwriting backup was allowed")
     except ValueError:
         pass
-    (source / "config.json").write_text('{"node":"641890","bridges":[{"id":"dmr","node":"1001"},{"id":"ysf","node":"1999"},{"id":"p25","node":"1999"}]}')
+    (source / "config.json").write_text('{"node":"641890","bridges":[{"id":"dmr","node":"1001"},{"id":"ysf","node":"1999","mode":"ysf","cardType":"ysf_net"},{"id":"p25","node":"1999","mode":"p25","cardType":"p25_net"}]}')
     comparison = root / "comparison.tar.gz"
     module.export(source, comparison, "1.0.0-beta.8.8")
     snapshot = (source / "config.json").read_bytes()
