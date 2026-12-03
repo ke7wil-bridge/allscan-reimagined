@@ -535,6 +535,15 @@ def assert_lifecycle_reapply_contract(reapply: Path, integrity: Path) -> None:
     assert "allscan-reimagined-bridge-lifecycle queue-deletion" in text
     assert "User=asterisk" in text and "Group=asterisk" in text
     assert "Wants=network-online.target allscan-reimagined-fixed-bridge-recovery.service" in text
+    # This is a oneshot service: preserve its private retry state after each
+    # successful invocation so the next timer tick honors the backoff.
+    unit = text.split("cat > /etc/systemd/system/allscan-reimagined-fixed-bridge-recovery.service <<EOF\n", 1)[1].split("\nEOF\n", 1)[0]
+    assert "Type=oneshot" in unit
+    assert "RuntimeDirectory=allscan-reimagined-fixed-bridge-recovery\n" in unit
+    assert "RuntimeDirectoryMode=0700\n" in unit
+    assert "RuntimeDirectoryPreserve=yes\n" in unit
+    assert unit.count("RuntimeDirectoryPreserve=") == 1
+    assert "StateDirectory=" not in unit  # runtime-only; no persistence across reboot
     assert "ReadWritePaths=/usr/share/asterisk/sounds/en/custom/allscan-reimagined" in text
     assert text.count("RuntimeDirectoryMode=2750") >= 2
     assert text.count("Group=$WEB_GROUP") >= 2
