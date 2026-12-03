@@ -271,7 +271,46 @@
   function openAdmin(kind){var dialog=document.getElementById('asrAdminDialog');var body=dialog.querySelector('[data-admin-modal-body]');document.getElementById('asrAdminDialogTitle').textContent=kind==='users'?'Users':kind==='config'?'Advanced Configuration':'Performance Stats';body.innerHTML='<p>Loading…</p>';openModal(dialog);if(kind==='users')request('settings-users').then(renderUsers).catch(function(error){body.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'});if(kind==='config')request('settings-config').then(renderConfig).catch(function(error){body.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'});if(kind==='performance'){body.innerHTML='<p data-performance-updated>Loading current node information…</p><div class="asr-performance-grid" data-performance-grid></div>';loadPerformance();performanceTimer=setInterval(loadPerformance,4000)}}
   function saveLanguage(){var category=shell.dataset.settingsCategory;var labels={appearance:'Save Appearance Settings',bridges:'Save All Bridge Changes',lookup:'Save Lookup & Map Settings',access:'Save Access Settings'};if(labels[category])form.querySelectorAll('input[type="submit"][name="Submit"]').forEach(function(button){button.value=labels[category]})}
   function loadReleaseStatus(){var target=document.querySelector('[data-release-status]');if(!target)return;fetch(base+'/asr-api.php?action=release-status',{credentials:'same-origin',cache:'no-store'}).then(function(response){return response.json().then(function(data){if(!response.ok)throw new Error();return data})}).then(function(data){target.textContent=data.updateAvailable?'Update available':data.checked?'Up to date':'Unable to check'}).catch(function(){target.textContent='Unable to check'})}
-  function dirtyState(){if(!form)return;var dirty=false;function tracksSettingsChange(event){return !(event.target&&event.target.closest&&event.target.closest('.asr-rollback-section'))}form.addEventListener('input',function(event){if(tracksSettingsChange(event)&&event.target.name&&!/^(ysfImportBridgeId)$/.test(event.target.name))dirty=true});form.addEventListener('change',function(event){if(tracksSettingsChange(event))dirty=true});form.addEventListener('submit',function(event){if(!event.defaultPrevented)dirty=false});form.addEventListener('asr:settings-discard-confirmed',function(){dirty=false});window.addEventListener('beforeunload',function(event){if(dirty){event.preventDefault();event.returnValue=''}})}
+  function dirtyState() {
+    if (!form || form.hidden) return
+    // The Settings Home contains an entire hidden, non-editable form.
+    // Do not let hidden category fields or background initialization warn.
+    // Compare the actual persistent controls, not whether a change event fired.
+    // Setup/login widgets and restored/cancelled edits must not dirty Settings.
+    // Stable control identities also survive moving a bridge editor into its modal.
+    var ids = new WeakMap(), nextId = 0
+    function id(element) {
+      if (!ids.has(element)) ids.set(element, ++nextId)
+      return ids.get(element)
+    }
+    function snapshot() {
+      var fields = Array.from(form.elements).filter(function(field) {
+        return field.name && /^(INPUT|SELECT|TEXTAREA)$/.test(field.tagName)
+          && !/^(submit|reset|button|image)$/.test(field.type)
+          && field.name !== 'ysfImportBridgeId'
+          && !field.closest('.asr-rollback-section, .asr-bridge-setup-panel, .asr-settings-section[hidden]')
+      }).map(function(field) {
+        var value = field.value
+        if (field.type === 'checkbox' || field.type === 'radio') value = [field.checked, field.checked ? value : '']
+        else if (field.type === 'file') value = Array.from(field.files || []).map(function(file) {
+          return [file.name, file.size, file.lastModified, file.type]
+        })
+        else if (field.multiple && field.tagName === 'SELECT') value = Array.from(field.selectedOptions).map(function(option) { return option.value })
+        var disabled = field.matches(':disabled')
+        return [id(field), field.name, disabled, disabled ? null : value]
+      }).sort(function(a,b) { return a[0] - b[0] })
+      var order = Array.from(form.querySelectorAll('.asr-bridge-settings-row')).filter(function(row) {
+        return !row.closest('.asr-settings-section[hidden]')
+      }).map(id)
+      return JSON.stringify([fields, order])
+    }
+    var saved = snapshot()
+    form.addEventListener('submit', function(event) { if (!event.defaultPrevented) saved = snapshot() })
+    form.addEventListener('asr:settings-discard-confirmed', function() { saved = snapshot() })
+    window.addEventListener('beforeunload', function(event) {
+      if (snapshot() !== saved) { event.preventDefault(); event.returnValue = '' }
+    })
+  }
 
   compactNavigation();flattenSections();document.querySelectorAll('.asr-bridge-settings-row').forEach(enhanceBridgeRow)
   var table=document.querySelector('.asr-bridge-settings-table');if(table&&window.MutationObserver)new MutationObserver(function(){table.querySelectorAll('.asr-bridge-settings-row').forEach(enhanceBridgeRow)}).observe(table,{childList:true})
