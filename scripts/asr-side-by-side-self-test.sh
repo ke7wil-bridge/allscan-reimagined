@@ -47,6 +47,8 @@ PY
 cp "$SCRIPT_DIR/asr-patch-html-nullability.py" "$MASTER_DIR/scripts/asr-patch-html-nullability.py"
 printf '%s\n' '$AllScanVersion = "v1.02"; // ASR compatibility' \
   > "$MASTER_DIR/compat/allscan-v1.02/include/common.php"
+printf '%s\n' '<?php function asrPrivateLoginEnabled() { return false; }' \
+  > "$MASTER_DIR/compat/allscan-v1.02/include/UserModel.php"
 printf '%s\n' '<?php // EchoLink compatibility sentinel' \
   > "$MASTER_DIR/compat/allscan-v1.02/astapi/asrEchoLink.php"
 
@@ -101,6 +103,22 @@ test ! -e "$ASR_WEB_DIR/public-status.json"
 test ! -e "$ASR_WEB_DIR/.public-status-talkers.json"
 test ! -e "$ASR_WEB_DIR/.example-public-status-talker-live.json"
 test -f "$ASR_WEB_DIR/include/public-status.json"
+
+# Reinstalling private-login support over an older model advances the account
+# revision once. Ordinary reapplies and integrity repair remain non-revoking.
+ACCOUNT_DB="$TEST_ROOT/etc/allscan/private-login-account.db"
+python3 - "$ACCOUNT_DB" <<'PY'
+import sqlite3
+import sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE user (user_id INTEGER PRIMARY KEY, auth_revision INTEGER NOT NULL)")
+    db.execute("INSERT INTO user VALUES (1,4)")
+PY
+printf '%s\n' '<?php // previous model without private login' > "$ASR_WEB_DIR/include/UserModel.php"
+ASR_MASTER_DIR="$MASTER_DIR" ASR_WEB_ROOT="$WEB_ROOT" STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" ASR_WEB_DIR="$ASR_WEB_DIR" ASR_PRIVATE_LOGIN_ACCOUNT_DB="$ACCOUNT_DB" ASR_INSTALL_LOCK_HELD=1 ASR_REAPPLY_WEB_ONLY=1 bash "$SCRIPT_DIR/asr-reapply.sh" >/dev/null
+[ "$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT auth_revision FROM user WHERE user_id=1").fetchone()[0])' "$ACCOUNT_DB")" = 5 ]
+ASR_MASTER_DIR="$MASTER_DIR" ASR_WEB_ROOT="$WEB_ROOT" STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" ASR_WEB_DIR="$ASR_WEB_DIR" ASR_PRIVATE_LOGIN_ACCOUNT_DB="$ACCOUNT_DB" ASR_INSTALL_LOCK_HELD=1 ASR_REAPPLY_WEB_ONLY=1 bash "$SCRIPT_DIR/asr-reapply.sh" >/dev/null
+[ "$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT auth_revision FROM user WHERE user_id=1").fetchone()[0])' "$ACCOUNT_DB")" = 5 ]
 
 # bridge-live.json is one canonical stock runtime file exposed to ASR by symlink.
 printf '%s\n' '{"updated":"fresh"}' > "$STOCK_ALLSCAN_DIR/bridge-live.json"

@@ -171,8 +171,23 @@ copy_stable_stock_tree() {
   done < <(find "$STOCK_ALLSCAN_DIR" -mindepth 1 -maxdepth 1 -print0)
 }
 
+revoke_private_login_transition() {
+  local db="${ASR_PRIVATE_LOGIN_ACCOUNT_DB:-/etc/allscan/allscan.db}"
+  [ -f "$db" ] || return 0
+  python3 - "$db" <<'PY'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1], timeout=3) as db:
+    columns = {row[1] for row in db.execute("PRAGMA table_info(user)")}
+    if "auth_revision" in columns:
+        db.execute("UPDATE user SET auth_revision=auth_revision+1")
+PY
+}
+
 stage_asr_web() {
   local stage previous="" stock_before stock_after backend_version compat_dir relative
+  local private_login_transition=0
   stage=$(mktemp -d "$WEB_ROOT/.asr-reapply.XXXXXX")
   trap 'rm -rf -- "$stage"' RETURN
   stock_before=$(tree_digest "$STOCK_ALLSCAN_DIR")
@@ -227,6 +242,11 @@ stage_asr_web() {
       [ "$relative" = "_tools/runSchedule.php" ] && compat_mode=755
       install -m "$compat_mode" "$source" "$stage/$relative"
     done < <(find "$compat_dir" -type f -print0)
+    if [ -f "$ASR_WEB_DIR/include/UserModel.php" ] \
+      && ! grep -q 'function asrPrivateLoginEnabled' "$ASR_WEB_DIR/include/UserModel.php" \
+      && grep -q 'function asrPrivateLoginEnabled' "$compat_dir/include/UserModel.php"; then
+      private_login_transition=1
+    fi
   else
     echo "No exact ASR compatibility layer exists for AllScan ${backend_version:-unknown}; keeping the current /asr tree." >&2
     return 1
@@ -252,6 +272,12 @@ stage_asr_web() {
     return 1
   fi
   stage=""
+  if [ "$private_login_transition" -eq 1 ] && ! revoke_private_login_transition; then
+    rm -rf -- "$ASR_WEB_DIR"
+    [ -n "$previous" ] && mv "$previous" "$ASR_WEB_DIR"
+    echo "Could not revoke private sessions while activating private-login support." >&2
+    return 1
+  fi
   [ -n "$previous" ] && rm -rf -- "$previous"
   trap - RETURN
 }

@@ -47,7 +47,13 @@ jobs:
           cache: pnpm
 
       - name: Install Linux test dependencies
-        run: sudo apt-get update && sudo apt-get install -y php-cli
+        run: sudo apt-get update && sudo apt-get install -y php-cli php-sqlite3
+
+      - name: Verify private login session lifecycle
+        run: |
+          for model in compat/allscan-*/include/UserModel.php; do
+            php scripts/asr-private-login-self-test.php "$model" || exit 1
+          done
 
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
