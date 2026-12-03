@@ -14,6 +14,7 @@ import re
 import secrets
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 BASE = "/var/lib/allscan-reimagined/bridge-setup/native-install-journal"
@@ -173,19 +174,33 @@ def pending(root=Path("/")):
 
 
 class Systemd:
-    def __init__(self, runner=subprocess.run):
+    def __init__(self, runner=subprocess.run, sleeper=time.sleep):
         self.runner = runner
+        self.sleeper = sleeper
 
     def state(self, service, *, recovery=False):
-        r = self.runner(["systemctl","show","--property=LoadState","--property=ActiveState",
-                         "--property=UnitFileState",service], capture_output=True,text=True,timeout=60)
-        values = dict(line.split("=",1) for line in r.stdout.splitlines() if "=" in line)
-        if values.get("LoadState") == "not-found" and values.get("ActiveState") == "inactive":
-            return ["not-found","inactive",""]
-        state = [values.get(k) for k in ("LoadState","ActiveState","UnitFileState")]
-        if r.returncode or state[0] != "loaded" or state[1] not in (("active","inactive","failed") if recovery else ("active","inactive")) or state[2] not in ("enabled","disabled","static","indirect","generated"):
-            raise JournalError("Service is not in a stable recoverable state")
-        return state
+        # A killed installer can leave a systemd job running independently.
+        # Wait only during recovery, and bound the wait; preview still rejects
+        # unstable services. No service is modified by this inspection.
+        attempts=21 if recovery else 1
+        for attempt in range(attempts):
+            r = self.runner(["systemctl","show","--property=LoadState","--property=ActiveState",
+                             "--property=UnitFileState",service], capture_output=True,text=True,timeout=10)
+            values = dict(line.split("=",1) for line in r.stdout.splitlines() if "=" in line)
+            state = [values.get(k) for k in ("LoadState","ActiveState","UnitFileState")]
+            if state[:2]==["not-found","inactive"]:
+                return ["not-found","inactive",""]
+            if (recovery and not r.returncode and state[0]=="loaded"
+                    and state[1] in ("activating","deactivating","reloading")
+                    and attempt+1<attempts):
+                self.sleeper(0.5)
+                continue
+            if (r.returncode or state[0]!="loaded"
+                    or state[1] not in (("active","inactive","failed") if recovery else ("active","inactive"))
+                    or state[2] not in ("enabled","disabled","static","indirect","generated")):
+                raise JournalError("Service is not in a stable recoverable state")
+            return state
+        raise JournalError("Service did not reach a recoverable state")
 
     def call(self, verb, service=None):
         args = ["systemctl",verb] + ([service] if service else [])
@@ -197,7 +212,9 @@ class Systemd:
 def ensure_root(root):
     if not root.is_absolute() or root.resolve() != root or not root.is_dir():
         raise JournalError("Invalid recovery root")
-    if root == Path("/") and (os.geteuid() != 0 or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")):
+    if root == Path("/") and (os.geteuid() != 0 or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")
+            or Path("/etc/allscan-reimagined/container-provisioning.json").exists()
+            or Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()):
         raise JournalError("Native recovery requires a native root administrator")
 
 
@@ -533,6 +550,10 @@ class Journal:
                     raise JournalError("Recovery backup hash mismatch")
         services=self.record["services"]
         touched=self.record["touched"]
+        # Settle all touched units before making any recovery mutation.
+        # If even one is not safely inspectable, leave the journal pending.
+        for service in touched+([RADIO] if self.record["radio"] else []):
+            self.systemd.state(service,recovery=True)
         for service in reversed(touched):
             state=self.systemd.state(service,recovery=True)
             if state[1]=="active":
@@ -558,8 +579,12 @@ class Journal:
                 prior=services[RADIO]
                 if prior[1]=="active":
                     self.systemd.call("restart",RADIO)
-                elif self.systemd.state(RADIO)[1]=="active":
-                    self.systemd.call("stop",RADIO)
+                else:
+                    radio_state=self.systemd.state(RADIO,recovery=True)[1]
+                    if radio_state=="active":
+                        self.systemd.call("stop",RADIO)
+                    elif radio_state=="failed":
+                        self.systemd.call("reset-failed",RADIO)
             for service in touched:
                 prior=services[service]
                 if prior[2]=="enabled" and self.systemd.state(service)[2]!="enabled":

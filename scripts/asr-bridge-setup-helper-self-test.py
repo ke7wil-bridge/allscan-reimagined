@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 from dataclasses import asdict
@@ -24,6 +25,45 @@ def load(name: str, filename: str):
 def main() -> None:
     core = load("setup_core_test", "asr-bridge-setup-core.py")
     helper = load("setup_helper_test", "asr-bridge-setup-helper.py")
+    # Native setup/recovery locks must not follow a symlink or a hardlink,
+    # and cannot be group/world writable.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp); lock=root/"setup.lock"
+        with helper.setup_lock(lock,expected_uid=os.getuid()):
+            assert lock.stat().st_mode & 0o777 == 0o600
+        alternate=root/"alternate"
+        os.link(lock,alternate)
+        for candidate in (lock,):
+            try:
+                with helper.setup_lock(candidate,expected_uid=os.getuid()):
+                    raise AssertionError("Hardlinked lock accepted")
+            except helper.HelperError:
+                pass
+        alternate.unlink()
+        lock.chmod(0o666)
+        try:
+            with helper.setup_lock(lock,expected_uid=os.getuid()):
+                raise AssertionError("Writable lock accepted")
+        except helper.HelperError:
+            pass
+        lock.chmod(0o600)
+        alternate.symlink_to(lock)
+        try:
+            with helper.setup_lock(alternate,expected_uid=os.getuid()):
+                raise AssertionError("Symlink lock accepted")
+        except OSError:
+            pass
+        with helper.setup_lock(lock,expected_uid=os.getuid()):
+            pass
+    # The host adapter profile is sufficient to reject native recovery even
+    # when a privileged direct invocation does not inherit the broker env.
+    with patch.dict(os.environ,{},clear=True),patch.object(Path,"exists",return_value=False):
+        assert not helper.container_recovery_context()
+        with patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":"fixture"}):
+            assert helper.container_recovery_context()
+    for marker in ("/etc/allscan-reimagined/container-provisioning.json","/.dockerenv","/run/.containerenv"):
+        with patch.dict(os.environ,{},clear=True),patch.object(Path,"exists",lambda path:str(path)==marker):
+            assert helper.container_recovery_context()
     facts = core.HostFacts("asl3", "/etc/asterisk", "/etc/asterisk/rpt.conf",
                            (641890, 1001), True, False, False, "test")
     plan = core.make_plan(

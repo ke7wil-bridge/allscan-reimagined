@@ -776,6 +776,16 @@ echo "PASS";
     except ValueError:
         pass
     guard.MIGRATION_QUIESCE_STATE.unlink()
+    for write in (False,True):
+        try:
+            with module.native_recovery_guard(target,write=write,lock_path=locks,guard=guard,
+                    expected_uid=os.getuid(),journal_check=lambda:True):
+                raise AssertionError("Pending native installation ignored")
+        except ValueError as error:
+            assert "administrator recovery required" in str(error)
+        with module.native_recovery_guard(target,write=write,lock_path=locks,guard=guard,
+                expected_uid=os.getuid(),journal_check=lambda:False):
+            pass
     lock_file=locks/guard.WRITER_LOCKS[-1]
     lock_file.unlink()
     lock_file.symlink_to(guard.RECOVERY_LOCK)

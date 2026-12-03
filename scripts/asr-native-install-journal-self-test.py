@@ -369,3 +369,48 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(lambda:journal.Journal.prepare(root,"ysf","ysf_net",outputs,units,systemd=service,net=True))
     check(not journal.pending(root))
 print("Inactive Net: shared-radio rewrite rejected before journaling; service gate verified before commit")
+
+# A live service manager may still be completing a job after the installer
+# has disappeared. Only recovery may wait for these bounded transitions.
+from subprocess import CompletedProcess
+for transition in ("activating","deactivating","reloading"):
+    calls=[]; sleeps=[]
+    def query(argv,**kwargs):
+        calls.append(argv)
+        active=transition if len(calls)<3 else "inactive"
+        return CompletedProcess(argv,0,f"LoadState=loaded\nActiveState={active}\nUnitFileState=disabled\n","")
+    adapter=journal.Systemd(query,sleeper=sleeps.append)
+    reject(lambda:adapter.state("beacon-link.service"))
+    calls.clear()
+    check(adapter.state("beacon-link.service",recovery=True)==["loaded","inactive","disabled"])
+    check(len(calls)==3 and sleeps==[0.5,0.5])
+    check(all(argv[:2]==["systemctl","show"] for argv in calls))
+calls=[];sleeps=[]
+def stalled(argv,**kwargs):
+    calls.append(argv)
+    return CompletedProcess(argv,0,"LoadState=loaded\nActiveState=activating\nUnitFileState=disabled\n","")
+reject(lambda:journal.Systemd(stalled,sleeper=sleeps.append).state("beacon-link.service",recovery=True))
+check(len(calls)==21 and len(sleeps)==20)
+
+# An unavailable touched service must prevent rollback before any other
+# service or file is modified; subsequent recovery remains available.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp);initialize(root)
+    adapter=Services()
+    j=journal.Journal.prepare(root,"beacon","beacon",{CONFIG:(b"new",0o640,uid,gid)},
+        ("beacon-link.service","allscan-reimagined-standard-bridge-status.service"),systemd=adapter)
+    j.write(CONFIG,b"new")
+    j.touch(("beacon-link.service","allscan-reimagined-standard-bridge-status.service"),radio=True)
+    adapter.states["beacon-link.service"]=["loaded","active","enabled"]
+    original_state=adapter.state
+    def blocked(name,**kwargs):
+        if name==journal.RADIO:
+            raise journal.JournalError("Fixture service is unavailable")
+        return original_state(name,**kwargs)
+    adapter.state=blocked
+    reject(lambda:journal.Journal.open(root,adapter).recover())
+    check(not adapter.calls and journal.pending(root) and (root/CONFIG.lstrip("/")).read_bytes()==b"new")
+    adapter.state=original_state
+    journal.Journal.open(root,adapter).recover()
+    check(not journal.pending(root))
+print("Native recovery: bounded systemd transitions, preview rejection, stalled-unit refusal and complete service preflight PASS")

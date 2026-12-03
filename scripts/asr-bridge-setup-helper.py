@@ -87,6 +87,29 @@ def require_root() -> None:
         raise HelperError("bridge setup changes require root")
 
 
+@contextmanager
+def setup_lock(path=None, *, expected_uid=0):
+    """Use the existing operation lock without following replaceable files."""
+    path=path or LOCK_PATH
+    fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        info=os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=expected_uid
+                or info.st_nlink!=1 or info.st_mode & 0o022):
+            raise HelperError("Bridge setup operation lock is unsafe")
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def container_recovery_context():
+    """Native journals must never be used by a container or its host adapter."""
+    return (bool(os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"))
+            or Path("/etc/allscan-reimagined/container-provisioning.json").exists()
+            or Path("/.dockerenv").exists() or Path("/run/.containerenv").exists())
+
+
 def secure_parent(path: Path, mode: int) -> None:
     path.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
@@ -1082,15 +1105,14 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.native_recovery and (args.command not in {"beacon-install","dmr-install","ysf-install","p25-install","nxdn-install","m17-install","net-bridge-install"} or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")):
+        if args.native_recovery and (args.command not in {"beacon-install","dmr-install","ysf-install","p25-install","nxdn-install","m17-install","net-bridge-install"} or container_recovery_context()):
             raise HelperError("Unsupported native recovery installation command")
         if args.command == "recover-native-install":
             require_root()
-            if args.native_recovery or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+            if args.native_recovery or container_recovery_context():
                 raise HelperError("Native recovery requires a native root administrator")
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with LOCK_PATH.open("a+") as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            with setup_lock():
                 print(json.dumps(recover_native_install()))
                 return 0
         payload = read_request()
@@ -1105,16 +1127,15 @@ def main() -> int:
         else:
             require_root()
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with LOCK_PATH.open("a+") as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-                if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+            with setup_lock():
+                if not container_recovery_context():
                     journal_module = load_module("asr_native_setup_journal", HERE / "asr-native-install-journal.py")
                     if journal_module.pending():
                         raise HelperError("Unfinished native bridge installation; administrator recovery required")
                 if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
                     raise HelperError("unfinished isolated Zello retirement; administrator recovery required")
                 if args.command == "prepare-native-runtime":
-                    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE") or set(payload)!={"mode"} or payload["mode"] not in {"dmr","ysf","p25","nxdn"}:
+                    if container_recovery_context() or set(payload)!={"mode"} or payload["mode"] not in {"dmr","ysf","p25","nxdn"}:
                         raise HelperError("Unsupported native prerequisite request")
                     source=load_module("asr_native_recovery_source",DIGITAL_SOURCE_PATH)
                     prepare_digital_stage(source,payload["mode"])

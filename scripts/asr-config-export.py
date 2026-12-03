@@ -649,13 +649,18 @@ def require_native_host():
 
 
 @contextmanager
-def native_recovery_guard(target: Path, *, write=False, lock_path=Path("/run/lock"), guard=None, expected_uid=0):
+def native_recovery_guard(target: Path, *, write=False, lock_path=Path("/run/lock"), guard=None, expected_uid=0, journal_check=None):
     """Coordinate with the existing native provisioning and recovery locks.
 
     Inspection may initialize the existing empty operation lock files,
     just like manual bridge control. It never writes configuration or
     restarts services. All lock acquisition is non-blocking.
     """
+    if journal_check is None:
+        # Injected guard instances belong to disposable test trees, not the
+        # host's actual native configuration and operation locks.
+        journal_check = (lambda: load_local_helper("_asr_native_recovery_journal",
+                         "asr-native-install-journal.py").pending()) if guard is None else lambda: False
     guard = guard or load_recovery_guard()
     locks = []
     directory = None
@@ -682,6 +687,8 @@ def native_recovery_guard(target: Path, *, write=False, lock_path=Path("/run/loc
         fcntl.flock(directory, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         if guard.MIGRATION_QUIESCE_STATE.exists() or guard.MIGRATION_QUIESCE_STATE.is_symlink():
             raise ValueError("Another bridge migration is pending")
+        if journal_check():
+            raise ValueError("Unfinished native bridge installation; administrator recovery required")
         yield directory
     finally:
         if directory is not None:
@@ -1104,6 +1111,8 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
                             version: str | None=None, host_check=True) -> dict:
     if host_check:
         require_native_host()
+        if load_local_helper("_asr_native_recovery_journal","asr-native-install-journal.py").pending():
+            raise ValueError("Unfinished native bridge installation; administrator recovery required")
     version = version or installed_version(Path(__file__).resolve().parent.parent)
     report, source = _read_backup(archive,password)
     if (not report["encrypted"] or report["asrVersion"] != version
