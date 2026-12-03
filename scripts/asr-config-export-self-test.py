@@ -653,12 +653,15 @@ echo "PASS";
     # Full prepared-tree transaction, including interruption and recovery.
     source_config = {"node":"55551","callsign":"N0TEST","headerTitle":"Saved",
                      "requireLogin":False,"lowPowerMode":True,"maintainFriendlyNames":True,
+                     "announceStartupBridgeSummary":True,"announceNoConnectedBridges":True,
                      "bridges":[{"id":"dmr","mode":"dmr","node":"1001","title":"Saved bridge",
+                                 "fixedBridgeRecovery":False,
                                  "clientSource":"http_api","clientUrl":"https://example.invalid/api",
                                  "clientUsername":"fixture"}]}
     target_config = json.loads(json.dumps(source_config))
     target_config.update(headerTitle="Current", requireLogin=True, lowPowerMode=False)
     target_config["bridges"][0]["title"] = "Current bridge"
+    target_config["bridges"][0].update(fixedBridgeRecovery=True, manualDisconnect=True)
     for where, config, secret in ((source, source_config, "SYNTHETIC-SAVED"),
                                   (target, target_config, "SYNTHETIC-LOCAL")):
         (where / "config.json").write_bytes(module.json_bytes(config))
@@ -739,6 +742,10 @@ echo "PASS";
     restored = json.loads((prepared / "config.json").read_bytes())
     assert restored["headerTitle"] == "Saved" and restored["requireLogin"] is True
     assert restored["bridges"][0]["title"] == "Saved bridge"
+    assert restored["announceStartupBridgeSummary"] is True
+    assert restored["announceNoConnectedBridges"] is True
+    assert restored["bridges"][0]["fixedBridgeRecovery"] is False
+    assert "manualDisconnect" not in restored["bridges"][0]
     assert json.loads((prepared / "secrets.json").read_bytes())["qrz"]["password"] == "SYNTHETIC-SAVED"
     assert (prepared / "favorites/favorites.ini").read_text() == "saved fixture favorites"
     assert (prepared / "favorites/favorites-other.ini").read_text() == "preserve unrelated"
@@ -855,6 +862,8 @@ echo "PASS";
             assert current["node"]=="55552" and current["callsign"]=="N1TEST" and current["headerTitle"]=="Target heading"
             assert current["bridges"][0]["node"]=="1002" and current["bridges"][0]["clientUrl"]=="https://example.invalid/target"
             assert current["bridges"][0]["title"]=="Saved bridge" and native_secret.read_bytes()==secret_original
+            assert current["bridges"][0]["fixedBridgeRecovery"] is False
+            assert "manualDisconnect" not in current["bridges"][0]
     finally:
         os.close(fd)
     # Migrate onto a separately staged target with different node assignments.
@@ -880,6 +889,8 @@ echo "PASS";
     assert moved["node"] == "55552" and moved["callsign"] == "N1TEST" and moved["headerTitle"] == "Target identity"
     assert moved["bridges"][0]["node"] == "1002" and moved["bridges"][0]["clientUrl"] == "https://example.invalid/other"
     assert moved["bridges"][0]["title"] == "Saved bridge"
+    assert moved["bridges"][0]["fixedBridgeRecovery"] is False
+    assert "manualDisconnect" not in moved["bridges"][0]
     assert json.loads((migration_tree / "secrets.json").read_bytes())["qrz"]["password"] == "SYNTHETIC-LOCAL"
     # An edited prepared tree is no longer eligible without a fresh receipt.
     (migration_tree / "config.json").write_bytes(module.json_bytes(dict(moved,headerTitle="edited")))
@@ -889,6 +900,49 @@ echo "PASS";
         pass
     else:
         raise AssertionError("Receipt mismatch accepted")
+    # Live runtime orchestration is exercised against a disposable native-style
+    # tree and a supported-helper fixture. No host service is touched.
+    runtime_target = root / "runtime-target"
+    runtime_target.mkdir(mode=0o700)
+    runtime_config = {"node":"55551","callsign":"N0TEST","bridges":[]}
+    (runtime_target / "config.json").write_bytes(module.json_bytes(runtime_config))
+    setup = root / "runtime-setup.json"
+    setup_payload = {"schema":1,"operation":{"kind":"standard","bridgeId":"dmr","payload":{
+        "bridgeId":"dmr","callsign":"N0TEST","digitalId":1234567,"destination":9999,
+        "host":"fixture.invalid","port":62031,"bridgeNode":1001,
+        "tgifPassword":"SYNTHETIC-AUTHORIZED-KEY"}}}
+    setup.write_bytes(module.json_bytes(setup_payload)); setup.chmod(0o600)
+    helper = root / "setup-helper-fixture.py"
+    helper.write_text("""#!/usr/bin/python3
+import hashlib,json,sys
+from pathlib import Path
+target=Path(%r)
+payload=json.load(sys.stdin.buffer)
+digest=hashlib.sha256(b\"fixture-plan\").hexdigest()
+if sys.argv[1].endswith(\"-plan\"):
+ print(json.dumps({\"digest\":digest,\"bridgeNode\":1001}))
+else:
+ assert payload[\"planDigest\"]==digest
+ config=json.loads(target.read_text())
+ config[\"bridges\"].append({\"id\":\"dmr\",\"mode\":\"dmr\",\"node\":\"1001\",\"cardType\":\"standard\"})
+ target.write_text(json.dumps(config)+\"\\n\")
+ print(json.dumps({\"ok\":True,\"backup\":\"/fixture/private-backup\",\"provisioningVerified\":True}))
+""" % str(runtime_target / "config.json")); helper.chmod(0o700)
+    preview = module.native_runtime_recovery(from_archive,password,setup,helper=helper,
+        expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+    assert preview["credentialsSupplied"] and preview["runtimeKind"] == "dmr"
+    assert "SYNTHETIC" not in json.dumps(preview)
+    try:
+        module.native_runtime_recovery(from_archive,password,setup,"0"*64,helper=helper,
+            expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Stale live runtime recovery confirmation accepted")
+    installed = module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],helper=helper,
+        expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+    assert installed["installed"] and installed["provisioningVerified"]
+    assert json.loads((runtime_target / "config.json").read_text())["bridges"][0]["id"] == "dmr"
     (source / "secrets.json").unlink()
     (source / "secrets.json").symlink_to(source / "config.json")
     try:

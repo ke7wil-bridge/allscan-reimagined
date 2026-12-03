@@ -154,8 +154,9 @@ archive contents, destination inode and observed readiness evidence. The
 operator must keep the archive passphrase: the pre-image safety backup is
 encrypted using it and written before the single atomic config replacement.
 
-The live portable operation restores only the portable config fields and
-bridge display labels/order. It intentionally preserves target-specific
+The live portable operation restores portable config fields, notification
+preferences, bridge display labels/order, Standard Bridge Auto Connect holds,
+and the user-controlled fixed-bridge watchdog preference. It preserves target-specific
 bridge runtime settings, node assignments, endpoints and credentials.
 Other archive members are reported as omitted. No Asterisk configuration,
 service unit or external credential is installed, and no service restart is
@@ -163,7 +164,8 @@ issued. A native destination without provable ownership (including legacy,
 externally managed or unsupported unified doorway layouts) is refused.
 The offline prepared-tree workflow remains available. Protocol dependency
 verification, real audio qualification, native/container installed-system
-acceptance, and automatic provisioning of missing bridges are still open.
+acceptance and bidirectional audio qualification are still open. Missing
+runtimes can now be provisioned one at a time through supported installers.
 
 ### Missing Standard Bridge preflight
 
@@ -185,11 +187,34 @@ node, endpoint allocation and local configuration. Existing cards and
 unresolved lifecycle records are refused. The output is a redacted proposal
 with the planner digest, not installation authorization.
 
-Use the normal supported setup wizard to install each reviewed bridge,
-supplying fresh authorized credentials as needed. Re-preview after every
-installation because destination state and allocated resources change.
-Unified Net Bridge, Beacon and external Zello require their own setup
-workflows. The preflight also refuses orphaned installation records, dedicated runtime
+The root operator can route one reviewed missing runtime through the existing
+supported privileged installer. Put exactly one operation and its
+destination-specific settings in a root-owned mode-0600 JSON file, including
+fresh authorized credentials where the installer requires them:
+
+    python3 /opt/allscan-reimagined/current/scripts/asr-config-export.py --encrypted --preview-native-runtime-recovery /private/source.asrb --runtime-setup-input /private/runtime.json
+    python3 /opt/allscan-reimagined/current/scripts/asr-config-export.py --encrypted --apply-native-runtime-recovery /private/source.asrb --runtime-setup-input /private/runtime.json --confirm DIGEST
+
+The operation schema is `{"schema":1,"operation":{"kind":KIND,
+"bridgeId":ID,"payload":SETUP_PAYLOAD}}`. KIND is `standard`, `net`,
+`beacon`, or `zello`; payload is the existing setup helper's reviewed request.
+Standard Bridges are matched to the encrypted backup by stable ID and mode.
+Unified Net Bridge requests install one missing backed-up mode per confirmed
+operation, preventing one request from partially installing several modes. Beacon and
+Zello are accepted only when their backed-up bridge is missing. Source
+credentials, service files, endpoints, ownership records and Asterisk files
+are never replayed. The destination planner checks nodes, ports, dependencies
+and conflicts, and its digest is included in the password-authenticated
+confirmation. Apply invokes one existing supported installation transaction,
+then verifies the expected bridge mapping. P25/NXDN broker credentials are
+generated locally; DMR, Beacon and Zello require fresh authorized credentials
+or an already enrolled destination runtime as applicable. Errors are redacted;
+review the private bridge-setup audit log for details.
+
+Use the normal supported setup wizard instead when the input cannot be safely
+constructed. Re-preview after every installation because destination state and
+allocated resources change. The preflight and live path refuse orphaned
+installation records, dedicated runtime
 directories and DMR credential entries instead of adopting them. Its confirmation
 binds the source configuration, destination identity and exact setup plan.
 
@@ -203,8 +228,8 @@ removes only empty newly created directories inside the dedicated bridge root.
 These local installer safety copies are root-private plaintext; protect them
 and apply an explicit retention policy. Abrupt process loss recovery, production
 runtime provenance for legacy installers, real dependency and service checks,
-and bidirectional live audio remain unqualified. Automatic live provisioning
-is intentionally not exposed by this preview.
+and bidirectional live audio remain unqualified. A successful live installer
+health check is provisioning evidence, not bidirectional audio acceptance.
 
 ## Prepared-tree restore and migration execution
 
@@ -276,7 +301,10 @@ Recovery copies require an explicit retention policy.
 - Single coherent snapshot across all independent configuration and Favorites
   writers; the current double-read and directory lock cover cooperating writers
   and detect observed changes but cannot prove universal consistency.
-- Full live ownership-aware restoration and migration of protocol runtimes (native portable settings apply is implemented, not full runtime recovery).
+- Full live ownership-aware restoration and migration of existing protocol
+  runtimes remains open. Missing Standard, Unified Net, Beacon and authorized
+  Zello runtimes can be provisioned one at a time through supported installers,
+  but existing runtime mutation and bidirectional audio acceptance are separate gates.
   Existing archives do not contain all separately managed runtime credentials,
   ownership manifests, custom assets, upstream scheduling/account data or
   external service state. Do not install those records by copying raw JSON or

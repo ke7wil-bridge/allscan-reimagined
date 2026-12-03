@@ -883,6 +883,185 @@ def native_missing_standard_plan(archive,password,identity,input_path):
         return missing_standard_plan(archive,password,version,identity,inputs)
 
 
+RUNTIME_RECOVERY_COMMANDS = {
+    "dmr": "dmr", "ysf": "ysf", "p25": "p25", "nxdn": "nxdn", "m17": "m17",
+    "beacon": "beacon", "zello": "zello",
+}
+NET_RUNTIME_IDS = {
+    "dmr":"dmr_tgif_net", "ysf":"ysf_net", "p25":"p25_net",
+    "nxdn":"nxdn_net", "m17":"m17_net",
+}
+SETUP_HELPER = Path("/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py")
+
+
+def read_private_setup(path: Path, expected_uid=0) -> tuple[dict, bytes]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != expected_uid
+                or info.st_mode & 0o077 or info.st_size > 256 * 1024):
+            raise ValueError("Runtime setup input must be a private operator-owned regular JSON file")
+        raw = stream.read(256 * 1024 + 1)
+        if len(raw) != info.st_size:
+            raise ValueError("Runtime setup input changed during read")
+    return strict_object(raw), raw
+
+
+def invoke_setup_helper(command: str, payload: dict, helper=SETUP_HELPER) -> dict:
+    if not re.fullmatch(r"(?:dmr|ysf|p25|nxdn|m17|beacon|zello|net-bridge)-(?:plan|install)", command):
+        raise ValueError("Unsupported runtime recovery operation")
+    try:
+        result = subprocess.run(
+            [str(helper), command], input=json_bytes(payload), capture_output=True,
+            timeout=900 if command.endswith("-install") else 60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("Supported bridge setup helper was unavailable") from exc
+    try:
+        response = json.loads((result.stdout if result.returncode == 0 else result.stderr).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError("Supported bridge setup helper returned an invalid response") from None
+    if result.returncode or not isinstance(response,dict) or response.get("ok") is False:
+        # Helper failures may contain destination account data. Keep this
+        # credential boundary deliberately generic.
+        raise ValueError("Supported bridge setup operation failed; review its private audit log")
+    return response
+
+
+def runtime_recovery_operation(source: dict, current: dict, request: dict) -> tuple[str,str,dict,list[dict]]:
+    if set(request) != {"schema","operation"} or request.get("schema") != 1 or not isinstance(request["operation"],dict):
+        raise ValueError("Unsupported runtime recovery request schema")
+    operation = request["operation"]
+    if set(operation) != {"kind","bridgeId","payload"} or not isinstance(operation["payload"],dict):
+        raise ValueError("Runtime recovery operation is invalid")
+    kind, identity, payload = operation["kind"], operation["bridgeId"], dict(operation["payload"])
+    if kind not in {"standard","net","beacon","zello"} or not isinstance(identity,str):
+        raise ValueError("Runtime recovery kind is unsupported")
+    incoming, existing = migration_rows(source), migration_rows(current)
+    expected = []
+    if kind == "standard":
+        row = incoming.get(identity)
+        if row is None or row["role"] != "standard" or row["mode"] not in {"dmr","ysf","p25","nxdn","m17"}:
+            raise ValueError("Requested Standard Bridge is not present in the backup")
+        if identity in existing:
+            raise ValueError("Requested bridge is already provisioned")
+        if payload.get("bridgeId") != identity or payload.get("bridgeRole","standard") != "standard":
+            raise ValueError("Runtime payload identity does not match the backup")
+        command = RUNTIME_RECOVERY_COMMANDS[row["mode"]]
+        expected = [{"bridgeId":identity,"mode":row["mode"],"role":"standard"}]
+    elif kind == "net":
+        if (identity != "net_bridge" or not isinstance(payload.get("modes"),dict)
+                or len(payload["modes"]) != 1):
+            raise ValueError("Unified Net Bridge recovery request is incomplete")
+        modes = set(payload["modes"])
+        if modes - set(NET_RUNTIME_IDS):
+            raise ValueError("Unified Net Bridge mode is unsupported")
+        for mode in sorted(modes):
+            bridge_id = NET_RUNTIME_IDS[mode]
+            row = incoming.get(bridge_id)
+            if row != {"mode":mode,"role":"net","node":1999} or bridge_id in existing:
+                raise ValueError("Unified Net Bridge request does not match a missing backup runtime")
+            expected.append({"bridgeId":bridge_id,"mode":mode,"role":"net"})
+        command = "net-bridge"
+    else:
+        row = incoming.get(identity)
+        if row is None or row["mode"] != kind or row["role"] != "standard" or identity in existing:
+            raise ValueError("Requested runtime does not match a missing backup bridge")
+        if payload.get("bridgeId",identity) != identity:
+            raise ValueError("Runtime payload identity does not match the backup")
+        command = kind
+        expected = [{"bridgeId":identity,"mode":kind,"role":"standard"}]
+    callsign = current.get("callsign")
+    if "callsign" in payload and payload["callsign"] != callsign:
+        raise ValueError("Runtime recovery must use the destination callsign")
+    return command, identity, payload, expected
+
+
+def runtime_credentials(command: str, payload: dict, plan: dict) -> tuple[list[str],list[str]]:
+    required, supplied = [], []
+    if command == "dmr":
+        required = ["authorized TGIF hotspot key or static token"]
+        if payload.get("tgifPassword") or payload.get("tgifStaticToken"):
+            supplied = list(required)
+    elif command == "net-bridge" and "dmr" in payload.get("modes",{}):
+        required = ["authorized TGIF hotspot key or static token"]
+        dmr = payload["modes"]["dmr"]
+        if dmr.get("tgifPassword") or dmr.get("tgifStaticToken"):
+            supplied = list(required)
+    elif command == "beacon":
+        required = ["authorized Beacon link key or enrolled destination runtime"]
+        if payload.get("linkKey") or plan.get("runtimePresent") is True:
+            supplied = list(required)
+    elif command == "zello":
+        required = ["authorized Zello password", "authorized Zello private key"]
+        if payload.get("password"):
+            supplied.append(required[0])
+        if payload.get("privateKey"):
+            supplied.append(required[1])
+    # P25/NXDN broker credentials are generated locally by the supported
+    # installer and never transplanted from the source server.
+    return required, supplied
+
+
+def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
+                            confirmation: str | None=None, *, helper=SETUP_HELPER,
+                            expected_uid=0, target: Path | None=None,
+                            version: str | None=None, host_check=True) -> dict:
+    if host_check:
+        require_native_host()
+    version = version or installed_version(Path(__file__).resolve().parent.parent)
+    report, source = _read_backup(archive,password)
+    if (not report["encrypted"] or report["asrVersion"] != version
+            or not report["architectureMatches"] or not report["systemMatches"]
+            or report["distributionMatches"] is not True):
+        raise ValueError("Live runtime recovery requires a matching encrypted backup and operating system")
+    request, raw_request = read_private_setup(setup_input,expected_uid)
+    target = target or load_lifecycle().CONFIG_PATH.parent
+    fd = os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        original = read_config_file(fd,"config.json")
+        if original is None:
+            raise ValueError("Destination configuration is missing")
+        current = strict_object(original)
+        command, identity, payload, expected = runtime_recovery_operation(source,current,request)
+    finally:
+        os.close(fd)
+    plan = invoke_setup_helper(command+"-plan",payload,helper)
+    digest = plan.get("digest")
+    if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+        raise ValueError("Supported setup preview did not return a confirmation digest")
+    required, supplied = runtime_credentials(command,payload,plan)
+    material = json_bytes({"scope":"native-runtime-recovery-v1",
+                           "archive":hashlib.sha256(json_bytes(report)+json_bytes(source)).hexdigest(),
+                           "destination":hashlib.sha256(original).hexdigest(),"request":hashlib.sha256(raw_request).hexdigest(),
+                           "setupPlan":digest,"expected":expected})
+    token = hmac.new(password,material,hashlib.sha256).hexdigest()
+    preview = {"ok":True,"scope":"native-runtime-recovery","previewOnly":True,"bridgeId":identity,
+               "runtimeKind":command,"expectedBridges":expected,"setupPlanDigest":digest,
+               "credentialRequirements":required,"credentialsSupplied":len(supplied)==len(required),
+               "confirmation":token,"serviceChangesRequired":True,"audioAcceptanceVerified":False}
+    if confirmation is None:
+        return preview
+    if not hmac.compare_digest(token,confirmation):
+        raise ValueError("Live runtime recovery preview expired or confirmation did not match")
+    if len(supplied) != len(required):
+        raise ValueError("Fresh authorized runtime credentials are required")
+    payload["planDigest"] = digest
+    result = invoke_setup_helper(command+"-install",payload,helper)
+    fd = os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        updated = strict_object(read_config_file(fd,"config.json"))
+    finally:
+        os.close(fd)
+    rows = migration_rows(updated)
+    if any(rows.get(row["bridgeId"],{}).get("mode") != row["mode"]
+           or rows.get(row["bridgeId"],{}).get("role") != row["role"] for row in expected):
+        raise ValueError("Supported installer completed without the expected destination bridge mapping")
+    if result.get("provisioningVerified") is False and command != "net-bridge":
+        raise ValueError("Supported installer did not verify runtime readiness")
+    return {**preview,"previewOnly":False,"installed":True,"credentialsSupplied":True,
+            "installerBackup":result.get("backup"),"provisioningVerified":True}
+
+
 # Only these presentation settings are portable without runtime reconciliation.
 # Do not accept service paths, authentication, credentials, node assignments,
 # or bridge definitions in this operation.
@@ -1055,6 +1234,12 @@ PORTABLE_PREFS = {
     "filterServiceStations": bool, "filteredStations": list,
 }
 PORTABLE_BRIDGE_LABELS = ("title", "detailTitle", "friendlyName")
+PORTABLE_BRIDGE_PREFS = {
+    # manualDisconnect is the persisted inverse of Standard Bridge Auto
+    # Connect. fixedBridgeRecovery is the user-controlled bridge watchdog.
+    # Both are configuration preferences, not installer/runtime identity.
+    "manualDisconnect": bool, "fixedBridgeRecovery": bool,
+}
 PREPARED_JOURNAL = ".asr-recovery-pending"
 
 
@@ -1111,11 +1296,25 @@ def merge_portable(source: dict, target: dict, migrate: bool) -> dict:
             for field in PORTABLE_BRIDGE_LABELS:
                 if field in saved:
                     entry[field] = portable_text(saved[field], 80)
+            for field, expected in PORTABLE_BRIDGE_PREFS.items():
+                if field in saved:
+                    if type(saved[field]) is not expected:
+                        raise ValueError("Invalid portable bridge preference type")
+                    if field == "fixedBridgeRecovery" and (
+                            target_rows[row["id"]]["role"] != "standard"
+                            or row.get("mode") == "beacon"):
+                        raise ValueError("Bridge watchdog preference is not valid for this target")
+                    entry[field] = saved[field]
+                elif field == "manualDisconnect":
+                    # Absence is the canonical Auto Connect state. Do not let
+                    # a destination-only manual hold survive restoration.
+                    entry.pop(field, None)
             if not migrate:
                 # Never overwrite installer-managed paths, permissions, gains,
                 # endpoints, qualification, or live holds by copying raw JSON.
-                a = {k: v for k, v in saved.items() if k not in PORTABLE_BRIDGE_LABELS}
-                b = {k: v for k, v in row.items() if k not in PORTABLE_BRIDGE_LABELS}
+                portable = set(PORTABLE_BRIDGE_LABELS) | set(PORTABLE_BRIDGE_PREFS)
+                a = {k: v for k, v in saved.items() if k not in portable}
+                b = {k: v for k, v in row.items() if k not in portable}
                 if a != b:
                     raise ValueError("Bridge runtime settings differ; reconcile through the supported setup wizard")
         updated.append(entry)
@@ -1678,6 +1877,8 @@ def main() -> int:
     group.add_argument("--preview-native-portable-migration", type=Path, help="Preview portable settings migration to a provisioned native node")
     group.add_argument("--apply-native-portable-migration", type=Path, help="Apply confirmed portable settings migration only")
     group.add_argument("--plan-missing-standard",type=Path,help="Preview a missing Standard Bridge using explicit destination inputs")
+    group.add_argument("--preview-native-runtime-recovery",type=Path,help="Preview one missing runtime through the supported installer")
+    group.add_argument("--apply-native-runtime-recovery",type=Path,help="Apply one confirmed missing runtime through the supported installer")
     group.add_argument("--audit-native-migration", type=Path, help="Read-only native destination runtime and ownership audit")
     group.add_argument("--preview-migration", type=Path, help="Review encrypted backup node mappings without applying changes")
     group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
@@ -1690,6 +1891,7 @@ def main() -> int:
     group.add_argument("--stage-recovery", type=Path, help="Recover encrypted backup to a new private offline directory")
     parser.add_argument("--bridge-id",help="Source identity for missing Standard Bridge preview")
     parser.add_argument("--setup-input",type=Path,help="Private root-owned noncredential JSON for missing Standard Bridge preview")
+    parser.add_argument("--runtime-setup-input",type=Path,help="Private root-owned runtime setup JSON, including fresh credentials when required")
     parser.add_argument("--safety-dir",type=Path,help="Existing private directory for native portable recovery safety backup")
     parser.add_argument("--prepared-target", type=Path, help="Operator-owned 0700 offline recovery tree")
     parser.add_argument("--include-credentials", action="store_true", help="Explicitly include portable credential fields in prepared recovery")
@@ -1705,6 +1907,14 @@ def main() -> int:
             parser.error("Missing Standard Bridge preview requires --encrypted, --bridge-id, --setup-input and actual native destination")
     elif args.bridge_id is not None or args.setup_input is not None:
         parser.error("--bridge-id and --setup-input require --plan-missing-standard")
+    runtime_archive = args.preview_native_runtime_recovery or args.apply_native_runtime_recovery
+    runtime_apply = args.apply_native_runtime_recovery is not None
+    if runtime_archive is not None:
+        if (not args.encrypted or args.runtime_setup_input is None or args.source != Path("/etc/allscan-reimagined")
+                or args.version is not None or (runtime_apply and args.confirm is None)):
+            parser.error("Native runtime recovery requires --encrypted, --runtime-setup-input and fresh confirmation for apply")
+    elif args.runtime_setup_input is not None:
+        parser.error("--runtime-setup-input requires native runtime recovery")
     native_archive = args.preview_native_portable_restore or args.apply_native_portable_restore or args.preview_native_portable_migration or args.apply_native_portable_migration
     native_apply = args.apply_native_portable_restore is not None or args.apply_native_portable_migration is not None
     native_migrate = args.preview_native_portable_migration is not None or args.apply_native_portable_migration is not None
@@ -1732,7 +1942,7 @@ def main() -> int:
         parser.error("Staged recovery and migration preview require --encrypted")
     if args.favorite and not (args.export_download or (args.output is not None and args.encrypted)):
         parser.error("--favorite requires encrypted export")
-    if args.confirm is not None and args.restore_display is None and not prepared_apply and not native_apply:
+    if args.confirm is not None and args.restore_display is None and not prepared_apply and not native_apply and not runtime_apply:
         parser.error("--confirm is only valid for a restore or migration apply operation")
     try:
         password = None
@@ -1769,6 +1979,9 @@ def main() -> int:
         elif native_archive is not None:
             result = native_portable_recovery(native_archive,password,native_migrate,
                                               args.confirm if native_apply else None,args.safety_dir)
+        elif runtime_archive is not None:
+            result = native_runtime_recovery(runtime_archive,password,args.runtime_setup_input,
+                                             args.confirm if runtime_apply else None)
         elif args.plan_missing_standard is not None:
             result = native_missing_standard_plan(args.plan_missing_standard,password,args.bridge_id,args.setup_input)
         elif args.audit_native_migration is not None:
