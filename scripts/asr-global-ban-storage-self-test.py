@@ -203,3 +203,62 @@ with patch.object(admin.os.path, "isfile", return_value=True), \
     run.return_value = CompletedProcess([], 0, '{"ok":true,"verified":true,"configured":true}', "")
     assert admin.reconcile_tgif_bans()["status"] == "applied"
 print("TGIF helper diagnostics self-test: ok")
+
+# Exercise the real expiry entry point with isolated on-disk policy and fake
+# helper processes. The test never touches a deployed policy or network.
+import contextlib
+import io
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    module_name = "expiry_fixture"
+    with patch.dict(os.environ, {"ASR_GLOBAL_BAN_ROOT": str(root)}):
+        entry = load(module_name, "scripts/asr-global-ban.py")
+    config = root / "config.json"
+    config.write_text('{"bridges":[]}')
+    entry.CONFIG = str(config)
+    now = 100000
+    active = {"createdAt": now - 100, "expiresAt": now + 3600}
+    entry.write_rules(["N0ACTIVE", "N0OLD"])
+    entry.write_timed_bans({"N0ACTIVE": active, "N0OLD": {"createdAt": now - 200, "expiresAt": now - 1}})
+    def fixture_helper(name, payload, code=0):
+        path = root / name
+        path.write_text("#!/bin/sh\nprintf '%s\\n' '" + json.dumps(payload) + "'\nexit " + str(code) + "\n")
+        path.chmod(0o700)
+        return str(path)
+    def native_unhealthy():
+        return fixture_helper("native", {"ok": True, "verified": False, "skipped": ["dmr"],
+            "applied": [{"bridgeId": "ysf"}], "failures": {"dmr": {"reason": "adapter_unavailable", "transient": True}}})
+    entry.STANDALONE_ADMIN_HELPER = native_unhealthy()
+    entry.ASL_BAN_HELPER = fixture_helper("asl", {"ok": True, "applied": {}})
+    entry.TGIF_SESSION_HELPER = fixture_helper("tgif", {"ok": False, "configured": True,
+        "verified": False, "reason": "timeout"}, 1)
+    def invoke(at, expected_exit=0):
+        stream = io.StringIO()
+        exit_code = 0
+        with patch.object(sys, "argv", ["global-ban", "expire", "--actor", "system"]), \
+             patch.object(entry.time, "time", return_value=at), contextlib.redirect_stdout(stream):
+            try:
+                with entry.admin_lock():
+                    entry.main()
+            except SystemExit as exc:
+                exit_code = exc.code
+        assert exit_code == expected_exit
+        assert entry.read_rules() == ["N0ACTIVE"]
+        assert entry.read_timed_bans() == {"N0ACTIVE": active}
+        return json.loads(stream.getvalue())
+    first = invoke(now)
+    assert first["expired"] == ["N0OLD"] and not first["verified"]
+    assert first["standalone"]["applied"] == [{"bridgeId": "ysf"}]
+    assert first["asl"]["status"] == "applied" and first["tgif"]["status"] == "failed"
+    assert invoke(now + 10)["tgif"]["status"] == "pending"
+    prolonged = invoke(now + 360, 1)
+    assert prolonged["outages"]["alert"] == ["native:dmr", "tgif"]
+    assert not invoke(now + 370)["outages"]["alert"]
+    entry.STANDALONE_ADMIN_HELPER = fixture_helper("native", {"ok": True, "verified": True,
+        "skipped": [], "applied": [{"bridgeId": "dmr"}, {"bridgeId": "ysf"}]})
+    entry.TGIF_SESSION_HELPER = fixture_helper("tgif", {"ok": True, "configured": True, "verified": True})
+    recovered = invoke(now + 700)
+    assert recovered["verified"] and recovered["tgif"]["status"] == "applied"
+    assert recovered["outages"]["recovered"] == ["native:dmr", "tgif"]
+    assert not recovered["outages"]["pending"]
+print("global ban expiry entry-point integration: ok")
