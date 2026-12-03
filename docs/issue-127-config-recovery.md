@@ -165,6 +165,33 @@ The offline prepared-tree workflow remains available. Protocol dependency
 verification, real audio qualification, native/container installed-system
 acceptance, and automatic provisioning of missing bridges are still open.
 
+### Missing Standard Bridge preflight
+
+A native root operator may preview a missing source bridge using the existing
+ASR setup planner:
+
+    python3 /opt/allscan-reimagined/current/scripts/asr-config-export.py --encrypted --plan-missing-standard /private/source.asrb --bridge-id BRIDGE_ID --setup-input /private/setup.json
+
+The root-owned private JSON file contains explicit destination choices, not
+credentials. For DMR, YSF, P25 and NXDN provide integer node (1001–1998),
+digitalId, destination and port, and a host string. M17 uses node, host, port,
+reflector and module instead. Optional mode-specific fields are title,
+digitalToAslGainDb, aslToDigitalGainDb, YSF name, NXDN identity, and DMR
+hotspotEssid, timeslot and colorCode. The target callsign and main node come
+from its existing configuration. The source archive identifies the missing
+bridge and mode; no source endpoint, account, secret, service file or runtime
+ownership is replayed. The actual setup planner checks the proposed target
+node, endpoint allocation and local configuration. Existing cards and
+unresolved lifecycle records are refused. The output is a redacted proposal
+with the planner digest, not installation authorization.
+
+Use the normal supported setup wizard to install each reviewed bridge,
+supplying fresh authorized credentials as needed. Re-preview after every
+installation because destination state and allocated resources change.
+Unified Net Bridge, Beacon and external Zello require their own setup
+workflows. Automatic provisioning, dependency installation and live audio
+acceptance are not provided by this preview.
+
 ## Prepared-tree restore and migration execution
 
 First recover the destination's encrypted backup into a new private offline

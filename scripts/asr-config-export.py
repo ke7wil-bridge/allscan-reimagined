@@ -715,6 +715,125 @@ def native_migration_audit(archive: Path, password: bytes) -> dict:
                 "audioAcceptanceVerified":False, "readOnly":True}
 
 
+def missing_standard_plan(archive, password, version, identity, inputs, *, root=Path("/")):
+    """Preview a single missing Standard Bridge using the installed setup planner.
+
+    Inputs are explicit destination-operator choices, never a replay of
+    source service files, passwords, runtime paths or ownership manifests.
+    """
+    report, saved = _read_backup(archive, password)
+    if (not report["encrypted"] or report["asrVersion"] != version
+            or not report["architectureMatches"] or not report["systemMatches"]
+            or report["distributionMatches"] is not True):
+        raise ValueError("Missing-bridge preview requires matching encrypted backup and OS")
+    source = migration_rows(saved)
+    config_dir = root / "etc/allscan-reimagined"
+    fd = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        raw = read_config_file(fd,"config.json")
+        if raw is None:
+            raise ValueError("Destination configuration missing")
+        current = strict_object(raw)
+        existing = migration_rows(current)
+        if identity not in source or identity in existing:
+            raise ValueError("Select a source bridge ID missing on the destination")
+        row = source[identity]
+        mode = row["mode"]
+        if row["role"] != "standard" or mode not in {"dmr","ysf","p25","nxdn","m17"}:
+            raise ValueError("Use the dedicated setup workflow for Net Bridge, Beacon or Zello")
+        lifecycle = load_lifecycle()
+        paths = lifecycle.RootMap(root)
+        for state in (lifecycle.MANIFEST_ROOT,lifecycle.TOMBSTONE_ROOT,lifecycle.CREATION_INTENT_ROOT,lifecycle.PENDING_ROOT):
+            candidate = paths.path(state) / (identity+".json")
+            if candidate.exists() or candidate.is_symlink():
+                raise ValueError("Existing lifecycle record requires explicit administrator reconciliation")
+        fields = {"node","host","port"}
+        if mode == "m17":
+            fields |= {"reflector","module"}
+        else:
+            fields |= {"digitalId","destination"}
+        optional = {"title","digitalToAslGainDb","aslToDigitalGainDb"}
+        if mode == "ysf":
+            optional |= {"name"}
+        if mode == "nxdn":
+            optional |= {"identity"}
+        if mode == "dmr":
+            optional |= {"hotspotEssid","timeslot","colorCode"}
+        if not isinstance(inputs,dict) or not fields <= inputs.keys() or inputs.keys() - fields - optional:
+            raise ValueError("Missing or unsupported destination setup fields")
+        for key in fields | optional:
+            if key not in inputs:
+                continue
+            value = inputs[key]
+            if key in {"node","port","digitalId","destination","identity","hotspotEssid","timeslot","colorCode"}:
+                if type(value) is not int:
+                    raise ValueError("Destination numeric input must be an integer")
+            elif key in {"digitalToAslGainDb","aslToDigitalGainDb"}:
+                if type(value) not in (int,float) or not math.isfinite(value):
+                    raise ValueError("Destination gain must be finite")
+            elif not isinstance(value,str) or len(value)>253 or any(ord(c)<32 or ord(c)==127 for c in value):
+                raise ValueError("Invalid destination setup text")
+        if not 1001 <= inputs["node"] <= 1998:
+            raise ValueError("Choose an explicit Standard Bridge node from 1001 to 1998")
+        callsign = current.get("callsign")
+        if not isinstance(callsign,str) or not re.fullmatch(r"[A-Z0-9]{3,10}",callsign):
+            raise ValueError("Destination callsign is not configured")
+        title = inputs.get("title",mode.upper()+" Bridge")
+        gain_in = inputs.get("digitalToAslGainDb",0)
+        gain_out = inputs.get("aslToDigitalGainDb",0)
+        try:
+            if mode == "m17":
+                planner = load_local_helper("_asr_recovery_m17_plan","asr-bridge-setup-m17.py")
+                settings = planner.M17Settings(identity,callsign,inputs["reflector"],inputs["host"],inputs["port"],
+                    inputs["module"],title=title,main_node=node_number(current["node"]),bridge_node=inputs["node"],
+                    digital_to_asl_gain_db=gain_in,asl_to_digital_gain_db=gain_out)
+            elif mode == "dmr":
+                planner = load_local_helper("_asr_recovery_dmr_plan","asr-bridge-setup-dmr.py")
+                settings = planner.DmrSettings(identity,callsign,inputs["digitalId"],inputs["destination"],
+                    master_host=inputs["host"],master_port=inputs["port"],title=title,bridge_node=inputs["node"],
+                    tgif_essid=inputs.get("hotspotEssid"),timeslot=inputs.get("timeslot",2),color_code=inputs.get("colorCode",1),
+                    dmr_to_asl_gain_db=gain_in,asl_to_dmr_gain_db=gain_out)
+            else:
+                planner = load_local_helper("_asr_recovery_digital_plan","asr-bridge-setup-digital.py")
+                settings = planner.DigitalSettings(mode,identity,callsign,inputs["digitalId"],inputs["destination"],
+                    inputs["host"],inputs["port"],title=title,bridge_node=inputs["node"],
+                    reflector_name=inputs.get("name",""),nxdn_id=inputs.get("identity"),
+                    digital_to_asl_gain_db=gain_in,asl_to_digital_gain_db=gain_out)
+            proposal = planner.plan(root,settings)
+        except (OSError,ValueError,RuntimeError,KeyError,TypeError,subprocess.TimeoutExpired):
+            # Some setup planner exceptions include paths or raw host data.
+            raise ValueError("Destination setup planner rejected the proposal; review inputs and supported setup diagnostics") from None
+        if (read_config_file(fd,"config.json") != raw or proposal.get("bridgeNode") != inputs["node"]
+                or proposal.get("mainNode") != node_number(current["node"])
+                or not re.fullmatch(r"[a-f0-9]{64}",str(proposal.get("digest","")))):
+            raise ValueError("Destination changed or setup plan did not match the request")
+        return {"ok":True,"previewOnly":True,"installed":False,"bridgeId":identity,
+                "mode":mode,"sourceBridgeNode":row["node"],"targetBridgeNode":inputs["node"],
+                "targetMainNode":node_number(current["node"]),"setupPlanDigest":proposal["digest"],
+                "credentialsRequiredSeparately":mode in {"dmr","p25","nxdn"},
+                "nextStep":"Use the supported bridge setup wizard with the reviewed destination inputs",
+                "audioAcceptanceVerified":False}
+    finally:
+        os.close(fd)
+
+
+def native_missing_standard_plan(archive,password,identity,input_path):
+    require_native_host()
+    version = installed_version(Path(__file__).resolve().parent.parent)
+    target = load_lifecycle().CONFIG_PATH.parent
+    fd = os.open(input_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0 or info.st_mode & 0o077 or info.st_size>65536:
+            raise ValueError("Setup input must be a private root-owned regular JSON file")
+        raw = stream.read(65537)
+        if len(raw) != info.st_size:
+            raise ValueError("Setup input changed during read")
+        inputs = strict_object(raw)
+    with native_recovery_guard(target):
+        return missing_standard_plan(archive,password,version,identity,inputs)
+
+
 # Only these presentation settings are portable without runtime reconciliation.
 # Do not accept service paths, authentication, credentials, node assignments,
 # or bridge definitions in this operation.
@@ -1509,6 +1628,7 @@ def main() -> int:
     group.add_argument("--apply-native-portable-restore", type=Path, help="Apply confirmed portable settings only")
     group.add_argument("--preview-native-portable-migration", type=Path, help="Preview portable settings migration to a provisioned native node")
     group.add_argument("--apply-native-portable-migration", type=Path, help="Apply confirmed portable settings migration only")
+    group.add_argument("--plan-missing-standard",type=Path,help="Preview a missing Standard Bridge using explicit destination inputs")
     group.add_argument("--audit-native-migration", type=Path, help="Read-only native destination runtime and ownership audit")
     group.add_argument("--preview-migration", type=Path, help="Review encrypted backup node mappings without applying changes")
     group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
@@ -1519,6 +1639,8 @@ def main() -> int:
     group.add_argument("--apply-prepared-migration", type=Path, help="Confirm migration into a private staged destination")
     group.add_argument("--recover-prepared", action="store_true", help="Recover an interrupted prepared-tree transaction")
     group.add_argument("--stage-recovery", type=Path, help="Recover encrypted backup to a new private offline directory")
+    parser.add_argument("--bridge-id",help="Source identity for missing Standard Bridge preview")
+    parser.add_argument("--setup-input",type=Path,help="Private root-owned noncredential JSON for missing Standard Bridge preview")
     parser.add_argument("--safety-dir",type=Path,help="Existing private directory for native portable recovery safety backup")
     parser.add_argument("--prepared-target", type=Path, help="Operator-owned 0700 offline recovery tree")
     parser.add_argument("--include-credentials", action="store_true", help="Explicitly include portable credential fields in prepared recovery")
@@ -1529,6 +1651,11 @@ def main() -> int:
     parser.add_argument("--favorite", action="append", default=[], help="Explicit Favorites filename to include in encrypted export")
     parser.add_argument("--encrypted", action="store_true", help="Use authenticated encryption; prompt on terminal for passphrase")
     args = parser.parse_args()
+    if args.plan_missing_standard is not None:
+        if not args.encrypted or not args.bridge_id or args.setup_input is None or args.version is not None or args.source != Path("/etc/allscan-reimagined"):
+            parser.error("Missing Standard Bridge preview requires --encrypted, --bridge-id, --setup-input and actual native destination")
+    elif args.bridge_id is not None or args.setup_input is not None:
+        parser.error("--bridge-id and --setup-input require --plan-missing-standard")
     native_archive = args.preview_native_portable_restore or args.apply_native_portable_restore or args.preview_native_portable_migration or args.apply_native_portable_migration
     native_apply = args.apply_native_portable_restore is not None or args.apply_native_portable_migration is not None
     native_migrate = args.preview_native_portable_migration is not None or args.apply_native_portable_migration is not None
@@ -1593,6 +1720,8 @@ def main() -> int:
         elif native_archive is not None:
             result = native_portable_recovery(native_archive,password,native_migrate,
                                               args.confirm if native_apply else None,args.safety_dir)
+        elif args.plan_missing_standard is not None:
+            result = native_missing_standard_plan(args.plan_missing_standard,password,args.bridge_id,args.setup_input)
         elif args.audit_native_migration is not None:
             result = native_migration_audit(args.audit_native_migration, password)
         elif args.preview_migration is not None:

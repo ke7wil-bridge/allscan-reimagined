@@ -295,6 +295,67 @@ with TemporaryDirectory() as tmp:
                                                "target":{"mode":"dmr","role":"standard","node":1002},"status":"proposed-mapping"}
     assert any(row["status"] == "target-only-preserve" for row in proposal["bridgeMappings"])
     assert target_file.read_bytes() == before and "TEST-SECRET" not in json.dumps(proposal)
+    # Real setup planners on a disposable destination, all five digital
+    # Standard Bridge modes. The archive contributes identity, not credentials.
+    if module.distro_identity() is not None:
+        missing_source = root / "missing-source"
+        missing_source.mkdir()
+        modes = ("dmr","ysf","p25","nxdn","m17")
+        (missing_source/"config.json").write_text(json.dumps({"node":"55551","callsign":"N0TEST","bridges":[
+            {"id":mode+"_test","node":str(1001+index),"mode":mode,"cardType":"standard",
+             "clientPassword":"SYNTHETIC-NOT-TRANSFERRED"} for index,mode in enumerate(modes)]}))
+        missing_archive = root / "missing-source.asrb"
+        module.export(missing_source,missing_archive,"1.0.0-beta.8.8",password)
+        missing_host = root / "missing-host"
+        def put_fixture(name,text,mode=0o644):
+            file=missing_host/name
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_text(text)
+            file.chmod(mode)
+            return file
+        put_fixture("etc/os-release","ID=debian\n")
+        missing_config=put_fixture("etc/allscan-reimagined/config.json",
+            json.dumps({"node":"55552","callsign":"N1TEST","bridges":[]}))
+        rpt_fixture=put_fixture("etc/asterisk/rpt.conf",
+            "[general]\nnode_lookup_method=both\n[nodes]\n55552 = radio@127.0.0.1/55552,NONE\n[node-main](!)\nrxchannel = Local/pseudo\n[55552](node-main)\nrxchannel = Local/pseudo\n")
+        put_fixture("etc/asterisk/modules.conf","load = app_rpt.so\n")
+        put_fixture("usr/local/sbin/allscan-reimagined-m17-bridge-control","#!/bin/sh\nexit 0\n",0o755)
+        put_fixture("usr/local/sbin/allscan-reimagined-m17-usrp-connector","#!/bin/sh\nexit 0\n",0o755)
+        put_fixture("etc/systemd/system/allscan-reimagined-m17-bridge@.service",
+            "[Service]\nExecStart=/usr/local/sbin/allscan-reimagined-m17-usrp-connector\n")
+        put_fixture("usr/lib/asterisk/modules/chan_usrp.so","fixture\n")
+        initial={str(p.relative_to(missing_host)):p.read_bytes() for p in missing_host.rglob("*") if p.is_file()}
+        for index,mode in enumerate(modes):
+            inputs={"node":1101+index,"host":"127.0.0.1","port":41400}
+            if mode=="m17":
+                inputs.update(reflector="M17-TST",module="A",port=17000)
+            else:
+                inputs.update(digitalId=1234567,destination=15846)
+            preview=module.missing_standard_plan(missing_archive,password,"1.0.0-beta.8.8",mode+"_test",inputs,root=missing_host)
+            assert preview["previewOnly"] and not preview["installed"]
+            assert preview["targetBridgeNode"]==1101+index and preview["targetMainNode"]==55552
+            assert "SYNTHETIC" not in json.dumps(preview) and "settings" not in preview
+            assert initial=={str(p.relative_to(missing_host)):p.read_bytes() for p in missing_host.rglob("*") if p.is_file()}
+        inputs={"node":1101,"host":"127.0.0.1","port":62031,"digitalId":1234567,"destination":12345}
+        def rejected(values):
+            try:
+                module.missing_standard_plan(missing_archive,password,"1.0.0-beta.8.8","dmr_test",values,root=missing_host)
+            except ValueError:
+                return
+            raise AssertionError("Unsafe missing bridge proposal accepted")
+        rejected(dict(inputs,tgifPassword="SYNTHETIC-SECRET"))
+        rejected(dict(inputs,node=1999))
+        rejected(dict(inputs,node=True))
+        rpt_fixture.write_text(rpt_fixture.read_text()+"\n[1101]\n")
+        rejected(inputs)
+        rpt_fixture.write_bytes(initial["etc/asterisk/rpt.conf"])
+        missing_config.write_text(json.dumps({"node":"55552","callsign":"N1TEST","bridges":[
+            {"id":"dmr_test","mode":"dmr","node":"1101"}]}))
+        rejected(inputs)
+        missing_config.write_bytes(initial["etc/allscan-reimagined/config.json"])
+        tomb=put_fixture("var/lib/allscan-reimagined/bridge-tombstones/dmr_test.json","{}")
+        rejected(inputs)
+        tomb.unlink()
     # Read-only runtime audit: use the real ownership validator with a
     # disposable manifest and a synthetic Asterisk/systemd command runner.
     import copy
