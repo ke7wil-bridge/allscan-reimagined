@@ -60,4 +60,35 @@ with tempfile.TemporaryDirectory() as tmp:
     module.apply_activity_line(state, stamp + "DMR Slot 2, received network voice header from N1YKT to TG 42450",
                                "dmr", now + 5)
     check(state.get("current_user") == "N1YKT", "an already-resolved callsign was changed")
-print("DMR radio ID callsign self-test: ok")
+    nxdn = RootOwned(tmp) / "NXDN.csv"
+    p25 = RootOwned(tmp) / "P25Ids.dat"
+    nxdn.write_text("RADIO_ID,CALLSIGN,NAME\n12345,N1YKT,Test\n54321,N0ABC,Test\n54321,N0XYZ,Conflict\n")
+    p25.write_text("12345 N2ABC Test\n")
+    database.write_text("12345 K1ABC Test\n")
+    os.chmod(nxdn, 0o644)
+    os.chmod(p25, 0o644)
+    module.NXDN_ID_PATH = nxdn
+    module.P25_ID_PATH = p25
+    check(module.resolve_digital_identity("dmr", "12345") == "K1ABC", "DMR directory mismatch")
+    check(module.resolve_digital_identity("nxdn", "12345") == "N1YKT", "NXDN directory mismatch")
+    check(module.resolve_digital_identity("p25", "12345") == "N2ABC", "P25 directory mismatch")
+    check(module.resolve_digital_identity("nxdn", "54321") == "54321", "ambiguous NXDN mapping guessed")
+    check(module.resolve_digital_identity("nxdn", "17183") == "17183", "unknown NXDN identity lost")
+    check(module.resolve_digital_identity("ysf", "12345") == "12345", "cross-mode identity invented")
+    for mode in ("dmr", "nxdn", "p25", "ysf", "m17", "beacon", "echolink"):
+        check(module.resolve_digital_identity(mode, "K2ABC/7") == "K2ABC/7", "native callsign changed")
+    replacement = RootOwned(tmp) / "NXDN.new"
+    replacement.write_text("RADIO_ID,CALLSIGN,NAME\n17183,N3ABC,Test\n")
+    os.chmod(replacement, 0o644)
+    replacement.replace(nxdn)
+    check(module.resolve_digital_identity("nxdn", "17183") == "N3ABC", "negative cache did not refresh")
+    check(module.resolve_digital_identity("nxdn", "12345") == "12345", "stale mapping retained")
+    state = module.initial_activity_state()
+    state.update(role="source", current_user="17183", last_source_user="17183",
+                 active_start_epoch=1234, tx_events=[{"callsign":"17183","direction":"incoming","epoch":1230}])
+    result = module.public_entry({"mode":"nxdn","node":"1005"}, state)
+    check(result["current_user"] == "N3ABC" and result["active_start_epoch"] == 1234, "source identity or event clock lost")
+    check(result["tx_events"][0]["callsign"] == "N3ABC" and state["tx_events"][0]["callsign"] == "17183", "history presentation altered source evidence")
+    state["role"] = "relay"
+    check(module.public_entry({"mode":"nxdn"}, state)["current_user"] == "", "relay promoted to talker")
+print("Digital identity self-test: ok (mode isolation, ambiguous/unknown fallback, directory replacement, native identity, event clock, relay)")

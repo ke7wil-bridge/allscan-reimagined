@@ -322,6 +322,7 @@ def reconcile_all(actor: str = "system") -> dict[str, Any]:
     ]
     bridge_ids = list(dict.fromkeys(bridge_ids))
     applied = []
+    failures = {}
     for bridge_id in bridge_ids:
         try:
             bridge = bridge_config(bridge_id)
@@ -331,14 +332,34 @@ def reconcile_all(actor: str = "system") -> dict[str, Any]:
             # adapter is installed. Unsupported bridges remain visible but do
             # not falsely advertise or block global administration.
             continue
+        except (AdminError, OSError) as exc:
+            # Report only fixed diagnostic codes, never adapter-provided text.
+            # A transient outage must not prevent other bridges from applying
+            # the same policy. Unsafe manifests remain an immediate failure.
+            reason = str(exc)
+            transient = reason in {"Standalone bridge adapter is unhealthy.",
+                                   "Standalone bridge adapter heartbeat is stale."}
+            failures[bridge_id] = {"reason": "adapter_unavailable" if transient else "manifest_unverified",
+                                   "transient": transient}
+            continue
         if not supports_policy_reconcile(manifest):
             continue
-        applied.append(reconcile(bridge_id, actor))
+        try:
+            applied.append(reconcile(bridge_id, actor))
+        except (AdminError, OSError) as exc:
+            reason = str(exc)
+            transient = reason in {
+                "Standalone bridge adapter is unhealthy.",
+                "Standalone bridge adapter heartbeat is stale.",
+                "Standalone bridge adapter did not acknowledge the request.",
+            }
+            failures[bridge_id] = {"reason": "adapter_unavailable" if transient else "reconcile_unverified",
+                                   "transient": transient}
     skipped = sorted(set(bridge_ids) - {item["bridgeId"] for item in applied})
     # A missing or incapable adapter is not proof of global enforcement.
     # The caller must not advertise successful reconciliation of all bridges.
     return {"ok": True, "verified": not skipped, "action": "reconcile-all",
-            "applied": applied, "skipped": skipped,
+            "applied": applied, "skipped": skipped, "failures": failures,
             "policyDigest": policy_payload()["digest"]}
 
 

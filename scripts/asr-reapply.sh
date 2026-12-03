@@ -1504,6 +1504,7 @@ After=local-fs.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/allscan-reimagined-global-ban expire --actor system
+TimeoutStartSec=180
 Nice=10
 EOF
   cat > /etc/systemd/system/allscan-reimagined-global-ban-expire.timer <<'EOF'

@@ -217,7 +217,13 @@ def plan(root: Path, settings: DmrSettings) -> dict[str, Any]:
                 f"asr-dmr-mmdvm-{settings.bridge_id}.service",
                 f"asr-dmr-analog-{settings.bridge_id}.service",
                 f"asr-dmr-admin-{settings.bridge_id}.service"]
+    m17 = load("asr_iax_port_dmr", "asr-bridge-setup-m17.py")
+    try:
+        iax_port = m17.provisioning_iax_port(root)
+    except (m17.InstallError, OSError, ValueError) as exc:
+        raise PlanError(str(exc)) from exc
     result = {
+        "iaxBindPort": iax_port,
         "schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
         "settings": asdict(settings), "mainNode": main_node, "bridgeNode": node,
         "dmrNetworkId": network_id(settings.dmr_id, settings.tgif_essid),

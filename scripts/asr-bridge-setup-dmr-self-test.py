@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     put(root, install.planner.CONFIG, json.dumps({"node": "623123", "bridges": []}) + "\n")
     put(root, install.planner.RPT, "[nodes]\n623123 = radio@127.0.0.1/623123,NONE\n[623123]\n")
     put(root, install.planner.MODULES, "load = app_rpt.so\n")
+    put(root, "/etc/asterisk/iax.conf", "[general]\nbindport=4574\n")
     stage = root / "stage"; stage.mkdir()
     for name in ("Analog_Bridge", "MMDVM_Bridge", "md380-emu", "qemu-arm-static"):
         (stage / name).write_bytes((name + "\n").encode())
@@ -99,6 +100,7 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     plan = install.planner.plan(root, settings)
     result = install.install(root, settings, stage, "test-hotspot-key", expected_digest=plan["digest"])
     assert result["dmrNetworkId"] == "320516103"
+    assert "1001 = radio@127.0.0.1:4574/1001,NONE" in (root / install.planner.RPT.lstrip("/")).read_text()
     config = json.loads((root / install.planner.CONFIG.lstrip("/")).read_text())
     bridge = config["bridges"][0]
     assert bridge["backendMode"] == "managed" and bridge["architecture"] == "direct-dvswitch"

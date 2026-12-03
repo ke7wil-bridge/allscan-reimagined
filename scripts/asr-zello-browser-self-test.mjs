@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '..')
 const modern = await readFile(join(root,'public/js/asr-settings-modern.js'),'utf8')
-const dirtyGuard = modern.match(/^  function dirtyState\(\)\{.*\}$/m)?.[0]
+const dirtyGuard = modern.match(/^  function dirtyState\(\) \{[\s\S]*?^  \}/m)?.[0]
 if (!dirtyGuard) throw Error('Missing actual Settings dirty guard')
 const temp = await mkdtemp(join(tmpdir(), 'asr-zello-browser-'))
 try {
@@ -17,12 +17,13 @@ try {
       throw new Error('Unsafe Zello username autofill or missing account guidance '+version)
     const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
     if (!match) throw new Error('Missing controller '+version)
-    const controller=match[1].replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
+    const controller=match[1].replace('window.location.replace(refreshUrl.href); // bridge setup refresh (GET, never replay a previous POST)','window.setupReloads++;').replace(/'<\?php[\s\S]*?\?>'/g,"'ROLLBACK'").replace(/<\?php[\s\S]*?\?>/g,'"N0CALL"').replace(
       /if\(form\) form.dispatchEvent\(new Event\('asr:settings-discard-confirmed'\)\);\s*window.location.reload\(\);/,
       "if(form) form.dispatchEvent(new Event('asr:settings-discard-confirmed')); window.removalReloads++;")
     const html=`<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
 <input name="settingsSaveCsrf" value="fixture-csrf">
+<input name="fixtureSetting" value="original">
 <div class="asr-bridge-panel-body">
 <button type="button" data-zello-retire-preview>Check Removal</button>
 <button type="button" data-zello-retire-apply hidden disabled>Remove Zello Bridge</button>
@@ -46,7 +47,7 @@ try {
 <pre id="result">RUNNING</pre>
 <script>
 let confirmations=[]; window.confirm=message=>{confirmations.push(String(message));return true;};
-let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false, acceptRemoval=false; window.removalReloads=0;
+let requests=[], rejectInstall=true, blocked=false, rejectRemoval=false, acceptRemoval=false; window.removalReloads=0; window.setupReloads=0; window.alert=()=>{};
 window.fetch=(url,options)=>{
  const body=new URLSearchParams(options.body), action=body.get('asrAction');
  requests.push({action,body});
@@ -88,11 +89,29 @@ ${controller}
    check(request.action==='zello-install'&&request.body.get('setupPlanDigest')==='a'.repeat(64),'missing install digest');
    check(request.body.get('setupZelloPassword')===samplePassword&&request.body.get('setupZelloPrivateKey')===sampleKey,'incorrect install-only fields');
    check(output.getAttribute('role')==='alert'&&output.textContent.includes('auth_not_authorized'),'failure not shown');
+   blocked=true; preview.click(); await settle();
+   check(install.disabled&&output.textContent.includes('Installation is disabled'),'blocked plan enabled installation');
+   blocked=false; preview.click(); await settle();
+   const setting=document.querySelector('[name="fixtureSetting"]');
+   setting.value='unsaved'; setting.dispatchEvent(new Event('input',{bubbles:true}));
+   const previousCount=requests.length;
+   install.click(); await settle();
+   check(requests.length===previousCount&&setting.value==='unsaved','install discarded unrelated changes or dispatched dirty form');
+   setting.value='original'; setting.dispatchEvent(new Event('input',{bubbles:true}));
    rejectInstall=false; install.click(); await settle();
    check(output.textContent.includes('committed successfully')&&output.textContent.includes('still pending'),'missing provisioning-only qualification');
    check(!password.value&&!key.value,'successful setup did not clear fields');
-   blocked=true; preview.click(); await settle();
-   check(install.disabled&&output.textContent.includes('Installation is disabled'),'blocked plan enabled installation');
+   check(window.setupReloads===1&&install.disabled&&preview.disabled,'successful setup did not refresh or retained stale controls');
+   setting.value='changed during refresh'; setting.dispatchEvent(new Event('input',{bubbles:true}));
+   window.confirm=()=>false;
+   const staleSubmit=new Event('submit',{bubbles:true,cancelable:true});
+   check(!document.querySelector('form').dispatchEvent(staleSubmit),'stale form could submit');
+   check(window.setupReloads===1&&setting.value==='changed during refresh','declined refresh discarded unsaved setting');
+   const dirtyAfterBlocked=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(dirtyAfterBlocked);
+   check(dirtyAfterBlocked.defaultPrevented,'blocked save cleared dirty warning');
+   window.confirm=()=>true;
+   output.querySelector('[data-bridge-reload-settings]').click();
+   check(window.setupReloads===2,'confirmed refresh did not reload');
    const removePreview=document.querySelector('[data-zello-retire-preview]'), remove=document.querySelector('[data-zello-retire-apply]'), removeOutput=document.querySelector('[data-zello-retire-output]');
    check(remove.hidden&&remove.disabled,'removal enabled without preview');
    removePreview.click(); await settle();
@@ -100,8 +119,9 @@ ${controller}
    check(requests.at(-1).action==='zello-retire-plan'&&!requests.at(-1).body.has('setupZelloPassword'),'removal preview request');
    window.confirm=()=>false;
    const dirty=()=>{const e=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(e); return e.defaultPrevented;};
-   channel.dispatchEvent(new Event('change',{bubbles:true}));
+   setting.value += ' edit'; setting.dispatchEvent(new Event('change',{bubbles:true}));
    check(dirty(),'ordinary settings changes must warn');
+   channel.value='independent wizard change'; channel.dispatchEvent(new Event('change',{bubbles:true}));
    const count=requests.length; remove.click(); await settle();
    check(requests.length===count,'cancelled removal sent request');
    check(dirty()&&window.removalReloads===0,'cancelled removal cleared warning');
@@ -115,7 +135,9 @@ ${controller}
    remove.click(); await settle();
    check(window.removalReloads===1&&removeOutput.textContent.includes('removed successfully'),'verified removal did not request reload');
    check(!dirty(),'verified removal caused redundant unsaved changes warning');
-   channel.dispatchEvent(new Event('change',{bubbles:true}));
+   channel.value='another wizard change'; channel.dispatchEvent(new Event('change',{bubbles:true}));
+   check(!dirty(),'Independent setup changes caused redundant Settings warning');
+   setting.value += ' edit'; setting.dispatchEvent(new Event('change',{bubbles:true}));
    check(dirty(),'ordinary dirty warning not restored for later changes');
    document.getElementById('result').textContent='PASS';
  }catch(e){document.getElementById('result').textContent='FAIL: '+e.message;}

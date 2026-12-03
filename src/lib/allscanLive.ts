@@ -325,7 +325,7 @@ export type GlobalBanMutation = GlobalBanList & { enforcement: string; reloadSec
 
 /** #129: bridges with no ban-capable native adapter; the ban is saved but not enforced there. */
 export function globalBanPendingReason(result: Pick<GlobalBanMutation, 'skippedBridges' | 'asl'>, fallback: string): string {
-  if (result.skippedBridges.length) return `not enforced on ${result.skippedBridges.map(id => id.toUpperCase()).join(', ')} (no native ban adapter on this node)`
+  if (result.skippedBridges.length) return `not enforced on ${result.skippedBridges.map(id => id.toUpperCase()).join(', ')} (native ban enforcement unavailable or unverified)`
   return result.asl?.error || fallback
 }
 
