@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Non-destructive tests for the managed updater. All paths are temporary."""
 
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -19,7 +20,8 @@ spec.loader.exec_module(up)
 def package(version="1.0.0-beta.8", unsafe=False):
     output = io.BytesIO()
     root = "allscan-reimagined-" + version
-    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+    with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as compressed, \
+            tarfile.open(fileobj=compressed, mode="w") as archive:
         for name, data in {
             "install.sh": b'ASR_VERSION=$(cat "$SCRIPT_DIR/package.json")',
             "package.json": json.dumps({"version": version}).encode(),
