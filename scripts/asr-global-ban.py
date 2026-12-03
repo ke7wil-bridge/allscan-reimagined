@@ -243,6 +243,8 @@ def reconcile_asl_bans():
         payload = json.loads(result.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
         return {"status": "failed", "error": "AllStar/EchoLink ban reconciliation did not complete."}
+    if not isinstance(payload, dict):
+        return {"status": "failed", "error": "AllStar/EchoLink ban reconciliation returned invalid output."}
     if result.returncode != 0 or payload.get("ok") is not True:
         return {"status": "failed", "error": str(payload.get("error") or "AllStar/EchoLink ban reconciliation failed.")[:180]}
     applied = payload.get("applied") if isinstance(payload.get("applied"), dict) else {}
@@ -292,7 +294,8 @@ def reconcile_tgif_bans(force=False):
     if payload.get("configured") is False:
         return {"status": "not-configured", "error": str(payload.get("error") or "")[:180]}
     keep = {key: payload[key] for key in ("talkgroup", "rules", "added", "removed", "noDmrId", "errors", "cached") if key in payload}
-    status = "applied" if completed.returncode == 0 and payload.get("ok") is True and payload.get("verified") is True else "failed"
+    status = "applied" if (completed.returncode == 0 and payload.get("configured") is True
+                           and payload.get("ok") is True and payload.get("verified") is True) else "failed"
     if status == "failed":
         reason = payload.get("reason")
         return {"status": status, "reason": reason if reason in ("timeout", "sync_unverified") else "sync_unverified",
@@ -332,7 +335,14 @@ def expiration_reconciliation(rules, actor, zello_error, now=None):
     now = int(time.time()) if now is None else now
     previous = read_outages()
     current = {}
-    standalone = reconcile_global_backends(rules, actor)
+    try:
+        standalone = reconcile_global_backends(rules, actor)
+    except (OSError, RuntimeError, ValueError):
+        # The helper itself may fail before returning per-adapter results.
+        # Continue other independent backends, but escalate this immediately.
+        standalone = {"verified": False, "applied": [], "skipped": [],
+                      "failures": {"helper": {"reason": "helper_unverified", "transient": False}},
+                      "beacon": reconcile_beacon_bans(rules)}
     asl = reconcile_asl_bans()
     prior_tgif = previous.get("tgif", {})
     if now < int(prior_tgif.get("retryAt", 0)):
@@ -341,7 +351,7 @@ def expiration_reconciliation(rules, actor, zello_error, now=None):
         current["tgif"] = prior_tgif
     else:
         tgif = reconcile_tgif_bans()
-        if tgif.get("status") == "failed" or (prior_tgif and tgif.get("status") == "unavailable"):
+        if tgif.get("status") == "failed" or (prior_tgif and tgif.get("status") in {"unavailable", "not-configured"}):
             count = min(int(prior_tgif.get("attempts", 0)) + 1, 10)
             current["tgif"] = {**prior_tgif, "attempts": count,
                                "retryAt": now + min(300, 30 * 2 ** (count - 1))}
@@ -353,7 +363,7 @@ def expiration_reconciliation(rules, actor, zello_error, now=None):
         key = "native:" + bridge
         if key in previous and key not in current:
             current[key] = {"immediate": False}
-    if asl.get("status") == "failed":
+    if asl.get("status") in {"failed", "unavailable"}:
         current["asl"] = {"immediate": True}
     if zello_error:
         current["zello"] = {"immediate": True}
@@ -364,8 +374,9 @@ def expiration_reconciliation(rules, actor, zello_error, now=None):
         first = min(now, int(prior.get("firstFailure", now)))
         last = int(prior.get("lastAlert", 0))
         record.update(firstFailure=first, lastAlert=last)
-        if record.get("immediate") or (now - first >= ALERT_AFTER and
-                                      (not last or now - last >= ALERT_REPEAT)):
+        if (record.get("immediate") and not prior.get("immediate")) or (
+                (record.get("immediate") or now - first >= ALERT_AFTER) and
+                (not last or now - last >= ALERT_REPEAT)):
             alert.append(target)
             record["lastAlert"] = now
     write_outages(current)
@@ -811,7 +822,7 @@ def main():
         else:
             standalone = reconcile_global_backends(rules, args.actor)
             asl = reconcile_asl_bans()
-        verified = global_enforcement_verified(asl, standalone)
+        verified = global_enforcement_verified(asl, standalone) and not zello_expiry_error
         enforcement = "immediate_global" if verified else "partial_pending_enforcement"
         if args.action == "expire":
             emit(ok=True, asl=asl, verified=verified, enforcement=enforcement, action="expire", expired=expired, zelloExactExpiryError=zello_expiry_error, rules=sorted(set(rules)),

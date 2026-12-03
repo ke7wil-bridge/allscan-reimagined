@@ -184,3 +184,22 @@ with tempfile.TemporaryDirectory() as directory:
                                "failures": {"dmr": {"transient": False}}}
         assert admin.expiration_reconciliation([], "system", None, now=1660)[3]["alert"] == ["native:dmr"]
 print("global ban outage self-test: ok")
+
+# A missing/malformed TGIF result, or contradictory nonzero exit, cannot
+# certify synchronization. No real helpers are executed.
+from subprocess import CompletedProcess, TimeoutExpired
+with patch.object(admin.os.path, "isfile", return_value=True), \
+     patch.object(admin.os, "access", return_value=True), \
+     patch.object(admin.subprocess, "run") as run:
+    for output, code in (("", 1), ("not json", 0), ("[]", 0),
+                         ('{"ok":true,"verified":true,"configured":true}', 1),
+                         ('{"ok":true,"verified":true}', 0)):
+        run.return_value = CompletedProcess([], code, output, "private diagnostic")
+        result = admin.reconcile_tgif_bans()
+        assert result["status"] == "failed" and "private diagnostic" not in str(result)
+    run.side_effect = TimeoutExpired([], 60)
+    assert admin.reconcile_tgif_bans()["reason"] == "timeout"
+    run.side_effect = None
+    run.return_value = CompletedProcess([], 0, '{"ok":true,"verified":true,"configured":true}', "")
+    assert admin.reconcile_tgif_bans()["status"] == "applied"
+print("TGIF helper diagnostics self-test: ok")
