@@ -245,6 +245,42 @@ with TemporaryDirectory() as tmp:
             raise AssertionError("Export ignored active configuration lock")
     finally:
         os.close(lock)
+    # Migration is only a proposal; never rewrite target nodes or runtime paths.
+    migration_source = {"node": "641890", "bridges": [
+        {"id": "dmr", "mode": "dmr", "node": "1001", "clientPassword": "TEST-SECRET"},
+        {"id": "ysf-net", "mode": "ysf", "node": "1999", "cardType": "ysf_net"},
+        {"id": "p25-net", "mode": "p25", "node": "1999", "cardType": "p25_net"}]}
+    migration_target = {"node": "641893", "bridges": [
+        {"id": "dmr", "mode": "dmr", "node": "1002"},
+        {"id": "ysf-net", "mode": "ysf", "node": "1999", "cardType": "ysf_net"},
+        {"id": "p25-net", "mode": "p25", "node": "1999", "cardType": "p25_net"},
+        {"id": "m17", "mode": "m17", "node": "1003"}]}
+    (source / "config.json").write_text(json.dumps(migration_source))
+    migration_archive = root / "migration.asrb"
+    module.export(source, migration_archive, "1.0.0-beta.8.8", password)
+    target_file = target / "config.json"
+    target_file.write_text(json.dumps(migration_target))
+    before = target_file.read_bytes()
+    proposal = module.migration_preview(migration_archive, target, "1.0.0-beta.8.8", password)
+    assert proposal["sourcePrimaryNode"] == 641890 and proposal["targetPrimaryNode"] == 641893
+    assert proposal["migrationSupported"] is False and proposal["previewOnly"]
+    assert proposal["bridgeMappings"][0] == {"bridgeId":"dmr","source":{"mode":"dmr","role":"standard","node":1001},
+                                               "target":{"mode":"dmr","role":"standard","node":1002},"status":"proposed-mapping"}
+    assert any(row["status"] == "target-only-preserve" for row in proposal["bridgeMappings"])
+    assert target_file.read_bytes() == before and "TEST-SECRET" not in json.dumps(proposal)
+    migration_target["bridges"][0]["mode"] = "nxdn"
+    migration_target["bridges"].pop(2)
+    target_file.write_text(json.dumps(migration_target))
+    proposal = module.migration_preview(migration_archive, target, "different", password)
+    assert {"identity-conflict", "missing-target-bridge", "version-mismatch"} <= set(proposal["blockers"])
+    migration_target["bridges"][0]["node"] = migration_target["node"]
+    target_file.write_text(json.dumps(migration_target))
+    try:
+        module.migration_preview(migration_archive, target, "1.0.0-beta.8.8", password)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Conflicting target layout accepted")
     (source / "config.json").write_bytes(snapshot)
     hardlink = root / "extra-config"
     os.link(source / "config.json", hardlink)

@@ -74,6 +74,21 @@ recovered files. Full live restoration and migration remain disabled.
 Snapshot rereads can detect concurrent Favorites changes but do not yet provide
 a single lock across all independent ASR and Favorites writers.
 
+## Server migration preview
+
+An encrypted backup can be compared to a destination's existing configuration:
+
+    python3 scripts/asr-config-export.py --encrypted --preview-migration /private/path/backup.asrb --version VERSION
+
+This proposes source-to-target primary and private bridge node mappings by
+matching stable bridge IDs and protocol roles. Unmatched target bridges are
+marked for preservation. Missing target bridges, identity conflicts, ambiguous
+shared transports, invalid node layouts and incompatible versions/platforms
+are reported. No target settings, services, credentials or Asterisk files
+are changed. The preview does not prove physical node availability, runtime
+ownership, dependency compatibility or successful audio operation; all such
+gates must pass before live migration can be supported.
+
 ## Limited display recovery (development only)
 
 The same-version, same-node display recovery supports only headerTitle,

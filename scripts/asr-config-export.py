@@ -53,7 +53,8 @@ def snapshot(source: Path, version: str, favorites: Path | None = None, selected
     finally:
         os.close(directory)
     if selected:
-        if favorites is None or len(selected) > MAX_FAVORITES or len(set(selected)) != len(selected):
+        if (favorites is None or len(selected) > MAX_FAVORITES or len(set(selected)) != len(selected)
+                or any(not favorite_name(name) for name in selected)):
             raise ValueError("Invalid Favorites selection")
         directory = os.open(favorites, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -379,6 +380,91 @@ def preview_backup(path: Path, target: Path, version: str, password: bytes | Non
             "blockers": sorted(set(blockers))}
 
 
+SUPPORTED_MODES = {"dmr", "ysf", "p25", "nxdn", "m17", "zello", "beacon"}
+
+
+def migration_rows(config: dict) -> dict:
+    primary, _, issues = node_layout(config)
+    if primary is None or issues:
+        raise ValueError("Invalid or ambiguous migration node layout")
+    rows = {}
+    for row in config.get("bridges", []):
+        identity = row.get("id")
+        mode = row.get("mode")
+        card = row.get("cardType", "standard")
+        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", identity):
+            raise ValueError("Invalid migration bridge identity")
+        if not isinstance(mode, str) or mode not in SUPPORTED_MODES:
+            raise ValueError("Invalid migration bridge mode")
+        if card == "standard":
+            role = "standard"
+        elif mode in {"dmr", "ysf", "p25", "nxdn", "m17"} and card in ("net", mode + "_net"):
+            role = "net"
+        else:
+            raise ValueError("Invalid migration bridge role")
+        rows[identity] = {"mode": mode, "role": role, "node": node_number(row["node"])}
+    return rows
+
+
+def migration_preview(archive: Path, target: Path, version: str, password: bytes) -> dict:
+    """Plan explicit node mappings without modifying either installation."""
+    if password is None:
+        raise ValueError("Migration preview requires authenticated encryption")
+    report, saved = _read_backup(archive, password)
+    if not report["encrypted"]:
+        raise ValueError("Migration preview requires authenticated encryption")
+    directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        raw = read_config_file(directory, "config.json")
+    finally:
+        os.close(directory)
+    if raw is None:
+        raise ValueError("Target configuration is missing")
+    current = strict_object(raw)
+    incoming = migration_rows(saved)
+    existing = migration_rows(current)
+    mappings = []
+    blockers = {"runtime-ownership-and-dependencies-not-verified", "live-migration-not-implemented"}
+    if version != report["asrVersion"]:
+        blockers.add("version-mismatch")
+    if not report["architectureMatches"] or not report["systemMatches"]:
+        blockers.add("platform-mismatch")
+    for bridge_id in sorted(incoming.keys() | existing.keys()):
+        before = incoming.get(bridge_id)
+        after = existing.get(bridge_id)
+        if before is None:
+            status = "target-only-preserve"
+        elif after is None:
+            status = "missing-target-bridge"
+            blockers.add(status)
+        elif (before["mode"], before["role"]) != (after["mode"], after["role"]):
+            status = "identity-conflict"
+            blockers.add(status)
+        else:
+            status = "proposed-mapping"
+        mappings.append({"bridgeId": bridge_id, "source": before, "target": after, "status": status})
+    # Every mapping is informational. A shared source transport may be mapped
+    # only to a single target transport; neither endpoint is provisioned here.
+    routes = {}
+    reverse = {}
+    for row in mappings:
+        if row["status"] != "proposed-mapping":
+            continue
+        src, dst = row["source"]["node"], row["target"]["node"]
+        routes.setdefault(src, set()).add(dst)
+        reverse.setdefault(dst, set()).add(src)
+    if any(len(nodes) != 1 for nodes in (*routes.values(), *reverse.values())):
+        blockers.add("ambiguous-shared-transport-mapping")
+    return {
+        "ok": True, "previewOnly": True, "encrypted": True, "migrationSupported": False,
+        "sourceVersion": report["asrVersion"], "targetVersion": version,
+        "sourcePrimaryNode": node_number(saved["node"]), "targetPrimaryNode": node_number(current["node"]),
+        "architectureMatches": report["architectureMatches"], "systemMatches": report["systemMatches"],
+        "bridgeMappings": mappings, "blockers": sorted(blockers),
+    }
+
+
 # Only these presentation settings are portable without runtime reconciliation.
 # Do not accept service paths, authentication, credentials, node assignments,
 # or bridge definitions in this operation.
@@ -549,6 +635,7 @@ def main() -> int:
     group.add_argument("--output", type=Path)
     group.add_argument("--inspect", type=Path, help="Validate an existing archive without extracting it")
     group.add_argument("--preview", type=Path, help="Compare backup to local config without applying it")
+    group.add_argument("--preview-migration", type=Path, help="Review encrypted backup node mappings without applying changes")
     group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
     group.add_argument("--restore-display", type=Path, help="Apply confirmed display preferences only")
     group.add_argument("--stage-recovery", type=Path, help="Recover encrypted backup to a new private offline directory")
@@ -561,8 +648,8 @@ def main() -> int:
     args = parser.parse_args()
     if (args.stage_recovery is None) != (args.destination is None):
         parser.error("--stage-recovery and --destination must be used together")
-    if args.stage_recovery is not None and not args.encrypted:
-        parser.error("Staged recovery requires --encrypted")
+    if (args.stage_recovery is not None or args.preview_migration is not None) and not args.encrypted:
+        parser.error("Staged recovery and migration preview require --encrypted")
     if args.favorite and (args.output is None or not args.encrypted):
         parser.error("--favorite requires encrypted export")
     if args.confirm is not None and args.restore_display is None:
@@ -581,6 +668,10 @@ def main() -> int:
                     raise ValueError("Encrypted backup requires a secure interactive terminal") from None
         if args.stage_recovery is not None:
             result = stage_recovery(args.stage_recovery, args.destination, password)
+        elif args.preview_migration is not None:
+            if args.version is None:
+                parser.error("--preview-migration requires --version")
+            result = migration_preview(args.preview_migration, args.source, args.version, password)
         elif args.preview_display is not None or args.restore_display is not None:
             if args.version is None:
                 parser.error("Display restore requires --version")
