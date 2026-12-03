@@ -628,11 +628,26 @@ def stage_recovery(archive: Path, destination: Path, password: bytes) -> dict:
         os.close(parent)
 
 
+def inspect_browser_upload(path: Path) -> dict:
+    """Internal web adapter: authenticated encrypted archive, read-only.
+    The caller authenticates the administrator and enforces HTTPS and CSRF.
+    The password travels through a private pipe, never argv or an environment variable.
+    """
+    password = sys.stdin.buffer.read(1025)
+    if not 1 <= len(password) <= 1024:
+        raise ValueError("Invalid backup passphrase")
+    result = inspect_backup(path, password)
+    return {key: result[key] for key in ("ok", "schema", "asrVersion", "createdUtc",
+            "architecture", "system", "bridgeCount", "encrypted", "restoreSupported",
+            "architectureMatches", "systemMatches")}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export ASR config to a local mode-0600 archive. Treat as sensitive.")
     parser.add_argument("--source", type=Path, default=Path("/etc/allscan-reimagined"))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--output", type=Path)
+    group.add_argument("--inspect-upload", type=Path, help=argparse.SUPPRESS)
     group.add_argument("--inspect", type=Path, help="Validate an existing archive without extracting it")
     group.add_argument("--preview", type=Path, help="Compare backup to local config without applying it")
     group.add_argument("--preview-migration", type=Path, help="Review encrypted backup node mappings without applying changes")
@@ -656,6 +671,10 @@ def main() -> int:
         parser.error("--confirm is only valid for --restore-display")
     try:
         password = None
+        if args.inspect_upload is not None:
+            result = inspect_browser_upload(args.inspect_upload)
+            print(json.dumps(result, sort_keys=True))
+            return 0
         if args.encrypted:
             # Never fall back to echoed input or accept secrets on argv.
             with warnings.catch_warnings():
@@ -689,7 +708,7 @@ def main() -> int:
                 parser.error("--output requires --version")
             result = export(args.source, args.output, args.version, password, args.favorites_dir, tuple(args.favorite))
     except (OSError, ValueError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
+        print(json.dumps({"ok": False, "error": ("Backup validation failed" if args.inspect_upload is not None else str(exc)) if isinstance(exc, ValueError) else "Configuration or archive I/O failed"}))
         return 1
     if args.output is not None and not args.encrypted:
         print("WARNING: this legacy backup is unencrypted and contains sensitive data.", file=sys.stderr)

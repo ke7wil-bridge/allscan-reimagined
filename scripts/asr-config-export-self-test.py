@@ -34,6 +34,27 @@ with TemporaryDirectory() as tmp:
     assert raw.startswith(module.ENCRYPTED_MAGIC)
     assert b"TEST-SECRET" not in raw and b"secrets.json" not in raw and password not in raw
     assert module.inspect_backup(encrypted, password)["encrypted"]
+    browser_cmd = [sys.executable, str(Path(module.__file__)), "--inspect-upload"]
+    browser = subprocess.run(browser_cmd + [str(encrypted)], input=password, capture_output=True)
+    assert browser.returncode == 0
+    browser_report = json.loads(browser.stdout)
+    assert browser_report["encrypted"] and browser_report["bridgeCount"] == 1
+    assert "files" not in browser_report and "TEST-SECRET" not in browser.stdout.decode()
+    for path, supplied in ((encrypted, b"wrong"), (archive, password), (encrypted, b"x"*1025)):
+        browser = subprocess.run(browser_cmd + [str(path)], input=supplied, capture_output=True)
+        assert browser.returncode != 0 and not json.loads(browser.stdout)["ok"]
+        assert password not in browser.stdout+browser.stderr and b"TEST-SECRET" not in browser.stdout+browser.stderr
+    # Check all supported Settings adapters retain the same trust boundary.
+    root_dir = Path(module.__file__).resolve().parents[1]
+    for settings in sorted(root_dir.glob("compat/allscan-*/asr-settings/settings-controller.php")):
+        text = settings.read_text()
+        assert "if(!adminUser())" in text and "asrSettingsRequestScheme($_SERVER) === 'https'" in text
+        assert text.index("if(!adminUser())") < text.index("$backupInspection = null;")
+        assert "is_uploaded_file($upload['tmp_name'])" in text
+        assert "hash_equals($saveCsrfToken, $token)" in text
+        assert "unset($_POST['backupInspectPassphrase']);" in text
+        assert "form=\"asrBackupInspectForm\"" in text
+        assert "if($asrAction === 'inspect-encrypted-backup') {\n    // Read-only result is rendered below." in text
     other = root / "other.asrb"
     module.export(source, other, "1.0.0-beta.8.4", password)
     assert other.read_bytes() != raw

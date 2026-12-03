@@ -74,6 +74,23 @@ recovered files. Full live restoration and migration remain disabled.
 Snapshot rereads can detect concurrent Favorites changes but do not yet provide
 a single lock across all independent ASR and Favorites writers.
 
+## Settings integration (validation only)
+
+System & Recovery now provides Configuration Backup & Recovery in all five
+AllScan compatibility versions. A signed-in administrator can validate an
+encrypted .asrb archive over verified HTTPS, using the dedicated upload form.
+The result shows version, creation time, bridge count and platform only.
+The password is passed to the unprivileged validator through a private pipe;
+no passwords are placed in command arguments, URLs or validation results.
+The application does not persist the password or archive. Normal PHP upload
+temporary-file handling applies; review server request logging before use.
+Inspection is limited to 8 MB, subject to PHP upload limits. Concurrent
+inspection is refused and a command timeout limits work. Missing dependencies
+or unverified HTTPS fail closed. The local CLI remains available for larger
+archives and offline recovery. No browser restore, migration or backup export
+is enabled yet. Actual native and container HTTPS upload and browser layout
+qualification remain pending.
+
 ## Server migration preview
 
 An encrypted backup can be compared to a destination's existing configuration:
@@ -117,8 +134,9 @@ Recovery copies require an explicit retention policy.
 - Full ownership-aware bridge recovery, transactional multi-file restore with
   interrupted-operation recovery, and actual local dependency and node checks.
 - Supported migration and user-reviewed mapping of node-specific settings.
-- Administrator Settings controls with authorization, CSRF, confirmation,
-  safe staging, and desktop/mobile browser tests.
+- Administrator Settings controls: read-only encrypted validation implemented;
+  backup creation, confirmed restoration, safe migration and actual desktop/mobile
+  browser qualification remain open.
 - Installed-version verification, native and container qualification, upgrade
   and rollback tests, independent review, and explicit owner approval.
 

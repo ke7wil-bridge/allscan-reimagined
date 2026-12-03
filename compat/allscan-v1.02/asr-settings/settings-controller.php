@@ -1429,6 +1429,73 @@ function asrSettingsRollbackPostIsSameOrigin($requireSource = false) {
 	return $sourceOrigin !== '' && $requestOrigin !== '' && hash_equals($requestOrigin, $sourceOrigin);
 }
 
+
+// Encrypted archive inspection is intentionally read-only and unprivileged.
+// Never send an archive passphrase in a URL, argument list, response or log.
+function asrSettingsBackupInspectorPath() {
+    foreach(['/opt/allscan-reimagined/current/scripts/asr-config-export.py',
+             '/opt/asr-source/scripts/asr-config-export.py'] as $path) {
+        if(is_file($path) && is_readable($path)) return $path;
+    }
+    return '';
+}
+
+function asrSettingsInspectBackupUpload($upload, $password, &$error) {
+    $error = '';
+    if(!is_array($upload) || ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
+        || !is_string($upload['tmp_name'] ?? null) || !is_uploaded_file($upload['tmp_name'])
+        || !is_int($upload['size'] ?? null) || $upload['size'] < 1 || $upload['size'] > 8 * 1024 * 1024
+        || !is_string($password) || strlen($password) < 1 || strlen($password) > 1024) {
+        $error = 'Choose an encrypted ASR backup (maximum 8 MB, subject to server upload limits) and enter its passphrase.';
+        return null;
+    }
+    $helper = asrSettingsBackupInspectorPath();
+    if($helper === '' || !function_exists('proc_open') || !is_executable('/usr/bin/python3') || !is_executable('/usr/bin/timeout')) {
+        $error = 'Backup inspection is unavailable on this installation. Use the local backup utility.';
+        return null;
+    }
+    $lock = @fopen($helper, 'r');
+    if(!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+        if(is_resource($lock)) fclose($lock);
+        $error = 'Another backup inspection is active. Try again.';
+        return null;
+    }
+    $process = null;
+    $pipes = [];
+    try {
+        $process = @proc_open(['/usr/bin/timeout', '--kill-after=2', '20', '/usr/bin/python3', $helper,
+            '--inspect-upload', $upload['tmp_name']], [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']], $pipes);
+        if(!is_resource($process)) {
+            $error = 'Backup inspection could not start.';
+            return null;
+        }
+        $written = @fwrite($pipes[0], $password);
+        fclose($pipes[0]);
+        unset($pipes[0]);
+        $output = stream_get_contents($pipes[1], 16385);
+        fclose($pipes[1]);
+        unset($pipes[1]);
+        $code = proc_close($process);
+        $process = null;
+        $result = is_string($output) && strlen($output) <= 16384 ? json_decode($output, true) : null;
+        if($written !== strlen($password) || $code !== 0 || !is_array($result)
+            || ($result['ok'] ?? false) !== true || ($result['encrypted'] ?? false) !== true
+            || ($result['restoreSupported'] ?? true) !== false) {
+            $error = 'Backup could not be validated. Check the passphrase, archive and encryption dependency.';
+            return null;
+        }
+        return $result;
+    } catch(Throwable $ignored) {
+        $error = 'Backup inspection failed.';
+        return null;
+    } finally {
+        foreach($pipes as $pipe) if(is_resource($pipe)) fclose($pipe);
+        if(is_resource($process)) { proc_terminate($process); proc_close($process); }
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
 function asrSettingsRunRollbackHelper($operation, $id, &$error) {
 	$error = '';
 	if(!function_exists('exec')) {
@@ -2616,6 +2683,29 @@ $settingsSaveRequested = (string)($_POST['settingsAction'] ?? '') === 'save-sett
 $asrAction = $_POST['asrAction'] ?? null;
 $ysfImportBridgeId = trim((string)($_POST['ysfImportBridgeId'] ?? ''));
 
+$backupInspection = null;
+$backupInspectionError = '';
+$backupInspectionAvailable = asrSettingsRequestScheme($_SERVER) === 'https'
+    && asrSettingsBackupInspectorPath() !== '' && function_exists('proc_open');
+if($asrAction === 'inspect-encrypted-backup') {
+    // This dedicated action never falls through to Settings writes.
+    header('Cache-Control: no-store');
+    $token = is_string($_POST['backupInspectCsrf'] ?? null) ? $_POST['backupInspectCsrf'] : '';
+    $password = $_POST['backupInspectPassphrase'] ?? null;
+    unset($_POST['backupInspectPassphrase']);
+    if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$backupInspectionAvailable
+        || !asrSettingsRollbackPostIsSameOrigin(true) || $saveCsrfToken === ''
+        || !hash_equals($saveCsrfToken, $token)) {
+        $backupInspectionError = 'Backup inspection requires a verified HTTPS administrator request. Reload Settings and try again.';
+    } else {
+        $backupInspection = asrSettingsInspectBackupUpload($_FILES['backupInspectArchive'] ?? null, $password, $backupInspectionError);
+    }
+    unset($password);
+    $settingsSaveRequested = false;
+    $ysfImportBridgeId = '';
+}
+
+
 $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
 	header('Content-Type: application/json; charset=utf-8');
 	$postedToken = (string)($_POST['settingsSaveCsrf'] ?? '');
@@ -2679,7 +2769,9 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 	exit;
 }
 
-if($ysfImportBridgeId !== '') {
+if($asrAction === 'inspect-encrypted-backup') {
+    // Read-only result is rendered below.
+} elseif($ysfImportBridgeId !== '') {
 	$postedToken = (string)($_POST['ysfImportCsrf'] ?? '');
 	if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 		$ysfImportError = 'YSF reflector-list import requires a POST request.';
@@ -3255,6 +3347,32 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	</section>
 	<?php endif; ?>
 
+
+    <section class="asr-settings-section" data-settings-section="configuration-backup"<?php echo asrSettingsModernHidden('system', $modernSettingsSection); ?>>
+        <div class="asr-settings-section-heading"><button class="asr-settings-section-toggle" type="button" aria-expanded="true">Configuration Backup &amp; Recovery <span class="asr-settings-toggle-icon" aria-hidden="true">−</span></button></div>
+        <p class="asr-settings-help">Encrypted ASR configuration backups are separate from software rollback and full-system backups. Use the local backup utility to create or recover a backup offline. Full live restoration and migration are not yet supported.</p>
+        <?php if($backupInspectionAvailable): ?>
+        <label><span>Encrypted backup (.asrb)</span><input form="asrBackupInspectForm" name="backupInspectArchive" type="file" accept=".asrb" required></label>
+        <label><span>Backup passphrase</span><input form="asrBackupInspectForm" name="backupInspectPassphrase" type="password" autocomplete="off" maxlength="1024" required></label>
+        <p class="asr-settings-inline-note">Maximum archive size: 8 MB, subject to server limits. Inspection verifies the archive without restoring settings or displaying credentials.</p>
+        <p><button form="asrBackupInspectForm" type="submit">Validate Encrypted Backup</button></p>
+        <?php else: ?>
+        <p class="asr-settings-inline-note">Browser inspection requires verified HTTPS and an installed backup utility. Use the local utility if unavailable.</p>
+        <?php endif; ?>
+        <?php if($backupInspectionError !== ''): ?>
+        <p role="alert" class="asr-rollback-status"><?php echo asrSettingsH($backupInspectionError); ?></p>
+        <?php elseif(is_array($backupInspection)): ?>
+        <div role="status" class="asr-system-version-card">
+            <strong>Encrypted backup validated</strong>
+            <span>ASR version: <?php echo asrSettingsH($backupInspection['asrVersion'] ?? ''); ?></span>
+            <span>Created: <?php echo asrSettingsH($backupInspection['createdUtc'] ?? ''); ?></span>
+            <span>Bridge definitions: <?php echo (int)($backupInspection['bridgeCount'] ?? 0); ?></span>
+            <span>Platform: <?php echo asrSettingsH($backupInspection['system'] ?? ''); ?> / <?php echo asrSettingsH($backupInspection['architecture'] ?? ''); ?></span>
+            <small>Validation only. No settings changed.</small>
+        </div>
+        <?php endif; ?>
+    </section>
+
 	<section class="asr-settings-section asr-rollback-section is-collapsed" data-settings-section="rollback"<?php echo asrSettingsModernHidden('system', $modernSettingsSection); ?>>
 		<div class="asr-settings-section-heading"><button class="asr-settings-section-toggle" type="button" aria-expanded="false">Roll Back ASR Version <span class="asr-settings-toggle-icon" aria-hidden="true">+</span></button></div>
 		<p class="asr-settings-help">Restore one of the five newest valid previous versions. Users, Favorites, the database, Settings, bridge configuration, map cache, and protected secrets are preserved.</p>
@@ -3305,6 +3423,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	<div class="asr-settings-modal-card asr-admin-modal-card"><header><h2 id="asrAdminDialogTitle">Administrator Tool</h2><button type="button" class="asr-modal-close" aria-label="Close administrator tool">×</button></header><div class="asr-settings-modal-body" data-admin-modal-body></div></div>
 </div>
 <?php endif; ?>
+
+<form id="asrBackupInspectForm" method="post" action="" enctype="multipart/form-data">
+    <input type="hidden" name="asrAction" value="inspect-encrypted-backup">
+    <input type="hidden" name="backupInspectCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
+</form>
 <form id="asrRollbackForm" class="asr-rollback-hidden-form" method="post" action="">
 	<input type="hidden" name="asrAction" value="queue-rollback">
 	<input id="asrRollbackId" type="hidden" name="rollbackId" value="">
