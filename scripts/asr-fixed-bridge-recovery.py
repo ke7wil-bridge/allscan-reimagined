@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import fcntl
 import fnmatch
 import stat
@@ -313,12 +314,109 @@ def m17_transport_ready(target: dict, now: float | None = None,
         return False
 
 
+def beacon_transport_state(main: str, path: Path = Path("/run/beacon-link/status.json"),
+                           clock: Callable[[], float] = time.time) -> str:
+    """Fresh vendor intent is the only authority for automatic Beacon repair."""
+    try:
+        directory = path.parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0 or directory.st_mode & 0o022:
+            return "unknown"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > 2*1024*1024:
+                return "unknown"
+            data = json.loads(handle.read(2*1024*1024+1))
+        stamp = datetime.fromisoformat(data["heartbeat"].replace("Z", "+00:00")).timestamp()
+        bridge = data["bridge"]
+        runtime = data["runtime"]
+        if (type(data["schema"]) is not int or data["schema"] != 1
+                or not -2 <= clock()-stamp <= 5
+                or runtime["name"] != "beacon-link" or runtime["running"] is not True
+                or bridge["kind"] != "allstar" or str(bridge["target"]) != main):
+            return "unknown"
+        if bridge.get("held") is True or bridge.get("paused") is True:
+            return "held"
+        if (bridge.get("connected") is True and bridge.get("held") is False
+                and bridge.get("paused") is False
+                and bridge.get("reconnect", {}).get("automatic") is True):
+            return "ready"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        pass
+    return "unknown"
+
+
+def beacon_recover(main, node, runner, sleeper, intent):
+    """Never originate a second call while the vendor/primary call is pending."""
+    def native():
+        def checked(output, peer):
+            lines = [line.strip() for line in output.splitlines() if line.strip()]
+            if lines and lines[0] == "Unable to open socket for seeding global EID. You will have to set it manually.":
+                lines.pop(0)
+            if (len(lines) < 2 or lines[0].split() != ["NODE", "PEER", "RECONNECTS", "DIRECTION", "CONNECT", "TIME", "CONNECT", "STATE"]
+                    or not lines[1].startswith("----")):
+                raise RecoveryError("Unverified Beacon transport status.")
+            seen = set()
+            for line in lines[2:]:
+                match = re.fullmatch(r"(\w+)\s+(?:(\S+)\s+)?(\d+)\s+(IN|OUT)\s+(\d+:\d{2}:\d{2}:\d+)\s+(.+)", line)
+                if not match or match[1] in seen:
+                    raise RecoveryError("Ambiguous Beacon transport status.")
+                seen.add(match[1])
+            return verified_link_state(output, peer)
+        a = checked(runner(["rpt", "lstats", main]), node)
+        b = checked(runner(["rpt", "lstats", node]), main)
+        if a == b == "established":
+            return "established"
+        if a == b == "absent":
+            return "absent"
+        return "pending"
+
+    def observe():
+        for attempt in range(6):
+            if intent(main) != "ready":
+                return "blocked"
+            current = native()
+            if current == "established":
+                return current
+            if attempt < 5:
+                sleeper(0.5)
+        return current
+
+    def command(source, destination):
+        if intent(main) != "ready" or native() != "absent" or intent(main) != "ready":
+            return "blocked"
+        runner(["rpt", "cmd", source, "ilink", "3", destination])
+        result = observe()
+        # If a concurrent external vendor hold arrived during our call,
+        # undo only the specific transport we attempted, never the room.
+        if result == "blocked" and intent(main) == "held":
+            if native() != "absent" and intent(main) == "held":
+                runner(["rpt", "cmd", source, "ilink", "11", destination])
+        return result
+
+    if intent(main) != "ready":
+        return "blocked"
+    current = native()
+    if current != "absent":
+        return current
+    result = command(main, node)
+    if result == "established":
+        return "primary"
+    if result != "absent":
+        return result
+    result = command(node, main)
+    return "reverse" if result == "established" else result
+
+
 def configured_targets(config: dict, quiesced_nodes: set[str] | None = None) -> tuple[str, list[dict], list[dict]]:
     quiesced_nodes = quiesced_nodes or set()
     main_node = str(config.get("node", "")).strip()
     if not NODE_RE.fullmatch(main_node):
         raise RecoveryError("The configured main AllStar node is invalid.")
     held = manually_held_nodes(config)
+    cards = [b for b in config.get("bridges", []) if isinstance(b, dict)]
+    beacon_cards = [b for b in cards if b.get("id") == "beacon" or b.get("mode") == "beacon"]
+    beacon_nodes = {str(b.get("node", "")).strip() for b in beacon_cards}
     targets: list[dict] = []
     for bridge in config.get("bridges", []):
         if not isinstance(bridge, dict):
@@ -326,13 +424,24 @@ def configured_targets(config: dict, quiesced_nodes: set[str] | None = None) -> 
         bridge_id = str(bridge.get("id", "")).strip().lower()
         if bridge.get("cardType", "standard") != "standard":
             continue
-        if bridge.get("fixedBridgeRecovery") is not True:
+        is_beacon = bridge in beacon_cards
+        if not is_beacon and bridge.get("fixedBridgeRecovery") is not True:
             continue
         # Explicit operator hold takes precedence over periodic fallback recovery.
         if bridge.get("manualDisconnect") is True:
             continue
         node = str(bridge.get("node", "")).strip()
         if not NODE_RE.fullmatch(node) or node == main_node or node in quiesced_nodes or node in held:
+            continue
+        if is_beacon:
+            if (len(beacon_cards) != 1 or bridge.get("id") != "beacon"
+                    or bridge.get("mode") != "beacon" or bridge.get("backendMode") != "managed"
+                    or not re.fullmatch(r"1[0-9]{3}", node) or not 1001 <= int(node) <= 1998
+                    or sum(str(b.get("node", "")).strip() == node for b in cards) != 1):
+                continue
+            targets.append({"id": "beacon", "node": node, "managedBeacon": True})
+            continue
+        if node in beacon_nodes:
             continue
         target = {"id": bridge_id or "bridge", "node": node}
         if bridge.get("mode") == "m17" and bridge.get("backendMode") == "managed":
@@ -345,14 +454,16 @@ def configured_targets(config: dict, quiesced_nodes: set[str] | None = None) -> 
         raise RecoveryError("requiredAllStarLinks must be a list.")
     if len(rows) > 4:
         raise RecoveryError("requiredAllStarLinks supports at most four nodes.")
+    required_seen = set()
     for row in rows:
         node = str(row.get("node", "") if isinstance(row, dict) else row).strip()
-        if not NODE_RE.fullmatch(node) or node in seen:
+        if not NODE_RE.fullmatch(node) or node in required_seen or node == main_node or (node in seen and node not in beacon_nodes):
             raise RecoveryError("requiredAllStarLinks contains an invalid or duplicate node.")
         seen.add(node)
+        required_seen.add(node)
         # A second recovery policy must not bypass the explicit operator hold
         # or a migration quiesce. Validate duplicates even for skipped nodes.
-        if node not in held and node not in quiesced_nodes:
+        if node not in held and node not in quiesced_nodes and node not in beacon_nodes:
             required_links.append({"id": "allstar", "node": node})
     return main_node, targets, required_links
 
@@ -365,7 +476,11 @@ def recovery_plan(config: dict, rpt_text: str, quiesced_nodes: set[str] | None =
     held_nodes = manually_held_nodes(config)
     native_conflicts = sorted(node for node in held_nodes if node in native
                               or main_node in native_permanent_nodes(rpt_text, node))
-    fallback = [target for target in targets if target["node"] not in native]
+    fallback = [target for target in targets if target["node"] not in native
+                and (not target.get("managedBeacon") or (
+                    len(re.findall(r"(?m)^\s*\[" + re.escape(target["node"]) + r"\]", rpt_text)) == 1
+                    and section_values(rpt_text, target["node"]).get("rxchannel", "").startswith("USRP/")
+                    and main_node not in native_permanent_nodes(rpt_text, target["node"])))]
     required_fallback = [target for target in required_links if target["node"] not in native]
     return {
         "mainNode": main_node,
@@ -516,7 +631,8 @@ def wait_for_link(main_node: str, node: str, runner: Callable[[Iterable[str]], s
 
 def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asterisk,
                  sleeper: Callable[[float], None] = time.sleep,
-                 retry_state: dict | None = None, now: int | None = None) -> dict:
+                 retry_state: dict | None = None, now: int | None = None,
+                 beacon_intent: Callable[[str], str] = beacon_transport_state) -> dict:
     fallback = plan.get("fallback", [])
     required_links = plan.get("requiredLinks", [])
     retry_state = retry_state if retry_state is not None else {}
@@ -526,6 +642,7 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
                 "unavailable": [], "autopatchCleared": [], "backingOff": []}
     main_node = str(plan["mainNode"])
     required_nodes = {str(target["node"]) for target in required_links}
+    required_nodes.update(str(t["node"]) for t in fallback if t.get("managedBeacon"))
     for stale_node in set(retry_state) - required_nodes:
         retry_state.pop(stale_node, None)
     local_nodes = listed_local_nodes(runner(["rpt", "localnodes"]))
@@ -542,6 +659,29 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
         node = str(target["node"])
         if node not in local_nodes:
             unavailable.append(node)
+            continue
+        if target.get("managedBeacon"):
+            if node in established:
+                retry_state.pop(node, None)
+                continue
+            if not retry_due(retry_state, node, now):
+                backing_off.append(node)
+                continue
+            try:
+                outcome = beacon_recover(main_node, node, runner, sleeper, beacon_intent)
+            except (RecoveryError, OSError, subprocess.TimeoutExpired):
+                outcome = "unknown"
+            if outcome in ("primary", "reverse", "established"):
+                retry_state.pop(node, None)
+                if outcome != "established":
+                    reconnected.append(node)
+                if outcome == "reverse":
+                    reverse_fallback.append(node)
+            elif outcome == "absent":
+                failed.append(node)
+                record_retry(retry_state, node, now)
+            else:
+                backing_off.append(node)
             continue
         if node not in established and not m17_transport_ready(target, now):
             backing_off.append(node)
@@ -1089,6 +1229,84 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
                 raise AssertionError("symlink lock accepted")
         except OSError:
             pass
+    # Beacon vendor-owned transport: never bypass explicit hold or another owner.
+    beacon = {"id":"beacon","mode":"beacon","node":"1006","backendMode":"managed",
+              "fixedBridgeRecovery":False}
+    bc = {"node":"600000","bridges":[beacon]}
+    br = "[600000]\n[1006](node-main)\nrxchannel = USRP/127.0.0.1:34001:32001\n"
+    bp = recovery_plan(bc, br)
+    assert bp["fallback"] == [{"id":"beacon","node":"1006","managedBeacon":True}]
+    assert not recovery_plan({**bc,"bridges":[{**beacon,"manualDisconnect":True}]},br)["fallback"]
+    assert not recovery_plan(bc,br,{"1006"})["fallback"]
+    assert not recovery_plan({**bc,"bridges":[beacon,{"id":"dmr","node":"1006","fixedBridgeRecovery":True}]},br)["fallback"]
+    assert not recovery_plan({**bc,"requiredAllStarLinks":["1006"]},br)["requiredLinks"]
+    assert not recovery_plan(bc,br.replace("USRP/","OTHER/"))["fallback"]
+    assert not recovery_plan(bc,br+"[1006]\n")["fallback"]
+    from datetime import timezone
+    from unittest.mock import patch
+    stamp = datetime.fromtimestamp(1000,timezone.utc).isoformat()
+    ready = {"schema":1,"heartbeat":stamp,"runtime":{"name":"beacon-link","running":True},
+             "bridge":{"target":"600000","kind":"allstar","connected":True,"held":False,"paused":False,
+                       "reconnect":{"automatic":True}}}
+    with tempfile.TemporaryDirectory() as temp:
+        # Root-only trust checks are exercised when the release self-test runs as root.
+        status_path = Path(temp)/"status.json"
+        status_path.write_text(json.dumps(ready))
+        status_path.chmod(0o644)
+        assert beacon_transport_state("600000",status_path,lambda:1000) == ("ready" if os.geteuid()==0 else "unknown")
+        assert beacon_transport_state("600001",status_path,lambda:1000) == "unknown"
+        assert beacon_transport_state("600000",status_path,lambda:1006) == "unknown"
+        status_path.chmod(0o666)
+        assert beacon_transport_state("600000",status_path,lambda:1000) == "unknown"
+        status_path.chmod(0o644)
+        ready["bridge"]["held"]=True
+        status_path.write_text(json.dumps(ready))
+        assert beacon_transport_state("600000",status_path,lambda:1000) == ("held" if os.geteuid()==0 else "unknown")
+    header = "NODE PEER RECONNECTS DIRECTION CONNECT TIME CONNECT STATE\n---- ---- ---- ---- ---- ----\n"
+    native = {"state":"absent","mode":"reverse","intent":"ready"}
+    commands = []
+    def beacon_runner(args):
+        args = tuple(args)
+        if args[:2] == ("rpt","localnodes"):
+            return "600000 1006"
+        if args[:2] == ("rpt","lstats"):
+            if native["state"] == "absent":
+                return header
+            peer = "1006" if args[2] == "600000" else "600000"
+            return header + f"{peer} 127.0.0.1 0 IN 00:00:01:1 {native['state']}\n"
+        commands.append(args)
+        if args[3:5] == ("ilink","11"):
+            native["state"]="absent"
+        elif native["mode"] == "hold":
+            native.update(state="ESTABLISHED",intent="held")
+        elif native["mode"] == "pending":
+            native["state"]="CONNECTING"
+        elif native["mode"] == "primary" or (native["mode"] == "reverse" and args[2]=="1006"):
+            native["state"]="ESTABLISHED"
+        return ""
+    def run_beacon(retry=None, at=1000):
+        return recover_once(bp,beacon_runner,lambda _:None,retry,at,lambda _:native["intent"])
+    assert run_beacon()["reverseFallback"] == ["1006"]
+    assert len(commands)==2
+    commands.clear()
+    assert run_beacon()["reconnected"] == [] and not commands
+    native.update(state="absent",mode="primary")
+    assert run_beacon()["reconnected"] == ["1006"] and len(commands)==1
+    commands.clear()
+    native.update(state="absent",mode="pending")
+    assert run_beacon()["backingOff"] == ["1006"] and len(commands)==1
+    commands.clear()
+    native.update(state="absent",mode="hold")
+    assert run_beacon()["backingOff"] == ["1006"] and len(commands)==2 and native["state"]=="absent"
+    commands.clear()
+    assert run_beacon()["backingOff"] == ["1006"] and not commands
+    native.update(intent="unknown")
+    assert run_beacon()["backingOff"] == ["1006"] and not commands
+    native.update(intent="ready",mode="fail")
+    retry={}
+    assert run_beacon(retry)["failed"] == ["1006"] and retry["1006"]["next"]==1030
+    commands.clear()
+    assert run_beacon(retry,1010)["backingOff"] == ["1006"] and not commands
     print("ASR fixed-bridge recovery self-test: ok")
 
 
