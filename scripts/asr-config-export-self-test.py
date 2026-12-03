@@ -941,8 +941,15 @@ else:
         raise AssertionError("Stale live runtime recovery confirmation accepted")
     installed = module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],helper=helper,
         expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
-    assert installed["installed"] and installed["provisioningVerified"]
+    assert installed["installed"] and installed["provisioningVerified"] and not installed["qualificationRequired"]
     assert json.loads((runtime_target / "config.json").read_text())["bridges"][0]["id"] == "dmr"
+    assert module.runtime_install_evidence("m17", {"qualificationRequired":True}) == (False,True)
+    assert module.runtime_install_evidence("dmr", {"provisioningVerified":True}) == (True,False)
+    assert module.runtime_install_evidence("dmr", {}) == (False,False)
+    assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"ysf",
+        "results":{"ysf":{"provisioningVerified":False}}}) == (True,False)
+    assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"m17",
+        "results":{"m17":{"qualificationRequired":True}}}) == (False,True)
     (source / "secrets.json").unlink()
     (source / "secrets.json").symlink_to(source / "config.json")
     try:

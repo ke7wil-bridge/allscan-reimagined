@@ -211,6 +211,11 @@ generated locally; DMR, Beacon and Zello require fresh authorized credentials
 or an already enrolled destination runtime as applicable. Errors are redacted;
 review the private bridge-setup audit log for details.
 
+M17 installation deliberately leaves its connector stopped until reflector ACK
+and bidirectional audio are qualified. Recovery reports the bridge as installed
+with `provisioningVerified: false` and `qualificationRequired: true`; it never
+promotes that safe stopped state to verified readiness.
+
 Use the normal supported setup wizard instead when the input cannot be safely
 constructed. Re-preview after every installation because destination state and
 allocated resources change. The preflight and live path refuse orphaned

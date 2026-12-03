@@ -1002,6 +1002,23 @@ def runtime_credentials(command: str, payload: dict, plan: dict) -> tuple[list[s
     return required, supplied
 
 
+def runtime_install_evidence(command: str, result: dict) -> tuple[bool, bool]:
+    """Return verified readiness and any explicit post-install qualification gate."""
+    if command == "net-bridge":
+        nested = result.get("results")
+        active = result.get("activeMode")
+        if (result.get("installed") is not True or not isinstance(nested, dict)
+                or len(nested) != 1 or active not in nested
+                or not isinstance(nested[active], dict)):
+            return False, False
+        qualification = nested[active].get("qualificationRequired") is True
+        # The Net Bridge helper activates the selected mode only after its
+        # installer succeeds. M17 still retains its explicit qualification gate.
+        return not qualification, qualification
+    qualification = result.get("qualificationRequired") is True
+    return result.get("provisioningVerified") is True and not qualification, qualification
+
+
 def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
                             confirmation: str | None=None, *, helper=SETUP_HELPER,
                             expected_uid=0, target: Path | None=None,
@@ -1056,10 +1073,13 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     if any(rows.get(row["bridgeId"],{}).get("mode") != row["mode"]
            or rows.get(row["bridgeId"],{}).get("role") != row["role"] for row in expected):
         raise ValueError("Supported installer completed without the expected destination bridge mapping")
-    if result.get("provisioningVerified") is False and command != "net-bridge":
+    provisioning_verified, qualification_required = runtime_install_evidence(command,result)
+    if not provisioning_verified and not qualification_required:
         raise ValueError("Supported installer did not verify runtime readiness")
     return {**preview,"previewOnly":False,"installed":True,"credentialsSupplied":True,
-            "installerBackup":result.get("backup"),"provisioningVerified":True}
+            "installerBackup":result.get("backup"),
+            "provisioningVerified":provisioning_verified,
+            "qualificationRequired":qualification_required}
 
 
 # Only these presentation settings are portable without runtime reconciliation.
