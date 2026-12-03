@@ -22,6 +22,15 @@ $loginThrottleMaxFailures = 12;
 $loginThrottleWindowSecs = 600;
 $loginThrottleBlockSecs = 900;
 
+// Opt-in only on a dedicated, trusted loopback HTTPS-proxy listener.
+// Neither Host nor any forwarded HTTP header grants this policy.
+function asrPrivateLoginEnabled() {
+	return PHP_VERSION_ID >= 70300
+		&& ($_SERVER['ASR_PRIVATE_LOGIN'] ?? '') === '1'
+		&& in_array($_SERVER['SERVER_ADDR'] ?? '', ['127.0.0.1', '::1'], true)
+		&& in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true);
+}
+
 function userPermission($u=null) {
 	global $user;
 	if(!$u) {
@@ -167,6 +176,8 @@ function getCount($where=null) {
 
 // Validate user login cookie. Not for processing login forms
 function validate() {
+	if(asrPrivateLoginEnabled())
+		return $this->validatePrivateLogin();
 	$u = arrayToObj($_COOKIE, ['name', 'cpass', 'lexp']);
 	if(!isset($u->name) || !isset($u->cpass) || !$u->name || !$u->cpass)
 		return null;
@@ -243,7 +254,17 @@ function validateLogin($name, $pass, $remember) {
 	}
 	// Send cookies
 	$this->clearLoginThrottle();
-	$this->setLoginCookies($user->name, $this->cpass($user->hash), $remember);
+	if(asrPrivateLoginEnabled()) {
+		try {
+			$this->issuePrivateLogin($user);
+		} catch (Throwable $e) {
+			$this->error = 'Private login session storage unavailable';
+			error_log('ASR private login: session issuance failed');
+			return false;
+		}
+	} else {
+		$this->setLoginCookies($user->name, $this->cpass($user->hash), $remember);
+	}
 	return true;
 }
 
@@ -330,6 +351,101 @@ private function recordLoginFailure($name) {
 	});
 }
 
+// Store only token digests and domain-separated account fingerprints.
+// Private tokens cannot authenticate through the ordinary ASR login path.
+private function privateLoginDb() {
+	$path = $_SERVER['ASR_PRIVATE_SESSION_DB'] ?? '';
+	if(!is_string($path) || $path === '' || $path[0] !== '/' || basename($path) !== 'sessions.sqlite3')
+		throw new RuntimeException('Private login store not configured');
+	$dir = dirname($path);
+	if(realpath($dir) !== $dir || !is_dir($dir) || (fileperms($dir) & 0077) !== 0 || is_link($path))
+		throw new RuntimeException('Private login store permissions invalid');
+	if(file_exists($path) && (!is_file($path) || (fileperms($path) & 0077) !== 0))
+		throw new RuntimeException('Private login database permissions invalid');
+	$oldMask = umask(0077);
+	try {
+		$db = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT=>3]);
+		$db->exec('CREATE TABLE IF NOT EXISTS private_login (token TEXT PRIMARY KEY, name TEXT NOT NULL, account TEXT NOT NULL, expires INTEGER NOT NULL)');
+	} finally {
+		umask($oldMask);
+	}
+	return $db;
+}
+
+private function privateLoginToken() {
+	$token = $_COOKIE['cpass'] ?? '';
+	return is_string($token) && preg_match('/^asrp1[.][0-9a-f]{64}$/D', $token) ? $token : null;
+}
+
+private function privateAccountFingerprint($user) {
+	return hash('sha256', 'asr-private-account-v1|' . $user->hash);
+}
+
+private function privateLoginCookies($name, $token, $expires) {
+	global $urlbase, $cookieUseRootPath;
+	$opts = ['expires'=>$expires, 'path'=>$cookieUseRootPath ? '/' : "$urlbase/", 'samesite'=>'Lax', 'httponly'=>true, 'secure'=>true];
+	foreach(['name'=>$name, 'cpass'=>$token, 'lexp'=>(string)$expires] as $key=>$value)
+		if(!setcookie($key, $value, $opts))
+			throw new RuntimeException('Could not set private login cookie');
+}
+
+private function issuePrivateLogin($user) {
+	$db = $this->privateLoginDb();
+	$now = time();
+	$expires = $now + 365*86400;
+	$token = 'asrp1.' . bin2hex(random_bytes(32));
+	$cleanup = $db->prepare('DELETE FROM private_login WHERE expires <= ?');
+	$cleanup->execute([$now]);
+	$insert = $db->prepare('INSERT INTO private_login (token,name,account,expires) VALUES (?,?,?,?)');
+	$insert->execute([hash('sha256',$token), $user->name, $this->privateAccountFingerprint($user), $expires]);
+	$this->privateLoginCookies($user->name, $token, $expires);
+	return $token;
+}
+
+private function validatePrivateLogin() {
+	$token = $this->privateLoginToken();
+	$name = $_COOKIE['name'] ?? '';
+	if(!$token || !is_string($name) || !$this->validateName($name))
+		return null;
+	try {
+		$db = $this->privateLoginDb();
+		$digest = hash('sha256',$token);
+		$now = time();
+		$select = $db->prepare('SELECT name,account,expires FROM private_login WHERE token=? AND expires>?');
+		$select->execute([$digest,$now]);
+		$row = $select->fetch(PDO::FETCH_ASSOC);
+		if(!$row || $row['name'] !== $name)
+			return null;
+		$users = $this->getUsers("name='$name'");
+		if(!$users || !empty($this->error))
+			return null;
+		foreach($users as $user) {
+			if($user->permission <= PERMISSION_NONE || !hash_equals($row['account'], $this->privateAccountFingerprint($user)))
+				continue;
+			// Server expiry is authoritative, not the client-supplied lexp.
+			// A rolling session renews only after at least 30 days.
+			if(!isset($_GET['export']) && (int)$row['expires'] <= $now + 335*86400) {
+				$expires = $now + 365*86400;
+				$update = $db->prepare('UPDATE private_login SET expires=? WHERE token=? AND expires>?');
+				$update->execute([$expires,$digest,$now]);
+				if($update->rowCount() !== 1)
+					return null;
+				$this->privateLoginCookies($name,$token,$expires);
+			}
+			$user->ip_addr = $_SERVER['REMOTE_ADDR'];
+			if(!validIpAddr($user->ip_addr))
+				$user->ip_addr = 'Unknown';
+			$this->updateUserStats($user);
+			return $user;
+		}
+		$delete = $db->prepare('DELETE FROM private_login WHERE token=?');
+		$delete->execute([$digest]);
+	} catch (Throwable $e) {
+		error_log('ASR private login: session validation failed');
+	}
+	return null;
+}
+
 function setLoginCookies($name, $cpass, $remember) {
 	global $urlbase, $cookieSameSiteOpt, $cookieUseRootPath, $cookieHttpOnlyOpt;
 	// If 'remember me' set, set cookie for 45 days, otherwise 8 hours
@@ -351,6 +467,20 @@ function setLoginCookies($name, $cpass, $remember) {
 }
 
 function logout() {
+	if(asrPrivateLoginEnabled()) {
+		global $urlbase;
+		if($token = $this->privateLoginToken()) {
+			$db = $this->privateLoginDb();
+			$delete = $db->prepare('DELETE FROM private_login WHERE token=?');
+			$delete->execute([hash('sha256',$token)]);
+		}
+		foreach(array_unique(["$urlbase/", '/']) as $path) {
+			$opts = ['expires'=>1, 'path'=>$path, 'samesite'=>'Lax', 'httponly'=>true, 'secure'=>true];
+			foreach(['name','cpass','lexp'] as $key)
+				setcookie($key, '', $opts);
+		}
+		return;
+	}
 	global $urlbase, $cookieSameSiteOpt, $cookieHttpOnlyOpt;
 	if(PHP_VERSION_ID >= 70300) {
 		$opts = ['expires'=>1, 'path'=>"$urlbase/", 'samesite'=>$cookieSameSiteOpt, 'httponly'=>$cookieHttpOnlyOpt];
