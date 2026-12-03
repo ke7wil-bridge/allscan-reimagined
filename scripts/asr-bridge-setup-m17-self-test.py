@@ -61,6 +61,58 @@ def expect_error(callable_value, phrase: str) -> None:
 
 
 def main() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        fake_root(root)
+        config = root / "etc/asterisk"
+        assert m17.configured_iax_port(config) == 4569
+        assert m17.configured_iax_port(config, container=True) == 4572
+        write(config / "iax.conf", "[general]\n#include local-iax.conf\n[peer]\nbindport=1234\n")
+        write(config / "local-iax.conf", "bindport = 4574 ; custom\n")
+        assert m17.configured_iax_port(config) == 4574
+        assert m17.configured_iax_port(config, container=True) == 4574
+        settings = m17.M17Settings("m17_test", "N0CALL", "M17-TST", "127.0.0.1", 17000, "A")
+        result = m17.plan(root, settings)
+        node = result["bridgeNode"]
+        assert f"{node} = radio@127.0.0.1:4574/{node},NONE" in result["files"][m17.RPT_PATH]
+        assert "641890 = radio@127.0.0.1/641890,NONE" in result["files"][m17.RPT_PATH]
+        digital = m17.load_module("iax_test_digital", "asr-bridge-setup-digital-install.py")
+        zello = m17.load_module("iax_test_zello", "asr-bridge-setup-zello.py")
+        for mode in ("p25", "nxdn", "ysf"):
+            request = digital.planner.DigitalSettings(mode, f"{mode}_test", "KE7WIL", 1234567, 15846, "127.0.0.1", 41400)
+            plan = digital.planner.plan(root, request)
+            outputs = {}
+            digital.integration_files(root, plan, outputs, {"username": "test", "password": "test", "passwordHash": "$7$101$offline-test-hash"})
+            node = plan["bridgeNode"]
+            assert f"{node} = radio@127.0.0.1:4574/{node},NONE" in outputs[digital.planner.RPT][0].decode()
+            assert plan["iaxBindPort"] == 4574
+        request = zello.ZelloSettings("zello_test", "fixture", "fixture", "fixture")
+        plan = zello.plan(root, request, require_compose=False)
+        rendered = zello.integration_files(root, plan)[zello.RPT][0].decode()
+        node = plan["bridgeNode"]
+        assert f"{node} = radio@127.0.0.1:4574/{node},NONE" in rendered
+        write(config / "local-iax.conf", "bindport=4575\n")
+        assert zello.plan(root, request, require_compose=False)["digest"] != plan["digest"]
+        try:
+            zello.integration_files(root, plan)
+        except RuntimeError as exc:
+            assert "changed since provisioning preview" in str(exc)
+        else:
+            raise AssertionError("stale IAX plan accepted")
+        old = "[nodes]\n1001 = radio@127.0.0.1:4569/1001,NONE\n1002 = radio@127.0.0.1:4569/1002,NONE\n"
+        repaired = m17.insert_nodes_mapping(old, 1001, 4574)
+        assert "1001 = radio@127.0.0.1:4574/1001,NONE" in repaired
+        assert "1002 = radio@127.0.0.1:4569/1002,NONE" in repaired
+        for invalid in ("0", "65536", "bad", "4574\nbindport=4575"):
+            write(config / "local-iax.conf", "bindport=" + invalid + "\n")
+            expect_error(lambda: m17.configured_iax_port(config), "IAX bindport")
+        write(config / "local-iax.conf", "#include iax.conf\n")
+        expect_error(lambda: m17.configured_iax_port(config), "include limit")
+        (config / "local-iax.conf").unlink()
+        (config / "local-iax.conf").symlink_to(config / "rpt.conf")
+        expect_error(lambda: m17.configured_iax_port(config), "symbolic link")
+    print("IAX bindport defaults/custom/include/invalid/preservation: PASS")
+
     # #117: adding USRP must never rewrite an unrelated EchoLink module
     # directive, whether it is explicitly loaded or disabled by the operator.
     for echolink_line in ('load = chan_echolink.so', 'noload = chan_echolink.so'):

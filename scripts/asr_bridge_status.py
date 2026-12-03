@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import calendar
 import configparser
+import csv
+import copy
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -111,43 +113,71 @@ UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:-]+\.service$")
 
 
 RADIO_ID_PATH = Path("/var/lib/mmdvm/DMRIds.dat")
+NXDN_ID_PATH = Path("/etc/netoholics/nxdn/NXDN.csv")
+P25_ID_PATH = Path("/etc/netoholics/p25-reflector/DMRIds.dat")
 RADIO_ID_MAX_BYTES = 64 * 1024 * 1024
-_radio_id_cache: dict[int, str] = {}
+_radio_id_cache: dict[tuple, str] = {}
+_CALLSIGN_RE = re.compile(r"(?=[A-Z0-9/]*[A-Z])[A-Z0-9]{1,4}[0-9][A-Z]{1,7}(?:/[A-Z0-9]{1,8})?")
 
 
-def radio_id_callsign(radio_id: str, path: Path | None = None) -> str:
-    """Resolve a numeric DMR radio ID through the host's full DMRIds.dat.
+def digital_radio_id_callsign(mode: str, radio_id: str, path: Path | None = None) -> str:
+    """Resolve only an exact, unambiguous ID in the protocol's local directory.
 
-    Managed DMR bridges keep a bridge-only DMRIds.dat that lists just the
-    node owner, so MMDVM logs every other station as a bare number (#224).
-    Returns "" when the ID is unknown or the database is not trustworthy.
+    The cache includes directory identity and modification time, including
+    negative lookups. No network access, cross-protocol guessing, or
+    directory redistribution takes place here.
     """
-    if not radio_id.isdecimal() or len(radio_id) > 10:
+    mode = mode.lower()
+    paths = {"dmr": RADIO_ID_PATH, "nxdn": NXDN_ID_PATH, "p25": P25_ID_PATH}
+    if mode not in paths or not re.fullmatch(r"[0-9]{1,8}", radio_id):
         return ""
     source_id = int(radio_id)
-    if source_id in _radio_id_cache:
-        return _radio_id_cache[source_id]
-    path = path or RADIO_ID_PATH
+    if not 0 < source_id <= (65535 if mode == "nxdn" else 16777215):
+        return ""
+    path = path or paths[mode]
     try:
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
                 or stat.S_IMODE(info.st_mode) & 0o022 or info.st_size > RADIO_ID_MAX_BYTES):
             return ""
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                fields = line.strip().replace(";", " ").replace(",", " ").split()
-                if len(fields) < 2 or not fields[0].isdecimal() or int(fields[0]) != source_id:
+        key = (mode, str(path), info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, source_id)
+        if key in _radio_id_cache:
+            return _radio_id_cache[key]
+        matches = set()
+        with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+            if mode == "nxdn":
+                rows = ((row.get("RADIO_ID", ""), row.get("CALLSIGN", ""))
+                        for row in csv.DictReader(handle))
+            else:
+                rows = (fields[:2] for line in handle
+                        if len(fields := line.strip().replace(";", " ").replace(",", " ").split()) >= 2)
+            for raw_id, raw_call in rows:
+                raw_id = str(raw_id or "").strip()
+                if not raw_id.isascii() or not raw_id.isdecimal() or int(raw_id) != source_id:
                     continue
-                callsign = fields[1].upper()
-                if re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}", callsign):
-                    if len(_radio_id_cache) > 4096:
-                        _radio_id_cache.clear()
-                    _radio_id_cache[source_id] = callsign
-                    return callsign
-                break
-    except OSError:
-        pass
-    return ""
+                call = str(raw_call or "").strip().upper()
+                if _CALLSIGN_RE.fullmatch(call):
+                    matches.add(call)
+        result = next(iter(matches)) if len(matches) == 1 else ""
+        if len(_radio_id_cache) >= 4096:
+            _radio_id_cache.clear()
+        _radio_id_cache[key] = result
+        return result
+    except (OSError, ValueError, csv.Error):
+        return ""
+
+
+def radio_id_callsign(radio_id: str, path: Path | None = None) -> str:
+    """Compatibility entry point for existing DMR callers."""
+    return digital_radio_id_callsign("dmr", radio_id, path)
+
+
+def resolve_digital_identity(mode: str, identity: str) -> str:
+    """Preserve observed callers; resolve only numeric protocol identities."""
+    value = str(identity or "").strip()
+    if value.isascii() and value.isdecimal():
+        return digital_radio_id_callsign(mode, value) or value
+    return value
 
 
 def clean_caller(value: str, limit: int = 120) -> str:
@@ -510,18 +540,7 @@ def apply_activity_line(
     if source is not None:
         caller_group = 4 if mode == "dmr" else 3
         caller = clean_caller(source.group(caller_group), 20 if mode == "ysf" else 120)
-        if mode == "dmr" and caller.isdecimal():
-            caller = radio_id_callsign(caller) or caller
-        if mode == "nxdn" and caller.isdecimal():
-            # Resolve NXDN radio IDs before publishing the shared ASR identity.
-            try:
-                import csv
-                with open("/etc/netoholics/nxdn/NXDN.csv", newline="", encoding="utf-8-sig") as ids:
-                    caller = next((row["CALLSIGN"].strip().upper() for row in csv.DictReader(ids)
-                                   if row.get("RADIO_ID", "").strip() == caller
-                                   and re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}", row.get("CALLSIGN", "").strip().upper())), caller)
-            except (OSError, ValueError, KeyError):
-                pass
+        caller = resolve_digital_identity(mode, caller)
 
         local_relay = mode == "ysf" and caller.upper() in local_identities
         state.update({
@@ -1302,7 +1321,18 @@ def confirmed_m17_state(bridge: dict[str, Any], now: int, runtime_dir: Path = Pa
 def public_entry(bridge: dict[str, Any], state: dict[str, Any], units: list[str] | None = None, service_issues: list[str] | None = None) -> dict[str, Any]:
     role = str(state.get("role", "idle"))
     caller = clean_caller(str(state.get("current_user", "")), 120) if role == "source" else ""
-    if str(bridge.get("mode", "")).lower() == "m17":
+    mode = str(bridge.get("mode", "")).lower()
+    if mode in ("dmr", "nxdn", "p25"):
+        # Resolve the presentation copy, not the underlying event record.
+        state = copy.deepcopy(state)
+        caller = resolve_digital_identity(mode, caller)
+        for key in ("last_user", "last_source_user"):
+            state[key] = resolve_digital_identity(mode, str(state.get(key) or ""))
+        for key in ("tx_events", "recent_users"):
+            for row in state.get(key, []):
+                if isinstance(row, dict) and row.get("callsign") and row.get("direction", "incoming") == "incoming":
+                    row["callsign"] = resolve_digital_identity(mode, str(row["callsign"]))
+    if mode == "m17":
         caller = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", caller)
         for key in ("last_user", "last_source_user"):
             state[key] = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", str(state.get(key) or ""))

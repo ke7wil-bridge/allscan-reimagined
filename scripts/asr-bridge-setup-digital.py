@@ -242,7 +242,13 @@ def plan(root: Path, settings: DigitalSettings) -> dict[str, Any]:
             raise PlanError(f"unmanaged bridge resource already exists: {path}")
     sources = {"gateway": runtime["gateway"], "binaryArtifacts": runtime["binaryArtifacts"],
                "softwareVocoder": runtime["softwareVocoder"]}
+    m17 = load("asr_iax_port_digital", "asr-bridge-setup-m17.py")
+    try:
+        iax_port = m17.provisioning_iax_port(root)
+    except (m17.InstallError, OSError, ValueError) as exc:
+        raise PlanError(str(exc)) from exc
     result = {
+        "iaxBindPort": iax_port,
         "schema": 1, "bridgeType": settings.mode, "settings": asdict(settings),
         "mainNode": main_node, "bridgeNode": node, "ports": ports,
         "resources": resources, "services": services, "sources": sources,
