@@ -59,7 +59,6 @@ WATCH_SECRETS = os.environ.get("ASR_CONTAINER_WATCH_SECRETS", "")
 CONFIG_PATH = Path(WATCH_CONFIG) if WATCH_CONFIG else provisioned_path("/etc/allscan-reimagined/config.json")
 MQTT_SECRETS_PATH = Path(WATCH_SECRETS) if WATCH_SECRETS else provisioned_path("/etc/allscan-reimagined/bridge-mqtt-secrets.json")
 MMDVM_LOG_DIR = Path("/var/log/mmdvm")
-RADIO_ID_PATH = Path("/var/lib/mmdvm/DMRIds.dat")
 ASTERISK_BIN = "/usr/local/libexec/allscan-reimagined/container-host-bin/asterisk" if os.environ.get(PROFILE_ENV) else "/usr/sbin/asterisk"
 BRIDGE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 NODE_RE = re.compile(r"^[0-9]{3,10}$")
@@ -1052,7 +1051,6 @@ class TalkerStream:
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.connection: socket.socket | None = None
-        self.callsigns: dict[int, str] = {}
         self.state = {
             "ready": False, "active": False, "outboundActive": False, "talker": None,
             "sourceId": None, "startEpoch": 0, "eotEpoch": 0,
@@ -1157,31 +1155,15 @@ class TalkerStream:
             pass
 
     def _callsign(self, source_id: int, fallback: str) -> str:
-        cached = self.callsigns.get(source_id)
-        if cached:
-            return cached
+        # Use the same local, mode-scoped resolver as Standard Bridge Status.
+        # Do not overwrite an actual transmitted callsign with a directory guess.
+        if fallback and not str(fallback).isdigit():
+            return fallback
         try:
-            info = RADIO_ID_PATH.lstat()
-            if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
-                    or info.st_nlink != 1 or info.st_uid != 0
-                    or stat.S_IMODE(info.st_mode) & 0o022
-                    or info.st_size > 64 * 1024 * 1024):
-                return fallback
-            with RADIO_ID_PATH.open("r", encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    fields = line.strip().replace(";", " ").split()
-                    if len(fields) < 2 or not fields[0].isdigit():
-                        continue
-                    if int(fields[0]) != source_id:
-                        continue
-                    callsign = fields[1].upper()
-                    if re.fullmatch(r"[A-Z0-9][A-Z0-9/-]{1,15}", callsign):
-                        self.callsigns[source_id] = callsign
-                        return callsign
-                    break
-        except OSError:
-            pass
-        return fallback
+            from asr_bridge_status import digital_radio_id_callsign
+        except ImportError:
+            return fallback
+        return digital_radio_id_callsign(self.spec.mode, str(source_id)) or fallback
 
     def _apply(self, event: dict) -> None:
         event_ms = int(event.get("epochMs", 0) or int(event.get("epoch", 0)) * 1000)
