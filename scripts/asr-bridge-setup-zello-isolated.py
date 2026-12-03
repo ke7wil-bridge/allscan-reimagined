@@ -319,6 +319,9 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid):
     """Bind retirement to exact new files and exact newly allocated doorway."""
     node=plan["bridgeNode"]
     ports=plan["ports"]
+    iax_port=plan["iaxBindPort"]
+    if type(iax_port) is not int or not 1<=iax_port<=65535:
+        raise ValueError("invalid planned IAX bindport")
     prior=legacy.rooted(root,planner.RPT).read_text(encoding="utf-8")
     rendered=outputs[planner.RPT][0].decode("utf-8")
     begin="; ASR BRIDGE SETUP BEGIN zello"
@@ -330,7 +333,7 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid):
             or len(blocks)!=1 or len(maps)!=1
             or f"[{node}] ; Zello Bridge (zello)\n" not in blocks[0]
             or f"rxchannel = USRP/127.0.0.1:{ports['usrp_rx']}:{ports['usrp_tx']}\n" not in blocks[0]
-            or not re.fullmatch(rf"{node} = radio@127\.0\.0\.1:(?:4569|4572)/{node},NONE\n",maps[0])):
+            or not re.fullmatch(rf"{node} = radio@127\.0\.0\.1:{iax_port}/{node},NONE\n",maps[0])):
         raise ValueError("cannot establish exclusive Zello doorway ownership")
     shared={planner.CONFIG,planner.RPT,planner.MODULES}
     return {"serviceUid":uid,"doorwaySha256":digest_bytes(blocks[0].encode()),

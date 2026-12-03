@@ -41,6 +41,20 @@ with tempfile.TemporaryDirectory() as tmp:
     dedicated=m["fixed_paths"](planner)-{planner.CONFIG,planner.RPT,planner.MODULES,m["RECORD"]}
     for p in dedicated:
         outputs[p]=(b"fixture owned file\n",0o600,None,None)
+    # The exact planned custom IAX port is part of doorway ownership.
+    for port in (4569, 4572, 4574):
+        write("/etc/asterisk/iax.conf",f"[general]\nbindport={port}\n".encode())
+        port_plan=dict(plan,iaxBindPort=port)
+        port_outputs={p:(v[0],v[1],None,None) for p,v in planner.integration_files(root,port_plan).items()}
+        rendered=port_outputs[planner.RPT][0]
+        assert f"1001 = radio@127.0.0.1:{port}/1001,NONE".encode() in rendered
+        m["retirement_evidence"](root,port_plan,port_outputs,legacy,planner,1234)
+        mismatched=dict(port_outputs)
+        old_mapping=f"1001 = radio@127.0.0.1:{port}/1001,NONE".encode()
+        wrong_mapping=f"1001 = radio@127.0.0.1:{port+1}/1001,NONE".encode()
+        mismatched[planner.RPT]=(rendered.replace(old_mapping,wrong_mapping),*port_outputs[planner.RPT][1:])
+        refuse(lambda: m["retirement_evidence"](root,port_plan,mismatched,legacy,planner,1234))
+    file("/etc/asterisk/iax.conf").unlink()
     evidence=m["retirement_evidence"](root,plan,outputs,legacy,planner,1234)
     assert set(evidence["files"])==dedicated
     for p,v in outputs.items():
