@@ -20,6 +20,10 @@ BASE = "/var/lib/allscan-reimagined/bridge-setup/native-install-journal"
 SHARED = {"/etc/allscan-reimagined/config.json", "/etc/asterisk/rpt.conf",
           "/etc/asterisk/modules.conf"}
 RADIO = "asterisk.service"
+CONFIG = "/etc/allscan-reimagined/config.json"
+RPT = "/etc/asterisk/rpt.conf"
+NET_IDS = {"dmr":"dmr_tgif_net","ysf":"ysf_net","p25":"p25_net","nxdn":"nxdn_net","m17":"m17_net"}
+
 BEACON_SERVICES = {"beacon-link.service", "allscan-reimagined-standard-bridge-status.service",
                    "allscan-reimagined-fixed-bridge-recovery.timer"}
 MAX_FILES = 4096
@@ -89,6 +93,7 @@ def allowed(kind, identity, logical):
     gateway = {"ysf":"YSFGateway", "p25":"P25Gateway", "nxdn":"NXDNGateway"}[kind]
     bases = (gateway, "Analog_Bridge", "MMDVM_Bridge", "md380-emu")
     return (any(logical.startswith(f"/opt/{base}_{identity}/") for base in bases)
+            or (kind=="ysf" and logical==f"/var/lib/allscan-reimagined/ysf-hosts/{identity}-YSFHosts.txt")
             or logical in {"/etc/allscan-reimagined/bridge-mqtt-secrets.json",
                            f"/var/log/mmdvm/.asr-{identity}",
                            f"/var/lib/mmdvm/ASR-{identity}-YSFHosts.txt"}
@@ -196,12 +201,47 @@ def ensure_root(root):
         raise JournalError("Native recovery requires a native root administrator")
 
 
+def net_rows(config):
+    if not isinstance(config,dict) or not isinstance(config.get("bridges"),list):
+        raise JournalError("Invalid Net bridge configuration")
+    rows={}
+    for row in config["bridges"]:
+        if not isinstance(row,dict):
+            raise JournalError("Invalid bridge definition")
+        if row.get("cardType") not in {f"{m}_net" for m in NET_IDS}:
+            continue
+        mode=row.get("mode")
+        if mode not in NET_IDS or row.get("cardType")!=f"{mode}_net" or str(row.get("node"))!="1999" or mode in rows:
+            raise JournalError("Ambiguous existing Net bridge configuration")
+        rows[mode]=row
+    return rows
+
+
+def net_selection(before,after,kind,identity):
+    if kind not in NET_IDS or NET_IDS[kind]!=identity:
+        raise JournalError("Native Net recovery requires its canonical missing backend")
+    old=net_rows(before)
+    new=net_rows(after)
+    if kind in old or set(new)!=set(old)|{kind} or new[kind].get("id")!=identity:
+        raise JournalError("Unexpected Net recovery bridge mapping")
+    active=before.get("netBridgeMode") if old else kind
+    if old and active not in old:
+        raise JournalError("Existing Net selection is ambiguous; reconcile it first")
+    if after.get("netBridgeMode")!=active:
+        raise JournalError("Net recovery changed the selected mode")
+    if [r for r in after["bridges"] if r.get("id")!=identity]!=before["bridges"]:
+        raise JournalError("Net recovery altered unrelated bridge definitions")
+    if {k:v for k,v in before.items() if k not in {"bridges","netBridgeMode"}} != {k:v for k,v in after.items() if k not in {"bridges","netBridgeMode"}}:
+        raise JournalError("Net recovery altered unrelated configuration")
+    return {"activeMode":active,"preserved":bool(old)}
+
+
 class Journal:
     def __init__(self, root, directory, record, systemd=None):
         self.root, self.directory, self.record, self.systemd = root,directory,record,systemd
 
     @classmethod
-    def prepare(cls, root, kind, identity, outputs, services=(), *, systemd=None):
+    def prepare(cls, root, kind, identity, outputs, services=(), *, systemd=None, net=False):
         ensure_root(root)
         base = private_base(root,create=True)
         if (base/"pending").exists() or (base/"pending").is_symlink():
@@ -213,6 +253,23 @@ class Journal:
             raise JournalError("Unsupported recovery service")
         if services and systemd is None:
             raise JournalError("Service recovery adapter required")
+        net_state=None
+        if net:
+            if not services or CONFIG not in outputs or outputs[CONFIG] is None:
+                raise JournalError("Net recovery requires live service and configuration evidence")
+            prior=json.loads(read_regular(mapped(root,CONFIG))[0])
+            planned=json.loads(outputs[CONFIG][0])
+            net_state=net_selection(prior,planned,kind,identity)
+            if net_state["preserved"]:
+                for logical in (RPT,"/etc/asterisk/modules.conf"):
+                    if logical not in outputs:
+                        continue
+                    output=outputs[logical]
+                    if output is None:
+                        raise JournalError("Inactive Net install cannot remove shared radio configuration")
+                    data,mode,uid,gid=output
+                    if current(mapped(root,logical))!={"sha256":digest(data),"mode":mode,"uid":uid,"gid":gid}:
+                        raise JournalError("Inactive Net install would alter shared radio configuration; reconcile it first")
         nonce = secrets.token_hex(16)
         stage = base / ("building-"+nonce)
         stage.mkdir(mode=0o700)
@@ -250,7 +307,7 @@ class Journal:
         if services:
             states[RADIO]=systemd.state(RADIO)
         record = {"schema":1,"kind":kind,"identity":identity,"nonce":nonce,
-                  "files":files,"dirs":sorted(dirs),"services":states,"touched":[],"radio":False,"reload":False}
+                  "files":files,"dirs":sorted(dirs),"services":states,"touched":[],"radio":False,"reload":False,"net":net_state,"phase":"rollback"}
         create_file(stage/"manifest.json",json.dumps(record,sort_keys=True).encode())
         sync(stage)
         os.rename(stage,base/"pending")
@@ -348,11 +405,51 @@ class Journal:
         sync(destination.parent)
         self.directory=destination
 
-    def commit(self):
+    def verify_outputs(self):
         for logical,item in self.record["files"].items():
             if current(mapped(self.root,logical))!=item["after"]:
                 raise JournalError("Installation output changed before commit")
+
+    def commit(self):
+        self.verify_outputs()
+        if self.record["net"] is not None:
+            # Do not cross the forward-only boundary if an inactive add
+            # failed to stop its services or an active backend is not ready.
+            inactive=self.record["net"]["preserved"] or self.record["kind"]=="m17"
+            for unit in self.record["services"]:
+                if unit==RADIO:
+                    continue
+                state=self.systemd.state(unit)
+                ready=(state[1]=="inactive" and state[2] in {"disabled","static"}
+                       if inactive else state[1]=="active")
+                if state[0]!="loaded" or not ready:
+                    raise JournalError("Net backend is not in its required service state before commit")
+            # This is the point of no return. The installed backend has passed
+            # all installer checks. Retain the journal until the exact intended
+            # Net activation or inactive-state verification is complete.
+            self.record["phase"]="forward"
+            self.save()
+        else:
+            self.retire("committed")
+
+    def finish_net(self, activate):
+        if self.record["phase"]!="forward" or self.record["net"] is None:
+            raise JournalError("No committed Net activation to reconcile")
+        self.verify_outputs()
+        entry=self.record["files"][CONFIG]
+        preimage=read_regular(self.directory/entry["slot"],private=True)[0]
+        if digest(preimage)!=entry["before"]["sha256"]:
+            raise JournalError("Net recovery pre-image integrity failure")
+        before=json.loads(preimage)
+        after=json.loads(read_regular(mapped(self.root,CONFIG))[0])
+        if net_selection(before,after,self.record["kind"],self.record["identity"])!=self.record["net"]:
+            raise JournalError("Net activation intent no longer matches the installed backend")
+        evidence=activate(self.record,after)
+        if not isinstance(evidence,dict) or evidence.get("verified") is not True:
+            raise JournalError("Net activation readiness was not verified")
+        self.verify_outputs()
         self.retire("committed")
+        return evidence
 
     @classmethod
     def open(cls,root,systemd=None):
@@ -362,12 +459,13 @@ class Journal:
         if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.geteuid() or stat.S_IMODE(st.st_mode)!=0o700:
             raise JournalError("Unsafe pending installation")
         record=json.loads(read_regular(directory/"manifest.json",16*1024*1024,True)[0])
-        if (not isinstance(record,dict) or set(record)!={"schema","kind","identity","nonce","files","dirs","services","touched","radio","reload"}
+        if (not isinstance(record,dict) or set(record)!={"schema","kind","identity","nonce","files","dirs","services","touched","radio","reload","net","phase"}
                 or record["schema"]!=1 or not isinstance(record["nonce"],str)
                 or not re.fullmatch(r"[0-9a-f]{32}",record["nonce"]) or not isinstance(record["files"],dict)
                 or not 1<=len(record["files"])<=MAX_FILES or not isinstance(record["dirs"],list)
                 or not isinstance(record["services"],dict) or not isinstance(record["touched"],list)
-                or type(record["radio"]) is not bool or type(record["reload"]) is not bool):
+                or type(record["radio"]) is not bool or type(record["reload"]) is not bool
+                or record["phase"] not in ("rollback","forward")):
             raise JournalError("Invalid installation journal")
         kind,identity=record["kind"],record["identity"]
         if not isinstance(kind,str) or not isinstance(identity,str):
@@ -381,6 +479,16 @@ class Journal:
                     or state[1] not in ("active","inactive")
                     or state[2] not in ("enabled","disabled","static","indirect","generated","")):
                 raise JournalError("Invalid recovery service state")
+        net=record["net"]
+        if net is None:
+            if record["phase"]!="rollback":
+                raise JournalError("Non-Net journal cannot be forward pending")
+        elif (not isinstance(net,dict) or set(net)!={"activeMode","preserved"}
+                or net["activeMode"] not in NET_IDS or type(net["preserved"]) is not bool
+                or kind not in NET_IDS or NET_IDS[kind]!=identity
+                or net["preserved"]!=(net["activeMode"]!=kind)
+                or CONFIG not in record["files"] or not record["services"]):
+            raise JournalError("Invalid Net activation intent")
         parents=set()
         slots=set()
         for logical,item in record["files"].items():
@@ -411,6 +519,8 @@ class Journal:
         return cls(root,directory,record,systemd)
 
     def recover(self):
+        if self.record["phase"]!="rollback":
+            raise JournalError("Committed Net backend requires forward reconciliation")
         if (self.record["services"] or self.record["reload"]) and self.systemd is None:
             raise JournalError("Service recovery adapter required")
         # Check every pre-image and target before making ANY recovery changes.

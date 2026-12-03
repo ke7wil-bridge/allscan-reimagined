@@ -471,7 +471,11 @@ def plan(root: Path, settings: M17Settings) -> dict[str, Any]:
     new_config = update_config(config, entry)
     rpt_text = rpt_path.read_text(encoding="utf-8")
     active_mode = str(new_config.get("netBridgeMode") or "m17").lower()
-    if settings.card_type == "m17_net" and "netBridgeMode" not in new_config:
+    has_net = any(isinstance(row, dict) and row.get("cardType") in
+                  {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"}
+                  for row in config.get("bridges", []))
+    if settings.card_type == "m17_net" and (not has_net or "netBridgeMode" not in new_config):
+        active_mode = "m17" if not has_net else active_mode
         new_config["netBridgeMode"] = active_mode
     if settings.card_type != "m17_net" or active_mode == "m17":
         if settings.card_type == "m17_net":
@@ -666,7 +670,8 @@ def install(root: Path, settings: M17Settings, *, manage_services: bool = False,
             expected[logical]=(data,mode,info.st_uid if info else os.geteuid(),info.st_gid if info else os.getegid())
         journal = module.Journal.prepare(root,"m17",settings.bridge_id,expected,
             (install_plan["service"],) if manage_services else (),
-            systemd=module.Systemd() if manage_services else None)
+            systemd=module.Systemd() if manage_services else None,
+            net=manage_services and settings.card_type=="m17_net")
     changed = 0
     asterisk_changed = False
     try:

@@ -156,7 +156,55 @@ def fixture(root: Path) -> tuple[SimpleNamespace, dict]:
     ), config
 
 
+def native_completion_test() -> None:
+    for mode in control.MODES:
+        card=bridge(mode,"64189")
+        card["node"]="1999"
+        if mode=="m17":
+            card["m17AudioQualified"]=False
+        units=control.dmr_units(card) if mode=="dmr" else control.service_units(mode,card)
+        for preserved in (False,True):
+            active="p25" if mode!="p25" else "nxdn"
+            selected=active if preserved else mode
+            cards=[card]
+            if preserved:
+                cards.insert(0,dict(bridge(active,"64189"),node="1999",manualDisconnect=True))
+            cfg={"node":"641890","netBridgeMode":selected,"bridges":cards}
+            record={"kind":mode,"identity":card["id"],"net":{"preserved":preserved,"activeMode":selected},
+                    "services":dict.fromkeys([*units,"asterisk.service"])}
+            runner=FakeRunner(mode)
+            def inactive(argv,check):
+                runner.commands.append(argv)
+                return subprocess.CompletedProcess(argv,0,"ActiveState=inactive\nUnitFileState=disabled\n","")
+            if preserved or mode=="m17":
+                evidence=control.complete_native_install(record,cfg,inactive)
+                assert evidence["inactive"] and evidence["verified"]
+                assert all(argv[1]=="show" for argv in runner.commands)
+                def unsafe(argv,check):
+                    return subprocess.CompletedProcess(argv,0,"ActiveState=active\nUnitFileState=enabled\n","")
+                rejected(control.complete_native_install,record,cfg,unsafe)
+            else:
+                result=control.complete_native_install(record,cfg,runner)
+                assert result["verified"] and not result["inactive"] and runner.transport_linked
+                assert not any("disable" in argv or "--disconnect" in argv or "ilink 11" in argv[-1]
+                               or "--sync-custom-hosts" in argv or "restart" in argv for argv in runner.commands)
+                assert runner.reload_count==1
+                assert control.complete_native_install(record,cfg,runner)["verified"]
+                assert runner.transport_linked
+            rejected(control.complete_native_install,dict(record,services={"sshd.service":None}),cfg,runner)
+            rejected(control.complete_native_install,record,dict(cfg,netBridgeMode="bogus"),runner)
+    print("Native Net completion: five modes, preserved/first selection, idempotent resume, safe M17 gate PASS")
+
+
 def main() -> None:
+    original_native_flags=(control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK)
+    try:
+        control.CONTAINERIZED=False
+        control.SYSTEMCTL="/usr/bin/systemctl"
+        control.ASTERISK="/usr/sbin/asterisk"
+        native_completion_test()
+    finally:
+        control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK=original_native_flags
     if control.PROFILE.is_file():
         assert control.CONTAINERIZED
         assert "asr-container-systemctl.py" in control.SYSTEMCTL

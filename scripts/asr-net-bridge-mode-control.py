@@ -579,6 +579,54 @@ def reload_and_verify(
     raise ModeError(f"Asterisk node {node} readiness was not confirmed: {last[-300:]}")
 
 
+def complete_native_install(record: dict, config: dict, runner: Runner = run) -> dict:
+    """Finish a committed missing-mode install without a destructive mode switch.
+
+    Caller holds both setup and Net mode locks and verifies the journal outputs
+    before and after this operation. Repeating this exact activation after an
+    interruption is intentional; no other configured backend is changed.
+    """
+    if CONTAINERIZED:
+        raise ModeError("Native installation completion is unavailable in containers")
+    mode,identity=record["kind"],record["identity"]
+    selection=record["net"]
+    bridges=net_bridges(config)
+    if (mode not in bridges or bridges[mode]["id"]!=identity
+            or config.get("netBridgeMode")!=selection["activeMode"]
+            or selection["activeMode"] not in bridges):
+        raise ModeError("Net installation selection changed")
+    bridge=bridges[mode]
+    if str(bridge.get("node"))!=str(NODE):
+        raise ModeError("Installed Net Bridge node is invalid")
+    units=dmr_units(bridge) if mode=="dmr" else service_units(mode,bridge)
+    if set(units)!=set(record["services"])-{"asterisk.service"}:
+        raise ModeError("Net installation service inventory changed")
+    if selection["preserved"] or mode=="m17":
+        # An inactive add must not reconnect even a manually disconnected
+        # selected transport. Unqualified M17 is deliberately stopped.
+        for unit in units:
+            result=runner([SYSTEMCTL,"show","--property=ActiveState","--property=UnitFileState",unit],False)
+            fields=dict(line.split("=",1) for line in result.stdout.splitlines() if "=" in line)
+            if result.returncode or fields.get("ActiveState")!="inactive" or fields.get("UnitFileState") not in {"disabled","static"}:
+                raise ModeError("Installed inactive Net backend is not safely stopped")
+        return {"verified":True,"inactive":True,"qualificationRequired":mode=="m17"}
+    if set(bridges)!={mode}:
+        raise ModeError("First-mode recovery found other Net backends")
+    main=str(config.get("node",""))
+    if not re.fullmatch(r"[0-9]{3,10}",main) or main==str(NODE):
+        raise ModeError("Net recovery main node is invalid")
+    # Installers already produced the correct exclusive node 1999 doorway
+    # and verified service readiness. Do not rewrite configuration, remove
+    # ownership markers, disconnect a digital session, or restart radio.
+    reload_and_verify(runner,expected_ports=selected_ports(mode,bridge))
+    start_backend(mode,bridge,runner)
+    connect_selected_backend(mode,bridge,runner)
+    ensure_transport_link(main,runner)
+    if not transport_linked(main,runner):
+        raise ModeError("Net installation transport readiness was not verified")
+    return {"verified":True,"inactive":False,"qualificationRequired":False}
+
+
 def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
     if mode not in MODES:
         raise ModeError("invalid Net Bridge mode")
@@ -762,6 +810,10 @@ def main() -> int:
     with os.fdopen(descriptor, "a+", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
+            if not CONTAINERIZED:
+                journal=load("asr_native_net_mode_guard","asr-native-install-journal.py")
+                if journal.pending():
+                    raise ModeError("Native bridge installation requires administrator reconciliation before mode changes")
             if args.migrate_transport:
                 result = migrate_transport(profile)
             elif args.restore_transport:

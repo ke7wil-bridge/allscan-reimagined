@@ -185,7 +185,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             # a full external YSFHosts catalog cannot remove the startup target.
             "ysfCustomReflectors": [{
                 "id": f"{int(plan['settings']['destination']):05d}",
-                "name": str(plan["settings"].get("reflector_name") or "").upper(),
+                "name": str(plan["settings"].get("reflector_name") or f"{plan['settings']['callsign']}-YSF").upper(),
                 "description": "ASR Bridge",
                 "host": str(plan["settings"]["reflector_host"]),
                 "port": int(plan["settings"]["reflector_port"]),
@@ -228,7 +228,8 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
     # managed rpt.conf section. Provisioning an inactive backend must not
     # disturb the live transport; the mode controller performs later swaps.
     active_mode = str(current.get("netBridgeMode") or mode).lower()
-    if role == "net" and "netBridgeMode" not in current:
+    if role == "net" and (not prior_net_ids or "netBridgeMode" not in current):
+        active_mode = mode if not prior_net_ids else active_mode
         current["netBridgeMode"] = active_mode
         outputs[planner.CONFIG] = (json.dumps(current, sort_keys=True, indent=2).encode() + b"\n", config_path.stat().st_mode & 0o777)
     rpt_path = rooted(root, planner.RPT)
@@ -364,6 +365,31 @@ def restore_services(plan: dict, existed: bool, restart_asterisk: bool) -> None:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def add_native_net_ysf_catalog(root,plan,outputs):
+    """Render only the new Net YSF catalog inside the install transaction."""
+    identity=plan["settings"]["bridge_id"]
+    config=json.loads(outputs[planner.CONFIG][0])
+    card=next(r for r in config["bridges"] if r.get("id")==identity)
+    # The standard renderer supplies a one-row source file. Normalize its
+    # name to the exact managed custom entry, then use the same merge policy
+    # as the supported YSF controller.
+    control=load("native_net_ysf_catalog","asr-ysf-bridge-control.py")
+    customs=control.validate_custom_reflectors(card["ysfCustomReflectors"])
+    source=card["ysfHostsPath"]
+    custom=customs[0]
+    data=(";".join((custom["id"],custom["name"],custom["description"],custom["host"],str(custom["port"]),"000",""))+"\n").encode()
+    outputs[source]=(data,0o644)
+    effective=str(control.custom_hosts_path(identity))
+    with tempfile.TemporaryDirectory() as tmp:
+        staged=Path(tmp)/"hosts.txt"
+        staged.write_bytes(data)
+        merged=control.merged_hosts_content(staged,customs).encode()
+    outputs[effective]=(merged,0o644)
+    gateway=plan["resources"]["gateway"]
+    text,mode=outputs[gateway]
+    outputs[gateway]=(renderer.set_ini(text.decode(),"YSF Network",{"Hosts":effective}).encode(),mode)
+
+
 def install(root: Path, settings, stage: Path, credentials: dict | None = None,
             expected_digest: str | None = None, fail_after: int | None = None,
             manage_services: bool = False, durable: bool = False) -> dict:
@@ -375,6 +401,8 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
     sources.verify(stage, plan["bridgeType"])
     outputs = file_spec(plan, stage, credentials)
     integration_files(root, plan, outputs, credentials)
+    if durable and settings.mode=="ysf" and settings.bridge_role=="net":
+        add_native_net_ysf_catalog(root,plan,outputs)
     identity = settings.bridge_id
     record = f"{planner.STATE}/{identity}.json"
     # Preflight every path and reject any unowned existing runtime asset.
@@ -443,7 +471,8 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
             expected[logical]=(data,mode,uid,gid)
         journal = module.Journal.prepare(root,settings.mode,identity,expected,
             service_order(plan) if manage_services else (),
-            systemd=module.Systemd() if manage_services else None)
+            systemd=module.Systemd() if manage_services else None,
+            net=manage_services and settings.bridge_role=="net")
     changed = 0
     asterisk_changed = False
     try:

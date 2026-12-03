@@ -948,9 +948,11 @@ else:
     assert module.runtime_install_evidence("dmr", {"provisioningVerified":True}) == (True,False)
     assert module.runtime_install_evidence("dmr", {}) == (False,False)
     assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"ysf",
-        "results":{"ysf":{"ok":True,"backup":"/fixture/backup","provisioningVerified":False}}}) == (True,False)
+        "activationVerified":True,"results":{"ysf":{"ok":True,"backup":"/fixture/backup","provisioningVerified":True}}}) == (True,False)
+    assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"ysf",
+        "results":{"ysf":{"ok":True,"backup":"/fixture/backup","provisioningVerified":True}}}) == (False,False)
     assert module.runtime_install_evidence("net-bridge", {"installed":True,"activeMode":"m17",
-        "results":{"m17":{"ok":True,"backup":"/fixture/backup","qualificationRequired":True}}}) == (False,True)
+        "inactiveProvisioningVerified":True,"results":{"m17":{"ok":True,"backup":"/fixture/backup","qualificationRequired":True}}}) == (False,True)
     for credentials, count in (({},0), ({"tgifPassword":"fixture"},1),
                                ({"tgifStaticToken":"fixture"},1),
                                ({"tgifPassword":"fixture","tgifStaticToken":"fixture"},2)):

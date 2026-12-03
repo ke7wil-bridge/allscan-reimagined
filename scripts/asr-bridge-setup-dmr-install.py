@@ -179,7 +179,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
         bridges[matches[0]] = entry
     else:
         bridges.append(entry)
-    if net and "netBridgeMode" not in config:
+    if net and (not prior_net_ids or "netBridgeMode" not in config):
         config["netBridgeMode"] = "dmr"
     outputs[planner.CONFIG] = json.dumps(config, indent=2, sort_keys=True).encode() + b"\n", config_path.stat().st_mode & 0o777
     rpt_path = rooted(root, planner.RPT)
@@ -419,7 +419,8 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             expected[intent_logical]=(intent_bytes,0o600,0,0)
             expected[ownership_logical]=None
         journal=module.Journal.prepare(root,"dmr",settings.bridge_id,expected,
-            plan["services"] if manage_services else (),systemd=module.Systemd() if manage_services else None)
+            plan["services"] if manage_services else (),systemd=module.Systemd() if manage_services else None,
+            net=manage_services and is_net(plan))
     changed = 0
     asterisk_changed = False
     try:

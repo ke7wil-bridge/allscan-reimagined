@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import grp
 import hashlib
@@ -733,7 +734,46 @@ def sync_net_ysf_custom_hosts(runner=subprocess.run) -> None:
         raise HelperError(f"Net Bridge YSF catalog activation failed: {detail}")
 
 
+@contextmanager
+def native_net_lock():
+    path=Path("/run/lock/allscan-reimagined-net-bridge-mode.lock")
+    fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    info=os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode & 0o022:
+        os.close(fd)
+        raise HelperError("Net Bridge mode lock is unsafe")
+    with os.fdopen(fd,"a+") as lock:
+        fcntl.flock(lock.fileno(),fcntl.LOCK_EX)
+        yield
+
+
+def finish_native_net(journal):
+    controller=HERE/"asr-net-bridge-mode-control.py"
+    module=load_module("asr_native_net_completion",controller)
+    return journal.finish_net(module.complete_native_install)
+
+
+def recover_native_install():
+    module=load_module("asr_native_recovery_journal",HERE/"asr-native-install-journal.py")
+    if not module.pending():
+        return {"ok":True,"recovery":"no-pending-transaction"}
+    with native_net_lock():
+        journal=module.Journal.open(Path("/"),module.Systemd())
+        if journal.record["phase"]=="forward":
+            evidence=finish_native_net(journal)
+            return {"ok":True,"recovery":"verified-forward-completion",**evidence}
+        journal.recover()
+        return {"ok":True,"recovery":"verified-rollback"}
+
+
 def net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
+    if durable and apply:
+        with native_net_lock():
+            return _net_bridge_command(payload,apply,durable=True)
+    return _net_bridge_command(payload,apply,durable=durable)
+
+
+def _net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
     preview = net_bridge_plan(payload)
     if not apply:
         return preview
@@ -741,8 +781,15 @@ def net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) -
     if payload.get("planDigest") != preview["digest"]:
         raise HelperError("Net Bridge preview is stale; preview again")
     per_mode = net_bridge_mode_payloads(payload)
-    if durable and len(per_mode)!=1:
-        raise HelperError("Native recovery requires exactly one missing Net mode")
+    if durable:
+        if len(per_mode)!=1:
+            raise HelperError("Native recovery requires exactly one missing Net mode")
+        journal_module=load_module("asr_native_net_journal",HERE/"asr-native-install-journal.py")
+        config=json.loads(provisioning_config_path("/etc/allscan-reimagined/config.json").read_text())
+        existing=journal_module.net_rows(config)
+        mode=next(iter(per_mode))
+        if mode in existing or existing and config.get("netBridgeMode") not in existing:
+            raise HelperError("Native Net recovery requires a missing mode and an unambiguous selected backend")
     options={"durable":True} if durable else {}
     results = {}
     for mode in per_mode:
@@ -759,6 +806,18 @@ def net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) -
             module = load_module(f"asr_net_{mode}_apply_plan", DIGITAL_PLAN_PATH)
             request["planDigest"] = module.plan(Path("/"), digital_settings(module, mode, request))["digest"]
             results[mode] = digital_command(request, mode, True, **options)
+    if durable:
+        journal=journal_module.Journal.open(Path("/"),journal_module.Systemd())
+        if (journal.record["kind"]!=mode or journal.record["identity"]!=NET_MODE_IDS[mode]
+                or journal.record["net"]!={"activeMode":preview["activeMode"],"preserved":preview["preservedActiveMode"]}):
+            raise HelperError("Net installation journal does not match confirmed preview")
+        result=next(iter(results.values()))
+        if result.get("ok") is not True or not result.get("backup"):
+            raise HelperError("Net installation did not return a verified backup")
+        evidence=finish_native_net(journal)
+        append_audit({"action":"net-bridge-install","bridgeId":"net_bridge","result":"ok"})
+        return {**preview,"installed":True,"activationVerified":not evidence["inactive"],
+                "inactiveProvisioningVerified":evidence["inactive"],"results":results}
     if "ysf" in per_mode:
         sync_net_ysf_custom_hosts()
     if preview["preservedActiveMode"]:
@@ -1012,14 +1071,12 @@ def main() -> int:
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LOCK_PATH.open("a+") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-                module = load_module("asr_native_recovery_journal", HERE / "asr-native-install-journal.py")
-                if not module.pending():
-                    print(json.dumps({"ok":True,"recovery":"no-pending-transaction"}))
-                    return 0
-                module.Journal.open(Path("/"), module.Systemd()).recover()
-                print(json.dumps({"ok":True,"recovery":"verified-rollback"}))
+                print(json.dumps(recover_native_install()))
                 return 0
         payload = read_request()
+        if (args.native_recovery and args.command in {"dmr-install", "ysf-install", "p25-install", "nxdn-install", "m17-install"}
+                and str(payload.get("bridgeRole") or "standard") != "standard"):
+            raise HelperError("Native Net recovery requires net-bridge-install")
         request_id = str(payload.pop("_requestId", ""))
         if request_id and not re.fullmatch(r"[a-zA-Z0-9._:-]{8,48}", request_id):
             raise HelperError("setup request identifier is invalid")

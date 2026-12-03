@@ -177,13 +177,21 @@ for mode in ("ysf","p25","nxdn"):
             unit="/etc/systemd/system/"+plan["services"][0]
             runtime="/opt/"+digital.planner.MODES[mode]+"_"+identity+"/fixture"
             record=digital.planner.STATE+"/"+identity+".json"
-            paths=(CONFIG,RPT,MODULES,unit,runtime,record,digital.MQTT_SECRETS)
+            base_outputs={unit:(b"fixture unit",0o644),runtime:(b"fixture runtime",0o644)}
+            paths=[CONFIG,RPT,MODULES,unit,runtime,record,digital.MQTT_SECRETS]
+            if mode=="ysf" and role=="net":
+                gateway=plan["resources"]["gateway"]
+                base_outputs[gateway]=(b"[YSF Network]\nHosts=/var/lib/mmdvm/ASR-ysf_net-YSFHosts.txt\n",0o644)
+                paths += [gateway,"/var/lib/mmdvm/ASR-ysf_net-YSFHosts.txt","/var/lib/allscan-reimagined/ysf-hosts/ysf_net-YSFHosts.txt"]
             prior={p:state(root,p) for p in paths}
-            with patch.object(digital.sources,"verify",return_value={"ok":True}),patch.object(digital,"file_spec",return_value={unit:(b"fixture unit",0o644),runtime:(b"fixture runtime",0o644)}):
+            with patch.object(digital.sources,"verify",return_value={"ok":True}),patch.object(digital,"file_spec",side_effect=lambda *_:dict(base_outputs)):
                 # Interrupt after first file, after shared config, and at the
                 # final installation record, using separate recovered retries.
-                outputs={unit:(b"fixture unit",0o644),runtime:(b"fixture runtime",0o644)}
+                outputs=dict(base_outputs)
                 digital.integration_files(root,plan,outputs,credentials)
+                if mode=="ysf" and role=="net":
+                    digital.add_native_net_ysf_catalog(root,plan,outputs)
+                    assert b"Hosts=/var/lib/allscan-reimagined/ysf-hosts/ysf_net-YSFHosts.txt" in outputs[gateway][0]
                 for boundary in sorted({1,3,len(outputs)+1}):
                     interrupt_after(digital,"load",boundary,lambda:digital.install(root,settings,root,credentials,
                         expected_digest=plan["digest"],durable=True))
@@ -269,3 +277,95 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError("Unsafe inactive DMR registration accepted")
 print("Inactive Net DMR: strict selected-mode, reserved runtime path and stopped-service registration PASS")
+
+# A committed Net backend is not an ordinary rollback candidate: a process
+# could already have changed an external TGIF membership or reflector link.
+# Reopen the same persisted journal and finish only its exact intended action.
+for kind,identity in journal.NET_IDS.items():
+    for preserve in (False,True):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);initialize(root)
+            prior=json.loads((root/CONFIG.lstrip("/")).read_text())
+            active="p25" if kind!="p25" else "ysf"
+            if preserve:
+                prior.update(netBridgeMode=active,bridges=[{"id":journal.NET_IDS[active],
+                    "mode":active,"cardType":active+"_net","node":"1999","manualDisconnect":True}])
+            else:
+                # Default selection without a provisioned backend is not a live mode.
+                prior["netBridgeMode"]=active
+            put(root,CONFIG,json.dumps(prior).encode())
+            after=dict(prior,netBridgeMode=active if preserve else kind,bridges=[*prior["bridges"],
+                {"id":identity,"mode":kind,"cardType":kind+"_net","node":"1999"}])
+            service=Services()
+            units=sorted(journal.service_names(kind,identity))
+            for name in units:
+                service.states[name]=["not-found","inactive",""]
+            outputs={CONFIG:(json.dumps(after).encode(),0o640,uid,gid)}
+            j=journal.Journal.prepare(root,kind,identity,outputs,units,systemd=service,net=True)
+            j.write(CONFIG,outputs[CONFIG][0])
+            # Before the commit boundary exact rollback remains available.
+            journal.Journal.open(root,service).recover()
+            check(json.loads((root/CONFIG.lstrip("/")).read_text())==prior)
+            j=journal.Journal.prepare(root,kind,identity,outputs,units,systemd=service,net=True)
+            j.write(CONFIG,outputs[CONFIG][0])
+            reject(j.commit)
+            check(j.record["phase"]=="rollback" and journal.pending(root))
+            inactive=preserve or kind=="m17"
+            for name in units:
+                service.states[name]=["loaded","inactive" if inactive else "active",
+                                      "disabled" if inactive else "enabled"]
+            j.commit()
+            check(journal.pending(root))
+            j=journal.Journal.open(root,service)
+            check(j.record["phase"]=="forward" and j.record["net"]["preserved"]==preserve)
+            reject(j.recover)
+            calls=[]
+            def interrupted(record,config):
+                calls.append((record["kind"],record["identity"],config["netBridgeMode"]))
+                raise Interrupted()
+            try:
+                j.finish_net(interrupted)
+            except Interrupted:
+                pass
+            else:
+                raise AssertionError("Expected activation interruption")
+            check(journal.pending(root))
+            # An unrelated change must fail before any external activation.
+            put(root,CONFIG,b"changed")
+            reject(lambda:journal.Journal.open(root,service).finish_net(interrupted))
+            check(len(calls)==1)
+            put(root,CONFIG,outputs[CONFIG][0])
+            reject(lambda:journal.Journal.open(root,service).finish_net(lambda *_:{"verified":False}))
+            check(journal.pending(root))
+            def complete(record,config):
+                calls.append((record["kind"],record["identity"],config["netBridgeMode"]))
+                return {"verified":True,"inactive":preserve or kind=="m17"}
+            evidence=journal.Journal.open(root,service).finish_net(complete)
+            check(evidence["verified"] and not journal.pending(root) and calls[0]==calls[1])
+            check(json.loads((root/CONFIG.lstrip("/")).read_text())==after)
+print("Native Net: ten first-mode/inactive forward transactions, precommit rollback, postcommit resume, conflict refusal, exact mapping PASS")
+
+# Reject a seemingly configured selected mode whose actual backend is absent,
+# and any change to an existing bridge while adding a missing mode.
+prior={"node":"55552","netBridgeMode":"dmr","bridges":[{"id":"p25_net","mode":"p25","cardType":"p25_net","node":"1999"}]}
+after=dict(prior,bridges=[*prior["bridges"],{"id":"dmr_tgif_net","mode":"dmr","cardType":"dmr_net","node":"1999"}])
+reject(lambda:journal.net_selection(prior,after,"dmr","dmr_tgif_net"))
+prior["netBridgeMode"]="p25"
+after=dict(after,netBridgeMode="p25")
+after["bridges"][0]=dict(after["bridges"][0],manualDisconnect=False)
+reject(lambda:journal.net_selection(prior,after,"dmr","dmr_tgif_net"))
+print("Native Net: ambiguous selected mode and unrelated existing-bridge mutation rejected")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp);initialize(root)
+    prior={"node":"55552","netBridgeMode":"p25","bridges":[{"id":"p25_net","mode":"p25","cardType":"p25_net","node":"1999"}]}
+    put(root,CONFIG,json.dumps(prior).encode())
+    after=dict(prior,bridges=[*prior["bridges"],{"id":"ysf_net","mode":"ysf","cardType":"ysf_net","node":"1999"}])
+    service=Services()
+    units=sorted(journal.service_names("ysf","ysf_net"))
+    for name in units:
+        service.states[name]=["not-found","inactive",""]
+    outputs={CONFIG:(json.dumps(after).encode(),0o640,uid,gid),RPT:(b"unexpected radio change",0o640,uid,gid)}
+    reject(lambda:journal.Journal.prepare(root,"ysf","ysf_net",outputs,units,systemd=service,net=True))
+    check(not journal.pending(root))
+print("Inactive Net: shared-radio rewrite rejected before journaling; service gate verified before commit")

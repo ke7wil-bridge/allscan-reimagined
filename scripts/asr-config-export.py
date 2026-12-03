@@ -1027,6 +1027,12 @@ def runtime_install_evidence(command: str, result: dict) -> tuple[bool, bool]:
             if result.get("preservedActiveMode") is not True or result.get("inactiveProvisioningVerified") is not True:
                 return False, False
         qualification = item.get("qualificationRequired") is True
+        if active == mode:
+            if qualification:
+                if result.get("inactiveProvisioningVerified") is not True:
+                    return False, False
+            elif result.get("activationVerified") is not True or item.get("provisioningVerified") is not True:
+                return False, False
         # The helper verifies activation or verifies an inactive installation
         # without switching the existing mode. M17 retains its qualification gate.
         return not qualification, qualification
@@ -1107,6 +1113,7 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
         install_backup = item.get("backup")
         mode_evidence = {"installedMode":mode,"activeMode":result.get("activeMode"),
                          "activeModePreserved":result.get("preservedActiveMode") is True,
+                         "activationVerified":result.get("activationVerified") is True,
                          "inactiveProvisioningVerified":result.get("inactiveProvisioningVerified") is True}
     return {**preview,"previewOnly":False,"installed":True,"credentialsSupplied":True,
             **mode_evidence,"installerBackup":install_backup,
