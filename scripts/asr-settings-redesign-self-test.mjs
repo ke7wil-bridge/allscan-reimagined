@@ -101,4 +101,35 @@ check(layeredEntrypoint.includes('/opt/asr-source/public/js/asr-settings-modern.
 check(!settings.includes('Saved on the node at') && !settings.includes('Reimagined settings saved.'), 'Routine Settings messages expose obsolete terminology or internal paths.')
 check(!/(^|\s)dis\s*:/.test(css), 'Settings CSS contains an invalid display declaration.')
 
+
+const dirtySource = modernJs.match(/  function dirtyState\(\) \{[\s\S]*?\n  \}\n/)[0]
+const field = (name,value,extra={}) => ({ name,value,tagName:'INPUT',type:'text',closest:()=>null,matches:()=>false,...extra })
+const title = field('bridgeTitle[]','Zello')
+const other = field('bridgeTitle[]','DMR')
+const wizard = field('','', {closest:()=>true})
+const checkbox = field('enabled','1',{type:'checkbox',checked:false})
+const row1 = {closest:()=>null}, row2 = {closest:()=>null}
+const hiddenCategory = field('headerTitle','original',{closest:()=>true})
+let fields = [title,other,wizard,checkbox,hiddenCategory], rows = [row1,row2]
+const handlers = {}, windowHandlers = {}
+const form = {get elements(){return fields}, querySelectorAll:()=>rows,addEventListener:(name,fn)=>{handlers[name]=fn}}
+const mockWindow = {addEventListener:(name,fn)=>{windowHandlers[name]=fn}}
+new Function('form','window',dirtySource+'\ndirtyState()')({...form,hidden:true},mockWindow)
+check(!windowHandlers.beforeunload,'Read-only Settings Home installed a dirty warning.')
+new Function('form','window',dirtySource+'\ndirtyState()')(form,mockWindow)
+const warns = () => {let warned=false;windowHandlers.beforeunload({preventDefault(){warned=true}});return warned}
+check(!warns(),'Fresh/saved Settings warns before any edit.')
+hiddenCategory.value='background change'; check(!warns(),'Hidden category changes trigger warning.')
+wizard.value='typed wizard input'; check(!warns(),'Independent setup inputs dirty Settings.')
+title.value='Changed'; check(warns(),'Real bridge title edit does not protect navigation.')
+title.value='Zello'; check(!warns(),'Reverted/cancelled value still warns.')
+fields=[other,wizard,checkbox,title,hiddenCategory];check(!warns(),'Moving editor controls into a modal dirties Settings.')
+rows=[row2,row1];check(warns(),'Real bridge reorder does not protect navigation.')
+rows=[row1,row2];check(!warns(),'Restored bridge order still warns.')
+checkbox.checked=true;check(warns(),'Actual checkbox edit does not protect navigation.')
+handlers.submit({defaultPrevented:true});check(warns(),'Blocked submit incorrectly cleared unsaved edits.')
+handlers.submit({defaultPrevented:false});check(!warns(),'Successful submit did not clear navigation warning.')
+title.value='New';handlers['asr:settings-discard-confirmed']();check(!warns(),'Explicit confirmed discard did not clear warning.')
+title.value='Another change';check(warns(),'Edits after confirmed discard are not protected.')
+
 console.log('ASR Settings redesign self-test passed')
