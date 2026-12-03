@@ -232,6 +232,7 @@ python3 "$ROOT/scripts/asr-favorites-update.py" --self-test
 python3 "$ROOT/scripts/asr-favorites-manager.py" --self-test
 python3 "$ROOT/scripts/asr-favorites-order-self-test.py"
 python3 "$ROOT/scripts/asr-favorites-source.py" --self-test
+python3 "$ROOT/scripts/asr-favorites-legacy-recovery-self-test.py"
 python3 "$ROOT/scripts/asr-loopback-validate.py" --self-test
 python3 "$ROOT/scripts/asr-loopback-validate-integration-self-test.py"
 # Exercises asr-configure.sh, which needs PHP like the PHP self-tests above.
