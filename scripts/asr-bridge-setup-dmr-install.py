@@ -357,9 +357,36 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
               if rooted(root, logical).is_file() else None for logical in paths}
     backup = rooted(root, f"/var/lib/allscan-reimagined/bridge-setup/backups/{time.time_ns()}-{settings.bridge_id}")
     backup.mkdir(parents=True, mode=0o700)
-    atomic(backup / "manifest.json", (json.dumps({k: {"existed": v is not None,
-           "sha256": hashlib.sha256(v[0]).hexdigest() if v else None} for k, v in before.items()},
-           indent=2, sort_keys=True) + "\n").encode(), 0o600)
+    # Persist the actual pre-images before making any changes. A checksum-only
+    # manifest cannot support recovery if this installer process is interrupted.
+    backup_manifest = {}
+    for index, (logical, original) in enumerate(before.items()):
+        entry = {"existed": original is not None,
+                 "sha256": hashlib.sha256(original[0]).hexdigest() if original is not None else None}
+        if original is not None:
+            slot = f"{index:04d}.bak"
+            atomic(backup / slot, original[0], 0o600)
+            entry.update({"backup": slot, "mode": original[1],
+                          "uid": owners[logical][0], "gid": owners[logical][1]})
+        backup_manifest[logical] = entry
+    atomic(backup / "manifest.json",
+           (json.dumps(backup_manifest, indent=2, sort_keys=True) + "\n").encode(), 0o600)
+    for directory in (backup, backup.parent):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    # Track only absent directories inside this bridge's dedicated root.
+    # Do not recursively delete anything, or remove any shared parent.
+    dedicated = rooted(root, plan["resources"]["root"])
+    absent_directories = set()
+    for logical in outputs:
+        parent = rooted(root, logical).parent
+        while parent == dedicated or dedicated in parent.parents:
+            if not parent.exists() and not parent.is_symlink():
+                absent_directories.add(parent)
+            parent = parent.parent
     changed = 0
     asterisk_changed = False
     try:
@@ -405,6 +432,28 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                 target.unlink(missing_ok=True)
             else:
                 atomic(target, original[0], original[1]); os.chown(target, *owners[logical])
+        # Verify the byte and metadata pre-images rather than silently
+        # treating an incomplete rollback as success.
+        for logical, original in before.items():
+            target = rooted(root, logical)
+            if original is None:
+                if target.exists() or target.is_symlink():
+                    raise InstallError("DMR rollback left an unexpected managed file")
+            else:
+                info = target.stat()
+                if (target.read_bytes() != original[0]
+                        or stat.S_IMODE(info.st_mode) != original[1]
+                        or (info.st_uid, info.st_gid) != owners[logical]):
+                    raise InstallError("DMR rollback verification failed")
+        for directory in sorted(absent_directories, key=lambda path: len(path.parts), reverse=True):
+            try:
+                directory.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                # Preserve unexpected contents. A subsequent setup preflight
+                # must refuse adoption rather than deleting an unknown file.
+                pass
         if manage_services:
             subprocess.run(["systemctl", "daemon-reload"], check=False)
             if old_record:
@@ -419,6 +468,9 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             else:
                 for service in reversed(plan["services"]):
                     subprocess.run(["systemctl", "disable", "--now", service], check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if asterisk_changed:
+                    subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if new_lifecycle:
             intent_path = lifecycle.CREATION_INTENT_ROOT / f"{settings.bridge_id}.json"

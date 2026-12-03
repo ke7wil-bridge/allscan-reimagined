@@ -189,8 +189,22 @@ Use the normal supported setup wizard to install each reviewed bridge,
 supplying fresh authorized credentials as needed. Re-preview after every
 installation because destination state and allocated resources change.
 Unified Net Bridge, Beacon and external Zello require their own setup
-workflows. Automatic provisioning, dependency installation and live audio
-acceptance are not provided by this preview.
+workflows. The preflight also refuses orphaned installation records, dedicated runtime
+directories and DMR credential entries instead of adopting them. Its confirmation
+binds the source configuration, destination identity and exact setup plan.
+
+Recovery integration fixtures exercise the actual installers for all five
+Standard Bridge modes with synthetic runtime assets and credentials and without
+service management. Stale confirmations, injected installation failure, and
+successful destination-specific installation are tested. Runtime source verification
+is stubbed only in these isolated fixtures. DMR rollback now durably saves
+the file pre-images (including ownership and mode), verifies restoration, and
+removes only empty newly created directories inside the dedicated bridge root.
+These local installer safety copies are root-private plaintext; protect them
+and apply an explicit retention policy. Abrupt process loss recovery, production
+runtime provenance for legacy installers, real dependency and service checks,
+and bidirectional live audio remain unqualified. Automatic live provisioning
+is intentionally not exposed by this preview.
 
 ## Prepared-tree restore and migration execution
 

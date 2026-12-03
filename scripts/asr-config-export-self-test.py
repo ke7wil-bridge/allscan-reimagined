@@ -356,6 +356,83 @@ with TemporaryDirectory() as tmp:
         tomb=put_fixture("var/lib/allscan-reimagined/bridge-tombstones/dmr_test.json","{}")
         rejected(inputs)
         tomb.unlink()
+        orphan=put_fixture("var/lib/allscan-reimagined/bridge-setup/installations/dmr_test.json","{}")
+        rejected(inputs)
+        orphan.unlink()
+        secret=put_fixture("etc/allscan-reimagined/bridge-mqtt-secrets.json",
+                           '{"bridges":{"dmr_test":{"password":"SYNTHETIC-ORPHAN"}}}',0o600)
+        rejected(inputs)
+        secret.unlink()
+
+        # Integration: execute each real installer into a fresh fixture host.
+        # All binaries/templates and credentials below are synthetic, never
+        # executed. Source verification is intentionally stubbed in these
+        # fixtures, as in the existing DMR offline installer self-test.
+        import shutil
+        dmr_installer=module.load_local_helper("_asr_recovery_fixture_dmr","asr-bridge-setup-dmr-install.py")
+        digital_installer=module.load_local_helper("_asr_recovery_fixture_digital","asr-bridge-setup-digital-install.py")
+        m17_installer=module.load_local_helper("_asr_recovery_fixture_m17","asr-bridge-setup-m17.py")
+        dmr_installer.sources.verify=lambda *_args,**_kwargs:{"ok":True}
+        digital_installer.sources.verify=lambda *_args,**_kwargs:{"ok":True}
+        stage=root/"synthetic-runtime-stage"
+        stage.mkdir()
+        for name in ("Analog_Bridge","MMDVM_Bridge","RemoteCommand","md380-emu","qemu-arm-static",
+                     "YSFGateway","P25Gateway","NXDNGateway","dvsm.macro","dvswitch.sh"):
+            (stage/name).write_bytes(b"fixture only; never executable runtime")
+        def sections(names):
+            return "".join("["+name+"]\n" for name in names)
+        for name in ("YSFGateway","P25Gateway","NXDNGateway"):
+            (stage/(name+".ini")).write_text(sections(("General","Log","Remote Commands","Voice","MQTT","Network","YSF Network","FCS Network")))
+        (stage/"MMDVM_Bridge.ini.template").write_text(sections(
+            ("General","DMR Id Lookup","Log","D-Star","DMR","System Fusion","P25","NXDN",
+             "D-Star Network","DMR Network","System Fusion Network","P25 Network","NXDN Network")))
+        (stage/"DVSwitch.ini.template").write_text(sections(("P25","NXDN","YSF")))
+        for index,mode in enumerate(modes):
+            destination=root/("install-fixture-"+mode)
+            shutil.copytree(missing_host,destination)
+            values={"node":1101+index,"host":"127.0.0.1","port":41400}
+            if mode=="m17":
+                values.update(reflector="M17-TST",module="A",port=17000)
+            else:
+                values.update(digitalId=1234567,destination=15846)
+            def state():
+                return {str(p.relative_to(destination)):p.read_bytes() for p in destination.rglob("*")
+                        if p.is_file() and "/backups/" not in str(p)}
+            original=state()
+            plan=module.missing_standard_plan(missing_archive,password,"1.0.0-beta.8.8",mode+"_test",values,root=destination)
+            def install_fn(host,settings,digest,fail=None):
+                if mode=="dmr":
+                    return dmr_installer.install(host,settings,stage,"synthetic-fresh-key",expected_digest=digest,fail_after=fail)
+                if mode=="m17":
+                    return m17_installer.install(host,settings,expected_digest=digest,fail_after=fail)
+                return digital_installer.install(host,settings,stage,
+                    {"username":"fixture","password":"synthetic-fresh-mqtt","passwordHash":"$7$101$fixture"},
+                    expected_digest=digest,fail_after=fail)
+            def invoke(digest,installer):
+                return module.execute_missing_standard_fixture(missing_archive,password,"1.0.0-beta.8.8",
+                    mode+"_test",values,digest,destination,installer)
+            try:
+                invoke("0"*64,lambda *_: (_ for _ in ()).throw(AssertionError("Stale confirmation invoked installer")))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Stale fixture install accepted")
+            assert state()==original
+            try:
+                invoke(plan["confirmation"],lambda host,settings,digest:install_fn(host,settings,digest,2))
+            except (dmr_installer.InstallError,digital_installer.InstallError,m17_installer.InstallError):
+                pass
+            else:
+                raise AssertionError("Injected installer failure accepted")
+            assert state()==original,(mode,"fixture rollback changed existing files")
+            result=invoke(plan["confirmation"],install_fn)
+            assert result["fixtureInstalled"] and not result["installed"] and not result["audioAcceptanceVerified"]
+            assert "synthetic-fresh" not in json.dumps(result)
+            final_config=json.loads((destination/"etc/allscan-reimagined/config.json").read_bytes())
+            assert final_config["node"]=="55552" and final_config["callsign"]=="N1TEST"
+            assert final_config["bridges"][0]["id"]==mode+"_test"
+            assert final_config["bridges"][0]["node"]==str(1101+index)
+            assert "SYNTHETIC-NOT-TRANSFERRED" not in json.dumps(final_config)
     # Read-only runtime audit: use the real ownership validator with a
     # disposable manifest and a synthetic Asterisk/systemd command runner.
     import copy

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline direct-DMR planning, rendering, rollback, and edit tests."""
 import importlib.util
+import hashlib
 import json
 import subprocess
 import sys
@@ -97,6 +98,21 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     except install.InstallError as error:
         assert "injected" in str(error)
     assert {k: v for k, v in snapshot(root).items() if not k.startswith("var/lib/")} == original
+    assert not (root / "opt/allscan-reimagined-bridges/dmr_johnny2").exists()
+    backup_dirs = list((root / "var/lib/allscan-reimagined/bridge-setup/backups").iterdir())
+    assert len(backup_dirs) == 1
+    backup = backup_dirs[0]
+    assert backup.stat().st_mode & 0o777 == 0o700
+    preimages = json.loads((backup / "manifest.json").read_bytes())
+    for logical, entry in preimages.items():
+        if entry["existed"]:
+            slot = backup / entry["backup"]
+            assert slot.read_bytes() == original[logical.lstrip("/")]
+            assert slot.stat().st_mode & 0o777 == 0o600
+            assert hashlib.sha256(slot.read_bytes()).hexdigest() == entry["sha256"]
+            assert entry["mode"] == (root / logical.lstrip("/")).stat().st_mode & 0o777
+        else:
+            assert entry["sha256"] is None and "backup" not in entry
     plan = install.planner.plan(root, settings)
     result = install.install(root, settings, stage, "test-hotspot-key", expected_digest=plan["digest"])
     assert result["dmrNetworkId"] == "320516103"

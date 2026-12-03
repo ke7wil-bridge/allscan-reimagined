@@ -715,7 +715,7 @@ def native_migration_audit(archive: Path, password: bytes) -> dict:
                 "audioAcceptanceVerified":False, "readOnly":True}
 
 
-def missing_standard_plan(archive, password, version, identity, inputs, *, root=Path("/")):
+def missing_standard_plan(archive, password, version, identity, inputs, *, root=Path("/"), internal=False):
     """Preview a single missing Standard Bridge using the installed setup planner.
 
     Inputs are explicit destination-operator choices, never a replay of
@@ -747,6 +747,17 @@ def missing_standard_plan(archive, password, version, identity, inputs, *, root=
             candidate = paths.path(state) / (identity+".json")
             if candidate.exists() or candidate.is_symlink():
                 raise ValueError("Existing lifecycle record requires explicit administrator reconciliation")
+        # Never adopt an orphaned installation or old runtime credentials.
+        record = paths.path(Path("/var/lib/allscan-reimagined/bridge-setup/installations") / (identity+".json"))
+        dedicated = paths.path(Path("/opt/allscan-reimagined-bridges") / identity)
+        if any(path.exists() or path.is_symlink() for path in (record,dedicated)):
+            raise ValueError("An existing installation record or runtime requires administrator reconciliation")
+        if mode == "dmr":
+            raw_credentials = read_config_file(fd,"bridge-mqtt-secrets.json")
+            if raw_credentials is not None:
+                credential_store = strict_object(raw_credentials)
+                if not isinstance(credential_store.get("bridges"),dict) or identity in credential_store["bridges"]:
+                    raise ValueError("Existing credential record requires administrator reconciliation")
         fields = {"node","host","port"}
         if mode == "m17":
             fields |= {"reflector","module"}
@@ -807,14 +818,52 @@ def missing_standard_plan(archive, password, version, identity, inputs, *, root=
                 or proposal.get("mainNode") != node_number(current["node"])
                 or not re.fullmatch(r"[a-f0-9]{64}",str(proposal.get("digest","")))):
             raise ValueError("Destination changed or setup plan did not match the request")
-        return {"ok":True,"previewOnly":True,"installed":False,"bridgeId":identity,
-                "mode":mode,"sourceBridgeNode":row["node"],"targetBridgeNode":inputs["node"],
-                "targetMainNode":node_number(current["node"]),"setupPlanDigest":proposal["digest"],
-                "credentialsRequiredSeparately":mode in {"dmr","p25","nxdn"},
-                "nextStep":"Use the supported bridge setup wizard with the reviewed destination inputs",
-                "audioAcceptanceVerified":False}
+        directory_info = os.fstat(fd)
+        confirmation = hashlib.sha256(json_bytes({
+            "scope":"missing-standard-v1","version":version,"source":hashlib.sha256(json_bytes(saved)).hexdigest(),
+            "destination":[directory_info.st_dev,directory_info.st_ino],
+            "createdUtc":report["createdUtc"],"setupPlanDigest":proposal["digest"]})).hexdigest()
+        result = {"ok":True,"previewOnly":True,"installed":False,"bridgeId":identity,
+                  "mode":mode,"sourceBridgeNode":row["node"],"targetBridgeNode":inputs["node"],
+                  "targetMainNode":node_number(current["node"]),"setupPlanDigest":proposal["digest"],
+                  "confirmation":confirmation,"credentialsRequiredSeparately":mode in {"dmr","p25","nxdn"},
+                  "automaticInstallQualified":False,
+                  "nextStep":"Use the supported bridge setup wizard with the reviewed destination inputs",
+                  "audioAcceptanceVerified":False}
+        return (result, settings) if internal else result
     finally:
         os.close(fd)
+
+
+def execute_missing_standard_fixture(archive,password,version,identity,inputs,confirmation,root,installer):
+    """Exercise the existing installation transaction with an isolated root.
+
+    Deliberately not exposed as a live CLI operation. Production installation
+    must qualify protocol-specific ownership, dependency and rollback evidence.
+    """
+    root = root.resolve(strict=True)
+    if root == Path("/") or not root.is_dir():
+        raise ValueError("Missing bridge fixture execution requires an isolated root")
+    preview,settings = missing_standard_plan(archive,password,version,identity,inputs,root=root,internal=True)
+    if not isinstance(confirmation,str) or not re.fullmatch(r"[a-f0-9]{64}",confirmation) or not hmac.compare_digest(confirmation,preview["confirmation"]):
+        raise ValueError("Missing bridge confirmation expired or does not match")
+    result = installer(root,settings,preview["setupPlanDigest"])
+    if not isinstance(result,dict) or result.get("ok") is not True:
+        raise ValueError("Fixture installation did not succeed")
+    fd = os.open(root/"etc/allscan-reimagined",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        raw = read_config_file(fd,"config.json")
+    finally:
+        os.close(fd)
+    if raw is None:
+        raise ValueError("Fixture installation did not retain configuration")
+    current = strict_object(raw)
+    rows = migration_rows(current)
+    if node_number(current.get("node")) != preview["targetMainNode"] or rows.get(identity) != {
+            "mode":preview["mode"],"role":"standard","node":preview["targetBridgeNode"]}:
+        raise ValueError("Fixture installation did not produce the expected node assignment")
+    return {**preview,"previewOnly":False,"fixtureInstalled":True,"installed":False,
+            "audioAcceptanceVerified":False}
 
 
 def native_missing_standard_plan(archive,password,identity,input_path):
