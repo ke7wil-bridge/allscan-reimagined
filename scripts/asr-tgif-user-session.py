@@ -798,7 +798,9 @@ class TgifAcl:
         rows = self._post([('action', 'getAll'), ('page', 'acl')]).get('msg')
         if isinstance(rows, dict):
             rows = list(rows.values())
-        return [row for row in rows or [] if isinstance(row, dict) and 'entryid' in row]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or 'entryid' not in row for row in rows):
+            raise RuntimeError('TGIF returned an invalid access list')
+        return rows
 
     def add_ban(self, ids: list[str], duration: int, label: str, comment: str = ACL_COMMENT) -> None:
         fields = [('action', 'add'), ('flags', str(ACL_BAN_FLAGS)), ('duration', str(duration)),
@@ -892,6 +894,10 @@ def ban_sync(user_id: str = NODE_SCOPE, acl: 'TgifAcl | None' = None, now: int |
         if unchanged and not force and now - int(state.get('verifiedAt') or 0) < ACL_RECHECK_SECONDS:
             return {'ok': True, 'configured': True, 'changed': False, 'cached': True, 'verified': True,
                     'talkgroup': acl.talkgroup, 'rules': sorted(records)}
+        # Invalidate cached verification before any network I/O, including
+        # forced attempts killed by the caller timeout.
+        state['verifiedAt'] = 0
+        atomic_json(ban_sync_state_path(), state)
         result = {'added': [], 'removed': [], 'noDmrId': [], 'errors': []}
         entries = {int(row['entryid']): row for row in acl.entries()}
 
@@ -899,24 +905,34 @@ def ban_sync(user_id: str = NODE_SCOPE, acl: 'TgifAcl | None' = None, now: int |
             return (str(row.get('label') or '').startswith(ACL_LABEL_PREFIX)
                     and str(row.get('author') or '').strip().upper() == acl.author)
 
-        # Drop entries for rules that were unbanned, expired or re-banned with
-        # a different length, then any ASR entry this state does not track.
+        # Never remove an active rule's existing ACL before its replacement
+        # has been confirmed. A timeout after add can also leave an orphan
+        # entry; preserve it until the current rule is reconciled.
         keep: set[int] = set()
         handled: set[int] = set()
+        superseded: dict[str, set[int]] = {}
         for rule in list(records):
             record = records[rule]
             entry_id = int(record.get('entryId') or 0)
             row = entries.get(entry_id)
-            if rule in desired and int(record.get('expiresAt') or 0) == desired[rule] and row is not None:
+            if (rule in desired and int(record.get('expiresAt') or 0) == desired[rule]
+                    and row is not None and ours(row) and row.get('label') == ACL_LABEL_PREFIX + rule
+                    and int(row.get('flags') or 0) & ACL_BAN_FLAGS == ACL_BAN_FLAGS):
                 tgif_expiry = int(row.get('expiration') or 0)
                 if tgif_expiry < 0 or tgif_expiry > now:
                     keep.add(entry_id)
                     continue
-            if row is not None and ours(row):
+            if (rule in desired and row is not None and ours(row)
+                    and row.get('label') == ACL_LABEL_PREFIX + rule):
+                superseded.setdefault(rule, set()).add(entry_id)
+                handled.add(entry_id)
+                del records[rule]
+                continue
+            if row is not None and ours(row) and row.get('label') == ACL_LABEL_PREFIX + rule:
                 try:
                     acl.remove(entry_id)
                 except Exception as exc:
-                    result['errors'].append(f'{rule}: {exc}')
+                    result['errors'].append(f'{rule}: TGIF operation unverified')
                     keep.add(entry_id)
                     continue
                 handled.add(entry_id)
@@ -925,44 +941,76 @@ def ban_sync(user_id: str = NODE_SCOPE, acl: 'TgifAcl | None' = None, now: int |
                 result['removed'].append(rule)
         for entry_id, row in entries.items():
             if entry_id not in keep and entry_id not in handled and ours(row):
+                rule = str(row['label'])[len(ACL_LABEL_PREFIX):]
+                if rule in desired:
+                    superseded.setdefault(rule, set()).add(entry_id)
+                    continue
                 try:
                     acl.remove(entry_id)
                 except Exception as exc:
-                    result['errors'].append(f'entry {entry_id}: {exc}')
+                    result['errors'].append(f'entry {entry_id}: TGIF removal unverified')
 
         own_ids: set[str] = set()
-        pending = [rule for rule in sorted(desired) if rule not in records and (force or rule not in no_id)]
+        pending = [rule for rule in sorted(desired) if rule not in records and (force or rule not in no_id or rule in superseded)]
         if pending and acl.author:
+            # Without the author's IDs we cannot safely add a ban.
             try:
                 own_ids = set(acl.lookup_ids(acl.author))
             except Exception:
-                own_ids = set()
+                result['errors'].append('TGIF author ID lookup unverified')
+                pending = []
         for rule in pending:
             try:
                 ids = [value for value in acl.lookup_ids(rule) if value not in own_ids]
                 if not ids:
+                    if rule in superseded:
+                        result['errors'].append(f'{rule}: existing active entry retained; identity unverified')
+                        continue
                     result['noDmrId'].append(rule)
                     no_id[rule] = now
                     continue
+                no_id.pop(rule, None)
                 label = ACL_LABEL_PREFIX + rule
                 before = {int(row['entryid']) for row in acl.entries()}
                 acl.add_ban(ids, acl_duration(desired[rule], now), label)
                 created = [row for row in acl.entries()
-                           if int(row['entryid']) not in before and str(row.get('label') or '') == label]
+                           if int(row['entryid']) not in before and row.get('label') == label
+                           and ours(row) and int(row.get('flags') or 0) & ACL_BAN_FLAGS == ACL_BAN_FLAGS
+                           and (int(row.get('expiration') or 0) < 0 if desired[rule] == 0
+                                else int(row.get('expiration') or 0) > now)]
                 if not created:
                     raise RuntimeError('TGIF accepted the ban but it is not on the access list')
                 row = max(created, key=lambda item: int(item['entryid']))
                 records[rule] = {'entryId': int(row['entryid']), 'ids': ids, 'expiresAt': desired[rule],
                                  'tgifExpiresAt': int(row.get('expiration') or -1), 'syncedAt': now}
+                # Persist this acknowledgment before attempting any cleanup.
+                # An interrupted cleanup can be retried without replacing the
+                # newly established ACL on the next pass.
+                atomic_json(ban_sync_state_path(), state)
                 result['added'].append(rule)
             except Exception as exc:
-                result['errors'].append(f'{rule}: {exc}')
+                result['errors'].append(f'{rule}: TGIF operation unverified')
+
+        # Only remove superseded entries after a verified replacement exists.
+        # Keep the original policy expiry, and leave a retryable error if the
+        # remote service refuses duplicate entries or cleanup.
+        for rule, old_ids in superseded.items():
+            if rule not in records:
+                result['errors'].append(f'{rule}: existing active entry retained; replacement unverified')
+                continue
+            for entry_id in sorted(old_ids - {int(records[rule]['entryId'])}):
+                try:
+                    acl.remove(entry_id)
+                except Exception:
+                    result['errors'].append(f'{rule}: superseded entry cleanup unverified')
 
         # Verify against a fresh read of the access list.
         live = {int(row['entryid']): row for row in acl.entries()}
-        wanted = ACL_FLAG_ENABLED | ACL_FLAG_ACCESS
+        wanted = ACL_BAN_FLAGS
         missing = [rule for rule, rec in records.items()
                    if int(rec['entryId']) not in live
+                   or not ours(live[int(rec['entryId'])])
+                   or live[int(rec['entryId'])].get('label') != ACL_LABEL_PREFIX + rule
                    or int(live[int(rec['entryId'])].get('flags') or 0) & wanted != wanted]
         result['errors'] += [f'{rule}: TGIF entry is missing or disabled' for rule in missing]
         verified = not result['errors']
@@ -1175,7 +1223,7 @@ def ban_sync_self_test(root: Path) -> None:
         policy(['KF8DRJ'])
         acl.calls.clear()
         again = ban_sync(acl=acl, now=now + 60)
-        assert again['ok'] and acl.calls == ['remove 101', 'add ASR Global Ban: KF8DRJ -1 3100001,310000101'], acl.calls
+        assert again['ok'] and acl.calls == ['add ASR Global Ban: KF8DRJ -1 3100001,310000101', 'remove 101'], acl.calls
         # An entry deleted on TGIF by hand is put back while the ASR ban stands.
         acl.rows = [row for row in acl.rows if row['entryid'] != 102]
         acl.calls.clear()
@@ -1203,8 +1251,35 @@ def ban_sync_self_test(root: Path) -> None:
         policy(['KF8DRJ'])
         acl.lookup_ids = lambda callsign: (_ for _ in ()).throw(RuntimeError('lookup down'))
         failed = ban_sync(acl=acl, now=now + 1100)
-        assert not failed['ok'] and not failed['verified'] and 'KF8DRJ: lookup down' in failed['errors'], failed
+        assert not failed['ok'] and not failed['verified'] and 'TGIF author ID lookup unverified' in failed['errors'], failed
         assert not ban_sync(acl=acl, now=now + 1110).get('cached'), 'a failed sync must retry'
+        del acl.lookup_ids
+        assert ban_sync(acl=acl, now=now + 1120)['ok']
+        entries = acl.entries
+        acl.entries = lambda: (_ for _ in ()).throw(TimeoutError('private upstream detail'))
+        try:
+            ban_sync(acl=acl, now=now + 1130, force=True)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError('outage must not verify')
+        assert read_ban_sync_state()['verifiedAt'] == 0
+        acl.entries = entries
+        assert not ban_sync(acl=acl, now=now + 1140).get('cached')
+        # Interrupted sync can leave a remote ACL without its local record.
+        # A failed replacement must not delete that still-active entry.
+        before_rows = acl.entries()
+        state = read_ban_sync_state()
+        state['rules'] = {}
+        state['verifiedAt'] = 0
+        atomic_json(ban_sync_state_path(), state)
+        add = acl.add_ban
+        acl.add_ban = lambda *args: (_ for _ in ()).throw(TimeoutError())
+        failed = ban_sync(acl=acl, now=now + 1150)
+        assert not failed['verified'] and acl.entries() == before_rows
+        acl.add_ban = add
+        assert ban_sync(acl=acl, now=now + 1160)['verified']
+        assert len([row for row in acl.entries() if row.get('label') == ACL_LABEL_PREFIX + 'KF8DRJ']) == 1
     finally:
         ADMIN_ROOT = original
     print('TGIF Global Ban sync self-test: ok')
@@ -1316,7 +1391,15 @@ def main() -> int:
     sync = sub.add_parser('ban-sync'); sync.add_argument('user_id'); sync.add_argument('--force', action='store_true')
     kick = sub.add_parser('kick'); kick.add_argument('user_id'); kick.add_argument('client_id'); kick.add_argument('callsign')
     args = parser.parse_args()
-    if args.command == 'self-test': self_test(); return 0
+    if args.command == 'self-test':
+        # Never read the installed node's private session snapshots in tests.
+        with tempfile.TemporaryDirectory(prefix='asr-tgif-self-test-') as test_dir:
+            root = Path(test_dir)
+            globals().update(STATE=root/'state', RUNTIME=root/'runtime',
+                             TOKENS=root/'state'/'tokens', SNAPSHOTS=root/'runtime'/'snapshots',
+                             CHALLENGES=root/'runtime'/'challenges', JOURNALS=root/'state'/'journals')
+            self_test()
+        return 0
     if os.geteuid() != 0: parser.error('run as root')
     ensure_storage()
     migrate_legacy_node_session()
@@ -1329,7 +1412,14 @@ def main() -> int:
     if args.command == 'collect-all': return collect_all()
     if args.command == 'monitor-all': monitor_all(); return 0
     if args.command == 'ban-sync':
-        result = ban_sync(valid_user_id(args.user_id), force=args.force)
+        try:
+            result = ban_sync(valid_user_id(args.user_id), force=args.force)
+        except Exception as exc:
+            # Always return machine-readable failure, without vendor response
+            # text, cookies, credentials or a traceback.
+            reason = "timeout" if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError) else "sync_unverified"
+            result = {"ok": False, "configured": True, "verified": False,
+                      "reason": reason, "error": "TGIF ban synchronization could not be verified."}
         print(json.dumps(result, separators=(',', ':'))); return 0 if result.get('ok') else 1
     if args.command == 'kick':
         result = tgif_kick(valid_user_id(args.user_id), args.client_id, args.callsign)
