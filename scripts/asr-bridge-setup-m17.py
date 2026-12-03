@@ -6,6 +6,7 @@ import argparse
 import base64
 import ctypes.util
 import hashlib
+import glob
 import importlib.util
 import json
 import math
@@ -160,11 +161,89 @@ def find_existing_bridge(config: dict[str, Any], bridge_id: str) -> dict[str, An
     return matches[0] if matches else None
 
 
-def insert_nodes_mapping(text: str, node: int) -> str:
-    iax_port = 4572 if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE") else 4569
+def configured_iax_port(directory: Path, *, container: bool = False) -> int:
+    """Resolve [general] bindport from the actual Asterisk configuration."""
+    default = 4572 if container else 4569
+    if directory.is_symlink():
+        raise InstallError("IAX configuration directory is a symbolic link")
+    base = directory.resolve()
+    count = 0
+    section = ""
+    ports: list[str] = []
+
+    def scan(path: Path, stack: tuple[Path, ...] = ()) -> None:
+        nonlocal count, section
+        if path in stack or len(stack) >= 12 or count >= 256:
+            raise InstallError("IAX configuration include limit exceeded")
+        try:
+            relative = path.relative_to(base)
+        except ValueError as exc:
+            raise InstallError("IAX include escapes configuration directory") from exc
+        current = base
+        for part in relative.parts:
+            current /= part
+            if current.is_symlink():
+                raise InstallError("IAX configuration contains a symbolic link")
+        if not path.is_file() or path.stat().st_size > 2_000_000:
+            raise InstallError("IAX configuration file is missing or unsafe")
+        count += 1
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split(";", 1)[0].strip()
+            if re.match(r"(?i)^#exec\b", line):
+                raise InstallError("dynamic IAX configuration is unsupported")
+            if re.match(r"(?i)^#(?:try)?include\b", line):
+                match = re.fullmatch(r'#(tryinclude|include)\s+(?:"([^"]+)"|([^\s]+))', line, re.I)
+                if not match:
+                    raise InstallError("invalid IAX include")
+                pattern = Path(match[2] or match[3])
+                if pattern.is_absolute():
+                    try:
+                        pattern = pattern.relative_to("/etc/asterisk")
+                    except ValueError as exc:
+                        raise InstallError("IAX include escapes configuration directory") from exc
+                if ".." in pattern.parts:
+                    raise InstallError("IAX include escapes configuration directory")
+                matches = sorted(glob.glob(str(base / pattern)))
+                if not matches and match[1].lower() == "include":
+                    raise InstallError("required IAX include missing")
+                for child in matches:
+                    scan(Path(child), stack + (path,))
+                continue
+            header = re.match(r"^\[([^]]+)\]", line)
+            if header:
+                section = header[1].strip().lower()
+            elif section == "general" and re.match(r"(?i)^bindport\s*=", line):
+                ports.append(line.split("=", 1)[1].strip())
+
+    source = base / "iax.conf"
+    if source.exists() or source.is_symlink():
+        scan(source)
+    if len(ports) > 1 or ports and not re.fullmatch(r"[0-9]{1,5}", ports[0]):
+        raise InstallError("IAX bindport is ambiguous or invalid")
+    port = int(ports[0]) if ports else default
+    if not 1 <= port <= 65535:
+        raise InstallError("IAX bindport is invalid")
+    return port
+
+
+def provisioning_iax_port(root: Path) -> int:
+    return configured_iax_port(
+        rooted(root, "/etc/asterisk"),
+        container=bool(os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")),
+    )
+
+
+def checked_iax_port(root: Path, expected: int) -> int:
+    if provisioning_iax_port(root) != expected:
+        raise InstallError("IAX bindport changed since provisioning preview; generate a new plan")
+    return expected
+
+
+def insert_nodes_mapping(text: str, node: int, iax_port: int) -> str:
     line = f"{node} = radio@127.0.0.1:{iax_port}/{node},NONE"
     if re.search(rf"(?m)^\s*{node}\s*=", text):
-        return text
+        pattern = rf"(?m)^([ \t]*{node}[ \t]*=[ \t]*radio@127\.0\.0\.1)(?::[0-9]+)?(/{node},NONE[ \t]*)$"
+        return re.sub(pattern, rf"\g<1>:{iax_port}\g<2>", text)
     match = re.search(r"(?m)^\[nodes\]\s*$", text)
     if not match:
         raise InstallError("rpt.conf has no [nodes] section")
@@ -409,7 +488,7 @@ def plan(root: Path, settings: M17Settings) -> dict[str, Any]:
                         "", rpt_text,
                     )
         new_rpt = upsert_node_section(
-            insert_nodes_mapping(rpt_text, node), settings.bridge_id, node,
+            insert_nodes_mapping(rpt_text, node, provisioning_iax_port(root)), settings.bridge_id, node,
             ports[1], ports[2],
         )
     else:
