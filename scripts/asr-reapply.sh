@@ -869,6 +869,7 @@ SupplementaryGroups=$WEB_GROUP
 ExecStart=/usr/local/sbin/allscan-reimagined-fixed-bridge-recovery --once
 RuntimeDirectory=allscan-reimagined-fixed-bridge-recovery
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 Nice=10
 TimeoutStartSec=30s
 NoNewPrivileges=true
