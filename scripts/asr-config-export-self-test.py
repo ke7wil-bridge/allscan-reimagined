@@ -295,6 +295,97 @@ with TemporaryDirectory() as tmp:
                                                "target":{"mode":"dmr","role":"standard","node":1002},"status":"proposed-mapping"}
     assert any(row["status"] == "target-only-preserve" for row in proposal["bridgeMappings"])
     assert target_file.read_bytes() == before and "TEST-SECRET" not in json.dumps(proposal)
+    # Read-only runtime audit: use the real ownership validator with a
+    # disposable manifest and a synthetic Asterisk/systemd command runner.
+    import copy
+    lifecycle = module.load_lifecycle()
+    host = root / "native-fixture"
+    host.mkdir()
+    bridge_id = "p25_net"
+    creation_id = "a" * 32
+    cfg = {"node":"55551", "bridges":[{"id":bridge_id, "mode":"p25",
+                                      "cardType":"p25_net","node":"1999"}]}
+    paths = lifecycle.RootMap(host)
+    rpt = paths.path(lifecycle.RPT_PATH)
+    rpt.parent.mkdir(parents=True)
+    block = f"; BEGIN ASR BRIDGE {bridge_id} {creation_id}\n[1999]\ntest=yes\n; END ASR BRIDGE {bridge_id} {creation_id}\n"
+    rpt.write_text("[55551]\nkeep=yes\n"+block+"[88888]\nkeep=yes\n")
+    directory = paths.path(Path("/opt/allscan-reimagined-bridges") / bridge_id)
+    directory.mkdir(parents=True)
+    marker = directory / ".asr-bridge-owner.json"
+    marker.write_text(json.dumps(lifecycle.ownership_payload(bridge_id,creation_id)))
+    owned = directory / "fixture.ini"
+    owned.write_text("SYNTHETIC-RUNTIME-SECRET")
+    name = "p25gateway-p25_net.service"
+    unit = paths.path(Path("/etc/systemd/system") / name)
+    unit.parent.mkdir(parents=True)
+    unit_marker = f"# ASR-BRIDGE-OWNER: {bridge_id} {creation_id}"
+    unit.write_text(unit_marker+"\n")
+    manifest = {"schema":1,"ownership":"asr","createdBy":lifecycle.CREATED_BY,
+                "creationId":creation_id,"createdAt":1,"bridgeId":bridge_id,
+                "mode":"p25","role":"net","mainNode":"55551","bridgeNode":"1999",
+                "asteriskBlocks":[{"path":str(lifecycle.RPT_PATH),"marker":bridge_id,"creationId":creation_id,
+                    "sha256":hashlib.sha256(block.encode()).hexdigest()}],
+                "units":[{"name":name,"unitFile":"/etc/systemd/system/"+name,
+                    "sha256":hashlib.sha256(unit.read_bytes()).hexdigest(),"ownerMarker":unit_marker}],
+                "ownedPaths":[{"path":"/opt/allscan-reimagined-bridges/"+bridge_id,"kind":"directory",
+                    "marker":"/opt/allscan-reimagined-bridges/"+bridge_id+"/.asr-bridge-owner.json"},
+                    {"path":"/opt/allscan-reimagined-bridges/"+bridge_id+"/fixture.ini",
+                     "kind":"file","sha256":hashlib.sha256(owned.read_bytes()).hexdigest()}],
+                "runtimePaths":[],"credentialEntries":[],"firewallFiles":[],"listeners":[],"topics":[]}
+    manifest_root = paths.path(lifecycle.MANIFEST_ROOT)
+    manifest_root.mkdir(parents=True)
+    manifest_file = manifest_root / (bridge_id+".json")
+    manifest_file.write_text(json.dumps(manifest))
+    table = "Node\n--------\n55551\n1999\n88888\n"
+    active = "inactive"
+    calls = []
+    def runtime_runner(command):
+        calls.append(command)
+        if command == ["/usr/sbin/asterisk","-rx","rpt localnodes"]:
+            output = table
+        elif command[:2] == ["/usr/bin/systemctl","show"] and command[2] in ("asterisk.service",name):
+            state = "active" if command[2]=="asterisk.service" else active
+            output = "LoadState=loaded\nActiveState="+state+"\nFragmentPath=/etc/systemd/system/"+command[2]+"\n"
+        else:
+            raise AssertionError("Unexpected runtime audit command")
+        return subprocess.CompletedProcess(command,0,output,"")
+    before_audit = {str(p.relative_to(host)):p.read_bytes() for p in host.rglob("*") if p.is_file()}
+    audit = module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)
+    assert audit["ownershipAndServiceEvidenceVerified"] and audit["targetNodesLoaded"]
+    assert audit["bridges"][0]["verified"] and "SYNTHETIC" not in json.dumps(audit)
+    assert before_audit == {str(p.relative_to(host)):p.read_bytes() for p in host.rglob("*") if p.is_file()}
+    active = "failed"
+    audit = module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)
+    assert "owned-service-not-ready" in audit["bridges"][0]["blockers"]
+    active = "inactive"
+    table = "Node\n--------\n55551\n88888\n"
+    assert not module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["targetNodesLoaded"]
+    table = "Node\n--------\n55551\n1999\n1999\n"
+    assert "asterisk-local-nodes-unverified" in module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["blockers"]
+    table = "Node\n--------\n55551\n1999\n88888\n"
+    owned.write_text("tampered")
+    assert "owned-resource-verification-failed" in module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["bridges"][0]["blockers"]
+    owned.write_bytes(before_audit[str(owned.relative_to(host))])
+    changed = copy.deepcopy(manifest)
+    changed["bridgeNode"] = "1998"
+    manifest_file.write_text(json.dumps(changed))
+    assert "ownership-identity-mismatch" in module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["bridges"][0]["blockers"]
+    manifest_file.write_text(json.dumps(manifest))
+    queue = paths.path(lifecycle.PENDING_ROOT)
+    queue.mkdir(parents=True)
+    (queue/"pending.json").write_text("{}")
+    assert "pending-bridge-lifecycle-operation" in module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["blockers"]
+    (queue/"pending.json").unlink()
+    manifest_file.unlink()
+    assert "ownership-not-proven" in module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["bridges"][0]["blockers"]
+    assert module.inspect_backup(migration_archive,password)["distributionMatches"] in (True,None)
+    try:
+        module.strict_object(b'{"bad":1e999}')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Nonfinite exponent accepted")
     migration_target["bridges"][0]["mode"] = "nxdn"
     migration_target["bridges"].pop(2)
     target_file.write_text(json.dumps(migration_target))
@@ -516,6 +607,118 @@ echo "PASS";
     assert "favorites-other.ini" in json.loads((prepared / "favorites/favorites-user.json").read_bytes())["files"]
     assert not module.prepared_recovery(from_archive, prepared, version, password, include_credentials=True)["changedFiles"]
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in prepared.rglob("*") if p.is_file())
+    # Reuse real operation-lock names; synthetic lock paths only.
+    from types import SimpleNamespace
+    locks = root / "native-locks"
+    locks.mkdir(mode=0o700)
+    guard_module = module.load_recovery_guard()
+    guard = SimpleNamespace(WRITER_LOCKS=guard_module.WRITER_LOCKS,
+                            RECOVERY_LOCK=locks / "recovery.lock",
+                            MIGRATION_QUIESCE_STATE=locks / "quiesced.json")
+    guard.RECOVERY_LOCK.touch(mode=0o600)
+    with module.native_recovery_guard(target,lock_path=locks,guard=guard,expected_uid=os.getuid()):
+        assert all((locks/name).is_file() for name in guard.WRITER_LOCKS)
+        try:
+            with module.native_recovery_guard(target,write=True,lock_path=locks,guard=guard,expected_uid=os.getuid()):
+                raise AssertionError("Native recovery ignored concurrent writer lock")
+        except BlockingIOError:
+            pass
+    guard.MIGRATION_QUIESCE_STATE.touch()
+    try:
+        with module.native_recovery_guard(target,lock_path=locks,guard=guard,expected_uid=os.getuid()):
+            raise AssertionError("Pending migration ignored")
+    except ValueError:
+        pass
+    guard.MIGRATION_QUIESCE_STATE.unlink()
+    lock_file=locks/guard.WRITER_LOCKS[-1]
+    lock_file.unlink()
+    lock_file.symlink_to(guard.RECOVERY_LOCK)
+    try:
+        with module.native_recovery_guard(target,lock_path=locks,guard=guard,expected_uid=os.getuid()):
+            raise AssertionError("Symlink lock accepted")
+    except OSError:
+        pass
+    # Native portable writer uses a disposable live-style directory and a
+    # synthetic readiness probe. The actual native host is never modified.
+    native = root / "native-config"
+    native.mkdir(mode=0o700)
+    native_cfg = native / "config.json"
+    native_cfg.write_bytes(module.json_bytes(target_config))
+    native_cfg.chmod(0o664)
+    native_secret = native / "secrets.json"
+    native_secret.write_text('{"qrz":{"password":"FIXTURE-LOCAL"}}')
+    safety = root / "native-safety"
+    safety.mkdir(mode=0o700)
+    original = native_cfg.read_bytes()
+    secret_original = native_secret.read_bytes()
+    fd = os.open(native,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        ready = {"ownershipAndServiceEvidenceVerified":True,"blockers":[],"bridges":[]}
+        probe = lambda _:dict(ready)
+        if module.distro_identity() is not None:
+            preview = module.native_portable_transaction(from_archive,fd,version,password,False,probe)
+            assert preview["eligible"] and preview["previewOnly"] and "secrets.json" in preview["omittedMembers"]
+            assert native_cfg.read_bytes()==original and not list(safety.iterdir())
+            for digest in ("0"*64,):
+                try:
+                    module.native_portable_transaction(from_archive,fd,version,password,False,probe,digest,safety)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Stale native restore accepted")
+            ready["ownershipAndServiceEvidenceVerified"]=False
+            blocked = module.native_portable_transaction(from_archive,fd,version,password,False,probe)
+            assert not blocked["eligible"]
+            try:
+                module.native_portable_transaction(from_archive,fd,version,password,False,probe,blocked["confirmation"],safety)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Unqualified native restore accepted")
+            ready["ownershipAndServiceEvidenceVerified"]=True
+            assert not list(safety.iterdir())
+            old_replace=module.os.replace
+            def failed_replace(*args,**kwargs):
+                raise OSError("fixture replacement failure")
+            module.os.replace=failed_replace
+            try:
+                try:
+                    module.native_portable_transaction(from_archive,fd,version,password,False,probe,preview["confirmation"],safety)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError("Native replacement failure ignored")
+            finally:
+                module.os.replace=old_replace
+            assert native_cfg.read_bytes()==original and native_secret.read_bytes()==secret_original
+            assert not list(native.glob(".asr-native-portable-*"))
+            assert len(list(safety.iterdir()))==1
+            result=module.native_portable_transaction(from_archive,fd,version,password,False,probe,preview["confirmation"],safety)
+            assert result["applied"] and not result["serviceRestartRequired"]
+            assert json.loads(native_cfg.read_bytes())["headerTitle"]=="Saved"
+            assert json.loads(native_cfg.read_bytes())["requireLogin"] is True
+            assert native_cfg.stat().st_mode&0o777==0o664 and native_secret.read_bytes()==secret_original
+            safety_file=Path(result["safetyBackup"])
+            report,_,backup_members=module._read_backup(safety_file,password,True)
+            assert report["encrypted"] and backup_members=={"config.json":original}
+            assert safety_file.stat().st_mode&0o777==0o600
+            assert "FIXTURE-LOCAL" not in json.dumps(result)
+            # Migrate preferences without replacing the target's identity,
+            # assigned node, endpoints, access policy, or local credentials.
+            migrated_target=json.loads(original)
+            migrated_target.update(node="55552",callsign="N1TEST",headerTitle="Target heading")
+            migrated_target["bridges"][0].update(node="1002",clientUrl="https://example.invalid/target")
+            native_cfg.write_bytes(module.json_bytes(migrated_target))
+            preview=module.native_portable_transaction(from_archive,fd,version,password,True,probe)
+            result=module.native_portable_transaction(from_archive,fd,version,password,True,probe,preview["confirmation"],safety)
+            assert result["applied"] and not result["audioAcceptanceVerified"]
+            current=json.loads(native_cfg.read_bytes())
+            assert current["node"]=="55552" and current["callsign"]=="N1TEST" and current["headerTitle"]=="Target heading"
+            assert current["bridges"][0]["node"]=="1002" and current["bridges"][0]["clientUrl"]=="https://example.invalid/target"
+            assert current["bridges"][0]["title"]=="Saved bridge" and native_secret.read_bytes()==secret_original
+    finally:
+        os.close(fd)
     # Migrate onto a separately staged target with different node assignments.
     target_config.update(node="55552", callsign="N1TEST", headerTitle="Target identity")
     target_config["bridges"][0]["node"] = "1002"

@@ -124,6 +124,47 @@ are changed. The preview does not prove physical node availability, runtime
 ownership, dependency compatibility or successful audio operation; all such
 gates must pass before live migration can be supported.
 
+## Native destination audit and portable recovery
+
+On a native ASL3 destination, a root operator can run:
+
+    python3 /opt/allscan-reimagined/current/scripts/asr-config-export.py --encrypted --audit-native-migration /private/source.asrb
+
+The audit uses the actual installed release version, existing bridge ownership
+manifests, marked Asterisk doorway checksums, loaded local nodes and systemd
+unit state. It refuses incomplete lifecycle transactions and mismatched or
+unverified ownership. It acquires the existing ASR maintenance and recovery
+locks non-blockingly; missing empty writer lock files may be initialized.
+It does not change configuration or services. New archives record the OS
+distribution/version in addition to the kernel family and architecture.
+Older archives without that evidence are still readable, but native portable
+apply requires a confirmed matching distribution.
+
+For an already provisioned native destination, run:
+
+    python3 /opt/allscan-reimagined/current/scripts/asr-config-export.py --encrypted --preview-native-portable-restore /private/source.asrb
+
+To apply, use --apply-native-portable-restore, the exact --confirm DIGEST
+from the preview, and --safety-dir /private/recovery (an existing root-owned
+0700 directory). For a different provisioned node use
+--preview-native-portable-migration and --apply-native-portable-migration.
+Both paths require the same ASR version and verified local ownership/service
+evidence. The confirmation is tied to the original and proposed config,
+archive contents, destination inode and observed readiness evidence. The
+operator must keep the archive passphrase: the pre-image safety backup is
+encrypted using it and written before the single atomic config replacement.
+
+The live portable operation restores only the portable config fields and
+bridge display labels/order. It intentionally preserves target-specific
+bridge runtime settings, node assignments, endpoints and credentials.
+Other archive members are reported as omitted. No Asterisk configuration,
+service unit or external credential is installed, and no service restart is
+issued. A native destination without provable ownership (including legacy,
+externally managed or unsupported unified doorway layouts) is refused.
+The offline prepared-tree workflow remains available. Protocol dependency
+verification, real audio qualification, native/container installed-system
+acceptance, and automatic provisioning of missing bridges are still open.
+
 ## Prepared-tree restore and migration execution
 
 First recover the destination's encrypted backup into a new private offline
@@ -194,7 +235,7 @@ Recovery copies require an explicit retention policy.
 - Single coherent snapshot across all independent configuration and Favorites
   writers; the current double-read and directory lock cover cooperating writers
   and detect observed changes but cannot prove universal consistency.
-- Full live ownership-aware restoration and migration of protocol runtimes.
+- Full live ownership-aware restoration and migration of protocol runtimes (native portable settings apply is implemented, not full runtime recovery).
   Existing archives do not contain all separately managed runtime credentials,
   ownership manifests, custom assets, upstream scheduling/account data or
   external service state. Do not install those records by copying raw JSON or

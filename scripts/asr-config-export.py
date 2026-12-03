@@ -2,8 +2,12 @@
 """Local ASR backup, authenticated encryption, validation and scoped recovery (#127)."""
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
+import math
+import subprocess
 import hmac
 import secrets
 import gzip
@@ -32,6 +36,17 @@ SALT_BYTES = 16
 NONCE_BYTES = 12
 HEADER_BYTES = len(ENCRYPTED_MAGIC) + SALT_BYTES + NONCE_BYTES
 MAX_ENCRYPTED = MAX_ARCHIVE + HEADER_BYTES + 16
+
+
+def distro_identity() -> str | None:
+    try:
+        info = platform.freedesktop_os_release()
+        value = info.get("ID", "") + ":" + info.get("VERSION_ID", "")
+        if re.fullmatch(r"[a-z0-9_.-]+:[a-zA-Z0-9_.-]+", value):
+            return value
+    except OSError:
+        pass
+    return None
 
 
 def snapshot(source: Path, version: str, favorites: Path | None = None, selected: tuple[str, ...] = ()) -> tuple[dict, dict]:
@@ -80,6 +95,9 @@ def snapshot(source: Path, version: str, favorites: Path | None = None, selected
                 "asrVersion": version, "architecture": platform.machine(),
                 "system": platform.system(), "files": records,
                 "containsSensitiveData": True, "restoreSupported": False}
+    distro = distro_identity()
+    if distro is not None:
+        manifest["distribution"] = distro
     return manifest, data
 
 
@@ -211,8 +229,14 @@ def strict_object(raw: bytes) -> dict:
     def invalid_constant(_):
         raise ValueError("Non-finite JSON number")
 
+    def finite_float(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite JSON number")
+        return value
+
     try:
-        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid_constant)
+        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid_constant, parse_float=finite_float)
     except (ValueError, UnicodeError, RecursionError):
         raise ValueError("Invalid JSON object") from None
     if not isinstance(value, dict):
@@ -264,7 +288,7 @@ def _read_backup(path: Path, password: bytes | None = None, include_members: boo
     if manifest.get("containsSensitiveData") is not True or manifest.get("restoreSupported") is not False:
         raise ValueError("Unsupported backup flags")
     favorites = [name for name in members if favorite_member(name)]
-    if favorites and (not encrypted or manifest["schema"] != 2 or len(favorites) > MAX_FAVORITES + 1):
+    if favorites and (not encrypted or manifest["schema"] != 2 or sum(name.lower().endswith(".ini") for name in favorites) > MAX_FAVORITES):
         raise ValueError("Invalid Favorites archive scope")
     if manifest["schema"] == 2 and not any(name.lower().endswith(".ini") for name in favorites):
         raise ValueError("Missing selected Favorites files")
@@ -285,6 +309,9 @@ def _read_backup(path: Path, password: bytes | None = None, include_members: boo
         if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:+ -]{1,128}", value):
             raise ValueError("Invalid backup metadata")
         metadata[field] = value
+    distro = manifest.get("distribution")
+    if distro is not None and (not isinstance(distro, str) or not re.fullmatch(r"[a-z0-9_.-]+:[a-zA-Z0-9_.-]+", distro)):
+        raise ValueError("Invalid backup distribution")
     config = strict_object(members["config.json"])
     bridges = config.get("bridges", [])
     if not isinstance(bridges, list) or any(not isinstance(row, dict) for row in bridges):
@@ -293,6 +320,7 @@ def _read_backup(path: Path, password: bytes | None = None, include_members: boo
         "ok": True, "schema": manifest["schema"], **metadata, "files": sorted(members),
         "bridgeCount": len(bridges), "containsSensitiveData": True, "encrypted": encrypted,
         "restoreSupported": False,
+        "distribution": distro, "distributionMatches": distro == distro_identity() if distro is not None else None,
         "architectureMatches": metadata["architecture"] == platform.machine(),
         "systemMatches": metadata["system"] == platform.system(),
     }
@@ -430,6 +458,8 @@ def migration_preview(archive: Path, target: Path, version: str, password: bytes
         blockers.add("version-mismatch")
     if not report["architectureMatches"] or not report["systemMatches"]:
         blockers.add("platform-mismatch")
+    if report["distributionMatches"] is not True:
+        blockers.add("distribution-unknown-or-mismatch")
     for bridge_id in sorted(incoming.keys() | existing.keys()):
         before = incoming.get(bridge_id)
         after = existing.get(bridge_id)
@@ -461,8 +491,228 @@ def migration_preview(archive: Path, target: Path, version: str, password: bytes
         "sourceVersion": report["asrVersion"], "targetVersion": version,
         "sourcePrimaryNode": node_number(saved["node"]), "targetPrimaryNode": node_number(current["node"]),
         "architectureMatches": report["architectureMatches"], "systemMatches": report["systemMatches"],
+        "distributionMatches": report["distributionMatches"],
         "bridgeMappings": mappings, "blockers": sorted(blockers),
     }
+
+
+def load_local_helper(name, filename):
+    # Only fixed, packaged sibling helpers; never use paths from a backup.
+
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(filename))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+    return sys.modules[name]
+
+
+def load_lifecycle():
+    return load_local_helper("_asr_recovery_lifecycle", "asr-bridge-lifecycle.py")
+
+
+def load_recovery_guard():
+    return load_local_helper("_asr_recovery_guard", "asr-fixed-bridge-recovery.py")
+
+
+def parse_local_nodes(text: str) -> set[int]:
+    # Require the app_rpt table header and only numeric rows. Unknown command
+    # output, duplicated numbers and incomplete output are not evidence.
+    lines = text.strip().splitlines()
+    if len(lines) < 2 or lines[0].strip() != "Node" or not re.fullmatch(r"-{4,}", lines[1].strip()):
+        raise ValueError("Unrecognized local-node table")
+    nodes = [node_number(line.strip()) for line in lines[2:] if line.strip()]
+    if not nodes or None in nodes or len(nodes) != len(set(nodes)):
+        raise ValueError("Invalid local-node table")
+    return set(nodes)
+
+
+def native_runtime_audit(config: dict, *, lifecycle=None, root=Path("/"), runner=None) -> dict:
+    """Read-only evidence from the destination; no archive paths are used.
+    Injected root and runner exist for synthetic tests only, not CLI inputs.
+    """
+    lifecycle = lifecycle or load_lifecycle()
+    runner = runner or lifecycle.default_runner
+    root_map = lifecycle.RootMap(root)
+    rows = migration_rows(config)
+    primary = node_number(config["node"])
+    problems = set()
+    bridge_results = []
+    observed = set()
+
+    def unit_state(name, fragment=None):
+        # Fixed arguments; service names are either constants or validated
+        # lifecycle manifest entries. Never return raw command output.
+        result = runner(["/usr/bin/systemctl", "show", name, "-p", "LoadState", "-p", "ActiveState", "-p", "FragmentPath", "--no-pager"])
+        if result.returncode:
+            return "unavailable"
+        props = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key in props:
+                return "unavailable"
+            props[key] = value
+        if props.get("LoadState") != "loaded" or (fragment is not None and props.get("FragmentPath") != fragment):
+            return "not-loaded-or-fragment-mismatch"
+        return props.get("ActiveState") if props.get("ActiveState") in {"active", "inactive", "failed", "activating", "deactivating"} else "unavailable"
+
+    try:
+        if unit_state("asterisk.service") != "active":
+            problems.add("asterisk-not-active")
+        result = runner(["/usr/sbin/asterisk", "-rx", "rpt localnodes"])
+        if result.returncode:
+            raise ValueError("Local nodes unavailable")
+        observed = parse_local_nodes(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        problems.add("asterisk-local-nodes-unverified")
+    if primary not in observed:
+        problems.add("target-primary-not-loaded")
+    for absolute in (lifecycle.PENDING_ROOT, lifecycle.CREATION_INTENT_ROOT):
+        path = root_map.path(absolute)
+        try:
+            if path.is_symlink() or (path.exists() and (not path.is_dir() or any(path.iterdir()))):
+                problems.add("pending-bridge-lifecycle-operation")
+        except OSError:
+            problems.add("pending-bridge-lifecycle-unverified")
+    for name in ("zello-retire-pending.json", "zello-install-pending.json"):
+        path = root_map.path(lifecycle.CONFIG_PATH.parent / name)
+        if path.exists() or path.is_symlink():
+            problems.add("pending-bridge-lifecycle-operation")
+    try:
+        manifest_root = root_map.path(lifecycle.MANIFEST_ROOT)
+        if manifest_root.is_symlink():
+            raise ValueError("Unsafe ownership root")
+        manifests = lifecycle.load_manifests(manifest_root) if rows or manifest_root.exists() else {}
+    except (OSError, ValueError, TypeError, KeyError, lifecycle.LifecycleError):
+        manifests = {}
+        problems.add("ownership-manifests-unavailable")
+    if set(manifests) - set(rows):
+        problems.add("unmapped-ownership-manifest")
+    for identity, row in sorted(rows.items()):
+        reasons = set()
+        if row["node"] not in observed:
+            reasons.add("target-bridge-node-not-loaded")
+        manifest = manifests.get(identity)
+        if manifest is None:
+            reasons.add("ownership-not-proven")
+        else:
+            _, owned = manifest
+            if (node_number(owned.get("mainNode")) != primary or node_number(owned.get("bridgeNode")) != row["node"]
+                    or owned.get("mode") != row["mode"] or owned.get("role") != row["role"]):
+                reasons.add("ownership-identity-mismatch")
+            else:
+                try:
+                    lifecycle.verify_created_resources(owned, root_map=root_map, runner=runner)
+                    # An ownership marker for a different local doorway is
+                    # not proof of the configured bridge node.
+                    block = lifecycle.marked_block(root_map.path(lifecycle.RPT_PATH),
+                                                    identity, owned["creationId"], require_root=root == Path("/"))
+                    sections = [] if block is None else [
+                        int(match.group(1)) for line in block[1]
+                        if (match := re.match(r"^\s*\[([0-9]{3,10})\](?:\s|\(|;|$)", line))
+                    ]
+                    if sections != [row["node"]]:
+                        reasons.add("owned-doorway-node-mismatch")
+                except (OSError, ValueError, TypeError, KeyError, lifecycle.LifecycleError, subprocess.TimeoutExpired):
+                    reasons.add("owned-resource-verification-failed")
+                if not owned.get("units"):
+                    reasons.add("owned-services-unverified")
+                for unit in owned.get("units", []):
+                    try:
+                        state = unit_state(unit["name"], unit["unitFile"])
+                        # Inactive Net Bridge modes are legitimate; a failed
+                        # or transitional unit is never treated as ready.
+                        allowed = {"active", "inactive"} if row["role"] == "net" else {"active"}
+                        if state not in allowed:
+                            reasons.add("owned-service-not-ready")
+                    except (OSError, ValueError, subprocess.TimeoutExpired):
+                        reasons.add("owned-service-not-ready")
+        if reasons:
+            problems.add("bridge-runtime-unverified")
+        bridge_results.append({"bridgeId": identity, "node":row["node"], "mode":row["mode"],
+                               "role":row["role"], "verified":not reasons, "blockers":sorted(reasons)})
+    return {"ownershipAndServiceEvidenceVerified":not problems, "blockers":sorted(problems), "bridges":bridge_results,
+            "primaryLoaded": primary in observed,
+            "targetNodesLoaded": all(row["node"] in observed for row in rows.values())}
+
+
+def require_native_host():
+    if os.geteuid() != 0:
+        raise ValueError("Native recovery requires root")
+    if (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+            or os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")):
+        raise ValueError("Container-host recovery needs its separate provisioning adapter")
+
+
+@contextmanager
+def native_recovery_guard(target: Path, *, write=False, lock_path=Path("/run/lock"), guard=None, expected_uid=0):
+    """Coordinate with the existing native provisioning and recovery locks.
+
+    Inspection may initialize the existing empty operation lock files,
+    just like manual bridge control. It never writes configuration or
+    restarts services. All lock acquisition is non-blocking.
+    """
+    guard = guard or load_recovery_guard()
+    locks = []
+    directory = None
+    lock_root = os.open(lock_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in guard.WRITER_LOCKS:
+            flags = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDWR | os.O_CREAT
+            fd = os.open(name, flags, 0o600, dir_fd=lock_root)
+            locks.append(fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid or info.st_nlink != 1 or info.st_mode & 0o022:
+                raise ValueError("Unsafe ASR writer lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.open(guard.RECOVERY_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        locks.append(fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid or info.st_nlink != 1 or info.st_mode & 0o022:
+            raise ValueError("Unsafe ASR recovery lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        info = os.fstat(directory)
+        if info.st_uid != expected_uid or info.st_mode & 0o002:
+            raise ValueError("Unsafe native configuration directory")
+        fcntl.flock(directory, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        if guard.MIGRATION_QUIESCE_STATE.exists() or guard.MIGRATION_QUIESCE_STATE.is_symlink():
+            raise ValueError("Another bridge migration is pending")
+        yield directory
+    finally:
+        if directory is not None:
+            os.close(directory)
+        for fd in reversed(locks):
+            os.close(fd)
+        os.close(lock_root)
+
+
+def native_migration_audit(archive: Path, password: bytes) -> dict:
+    """Root-only, native-host read-only audit, not a restore authorization."""
+    require_native_host()
+    lifecycle = load_lifecycle()
+    target = lifecycle.CONFIG_PATH.parent
+    version = installed_version(Path(__file__).resolve().parent.parent)
+    with native_recovery_guard(target) as directory:
+        raw = read_config_file(directory, "config.json")
+        if raw is None:
+            raise ValueError("Target configuration is missing")
+        proposal = migration_preview(archive, target, version, password)
+        if read_config_file(directory, "config.json") != raw:
+            raise ValueError("Configuration changed during migration audit")
+        evidence = native_runtime_audit(strict_object(raw), lifecycle=lifecycle)
+        if read_config_file(directory, "config.json") != raw:
+            raise ValueError("Configuration changed during migration audit")
+        blockers = set(proposal["blockers"]) | set(evidence["blockers"])
+        if evidence["ownershipAndServiceEvidenceVerified"]:
+            blockers.discard("runtime-ownership-and-dependencies-not-verified")
+            blockers.add("protocol-dependencies-and-audio-not-qualified")
+        return {**proposal, "runtimeAudit":evidence, "blockers":sorted(blockers),
+                "audioAcceptanceVerified":False, "readOnly":True}
 
 
 # Only these presentation settings are portable without runtime reconciliation.
@@ -715,6 +965,113 @@ def merge_portable(source: dict, target: dict, migrate: bool) -> dict:
             raise ValueError("Invalid bridge ordering version")
         result["bridgeOrderVersion"] = source["bridgeOrderVersion"]
     return result
+
+
+def native_portable_plan(archive, directory, version, password, migrate, audit):
+    if password is None:
+        raise ValueError("Native portable recovery requires encrypted backup")
+    report, source, members = _read_backup(archive, password, include_members=True)
+    if (not report["encrypted"] or report["asrVersion"] != version
+            or not report["architectureMatches"] or not report["systemMatches"]
+            or report["distributionMatches"] is not True):
+        raise ValueError("Native portable recovery requires matching version and operating system")
+    original = read_config_file(directory, "config.json")
+    if original is None:
+        raise ValueError("Destination configuration missing")
+    current = strict_object(original)
+    updated = merge_portable(source, current, migrate)
+    evidence = audit(current)
+    encoded = original if updated == current else json_bytes(updated)
+    fields = sorted(key for key in PORTABLE_PREFS if current.get(key) != updated.get(key))
+    bridge_changes = current.get("bridges") != updated.get("bridges")
+    if bridge_changes:
+        fields.append("bridge-labels-or-order")
+    if current.get("bridgeOrderVersion") != updated.get("bridgeOrderVersion"):
+        fields.append("bridgeOrderVersion")
+    metadata = os.fstat(directory)
+    scope = "native-portable-migration" if migrate else "native-portable-restore"
+    fingerprint = {"scope":scope, "target":[metadata.st_dev,metadata.st_ino],
+                   "version":version, "before":hashlib.sha256(original).hexdigest(),
+                   "after":hashlib.sha256(encoded).hexdigest(),
+                   "archive":{name:hashlib.sha256(data).hexdigest() for name,data in sorted(members.items())},
+                   "audit":evidence}
+    plan = {"ok":True, "scope":scope, "previewOnly":True, "fullRestoreSupported":False,
+            "sourceNode":node_number(source["node"]), "targetNode":node_number(current["node"]),
+            "changedFields":fields, "omittedMembers":sorted(set(members)-{"config.json"}),
+            "runtimeAudit":evidence, "eligible":evidence["ownershipAndServiceEvidenceVerified"],
+            "confirmation":hashlib.sha256(json_bytes(fingerprint)).hexdigest(),
+            "serviceRestartRequired":False, "audioAcceptanceVerified":False}
+    return original, encoded, plan
+
+
+def native_portable_transaction(archive, directory, version, password, migrate, audit,
+                                confirmation=None, safety_dir=None):
+    """Single-file transaction under the caller's exclusive configuration lock."""
+    original, encoded, plan = native_portable_plan(archive, directory, version, password, migrate, audit)
+    if confirmation is None:
+        return plan
+    if not plan["eligible"]:
+        raise ValueError("Native runtime evidence is incomplete; use supported bridge setup")
+    if (not re.fullmatch(r"[a-f0-9]{64}", confirmation)
+            or not hmac.compare_digest(confirmation, plan["confirmation"])):
+        raise ValueError("Native portable recovery preview expired or confirmation did not match")
+    if original == encoded:
+        return {**plan, "previewOnly":False, "applied":False}
+    if safety_dir is None:
+        raise ValueError("An existing private safety directory is required")
+    info = os.stat("config.json", dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o7002:
+        raise ValueError("Unsafe destination configuration metadata")
+    safety = os.open(safety_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    temporary = None
+    try:
+        meta = os.fstat(safety)
+        if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+            raise ValueError("Safety directory must be operator-owned mode 0700")
+        nonce = secrets.token_hex(12)
+        saved = "config-before-native-recovery-" + nonce + ".asrb"
+        # The rollback pre-image is authenticated and encrypted using the
+        # supplied archive passphrase; the public web user cannot access it.
+        manifest = {"schema":SCHEMA,"createdUtc":datetime.now(timezone.utc).isoformat(),
+                    "asrVersion":version,"architecture":platform.machine(),"system":platform.system(),
+                    "containsSensitiveData":True,"restoreSupported":False,
+                    "files":{"config.json":{"sha256":hashlib.sha256(original).hexdigest(),"bytes":len(original)}}}
+        distro = distro_identity()
+        if distro is not None:
+            manifest["distribution"] = distro
+        private_write(safety, saved, encrypt_archive(archive_bytes(manifest, {"config.json":original}),password))
+        os.fsync(safety)
+        staging = ".asr-native-portable-" + nonce
+        private_write(directory, staging, encoded, stat.S_IMODE(info.st_mode),(info.st_uid,info.st_gid))
+        temporary = staging
+        if audit(strict_object(original)) != plan["runtimeAudit"]:
+            raise ValueError("Runtime evidence changed; preview again")
+        now = os.stat("config.json",dir_fd=directory,follow_symlinks=False)
+        if (read_config_file(directory,"config.json") != original
+                or (info.st_dev,info.st_ino,info.st_uid,info.st_gid,info.st_mode,info.st_nlink)
+                   != (now.st_dev,now.st_ino,now.st_uid,now.st_gid,now.st_mode,now.st_nlink)):
+            raise ValueError("Destination or runtime evidence changed; preview again")
+        os.replace(temporary,"config.json",src_dir_fd=directory,dst_dir_fd=directory)
+        temporary = None
+        result = {**plan,"previewOnly":False,"applied":True,"safetyBackup":str(safety_dir/saved)}
+        try:
+            os.fsync(directory)
+        except OSError:
+            result["durabilityWarning"] = True
+        return result
+    finally:
+        if temporary is not None:
+            os.unlink(temporary,dir_fd=directory)
+        os.close(safety)
+
+
+def native_portable_recovery(archive, password, migrate, confirmation=None, safety_dir=None):
+    require_native_host()
+    target = load_lifecycle().CONFIG_PATH.parent
+    version = installed_version(Path(__file__).resolve().parent.parent)
+    with native_recovery_guard(target, write=confirmation is not None) as directory:
+        return native_portable_transaction(archive,directory,version,password,migrate,
+                                           native_runtime_audit,confirmation,safety_dir)
 
 
 def merge_portable_secrets(source: dict, target: dict, source_config: dict, target_config: dict, migrate: bool) -> dict:
@@ -1148,6 +1505,11 @@ def main() -> int:
     group.add_argument("--inspect-upload", type=Path, help=argparse.SUPPRESS)
     group.add_argument("--inspect", type=Path, help="Validate an existing archive without extracting it")
     group.add_argument("--preview", type=Path, help="Compare backup to local config without applying it")
+    group.add_argument("--preview-native-portable-restore", type=Path, help="Preview portable settings on an already provisioned native node")
+    group.add_argument("--apply-native-portable-restore", type=Path, help="Apply confirmed portable settings only")
+    group.add_argument("--preview-native-portable-migration", type=Path, help="Preview portable settings migration to a provisioned native node")
+    group.add_argument("--apply-native-portable-migration", type=Path, help="Apply confirmed portable settings migration only")
+    group.add_argument("--audit-native-migration", type=Path, help="Read-only native destination runtime and ownership audit")
     group.add_argument("--preview-migration", type=Path, help="Review encrypted backup node mappings without applying changes")
     group.add_argument("--preview-display", type=Path, help="Preview same-node display preferences only")
     group.add_argument("--restore-display", type=Path, help="Apply confirmed display preferences only")
@@ -1157,6 +1519,7 @@ def main() -> int:
     group.add_argument("--apply-prepared-migration", type=Path, help="Confirm migration into a private staged destination")
     group.add_argument("--recover-prepared", action="store_true", help="Recover an interrupted prepared-tree transaction")
     group.add_argument("--stage-recovery", type=Path, help="Recover encrypted backup to a new private offline directory")
+    parser.add_argument("--safety-dir",type=Path,help="Existing private directory for native portable recovery safety backup")
     parser.add_argument("--prepared-target", type=Path, help="Operator-owned 0700 offline recovery tree")
     parser.add_argument("--include-credentials", action="store_true", help="Explicitly include portable credential fields in prepared recovery")
     parser.add_argument("--destination", type=Path, help="New offline recovery directory")
@@ -1166,6 +1529,16 @@ def main() -> int:
     parser.add_argument("--favorite", action="append", default=[], help="Explicit Favorites filename to include in encrypted export")
     parser.add_argument("--encrypted", action="store_true", help="Use authenticated encryption; prompt on terminal for passphrase")
     args = parser.parse_args()
+    native_archive = args.preview_native_portable_restore or args.apply_native_portable_restore or args.preview_native_portable_migration or args.apply_native_portable_migration
+    native_apply = args.apply_native_portable_restore is not None or args.apply_native_portable_migration is not None
+    native_migrate = args.preview_native_portable_migration is not None or args.apply_native_portable_migration is not None
+    if native_archive is not None:
+        if not args.encrypted or args.source != Path("/etc/allscan-reimagined") or args.version is not None:
+            parser.error("Native portable recovery requires --encrypted and the actual installed configuration/version")
+        if native_apply and (args.confirm is None or args.safety_dir is None):
+            parser.error("Native portable apply requires --confirm and --safety-dir")
+    if args.safety_dir is not None and not native_apply:
+        parser.error("--safety-dir is only for native portable apply")
     prepared_archive = args.preview_prepared_restore or args.apply_prepared_restore or args.preview_prepared_migration or args.apply_prepared_migration
     prepared_apply = args.apply_prepared_restore is not None or args.apply_prepared_migration is not None
     prepared_migrate = args.preview_prepared_migration is not None or args.apply_prepared_migration is not None
@@ -1179,11 +1552,11 @@ def main() -> int:
         parser.error("--include-credentials is only for prepared recovery")
     if (args.stage_recovery is None) != (args.destination is None):
         parser.error("--stage-recovery and --destination must be used together")
-    if (args.stage_recovery is not None or args.preview_migration is not None) and not args.encrypted:
+    if (args.stage_recovery is not None or args.preview_migration is not None or args.audit_native_migration is not None) and not args.encrypted:
         parser.error("Staged recovery and migration preview require --encrypted")
     if args.favorite and not (args.export_download or (args.output is not None and args.encrypted)):
         parser.error("--favorite requires encrypted export")
-    if args.confirm is not None and args.restore_display is None and not prepared_apply:
+    if args.confirm is not None and args.restore_display is None and not prepared_apply and not native_apply:
         parser.error("--confirm is only valid for a restore or migration apply operation")
     try:
         password = None
@@ -1217,6 +1590,11 @@ def main() -> int:
                                        prepared_migrate, args.include_credentials, args.confirm if prepared_apply else None)
         elif args.stage_recovery is not None:
             result = stage_recovery(args.stage_recovery, args.destination, password)
+        elif native_archive is not None:
+            result = native_portable_recovery(native_archive,password,native_migrate,
+                                              args.confirm if native_apply else None,args.safety_dir)
+        elif args.audit_native_migration is not None:
+            result = native_migration_audit(args.audit_native_migration, password)
         elif args.preview_migration is not None:
             if args.version is None:
                 parser.error("--preview-migration requires --version")
