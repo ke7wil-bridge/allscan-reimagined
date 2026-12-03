@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import unicodedata
 from typing import Any
 
 ALLOWED_DIRECTORY = Path("/etc/allscan")
@@ -104,6 +105,155 @@ def parse_supermon(text: str) -> list[dict[str, str]]:
         result.append({"node": node, "label": label, "command": f"rpt cmd %node% ilink 3 {node}"})
         seen.add(node)
     return result
+# Recovery inputs are untrusted even when the caller is an administrator.
+# Walk each path component with O_NOFOLLOW; never open a FIFO/device or
+# read more than MAX_BYTES, including when a file grows during the read.
+def read_recovery_file(path: Path) -> tuple[bytes, os.stat_result]:
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("Recovery path must be absolute and must not traverse directories.")
+    directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > MAX_BYTES:
+                raise ValueError("Recovery requires a bounded regular file without hard links.")
+            data = stream.read(MAX_BYTES + 1)
+            after = os.fstat(stream.fileno())
+            if len(data) > MAX_BYTES or (metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError("Recovery file changed during read or exceeds size limit.")
+            return data, metadata
+    finally:
+        os.close(directory)
+
+
+def recovery_entries(data: bytes) -> list[dict[str, str]]:
+    """Strictly validate stock INI pairs and supported link commands, without execution."""
+    text = data.decode("utf-8-sig")
+    if any(unicodedata.category(char) in ("Cc", "Cf") and char not in "\n\r\t" for char in text):
+        raise ValueError("Recovery file contains control characters.")
+    section = "general"
+    labels: list[str] = []
+    commands: list[str] = []
+    rows: list[dict[str, str]] = []
+
+    def flush() -> None:
+        if len(labels) != len(commands):
+            raise ValueError("Recovery file has unmatched Favorites labels and commands.")
+        for label, command in zip(labels, commands):
+            if not command and label.strip() == "=== SELECT ===":
+                continue
+            if not label or len(label) > 512 or "$" + "{" in label or not re.fullmatch(r"rpt cmd (?:%node%|[0-9]{3,8}) ilink [123] [0-9]{3,8}", command):
+                raise ValueError("Recovery file contains an unsupported Favorites command or label.")
+            rows.append({"section": section, "label": label, "command": command})
+        labels.clear()
+        commands.clear()
+
+    seen_sections: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith((";", "#")):
+            continue
+        match = re.fullmatch(r"\[(general|[0-9]{3,8})\]", line, re.I)
+        if match:
+            flush()
+            section = match.group(1).lower()
+            if section in seen_sections:
+                raise ValueError("Duplicate Favorites section.")
+            seen_sections.add(section)
+            continue
+        match = ASSIGNMENT.fullmatch(line)
+        if not match:
+            raise ValueError("Unrecognized Favorites file structure.")
+        raw = match.group(2)
+        if len(raw) < 2 or raw[0] not in ("'", '"') or raw[-1] != raw[0]:
+            raise ValueError("Recovery entries must use quoted INI values.")
+        # Reject unescaped internal quotes and trailing expressions.
+        if not re.fullmatch(r"(?:[^" + re.escape(raw[0]) + r"\\]|\\.)*", raw[1:-1]):
+            raise ValueError("Invalid quoted Favorites entry.")
+        value = decode_ini_value(raw)
+        (labels if match.group(1).lower() == "label" else commands).append(value)
+    flush()
+    if not rows:
+        raise ValueError("Recovery file has no supported Favorites entries.")
+    return rows
+
+
+# Canonicalized entry fingerprints of every upstream sample revision through
+# stock 1.06, derived from davidgsd/AllScan's favorites-Sample.ini history.
+PRISTINE_SAMPLE_FINGERPRINTS = {
+    "fd2839d20f4477597ec7b1ff80f1eacf2e5767b8ca66b6481a14ac66434a1e12",  # 040021ad154f93a333223bd7f988ca18a9c4d94e
+    "c93e2a4ced23fe1ad23dcee6b5a44091a9d980a493332a04e3fe616a2fe0c1ee",  # cfed9f33e61a41973dad90c472106c596d3dcf1d
+    "80871e52a3207f5289f1ad045685b488b7acdbc2379770df93c87eccce846981",  # 72a02a4764e8322abbe659297fa00a7bc5489000
+    "de3ac9dbcf97a58d968aee19d5dbcddf8f490e6e0c8b6140debe32b05eb2b9c8",  # 059687632b31a443b40c7541476e73564e8c78c3
+    "f3c87ab13750776f0ee83fc731c8b6da0d11485e788ea95844640fe8d15d50fe",  # 07aeb19bff1c6fa72ead8f5ad7c5b5fed2cc6890
+    "a7ed01d9d3c0c4a4c124dfe81472e63cb97942ed4af700721c81b09c7343b3da",  # 4421ad3619a3a660ad42b63ba94672a161607eab
+    "f328a293c97acf2392ed50b522974229e7940674370567b682a055bb86255b41",  # 6eb7d32b09ad7d1902b5cc9c3a633c04e42f3280
+    "ea2cd89a9d6d337101a6260e0066859fed183ceff2af96d867af767923317257",  # 7b8ca6b851833d754c08381943d93590d27a5291
+    "3257a5d352038a639787437e2baba618984235915f151a071534eb727f627083",  # fcaa96ffb5ac6254ee25899bfa171af111ac0276
+    "d0ced0dcbe9920455ba56886c05d3b01b0ac5d9925f994928a5213293b4ebc52",  # 18ac283ea63cf4bc6e4b24dd7af1544b81cdccb3
+}
+
+
+def sample_fingerprint(rows: list[dict[str, str]]) -> str:
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def validate_recovery_source(source: Path, allowed_root: Path = Path("/var/www/html"),
+                             canonical_root: Path = ALLOWED_DIRECTORY,
+                             migrations: Path = Path("/var/lib/allscan-reimagined/migrations")) -> bool:
+    """Return whether this is a stock backup sample; reject all other paths."""
+    versioned = source.parent.parent == allowed_root and bool(
+        re.fullmatch(r"allscan\.bak\.v?[0-9]+(?:\.[0-9]+){1,3}", source.parent.name)
+    )
+    if versioned and source.name in ("favorites.ini", "favorites-Sample.ini"):
+        return source.name == "favorites-Sample.ini"
+    if source.parent not in (canonical_root, migrations, allowed_root / "allscan", allowed_root / "asr"):
+        raise ValueError("Recovery source is outside approved Favorites backup locations.")
+    if not re.fullmatch(r"favorites[\w.\-\[\]]*\.ini(?:\.bak|\.asr-backup-[\w-]+)|favorites[\w.-]*before[\w.-]*\.ini", source.name, re.I):
+        raise ValueError("Recovery source must be a recognized Favorites backup.")
+    return source.name.startswith("favorites-legacy-sample-before-")
+
+
+def recovery_payload(source: Path, **kwargs: Any) -> tuple[bytes, os.stat_result, list[dict[str, str]]]:
+    validate_recovery_source(source, **kwargs)
+    recovered, metadata = read_recovery_file(source)
+    rows = recovery_entries(recovered)
+    if sample_fingerprint(rows) in PRISTINE_SAMPLE_FINGERPRINTS:
+        raise ValueError("This matches a verified pristine stock demo sample; it is not a personal Favorites backup.")
+    return recovered, metadata, rows
+
+
+def recovery_inventory(canonical_root: Path = ALLOWED_DIRECTORY,
+                       migrations: Path = Path("/var/lib/allscan-reimagined/migrations"),
+                       web_roots: tuple[Path, ...] = (Path("/var/www/html"), Path("/srv/http"))) -> list[dict[str, Any]]:
+    import datetime
+    found: dict[str, dict[str, Any]] = {}
+    for web_root in web_roots:
+        paths = []
+        for directory in (canonical_root, migrations, web_root / "allscan", web_root / "asr"):
+            if not directory.is_symlink():
+                paths.extend(sorted(directory.glob("favorites*"))[:200])
+        for directory in sorted(web_root.glob("allscan.bak.*"))[:100]:
+            if not directory.is_symlink():
+                paths.extend(directory / name for name in ("favorites.ini", "favorites-Sample.ini"))
+        for source in paths:
+            try:
+                raw, metadata, rows = recovery_payload(source, allowed_root=web_root,
+                    canonical_root=canonical_root, migrations=migrations)
+            except (OSError, ValueError, UnicodeError):
+                continue
+            found[str(source)] = {"path": str(source), "exists": True, "symlink": False,
+                "readable": os.access(source, os.R_OK), "bytes": len(raw), "recoverable": True,
+                "entryCount": len(rows), "modified": datetime.datetime.fromtimestamp(
+                    metadata.st_mtime, datetime.timezone.utc).isoformat()}
+    return list(found.values())
+
+
 def validate_favorites(requested: str, allowed: Path = ALLOWED_DIRECTORY) -> Path:
     path = Path(requested).resolve(strict=True)
     root = allowed.resolve(strict=True)
@@ -125,7 +275,8 @@ def read_state(path: Path = STATE_FILE) -> dict[str, Any]:
     return data
 
 
-def atomic_write(path: Path, content: str, metadata: os.stat_result | None = None) -> None:
+def atomic_write(path: Path, content: str, metadata: os.stat_result | None = None,
+                 default_owner: tuple[int, int] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=".asr-favorites-")
     temporary = Path(temporary_name)
@@ -135,6 +286,8 @@ def atomic_write(path: Path, content: str, metadata: os.stat_result | None = Non
             os.fchown(descriptor, metadata.st_uid, metadata.st_gid)
         else:
             os.fchmod(descriptor, 0o664)
+            if default_owner is not None:
+                os.fchown(descriptor, *default_owner)
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             descriptor = -1
             handle.write(content)
@@ -299,52 +452,73 @@ def upstream_export_preview(favorites: Path, state: dict[str, Any]) -> dict[str,
             "different": upstream != desired, "content": rewritten}
 
 
+def manage_recovery(args: argparse.Namespace, canonical_root: Path = ALLOWED_DIRECTORY,
+                    web_root: Path = Path("/var/www/html"),
+                    migrations: Path = Path("/var/lib/allscan-reimagined/migrations")) -> dict[str, Any]:
+    import datetime
+    favorites = Path(args.file)
+    if favorites.parent != canonical_root or not FAVORITES_NAME.fullmatch(favorites.name) or favorites.is_symlink():
+        raise ValueError("Recovery target must be a canonical Favorites filename.")
+    source = Path(args.source)
+    if web_root == Path("/var/www/html") and source.is_relative_to(Path("/srv/http")):
+        web_root = Path("/srv/http")
+    recovered, source_metadata, entries = recovery_payload(
+        source, allowed_root=web_root, canonical_root=canonical_root, migrations=migrations)
+    if canonical_root.resolve(strict=True) != canonical_root:
+        raise ValueError("Canonical Favorites directory must not be a symbolic link.")
+    current, metadata = read_recovery_file(favorites) if favorites.exists() else (b"", None)
+    target_identity = None if metadata is None else (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_ctime_ns)
+    token = hashlib.sha256(json.dumps([str(favorites), str(source), target_identity,
+        hashlib.sha256(current).hexdigest(), hashlib.sha256(recovered).hexdigest(),
+        source_metadata.st_dev, source_metadata.st_ino, source_metadata.st_mtime_ns, source_metadata.st_ctime_ns]).encode()).hexdigest()
+    if args.action == "preview-recovery":
+        return {"ok": True, "source": str(source), "target": str(favorites),
+                "bytes": len(recovered), "existingBytes": len(current), "token": token,
+                "modified": datetime.datetime.fromtimestamp(source_metadata.st_mtime, datetime.timezone.utc).isoformat(),
+                "entryCount": len(entries), "entries": [
+                    {"section": row["section"], "label": row["label"][:200], "command": row["command"]}
+                    for row in entries[:100]]}
+    if args.value != token:
+        raise ValueError("Recovery source or target changed; preview again.")
+    if current == recovered:
+        return {"ok": True, "changed": False}
+    # A missing canonical file is not equivalent to an intentionally empty file.
+    # Keep the missing-target case explicit and never traverse a linked parent.
+    if canonical_root.resolve(strict=True) != canonical_root:
+        raise ValueError("Canonical Favorites directory must not be a symbolic link.")
+    backup = favorites.with_name(favorites.name + ".asr-backup-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(current)
+        handle.flush()
+        os.fsync(handle.fileno())
+    directory_fd = os.open(canonical_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    check = manage_recovery(argparse.Namespace(action="preview-recovery", file=args.file, source=args.source),
+                            canonical_root, web_root, migrations)
+    if check["token"] != token:
+        raise ValueError("Recovery files changed; original backup retained, restore cancelled.")
+    # Missing target inherits the canonical directory's owner/group, not root:root.
+    directory_metadata = canonical_root.stat()
+    atomic_write(favorites, recovered.decode("utf-8"), metadata,
+                 default_owner=(directory_metadata.st_uid, directory_metadata.st_gid))
+    if read_recovery_file(favorites)[0] != recovered:
+        raise ValueError("Recovery verification failed; original backup retained.")
+    return {"ok": True, "changed": True, "backup": str(backup)}
+
+
 def manage(args: argparse.Namespace) -> dict[str, Any]:
-    favorites = Path(args.file) if args.action in ("preview-recovery", "restore-backup") else validate_favorites(args.file)
+    if args.action in ("preview-recovery", "restore-backup"):
+        return manage_recovery(args)
+    favorites = validate_favorites(args.file)
     state = read_state()
     entry = file_state(state, favorites)
     nodes = entry["nodes"]
-    rows = parse_allscan(favorites.read_text(encoding="utf-8", errors="replace")) if favorites.exists() else []
+    rows = parse_allscan(favorites.read_text(encoding="utf-8", errors="replace"))
     row_nodes = [row["node"] for row in rows]
-
-    if args.action in ("preview-recovery", "restore-backup"):
-        # Only restore from known migration/backup directories. Never accept
-        # arbitrary source paths even when called through sudo.
-        source = Path(args.source)
-        allowed = [ALLOWED_DIRECTORY, Path("/var/lib/allscan-reimagined/migrations"),
-                   Path("/var/www/html/allscan"), Path("/var/www/html/asr")]
-        if source.is_symlink() or not source.is_file() or source.parent not in allowed:
-            raise ValueError("Recovery source is outside approved Favorites backup locations.")
-        if not re.fullmatch(r"favorites[\w.\-\[\]]*\.ini(?:\.bak|\.asr-backup-[\w-]+)?|favorites[\w.-]*before[\w.-]*\.ini", source.name, re.I):
-            raise ValueError("Recovery source must be a recognized Favorites backup.")
-        if not any(marker in source.name for marker in (".bak", "before", ".asr-backup-")):
-            raise ValueError("Recovery requires a preserved backup, not a live Favorites file.")
-        if source.stat().st_size > MAX_BYTES:
-            raise ValueError("Recovery backup exceeds the file size limit.")
-        recovered = source.read_bytes()
-        recovered.decode("utf-8")
-        if not recovered.strip():
-            raise ValueError("Recovery backup is empty; refusing to replace Favorites.")
-        current = favorites.read_bytes() if favorites.exists() else b""
-        token = hashlib.sha256(current + b"\0" + recovered + b"\0" + str(source).encode()).hexdigest()
-        if args.action == "preview-recovery":
-            return {"ok": True, "source": str(source), "target": str(favorites),
-                    "bytes": len(recovered), "existingBytes": len(current), "token": token}
-        if args.value != token:
-            raise ValueError("Recovery source or target changed; preview again.")
-        if current == recovered:
-            return {"ok": True, "changed": False}
-        import datetime
-        backup = favorites.with_name(favorites.name + ".asr-backup-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
-        fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(current)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if (favorites.read_bytes() if favorites.exists() else b"") != current or source.read_bytes() != recovered:
-            raise ValueError("Recovery files changed; original backup retained, restore cancelled.")
-        atomic_write(favorites, recovered.decode("utf-8"), favorites.stat() if favorites.exists() else None)
-        return {"ok": True, "changed": True, "backup": str(backup)}
 
     if args.action == "edit-file":
         # The web API sends a base64 JSON envelope; the helper holds the shared
@@ -551,7 +725,7 @@ def main() -> int:
         "preview-import", "import", "update-description", "reset-description",
         "set-color", "reset-appearance", "reorder", "reset-order", "reset-favorite",
         "preview-upstream-order", "import-upstream-order",
-        "preview-export-upstream-order", "export-upstream-order", "edit-file", "preview-recovery", "restore-backup",
+        "preview-export-upstream-order", "export-upstream-order", "edit-file", "preview-recovery", "restore-backup", "list-recovery",
     ))
     parser.add_argument("--file", default="")
     parser.add_argument("--node", default="")
@@ -563,13 +737,16 @@ def main() -> int:
         return 0
     if os.geteuid() != 0:
         raise PermissionError("Favorites manager must run as root.")
+    if args.action == "list-recovery":
+        print(json.dumps({"ok": True, "files": recovery_inventory()}))
+        return 0
     if args.action in ("preview-recovery", "restore-backup") and not Path(args.file).exists():
         favorites = Path(args.file)
         if favorites.parent != ALLOWED_DIRECTORY or not FAVORITES_NAME.fullmatch(favorites.name) or favorites.is_symlink():
             raise ValueError("Missing recovery target must be a canonical Favorites filename.")
     else:
         favorites = validate_favorites(args.file)
-    source = discover_supermon(args.source)
+    source = discover_supermon(args.source) if args.action in ("preview-import", "import") else None
     if args.action == "preview-export-upstream-order":
         preview = upstream_export_preview(favorites, read_state())
         preview.pop("content")

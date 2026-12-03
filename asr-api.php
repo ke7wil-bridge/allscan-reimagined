@@ -4619,6 +4619,16 @@ if ($action === 'favorites-diagnostics') {
                 'bytes' => is_file($path) ? filesize($path) : null];
         }
     }
+    if (asr_logged_in() && adminUser()) {
+        $byPath = [];
+        foreach ($found as $entry) {
+            $entry['recoverable'] = false;
+            $byPath[$entry['path']] = $entry;
+        }
+        $validated = asr_favorites_manager(['list-recovery']);
+        foreach ($validated['files'] ?? [] as $entry) $byPath[$entry['path']] = $entry;
+        $found = array_values($byPath);
+    }
     asr_json(['ok' => true, 'files' => $found,
         'message' => 'Read-only inventory. Missing files are not automatically replaced; backups are not overwritten.']);
 }

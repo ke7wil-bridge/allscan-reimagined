@@ -658,7 +658,8 @@ function App({ config }: { config: RuntimeConfig }) {
   const [messagesOpen, setMessagesOpen] = useState(false)
   const [favorites, setFavorites] = useState<FavoriteNode[]>([])
   const [favoriteFiles, setFavoriteFiles] = useState<FavoritesFileOption[]>([])
-  const [favoriteInventory, setFavoriteInventory] = useState<Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null }> | null>(null)
+  const [favoriteInventory, setFavoriteInventory] = useState<Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null; recoverable?: boolean; entryCount?: number; modified?: string }> | null>(null)
+  const [favoriteRecoveryPreview, setFavoriteRecoveryPreview] = useState<(Awaited<ReturnType<typeof recoverFavoritesFile>> & { source: string; favsfile: string; token: string }) | null>(null)
   const [favoriteFileView, setFavoriteFileView] = useState<{ name: string; path: string; content: string; hash: string } | null>(null)
   const [favoriteFileDraft, setFavoriteFileDraft] = useState('')
   const [favoriteFileEditing, setFavoriteFileEditing] = useState(false)
@@ -2244,6 +2245,7 @@ function App({ config }: { config: RuntimeConfig }) {
   }
 
   function closeFavoritesDetails() {
+    setFavoriteRecoveryPreview(null)
     setFavoriteInventory(null)
     setFavoriteFileView(null)
     setFavoriteFileEditing(false)
@@ -2271,17 +2273,38 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function restoreFavoritesBackup(source: string) {
+  async function previewFavoritesBackup(source: string) {
     if (!authStatus.isAdmin || busy) return
+    setFavoriteRecoveryPreview(null)
+    const favsfile = selectedFavoriteFile || 'favorites.ini'
     try {
       setBusy(true)
-      const preview = await recoverFavoritesFile({ operation: 'preview-recovery', favsfile: selectedFavoriteFile || 'favorites.ini', source })
-      if (!window.confirm(`Restore Favorites from ${source}?\n\nBackup: ${preview.bytes ?? '?'} bytes\nCurrent file: ${preview.existingBytes ?? '?'} bytes\n\nThe current file will be backed up first. This replaces its contents.`)) return
-      const result = await recoverFavoritesFile({ operation: 'restore-backup', favsfile: selectedFavoriteFile || 'favorites.ini', source, token: preview.token })
+      const preview = await recoverFavoritesFile({ operation: 'preview-recovery', favsfile, source })
+      if (!preview.token || !preview.target || !preview.entryCount) throw new Error('The recovery preview is incomplete; no changes were made.')
+      setFavoriteRecoveryPreview({ ...preview, source, favsfile, token: preview.token })
+      setFavoriteStatus('')
+    } catch (error) {
+      setFavoriteStatus(error instanceof Error ? error.message : 'Unable to preview Favorites backup.')
+    } finally { setBusy(false) }
+  }
+
+  async function confirmFavoritesRestore() {
+    if (!authStatus.isAdmin || busy || !favoriteRecoveryPreview) return
+    const { source, favsfile, token } = favoriteRecoveryPreview
+    if (favsfile !== (selectedFavoriteFile || 'favorites.ini')) {
+      setFavoriteRecoveryPreview(null)
+      setFavoriteStatus('The selected Favorites file changed. Preview the backup again.')
+      return
+    }
+    try {
+      setBusy(true)
+      const result = await recoverFavoritesFile({ operation: 'restore-backup', favsfile, source, token })
+      setFavoriteRecoveryPreview(null)
       await reloadFavorites()
       await inspectFavoritesSources()
       setFavoriteStatus(result.changed ? `Favorites restored; previous file saved at ${result.backup || 'the Favorites directory'}.` : 'The selected backup already matches the current file.')
     } catch (error) {
+      setFavoriteRecoveryPreview(null)
       setFavoriteStatus(error instanceof Error ? error.message : 'Unable to restore Favorites backup.')
     } finally { setBusy(false) }
   }
@@ -3276,7 +3299,7 @@ function App({ config }: { config: RuntimeConfig }) {
             <select
               id="allscan-favsfile"
               value={selectedFavoriteFile}
-              onChange={(event) => { setFavorites([]); setSelectedFavoriteFile(event.target.value) }}
+              onChange={(event) => { closeFavoritesDetails(); setFavorites([]); setSelectedFavoriteFile(event.target.value) }}
             >
               {favoriteFiles.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
@@ -3298,10 +3321,23 @@ function App({ config }: { config: RuntimeConfig }) {
           </div>
         </div>
         {favoriteInventory ? <div className="allscan-favorites-source-view">
-          <div className="allscan-favorites-detail-heading"><strong>Available Favorites files and backups</strong><button type="button" onClick={() => setFavoriteInventory(null)}>Close</button></div>
+          <div className="allscan-favorites-detail-heading"><strong>Available Favorites files and backups</strong><button type="button" onClick={closeFavoritesDetails}>Close</button></div>
           <p>Selected source: <code>{favoriteFileInfo.path || 'Not located'}</code> — {favoriteFileInfo.exists === false ? 'Missing' : favoriteFileInfo.readable === false ? 'Unreadable' : favoriteFileInfo.bytes != null ? `${favoriteFileInfo.bytes} bytes` : 'Size unavailable'}.</p>
           <p>These files are listed for recovery only. Nothing is changed unless you choose Restore.</p>
-          {favoriteInventory.length ? <ul className="allscan-favorites-inventory-list">{favoriteInventory.map((item) => <li key={item.path}><code>{item.path}</code><span>{item.exists ? item.readable ? `${item.bytes ?? '?'} bytes` : 'Unreadable' : 'Missing'}{item.symlink ? ' · Link' : ''}</span>{authStatus.isAdmin && canPreviewFavoriteBackup(item) && (!selectedFavoriteFile || favoriteFileInfo.path?.startsWith('/etc/allscan/')) ? <button type="button" disabled={busy} onClick={() => void restoreFavoritesBackup(item.path)}>Restore…</button> : null}</li>)}</ul> : <p>No matching files found.</p>}
+          {favoriteRecoveryPreview && authStatus.isAdmin ? <section aria-label="Favorites recovery preview" className="allscan-favorites-source-view">
+            <div className="allscan-favorites-detail-heading"><strong>Review backup before restoring</strong></div>
+            <p>Backup: <code>{favoriteRecoveryPreview.source}</code></p>
+            <p>Target: <code>{favoriteRecoveryPreview.target}</code></p>
+            <p>Modified: {favoriteRecoveryPreview.modified || 'Unknown'} · {favoriteRecoveryPreview.entryCount} entries · {favoriteRecoveryPreview.bytes} bytes</p>
+            <pre tabIndex={0} role="region" aria-label="Recovery entries (read only)" className="allscan-favorites-file-preview">{(favoriteRecoveryPreview.entries || []).map((entry) => `[${entry.section}] ${entry.label} — ${entry.command}`).join('\n')}</pre>
+            {(favoriteRecoveryPreview.entryCount || 0) > (favoriteRecoveryPreview.entries?.length || 0) ? <p>Preview limited to the first {favoriteRecoveryPreview.entries?.length || 0} entries.</p> : null}
+            <p>This replaces the target file ({favoriteRecoveryPreview.existingBytes || 0} bytes). Its current contents will be backed up first.</p>
+            <div className="allscan-favorites-editor-actions">
+              <button type="button" disabled={busy} onClick={() => void confirmFavoritesRestore()}>Restore selected backup</button>
+              <button type="button" disabled={busy} onClick={() => setFavoriteRecoveryPreview(null)}>Skip recovery</button>
+            </div>
+          </section> : null}
+          {favoriteInventory.length ? <ul className="allscan-favorites-inventory-list">{favoriteInventory.map((item) => <li key={item.path}><code>{item.path}</code><span>{item.exists ? item.readable ? `${item.bytes ?? '?'} bytes` : 'Unreadable' : 'Missing'}{item.symlink ? ' · Link' : ''}{item.entryCount !== undefined ? ' · ' + item.entryCount + ' entries' : ''}{item.modified ? ' · ' + item.modified : ''}</span>{authStatus.isAdmin && canPreviewFavoriteBackup(item) && (!selectedFavoriteFile || favoriteFileInfo.path?.startsWith('/etc/allscan/')) ? <button type="button" disabled={busy} onClick={() => void previewFavoritesBackup(item.path)}>Preview recovery…</button> : null}</li>)}</ul> : <p>No matching files found.</p>}
         </div> : null}
         {favoriteFileView ? <div className="allscan-favorites-source-view">
           <div className="allscan-favorites-detail-heading"><strong>Viewing {favoriteFileView.name}</strong><button type="button" onClick={() => { setFavoriteFileView(null); setFavoriteFileEditing(false) }}>Close</button></div>

@@ -1297,20 +1297,20 @@ export async function fetchFavorites(favsfile = ''): Promise<FavoritesPayload> {
   }
 }
 
-export async function inspectFavoritesFiles(): Promise<{ files: Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null }> }> {
+export async function inspectFavoritesFiles(): Promise<{ files: Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null; recoverable?: boolean; entryCount?: number; modified?: string }> }> {
   const response = await fetch(`${ASR_API}?action=favorites-diagnostics`, { credentials: 'same-origin', cache: 'no-store' })
-  const payload = await response.json() as { ok?: boolean; error?: string; files: Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null }> }
+  const payload = await response.json() as { ok?: boolean; error?: string; files: Array<{ path: string; exists: boolean; symlink: boolean; readable: boolean; bytes: number | null; recoverable?: boolean; entryCount?: number; modified?: string }> }
   if (!response.ok || payload.ok === false) throw new Error(payload.error || 'Favorites diagnostics unavailable.')
   return payload
 }
 
-export async function recoverFavoritesFile(args: { operation: 'preview-recovery' | 'restore-backup'; favsfile: string; source: string; token?: string }): Promise<{ token?: string; changed?: boolean; backup?: string; bytes?: number; existingBytes?: number }> {
+export async function recoverFavoritesFile(args: { operation: 'preview-recovery' | 'restore-backup'; favsfile: string; source: string; token?: string }): Promise<{ token?: string; changed?: boolean; backup?: string; target?: string; bytes?: number; existingBytes?: number; modified?: string; entryCount?: number; entries?: Array<{ section: string; label: string; command: string }> }> {
   const response = await fetch(`${ASR_API}?action=favorites-recovery`, {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ action: 'favorites-recovery', ...args, token: args.token || '' }).toString(),
   })
-  const payload = await response.json() as { ok?: boolean; error?: string; token?: string; changed?: boolean; backup?: string; bytes?: number; existingBytes?: number }
+  const payload = await response.json() as { ok?: boolean; error?: string; token?: string; changed?: boolean; backup?: string; target?: string; bytes?: number; existingBytes?: number; modified?: string; entryCount?: number; entries?: Array<{ section: string; label: string; command: string }> }
   if (!response.ok || payload.ok === false) throw new Error(payload.error || 'Favorites recovery failed.')
   return payload
 }
