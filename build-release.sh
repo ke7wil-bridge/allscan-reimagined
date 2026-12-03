@@ -427,6 +427,7 @@ install -m 644 LICENSE "$STAGE/LICENSE"
 install -m 644 ATTRIBUTION.md "$STAGE/ATTRIBUTION.md"
 install -m 644 docs/lookup-map.md "$STAGE/docs/lookup-map.md"
 install -m 644 docs/issue-200-admin-scheduling.md "$STAGE/docs/issue-200-admin-scheduling.md"
+install -m 644 docs/private-asrplus-login.md "$STAGE/docs/private-asrplus-login.md"
 python3 - "$STAGE" "$ROOT/install.sh" <<'PY'
 from pathlib import Path
 import re
