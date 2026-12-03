@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parseReleaseChanges, parseReleaseCategories } from '../src/lib/releaseNotes.js'
+import { parseReleaseChanges, parseReleaseCategories, parseReleaseUpgradeNotes } from '../src/lib/releaseNotes.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const pkg = JSON.parse(read('../package.json'))
@@ -32,6 +32,20 @@ if (pkg.version === '1.0.0-beta.8.7.1') {
   assert.deepEqual(categories.map(c => c.title), ['Bridges', 'AllStar', 'General'])
   assert.ok(realChanges.length >= 15, 'Incomplete maintenance change list')
 }
+
+// Owner-approved standing ordering, beginning with Beta 8.8; omit empty categories.
+if (pkg.version === '1.0.0-beta.8.8' || !/^1\.0\.0-beta\.(?:[1-7](?:\.|$)|8\.[0-7](?:\.|$))/.test(pkg.version)) {
+  const order = ['Features', 'General Improvements', 'Dashboard & Appearance', 'AllStar', 'Bridge Features', 'Bridge Improvements']
+  const titles = categories.map(c => c.title)
+  const present = titles.filter(t => order.includes(t))
+  assert.deepEqual(present, order.filter(t => titles.includes(t)), 'Public release category order changed')
+  assert.equal(new Set(titles).size, titles.length, 'Duplicate release category')
+  assert.deepEqual(titles.slice(0, present.length), present, 'Additional categories must follow the standard categories')
+  assert.ok(!/ASRPlus/i.test(markdown), 'Private experimental companion must not appear in public release notes')
+}
+assert.deepEqual(parseReleaseUpgradeNotes('## Changes — Features\n- Shipped feature\n## Upgrade Notes\n- Keep backups.\n  Verify operation.\n## Installation\n- Not advice.'), ['Keep backups. Verify operation.'])
+assert.deepEqual(parseReleaseUpgradeNotes('## Changes — General\n- Fix.'), [])
+assert.ok(config.includes('parseReleaseUpgradeNotes(releaseNotes)'), 'Upgrade notes must use the authoritative release file')
 
 // Verify short and long lists, continuation lines, nested bullets, and excluded sections.
 assert.deepEqual(parseReleaseChanges('## Changes\n- One fix.\n## Known limitations\n- Not shipped.'), ['One fix.'])

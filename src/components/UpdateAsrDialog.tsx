@@ -135,6 +135,7 @@ export default function UpdateAsrDialog({
             <h3>What’s New in {ASR_WHATS_NEW.label}</h3>
             <p>{ASR_WHATS_NEW.summary}</p>
             {ASR_WHATS_NEW.categories.map((category) => <div key={category.title} className="asr-whats-new-category"><h4>{category.title}</h4><ul>{category.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>)}
+            {ASR_WHATS_NEW.upgradeNotes.length > 0 && <div className="asr-whats-new-category asr-whats-new-advisories"><h4>Upgrade Notes</h4><ul>{ASR_WHATS_NEW.upgradeNotes.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
             <aside className="asr-contributors-callout" aria-label="Contribute to ASR">
               <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
               <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>

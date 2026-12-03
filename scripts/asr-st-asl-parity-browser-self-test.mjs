@@ -3,6 +3,9 @@ import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+const versionLabel = 'v' + version.replace('-beta.', ' Beta ')
 const server = createServer()
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const port = server.address().port
@@ -20,16 +23,16 @@ try {
     const page = await browser.newPage(options)
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.addInitScript(() => {
+    await page.addInitScript((version) => {
       localStorage.setItem('asrThemeSettings.v1', JSON.stringify({ theme: 'lcars-frame', mode: 'dark' }))
-      localStorage.setItem('asrWhatsNewSeenVersion.v1', '1.0.0-beta.8.7.2')
-      localStorage.setItem('asrUpdateNoticeDismissedVersion.v1', '1.0.0-beta.8.7.2')
-    })
+      localStorage.setItem('asrWhatsNewSeenVersion.v1', version)
+      localStorage.setItem('asrUpdateNoticeDismissedVersion.v1', version)
+    }, version)
     await page.route('**/asr-api.php?*', async route => {
       if (new URL(route.request().url()).searchParams.get('action') === 'runtime-config') {
         const response = await route.fetch()
         const data = await response.json()
-        data.versionLabel = 'v1.0.0 Beta 8.7.2'
+        data.versionLabel = versionLabel
         return route.fulfill({ response, json: data })
       }
       return route.continue()
