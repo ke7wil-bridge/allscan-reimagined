@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '..')
 const modern = await readFile(join(root,'public/js/asr-settings-modern.js'),'utf8')
-const dirtyGuard = modern.match(/^  function dirtyState\(\)\{.*\}$/m)?.[0]
+const dirtyGuard = modern.match(/^  function dirtyState\(\) \{[\s\S]*?^  \}/m)?.[0]
 if (!dirtyGuard) throw Error('Missing actual Settings dirty guard')
 const temp = await mkdtemp(join(tmpdir(), 'asr-zello-browser-'))
 try {
@@ -119,8 +119,9 @@ ${controller}
    check(requests.at(-1).action==='zello-retire-plan'&&!requests.at(-1).body.has('setupZelloPassword'),'removal preview request');
    window.confirm=()=>false;
    const dirty=()=>{const e=new Event('beforeunload',{cancelable:true}); window.dispatchEvent(e); return e.defaultPrevented;};
-   channel.dispatchEvent(new Event('change',{bubbles:true}));
+   setting.value += ' edit'; setting.dispatchEvent(new Event('change',{bubbles:true}));
    check(dirty(),'ordinary settings changes must warn');
+   channel.value='independent wizard change'; channel.dispatchEvent(new Event('change',{bubbles:true}));
    const count=requests.length; remove.click(); await settle();
    check(requests.length===count,'cancelled removal sent request');
    check(dirty()&&window.removalReloads===0,'cancelled removal cleared warning');
@@ -134,7 +135,9 @@ ${controller}
    remove.click(); await settle();
    check(window.removalReloads===1&&removeOutput.textContent.includes('removed successfully'),'verified removal did not request reload');
    check(!dirty(),'verified removal caused redundant unsaved changes warning');
-   channel.dispatchEvent(new Event('change',{bubbles:true}));
+   channel.value='another wizard change'; channel.dispatchEvent(new Event('change',{bubbles:true}));
+   check(!dirty(),'Independent setup changes caused redundant Settings warning');
+   setting.value += ' edit'; setting.dispatchEvent(new Event('change',{bubbles:true}));
    check(dirty(),'ordinary dirty warning not restored for later changes');
    document.getElementById('result').textContent='PASS';
  }catch(e){document.getElementById('result').textContent='FAIL: '+e.message;}
