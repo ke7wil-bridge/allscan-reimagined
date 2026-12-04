@@ -4493,6 +4493,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				'\nUSRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx +
 				'\nLocal IAX port: ' + result.iaxPort +
 				'\nAsterisk restart: ' + (result.asteriskRestartRequired ? 'Required — interrupts connections' : 'Not required');
+			if(result.vendorStageOnly) details = 'QA stage 1: run the official installer only. No ASR card or Asterisk restart is planned. Vendor-selected transport will be inspected before activation.';
+			if(result.vendorStageBlocked) details += '\nFresh vendor installation is not yet qualified on this node.';
 		} else if(mode === 'zello') {
 			var runtime = result.runtime || {};
 			details = (runtime.contract === 'external-isolated-v1'
@@ -4553,6 +4555,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			beaconRestartApproved = false;
 			beaconDownloadApproved = false;
 			if(!beaconPreview || beaconPreview.digest !== setupPlanDigest) return;
+			if(beaconPreview.vendorStageBlocked) { renderBridgeSetupError(new Error('Fresh Beacon installation is not yet qualified on this node.'), 'Beacon setup blocked.'); return; }
 			if(!beaconPreview.runtimePresent) {
 				if(!setupFields.setupBeaconLinkKey || !setupFields.setupBeaconLinkKey.value.trim()) {
 					renderBridgeSetupError(new Error('Enter the QSO One link key before installing.'), 'Beacon setup cannot start.');
@@ -4572,6 +4575,13 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		bridgeInstallInProgress = true;
 		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(function(result) {
 			bridgeInstallInProgress = false;
+            if(mode === 'beacon' && result.vendorStageOnly === true) {
+                setupOutput.textContent = result.message || 'Vendor installer completed; local transport setup is pending.';
+                setupPlanDigest = '';
+                if(setupInstall) setupInstall.disabled = true;
+                if(setupPreview) setupPreview.disabled = true;
+                return;
+            }
 			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +
 				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
@@ -4593,7 +4603,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			refreshProvisionedSettings();
 		}).catch(function(error) {
 			bridgeInstallInProgress = false;
-			if(mode !== 'dmr') { renderBridgeSetupError(error, label + ' installation failed and was rolled back.'); return; }
+			if(mode !== 'dmr') { renderBridgeSetupError(error, mode === 'beacon' ? 'Beacon installation did not complete. Review the result before retrying.' : label + ' installation failed and was rolled back.'); return; }
 			collectDmrInstallDiagnostics(setupLastRequestId).then(function(runtimeDiagnostic) {
 				error.runtimeDiagnostic = runtimeDiagnostic;
 				renderBridgeSetupError(error, label + ' installation failed and was rolled back.');

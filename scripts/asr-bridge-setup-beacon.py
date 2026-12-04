@@ -11,6 +11,7 @@ import glob
 import importlib.util
 import json
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,20 @@ def configured_iax_port(text: str) -> int:
     return port
 
 
+QA_ENABLE = "/var/lib/allscan-reimagined/bridge-setup/beacon-vendor-qa.json"
+
+
+def qa_enabled(root: Path, main_node: str) -> bool:
+    try:
+        flag = path(root, QA_ENABLE, required=True)
+        st = flag.stat()
+        return (st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o600
+                and st.st_size <= 1024
+                and json.loads(flag.read_text()) == {"schema": 1, "node": main_node})
+    except (OSError, ValueError, PlanError):
+        return False
+
+
 def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     if set(request) - {"bridgeNode", "title"}:
         raise PlanError("unsupported Beacon preview fields")
@@ -217,6 +232,11 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
               "iaxPort": port, "ports": dict(PORTS), "runtimePresent": installed,
               "adoptExisting": existing, "asteriskRestartRequired": not existing or module_change,
               "hostState": fingerprints}
+    if root == Path("/") and not installed:
+        result["vendorStageOnly"] = qa_enabled(root, main)
+        result["vendorStageBlocked"] = not result["vendorStageOnly"]
+        if result["vendorStageOnly"]:
+            result["asteriskRestartRequired"] = False
     result["digest"] = digest(result)
     return result
 

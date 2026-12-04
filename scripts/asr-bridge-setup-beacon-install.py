@@ -158,6 +158,61 @@ def verify(plan: dict[str, Any]) -> None:
     raise InstallError("Beacon room and AllStar transport were not both verified")
 
 
+FRESH_PENDING = "/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json"
+
+
+qa_enabled = planner.qa_enabled
+
+
+def assert_no_direct_links(main_node: str) -> None:
+    output = run("/usr/sbin/asterisk", "-rx", f"rpt lstats {main_node}")
+    # Refuse unrecognized CLI output as well as any direct link.
+    if not all(word in output for word in ("NODE", "DIRECTION", "CONNECT STATE")):
+        raise InstallError("Cannot verify that the test node is isolated.")
+    if re.search(r"(?m)^\s*\S+\s+\S+\s+\d+\s+(?:IN|OUT)\b", output):
+        raise InstallError("Disconnect all other direct AllStar and bridge links before Beacon QA.")
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if len(lines) != 2 or not lines[1].startswith("----"):
+        raise InstallError("Test node link table is not empty.")
+
+
+def qa_vendor_stage(root: Path, plan: dict[str, Any], request: dict[str, Any], *,
+                    installer: Callable[[str, str], None] = vendor_install,
+                    isolation_check: Callable[[str], None] = assert_no_direct_links) -> dict[str, Any]:
+    """First vendor stage: no ASR card or Asterisk configuration is changed."""
+    if not qa_enabled(root, plan["mainNode"]):
+        raise InstallError("Beacon fresh installation is paused pending upstream installer qualification.")
+    if request.get("vendorDownloadApproved") is not True:
+        raise InstallError("Vendor download authorization is required.")
+    key = validate_link_key(request.get("linkKey"), plan["mainNode"])
+    marker = planner.path(root, FRESH_PENDING)
+    if marker.exists():
+        raise InstallError("An earlier Beacon installation requires review before retrying.")
+    isolation_check(plan["mainNode"])
+    for logical in VENDOR_PATHS:
+        if planner.path(root, logical).exists():
+            raise InstallError("Existing vendor files detected; fresh QA installation refused.")
+    atomic(marker, b'{"schema":1,"operation":"install","state":"pending"}\n', 0o600)
+    try:
+        installer(key, plan["mainNode"])
+        if not all(planner.path(root, logical, required=True).is_file() for logical in VENDOR_PATHS):
+            raise InstallError("Vendor installation did not create expected files.")
+        config = planner.path(root, planner.VENDOR_CONFIG, required=True)
+        if config.stat().st_uid != 0 or stat.S_IMODE(config.stat().st_mode) != 0o600:
+            raise InstallError("Vendor config is not private.")
+        if [line.partition("=")[2].strip() for line in config.read_text().splitlines()
+                if line.startswith("panel=")] != ["asr"]:
+            raise InstallError("Vendor panel attribution not confirmed.")
+        for logical, prior in plan["hostState"].items():
+            if hashlib.sha256(planner.path(root, logical, required=True).read_bytes()).hexdigest() != prior:
+                raise InstallError("Installer changed ASR or Asterisk configuration unexpectedly.")
+    except Exception:
+        raise InstallError("Beacon vendor stage requires review; do not retry until recovered.") from None
+    atomic(marker, b'{"schema":1,"operation":"install","state":"vendor-installed"}\n', 0o600)
+    return {"ok": True, "vendorStageOnly": True,
+            "message": "Official Beacon installer completed. Local AllStar transport setup and verification are pending."}
+
+
 def install(root: Path, request: dict[str, Any], *, manage_services: bool = False,
             runtime_source: Callable[[], bytes] = fetch_runtime,
             fail_after: int | None = None) -> dict[str, Any]:
@@ -172,11 +227,11 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
         raise InstallError("preview is stale; preview again")
     if plan["asteriskRestartRequired"] and request.get("allowRestart") is not True:
         raise InstallError("Asterisk restart requires explicit approval")
-    outputs = planner.integration_files(root, plan)
     fresh = not plan["runtimePresent"]
+    if fresh and manage_services:
+        return qa_vendor_stage(root, plan, request)
+    outputs = planner.integration_files(root, plan)
     if fresh:
-        if manage_services:
-            raise InstallError("Beacon fresh installation is paused pending upstream installer qualification.")
         if request.get("vendorDownloadApproved") is not True:
             raise InstallError("vendor download authorization is required")
         key = validate_link_key(request.get("linkKey"), plan["mainNode"])

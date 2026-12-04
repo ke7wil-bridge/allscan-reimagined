@@ -265,3 +265,39 @@ with tempfile.TemporaryDirectory() as tmp:
     assert marker.exists()
     assert key.encode() not in marker.read_bytes()
 print("Beacon official update fixture: adopted ownership, repeated update, consent, endpoint drift, verification and interruption gates PASS")
+
+# First vendor stage is explicitly gated and never touches ASR/Asterisk files.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    originals=init(root)
+    plan=p.plan(root,{})
+    req=request(root)
+    def no_links(node):
+        assert node=="123456"
+    def simulated_vendor(received,node):
+        assert received==req["linkKey"] and node=="123456"
+        for logical,data in ((p.RUNTIME,b"fixture"),(p.VENDOR_CONFIG,b"panel=asr\n"),(p.UNIT,b"fixture")):
+            path=p.path(root,logical)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o600)
+    reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links))
+    with patch.object(m,"qa_enabled",return_value=True):
+        reject(lambda:m.qa_vendor_stage(root,plan,dict(req,vendorDownloadApproved=False),installer=simulated_vendor,isolation_check=no_links))
+        def linked(node):
+            raise m.InstallError("links present")
+        reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=linked))
+        assert not p.path(root,m.FRESH_PENDING).exists()
+        # The fixture runs as an unprivileged user; exercise the pending path
+        # and require failure rather than accepting a non-root vendor config.
+        if __import__("os").geteuid()!=0:
+            reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links))
+        else:
+            result=m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links)
+            assert result["vendorStageOnly"]
+        assert p.path(root,m.FRESH_PENDING).exists()
+        assert req["linkKey"].encode() not in p.path(root,m.FRESH_PENDING).read_bytes()
+        reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links))
+    for logical,data in originals.items():
+        assert p.path(root,logical).read_bytes()==data
+print("Beacon first-stage QA guard, isolation, consent, nonroot config rejection and pending marker PASS")
