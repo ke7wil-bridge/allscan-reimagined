@@ -274,6 +274,11 @@ def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any]) -> di
         atomic(state,(json.dumps({"schema":1,"bridgeType":"beacon","bridgeId":"beacon",
                  "bridgeNode":post["bridgeNode"],"ports":post["ports"],"service":SERVICE,
                  "vendorRuntimeOwned":True,"provisioningVerified":True},sort_keys=True)+"\n").encode(),0o600)
+        # Start the ASR status collector only; the generic fixed-link recovery
+        # timer remains outside this isolated Beacon QA transaction.
+        run("systemctl", "enable", "--now", COLLECTOR)
+        if not is_service("is-active", COLLECTOR):
+            raise InstallError("Beacon status collector did not start.")
         marker.unlink()
     except Exception:
         raise InstallError("Beacon activation requires recovery review; prior state is not guaranteed.") from None

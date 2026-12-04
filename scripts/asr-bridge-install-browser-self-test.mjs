@@ -15,6 +15,7 @@ const controller = match[1]
   .replace(/<\?php[\s\S]*?\?>/g, '"N1YKT"')
 
 const beacon = process.argv.includes('--beacon')
+const autoActivate = process.argv.includes('--auto-activate')
 const mode = beacon ? 'beacon' : 'dmr'
 const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
@@ -57,6 +58,8 @@ window.__requests = [];
 window.__confirmations = [];
 window.__decline = "";
 window.__beaconSuccess = false;
+window.__beaconTwoStage = false;
+window.__beaconVendorInstalled = false;
 window.__dmrSuccess = false;
 window.alert = function() {};
 window.confirm = function(message) { window.__confirmations.push(message); return !window.__decline || !message.includes(window.__decline); };
@@ -65,9 +68,9 @@ window.fetch = function(url, options) {
   var action = body.get('asrAction') || '';
   window.__requests.push({action: action, body: body.toString()});
   var response = action === 'beacon-plan'
-    ? {ok:true, result:{digest:'b'.repeat(64), bridgeNode:1006, iaxPort:4569, runtimePresent:false, asteriskRestartRequired:true, ports:{usrp_rx:34001, usrp_tx:32001}}}
+    ? {ok:true, result:{digest:(window.__beaconVendorInstalled?'d':'b').repeat(64), bridgeNode:1006, iaxPort:4569, runtimePresent:window.__beaconVendorInstalled, vendorStageOnly:window.__beaconTwoStage&&!window.__beaconVendorInstalled, vendorActivationPending:window.__beaconVendorInstalled, asteriskRestartRequired:!window.__beaconTwoStage||window.__beaconVendorInstalled, ports:{usrp_rx:34001, usrp_tx:32001}}}
     : action === 'beacon-install'
-      ? (window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
+      ? (window.__beaconTwoStage&&!window.__beaconVendorInstalled ? (window.__beaconVendorInstalled=true,{ok:true,result:{vendorStageOnly:true}}) : window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
     : action === 'beacon-lifecycle'
       ? {ok:true,result:{digest:'c'.repeat(64),runtimeOwned:false,runtimeChangesBlocked:true,runtimeReadiness:{version:'1.1.6',versionSupported:false,connected:true,panelAsr:false,configPrivate:true}}}
     : action === 'dmr-plan'
@@ -144,10 +147,27 @@ ${controller}
       document.querySelector('[data-bridge-setup-panel]').hidden = false;
       beaconKey.value = 'synthetic-browser-fixture';
       window.__beaconSuccess = true;
+      window.__beaconTwoStage = true;
       preview.click();
       await settle();
+      window.__decline = ${autoActivate} ? '' : 'Restart Asterisk';
+      var beforeStages = window.__requests.length;
       install.click();
       await settle();
+      var stageRequests = window.__requests.slice(beforeStages);
+      check(stageRequests.map(function(r){return r.action;}).join(',') === (${autoActivate}?'beacon-install,beacon-plan,beacon-install':'beacon-install,beacon-plan'), 'Unexpected automatic stage sequence.');
+      check(!new URLSearchParams(stageRequests[1].body).has('setupBeaconLinkKey'), 'Post-install preview sent key.');
+      if(!${autoActivate}) {
+      check(beaconKey.value === '' && window.__setupReloads===0 && !install.disabled && output.textContent.includes('activation deferred'), 'Declined activation lost resume or falsely completed.');
+      window.__decline = '';
+      // Simulate a browser autofill during the resumed activation.
+      beaconKey.value = 'synthetic-autofilled-fixture';
+      install.click();
+      await settle();
+      }
+      var activations = window.__requests.filter(function(r){return r.action==='beacon-install';});
+      var activation = new URLSearchParams(activations[activations.length-1].body);
+      check(!activation.has('setupBeaconLinkKey') && activation.get('setupPlanDigest')==='d'.repeat(64) && activation.get('setupBeaconRestartApproved')==='1' && activation.get('setupBeaconDownloadApproved')==='0', 'Activation retained key, stale plan, or wrong approvals.');
       check(beaconKey.value === '', 'Successful install retained key.');
       check(!!output.querySelector('[data-bridge-reload-settings]'), 'Successful install omitted reload control.');
       check(install.disabled && preview.disabled && window.__setupReloads===1, 'Successful install did not refresh or left stale provisioning controls enabled.');

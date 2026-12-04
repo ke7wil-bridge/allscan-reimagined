@@ -253,6 +253,8 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         result["vendorStageOnly"] = qa_enabled(root, main)
         result["vendorStageBlocked"] = not result["vendorStageOnly"]
         if result["vendorStageOnly"]:
+            if node != 1977:
+                raise PlanError("Use the vendor default private node 1977 for fresh Beacon QA installation.")
             result["asteriskRestartRequired"] = False
     if activation_pending:
         result["vendorActivationPending"] = True

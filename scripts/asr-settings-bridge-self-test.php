@@ -235,7 +235,7 @@ function postedBridge(array $values, array $existing = [], string $mainNode = '1
 // Beacon credentials must never leave the browser during preview.
 $_POST = ['setupBeaconLinkKey' => 'synthetic-preview-secret', 'setupTitle' => 'Beacon Bridge'];
 $preview = asrSettingsBeaconSetupPayload(false, $error);
-check($error === '' && $preview['bridgeNode'] === '1006' && !isset($preview['linkKey']), 'Beacon preview leaked a credential or default node.');
+check($error === '' && $preview['bridgeNode'] === '1977' && !isset($preview['linkKey']), 'Beacon preview leaked a credential or default node.');
 $_POST = ['setupPlanDigest' => str_repeat('a', 64), 'setupBeaconLinkKey' => 'QL1-123456-synthetic-fixture', 'setupBeaconRestartApproved' => '1'];
 $apply = asrSettingsBeaconSetupPayload(true, $error);
 check($error === '' && $apply['allowRestart'] === true && $apply['vendorDownloadApproved'] === false, 'Beacon approval flags are not independent.');

@@ -2474,7 +2474,7 @@ function asrSettingsBeaconSetupPayload($install, &$error) {
 	$error = '';
 	$node = trim((string)($_POST['setupBridgeNode'] ?? ''));
 	$title = asrSettingsCleanText($_POST['setupTitle'] ?? '', 80);
-	$payload = ['bridgeNode' => $node === '' ? '1006' : $node, 'title' => $title === '' ? 'Beacon Bridge' : $title];
+	$payload = ['bridgeNode' => $node === '' ? '1977' : $node, 'title' => $title === '' ? 'Beacon Bridge' : $title];
 	if(!preg_match('/^[0-9]{4}$/D', $payload['bridgeNode']) || (int)$payload['bridgeNode'] < 1001 || (int)$payload['bridgeNode'] > 1998)
 		$error = 'Choose a private node from 1001 to 1998.';
 	if($install) {
@@ -4545,9 +4545,9 @@ if($asrTimerSelected !== '') {
 		var setupNodeField = setupFields.setupBridgeNode ? setupFields.setupBridgeNode.closest('label') : null;
 		if(setupNodeField) setupNodeField.hidden = isUnifiedNet;
 		if(setupFields.setupBridgeNode) {
-			setupFields.setupBridgeNode.placeholder = isBeacon ? '1006' : 'Automatic';
+			setupFields.setupBridgeNode.placeholder = isBeacon ? '1977' : 'Automatic';
 			var note = setupNodeField ? setupNodeField.querySelector(':scope > small') : null;
-			if(note) note.textContent = isBeacon ? 'Leave blank for Beacon node 1006.' : 'Leave blank and ASR allocates an unused private node automatically.';
+			if(note) note.textContent = isBeacon ? 'Leave blank for the vendor default Beacon node 1977. For existing installations enter the current private node.' : 'Leave blank and ASR allocates an unused private node automatically.';
 		}
 		document.querySelectorAll('[data-bridge-setup-digital]').forEach(function(field) { field.hidden = !isDigital; });
 		if(setupFields.setupDestination && setupFields.setupDestination.closest('label')) setupFields.setupDestination.closest('label').hidden = !isDigital;
@@ -4638,7 +4638,7 @@ if($asrTimerSelected !== '') {
 			if(setupPreview) setupPreview.focus();
 		});
 	});
-	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
+	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { if(bridgeInstallInProgress) return; setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
 	document.querySelectorAll('[data-dmr-security-maintenance]').forEach(function(panel) {
 		var button = panel.querySelector('[data-dmr-security-update]');
 		var password = panel.querySelector('[data-dmr-hotspot-key]');
@@ -4873,7 +4873,7 @@ if($asrTimerSelected !== '') {
 		}).catch(function(error) {
 			if(!error.diagnostic) error.diagnostic = {requestId:setupLastRequestId, stage:requestDispatched ? 'api_response_unavailable' : 'installation_request_not_submitted'};
 			throw error;
-		}).finally(function() { setupPreview.disabled = false; });
+		}).finally(function() { setupPreview.disabled = bridgeSettingsReloadRequired || bridgeInstallInProgress; });
 	}
 	function renderBridgeSetupPlan(result) {
 		if(setupOutput) setupOutput.hidden = false;
@@ -4895,7 +4895,7 @@ if($asrTimerSelected !== '') {
 				'\nUSRP receive/transmit: ' + ports.usrp_rx + ' / ' + ports.usrp_tx +
 				'\nLocal IAX port: ' + result.iaxPort +
 				'\nAsterisk restart: ' + (result.asteriskRestartRequired ? 'Required — interrupts connections' : 'Not required');
-			if(result.vendorStageOnly) details = 'QA stage 1: run the official installer only. No ASR card or Asterisk restart is planned. Vendor-selected transport will be inspected before activation.';
+			if(result.vendorStageOnly) details = 'Install Beacon from the official source, then validate the vendor transport automatically. Asterisk restart approval will be requested before activation.';
 			if(result.vendorActivationPending) details = 'QA stage 2: activate the vendor AllStar transport and add the ASR card. Leave the key field blank. Asterisk restart approval is required.';
 			if(result.vendorStageBlocked) details += '\nFresh vendor installation is not yet qualified on this node.';
 		} else if(mode === 'zello') {
@@ -4975,16 +4975,48 @@ if($asrTimerSelected !== '') {
 		var identity = mode === 'zello' && setupFields.setupZelloUsername ? ' as Zello account "' + setupFields.setupZelloUsername.value.trim() + '"' : '';
 		if(!window.confirm('Install this ' + label + ' bridge' + identity + ' using the validated plan?')) return;
 		var action = mode === 'net_bridge' ? 'net-bridge-install' : mode + '-install';
+		var startingBeaconNode = mode === 'beacon' ? setupFields.setupBridgeNode.value : '';
+		var startingBeaconTitle = mode === 'beacon' ? setupFields.setupTitle.value : '';
+		var startingBeaconPlan = mode === 'beacon' ? beaconPreview : null;
 		bridgeInstallInProgress = true;
-		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(function(result) {
-			bridgeInstallInProgress = false;
+		Promise.resolve().then(function() { return bridgeSetupRequest(action); }).then(async function(result) {
             if(mode === 'beacon' && result.vendorStageOnly === true) {
-                setupOutput.textContent = result.message || 'Vendor installer completed; local transport setup is pending.';
                 setupPlanDigest = '';
+                setupOutput.textContent = 'Official Beacon runtime installed. Checking the local transport before activation…';
+                function sameBeaconSetup() {
+                    return currentSetupMode() === 'beacon' && currentSetupPath() === 'standard' &&
+                        setupFields.setupBridgeNode.value === startingBeaconNode &&
+                        setupFields.setupTitle.value === startingBeaconTitle &&
+                        setupPanel && !setupPanel.hidden;
+                }
+                if(!sameBeaconSetup()) throw new Error('Beacon runtime installed. Reopen Beacon setup and check the transport to continue.');
+                var activationPlan = await bridgeSetupRequest('beacon-plan');
+                if(!sameBeaconSetup() || !activationPlan.vendorActivationPending ||
+                    String(activationPlan.bridgeNode) !== String(startingBeaconPlan.bridgeNode) ||
+                    !activationPlan.asteriskRestartRequired || !/^[a-f0-9]{64}$/.test(activationPlan.digest || '')) {
+                    throw new Error('Beacon runtime installed. Local transport needs review before activation.');
+                }
+                renderBridgeSetupPlan(activationPlan);
+                if(setupPreview) setupPreview.disabled = true;
                 if(setupInstall) setupInstall.disabled = true;
-                if(setupPreview) setupPreview.disabled = false;
-                return;
+                if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
+                beaconDownloadApproved = false;
+                beaconRestartApproved = window.confirm('Beacon runtime installed. Restart Asterisk to activate its validated AllStar transport? This temporarily disconnects existing links and bridges.');
+                if(!beaconRestartApproved) {
+                    bridgeInstallInProgress = false;
+                    setupOutput.textContent = 'Beacon runtime installed; activation deferred. Click Install Bridge when ready to restart Asterisk.';
+                    if(setupPreview) setupPreview.disabled = false;
+                    if(setupInstall) setupInstall.disabled = false;
+                    return null;
+                }
+                if(!sameBeaconSetup()) throw new Error('Beacon setup changed; check setup again before activation.');
+                return bridgeSetupRequest('beacon-install');
             }
+            return result;
+        }).then(function(result) {
+			bridgeInstallInProgress = false;
+            if(result === null) return;
+            if(mode === 'beacon' && result.vendorStageOnly === true) throw new Error('Unexpected Beacon stage response; review setup before retrying.');
 			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +
 				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
@@ -5006,6 +5038,7 @@ if($asrTimerSelected !== '') {
 			refreshProvisionedSettings();
 		}).catch(function(error) {
 			bridgeInstallInProgress = false;
+            if(setupPreview) setupPreview.disabled = false;
 			if(mode !== 'dmr') { renderBridgeSetupError(error, mode === 'beacon' ? 'Beacon installation did not complete. Review the result before retrying.' : label + ' installation failed and was rolled back.'); return; }
 			collectDmrInstallDiagnostics(setupLastRequestId).then(function(runtimeDiagnostic) {
 				error.runtimeDiagnostic = runtimeDiagnostic;
