@@ -105,12 +105,17 @@ class Services:
 
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);initialize(root)
+    put(root,BEACON,b"synthetic-vendor-secret",0o600)
     before={p:state(root,p) for p in (CONFIG,RPT,MODULES,BEACON)}
     service=Services()
+    for vendor_path in (BEACON,"/usr/local/bin/beacon-link","/etc/systemd/system/beacon-link.service"):
+        reject(lambda:journal.Journal.prepare(root,"beacon","beacon",{vendor_path:(b"synthetic-only",0o600,uid,gid)}))
+        check(not journal.pending(root))
     j=journal.Journal.prepare(root,"beacon","beacon",
-        {CONFIG:(b"new",0o640,uid,gid),BEACON:(b"synthetic-only",0o600,uid,gid)},
+        {CONFIG:(b"new",0o640,uid,gid)},
         ("beacon-link.service","allscan-reimagined-standard-bridge-status.service"),systemd=service)
-    j.write(CONFIG,b"new");j.write(BEACON,b"synthetic-only")
+    j.write(CONFIG,b"new")
+    check(all(b"synthetic-vendor-secret" not in p.read_bytes() for p in j.directory.iterdir() if p.is_file()))
     j.touch(("beacon-link.service",),radio=True,reload=True)
     service.states["beacon-link.service"]=["loaded","active","enabled"]
     # Unrelated changes refuse the entire rollback before stopping services.

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,7 +76,9 @@ with tempfile.TemporaryDirectory() as tmp:
     m.install(root,request(root),runtime_source=fake)
     preview=m.lifecycle(root,{"operation":"preview"})
     assert preview["runtimeOwned"] and preview["updateAvailable"]
-    update={"operation":"update","planDigest":preview["digest"],"vendorDownloadApproved":True}
+    update={"operation":"update","planDigest":preview["digest"],"vendorDownloadApproved":True,"linkKey":"QL1-123456-synthetic-test-only"}
+    reject(lambda:m.lifecycle(root,dict(update,linkKey=""),runtime_source=fake))
+    reject(lambda:m.lifecycle(root,{"operation":"preview","linkKey":update["linkKey"]}))
     newer=lambda:b"\x7fELF updated fixture"
     reject(lambda:m.lifecycle(root,dict(update,vendorDownloadApproved=False),runtime_source=newer))
     reject(lambda:m.lifecycle(root,update,runtime_source=newer,fail_after=1))
@@ -89,7 +92,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in range(1,7):
         reject(lambda:m.lifecycle(root,remove,fail_after=n))
         assert m.lifecycle_plan(root)["digest"]==preview["digest"]
-    assert m.lifecycle(root,remove)["ok"]
+    removed=m.lifecycle(root,remove)
+    assert removed["ok"]
+    for backup_file in (root/"var/lib/allscan-reimagined/bridge-setup/backups").rglob("*"):
+        if backup_file.is_file():
+            assert b"synthetic-test-only" not in backup_file.read_bytes(), backup_file.name
+            assert b"fixture only" not in backup_file.read_bytes(), backup_file.name
+            assert b"updated fixture" not in backup_file.read_bytes(), backup_file.name
     assert not (root/p.RUNTIME.lstrip("/")).exists()
     assert not (root/p.VENDOR_CONFIG.lstrip("/")).exists()
     assert not (root/m.STATE.lstrip("/")).exists()
@@ -110,46 +119,267 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "1006" in (root/p.RPT.lstrip("/")).read_text()
 print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach PASS")
 
-# Hard interruption is simulated by a BaseException from the write boundary,
-# so the normal Exception rollback is not reached. No host service is touched.
-# Native installation uses a root-owned, non-group-writable state tree.
+# Native adoption fixture: no vendor files or radio configuration are managed.
 os.umask(0o022)
-journal_module = p.load("beacon_test_native_journal", "asr-native-install-journal.py")
-class SimulatedInterruption(BaseException):
-    pass
-for boundary in range(1,8):
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        originals = init(root)
-        req = request(root)
-        expected_modes = {logical:(root/logical.lstrip("/")).stat().st_mode & 0o777 for logical in originals}
-        original_loader = p.load
-        original_write = journal_module.Journal.write
-        count = [0]
-        def write_and_interrupt(self, logical, data):
-            original_write(self,logical,data)
-            count[0] += 1
-            if count[0] == boundary:
-                raise SimulatedInterruption()
-        def loader(name, filename):
-            return journal_module if filename == "asr-native-install-journal.py" else original_loader(name,filename)
-        with patch.object(p,"load",side_effect=loader), patch.object(journal_module.Journal,"write",write_and_interrupt):
-            try:
-                m.install(root,req,runtime_source=fake,durable=True)
-            except SimulatedInterruption:
-                pass
-            else:
-                raise AssertionError("No simulated interruption")
-        assert journal_module.pending(root)
-        persisted = journal_module.Journal.open(root)
-        assert persisted.record["kind"]=="beacon"
-        persisted.recover()
-        assert not journal_module.pending(root)
-        for logical,value in originals.items():
-            path=root/logical.lstrip("/")
-            assert path.read_bytes()==value and path.stat().st_mode & 0o777 == expected_modes[logical]
-        for logical in (p.RUNTIME,p.VENDOR_CONFIG,p.UNIT,m.STATE):
-            assert not (root/logical.lstrip("/")).exists(), logical
-        assert m.install(root,request(root),runtime_source=fake,durable=True)["ok"]
-        assert not journal_module.pending(root)
-print("Beacon durable installation: seven simulated interruption boundaries, exact rollback, clean retry PASS")
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    originals=init(root)
+    reject(lambda:m.install(root,request(root),runtime_source=fake,durable=True))
+    m.install(root,request(root),runtime_source=fake)
+    config=root/p.CONFIG.lstrip("/")
+    config.write_bytes(originals[p.CONFIG])
+    (root/m.STATE.lstrip("/")).unlink()
+    preserved={logical:(root/logical.lstrip("/")).read_bytes()
+               for logical in (*m.VENDOR_PATHS,p.RPT,p.MODULES)}
+    request_adopt={"planDigest":p.plan(root,{})["digest"]}
+    result=m.install(root,request_adopt,durable=True)
+    assert result["ok"] and result["adoptExisting"]
+    assert all((root/logical.lstrip("/")).read_bytes()==data for logical,data in preserved.items())
+    assert not json.loads((root/m.STATE.lstrip("/")).read_text())["vendorRuntimeOwned"]
+    journal_base=root/"var/lib/allscan-reimagined/bridge-setup/native-install-journal"
+    assert not (journal_base/"pending").exists()
+    receipts=list(journal_base.glob("committed-*/manifest.json"))
+    assert len(receipts)==1
+    assert set(json.loads(receipts[0].read_text())["files"])=={p.CONFIG,m.STATE}
+print("Native Beacon adoption: no fresh dispatch, ASR-only committed journal, vendor ownership preserved PASS")
+
+# Exercise the real command construction without invoking curl, sh or a vendor
+# executable. The upstream script bytes must be passed unchanged every time.
+key = "QL1-123456-synthetic-test-only"
+script = b"#!/bin/sh\n# synthetic upstream installer\n"
+calls = []
+def runner(argv, **kwargs):
+    calls.append((argv, kwargs))
+    if argv[0] == "/usr/bin/curl":
+        return subprocess.CompletedProcess(argv, 0, stdout=script)
+    return subprocess.CompletedProcess(argv, 0)
+with patch.object(m.os, "geteuid", return_value=0):
+    m.vendor_install(key, "123456", runner=runner)
+    m.vendor_install(key, "123456", runner=runner)
+    assert len(calls) == 4 and calls[0] == calls[2] and calls[1] == calls[3]
+    assert calls[0][0][-1] == "https://tiles.qso1.net/beacon-link/install.sh"
+    assert key not in str(calls[0])
+    assert calls[1][0] == ["/bin/sh", "-s", "--", key, "-panel", "asr"]
+    assert calls[1][1]["input"] == script
+    assert calls[1][1]["stdout"] == calls[1][1]["stderr"] == subprocess.DEVNULL
+    assert set(calls[1][1]["env"]) == {"PATH", "HOME", "LANG", "LC_ALL"}
+    reject(lambda: m.vendor_install(key, "654321", runner=runner))
+    assert len(calls) == 4
+    def download_failure(argv, **kwargs):
+        assert argv[0] == "/usr/bin/curl"
+        return subprocess.CompletedProcess(argv, 1, stdout=script)
+    reject(lambda: m.vendor_install(key, "123456", runner=download_failure))
+    def exec_failure(argv, **kwargs):
+        if argv[0] == "/usr/bin/curl":
+            return subprocess.CompletedProcess(argv, 0, stdout=script)
+        raise subprocess.TimeoutExpired(argv, 180, output=key)
+    try:
+        m.vendor_install(key, "123456", runner=exec_failure)
+    except m.InstallError as exc:
+        assert key not in str(exc) and exc.__suppress_context__
+    else:
+        raise AssertionError("installer timeout was not rejected")
+with patch.object(m.os, "geteuid", return_value=1000):
+    reject(lambda: m.vendor_install(key, "123456", runner=runner))
+for version in ("1.1.8", "1.1.10", "1.2.0", "2.0.0"):
+    assert m.supported_runtime_version(version)
+for version in ("1.1.7", "1.0.99", "1.1.8-rc1", "01.1.8", "1.1", "", None):
+    assert not m.supported_runtime_version(version)
+reject(m.fetch_runtime)
+print("Beacon official installer command, fresh fetch, failure redaction, minimum version, credential-free backup: PASS (mocked vendor)")
+
+# The browser readiness report contains only explicitly allowed facts.
+with tempfile.TemporaryDirectory() as tmp:
+    from datetime import datetime, timezone
+    root = Path(tmp)
+    init(root)
+    m.install(root, request(root), runtime_source=fake)
+    config = root / p.VENDOR_CONFIG.lstrip("/")
+    config.write_text(config.read_text() + "panel=asr\n")
+    status = root / "run/beacon-link/status.json"
+    status.parent.mkdir(parents=True)
+    timestamp = 1800000000
+    data = {"schema": 1, "heartbeat": datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
+            "runtime": {"version": "1.1.8", "running": True},
+            "bridge": {"target": "123456", "connected": True}, "ignored": key}
+    status.write_text(json.dumps(data))
+    facts = m.runtime_readiness(root, "123456", now=timestamp)
+    assert facts == {"version": "1.1.8", "versionSupported": True, "statusFresh": True,
+                     "connected": True, "panelAsr": True, "configPrivate": True}
+    assert key not in json.dumps(facts)
+    assert not m.runtime_readiness(root, "123456", now=timestamp+6)["connected"]
+    assert not m.runtime_readiness(root, "654321", now=timestamp)["connected"]
+    data["runtime"]["version"] = "1.1.6"
+    status.write_text(json.dumps(data))
+    assert not m.runtime_readiness(root, "123456", now=timestamp)["versionSupported"]
+    config.chmod(0o644)
+    facts = m.runtime_readiness(root, "123456", now=timestamp)
+    assert not facts["configPrivate"] and not facts["panelAsr"]
+    data["runtime"]["version"] = key
+    status.write_text(json.dumps(data))
+    assert m.runtime_readiness(root, "123456", now=timestamp)["version"] is None
+    assert key not in json.dumps(m.runtime_readiness(root, "123456", now=timestamp))
+print("Beacon readiness: minimum version, stale/wrong-node status, attribution, private file, redacted output PASS")
+
+# Simulate the vendor's in-place update on an adopted MasterHub-shaped fixture.
+# No subprocess or production service is started.
+with tempfile.TemporaryDirectory() as tmp:
+    from datetime import datetime, timezone
+    root = Path(tmp)
+    init(root)
+    m.install(root, request(root), runtime_source=fake)
+    record = root / m.STATE.lstrip("/")
+    ownership = json.loads(record.read_text())
+    ownership["vendorRuntimeOwned"] = False
+    record.write_text(json.dumps(ownership))
+    config = root / p.VENDOR_CONFIG.lstrip("/")
+    config.write_text(config.read_text() + "usrp-listen=32001\nusrp-peer=34001\n")
+    status = root / "run/beacon-link/status.json"
+    status.parent.mkdir(parents=True)
+    def ready(version):
+        status.write_text(json.dumps({"schema": 1, "heartbeat": datetime.now(timezone.utc).isoformat(),
+                                       "runtime": {"version": version, "running": True},
+                                       "bridge": {"target": "123456", "connected": True}}))
+    ready("1.1.6")
+    calls = []
+    def update_vendor(received, node):
+        assert received == key and node == "123456"
+        calls.append(node)
+        if "panel=asr" not in config.read_text():
+            config.write_text(config.read_text() + "panel=asr\n")
+        ready("1.1.8")
+    def update_request():
+        return {"operation": "update", "planDigest": m.lifecycle_plan(root)["digest"],
+                "vendorDownloadApproved": True, "linkKey": key}
+    def apply(req, vendor=update_vendor, verifier=lambda plan: True):
+        return m.qualified_update_fixture(root, req, installer=vendor, verifier=verifier)
+    marker = root / m.UPDATE_PENDING.lstrip("/")
+    reject(lambda: apply(dict(update_request(), vendorDownloadApproved=False)))
+    reject(lambda: apply(dict(update_request(), planDigest="stale")))
+    reject(lambda: apply(dict(update_request(), linkKey="")))
+    assert not calls and not marker.exists()
+    for _ in range(2):
+        result = apply(update_request())
+        assert result["ok"] and not result["runtimeOwned"] and result["runtimeReadiness"]["versionSupported"]
+        assert key not in json.dumps(result) and not marker.exists()
+        assert json.loads(record.read_text()) == ownership
+    assert len(calls) == 2 and not m.lifecycle_plan(root)["uninstallAvailable"]
+    def drift(received, node):
+        update_vendor(received, node)
+        config.write_text(config.read_text().replace("usrp-peer=34001", "usrp-peer=34002"))
+    reject(lambda: apply(update_request(), vendor=drift))
+    assert marker.exists() and key.encode() not in marker.read_bytes()
+    assert marker.stat().st_mode & 0o777 == 0o600
+    count = len(calls)
+    reject(lambda: apply(update_request()))
+    assert len(calls) == count
+    # Only fixture cleanup: there is intentionally no unqualified live clear action.
+    marker.unlink()
+    config.write_text(config.read_text().replace("usrp-peer=34002", "usrp-peer=34001"))
+    reject(lambda: apply(update_request(), verifier=lambda plan: False))
+    assert marker.exists()
+    marker.unlink()
+    def interrupted(received, node):
+        raise KeyboardInterrupt()
+    try:
+        apply(update_request(), vendor=interrupted)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("interruption was not propagated")
+    assert marker.exists()
+    assert key.encode() not in marker.read_bytes()
+print("Beacon official update fixture: adopted ownership, repeated update, consent, endpoint drift, verification and interruption gates PASS")
+
+# First vendor stage is explicitly gated and never touches ASR/Asterisk files.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    originals=init(root)
+    plan=p.plan(root,{})
+    req=request(root)
+    def no_links(node):
+        assert node=="123456"
+    def simulated_vendor(received,node):
+        assert received==req["linkKey"] and node=="123456"
+        for logical,data in ((p.RUNTIME,b"fixture"),(p.VENDOR_CONFIG,b"panel=asr\n"),(p.UNIT,b"fixture")):
+            path=p.path(root,logical)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o600)
+    reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links))
+    with patch.object(m,"qa_enabled",return_value=True):
+        reject(lambda:m.qa_vendor_stage(root,plan,dict(req,vendorDownloadApproved=False),installer=simulated_vendor,isolation_check=no_links))
+        def linked(node):
+            raise m.InstallError("links present")
+        reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=linked))
+        assert not p.path(root,m.FRESH_PENDING).exists()
+        # The fixture runs as an unprivileged user; exercise the pending path
+        # and require failure rather than accepting a non-root vendor config.
+        if __import__("os").geteuid()!=0:
+            reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links))
+        else:
+            result=m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links)
+            assert result["vendorStageOnly"]
+        assert p.path(root,m.FRESH_PENDING).exists()
+        assert req["linkKey"].encode() not in p.path(root,m.FRESH_PENDING).read_bytes()
+        reject(lambda:m.qa_vendor_stage(root,plan,req,installer=simulated_vendor,isolation_check=no_links))
+    for logical,data in originals.items():
+        assert p.path(root,logical).read_bytes()==data
+print("Beacon first-stage QA guard, isolation, consent, nonroot config rejection and pending marker PASS")
+
+# Real ASL3 link-table shape observed on 641893, with synthetic identifiers.
+link_plan = {"mainNode":"123456","bridgeNode":1977}
+head = "NODE PEER RECONNECTS DIRECTION CONNECT TIME CONNECT STATE\n---- ---- ---------- --------- ------------ -------------\n"
+own = "1977 127.0.0.1 0 OUT 00:01:00:123 ESTABLISHED\n"
+m.validate_update_links(link_plan, head + own)
+for links in (head, head+own+"12345 192.0.2.1 0 IN 00:00:03:123 ESTABLISHED\n",
+              head+own.replace("ESTABLISHED","CONNECTING"), head+own.replace("127.0.0.1","192.0.2.2"), "unrecognized"):
+    reject(lambda: m.validate_update_links(link_plan, links))
+idle = {"bridge":{"held":False,"paused":False},"transmission":{"active":False}}
+m.validate_update_idle(idle, {"connected":True})
+for bad in ({"bridge":{"held":True,"paused":False},"transmission":{"active":False}},
+            {"bridge":{"held":False,"paused":True},"transmission":{"active":False}},
+            {"bridge":{"held":False,"paused":False},"transmission":{"active":True}},
+            {"bridge":{"held":False,"paused":False},"transmission":{}}):
+    reject(lambda:m.validate_update_idle(bad,{"connected":True}))
+reject(lambda:m.validate_update_idle(idle,{"connected":False}))
+print("Beacon QA update: direct link isolation and idle-state gates PASS")
+
+# Vendor removal must never restore stale Asterisk routing or module backups.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    init(root)
+    m.install(root,request(root),runtime_source=fake)
+    plan = m.lifecycle_plan(root)
+    rpt = p.path(root,p.RPT)
+    backup = p.path(root,p.RPT+".before-beacon")
+    prior = rpt.read_text().replace(p.block(plan["bridgeNode"],plan["iaxPort"]),"",1).rstrip()
+    reject(lambda:m.removal_preflight(root,plan))
+    backup.write_text(prior+"\n")
+    assert m.removal_preflight(root,plan)[p.RPT] == prior.encode()
+    backup.write_text(prior+"\n; stale backup\n")
+    reject(lambda:m.removal_preflight(root,plan))
+    backup.write_text(prior+"\n")
+    modules = p.path(root,p.MODULES+".before-beacon")
+    modules.write_text("stale")
+    reject(lambda:m.removal_preflight(root,plan))
+    modules.write_bytes(p.path(root,p.MODULES).read_bytes())
+    assert m.removal_preflight(root,plan)[p.RPT] == prior.encode()
+print("Beacon vendor removal: exact routing backup and module safety gates PASS")
+
+# Service active does not imply the main app_rpt node has finished loading.
+plan = {"mainNode":"123456","bridgeNode":1977}
+with patch.object(m,"run",side_effect=["", "Node\n----\n123456\n1977\n", "Node\n----\n123456\n", "Node\n----\n123456\n"]), patch.object(m,"is_service",return_value=True), patch.object(m,"assert_no_direct_links",side_effect=[m.InstallError("initializing"),None]):
+    m.verify_removed_transport(plan,attempts=4,sleep=lambda _:None)
+with patch.object(m,"run",return_value="Node\n----\n"), patch.object(m,"is_service",return_value=True):
+    reject(lambda:m.verify_removed_transport(plan,attempts=2,sleep=lambda _:None))
+print("Beacon removal: delayed Asterisk readiness and missing main node gates PASS")
+
+# Removing an intentionally disconnected Beacon must not require rejoining the room.
+held = {"runtime":{"running":True},"bridge":{"target":"123456","connected":False,"held":True,"paused":False},"transmission":{"active":False}}
+m.validate_remove_idle(plan,held,{"statusFresh":True,"connected":False})
+reject(lambda:m.validate_update_idle(held,{"connected":False}))
+reject(lambda:m.validate_remove_idle(plan,held,{"statusFresh":False,"connected":False}))
+reject(lambda:m.validate_remove_idle(plan,dict(held,transmission={"active":True}),{"statusFresh":True,"connected":False}))
+reject(lambda:m.validate_remove_idle(plan,dict(held,bridge=dict(held["bridge"],held=False)),{"statusFresh":True,"connected":False}))
+print("Beacon removal: intentional disconnect allowed, active/stale/unverified state refused PASS")

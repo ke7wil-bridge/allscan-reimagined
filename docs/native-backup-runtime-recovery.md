@@ -1,6 +1,6 @@
 # Native backup-driven bridge recovery (#127)
 
-The encrypted recovery wrapper selects the native write-ahead installation path for Standard DMR/YSF/P25/NXDN/M17, a single missing Unified Net backend, and Beacon. Zello retains its separate qualified recovery transaction. Ordinary wizard and container provisioning are not switched to the native journal.
+The encrypted recovery wrapper selects the native write-ahead installation path for Standard DMR/YSF/P25/NXDN/M17, a single missing Unified Net backend, and ASR-only adoption of an already enrolled Beacon transport. Zello retains its separate qualified recovery transaction. Ordinary wizard and container provisioning are not switched to the native journal.
 
 Before recovery of a digital runtime, stage its pinned dependencies separately as the native administrator if the verified runtime cache or installed dependencies are missing:
 
@@ -27,3 +27,18 @@ Do not merge #418 until these gates, exact-head owner approval, and the full rel
 ## Verified upstream bundle qualification
 
 On an unprivileged development machine with the required build dependencies already installed, prepare and verify the pinned DMR, YSF, P25 and NXDN runtime bundles into a new private scratch directory. Do not install packages on the development host for this test. Run the existing digital render/install self-tests and the optional `scripts/asr-native-verified-bundle-self-test.py <verified-stage-root>`. The optional suite uses the real verified installer file specifications for both Standard and Net recovery, tests an interruption at the final installation record, restores every original managed file and metadata, and checks a clean retry and preserved Net selection. It never executes the radio binaries or manages services. It is deliberately separate from the normal release gate, which must not depend on access to upstream runtime downloads.
+
+
+## Beacon upstream integration boundary (#432)
+
+Fresh backup-driven Beacon provisioning is deliberately refused pending qualification
+of the official two-stage installer and its interruption handling. The supported
+candidate recovery path is adoption of a pre-existing, active, locally verified
+Beacon 1.1.8+ runtime with ASR attribution and an unchanged radio transport.
+Do not supply a replacement key for adoption. The ASR journal may manage the
+ASR card and enrollment only; vendor files are excluded even from prior-state
+snapshots. Adoption does not restart or enable the vendor service or Asterisk,
+or change the fixed-bridge recovery timer. The ASR status collector may be enabled
+under the existing journal safeguards. Real adoption and interruption tests remain
+required; the simulated rollback of the previous direct installer is no longer
+valid evidence for the official upstream lifecycle.

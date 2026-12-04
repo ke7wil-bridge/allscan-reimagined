@@ -81,8 +81,9 @@ def allowed(kind, identity, logical):
     if logical in SHARED or logical == f"/var/lib/allscan-reimagined/bridge-setup/installations/{identity}.json":
         return True
     if kind == "beacon":
-        return logical in {"/usr/local/bin/beacon-link", "/etc/beacon-link.conf",
-                           "/etc/systemd/system/beacon-link.service"}
+        # Vendor-managed runtime and secret-bearing configuration never belong
+        # in ASR's durable journal, even when a prior file already exists.
+        return False
     if kind == "m17":
         return False
     if kind == "dmr":

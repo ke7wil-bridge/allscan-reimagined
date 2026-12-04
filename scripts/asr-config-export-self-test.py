@@ -984,22 +984,43 @@ else:
         "vendorDownloadApproved":True,"linkKey":"SYNTHETIC-FIXTURE"}}}
     setup.write_bytes(module.json_bytes(beacon_request))
     calls = []
+    plan = {"digest":"a"*64,"runtimePresent":False,"adoptExisting":False,"asteriskRestartRequired":True,"bridgeNode":1006,"mainNode":"55552"}
     def beacon_helper(command,payload,helper):
-        calls.append((command,dict(payload)))
+        calls.append(command)
         if command == "beacon-plan":
             assert set(payload) == {"bridgeNode","title"}
-            return {"digest":"a"*64,"runtimePresent":False,"asteriskRestartRequired":True,"bridgeNode":1006,"mainNode":"55552"}
-        assert command == "beacon-install" and set(payload) == {"bridgeNode","title","allowRestart","vendorDownloadApproved","linkKey","planDigest"}
+            return dict(plan)
+        assert command == "beacon-install" and set(payload) == {"bridgeNode","title","planDigest"}
         current = dict(beacon_current,bridges=beacon_source["bridges"])
         (runtime_target / "config.json").write_bytes(module.json_bytes(current))
         return {"ok":True,"backup":"/fixture/backup","bridgeNode":1006,"provisioningVerified":True}
     report = {"encrypted":True,"asrVersion":version,"architectureMatches":True,"systemMatches":True,"distributionMatches":True}
     with patch.object(module,"_read_backup",return_value=(report,beacon_source)), patch.object(module,"invoke_setup_helper",side_effect=beacon_helper):
-        preview = module.native_runtime_recovery(from_archive,password,setup,expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        def preview_beacon():
+            return module.native_runtime_recovery(from_archive,password,setup,expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        for changes in ({},{"runtimePresent":True},{"runtimePresent":True,"adoptExisting":True,"vendorActivationPending":True}):
+            plan.update(changes)
+            try:
+                preview_beacon()
+            except ValueError as exc:
+                assert "separate upstream lifecycle qualification" in str(exc) and "SYNTHETIC" not in str(exc)
+            else:
+                raise AssertionError("Unqualified Beacon lifecycle accepted")
+        assert calls == ["beacon-plan"]*3
+        plan.update(runtimePresent=True,adoptExisting=True,vendorActivationPending=False,asteriskRestartRequired=False)
+        try:
+            preview_beacon()
+        except ValueError as exc:
+            assert "replacement link key" in str(exc)
+        else:
+            raise AssertionError("Adoption accepted a replacement credential")
+        beacon_request["operation"]["payload"] = {"bridgeId":"beacon","bridgeNode":1006,"title":"Beacon"}
+        setup.write_bytes(module.json_bytes(beacon_request))
+        preview = preview_beacon()
         assert preview["credentialsSupplied"] and "SYNTHETIC" not in json.dumps(preview)
         result = module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
         assert result["installed"] and result["provisioningVerified"]
-        assert [command for command,_ in calls] == ["beacon-plan","beacon-plan","beacon-install"]
+        assert calls[-3:] == ["beacon-plan","beacon-plan","beacon-install"]
     # The exact destination node, existing mappings and active Net mode must
     # agree with preview and actual installer evidence, not just the mode name.
     old={"node":"55552","callsign":"N0TEST","netBridgeMode":"p25","bridges":[

@@ -1139,6 +1139,11 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Supported setup preview did not return a confirmation digest")
     expected = runtime_destination_mapping(command,plan,current,payload,expected)
+    if command == "beacon" and (plan.get("runtimePresent") is not True
+            or plan.get("adoptExisting") is not True or plan.get("vendorActivationPending") is True):
+        raise ValueError("Backup-driven fresh Beacon installation requires separate upstream lifecycle qualification; only an existing verified vendor transport can be adopted.")
+    if command == "beacon" and plan.get("asteriskRestartRequired") is not False:
+        raise ValueError("Backup-driven Beacon adoption requires an already configured radio transport.")
     required, supplied = runtime_credentials(command,payload,plan)
     material = json_bytes({"scope":"native-runtime-recovery-v1",
                            "archive":hashlib.sha256(json_bytes(report)+json_bytes(source)).hexdigest(),

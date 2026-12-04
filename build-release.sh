@@ -146,7 +146,11 @@ python3 "$ROOT/scripts/asr-retired-reflector-absence-self-test.py"
 python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
-node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon
+# Exercise both Beacon activation paths on every supported Settings controller.
+for compat in 1.02 1.03 1.04 1.05 1.06; do
+  node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --compat="$compat"
+  node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --auto-activate --compat="$compat"
+done
 python3 "$ROOT/scripts/asr-global-ban-storage-self-test.py"
 python3 "$ROOT/scripts/asr-standalone-admin-self-test.py"
 python3 "$ROOT/scripts/asr-native-udp-admin-self-test.py"
