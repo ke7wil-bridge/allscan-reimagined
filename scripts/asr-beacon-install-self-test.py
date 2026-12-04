@@ -341,3 +341,11 @@ with tempfile.TemporaryDirectory() as tmp:
     modules.write_bytes(p.path(root,p.MODULES).read_bytes())
     assert m.removal_preflight(root,plan)[p.RPT] == prior.encode()
 print("Beacon vendor removal: exact routing backup and module safety gates PASS")
+
+# Service active does not imply the main app_rpt node has finished loading.
+plan = {"mainNode":"123456","bridgeNode":1977}
+with patch.object(m,"run",side_effect=["", "Node\n----\n123456\n1977\n", "Node\n----\n123456\n", "Node\n----\n123456\n"]), patch.object(m,"is_service",return_value=True), patch.object(m,"assert_no_direct_links",side_effect=[m.InstallError("initializing"),None]):
+    m.verify_removed_transport(plan,attempts=4,sleep=lambda _:None)
+with patch.object(m,"run",return_value="Node\n----\n"), patch.object(m,"is_service",return_value=True):
+    reject(lambda:m.verify_removed_transport(plan,attempts=2,sleep=lambda _:None))
+print("Beacon removal: delayed Asterisk readiness and missing main node gates PASS")
