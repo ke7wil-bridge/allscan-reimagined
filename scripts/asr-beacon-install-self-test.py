@@ -116,7 +116,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m.lifecycle(root,{"operation":"detach","planDigest":preview["digest"]})["ok"]
     assert (root/p.RUNTIME.lstrip("/")).exists()
     assert "1006" in (root/p.RPT.lstrip("/")).read_text()
-print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach PASS")
+# A stale Settings page must not touch external runtime or recreate ownership.
+    for operation in ("preview", "uninstall", "detach", "update"):
+        try:
+            m.lifecycle(root, {"operation":operation,"planDigest":preview["digest"]})
+        except m.InstallError as exc:
+            assert "no longer enrolled" in str(exc)
+        else:
+            raise AssertionError("stale removal accepted")
+    assert (root/p.RUNTIME.lstrip("/")).exists()
+    cfg_path=root/p.CONFIG.lstrip("/")
+    cfg=json.loads(cfg_path.read_text())
+    cfg["bridges"]=[{"id":"beacon","mode":"beacon","node":"1006"}]
+    cfg_path.write_text(json.dumps(cfg))
+    try:
+        m.lifecycle_plan(root)
+    except m.InstallError as exc:
+        assert "ownership record is missing" in str(exc)
+    else:
+        raise AssertionError("missing ownership accepted")
+print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach, stale removal and missing ownership PASS")
 
 # Exercise the real command construction without invoking curl, sh or a vendor
 # executable. The upstream script bytes must be passed unchanged every time.

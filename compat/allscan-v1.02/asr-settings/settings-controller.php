@@ -4111,6 +4111,9 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		}
 		if(event.target && event.target.classList.contains('asr-bridge-delete')) {
 			var row = event.target.closest('.asr-bridge-settings-row');
+			var beaconBody = row && (row._asrEditorBody || row.querySelector('.asr-bridge-panel-body'));
+			var beaconRemove = beaconBody && beaconBody.querySelector('[data-beacon-lifecycle="remove"]');
+			if(beaconRemove) { beaconRemove.click(); return; }
 			if(row && confirmBridgeDeletion(row)) row.remove();
 			updateAddButton();
 			updateBridgeOrderControls();
@@ -4378,7 +4381,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		button.addEventListener('click', async function() {
 			var panel = button.closest('.asr-bridge-panel-body');
 			var output = panel.querySelector('[data-beacon-lifecycle-result]');
-			var buttons = panel.querySelectorAll('[data-beacon-lifecycle]');
+			var buttons = Array.from(panel.querySelectorAll('[data-beacon-lifecycle]'));
+			var editor = panel.closest('#asrBridgeEditorDialog');
+			var footerRemove = editor && editor.querySelector('[data-modal-delete]');
+			if(footerRemove) buttons.push(footerRemove);
 			buttons.forEach(function(b) { b.disabled = true; });
 			async function call(operation, extra) {
 				var values = new URLSearchParams(Object.assign({asrAction:'beacon-lifecycle', beaconOperation:operation, settingsSaveCsrf:form.querySelector('input[name="settingsSaveCsrf"]').value}, extra || {}));

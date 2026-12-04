@@ -499,12 +499,18 @@ def runtime_readiness(root: Path, main_node: str, *, now: float | None = None) -
 
 def lifecycle_plan(root: Path) -> dict[str, Any]:
     """Only manage an explicitly enrolled installation; never claim external files."""
-    record_path = planner.path(root, STATE, required=True)
+    cfg = json.loads(planner.path(root, planner.CONFIG, required=True).read_text())
+    cards = [b for b in cfg.get("bridges", []) if isinstance(b, dict) and (b.get("id") == "beacon" or b.get("mode") == "beacon")]
+    record_path = planner.path(root, STATE)
+    if not record_path.exists():
+        if not cards:
+            raise InstallError("Beacon is no longer enrolled in ASR. Refresh Settings before making changes.")
+        raise InstallError("Beacon ownership record is missing. No changes made; ask an administrator to review the installation.")
     record = json.loads(record_path.read_text())
     if record.get("schema") != 1 or record.get("bridgeType") != "beacon" or record.get("bridgeId") != "beacon":
         raise InstallError("Invalid Beacon ownership record.")
-    cfg = json.loads(planner.path(root, planner.CONFIG, required=True).read_text())
-    cards = [b for b in cfg.get("bridges", []) if isinstance(b, dict) and b.get("id") == "beacon" and b.get("mode") == "beacon"]
+    if any(b.get("id") != "beacon" or b.get("mode") != "beacon" for b in cards):
+        raise InstallError("Beacon ownership does not match configured card.")
     if len(cards) != 1 or str(cards[0].get("node")) != str(record.get("bridgeNode")):
         raise InstallError("Beacon ownership does not match configured card.")
     plan = planner.plan(root, {"bridgeNode": record["bridgeNode"], "title": cards[0].get("title", "Beacon")})
