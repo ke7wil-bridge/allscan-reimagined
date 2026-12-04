@@ -217,8 +217,10 @@ def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any]) -> di
     """Resume the approved QA install using the vendor's native Asterisk command."""
     if not qa_enabled(root, plan["mainNode"]) or not plan.get("vendorActivationPending"):
         raise InstallError("Beacon vendor activation is not qualified.")
-    if request.get("allowRestart") is not True or request.get("linkKey"):
-        raise InstallError("Approve the Asterisk restart; no link key is required for activation.")
+    if request.get("allowRestart") is not True:
+        raise InstallError("Approve the Asterisk restart before activation.")
+    if request.get("linkKey"):
+        raise InstallError("Activation must not submit a link key. Refresh Settings and check setup again.")
     assert_no_direct_links(plan["mainNode"])
     facts = runtime_readiness(root, plan["mainNode"])
     if not all(facts[name] for name in ("versionSupported", "connected", "panelAsr", "configPrivate")):

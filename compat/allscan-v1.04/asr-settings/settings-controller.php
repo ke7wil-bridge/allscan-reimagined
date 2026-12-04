@@ -4480,6 +4480,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			values.set(key, ['setupZelloPassword','setupZelloPrivateKey'].indexOf(key) !== -1 ? rawValue : rawValue.trim());
 		});
 		if(action === 'beacon-install') {
+			if(beaconPreview && beaconPreview.vendorActivationPending) values.delete('setupBeaconLinkKey');
 			values.set('setupBeaconRestartApproved', beaconRestartApproved ? '1' : '0');
 			values.set('setupBeaconDownloadApproved', beaconDownloadApproved ? '1' : '0');
 			if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
@@ -4605,6 +4606,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				beaconDownloadApproved = window.confirm('Download the external Beacon runtime from QSO One? Proceed only if authorized to install it.');
 				if(!beaconDownloadApproved) return;
 			}
+			if(beaconPreview.vendorActivationPending && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 			if(beaconPreview.asteriskRestartRequired) {
 				beaconRestartApproved = window.confirm('Restart Asterisk now? This temporarily disconnects existing AllStar links and bridges.');
 				if(!beaconRestartApproved) return;
