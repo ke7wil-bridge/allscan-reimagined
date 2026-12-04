@@ -1,0 +1,77 @@
+# Beacon upstream installation contract (#432)
+
+Audit date: 2026-12-04. Baseline: main ab9fb01; also reviewed the open #418
+backup/provisioning branch. This is an implementation plan, not release evidence.
+
+## Confirmed upstream behavior
+
+Reviewed the current QSO One dashboard and linking guides and fetched the
+original installer over HTTPS without executing it.
+
+- https://qso1.net/guides/beacon-dashboards: panel installs and updates must
+  fetch the official installer fresh; pass the operator's own key followed
+  by `-panel asr`. Minimum runtime 1.1.8. The vendor persists its own
+  panel attribution; ASR must not retain the key.
+- https://tiles.qso1.net/beacon-link/install.sh: selects architecture,
+  downloads the runtime and SHA256SUMS and checks the digest, then invokes
+  the vendor install command with the key and remaining arguments. No
+  separate signature verification is documented in the inspected script.
+- https://qso1.net/guides/beacon-linking: native AllStar setup documents
+  the installer, a separate vendor Asterisk apply step and an explicitly
+  timed Asterisk restart. It describes private node 1977 and automatically
+  selected audio ports. Do not assume current ASR fixed endpoints are
+  accepted by the new installer.
+- The dashboard guide documents the runtime.version field in local status,
+  a local root-only control socket, and an optional read-only HTTP feed.
+
+## Audit findings
+
+- scripts/asr-bridge-setup-beacon-install.py: fresh install directly fetches
+  an ELF and constructs vendor config and unit; update replaces the ELF.
+  Both must be replaced with the official installer flow.
+- The current planner assumes a selected private node (default 1006),
+  fixed USRP ports 34001/32001 and an exact vendor-marked rpt.conf block.
+  New upstream allocation behavior must be reconciled with endpoint guards
+  and existing installed/adopted nodes; do not rewrite vendor artifacts.
+- Lifecycle uninstall currently snapshots the entire vendor configuration
+  in ASR backups. Existing backups must be inventoried safely without
+  reading keys into output. No automatic deletion of recovery material
+  without an approved migration/retention policy.
+- PR #418 native-install-journal allows the vendor config as a managed
+  output and can persist its contents. Exclude secret-bearing vendor
+  config from ASR durable snapshots/journals/exports. Requalify recovery
+  and require a fresh authorized key for backup-driven fresh installation.
+- Update UI does not request a fresh key. Fresh install uses a password
+  field, but failure, retry, cancellation, request logging, cache and
+  browser persistence require explicit secret-leak testing.
+- No tracked vendor binary filename found on main by filename audit;
+  release artifact inventory still required. Adopted runtime must not be
+  claimed or overwritten by ASR.
+- Baseline fixture tests asr-beacon-install-self-test.py and
+  asr-beacon-setup-self-test.py pass; they test the old implementation
+  and do not demonstrate compliance.
+
+## Design gates
+
+1. Confirm the vendor-supported way to preview/choose or preserve the
+   existing ASR private node and USRP endpoints, and the supported removal
+   and rollback procedure that does not restore stale Asterisk files over
+   other bridges. Confirm update side effects and service restart behavior.
+2. Confirm whether the installer has a non-argv secret input option and
+   how to avoid process/audit log exposure. The documented argv interface
+   is transient but inherently visible to sufficiently privileged process
+   inspection; never pass a key through a shell command string or sudo
+   command audit. Invoke from the authorized root helper, with controlled
+   environment and generic errors; do not expose installer output.
+3. Design ASR-only rollback state plus vendor-owned recovery, without
+   making durable ASR copies of the key or runtime. If an interrupted
+   vendor operation cannot be safely recovered, refuse further changes
+   and request operator/vendor recovery rather than claim exact rollback.
+4. Wire fresh install/update and restore to the same upstream path.
+   Verify fresh vendor version >= 1.1.8, attribution, local endpoint
+   inventory, authorized controls and live transport. Test denial,
+   repeated update, collision, failure, abrupt interruption, synthetic
+   secret leakage and actual bidirectional audio on isolated QA.
+5. Coordinate #418 before merging its Beacon provisioning or qualifying a
+   release. No production installation, update, restart or real key use
+   in this audit.
