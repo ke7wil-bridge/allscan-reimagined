@@ -301,3 +301,21 @@ with tempfile.TemporaryDirectory() as tmp:
     for logical,data in originals.items():
         assert p.path(root,logical).read_bytes()==data
 print("Beacon first-stage QA guard, isolation, consent, nonroot config rejection and pending marker PASS")
+
+# Real ASL3 link-table shape observed on 641893, with synthetic identifiers.
+link_plan = {"mainNode":"123456","bridgeNode":1977}
+head = "NODE PEER RECONNECTS DIRECTION CONNECT TIME CONNECT STATE\n---- ---- ---------- --------- ------------ -------------\n"
+own = "1977 127.0.0.1 0 OUT 00:01:00:123 ESTABLISHED\n"
+m.validate_update_links(link_plan, head + own)
+for links in (head, head+own+"12345 192.0.2.1 0 IN 00:00:03:123 ESTABLISHED\n",
+              head+own.replace("ESTABLISHED","CONNECTING"), head+own.replace("127.0.0.1","192.0.2.2"), "unrecognized"):
+    reject(lambda: m.validate_update_links(link_plan, links))
+idle = {"bridge":{"held":False,"paused":False},"transmission":{"active":False}}
+m.validate_update_idle(idle, {"connected":True})
+for bad in ({"bridge":{"held":True,"paused":False},"transmission":{"active":False}},
+            {"bridge":{"held":False,"paused":True},"transmission":{"active":False}},
+            {"bridge":{"held":False,"paused":False},"transmission":{"active":True}},
+            {"bridge":{"held":False,"paused":False},"transmission":{}}):
+    reject(lambda:m.validate_update_idle(bad,{"connected":True}))
+reject(lambda:m.validate_update_idle(idle,{"connected":False}))
+print("Beacon QA update: direct link isolation and idle-state gates PASS")

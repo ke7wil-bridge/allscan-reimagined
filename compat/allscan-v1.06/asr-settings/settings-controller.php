@@ -4802,14 +4802,14 @@ if($asrTimerSelected !== '') {
                         (plan.runtimeChangesBlocked ? '\nRuntime changes are not yet qualified.' : '');
                     return;
                 }
-                if(plan.runtimeChangesBlocked && (button.dataset.beaconLifecycle === 'update' || plan.runtimeOwned)) {
+                if(plan.recoveryReviewRequired || (button.dataset.beaconLifecycle === 'update' ? !plan.updateAvailable : (plan.runtimeOwned && !plan.uninstallAvailable))) {
                     throw new Error('Beacon runtime changes are not yet qualified. Existing connections are unchanged.');
                 }
 				var op = button.dataset.beaconLifecycle === 'update' ? 'update' : (plan.runtimeOwned ? 'uninstall' : 'detach');
 				if(op === 'update' && !plan.updateAvailable) throw new Error('Update this externally installed runtime using its vendor installer.');
 				var keyField = panel.querySelector('[data-beacon-update-key]');
 				if(op === 'update' && (!keyField || !keyField.value.trim())) { if(keyField) keyField.focus(); throw new Error('Enter your authorized Beacon key or official install command before updating.'); }
-				var message = op === 'update' ? 'Run the official QSO One installer to update Beacon? Beacon may briefly disconnect.' : op === 'uninstall' ? 'Remove the ASR-owned Beacon runtime and restart Asterisk? Existing connections will temporarily disconnect. A protected backup is retained.' : 'Remove only the ASR card? The external Beacon runtime and Asterisk transport will remain active.';
+				var message = op === 'update' ? 'Run the official QSO One installer to update Beacon? Ensure the room is idle and disconnect other AllStar links first. Beacon may briefly disconnect.' : op === 'uninstall' ? 'Remove the ASR-owned Beacon runtime and restart Asterisk? Existing connections will temporarily disconnect. A protected backup is retained.' : 'Remove only the ASR card? The external Beacon runtime and Asterisk transport will remain active.';
 				if(!window.confirm(message)) { output.textContent = 'Cancelled.'; return; }
 				var fields = {setupPlanDigest:plan.digest, setupBeaconRestartApproved:op === 'uninstall' ? '1':'0', setupBeaconDownloadApproved:op === 'update' ? '1':'0'};
 				if(op === 'update') { fields.setupBeaconLinkKey = keyField.value; keyField.value = ''; }

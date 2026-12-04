@@ -60,6 +60,7 @@ window.__decline = "";
 window.__beaconSuccess = false;
 window.__beaconTwoStage = false;
 window.__beaconVendorInstalled = false;
+window.__beaconUpdateAllowed = false;
 window.__dmrSuccess = false;
 window.alert = function() {};
 window.confirm = function(message) { window.__confirmations.push(message); return !window.__decline || !message.includes(window.__decline); };
@@ -72,7 +73,7 @@ window.fetch = function(url, options) {
     : action === 'beacon-install'
       ? (window.__beaconTwoStage&&!window.__beaconVendorInstalled ? (window.__beaconVendorInstalled=true,{ok:true,result:{vendorStageOnly:true}}) : window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
     : action === 'beacon-lifecycle'
-      ? {ok:true,result:{digest:'c'.repeat(64),runtimeOwned:false,runtimeChangesBlocked:true,runtimeReadiness:{version:'1.1.6',versionSupported:false,connected:true,panelAsr:false,configPrivate:true}}}
+      ? (body.get('beaconOperation')==='update' ? {ok:true,result:{message:'Beacon update verified.'}} : {ok:true,result:{digest:'c'.repeat(64),runtimeOwned:false,updateAvailable:window.__beaconUpdateAllowed,uninstallAvailable:false,runtimeChangesBlocked:!window.__beaconUpdateAllowed,runtimeReadiness:{version:'1.1.6',versionSupported:false,connected:true,panelAsr:false,configPrivate:true}}})
     : action === 'dmr-plan'
     ? {ok:true, result:{digest:'a'.repeat(64), bridgeNode:1001, dmrNetworkId:'320516101', ports:{usrp_rx:37920, usrp_tx:37921, dmr:37923, tgif_local:37929, tgif_mmdvm:37930}}}
     : action === 'dmr-install'
@@ -108,6 +109,20 @@ ${controller}
       await settle();
       check(lifecycleOutput.textContent.includes('not yet qualified'), 'Unqualified update was not blocked.');
       check(window.__requests.filter(function(item) {return item.action === 'beacon-lifecycle';}).every(function(item) {return new URLSearchParams(item.body).get('beaconOperation') === 'preview';}), 'Unqualified update dispatched.');
+
+      window.__beaconUpdateAllowed = true;
+      window.__decline = 'Run the official';
+      update.click();
+      await settle();
+      check(window.__requests.filter(function(r){return r.action==='beacon-lifecycle' && new URLSearchParams(r.body).get('beaconOperation')==='update';}).length===0,'Update proceeded despite denial.');
+      window.__decline = '';
+      update.click();
+      await settle();
+      var updateRequest = window.__requests.find(function(r){return r.action==='beacon-lifecycle' && new URLSearchParams(r.body).get('beaconOperation')==='update';});
+      check(!!updateRequest,'Approved update was not submitted.');
+      var updateBody = new URLSearchParams(updateRequest.body);
+      check(updateBody.get('setupBeaconLinkKey')==='synthetic-update-fixture' && updateBody.get('setupBeaconDownloadApproved')==='1' && updateBody.get('setupBeaconRestartApproved')==='0' && updateBody.get('setupPlanDigest')==='c'.repeat(64),'Update approval or request payload wrong.');
+      check(updateKey.value==='' && lifecycleOutput.textContent.includes('update verified'),'Update result or credential clearing incorrect.');
 
       beaconKey.value = 'synthetic-browser-fixture';
       preview.click();
