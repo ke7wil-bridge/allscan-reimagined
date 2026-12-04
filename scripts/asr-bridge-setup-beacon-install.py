@@ -681,6 +681,26 @@ def verify_removed_transport(plan: dict[str, Any], *, attempts=30, sleep=time.sl
     raise InstallError("Asterisk removal verification timed out.")
 
 
+def validate_remove_idle(plan: dict[str, Any], status: dict[str, Any], facts: dict[str, Any]) -> None:
+    """Removal need not reconnect an intentionally disconnected room."""
+    bridge = status.get("bridge", {})
+    if (not facts.get("statusFresh") or status.get("runtime", {}).get("running") is not True
+            or str(bridge.get("target")) != str(plan["mainNode"])
+            or status.get("transmission", {}).get("active") is not False
+            or not ((facts.get("connected") and bridge.get("held") is False and bridge.get("paused") is False)
+                    or (bridge.get("connected") is False and bridge.get("held") is True and bridge.get("paused") is False))):
+        raise InstallError("Beacon must be idle with a verified connection or intentional disconnect before removal.")
+
+
+def assert_remove_idle(plan: dict[str, Any]) -> None:
+    try:
+        validate_update_links(plan, run("/usr/sbin/asterisk", "-rx", f"rpt lstats {plan['mainNode']}"))
+    except InstallError:
+        raise InstallError("Disconnect other AllStar and bridge links before Beacon removal; leave the local Beacon transport connected.") from None
+    status = json.loads(planner.path(Path("/"), "/run/beacon-link/status.json", required=True).read_text())
+    validate_remove_idle(plan, status, runtime_readiness(Path("/"), plan["mainNode"]))
+
+
 def official_remove(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     if root != Path("/") or os.geteuid() != 0:
         raise InstallError("Beacon removal is limited to native QA hosts.")
@@ -689,11 +709,11 @@ def official_remove(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         raise InstallError("Beacon removal is not qualified or preview is stale.")
     if request.get("allowRestart") is not True:
         raise InstallError("Approve Asterisk restart before Beacon removal.")
-    assert_update_idle(plan)
+    assert_remove_idle(plan)
     before = removal_preflight(root, plan)
     # Refuse changes to included files as well as top-level routing.
     included = planner.plan(root, {"bridgeNode":plan["bridgeNode"],"title":plan["title"]})["hostState"]
-    assert_update_idle(plan)
+    assert_remove_idle(plan)
     marker = planner.path(root, REMOVE_PENDING)
     runtime = planner.path(root, planner.RUNTIME, required=True)
     runtime_digest = hashlib.sha256(runtime.read_bytes()).hexdigest()

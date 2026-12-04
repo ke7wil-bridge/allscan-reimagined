@@ -349,3 +349,12 @@ with patch.object(m,"run",side_effect=["", "Node\n----\n123456\n1977\n", "Node\n
 with patch.object(m,"run",return_value="Node\n----\n"), patch.object(m,"is_service",return_value=True):
     reject(lambda:m.verify_removed_transport(plan,attempts=2,sleep=lambda _:None))
 print("Beacon removal: delayed Asterisk readiness and missing main node gates PASS")
+
+# Removing an intentionally disconnected Beacon must not require rejoining the room.
+held = {"runtime":{"running":True},"bridge":{"target":"123456","connected":False,"held":True,"paused":False},"transmission":{"active":False}}
+m.validate_remove_idle(plan,held,{"statusFresh":True,"connected":False})
+reject(lambda:m.validate_update_idle(held,{"connected":False}))
+reject(lambda:m.validate_remove_idle(plan,held,{"statusFresh":False,"connected":False}))
+reject(lambda:m.validate_remove_idle(plan,dict(held,transmission={"active":True}),{"statusFresh":True,"connected":False}))
+reject(lambda:m.validate_remove_idle(plan,dict(held,bridge=dict(held["bridge"],held=False)),{"statusFresh":True,"connected":False}))
+print("Beacon removal: intentional disconnect allowed, active/stale/unverified state refused PASS")
