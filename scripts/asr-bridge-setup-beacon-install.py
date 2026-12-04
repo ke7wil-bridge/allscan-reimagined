@@ -208,6 +208,7 @@ def qa_vendor_stage(root: Path, plan: dict[str, Any], request: dict[str, Any], *
         if [line.partition("=")[2].strip() for line in config.read_text().splitlines()
                 if line.startswith("panel=")] != ["asr"]:
             raise InstallError("Vendor panel attribution not confirmed.")
+        planner.vendor_transport(root, plan["bridgeNode"])
         for logical, prior in plan["hostState"].items():
             if hashlib.sha256(planner.path(root, logical, required=True).read_bytes()).hexdigest() != prior:
                 raise InstallError("Installer changed ASR or Asterisk configuration unexpectedly.")
@@ -308,15 +309,9 @@ def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any], *, du
     facts = runtime_readiness(root, plan["mainNode"])
     if not all(facts[name] for name in ("versionSupported", "connected", "panelAsr", "configPrivate")):
         raise InstallError("Beacon runtime readiness not verified.")
-    # The current QA path deliberately accepts only the observed default
-    # endpoints; general vendor-selected endpoint support is not qualified.
-    conf = planner.path(root, planner.VENDOR_CONFIG, required=True)
-    rows = conf.read_text().splitlines()
-    expected = {"private": str(plan["bridgeNode"]), "usrp-listen": "127.0.0.1:34001", "usrp-peer": "127.0.0.1:32001"}
-    for name, value in expected.items():
-        if [line.partition("=")[2].strip() for line in rows if line.startswith(name+"=")] != [value]:
-            raise InstallError("Vendor transport differs from the validated QA plan.")
-    block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+    if planner.vendor_transport(root, plan["bridgeNode"]) != plan["ports"]:
+        raise InstallError("Vendor transport differs from the validated QA plan.")
+    block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
     proposed = run(planner.RUNTIME, "asterisk")
     if proposed.count(block) != 1:
         raise InstallError("Vendor Asterisk preview differs from the validated transport.")
@@ -447,7 +442,9 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
             raise InstallError("invalid Beacon executable")
         outputs.update({
             planner.RUNTIME: binary,
-            planner.VENDOR_CONFIG: (f"key={key}\napi=https://beacon-api.qso1.net\nprivate={plan['bridgeNode']}\nconnect=yes\n").encode(),
+            planner.VENDOR_CONFIG: (f"key={key}\napi=https://beacon-api.qso1.net\nprivate={plan['bridgeNode']}\n"
+                                    f"usrp-listen=127.0.0.1:{plan['ports']['usrp_rx']}\n"
+                                    f"usrp-peer=127.0.0.1:{plan['ports']['usrp_tx']}\nconnect=yes\n").encode(),
             planner.UNIT: UNIT,
         })
     elif request.get("linkKey"):
@@ -673,6 +670,8 @@ def lifecycle_plan(root: Path) -> dict[str, Any]:
     plan = planner.plan(root, {"bridgeNode": record["bridgeNode"], "title": cards[0].get("title", "Beacon")})
     if not plan["adoptExisting"] or not plan["runtimePresent"]:
         raise InstallError("Beacon installation differs from its enrolled configuration.")
+    if record.get("ports") != plan["ports"] or cards[0].get("setupPorts") != plan["ports"]:
+        raise InstallError("Beacon endpoint ownership differs from the vendor transport.")
     owned = record.get("vendorRuntimeOwned") is True
     # Fingerprint the executable and unit, never publish a credential-file hash.
     for logical in (planner.RUNTIME, planner.UNIT, STATE):
@@ -810,7 +809,7 @@ def verify_live_update(plan: dict[str, Any]) -> bool:
 def removal_preflight(root: Path, plan: dict[str, Any]) -> dict[str, bytes]:
     """Refuse stale upstream Asterisk backups rather than restoring unrelated routing."""
     rpt = planner.path(root, planner.RPT, required=True).read_text()
-    block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+    block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
     if rpt.count(block) != 1:
         raise InstallError("Beacon routing block is not exact.")
     expected = rpt.replace(block, "", 1).rstrip()
@@ -975,7 +974,7 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
         outputs[STATE] = None
         if operation == "uninstall":
             rpt = planner.path(root, planner.RPT, required=True).read_text()
-            block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+            block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
             if rpt.count(block) != 1:
                 raise InstallError("Beacon transport block changed; removal refused.")
             outputs[planner.RPT] = rpt.replace(block, "", 1).encode()

@@ -231,9 +231,18 @@ with tempfile.TemporaryDirectory() as tmp:
     record = root / m.STATE.lstrip("/")
     ownership = json.loads(record.read_text())
     ownership["vendorRuntimeOwned"] = False
+    selected={"usrp_rx":35111,"usrp_tx":35112}
+    ownership["ports"]=selected
     record.write_text(json.dumps(ownership))
     config = root / p.VENDOR_CONFIG.lstrip("/")
-    config.write_text(config.read_text() + "usrp-listen=32001\nusrp-peer=34001\n")
+    config.write_text(config.read_text().replace("127.0.0.1:34001","127.0.0.1:35111")
+                      .replace("127.0.0.1:32001","127.0.0.1:35112"))
+    rpt=p.path(root,p.RPT)
+    rpt.write_text(rpt.read_text().replace(p.block(1006,4574),p.block(1006,4574,selected)))
+    asr_config=p.path(root,p.CONFIG)
+    cards=json.loads(asr_config.read_text())
+    cards["bridges"][0]["setupPorts"]=selected
+    asr_config.write_text(json.dumps(cards))
     status = root / "run/beacon-link/status.json"
     status.parent.mkdir(parents=True)
     def ready(version):
@@ -266,16 +275,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(calls) == 2 and not m.lifecycle_plan(root)["uninstallAvailable"]
     def drift(received, node):
         update_vendor(received, node)
-        config.write_text(config.read_text().replace("usrp-peer=34001", "usrp-peer=34002"))
-    reject(lambda: apply(update_request(), vendor=drift))
+        config.write_text(config.read_text().replace("usrp-peer=127.0.0.1:35112", "usrp-peer=127.0.0.1:35113"))
+    drift_request=update_request()
+    reject(lambda: apply(drift_request, vendor=drift))
     assert marker.exists() and key.encode() not in marker.read_bytes()
     assert marker.stat().st_mode & 0o777 == 0o600
     count = len(calls)
-    reject(lambda: apply(update_request()))
+    reject(lambda: apply(drift_request))
     assert len(calls) == count
     # Only fixture cleanup: there is intentionally no unqualified live clear action.
     marker.unlink()
-    config.write_text(config.read_text().replace("usrp-peer=34002", "usrp-peer=34001"))
+    config.write_text(config.read_text().replace("usrp-peer=127.0.0.1:35113", "usrp-peer=127.0.0.1:35112"))
     reject(lambda: apply(update_request(), verifier=lambda plan: False))
     assert marker.exists()
     marker.unlink()
@@ -301,7 +311,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert node=="123456"
     def simulated_vendor(received,node):
         assert received==req["linkKey"] and node=="123456"
-        for logical,data in ((p.RUNTIME,b"fixture"),(p.VENDOR_CONFIG,b"panel=asr\n"),(p.UNIT,b"fixture")):
+        for logical,data in ((p.RUNTIME,b"fixture"),(p.VENDOR_CONFIG,b"private=1006\nusrp-listen=127.0.0.1:35111\nusrp-peer=127.0.0.1:35112\npanel=asr\n"),(p.UNIT,b"fixture")):
             path=p.path(root,logical)
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(data)

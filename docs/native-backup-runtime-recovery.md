@@ -20,7 +20,19 @@ Use this only on the affected isolated or explicitly authorized target, after th
 
 ## Qualification boundary
 
-Offline fixtures simulate abrupt interruption at file and ownership-record boundaries and test the service restoration adapter. They are not live SIGKILL, reboot, network, or service qualification. The Net journal now retains a forward-reconciliation phase through activation, and YSF catalog rendering belongs to the same file transaction. Offline tests cover precommit rollback, interrupted postcommit resume, selected-mode preservation, service readiness, and conflicts. An additional separate-process fixture suite exercises 30 prepare/partial-write/rollback-resume cases across the six installers and 10 first-mode/inactive Net forward-completion cases. These fixtures deliberately exit at transaction boundaries; they are not live SIGKILL or reboot qualification. Both suites and the four-mode runtime cache integrity tests are included in the release build gate. Live acceptance of that path remains required. Live credential-dependent Standard/Net DMR, Beacon and Zello backup-driven provisioning, and isolated hard-process tests remain release gates. No earlier audio evidence is discarded unless runtime/media configuration changes.
+Offline fixtures simulate abrupt interruption at file and ownership-record boundaries and test the service restoration adapter. They are not live SIGKILL, reboot, network, or service qualification. The Net journal now retains a forward-reconciliation phase through activation, and YSF catalog rendering belongs to the same file transaction. Offline tests cover precommit rollback, interrupted postcommit resume, selected-mode preservation, service readiness, and conflicts. An additional separate-process fixture suite exercises 30 prepare/partial-write/rollback-resume cases across the six installers and 10 first-mode/inactive Net forward-completion cases. These fixtures deliberately exit at transaction boundaries; they are not live SIGKILL or reboot qualification. Both suites and the four-mode runtime cache integrity tests are included in the release build gate. Live acceptance of that path remains required. Live credential-dependent Standard/Net DMR, Beacon and Zello backup-driven provisioning remain release gates. No earlier audio evidence is discarded unless runtime/media configuration changes.
+
+On 2026-12-04, the integrated `265ff04` package passed actual isolated
+hard-process recovery for credential-free Unified Net YSF and Standard P25.
+The Net process was sent `SIGKILL` after its ASR configuration write; recovery
+verified exact rollback while the selected P25 Net backend remained active.
+The Standard process was sent `SIGKILL` after all four service intents and an
+Asterisk mutation were durably recorded; recovery restored config.json,
+rpt.conf and modules.conf byte-for-byte, removed the partial runtime and left
+the existing services healthy. The same target also completed backup-driven
+inactive Unified Net NXDN provisioning without changing the selected P25 mode
+or shared radio files. This evidence does not qualify DMR, Beacon, Zello,
+external audio, or the browser workflow.
 
 Do not merge #418 until these gates, exact-head owner approval, and the full release gate pass.
 
@@ -36,7 +48,9 @@ locally verified Beacon 1.1.8+ runtime with ASR attribution and unchanged
 radio transport. Do not supply a replacement key for adoption.
 
 Fresh backup-driven installation is restricted to the existing node-specific
-QA authorization and default private node 1977/USRP endpoints. The first
+QA authorization and default private node 1977. The official installer selects
+the USRP endpoints; the activation preview binds and collision-checks the
+observed protected vendor settings. The first
 encrypted preview reports `beaconStage: vendor`; provide a fresh authorized
 key locally and explicit vendor download consent, without restart approval.
 Apply returns `installed: false`, `activationRequired: true` and does not

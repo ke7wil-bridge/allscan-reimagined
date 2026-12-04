@@ -58,10 +58,11 @@ def path(root: Path, logical: str, *, required: bool = False) -> Path:
     return result
 
 
-def block(node: int, port: int) -> str:
+def block(node: int, port: int, ports: dict[str, int] | None = None) -> str:
+    ports = PORTS if ports is None else ports
     return f"""{BEGIN}
 [{node}](node-main)
-rxchannel = USRP/127.0.0.1:34001:32001
+rxchannel = USRP/127.0.0.1:{ports['usrp_rx']}:{ports['usrp_tx']}
 duplex = 0
 hangtime = 0
 althangtime = 0
@@ -194,14 +195,40 @@ def qa_enabled(root: Path, main_node: str) -> bool:
         return False
 
 
-def receiver_owned(pid: str, sockets: str) -> bool:
+def vendor_transport(root: Path, node: int) -> dict[str, int]:
+    """Read only the vendor-selected local transport, never its link key."""
+    config = path(root, VENDOR_CONFIG, required=True)
+    info = config.stat()
+    if (root == Path("/") and info.st_uid != 0) or stat.S_IMODE(info.st_mode) & 0o077 or info.st_size > 65536:
+        raise PlanError("Beacon vendor configuration is not private")
+    values: dict[str, list[str]] = {name: [] for name in ("private", "usrp-listen", "usrp-peer")}
+    for raw in config.read_text().splitlines():
+        name, separator, value = raw.partition("=")
+        if separator and name in values:
+            values[name].append(value.strip())
+    if values["private"] != [str(node)]:
+        raise PlanError("runtime private node differs; explicit migration required")
+    ports = {}
+    for name, key in (("usrp-listen", "usrp_rx"), ("usrp-peer", "usrp_tx")):
+        if len(values[name]) != 1:
+            raise PlanError("Beacon vendor transport is ambiguous")
+        match = re.fullmatch(r"127\.0\.0\.1:([0-9]{1,5})", values[name][0])
+        if not match or not 1 <= int(match[1]) <= 65535:
+            raise PlanError("Beacon vendor transport is not a local USRP endpoint")
+        ports[key] = int(match[1])
+    if ports["usrp_rx"] == ports["usrp_tx"]:
+        raise PlanError("Beacon vendor transport endpoints overlap")
+    return ports
+
+
+def receiver_owned(pid: str, sockets: str, port: int = PORTS["usrp_rx"]) -> bool:
     receive = [line for line in sockets.splitlines() if len(line.split()) >= 5
-               and line.split()[0].startswith("udp") and line.split()[4].rsplit(":",1)[-1] == "34001"]
-    return (len(receive) == 1 and receive[0].split()[4] == "127.0.0.1:34001"
+               and line.split()[0].startswith("udp") and line.split()[4].rsplit(":",1)[-1] == str(port)]
+    return (len(receive) == 1 and receive[0].split()[4] == f"127.0.0.1:{port}"
             and re.findall(r"pid=(\d+)", receive[0]) == [pid])
 
 
-def wait_for_vendor_receiver(*, probe=None, sleep=time.sleep, attempts=20) -> None:
+def wait_for_vendor_receiver(port: int = PORTS["usrp_rx"], *, probe=None, sleep=time.sleep, attempts=20) -> None:
     """Allow the official installer service to bind its socket before activation.
     No foreign receiver is accepted; timeout leaves installation resumable.
     """
@@ -211,7 +238,7 @@ def wait_for_vendor_receiver(*, probe=None, sleep=time.sleep, attempts=20) -> No
         if not pid.isdecimal() or int(pid) <= 1 or Path("/proc",pid,"exe").resolve() != Path(RUNTIME):
             return False
         sockets = subprocess.run(["ss","-H","-lntup"],capture_output=True,text=True,timeout=5,check=True).stdout
-        return receiver_owned(pid, sockets)
+        return receiver_owned(pid, sockets, port)
     probe = probe or observe
     for attempt in range(attempts):
         try:
@@ -255,7 +282,12 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         raise PlanError("vendor node-main template unavailable; review host configuration")
     port = configured_iax_port(expanded_config(root, IAX, fingerprints))
     expanded_config(root, MODULES, fingerprints)
-    expected = block(node, port)
+    runtime_paths = {logical: path(root, logical) for logical in (RUNTIME, VENDOR_CONFIG, UNIT)}
+    installed = all(p.is_file() for p in runtime_paths.values())
+    if any(p.exists() for p in runtime_paths.values()) and not installed:
+        raise PlanError("partial vendor runtime; repair before provisioning")
+    ports = vendor_transport(root, node) if installed else dict(PORTS)
+    expected = block(node, port, ports)
     marker_count = rpt.count(BEGIN), rpt.count(END)
     existing = marker_count == (1, 1)
     if marker_count != (0, 0) and not existing:
@@ -271,24 +303,14 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         raise PlanError("existing Beacon card requires explicit migration")
     if any(isinstance(r, dict) and str(r.get("node")) == str(node) and r not in prior for r in cards):
         raise PlanError("private node belongs to another ASR bridge")
-    runtime_paths = {logical: path(root, logical) for logical in (RUNTIME, VENDOR_CONFIG, UNIT)}
-    installed = all(p.is_file() for p in runtime_paths.values())
-    if any(p.exists() for p in runtime_paths.values()) and not installed:
-        raise PlanError("partial vendor runtime; repair before provisioning")
     if existing and not installed:
         raise PlanError("existing Beacon block without complete runtime")
-    if installed:
-        # Only read non-secret settings; neither the file nor its hash is returned.
-        rows = runtime_paths[VENDOR_CONFIG].read_text().splitlines()
-        private = [r.split("=", 1)[1].strip() for r in rows if r.startswith("private=")]
-        if private != [str(node)]:
-            raise PlanError("runtime private node differs; explicit migration required")
     guard = load("beacon_endpoint_guard", "asr-bridge-endpoint-collisions.py")
     # For adoption, identify the exact pre-existing vendor block as this card.
     # The shared guard will otherwise correctly treat it as a foreign endpoint.
     guard_config = dict(config, bridges=[r for r in cards if r not in prior])
     if existing:
-        guard_config["bridges"].append({"id": "beacon", "mode": "beacon", "node": str(node), "setupPorts": PORTS})
+        guard_config["bridges"].append({"id": "beacon", "mode": "beacon", "node": str(node), "setupPorts": ports})
     # The vendor installer starts its own UDP receiver before the Asterisk
     # apply step. Attribute that single socket to the running vendor service;
     # never exempt the unallocated Asterisk receiver or foreign sockets.
@@ -297,21 +319,25 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     if root == Path("/") and installed and not existing and qa_enabled(root, main):
         activation_pending = pending_state == "vendor-installed"
         if activation_pending:
-            wait_for_vendor_receiver()
-            guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":34001}})
-    guard.check_candidate(root, guard_config, "beacon", "beacon", PORTS)
+            wait_for_vendor_receiver(ports["usrp_rx"])
+            guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":ports["usrp_rx"]}})
+    # Before the vendor stage the exact endpoints are not known. The official
+    # installer chooses free ports; bind and collision-check its actual result
+    # on the separate activation preview.
+    if installed:
+        guard.check_candidate(root, guard_config, "beacon", "beacon", ports)
     # Inspect both configured RX/TX endpoints independently of the shared
     # guard's own-owner exemption.
     for line in remainder.splitlines():
         match = guard.USRP_CHANNEL.search(line.split(";", 1)[0])
-        if match and ({int(match[2]), int(match[3])} & set(PORTS.values())):
+        if installed and match and ({int(match[2]), int(match[3])} & set(ports.values())):
             raise PlanError("Beacon USRP endpoint already configured")
     renderer = load("beacon_preview_usrp_renderer", "asr-bridge-setup-m17.py")
     modules = files[MODULES].read_text()
     module_change = renderer.ensure_usrp_module(modules).replace("ASR M17 bridge", "ASR managed bridge") != modules
     result = {"schema": 1, "bridgeType": "beacon", "bridgeId": "beacon",
               "mainNode": main, "bridgeNode": node, "title": title.strip(),
-              "iaxPort": port, "ports": dict(PORTS), "runtimePresent": installed,
+              "iaxPort": port, "ports": ports, "runtimePresent": installed,
               "adoptExisting": existing, "asteriskRestartRequired": not existing or module_change,
               "hostState": fingerprints}
     if root == Path("/") and not installed:
@@ -340,14 +366,14 @@ def integration_files(root: Path, preview: dict[str, Any]) -> dict[str, bytes]:
     card = dict(prior or {}, id="beacon", mode="beacon", node=str(current["bridgeNode"]),
                 title=current["title"], cardType="standard", backendMode="managed",
                 bridgePermission="self_owned", clientSource="auto",
-                fixedBridgeRecovery=False, allowTune=False, setupPorts=dict(PORTS))
+                fixedBridgeRecovery=False, allowTune=False, setupPorts=dict(current["ports"]))
     if prior is None:
         cards.append(card)
     else:
         cards[cards.index(prior)] = card
     rpt = path(root, RPT, required=True).read_text()
     if not current["adoptExisting"]:
-        rpt = rpt.rstrip() + "\n\n" + block(current["bridgeNode"], current["iaxPort"]) + "\n"
+        rpt = rpt.rstrip() + "\n\n" + block(current["bridgeNode"], current["iaxPort"], current["ports"]) + "\n"
     m17 = load("beacon_usrp_renderer", "asr-bridge-setup-m17.py")
     modules = path(root, MODULES, required=True).read_text()
     modules = m17.ensure_usrp_module(modules).replace("ASR M17 bridge", "ASR managed bridge")
