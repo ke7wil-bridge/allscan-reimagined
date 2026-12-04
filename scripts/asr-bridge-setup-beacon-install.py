@@ -364,12 +364,14 @@ def lifecycle_plan(root: Path) -> dict[str, Any]:
 def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = False,
               runtime_source: Callable[[], bytes] = fetch_runtime,
               fail_after: int | None = None) -> dict[str, Any]:
-    if set(request) - {"operation", "planDigest", "allowRestart", "vendorDownloadApproved"}:
+    if set(request) - {"operation", "planDigest", "allowRestart", "vendorDownloadApproved", "linkKey"}:
         raise InstallError("Unsupported Beacon lifecycle fields.")
     if (root == Path("/")) != manage_services or (manage_services and os.geteuid() != 0):
         raise InstallError("Live lifecycle requires the native root helper.")
     operation = request.get("operation")
     plan = lifecycle_plan(root)
+    if operation != "update" and "linkKey" in request:
+        raise InstallError("Beacon link key is accepted only for update.")
     if operation == "preview":
         return plan
     if operation not in ("update", "uninstall", "detach") or request.get("planDigest") != plan["digest"]:
@@ -382,6 +384,7 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
         raise InstallError("Asterisk restart requires explicit approval.")
     outputs: dict[str, bytes | None] = {}
     if operation == "update":
+        validate_link_key(request.get("linkKey"), plan["mainNode"])
         if request.get("vendorDownloadApproved") is not True:
             raise InstallError("Vendor download authorization is required.")
         binary = runtime_source()

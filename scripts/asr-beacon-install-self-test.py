@@ -75,7 +75,9 @@ with tempfile.TemporaryDirectory() as tmp:
     m.install(root,request(root),runtime_source=fake)
     preview=m.lifecycle(root,{"operation":"preview"})
     assert preview["runtimeOwned"] and preview["updateAvailable"]
-    update={"operation":"update","planDigest":preview["digest"],"vendorDownloadApproved":True}
+    update={"operation":"update","planDigest":preview["digest"],"vendorDownloadApproved":True,"linkKey":"QL1-123456-synthetic-test-only"}
+    reject(lambda:m.lifecycle(root,dict(update,linkKey=""),runtime_source=fake))
+    reject(lambda:m.lifecycle(root,{"operation":"preview","linkKey":update["linkKey"]}))
     newer=lambda:b"\x7fELF updated fixture"
     reject(lambda:m.lifecycle(root,dict(update,vendorDownloadApproved=False),runtime_source=newer))
     reject(lambda:m.lifecycle(root,update,runtime_source=newer,fail_after=1))
