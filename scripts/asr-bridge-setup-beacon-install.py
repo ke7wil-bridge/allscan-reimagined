@@ -678,14 +678,27 @@ def official_remove(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     included = planner.plan(root, {"bridgeNode":plan["bridgeNode"],"title":plan["title"]})["hostState"]
     assert_update_idle(plan)
     marker = planner.path(root, REMOVE_PENDING)
-    atomic(marker, b'{"schema":1,"operation":"remove","state":"pending"}\n', 0o600)
+    runtime = planner.path(root, planner.RUNTIME, required=True)
+    runtime_digest = hashlib.sha256(runtime.read_bytes()).hexdigest()
+    # Preserve only non-vendor fingerprints for interrupted-removal review.
+    atomic(marker, (json.dumps({"schema":1,"operation":"remove","state":"pending",
+        "expected":{k:hashlib.sha256(v).hexdigest() for k,v in before.items()},
+        "included":{k:v for k,v in included.items() if k != planner.RPT},
+        "runtimeDigest":runtime_digest},sort_keys=True)+"\n").encode(), 0o600)
     try:
         run(planner.RUNTIME, "remove")
-        for logical in VENDOR_PATHS:
+        for logical in (planner.VENDOR_CONFIG, planner.UNIT):
             if planner.path(root, logical).exists():
                 raise InstallError("Vendor removal incomplete.")
         if is_service("is-active", SERVICE):
             raise InstallError("Vendor service remains active.")
+        # Beacon 1.1.8 remove leaves its executable behind. Retire only the
+        # exact enrolled executable, never replace or modify its contents.
+        if runtime.exists():
+            st = runtime.stat()
+            if st.st_uid != 0 or st.st_mode & 0o022 or hashlib.sha256(runtime.read_bytes()).hexdigest() != runtime_digest:
+                raise InstallError("Remaining vendor executable differs from the enrolled runtime.")
+            runtime.unlink()
         for logical, expected in before.items():
             actual = planner.path(root, logical, required=True).read_bytes()
             if logical == planner.RPT:
