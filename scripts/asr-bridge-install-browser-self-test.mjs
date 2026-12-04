@@ -43,6 +43,12 @@ const html = `<!doctype html><html><body>
     <button type="button" data-bridge-setup-cancel>Cancel</button>
     <div data-bridge-setup-output hidden></div>
   </div>
+  <div class="asr-bridge-panel-body">
+    <input data-beacon-update-key type="password">
+    <button type="button" data-beacon-lifecycle="check">Check Beacon Status</button>
+    <button type="button" data-beacon-lifecycle="update">Update Beacon</button>
+    <p data-beacon-lifecycle-result role="status"></p>
+  </div>
 </form>
 <pre id="result">RUNNING</pre>
 <script>
@@ -62,6 +68,8 @@ window.fetch = function(url, options) {
     ? {ok:true, result:{digest:'b'.repeat(64), bridgeNode:1006, iaxPort:4569, runtimePresent:false, asteriskRestartRequired:true, ports:{usrp_rx:34001, usrp_tx:32001}}}
     : action === 'beacon-install'
       ? (window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
+    : action === 'beacon-lifecycle'
+      ? {ok:true,result:{digest:'c'.repeat(64),runtimeOwned:false,runtimeChangesBlocked:true,runtimeReadiness:{version:'1.1.6',versionSupported:false,connected:true,panelAsr:false,configPrivate:true}}}
     : action === 'dmr-plan'
     ? {ok:true, result:{digest:'a'.repeat(64), bridgeNode:1001, dmrNetworkId:'320516101', ports:{usrp_rx:37920, usrp_tx:37921, dmr:37923, tgif_local:37929, tgif_mmdvm:37930}}}
     : action === 'dmr-install'
@@ -84,6 +92,20 @@ ${controller}
     var output = document.querySelector('[data-bridge-setup-output]');
     if (${beacon}) {
       var beaconKey = document.querySelector('[data-bridge-setup-beacon-key]');
+      var updateKey = document.querySelector('[data-beacon-update-key]');
+      var checkStatus = document.querySelector('[data-beacon-lifecycle="check"]');
+      var update = document.querySelector('[data-beacon-lifecycle="update"]');
+      var lifecycleOutput = document.querySelector('[data-beacon-lifecycle-result]');
+      updateKey.value = 'synthetic-update-fixture';
+      checkStatus.click();
+      await settle();
+      check(lifecycleOutput.textContent.includes('1.1.6') && lifecycleOutput.textContent.includes('1.1.8') && lifecycleOutput.textContent.includes('Adopted external runtime'), 'Readiness details missing.');
+      check(window.__requests.filter(function(item) {return item.action === 'beacon-lifecycle';}).every(function(item) {return !new URLSearchParams(item.body).has('setupBeaconLinkKey');}), 'Readiness preview leaked key.');
+      update.click();
+      await settle();
+      check(lifecycleOutput.textContent.includes('not yet qualified'), 'Unqualified update was not blocked.');
+      check(window.__requests.filter(function(item) {return item.action === 'beacon-lifecycle';}).every(function(item) {return new URLSearchParams(item.body).get('beaconOperation') === 'preview';}), 'Unqualified update dispatched.');
+
       beaconKey.value = 'synthetic-browser-fixture';
       preview.click();
       await settle();

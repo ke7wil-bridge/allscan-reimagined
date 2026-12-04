@@ -328,6 +328,41 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
         raise InstallError("Beacon installation failed; previous configuration restored") from exc
 
 
+def runtime_readiness(root: Path, main_node: str, *, now: float | None = None) -> dict[str, Any]:
+    """Only allowlisted, non-secret facts from the local vendor status/config."""
+    from datetime import datetime
+    result = {"version": None, "versionSupported": False, "statusFresh": False,
+              "connected": False, "panelAsr": False, "configPrivate": False}
+    try:
+        path = planner.path(root, "/run/beacon-link/status.json", required=True)
+        if path.stat().st_size > 2_000_000:
+            return result
+        status = json.loads(path.read_text())
+        version = status["runtime"]["version"]
+        if isinstance(version, str) and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version):
+            result["version"] = version
+            result["versionSupported"] = supported_runtime_version(version)
+        heartbeat = datetime.fromisoformat(status["heartbeat"].replace("Z", "+00:00")).timestamp()
+        fresh = status["schema"] == 1 and -2 <= (time.time() if now is None else now) - heartbeat <= 5
+        result["statusFresh"] = fresh
+        result["connected"] = bool(fresh and status["runtime"]["running"] is True
+                                   and status["bridge"]["connected"] is True
+                                   and str(status["bridge"]["target"]) == main_node)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, planner.PlanError):
+        pass
+    try:
+        config = planner.path(root, planner.VENDOR_CONFIG, required=True)
+        st = config.stat()
+        result["configPrivate"] = bool(st.st_mode & 0o077 == 0 and
+                                       (root != Path("/") or st.st_uid == 0))
+        if result["configPrivate"] and st.st_size <= 65536:
+            result["panelAsr"] = [line.partition("=")[2].strip() for line in config.read_text().splitlines()
+                                  if line.startswith("panel=")] == ["asr"]
+    except (OSError, ValueError, planner.PlanError):
+        pass
+    return result
+
+
 def lifecycle_plan(root: Path) -> dict[str, Any]:
     """Only manage an explicitly enrolled installation; never claim external files."""
     record_path = planner.path(root, STATE, required=True)
@@ -358,6 +393,11 @@ def lifecycle_plan(root: Path) -> dict[str, Any]:
     plan["digest"] = planner.digest(plan)
     # Only the digest and actionable facts leave this helper.
     plan.pop("hostState", None)
+    plan["runtimeReadiness"] = runtime_readiness(root, plan["mainNode"])
+    if root == Path("/"):
+        plan["updateAvailable"] = False
+        plan["uninstallAvailable"] = False
+        plan["runtimeChangesBlocked"] = True
     return plan
 
 

@@ -2000,10 +2000,11 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
         <?php endif; ?>
 		<?php if($mode === 'beacon'): ?>
 		<div class="asr-bridge-panel-section">
+			<button type="button" class="asr-action-button" data-beacon-lifecycle="check">Check Beacon Status</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>
 			<label><span>Beacon update key or official install command</span><input data-beacon-update-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>Required for updating. Copy a fresh authorized key or install command from QSO One.</small></label>
-			<p data-beacon-lifecycle-result role="status">Externally installed runtimes can be detached without deleting their files.</p>
+			<p data-beacon-lifecycle-result role="status" style="white-space:pre-line">Externally installed runtimes can be detached without deleting their files.</p>
 		</div>
 		<?php endif; ?>
 
@@ -4389,6 +4390,20 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			try {
 				output.textContent = 'Checking Beacon ownership…';
 				var plan = await call('preview');
+                if(button.dataset.beaconLifecycle === 'check') {
+                    var readiness = plan.runtimeReadiness || {};
+                    output.textContent = 'Beacon version: ' + (readiness.version || 'Unavailable') +
+                        '\nMinimum required: 1.1.8 (' + (readiness.versionSupported ? 'met' : 'not verified') + ')' +
+                        '\nConnection: ' + (readiness.connected ? 'Connected' : 'Not verified') +
+                        '\nASR panel attribution: ' + (readiness.panelAsr ? 'Confirmed' : 'Not confirmed') +
+                        '\nCredential file protection: ' + (readiness.configPrivate ? 'Private' : 'Not verified') +
+                        '\nOwnership: ' + (plan.runtimeOwned ? 'ASR-installed' : 'Adopted external runtime') +
+                        (plan.runtimeChangesBlocked ? '\nRuntime changes are not yet qualified.' : '');
+                    return;
+                }
+                if(plan.runtimeChangesBlocked && (button.dataset.beaconLifecycle === 'update' || plan.runtimeOwned)) {
+                    throw new Error('Beacon runtime changes are not yet qualified. Existing connections are unchanged.');
+                }
 				var op = button.dataset.beaconLifecycle === 'update' ? 'update' : (plan.runtimeOwned ? 'uninstall' : 'detach');
 				if(op === 'update' && !plan.updateAvailable) throw new Error('Update this externally installed runtime using its vendor installer.');
 				var keyField = panel.querySelector('[data-beacon-update-key]');

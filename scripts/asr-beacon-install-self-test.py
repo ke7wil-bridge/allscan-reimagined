@@ -162,3 +162,36 @@ for version in ("1.1.7", "1.0.99", "1.1.8-rc1", "01.1.8", "1.1", "", None):
     assert not m.supported_runtime_version(version)
 reject(m.fetch_runtime)
 print("Beacon official installer command, fresh fetch, failure redaction, minimum version, credential-free backup: PASS (mocked vendor)")
+
+# The browser readiness report contains only explicitly allowed facts.
+with tempfile.TemporaryDirectory() as tmp:
+    from datetime import datetime, timezone
+    root = Path(tmp)
+    init(root)
+    m.install(root, request(root), runtime_source=fake)
+    config = root / p.VENDOR_CONFIG.lstrip("/")
+    config.write_text(config.read_text() + "panel=asr\n")
+    status = root / "run/beacon-link/status.json"
+    status.parent.mkdir(parents=True)
+    timestamp = 1800000000
+    data = {"schema": 1, "heartbeat": datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
+            "runtime": {"version": "1.1.8", "running": True},
+            "bridge": {"target": "123456", "connected": True}, "ignored": key}
+    status.write_text(json.dumps(data))
+    facts = m.runtime_readiness(root, "123456", now=timestamp)
+    assert facts == {"version": "1.1.8", "versionSupported": True, "statusFresh": True,
+                     "connected": True, "panelAsr": True, "configPrivate": True}
+    assert key not in json.dumps(facts)
+    assert not m.runtime_readiness(root, "123456", now=timestamp+6)["connected"]
+    assert not m.runtime_readiness(root, "654321", now=timestamp)["connected"]
+    data["runtime"]["version"] = "1.1.6"
+    status.write_text(json.dumps(data))
+    assert not m.runtime_readiness(root, "123456", now=timestamp)["versionSupported"]
+    config.chmod(0o644)
+    facts = m.runtime_readiness(root, "123456", now=timestamp)
+    assert not facts["configPrivate"] and not facts["panelAsr"]
+    data["runtime"]["version"] = key
+    status.write_text(json.dumps(data))
+    assert m.runtime_readiness(root, "123456", now=timestamp)["version"] is None
+    assert key not in json.dumps(m.runtime_readiness(root, "123456", now=timestamp))
+print("Beacon readiness: minimum version, stale/wrong-node status, attribution, private file, redacted output PASS")

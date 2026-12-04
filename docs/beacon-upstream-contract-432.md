@@ -90,3 +90,19 @@ install path. Vendor-owned files are excluded from new ASR transaction backup
 manifests; this does not retroactively sanitize historical backups or #418.
 All five supported Settings controllers clear the key upon dispatch, even
 if installation fails. These are partial changes, not a release candidate.
+
+## MasterHub acceptance candidate
+
+Operator selected Netoholics MasterHub (674982) for later live acceptance.
+Read-only inspection: 1.1.6, active, connected, ASR bridge node 1006 with
+USRP 34001/32001, enrolled as adopted (not ASR-owned), vendor config mode
+0600, no panel field. Auditd inactive is not proof that command arguments
+cannot be logged by another mechanism. No key was read into tool output.
+
+The browser now offers Check Beacon Status on all supported Settings versions.
+It reports only version, minimum-version compliance, connection freshness,
+ASR panel attribution, credential file protection and ownership. Runtime
+changes remain visibly blocked until qualified. The eventual adopted-runtime
+update must use explicit operator consent without transferring ownership or
+enabling uninstall. First test this flow on an isolated fixture/VM and only
+then on MasterHub in an approved maintenance window. No production changes.
