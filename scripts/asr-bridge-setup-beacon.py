@@ -14,6 +14,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +154,36 @@ def qa_enabled(root: Path, main_node: str) -> bool:
         return False
 
 
+def receiver_owned(pid: str, sockets: str) -> bool:
+    receive = [line for line in sockets.splitlines() if len(line.split()) >= 5
+               and line.split()[0].startswith("udp") and line.split()[4].rsplit(":",1)[-1] == "34001"]
+    return (len(receive) == 1 and receive[0].split()[4] == "127.0.0.1:34001"
+            and re.findall(r"pid=(\d+)", receive[0]) == [pid])
+
+
+def wait_for_vendor_receiver(*, probe=None, sleep=time.sleep, attempts=20) -> None:
+    """Allow the official installer service to bind its socket before activation.
+    No foreign receiver is accepted; timeout leaves installation resumable.
+    """
+    def observe():
+        pid = subprocess.run(["systemctl","show","beacon-link.service","-p","MainPID","--value"],
+                             capture_output=True,text=True,timeout=5,check=True).stdout.strip()
+        if not pid.isdecimal() or int(pid) <= 1 or Path("/proc",pid,"exe").resolve() != Path(RUNTIME):
+            return False
+        sockets = subprocess.run(["ss","-H","-lntup"],capture_output=True,text=True,timeout=5,check=True).stdout
+        return receiver_owned(pid, sockets)
+    probe = probe or observe
+    for attempt in range(attempts):
+        try:
+            if probe():
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if attempt + 1 < attempts:
+            sleep(0.5)
+    raise PlanError("Beacon receiver socket ownership is not verified; wait for the runtime to become ready, then check setup again.")
+
+
 def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     if set(request) - {"bridgeNode", "title"}:
         raise PlanError("unsupported Beacon preview fields")
@@ -226,13 +257,7 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         pending = path(root, "/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json")
         activation_pending = pending.is_file() and json.loads(pending.read_text()) == {"schema":1,"operation":"install","state":"vendor-installed"}
         if activation_pending:
-            pid = subprocess.run(["systemctl","show","beacon-link.service","-p","MainPID","--value"],capture_output=True,text=True,timeout=5,check=True).stdout.strip()
-            if not pid.isdecimal() or int(pid) <= 1 or Path("/proc",pid,"exe").resolve() != Path(RUNTIME):
-                raise PlanError("Beacon receiver process ownership is not verified")
-            sockets = subprocess.run(["ss","-H","-lntup"],capture_output=True,text=True,timeout=5,check=True).stdout
-            receive = [line for line in sockets.splitlines() if len(line.split()) >= 5 and line.split()[0].startswith("udp") and line.split()[4].rsplit(":",1)[-1] == "34001"]
-            if len(receive) != 1 or receive[0].split()[4] != "127.0.0.1:34001" or re.findall(r"pid=(\d+)",receive[0]) != [pid]:
-                raise PlanError("Beacon receiver socket ownership is not verified")
+            wait_for_vendor_receiver()
             guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":34001}})
     guard.check_candidate(root, guard_config, "beacon", "beacon", PORTS)
     # Inspect both configured RX/TX endpoints independently of the shared
