@@ -235,10 +235,22 @@ function postedBridge(array $values, array $existing = [], string $mainNode = '1
 // Beacon credentials must never leave the browser during preview.
 $_POST = ['setupBeaconLinkKey' => 'synthetic-preview-secret', 'setupTitle' => 'Beacon Bridge'];
 $preview = asrSettingsBeaconSetupPayload(false, $error);
-check($error === '' && $preview['bridgeNode'] === '1006' && !isset($preview['linkKey']), 'Beacon preview leaked a credential or default node.');
+check($error === '' && $preview['bridgeNode'] === '1977' && !isset($preview['linkKey']), 'Beacon preview leaked a credential or default node.');
 $_POST = ['setupPlanDigest' => str_repeat('a', 64), 'setupBeaconLinkKey' => 'QL1-123456-synthetic-fixture', 'setupBeaconRestartApproved' => '1'];
 $apply = asrSettingsBeaconSetupPayload(true, $error);
 check($error === '' && $apply['allowRestart'] === true && $apply['vendorDownloadApproved'] === false, 'Beacon approval flags are not independent.');
+// Only the exact official AllStar installer command or a bare key is accepted.
+$fixtureKey = 'QL1-123456-synthetic-fixture';
+$official = 'curl -fsSL https://tiles.qso1.net/beacon-link/install.sh | sudo sh -s -- ' . $fixtureKey;
+foreach([$fixtureKey, $official, $official . ' -panel asr', str_replace('sudo sh', 'sh', $official)] as $input) {
+    check(asrSettingsBeaconLinkKey($input, $error) === $fixtureKey && $error === '', 'Valid Beacon input not normalized.');
+}
+foreach([$official . '; id', $official . ' && id', $official . "\nid", $official . ' -panel other', str_replace('tiles.qso1.net', 'example.org', $official), str_replace('sh -s', 'bash -s', $official), $official . ' dvswitch', $official . ' $(id)', ['invalid']] as $input) {
+    check(asrSettingsBeaconLinkKey($input, $error) === '' && $error !== '' && !str_contains($error, $fixtureKey), 'Unsafe Beacon input accepted or echoed.');
+}
+$_POST['setupBeaconLinkKey'] = $official;
+$apply = asrSettingsBeaconSetupPayload(true, $error);
+check($error === '' && $apply['linkKey'] === $fixtureKey, 'Pasted command was not reduced to the key.');
 $_POST['setupBridgeNode'] = '1999';
 asrSettingsBeaconSetupPayload(true, $error);
 check($error !== '', 'Beacon reserved node accepted.');

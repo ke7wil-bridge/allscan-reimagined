@@ -1018,6 +1018,12 @@ def main() -> int:
         return 0
     except (HelperError, OSError, ValueError, Exception) as exc:
         message = str(exc)
+        if 'args' in locals() and args.command in ("beacon-install", "beacon-lifecycle"):
+            # Never return a subprocess exception or vendor output containing argv.
+            secret = locals().get("payload", {}).get("linkKey")
+            if isinstance(secret, str) and secret:
+                message = message.replace(secret, "[redacted]")
+            message = re.sub(r"QL1-[A-Za-z0-9_-]+", "[redacted]", message)
         diagnostic: dict[str, Any] = {"stage": "privileged_helper_failure"}
         if 'args' in locals() and args.command == "dmr-install":
             lowered = message.lower()

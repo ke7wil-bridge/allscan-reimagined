@@ -11,7 +11,10 @@ import glob
 import importlib.util
 import json
 import re
+import stat
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -137,6 +140,50 @@ def configured_iax_port(text: str) -> int:
     return port
 
 
+QA_ENABLE = "/var/lib/allscan-reimagined/bridge-setup/beacon-vendor-qa.json"
+
+
+def qa_enabled(root: Path, main_node: str) -> bool:
+    try:
+        flag = path(root, QA_ENABLE, required=True)
+        st = flag.stat()
+        return (st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o600
+                and st.st_size <= 1024
+                and json.loads(flag.read_text()) == {"schema": 1, "node": main_node})
+    except (OSError, ValueError, PlanError):
+        return False
+
+
+def receiver_owned(pid: str, sockets: str) -> bool:
+    receive = [line for line in sockets.splitlines() if len(line.split()) >= 5
+               and line.split()[0].startswith("udp") and line.split()[4].rsplit(":",1)[-1] == "34001"]
+    return (len(receive) == 1 and receive[0].split()[4] == "127.0.0.1:34001"
+            and re.findall(r"pid=(\d+)", receive[0]) == [pid])
+
+
+def wait_for_vendor_receiver(*, probe=None, sleep=time.sleep, attempts=20) -> None:
+    """Allow the official installer service to bind its socket before activation.
+    No foreign receiver is accepted; timeout leaves installation resumable.
+    """
+    def observe():
+        pid = subprocess.run(["systemctl","show","beacon-link.service","-p","MainPID","--value"],
+                             capture_output=True,text=True,timeout=5,check=True).stdout.strip()
+        if not pid.isdecimal() or int(pid) <= 1 or Path("/proc",pid,"exe").resolve() != Path(RUNTIME):
+            return False
+        sockets = subprocess.run(["ss","-H","-lntup"],capture_output=True,text=True,timeout=5,check=True).stdout
+        return receiver_owned(pid, sockets)
+    probe = probe or observe
+    for attempt in range(attempts):
+        try:
+            if probe():
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if attempt + 1 < attempts:
+            sleep(0.5)
+    raise PlanError("Beacon receiver socket ownership is not verified; wait for the runtime to become ready, then check setup again.")
+
+
 def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     if set(request) - {"bridgeNode", "title"}:
         raise PlanError("unsupported Beacon preview fields")
@@ -202,6 +249,16 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     guard_config = dict(config, bridges=[r for r in cards if r not in prior])
     if existing:
         guard_config["bridges"].append({"id": "beacon", "mode": "beacon", "node": str(node), "setupPorts": PORTS})
+    # The vendor installer starts its own UDP receiver before the Asterisk
+    # apply step. Attribute that single socket to the running vendor service;
+    # never exempt the unallocated Asterisk receiver or foreign sockets.
+    activation_pending = False
+    if root == Path("/") and installed and not existing and qa_enabled(root, main):
+        pending = path(root, "/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json")
+        activation_pending = pending.is_file() and json.loads(pending.read_text()) == {"schema":1,"operation":"install","state":"vendor-installed"}
+        if activation_pending:
+            wait_for_vendor_receiver()
+            guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":34001}})
     guard.check_candidate(root, guard_config, "beacon", "beacon", PORTS)
     # Inspect both configured RX/TX endpoints independently of the shared
     # guard's own-owner exemption.
@@ -217,6 +274,15 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
               "iaxPort": port, "ports": dict(PORTS), "runtimePresent": installed,
               "adoptExisting": existing, "asteriskRestartRequired": not existing or module_change,
               "hostState": fingerprints}
+    if root == Path("/") and not installed:
+        result["vendorStageOnly"] = qa_enabled(root, main)
+        result["vendorStageBlocked"] = not result["vendorStageOnly"]
+        if result["vendorStageOnly"]:
+            if node != 1977:
+                raise PlanError("Use the vendor default private node 1977 for fresh Beacon QA installation.")
+            result["asteriskRestartRequired"] = False
+    if activation_pending:
+        result["vendorActivationPending"] = True
     result["digest"] = digest(result)
     return result
 

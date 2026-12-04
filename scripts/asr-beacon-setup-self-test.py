@@ -75,3 +75,19 @@ with tempfile.TemporaryDirectory() as tmp:
     write(root,m.VENDOR_CONFIG,"private=1977\n")
     reject(root,{})
 print("Beacon fresh/adopt preview, custom IAX, collisions, reserved node, stale plan, preserved config: PASS")
+
+# A startup delay must not bypass ownership checks or require reinstalling.
+socket = 'udp UNCONN 0 0 127.0.0.1:34001 0.0.0.0:* users:(("beacon-link",pid=123,fd=24))'
+assert m.receiver_owned("123",socket)
+assert not m.receiver_owned("456",socket)
+assert not m.receiver_owned("123",socket.replace("127.0.0.1","0.0.0.0"))
+assert not m.receiver_owned("123",socket+"\n"+socket)
+samples=iter([False,False,True])
+m.wait_for_vendor_receiver(probe=lambda:next(samples),sleep=lambda _:None,attempts=3)
+try:
+    m.wait_for_vendor_receiver(probe=lambda:False,sleep=lambda _:None,attempts=3)
+except m.PlanError:
+    pass
+else:
+    raise AssertionError("unverified receiver accepted")
+print("Beacon receiver startup delay and strict ownership checks: PASS")
