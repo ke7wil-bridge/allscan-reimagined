@@ -4895,6 +4895,7 @@ if($asrTimerSelected !== '') {
 				'\nLocal IAX port: ' + result.iaxPort +
 				'\nAsterisk restart: ' + (result.asteriskRestartRequired ? 'Required — interrupts connections' : 'Not required');
 			if(result.vendorStageOnly) details = 'QA stage 1: run the official installer only. No ASR card or Asterisk restart is planned. Vendor-selected transport will be inspected before activation.';
+			if(result.vendorActivationPending) details = 'QA stage 2: activate the vendor AllStar transport and add the ASR card. Leave the key field blank. Asterisk restart approval is required.';
 			if(result.vendorStageBlocked) details += '\nFresh vendor installation is not yet qualified on this node.';
 		} else if(mode === 'zello') {
 			var runtime = result.runtime || {};
@@ -4979,7 +4980,7 @@ if($asrTimerSelected !== '') {
                 setupOutput.textContent = result.message || 'Vendor installer completed; local transport setup is pending.';
                 setupPlanDigest = '';
                 if(setupInstall) setupInstall.disabled = true;
-                if(setupPreview) setupPreview.disabled = true;
+                if(setupPreview) setupPreview.disabled = false;
                 return;
             }
 			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
