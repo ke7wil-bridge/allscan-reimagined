@@ -4801,6 +4801,7 @@ if($asrTimerSelected !== '') {
 		if(action === 'beacon-install') {
 			values.set('setupBeaconRestartApproved', beaconRestartApproved ? '1' : '0');
 			values.set('setupBeaconDownloadApproved', beaconDownloadApproved ? '1' : '0');
+			if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 		}
 		if(currentSetupMode() === 'net_bridge') {
 			selectedNetModes(false).forEach(function(mode) { values.append('setupNetModes[]', mode); });

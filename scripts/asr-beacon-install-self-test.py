@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import tempfile
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -88,7 +89,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in range(1,7):
         reject(lambda:m.lifecycle(root,remove,fail_after=n))
         assert m.lifecycle_plan(root)["digest"]==preview["digest"]
-    assert m.lifecycle(root,remove)["ok"]
+    removed=m.lifecycle(root,remove)
+    assert removed["ok"]
+    for backup_file in (root/"var/lib/allscan-reimagined/bridge-setup/backups").rglob("*"):
+        if backup_file.is_file():
+            assert b"synthetic-test-only" not in backup_file.read_bytes(), backup_file.name
+            assert b"fixture only" not in backup_file.read_bytes(), backup_file.name
+            assert b"updated fixture" not in backup_file.read_bytes(), backup_file.name
     assert not (root/p.RUNTIME.lstrip("/")).exists()
     assert not (root/p.VENDOR_CONFIG.lstrip("/")).exists()
     assert not (root/m.STATE.lstrip("/")).exists()
@@ -108,3 +115,48 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (root/p.RUNTIME.lstrip("/")).exists()
     assert "1006" in (root/p.RPT.lstrip("/")).read_text()
 print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach PASS")
+
+# Exercise the real command construction without invoking curl, sh or a vendor
+# executable. The upstream script bytes must be passed unchanged every time.
+key = "QL1-123456-synthetic-test-only"
+script = b"#!/bin/sh\n# synthetic upstream installer\n"
+calls = []
+def runner(argv, **kwargs):
+    calls.append((argv, kwargs))
+    if argv[0] == "/usr/bin/curl":
+        return subprocess.CompletedProcess(argv, 0, stdout=script)
+    return subprocess.CompletedProcess(argv, 0)
+with patch.object(m.os, "geteuid", return_value=0):
+    m.vendor_install(key, "123456", runner=runner)
+    m.vendor_install(key, "123456", runner=runner)
+    assert len(calls) == 4 and calls[0] == calls[2] and calls[1] == calls[3]
+    assert calls[0][0][-1] == "https://tiles.qso1.net/beacon-link/install.sh"
+    assert key not in str(calls[0])
+    assert calls[1][0] == ["/bin/sh", "-s", "--", key, "-panel", "asr"]
+    assert calls[1][1]["input"] == script
+    assert calls[1][1]["stdout"] == calls[1][1]["stderr"] == subprocess.DEVNULL
+    assert set(calls[1][1]["env"]) == {"PATH", "HOME", "LANG", "LC_ALL"}
+    reject(lambda: m.vendor_install(key, "654321", runner=runner))
+    assert len(calls) == 4
+    def download_failure(argv, **kwargs):
+        assert argv[0] == "/usr/bin/curl"
+        return subprocess.CompletedProcess(argv, 1, stdout=script)
+    reject(lambda: m.vendor_install(key, "123456", runner=download_failure))
+    def exec_failure(argv, **kwargs):
+        if argv[0] == "/usr/bin/curl":
+            return subprocess.CompletedProcess(argv, 0, stdout=script)
+        raise subprocess.TimeoutExpired(argv, 180, output=key)
+    try:
+        m.vendor_install(key, "123456", runner=exec_failure)
+    except m.InstallError as exc:
+        assert key not in str(exc) and exc.__suppress_context__
+    else:
+        raise AssertionError("installer timeout was not rejected")
+with patch.object(m.os, "geteuid", return_value=1000):
+    reject(lambda: m.vendor_install(key, "123456", runner=runner))
+for version in ("1.1.8", "1.1.10", "1.2.0", "2.0.0"):
+    assert m.supported_runtime_version(version)
+for version in ("1.1.7", "1.0.99", "1.1.8-rc1", "01.1.8", "1.1", "", None):
+    assert not m.supported_runtime_version(version)
+reject(m.fetch_runtime)
+print("Beacon official installer command, fresh fetch, failure redaction, minimum version, credential-free backup: PASS (mocked vendor)")

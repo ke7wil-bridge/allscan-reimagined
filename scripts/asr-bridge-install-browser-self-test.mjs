@@ -116,6 +116,7 @@ ${controller}
       check(body.get('setupBeaconLinkKey') === 'synthetic-browser-fixture' && body.get('setupPlanDigest') === 'b'.repeat(64), 'Beacon install fields missing.');
       check(body.get('setupBeaconRestartApproved') === '1' && body.get('setupBeaconDownloadApproved') === '1', 'Beacon approvals missing.');
       check(output.getAttribute('role') === 'alert' && output.textContent.includes('simulated Beacon installation failure'), 'Beacon failure not displayed.');
+      check(beaconKey.value === '', 'Failed install retained key.');
       document.querySelector('[data-bridge-setup-cancel]').click();
       check(beaconKey.value === '', 'Beacon cancel did not clear key.');
       document.querySelector('[data-bridge-setup-panel]').hidden = false;

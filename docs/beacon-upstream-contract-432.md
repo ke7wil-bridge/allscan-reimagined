@@ -75,3 +75,18 @@ original installer over HTTPS without executing it.
 5. Coordinate #418 before merging its Beacon provisioning or qualifying a
    release. No production installation, update, restart or real key use
    in this audit.
+
+## First implementation slice
+
+The development branch now contains an official-installer invocation primitive
+and minimum-version predicate. Mocked tests verify a fresh HTTPS fetch for
+each invocation, unchanged script bytes, key followed by `-panel asr`, fixed
+environment, discarded vendor output, and sanitized timeout/failure results.
+The old binary downloader is disabled, and live fresh install, update and
+uninstall explicitly fail closed while the vendor endpoint and rollback
+contract remains unqualified. Existing adoption and detach are not disabled.
+The old binary/config-writing fixture transaction is not a supported live
+install path. Vendor-owned files are excluded from new ASR transaction backup
+manifests; this does not retroactively sanitize historical backups or #418.
+All five supported Settings controllers clear the key upon dispatch, even
+if installation fails. These are partial changes, not a release candidate.

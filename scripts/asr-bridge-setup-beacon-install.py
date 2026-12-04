@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import platform
 import re
 import stat
 import subprocess
@@ -49,39 +48,67 @@ class InstallError(RuntimeError):
     pass
 
 
+INSTALLER_URL = BASE + "install.sh"
+MIN_VERSION = (1, 1, 8)
+# Do not inherit BEACON_DOWNLOAD, BEACON_PANEL, shell startup hooks, proxy
+# overrides or user-controlled PATH from the panel process.
+INSTALLER_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+                 "LANG": "C", "LC_ALL": "C"}
+VENDOR_PATHS = frozenset((planner.RUNTIME, planner.VENDOR_CONFIG, planner.UNIT))
+
+
+def validate_link_key(key: object, main_node: str) -> str:
+    if not isinstance(key, str) or not re.fullmatch(
+            r"QL1-" + re.escape(main_node) + r"-[A-Za-z0-9_-]{12,128}", key):
+        raise InstallError("Enter an authorized Beacon link key for this node.")
+    return key
+
+
+def vendor_install(key: str, main_node: str, *, runner=subprocess.run) -> None:
+    """Fetch the unmodified official installer and run its documented argv contract.
+
+    This primitive is not a transaction or an endpoint allocation mechanism.
+    It must only be called after native provisioning qualification. Vendor argv
+    is transient but visible to privileged process/audit observers; the caller
+    must verify that the host does not persist command arguments or stdin.
+    """
+    key = validate_link_key(key, main_node)
+    if os.geteuid() != 0:
+        raise InstallError("Beacon vendor installation requires the native root helper.")
+    try:
+        fetched = runner(
+            ["/usr/bin/curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+             "--max-time", "60", "--max-filesize", "262144", INSTALLER_URL],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(INSTALLER_ENV), timeout=65, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise InstallError("Beacon installer download failed.") from None
+    if fetched.returncode != 0 or not isinstance(fetched.stdout, bytes) or not (
+            0 < len(fetched.stdout) <= 262144) or not fetched.stdout.startswith(b"#!"):
+        raise InstallError("Beacon installer download failed.")
+    try:
+        result = runner(["/bin/sh", "-s", "--", key, "-panel", "asr"],
+                        input=fetched.stdout, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, env=dict(INSTALLER_ENV),
+                        timeout=180, check=False)
+    except (OSError, subprocess.SubprocessError):
+        # Subprocess exceptions may include argv, including the key.
+        raise InstallError("Beacon installer failed; inspect vendor state locally.") from None
+    if result.returncode:
+        raise InstallError("Beacon installer failed; inspect vendor state locally.")
+
+
+def supported_runtime_version(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})", value)
+    return bool(match and tuple(map(int, match.groups())) >= MIN_VERSION)
+
+
 def fetch_runtime() -> bytes:
-    arch = {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "armv6", "armv6l": "armv6", "armv8l": "armv6", "amd64": "amd64", "arm64": "arm64"}.get(platform.machine())
-    if not arch:
-        raise InstallError("unsupported Beacon runtime architecture")
-    name = "beacon-link-" + arch
-
-    def fetch(filename: str, maximum: int) -> bytes:
-        url = BASE + filename
-        try:
-            # Use the same supported HTTPS client as the vendor installer.
-            # No redirect, no credentials, and a bounded temporary download.
-            with tempfile.TemporaryDirectory(prefix="asr-beacon-fetch-") as td:
-                target = Path(td) / "download"
-                result = subprocess.run(
-                    ["/usr/bin/curl", "-fsS", "--proto", "=https", "--max-time", "60",
-                     "--max-filesize", str(maximum), "-o", str(target), url],
-                    capture_output=True, timeout=65, check=False)
-                if result.returncode or not target.is_file() or target.stat().st_size > maximum:
-                    raise InstallError("Beacon vendor download failed")
-                data = target.read_bytes()
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise InstallError("Beacon vendor download failed") from exc
-        if not data or len(data) > maximum:
-            raise InstallError("invalid Beacon vendor download size")
-        return data
-
-    sums = fetch("SHA256SUMS", 65536).decode("ascii")
-    expected = [m.group(1) for line in sums.splitlines()
-                if (m := re.fullmatch(r"([a-fA-F0-9]{64})[ \t]+\*?" + re.escape(name), line))]
-    binary = fetch(name, 100 * 1024 * 1024)
-    if len(expected) != 1 or hashlib.sha256(binary).hexdigest() != expected[0].lower() or not binary.startswith(b"\x7fELF"):
-        raise InstallError("Beacon vendor checksum or executable validation failed")
-    return binary
+    # Only synthetic fixture injection may exercise the old transaction.
+    # No fallback may download the vendor binary directly.
+    raise InstallError("Direct Beacon runtime download is prohibited; use the official installer.")
 
 
 def atomic(path: Path, data: bytes, mode: int, owner: tuple[int, int] | None = None) -> None:
@@ -148,11 +175,11 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     outputs = planner.integration_files(root, plan)
     fresh = not plan["runtimePresent"]
     if fresh:
+        if manage_services:
+            raise InstallError("Beacon fresh installation is paused pending upstream installer qualification.")
         if request.get("vendorDownloadApproved") is not True:
             raise InstallError("vendor download authorization is required")
-        key = request.get("linkKey")
-        if not isinstance(key, str) or not re.fullmatch(r"QL1-" + re.escape(plan["mainNode"]) + r"-[A-Za-z0-9_-]{12,128}", key):
-            raise InstallError("enter the Beacon link key for this AllStar node")
+        key = validate_link_key(request.get("linkKey"), plan["mainNode"])
         binary = runtime_source()
         if not isinstance(binary, bytes) or not binary.startswith(b"\x7fELF"):
             raise InstallError("invalid Beacon executable")
@@ -197,6 +224,8 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     os.chmod(backup, 0o700)
     manifest = {}
     for i, (logical, original) in enumerate(before.items()):
+        if logical in VENDOR_PATHS:
+            continue
         if original is None:
             manifest[logical] = None
         else:
@@ -347,6 +376,8 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
         raise InstallError("Beacon lifecycle preview is stale or invalid.")
     if operation == "detach" and not plan["detachAvailable"] or operation != "detach" and not plan["runtimeOwned"]:
         raise InstallError("External Beacon runtime is not owned by ASR; detach its card instead.")
+    if manage_services and operation in ("update", "uninstall"):
+        raise InstallError("Beacon runtime changes are paused pending upstream installer qualification.")
     if operation == "uninstall" and request.get("allowRestart") is not True:
         raise InstallError("Asterisk restart requires explicit approval.")
     outputs: dict[str, bytes | None] = {}
@@ -388,6 +419,8 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
     backup.mkdir(parents=True, mode=0o700)
     manifest = {}
     for i, (logical, (data, mode, owner)) in enumerate(before.items()):
+        if logical in VENDOR_PATHS:
+            continue
         name = f"file-{i}"
         atomic(backup / name, data, 0o600)
         manifest[logical] = {"file":name,"mode":mode,"uid":owner[0],"gid":owner[1],"sha256":hashlib.sha256(data).hexdigest()}
