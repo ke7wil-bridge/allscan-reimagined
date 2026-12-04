@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
-const source = await readFile(join(root, 'compat/allscan-v1.06/asr-settings/settings-controller.php'), 'utf8')
+const compat = process.argv.find(arg => arg.startsWith('--compat='))?.split('=')[1] || '1.06'
+if (!['1.02','1.03','1.04','1.05','1.06'].includes(compat)) throw new Error('Unsupported Settings compatibility version.')
+const source = await readFile(join(root, 'compat/allscan-v'+compat+'/asr-settings/settings-controller.php'), 'utf8')
 const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
 if (!match) throw new Error('Settings browser controller was not found.')
 const controller = match[1]
@@ -245,10 +247,10 @@ try {
   if (run.status !== 0) throw new Error(run.stderr.trim() || `Chrome exited ${run.status}`)
   const result = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/)?.[1] || 'missing result'
   if (result !== 'PASS') throw new Error(result)
-  console.log(beacon ? 'Beacon Install Bridge browser self-test: PASS' : 'Standard DMR Install Bridge browser self-test: PASS')
+  console.log((beacon ? 'Beacon' : 'Standard DMR') + ' Install Bridge browser self-test '+compat+': PASS')
 } finally {
   await rm(temporary, { recursive: true, force: true })
 }
 
 // Exercise the local-image Zello setup path in every supported Settings controller.
-await import("./asr-zello-browser-self-test.mjs")
+if (!process.argv.some(arg => arg.startsWith("--compat="))) await import("./asr-zello-browser-self-test.mjs")

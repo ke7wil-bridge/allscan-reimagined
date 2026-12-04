@@ -138,3 +138,41 @@ link supplied by its operator through a protected entry point. Do not
 copy the MasterHub key to the VM or submit it to issue/PR/chat logs.
 MasterHub may be used for the approved final in-place update only after
 the isolated gates, or if the owner explicitly changes the test plan.
+
+
+## Live QA checkpoint — 2026-12-04
+
+This supersedes the earlier blocked-dispatch and fixture-only status above.
+On authorized Test Node 641893, the official 1.1.8 installer, separately
+approved activation at private node 1977 (USRP 34001/32001), repeat
+official same-version update, and owned-runtime removal all passed live
+acceptance. Removal restored the prior Asterisk configuration and removed
+the vendor executable, service, card and ownership record. Bidirectional
+audio was observed; intermittent mid-transmission audio loss was separately
+reported to upstream. The latest reinstall and Connect/Disconnect controls
+passed. Automatic Settings refresh and absence of a spurious unsaved-change
+warning were operator-confirmed. Both automatic and deferred activation
+browser fixtures passed on each controller from 1.02 through 1.06.
+
+Normal integrity repair is active on the test node, pinned to the QA-only
+authority /opt/allscan-reimagined/qa-authority-432-307d3ff. The live-install
+QA authorization file has been retired; further lifecycle changes are
+blocked. Remove/reconcile the QA authority pin before a future packaged
+upgrade. The published QA release directory itself was not modified.
+
+The separate, already-merged native talker identity resolver was reconciled
+on 641893 and, with explicit operator approval, MasterHub 674982, including
+its local installed integrity-repair source. Both live callsign checks
+passed. No Asterisk or Beacon restart was required for that hotfix; only
+MasterHub's ASTAPI collector was restarted. This was not a deployment of
+the new Beacon installer on MasterHub.
+
+Remaining release gates: general vendor-selected endpoint qualification,
+installed/adopted update preservation and actual version upgrade (the live
+update was a same-version rerun), package inventory and leak checks,
+and PR #418 integration. The backup workflow must use a fresh authorized
+key, preserve only ASR-owned recovery data, and never snapshot vendor
+configuration or executables. An interrupted upstream operation that
+cannot be verified must stop for review rather than claim rollback.
+Do not lift the lifecycle QA gate or merge/release on the basis of the
+current restricted QA acceptance alone.
