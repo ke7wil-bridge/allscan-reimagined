@@ -295,6 +295,8 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
         raise InstallError("live provisioning requires the native root helper")
     if root == Path("/") and not manage_services:
         raise InstallError("fixture-only mode cannot write to the live host")
+    if manage_services and any(planner.path(root, p).exists() for p in (UPDATE_PENDING, REMOVE_PENDING)):
+        raise InstallError("Previous Beacon operation requires recovery review.")
     plan = planner.plan(root, {k: request[k] for k in ("bridgeNode", "title") if k in request})
     if plan["digest"] != request.get("planDigest"):
         raise InstallError("preview is stale; preview again")
@@ -302,7 +304,7 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
         raise InstallError("Asterisk restart requires explicit approval")
     if manage_services and plan.get("vendorActivationPending"):
         return qa_activate(root, plan, request)
-    if manage_services and (planner.path(root, FRESH_PENDING).exists() or planner.path(root, UPDATE_PENDING).exists()):
+    if manage_services and any(planner.path(root, p).exists() for p in (FRESH_PENDING, UPDATE_PENDING, REMOVE_PENDING)):
         raise InstallError("Beacon operation is pending review; do not retry through the legacy path.")
     fresh = not plan["runtimePresent"]
     if fresh and manage_services:
@@ -527,15 +529,16 @@ def lifecycle_plan(root: Path) -> dict[str, Any]:
     plan.pop("hostState", None)
     plan["runtimeReadiness"] = runtime_readiness(root, plan["mainNode"])
     if root == Path("/"):
-        pending = any(planner.path(root, path).exists() for path in (FRESH_PENDING, UPDATE_PENDING))
+        pending = any(planner.path(root, path).exists() for path in (FRESH_PENDING, UPDATE_PENDING, REMOVE_PENDING))
         plan["updateAvailable"] = qa_enabled(root, plan["mainNode"]) and not pending
-        plan["uninstallAvailable"] = False
+        plan["uninstallAvailable"] = owned and qa_enabled(root, plan["mainNode"]) and not pending
         plan["runtimeChangesBlocked"] = not plan["updateAvailable"]
         plan["recoveryReviewRequired"] = pending
     return plan
 
 
 UPDATE_PENDING = "/var/lib/allscan-reimagined/bridge-setup/beacon-update-pending.json"
+REMOVE_PENDING = "/var/lib/allscan-reimagined/bridge-setup/beacon-remove-pending.json"
 
 
 def transport_snapshot(root: Path, plan: dict[str, Any]) -> dict[str, Any]:
@@ -597,7 +600,7 @@ def official_update(root: Path, request: dict[str, Any], *,
     if set(request) != {"operation", "planDigest", "vendorDownloadApproved", "linkKey"} or request["operation"] != "update":
         raise InstallError("Invalid Beacon update request.")
     marker = planner.path(root, UPDATE_PENDING)
-    if marker.exists() or planner.path(root, FRESH_PENDING).exists():
+    if marker.exists() or planner.path(root, FRESH_PENDING).exists() or planner.path(root, REMOVE_PENDING).exists():
         raise InstallError("Previous Beacon operation requires recovery review.")
     plan = lifecycle_plan(root)
     if live and not plan["updateAvailable"]:
@@ -641,6 +644,78 @@ def verify_live_update(plan: dict[str, Any]) -> bool:
     return True
 
 
+def removal_preflight(root: Path, plan: dict[str, Any]) -> dict[str, bytes]:
+    """Refuse stale upstream Asterisk backups rather than restoring unrelated routing."""
+    rpt = planner.path(root, planner.RPT, required=True).read_text()
+    block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+    if rpt.count(block) != 1:
+        raise InstallError("Beacon routing block is not exact.")
+    expected = rpt.replace(block, "", 1).rstrip()
+    backup = planner.path(root, planner.RPT + ".before-beacon")
+    if not backup.is_file() or backup.read_text().rstrip() != expected:
+        raise InstallError("Vendor routing backup differs from current non-Beacon routing; removal refused.")
+    modules = planner.path(root, planner.MODULES, required=True).read_bytes()
+    modules_backup = planner.path(root, planner.MODULES + ".before-beacon")
+    if modules_backup.exists() and modules_backup.read_bytes() != modules:
+        raise InstallError("Vendor module backup differs from current configuration; removal refused.")
+    config = planner.path(root, planner.CONFIG, required=True).read_bytes()
+    return {planner.RPT: expected.encode(), planner.MODULES: modules,
+            planner.IAX: planner.path(root, planner.IAX, required=True).read_bytes(),
+            planner.CONFIG: config, STATE: planner.path(root, STATE, required=True).read_bytes()}
+
+
+def official_remove(root: Path, request: dict[str, Any]) -> dict[str, Any]:
+    if root != Path("/") or os.geteuid() != 0:
+        raise InstallError("Beacon removal is limited to native QA hosts.")
+    plan = lifecycle_plan(root)
+    if not plan["uninstallAvailable"] or request.get("planDigest") != plan["digest"]:
+        raise InstallError("Beacon removal is not qualified or preview is stale.")
+    if request.get("allowRestart") is not True:
+        raise InstallError("Approve Asterisk restart before Beacon removal.")
+    assert_update_idle(plan)
+    before = removal_preflight(root, plan)
+    # Refuse changes to included files as well as top-level routing.
+    included = planner.plan(root, {"bridgeNode":plan["bridgeNode"],"title":plan["title"]})["hostState"]
+    assert_update_idle(plan)
+    marker = planner.path(root, REMOVE_PENDING)
+    atomic(marker, b'{"schema":1,"operation":"remove","state":"pending"}\n', 0o600)
+    try:
+        run(planner.RUNTIME, "remove")
+        for logical in VENDOR_PATHS:
+            if planner.path(root, logical).exists():
+                raise InstallError("Vendor removal incomplete.")
+        if is_service("is-active", SERVICE):
+            raise InstallError("Vendor service remains active.")
+        for logical, expected in before.items():
+            actual = planner.path(root, logical, required=True).read_bytes()
+            if logical == planner.RPT:
+                actual = actual.rstrip()
+            if actual != expected:
+                raise InstallError("Vendor removal changed unrelated configuration.")
+        for logical, digest in included.items():
+            if logical != planner.RPT and hashlib.sha256(planner.path(root, logical, required=True).read_bytes()).hexdigest() != digest:
+                raise InstallError("Included configuration changed.")
+        run("systemctl", "daemon-reload")
+        # User explicitly approved restart. Ensure the private node is unloaded.
+        nodes = run("/usr/sbin/asterisk", "-rx", "rpt localnodes")
+        if re.search(r"\b"+str(plan["bridgeNode"])+r"\b", nodes):
+            run("systemctl", "restart", "asterisk.service")
+            nodes = run("/usr/sbin/asterisk", "-rx", "rpt localnodes")
+        if not is_service("is-active","asterisk.service") or re.search(r"\b"+str(plan["bridgeNode"])+r"\b", nodes):
+            raise InstallError("Asterisk removal verification failed.")
+        assert_no_direct_links(plan["mainNode"])
+        config = planner.path(root, planner.CONFIG, required=True)
+        st = config.stat()
+        cfg = json.loads(before[planner.CONFIG])
+        cfg["bridges"] = [b for b in cfg["bridges"] if not isinstance(b,dict) or b.get("id") != "beacon"]
+        atomic(config,(json.dumps(cfg,sort_keys=True,indent=2)+"\n").encode(),stat.S_IMODE(st.st_mode),(st.st_uid,st.st_gid))
+        planner.path(root, STATE, required=True).unlink()
+        marker.unlink()
+    except Exception:
+        raise InstallError("Beacon removal requires recovery review; prior state is not guaranteed.") from None
+    return {"ok":True,"message":"Beacon removed and AllStar transport verified."}
+
+
 def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = False,
               runtime_source: Callable[[], bytes] = fetch_runtime,
               fail_after: int | None = None) -> dict[str, Any]:
@@ -665,8 +740,8 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
                                installer=vendor_install, verifier=verify_live_update, live=True)
     if operation == "detach" and not plan["detachAvailable"] or operation != "detach" and not plan["runtimeOwned"]:
         raise InstallError("External Beacon runtime is not owned by ASR; detach its card instead.")
-    if manage_services and operation in ("update", "uninstall"):
-        raise InstallError("Beacon runtime changes are paused pending upstream installer qualification.")
+    if manage_services and operation == "uninstall":
+        return official_remove(root, request)
     if operation == "uninstall" and request.get("allowRestart") is not True:
         raise InstallError("Asterisk restart requires explicit approval.")
     outputs: dict[str, bytes | None] = {}
