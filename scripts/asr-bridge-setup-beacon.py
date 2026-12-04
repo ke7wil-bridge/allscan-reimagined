@@ -229,8 +229,8 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
             pid = subprocess.run(["systemctl","show","beacon-link.service","-p","MainPID","--value"],capture_output=True,text=True,timeout=5,check=True).stdout.strip()
             if not pid.isdecimal() or int(pid) <= 1 or Path("/proc",pid,"exe").resolve() != Path(RUNTIME):
                 raise PlanError("Beacon receiver process ownership is not verified")
-            sockets = subprocess.run(["ss","-H","-lunp"],capture_output=True,text=True,timeout=5,check=True).stdout
-            receive = [line for line in sockets.splitlines() if len(line.split()) >= 5 and line.split()[4].rsplit(":",1)[-1] == "34001"]
+            sockets = subprocess.run(["ss","-H","-lntup"],capture_output=True,text=True,timeout=5,check=True).stdout
+            receive = [line for line in sockets.splitlines() if len(line.split()) >= 5 and line.split()[0].startswith("udp") and line.split()[4].rsplit(":",1)[-1] == "34001"]
             if len(receive) != 1 or receive[0].split()[4] != "127.0.0.1:34001" or re.findall(r"pid=(\d+)",receive[0]) != [pid]:
                 raise PlanError("Beacon receiver socket ownership is not verified")
             guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":34001}})
