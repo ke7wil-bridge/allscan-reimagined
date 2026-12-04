@@ -14,18 +14,21 @@ const controller = match[1]
   .replace(/'<\?php[\s\S]*?\?>'/g, "'ROLLBACK'")
   .replace(/<\?php[\s\S]*?\?>/g, '"N1YKT"')
 
+const modern = await readFile(join(root, 'public/js/asr-settings-modern.js'), 'utf8')
+const dirtyController = modern.match(/  function dirtyState\(\) \{[\s\S]*?\n  \}\n/)[0]
 const beacon = process.argv.includes('--beacon')
 const autoActivate = process.argv.includes('--auto-activate')
 const mode = beacon ? 'beacon' : 'dmr'
 const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
   <input name="settingsSaveCsrf" value="test-csrf">
-  <div data-bridge-setup-panel>
+  <input name="bridgeTitle[]" value="Existing bridge">
+  <div class="asr-bridge-setup-panel" data-bridge-setup-panel>
     <select data-bridge-setup-mode><option value="${mode}" selected>${mode.toUpperCase()}</option></select>
     <select data-bridge-setup-path><option value="standard" selected>Standard Bridge</option></select>
     <input data-bridge-setup-id value="${mode}">
     <input data-bridge-setup-title value="${mode.toUpperCase()} Bridge">
-    <input data-bridge-setup-node value="${beacon ? 1006 : 1001}">
+    <input data-bridge-setup-node value="${beacon ? 1977 : 1001}">
     <input data-bridge-setup-callsign value="N1YKT">
     <input data-bridge-setup-reflector value="">
     <input data-bridge-setup-digital-id value="3205161">
@@ -69,9 +72,9 @@ window.fetch = function(url, options) {
   var action = body.get('asrAction') || '';
   window.__requests.push({action: action, body: body.toString()});
   var response = action === 'beacon-plan'
-    ? {ok:true, result:{digest:(window.__beaconVendorInstalled?'d':'b').repeat(64), bridgeNode:1006, iaxPort:4569, runtimePresent:window.__beaconVendorInstalled, vendorStageOnly:window.__beaconTwoStage&&!window.__beaconVendorInstalled, vendorActivationPending:window.__beaconVendorInstalled, asteriskRestartRequired:!window.__beaconTwoStage||window.__beaconVendorInstalled, ports:{usrp_rx:34001, usrp_tx:32001}}}
+    ? {ok:true, result:{digest:(window.__beaconVendorInstalled?'d':'b').repeat(64), bridgeNode:1977, iaxPort:4569, runtimePresent:window.__beaconVendorInstalled, vendorStageOnly:window.__beaconTwoStage&&!window.__beaconVendorInstalled, vendorActivationPending:window.__beaconVendorInstalled, asteriskRestartRequired:!window.__beaconTwoStage||window.__beaconVendorInstalled, ports:{usrp_rx:34001, usrp_tx:32001}}}
     : action === 'beacon-install'
-      ? (window.__beaconTwoStage&&!window.__beaconVendorInstalled ? (window.__beaconVendorInstalled=true,{ok:true,result:{vendorStageOnly:true}}) : window.__beaconSuccess ? {ok:true,result:{bridgeNode:1006}} : {ok:false, error:'simulated Beacon installation failure'})
+      ? (window.__beaconTwoStage&&!window.__beaconVendorInstalled ? (window.__beaconVendorInstalled=true,{ok:true,result:{vendorStageOnly:true}}) : window.__beaconSuccess ? {ok:true,result:{bridgeNode:1977}} : {ok:false, error:'simulated Beacon installation failure'})
     : action === 'beacon-lifecycle'
       ? (body.get('beaconOperation')==='update' ? {ok:true,result:{message:'Beacon update verified.'}} : {ok:true,result:{digest:'c'.repeat(64),runtimeOwned:false,updateAvailable:window.__beaconUpdateAllowed,uninstallAvailable:false,runtimeChangesBlocked:!window.__beaconUpdateAllowed,runtimeReadiness:{version:'1.1.6',versionSupported:false,connected:true,panelAsr:false,configPrivate:true}}})
     : action === 'dmr-plan'
@@ -84,6 +87,9 @@ window.fetch = function(url, options) {
   return Promise.resolve({ok:response.ok, json:function(){ return Promise.resolve(response); }});
 };
 ${controller}
+(function(){var form=document.querySelector('form');${dirtyController}
+dirtyState();})();
+window.__wouldWarn=function(){return !window.dispatchEvent(new Event('beforeunload',{cancelable:true}));};
 </script>
 <script>
 (async function() {
@@ -107,11 +113,11 @@ ${controller}
       check(window.__requests.filter(function(item) {return item.action === 'beacon-lifecycle';}).every(function(item) {return !new URLSearchParams(item.body).has('setupBeaconLinkKey');}), 'Readiness preview leaked key.');
       update.click();
       await settle();
-      check(lifecycleOutput.textContent.includes('not yet qualified'), 'Unqualified update was not blocked.');
+      check(lifecycleOutput.textContent.includes('unavailable on this host'), 'Unqualified update was not blocked.');
       check(window.__requests.filter(function(item) {return item.action === 'beacon-lifecycle';}).every(function(item) {return new URLSearchParams(item.body).get('beaconOperation') === 'preview';}), 'Unqualified update dispatched.');
 
       window.__beaconUpdateAllowed = true;
-      window.__decline = 'Run the official';
+      window.__decline = 'Update Beacon using the official';
       update.click();
       await settle();
       check(window.__requests.filter(function(r){return r.action==='beacon-lifecycle' && new URLSearchParams(r.body).get('beaconOperation')==='update';}).length===0,'Update proceeded despite denial.');
@@ -130,13 +136,14 @@ ${controller}
       var plan = window.__requests.find(function(item) { return item.action === 'beacon-plan'; });
       check(plan && !new URLSearchParams(plan.body).has('setupBeaconLinkKey'), 'Beacon preview sent the install-only key.');
       check(!install.hidden && !install.disabled, 'Beacon preview did not enable Install Bridge.');
-      check(output.textContent.includes('1006') && output.textContent.includes('34001') && output.textContent.includes('4569'), 'Beacon plan details missing.');
+      check(output.textContent.includes('1977') && output.textContent.includes('34001') && output.textContent.includes('4569'), 'Beacon plan details missing.');
       beaconKey.value = '';
       install.click();
       await settle();
       check(!window.__requests.some(function(item) { return item.action === 'beacon-install'; }), 'Beacon install dispatched without key.');
       beaconKey.value = 'synthetic-browser-fixture';
       beaconKey.dispatchEvent(new Event('input', {bubbles:true}));
+      check(!window.__wouldWarn(),'Install-only key triggers browser navigation warning.');
       preview.click();
       await settle();
       window.__decline = 'Download';
@@ -186,6 +193,10 @@ ${controller}
       check(beaconKey.value === '', 'Successful install retained key.');
       check(!!output.querySelector('[data-bridge-reload-settings]'), 'Successful install omitted reload control.');
       check(install.disabled && preview.disabled && window.__setupReloads===1, 'Successful install did not refresh or left stale provisioning controls enabled.');
+      check(!window.__wouldWarn(),'Completed Beacon installation triggers a browser navigation warning.');
+      document.querySelector('[name="bridgeTitle[]"]').value='Unsaved';
+      check(window.__wouldWarn(),'Unrelated unsaved Settings edit lost navigation protection.');
+      document.querySelector('[name="bridgeTitle[]"]').value='Existing bridge';
       var staleSubmit = new Event('submit', {bubbles:true,cancelable:true});
       check(!document.querySelector('form').dispatchEvent(staleSubmit), 'Stale Settings form was not blocked after successful install.');
 

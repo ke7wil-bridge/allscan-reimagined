@@ -2019,8 +2019,8 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="check">Check Beacon Status</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>
-			<label><span>Beacon update key or official install command</span><input data-beacon-update-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>Required for updating. Copy a fresh authorized key or install command from QSO One.</small></label>
-			<p data-beacon-lifecycle-result role="status" style="white-space:pre-line">Externally installed runtimes can be detached without deleting their files.</p>
+			<label><span>Beacon update key or official install command</span><input data-beacon-update-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>For an update, copy command #1 from your QSO One room → Linked systems → AllStar, or paste your authorized key. The field is masked and cleared when submitted. No key is needed for removal.</small></label>
+			<p data-beacon-lifecycle-result role="status" style="white-space:pre-line">Check Beacon Status first. For runtime updates, keep Beacon connected and idle; disconnect all other AllStar and bridge links. For removal, Beacon may be intentionally disconnected and idle; leave its local private-node link connected. An adopted external runtime can only be detached here, not uninstalled. Runtime changes are available only on qualified hosts.</p>
 		</div>
 		<?php endif; ?>
 
@@ -3166,7 +3166,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span>TGIF Hotspot Security Key <small>(not the website password)</small></span><input data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
-				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>Paste your key or the first official AllStar install command from your QSO One room → Linked systems. ASR extracts only the key; it never executes pasted commands. Leave blank to adopt an existing runtime. Not sent during Check Setup.</small></label>
+				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>In QSO One, open your room → Linked systems → AllStar. Copy command #1 (Install the Beacon link program), or copy your authorized link key. Paste it here; ASR masks it, extracts only the key, and clears it when submitted. Leave blank for adoption or resuming activation. Check Setup never sends the key.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Username</span><input data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Password</span><input data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
 				<label data-bridge-setup-zello hidden><span>Zello Channel</span><input data-bridge-setup-zello-channel type="text" maxlength="120"></label>
@@ -4439,17 +4439,17 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
                         '\nASR panel attribution: ' + (readiness.panelAsr ? 'Confirmed' : 'Not confirmed') +
                         '\nCredential file protection: ' + (readiness.configPrivate ? 'Private' : 'Not verified') +
                         '\nOwnership: ' + (plan.runtimeOwned ? 'ASR-installed' : 'Adopted external runtime') +
-                        (plan.runtimeChangesBlocked ? '\nRuntime changes are not yet qualified.' : '');
+                        (plan.recoveryReviewRequired ? '\nRecovery review required; do not retry.' : '\nUpdate: ' + (plan.updateAvailable ? 'Available' : 'Unavailable') + '\nUninstall: ' + (plan.uninstallAvailable ? 'Available' : 'Unavailable'));
                     return;
                 }
                 if(plan.recoveryReviewRequired || (button.dataset.beaconLifecycle === 'update' ? !plan.updateAvailable : (plan.runtimeOwned && !plan.uninstallAvailable))) {
-                    throw new Error('Beacon runtime changes are not yet qualified. Existing connections are unchanged.');
+                    throw new Error('Beacon runtime changes are unavailable on this host or require recovery review. Check Beacon Status and resolve any pending recovery before retrying.');
                 }
 				var op = button.dataset.beaconLifecycle === 'update' ? 'update' : (plan.runtimeOwned ? 'uninstall' : 'detach');
 				if(op === 'update' && !plan.updateAvailable) throw new Error('Update this externally installed runtime using its vendor installer.');
 				var keyField = panel.querySelector('[data-beacon-update-key]');
 				if(op === 'update' && (!keyField || !keyField.value.trim())) { if(keyField) keyField.focus(); throw new Error('Enter your authorized Beacon key or official install command before updating.'); }
-				var message = op === 'update' ? 'Run the official QSO One installer to update Beacon? Ensure the room is idle and disconnect other AllStar links first. Beacon may briefly disconnect.' : op === 'uninstall' ? 'Remove the ASR-owned Beacon runtime using the official vendor removal command? Asterisk may restart. Ensure the node is idle. A fresh authorized key is required to reinstall.' : 'Remove only the ASR card? The external Beacon runtime and Asterisk transport will remain active.';
+				var message = op === 'update' ? 'Update Beacon using the official QSO One installer? Keep Beacon connected and idle, disconnect all other AllStar and bridge links, and leave the local Beacon private-node link connected. Beacon may briefly disconnect.' : op === 'uninstall' ? 'Remove the ASR-installed Beacon runtime? Disconnect other AllStar and bridge links, leave the local Beacon private-node link connected, and ensure Beacon is idle. The room may be intentionally disconnected. Asterisk may restart. You need an authorized key to reinstall.' : 'Remove only the ASR card? The external Beacon runtime and Asterisk transport will remain active.';
 				if(!window.confirm(message)) { output.textContent = 'Cancelled.'; return; }
 				var fields = {setupPlanDigest:plan.digest, setupBeaconRestartApproved:op === 'uninstall' ? '1':'0', setupBeaconDownloadApproved:op === 'update' ? '1':'0'};
 				if(op === 'update') { fields.setupBeaconLinkKey = keyField.value; keyField.value = ''; }
@@ -4498,7 +4498,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(setupOutput) setupOutput.hidden = false;
 		var modeLabel = currentSetupMode().toUpperCase();
 		setupOutput.removeAttribute('role');
-		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
+		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else if(action === 'beacon-install') setupOutput.textContent = beaconPreview && beaconPreview.vendorActivationPending ? 'Activating Beacon and verifying AllStar transport…' : 'Downloading and installing the authorized Beacon runtime…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
 		requestDispatched = true;
 		return fetch(window.location.href.split('#')[0], {
 			method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -4536,7 +4536,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				'\nLocal IAX port: ' + result.iaxPort +
 				'\nAsterisk restart: ' + (result.asteriskRestartRequired ? 'Required — interrupts connections' : 'Not required');
 			if(result.vendorStageOnly) details = 'Install Beacon from the official source, then validate the vendor transport automatically. Asterisk restart approval will be requested before activation.';
-			if(result.vendorActivationPending) details = 'QA stage 2: activate the vendor AllStar transport and add the ASR card. Leave the key field blank. Asterisk restart approval is required.';
+			if(result.vendorActivationPending) details = 'Beacon runtime installed. Leave the command/key field blank; Install Bridge activates the local transport and adds the ASR card after you approve the Asterisk restart.';
 			if(result.vendorStageBlocked) details += '\nFresh vendor installation is not yet qualified on this node.';
 		} else if(mode === 'zello') {
 			var runtime = result.runtime || {};
@@ -4600,7 +4600,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(beaconPreview.vendorStageBlocked) { renderBridgeSetupError(new Error('Fresh Beacon installation is not yet qualified on this node.'), 'Beacon setup blocked.'); return; }
 			if(!beaconPreview.runtimePresent) {
 				if(!setupFields.setupBeaconLinkKey || !setupFields.setupBeaconLinkKey.value.trim()) {
-					renderBridgeSetupError(new Error('Enter the QSO One link key before installing.'), 'Beacon setup cannot start.');
+					renderBridgeSetupError(new Error('Paste your authorized QSO One key or command #1 before installing.'), 'Beacon setup cannot start.');
 					return;
 				}
 				beaconDownloadApproved = window.confirm('Download the external Beacon runtime from QSO One? Proceed only if authorized to install it.');
@@ -4657,7 +4657,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			bridgeInstallInProgress = false;
             if(result === null) return;
             if(mode === 'beacon' && result.vendorStageOnly === true) throw new Error('Unexpected Beacon stage response; review setup before retrying.');
-			var qualification = 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
+			var qualification = mode === 'beacon' ? 'Beacon installation saved; verify the room connection and two-way audio on the dashboard.' : 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +
 				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
 			if(mode === 'dmr' && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
@@ -4679,7 +4679,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		}).catch(function(error) {
 			bridgeInstallInProgress = false;
             if(setupPreview) setupPreview.disabled = false;
-			if(mode !== 'dmr') { renderBridgeSetupError(error, mode === 'beacon' ? 'Beacon installation did not complete. Review the result before retrying.' : label + ' installation failed and was rolled back.'); return; }
+			if(mode !== 'dmr') { renderBridgeSetupError(error, mode === 'beacon' ? 'Beacon setup did not complete. Review the message. If the runtime was installed, use Check Setup with the key field blank to resume activation; if recovery review is required, contact your node administrator before retrying.' : label + ' installation failed and was rolled back.'); return; }
 			collectDmrInstallDiagnostics(setupLastRequestId).then(function(runtimeDiagnostic) {
 				error.runtimeDiagnostic = runtimeDiagnostic;
 				renderBridgeSetupError(error, label + ' installation failed and was rolled back.');
