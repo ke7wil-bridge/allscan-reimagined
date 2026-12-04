@@ -272,6 +272,47 @@ def installation_endpoints(root: Path, config: dict[str, Any]) -> list[Endpoint]
     return result
 
 
+def managed_net_analog_rx(root: Path, config: dict[str, Any], path: Path,
+                          bridge_id: str, address: str, port: int) -> bool:
+    """Recognize only the recorded receiver for the shared Net transport.
+
+    An arbitrary legacy INI, a similarly named directory, or a changed
+    endpoint must still be inventoried as an independent listener.
+    """
+    if port != 52000 or address != "127.0.0.1":
+        return False
+    cards = [row for row in config.get("bridges", [])
+             if isinstance(row, dict) and row.get("id") == bridge_id]
+    if len(cards) != 1:
+        return False
+    card = cards[0]
+    mode = card.get("mode")
+    if (mode not in {"dmr", "ysf", "p25", "nxdn"} or str(card.get("node")) != "1999"
+            or card.get("cardType") != f"{mode}_net"
+            or not isinstance(card.get("setupPorts"), dict)
+            or card["setupPorts"].get("usrp_rx") != port
+            or card["setupPorts"].get("usrp_tx") != 52001):
+        return False
+    logical = f"/opt/Analog_Bridge_{bridge_id}/Analog_Bridge.ini"
+    if path != root / logical.lstrip("/"):
+        return False
+    record = root / "var/lib/allscan-reimagined/bridge-setup/installations" / f"{bridge_id}.json"
+    try:
+        if record.is_symlink() or not record.is_file() or record.stat().st_mode & 0o022:
+            return False
+        if root == Path("/") and record.stat().st_uid != 0:
+            return False
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(data, dict) and data.get("schema") == 1
+            and data.get("bridgeId") == bridge_id and data.get("bridgeType") == mode
+            and str(data.get("bridgeNode")) == "1999"
+            and data.get("ports") == card["setupPorts"]
+            and isinstance(data.get("ownedFiles"), list)
+            and logical in data["ownedFiles"])
+
+
 def legacy_service_endpoints(root: Path, config: dict[str, Any]) -> list[Endpoint]:
     """Known DVSwitch/gateway INI layouts, read-only; never edit manual files."""
     patterns = (
@@ -327,8 +368,12 @@ def legacy_service_endpoints(root: Path, config: dict[str, Any]) -> list[Endpoin
                     if group in {"remote commands", "network", "ysf network"}:
                         address = "0.0.0.0"  # avoid assuming undocumented interfaces
                     protocol = "udp"
+                    shared = ("net-usrp" if group == "usrp" and key == "rxport"
+                              and owner.startswith("asr:")
+                              and managed_net_analog_rx(root, config, path, owner[4:], address, int(raw))
+                              else "")
                     result.append(Endpoint(owner, f"{name}[{group}].{key}", protocol,
-                                           address, int(raw), source="legacy-ini"))
+                                           address, int(raw), source="legacy-ini", shared_group=shared))
     return result
 
 
