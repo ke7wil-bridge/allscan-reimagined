@@ -31,14 +31,35 @@ On an unprivileged development machine with the required build dependencies alre
 
 ## Beacon upstream integration boundary (#432)
 
-Fresh backup-driven Beacon provisioning is deliberately refused pending qualification
-of the official two-stage installer and its interruption handling. The supported
-candidate recovery path is adoption of a pre-existing, active, locally verified
-Beacon 1.1.8+ runtime with ASR attribution and an unchanged radio transport.
-Do not supply a replacement key for adoption. The ASR journal may manage the
-ASR card and enrollment only; vendor files are excluded even from prior-state
-snapshots. Adoption does not restart or enable the vendor service or Asterisk,
-or change the fixed-bridge recovery timer. The ASR status collector may be enabled
-under the existing journal safeguards. Real adoption and interruption tests remain
-required; the simulated rollback of the previous direct installer is no longer
-valid evidence for the official upstream lifecycle.
+The candidate supports ASR-only adoption of an already enrolled, active,
+locally verified Beacon 1.1.8+ runtime with ASR attribution and unchanged
+radio transport. Do not supply a replacement key for adoption.
+
+Fresh backup-driven installation is restricted to the existing node-specific
+QA authorization and default private node 1977/USRP endpoints. The first
+encrypted preview reports `beaconStage: vendor`; provide a fresh authorized
+key locally and explicit vendor download consent, without restart approval.
+Apply returns `installed: false`, `activationRequired: true` and does not
+change the ASR configuration. Use an operator-owned private temporary input
+on tmpfs; remove the key-bearing request after use. Do not put a key in chat,
+the archive, command arguments, or any ASR journal.
+
+Prepare a new private request without a key, with explicit restart approval,
+and repeat the encrypted preview/apply. The preview reports
+`beaconStage: activation`. Its confirmation is distinct from the vendor
+stage's confirmation. The official vendor command configures the transport;
+only after live transport verification does the ASR journal commit the card
+and enrollment. The journal excludes vendor configuration, binaries and
+units, including their prior contents.
+
+An interruption before vendor transport verification requires administrator
+review; do not retry or claim vendor rollback. Once transport is verified,
+a private credential-free marker binds the exact radio configuration,
+destination configuration hashes and metadata, and intended ownership.
+The native administrator's recovery command first reconciles a pending
+ASR journal, then verifies and completes the exact enrollment without a
+vendor operation or Asterisk restart. Unknown changes, unverified runtime,
+or a retired QA authorization stop recovery. No production qualification is
+implied. Actual staged installation and controlled interruption acceptance
+are still required on an authorized isolated destination. The original
+direct-installer interruption fixtures do not qualify the official workflow.

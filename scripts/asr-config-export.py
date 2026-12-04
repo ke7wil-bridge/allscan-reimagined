@@ -1139,11 +1139,26 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     if not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Supported setup preview did not return a confirmation digest")
     expected = runtime_destination_mapping(command,plan,current,payload,expected)
-    if command == "beacon" and (plan.get("runtimePresent") is not True
-            or plan.get("adoptExisting") is not True or plan.get("vendorActivationPending") is True):
-        raise ValueError("Backup-driven fresh Beacon installation requires separate upstream lifecycle qualification; only an existing verified vendor transport can be adopted.")
-    if command == "beacon" and plan.get("asteriskRestartRequired") is not False:
-        raise ValueError("Backup-driven Beacon adoption requires an already configured radio transport.")
+    beacon_stage = None
+    if command == "beacon":
+        if plan.get("recoveryReviewRequired") is True:
+            raise ValueError("Interrupted Beacon operation requires administrator review before recovery")
+        if (plan.get("vendorStageOnly") is True and plan.get("runtimePresent") is False
+                and plan.get("asteriskRestartRequired") is False and plan.get("vendorStageBlocked") is not True
+                and plan.get("adoptExisting") is False and plan.get("vendorActivationPending") is not True):
+            beacon_stage = "vendor"
+            if payload.get("allowRestart") is True:
+                raise ValueError("Vendor stage cannot authorize a radio restart; preview activation separately")
+        elif (plan.get("vendorActivationPending") is True and plan.get("runtimePresent") is True
+                and plan.get("adoptExisting") is False and plan.get("asteriskRestartRequired") is True):
+            beacon_stage = "activation"
+        elif (plan.get("runtimePresent") is True and plan.get("adoptExisting") is True
+                and plan.get("vendorActivationPending") is not True and plan.get("vendorStageOnly") is not True):
+            beacon_stage = "adoption"
+            if plan.get("asteriskRestartRequired") is not False:
+                raise ValueError("Backup-driven Beacon adoption requires an already configured radio transport.")
+        else:
+            raise ValueError("Backup-driven fresh Beacon installation requires separate upstream lifecycle qualification; only an authorized staged installation or existing verified vendor transport is eligible.")
     required, supplied = runtime_credentials(command,payload,plan)
     material = json_bytes({"scope":"native-runtime-recovery-v1",
                            "archive":hashlib.sha256(json_bytes(report)+json_bytes(source)).hexdigest(),
@@ -1154,6 +1169,9 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
                "runtimeKind":command,"expectedBridges":expected,"setupPlanDigest":digest,
                "credentialRequirements":required,"credentialsSupplied":len(supplied)==len(required),
                "confirmation":token,"serviceChangesRequired":True,"audioAcceptanceVerified":False}
+    if beacon_stage:
+        preview["beaconStage"] = beacon_stage
+        preview["activationRequired"] = beacon_stage == "vendor"
     if confirmation is None:
         return preview
     if not hmac.compare_digest(token,confirmation):
@@ -1169,9 +1187,17 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     result = invoke_setup_helper(command+"-install",payload,helper)
     fd = os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
-        updated = strict_object(read_config_file(fd,"config.json"))
+        updated_raw = read_config_file(fd,"config.json")
+        updated = strict_object(updated_raw)
     finally:
         os.close(fd)
+    if beacon_stage == "vendor":
+        if (updated_raw != original or result.get("ok") is not True
+                or result.get("vendorStageOnly") is not True or result.get("provisioningVerified") is not False
+                or node_number(result.get("bridgeNode")) != expected[0]["node"]):
+            raise ValueError("Beacon vendor stage did not preserve destination configuration; administrator review required")
+        return {**preview,"previewOnly":False,"installed":False,"provisioningVerified":False,
+                "qualificationRequired":True,"activationRequired":True}
     verify_runtime_destination(command,plan,result,current,updated,expected)
     provisioning_verified, qualification_required = runtime_install_evidence(command,result)
     if not provisioning_verified and not qualification_required:

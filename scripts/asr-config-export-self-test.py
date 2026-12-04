@@ -990,10 +990,17 @@ else:
         if command == "beacon-plan":
             assert set(payload) == {"bridgeNode","title"}
             return dict(plan)
-        assert command == "beacon-install" and set(payload) == {"bridgeNode","title","planDigest"}
-        current = dict(beacon_current,bridges=beacon_source["bridges"])
+        assert command == "beacon-install"
+        if plan.get("vendorStageOnly"):
+            assert set(payload) == {"bridgeNode","title","vendorDownloadApproved","linkKey","planDigest"}
+            return {"ok":True,"vendorStageOnly":True,"bridgeNode":plan["bridgeNode"],"provisioningVerified":False}
+        fields = {"bridgeNode","title","planDigest"}
+        if plan.get("vendorActivationPending"):
+            fields.add("allowRestart")
+        assert set(payload) == fields
+        current = dict(beacon_current,bridges=[dict(beacon_source["bridges"][0],node=str(plan["bridgeNode"]))])
         (runtime_target / "config.json").write_bytes(module.json_bytes(current))
-        return {"ok":True,"backup":"/fixture/backup","bridgeNode":1006,"provisioningVerified":True}
+        return {"ok":True,"backup":"/fixture/backup","bridgeNode":plan["bridgeNode"],"provisioningVerified":True}
     report = {"encrypted":True,"asrVersion":version,"architectureMatches":True,"systemMatches":True,"distributionMatches":True}
     with patch.object(module,"_read_backup",return_value=(report,beacon_source)), patch.object(module,"invoke_setup_helper",side_effect=beacon_helper):
         def preview_beacon():
@@ -1021,6 +1028,33 @@ else:
         result = module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
         assert result["installed"] and result["provisioningVerified"]
         assert calls[-3:] == ["beacon-plan","beacon-plan","beacon-install"]
+        # The staged path is allowed only when the official QA planner enables it.
+        (runtime_target / "config.json").write_bytes(module.json_bytes(beacon_current))
+        plan.update(runtimePresent=False,adoptExisting=False,vendorActivationPending=False,
+                    vendorStageOnly=True,asteriskRestartRequired=False,bridgeNode=1977)
+        beacon_request["operation"]["payload"] = {"bridgeId":"beacon","bridgeNode":1977,"title":"Beacon",
+            "vendorDownloadApproved":True,"linkKey":"SYNTHETIC-FIXTURE"}
+        setup.write_bytes(module.json_bytes(beacon_request))
+        preview=preview_beacon()
+        assert preview["beaconStage"]=="vendor" and preview["activationRequired"]
+        result=module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        assert result["installed"] is False and result["provisioningVerified"] is False and result["activationRequired"]
+        assert (runtime_target / "config.json").read_bytes()==module.json_bytes(beacon_current)
+        assert "SYNTHETIC" not in json.dumps(result)
+        plan.update(runtimePresent=True,vendorStageOnly=False,vendorActivationPending=True,asteriskRestartRequired=True,digest="b"*64)
+        beacon_request["operation"]["payload"] = {"bridgeId":"beacon","bridgeNode":1977,"title":"Beacon","allowRestart":True}
+        setup.write_bytes(module.json_bytes(beacon_request))
+        next_preview=preview_beacon()
+        assert next_preview["beaconStage"]=="activation" and not next_preview["activationRequired"]
+        assert next_preview["confirmation"]!=preview["confirmation"]
+        try:
+            module.native_runtime_recovery(from_archive,password,setup,preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Stale vendor-stage confirmation accepted for activation")
+        result=module.native_runtime_recovery(from_archive,password,setup,next_preview["confirmation"],expected_uid=os.getuid(),target=runtime_target,version=version,host_check=False)
+        assert result["installed"] and result["provisioningVerified"] and not result["activationRequired"]
     # The exact destination node, existing mappings and active Net mode must
     # agree with preview and actual installer evidence, not just the mode name.
     old={"node":"55552","callsign":"N0TEST","netBridgeMode":"p25","bridges":[

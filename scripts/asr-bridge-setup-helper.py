@@ -798,15 +798,26 @@ def finish_native_net(journal):
 
 def recover_native_install():
     module=load_module("asr_native_recovery_journal",HERE/"asr-native-install-journal.py")
-    if not module.pending():
-        return {"ok":True,"recovery":"no-pending-transaction"}
     with native_net_lock():
-        journal=module.Journal.open(Path("/"),module.Systemd())
-        if journal.record["phase"]=="forward":
-            evidence=finish_native_net(journal)
-            return {"ok":True,"recovery":"verified-forward-completion",**evidence}
-        journal.recover()
-        return {"ok":True,"recovery":"verified-rollback"}
+        rolled_back=False
+        if module.pending():
+            journal=module.Journal.open(Path("/"),module.Systemd())
+            if journal.record["phase"]=="forward":
+                evidence=finish_native_net(journal)
+                return {"ok":True,"recovery":"verified-forward-completion",**evidence}
+            kind=journal.record["kind"]
+            journal.recover()
+            rolled_back=True
+            if kind!="beacon":
+                return {"ok":True,"recovery":"verified-rollback"}
+        marker=Path("/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json")
+        if marker.exists() or marker.is_symlink():
+            installer=load_module("asr_native_beacon_reconciliation",BEACON_INSTALL_PATH)
+            result=installer.reconcile_native_enrollment(Path("/"))
+            if rolled_back:
+                result["asrRollbackVerified"]=True
+            return result
+        return {"ok":True,"recovery":"verified-rollback" if rolled_back else "no-pending-transaction"}
 
 
 def net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) -> dict[str, Any]:
@@ -1113,8 +1124,9 @@ def main() -> int:
                 raise HelperError("Native recovery requires a native root administrator")
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with setup_lock():
-                print(json.dumps(recover_native_install()))
-                return 0
+                result=recover_native_install()
+                print(json.dumps(result))
+                return 0 if result.get("ok") is True else 1
         payload = read_request()
         if (args.native_recovery and args.command in {"dmr-install", "ysf-install", "p25-install", "nxdn-install", "m17-install"}
                 and str(payload.get("bridgeRole") or "standard") != "standard"):

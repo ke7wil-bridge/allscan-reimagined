@@ -141,6 +141,46 @@ def configured_iax_port(text: str) -> int:
 
 
 QA_ENABLE = "/var/lib/allscan-reimagined/bridge-setup/beacon-vendor-qa.json"
+FRESH_PENDING = "/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json"
+
+
+def fresh_pending_record(root: Path) -> dict | None:
+    marker = path(root, FRESH_PENDING)
+    if not marker.exists():
+        return None
+    info = marker.stat()
+    if (info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_size > 65536):
+        raise PlanError("Unsafe Beacon lifecycle marker; administrator review required")
+    try:
+        record = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        raise PlanError("Invalid Beacon lifecycle marker; administrator review required") from None
+    if isinstance(record,dict) and record.get("operation")=="install":
+        if (set(record)=={"schema","operation","state"} and record["schema"]==1
+                and record["state"] in ("pending","vendor-installed","activation-pending")):
+            return record
+        if (set(record)=={"schema","operation","state","mainNode","bridgeNode","title",
+                "configBefore","configAfter","ownerAfter","configMetadata","radioState"}
+                and record["schema"]==2 and record["state"]=="transport-verified"):
+            if (isinstance(record["mainNode"],str) and re.fullmatch(r"[0-9]{3,10}",record["mainNode"])
+                    and type(record["bridgeNode"]) is int and 1001<=record["bridgeNode"]<=1998
+                    and isinstance(record["title"],str) and 0<len(record["title"])<=80
+                    and all(isinstance(record[k],str) and re.fullmatch(r"[a-f0-9]{64}",record[k])
+                            for k in ("configBefore","configAfter","ownerAfter"))
+                    and isinstance(record["configMetadata"],list) and len(record["configMetadata"])==3
+                    and all(type(v) is int and v>=0 for v in record["configMetadata"])
+                    and isinstance(record["radioState"],dict)
+                    and all(isinstance(k,str) and k.startswith("/etc/asterisk/")
+                            and isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v)
+                            for k,v in record["radioState"].items())):
+                return record
+    raise PlanError("Invalid Beacon lifecycle marker; administrator review required")
+
+
+def fresh_pending_state(root: Path) -> str | None:
+    record=fresh_pending_record(root)
+    return record["state"] if record else None
 
 
 def qa_enabled(root: Path, main_node: str) -> bool:
@@ -253,9 +293,9 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     # apply step. Attribute that single socket to the running vendor service;
     # never exempt the unallocated Asterisk receiver or foreign sockets.
     activation_pending = False
+    pending_state = fresh_pending_state(root) if root == Path("/") else None
     if root == Path("/") and installed and not existing and qa_enabled(root, main):
-        pending = path(root, "/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json")
-        activation_pending = pending.is_file() and json.loads(pending.read_text()) == {"schema":1,"operation":"install","state":"vendor-installed"}
+        activation_pending = pending_state == "vendor-installed"
         if activation_pending:
             wait_for_vendor_receiver()
             guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":34001}})
@@ -283,6 +323,8 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
             result["asteriskRestartRequired"] = False
     if activation_pending:
         result["vendorActivationPending"] = True
+    if pending_state is not None and not activation_pending:
+        result["recoveryReviewRequired"] = True
     result["digest"] = digest(result)
     return result
 
