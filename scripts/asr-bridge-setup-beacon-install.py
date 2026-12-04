@@ -401,6 +401,73 @@ def lifecycle_plan(root: Path) -> dict[str, Any]:
     return plan
 
 
+UPDATE_PENDING = "/var/lib/allscan-reimagined/bridge-setup/beacon-update-pending.json"
+
+
+def transport_snapshot(root: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """Snapshot only ASR fingerprints and allowlisted vendor transport facts."""
+    local = planner.plan(root, {"bridgeNode": plan["bridgeNode"], "title": plan["title"]})
+    if not local["adoptExisting"] or not local["runtimePresent"]:
+        raise InstallError("Beacon transport is not enrolled.")
+    path = planner.path(root, planner.VENDOR_CONFIG, required=True)
+    st = path.stat()
+    if st.st_mode & 0o077 or st.st_size > 65536 or (root == Path("/") and st.st_uid != 0):
+        raise InstallError("Beacon vendor configuration is not private.")
+    fields = {}
+    for line in path.read_text().splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name in ("private", "usrp-listen", "usrp-peer", "connect"):
+            if name in fields:
+                raise InstallError("Beacon transport settings are ambiguous.")
+            fields[name] = value.strip()
+    if fields.get("private") != str(plan["bridgeNode"]):
+        raise InstallError("Beacon private node does not match the enrolled bridge.")
+    # Compare in memory only; never include vendor configuration in a journal.
+    return {"hostState": local["hostState"], "transport": fields,
+            "ownership": hashlib.sha256(planner.path(root, STATE, required=True).read_bytes()).hexdigest()}
+
+
+def qualified_update_fixture(root: Path, request: dict[str, Any], *,
+                             installer: Callable[[str, str], None],
+                             verifier: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+    """Exercise the official update transaction in an isolated fixture.
+
+    The live dispatch stays gated until vendor behavior and real QA are verified.
+    A failed or interrupted vendor change is marked for review, not falsely
+    described as rolled back. No vendor preimages or key are persisted.
+    """
+    if root.resolve() == Path("/"):
+        raise InstallError("This update transaction is not yet qualified for live hosts.")
+    if set(request) != {"operation", "planDigest", "vendorDownloadApproved", "linkKey"} or request["operation"] != "update":
+        raise InstallError("Invalid Beacon update request.")
+    marker = planner.path(root, UPDATE_PENDING)
+    if marker.exists():
+        raise InstallError("Previous Beacon update requires recovery review.")
+    plan = lifecycle_plan(root)
+    if request["planDigest"] != plan["digest"]:
+        raise InstallError("Beacon update preview is stale.")
+    if request["vendorDownloadApproved"] is not True:
+        raise InstallError("Vendor download authorization is required.")
+    key = validate_link_key(request["linkKey"], plan["mainNode"])
+    before = transport_snapshot(root, plan)
+    # No vendor data, script, executable, key or credential hash in this marker.
+    atomic(marker, b'{"schema":1,"operation":"update","state":"pending"}\n', 0o600)
+    try:
+        installer(key, plan["mainNode"])
+        if transport_snapshot(root, plan) != before:
+            raise InstallError("Beacon transport or ownership changed.")
+        facts = runtime_readiness(root, plan["mainNode"])
+        if not all(facts[name] for name in ("versionSupported", "connected", "panelAsr", "configPrivate")):
+            raise InstallError("Beacon post-update readiness was not verified.")
+        if not verifier(plan):
+            raise InstallError("Beacon local AllStar transport was not verified.")
+    except Exception:
+        raise InstallError("Beacon update requires recovery review; prior state is not guaranteed.") from None
+    marker.unlink()
+    return {"ok": True, "message": "Beacon update verified.", "runtimeReadiness": facts,
+            "runtimeOwned": plan["runtimeOwned"]}
+
+
 def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = False,
               runtime_source: Callable[[], bytes] = fetch_runtime,
               fail_after: int | None = None) -> dict[str, Any]:

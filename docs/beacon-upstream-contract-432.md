@@ -106,3 +106,16 @@ changes remain visibly blocked until qualified. The eventual adopted-runtime
 update must use explicit operator consent without transferring ownership or
 enabling uninstall. First test this flow on an isolated fixture/VM and only
 then on MasterHub in an approved maintenance window. No production changes.
+
+## Isolated adopted-update transaction
+
+The official-update transaction is exercised with a simulated vendor on a
+MasterHub-shaped adopted fixture. It requires fresh consent, a matching
+preview and an operator key, compares ASR/Asterisk fingerprints and local
+vendor transport settings before/after, preserves the original ownership
+record, and requires version, attribution, connection and local transport
+verification. An interruption or failed post-check retains a private,
+credential-free pending marker and blocks repeated attempts. No claim of
+vendor rollback is made. Tests cover repeat update, rejected requests,
+endpoint drift, verification failure and interruption. This is fixture
+qualification only: the live lifecycle dispatch is still blocked.

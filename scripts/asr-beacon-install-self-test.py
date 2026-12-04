@@ -195,3 +195,73 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m.runtime_readiness(root, "123456", now=timestamp)["version"] is None
     assert key not in json.dumps(m.runtime_readiness(root, "123456", now=timestamp))
 print("Beacon readiness: minimum version, stale/wrong-node status, attribution, private file, redacted output PASS")
+
+# Simulate the vendor's in-place update on an adopted MasterHub-shaped fixture.
+# No subprocess or production service is started.
+with tempfile.TemporaryDirectory() as tmp:
+    from datetime import datetime, timezone
+    root = Path(tmp)
+    init(root)
+    m.install(root, request(root), runtime_source=fake)
+    record = root / m.STATE.lstrip("/")
+    ownership = json.loads(record.read_text())
+    ownership["vendorRuntimeOwned"] = False
+    record.write_text(json.dumps(ownership))
+    config = root / p.VENDOR_CONFIG.lstrip("/")
+    config.write_text(config.read_text() + "usrp-listen=32001\nusrp-peer=34001\n")
+    status = root / "run/beacon-link/status.json"
+    status.parent.mkdir(parents=True)
+    def ready(version):
+        status.write_text(json.dumps({"schema": 1, "heartbeat": datetime.now(timezone.utc).isoformat(),
+                                       "runtime": {"version": version, "running": True},
+                                       "bridge": {"target": "123456", "connected": True}}))
+    ready("1.1.6")
+    calls = []
+    def update_vendor(received, node):
+        assert received == key and node == "123456"
+        calls.append(node)
+        if "panel=asr" not in config.read_text():
+            config.write_text(config.read_text() + "panel=asr\n")
+        ready("1.1.8")
+    def update_request():
+        return {"operation": "update", "planDigest": m.lifecycle_plan(root)["digest"],
+                "vendorDownloadApproved": True, "linkKey": key}
+    def apply(req, vendor=update_vendor, verifier=lambda plan: True):
+        return m.qualified_update_fixture(root, req, installer=vendor, verifier=verifier)
+    marker = root / m.UPDATE_PENDING.lstrip("/")
+    reject(lambda: apply(dict(update_request(), vendorDownloadApproved=False)))
+    reject(lambda: apply(dict(update_request(), planDigest="stale")))
+    reject(lambda: apply(dict(update_request(), linkKey="")))
+    assert not calls and not marker.exists()
+    for _ in range(2):
+        result = apply(update_request())
+        assert result["ok"] and not result["runtimeOwned"] and result["runtimeReadiness"]["versionSupported"]
+        assert key not in json.dumps(result) and not marker.exists()
+        assert json.loads(record.read_text()) == ownership
+    assert len(calls) == 2 and not m.lifecycle_plan(root)["uninstallAvailable"]
+    def drift(received, node):
+        update_vendor(received, node)
+        config.write_text(config.read_text().replace("usrp-peer=34001", "usrp-peer=34002"))
+    reject(lambda: apply(update_request(), vendor=drift))
+    assert marker.exists() and key.encode() not in marker.read_bytes()
+    assert marker.stat().st_mode & 0o777 == 0o600
+    count = len(calls)
+    reject(lambda: apply(update_request()))
+    assert len(calls) == count
+    # Only fixture cleanup: there is intentionally no unqualified live clear action.
+    marker.unlink()
+    config.write_text(config.read_text().replace("usrp-peer=34002", "usrp-peer=34001"))
+    reject(lambda: apply(update_request(), verifier=lambda plan: False))
+    assert marker.exists()
+    marker.unlink()
+    def interrupted(received, node):
+        raise KeyboardInterrupt()
+    try:
+        apply(update_request(), vendor=interrupted)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("interruption was not propagated")
+    assert marker.exists()
+    assert key.encode() not in marker.read_bytes()
+print("Beacon official update fixture: adopted ownership, repeated update, consent, endpoint drift, verification and interruption gates PASS")
