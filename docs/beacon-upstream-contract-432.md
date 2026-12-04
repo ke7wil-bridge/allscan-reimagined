@@ -119,3 +119,22 @@ credential-free pending marker and blocks repeated attempts. No claim of
 vendor rollback is made. Tests cover repeat update, rejected requests,
 endpoint drift, verification failure and interruption. This is fixture
 qualification only: the live lifecycle dispatch is still blocked.
+
+## Real upstream installer preflight — isolated VM
+
+Created dedicated disposable overlay guest asr432-vendor-qa from the
+powered-off clean ASL3 template, with its own private NAT network.
+Asterisk and Beacon were inactive and no Beacon executable/configuration
+was present. The guest downloaded the unmodified official installer over
+HTTPS directly from QSO One (3693 bytes on 2026-12-04). Executed it with no
+link key: it rejected the request and returned nonzero. Confirmed no
+Beacon executable or config appeared and no Beacon service started.
+This is a real negative test, not successful installation or upgrade.
+No existing QA guests, MasterHub services, or production credentials
+were used.
+
+Positive installer and audio acceptance need an authorized, separate QA
+link supplied by its operator through a protected entry point. Do not
+copy the MasterHub key to the VM or submit it to issue/PR/chat logs.
+MasterHub may be used for the approved final in-place update only after
+the isolated gates, or if the owner explicitly changes the test plan.
