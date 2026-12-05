@@ -1100,9 +1100,15 @@ def verify_runtime_destination(command: str, plan: dict, result: dict, current: 
         evidence=nested[mode]
     elif updated.get("netBridgeMode")!=current.get("netBridgeMode"):
         raise ValueError("Supported installer changed an unrelated Net selection")
-    if (evidence.get("ok") is not True or not isinstance(evidence.get("backup"),str) or not evidence["backup"]
+    backup = evidence.get("backup")
+    installation_record = evidence.get("installationRecord")
+    if command == "zello":
+        evidence_reference = installation_record == "/var/lib/allscan-reimagined/bridge-setup/installations/zello.json"
+    else:
+        evidence_reference = isinstance(backup,str) and bool(backup)
+    if (evidence.get("ok") is not True or not evidence_reference
             or node_number(evidence.get("bridgeNode"))!=expected[0]["node"]):
-        raise ValueError("Supported installer did not return matching node and backup evidence")
+        raise ValueError("Supported installer did not return matching node and recovery evidence")
 
 
 def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
@@ -1202,7 +1208,7 @@ def native_runtime_recovery(archive: Path, password: bytes, setup_input: Path,
     provisioning_verified, qualification_required = runtime_install_evidence(command,result)
     if not provisioning_verified and not qualification_required:
         raise ValueError("Supported installer did not verify runtime readiness")
-    install_backup = result.get("backup")
+    install_backup = result.get("backup") or result.get("installationRecord")
     mode_evidence = {}
     if command == "net-bridge":
         mode, item = next(iter(result["results"].items()))

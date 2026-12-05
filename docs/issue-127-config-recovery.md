@@ -206,7 +206,8 @@ credentials, service files, endpoints, ownership records and Asterisk files
 are never replayed. The destination planner checks nodes, ports, dependencies
 and conflicts, and its digest is included in the password-authenticated
 confirmation. Apply invokes one existing supported installation transaction,
-then verifies the expected bridge mapping. P25/NXDN broker credentials are
+then verifies the expected bridge mapping and the installer's private backup
+or durable Zello ownership record. P25/NXDN broker credentials are
 generated locally; DMR, Beacon and Zello require fresh authorized credentials
 or an already enrolled destination runtime as applicable. Errors are redacted;
 review the private bridge-setup audit log for details.

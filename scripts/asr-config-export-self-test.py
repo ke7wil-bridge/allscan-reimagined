@@ -1071,6 +1071,13 @@ else:
     evidence={"activeMode":"p25","preservedActiveMode":True,
         "results":{"dmr":{"ok":True,"backup":"/fixture/backup","bridgeNode":1999}}}
     module.verify_runtime_destination(command,plan,evidence,old,new,expected)
+    zello_old={"node":"55552","callsign":"N0TEST","bridges":[]}
+    zello_new=dict(zello_old,bridges=[{"id":"zello","mode":"zello","node":"1010","cardType":"standard"}])
+    zello_plan={"bridgeNode":1010}
+    zello_expected=[{"bridgeId":"zello","mode":"zello","role":"standard","node":1010}]
+    zello_evidence={"ok":True,"bridgeNode":1010,"provisioningVerified":True,
+        "installationRecord":"/var/lib/allscan-reimagined/bridge-setup/installations/zello.json"}
+    module.verify_runtime_destination("zello",zello_plan,zello_evidence,zello_old,zello_new,zello_expected)
     def reject_runtime(action):
         try:
             action()
@@ -1089,6 +1096,11 @@ else:
         dict(evidence,results={"dmr":dict(evidence["results"]["dmr"],bridgeNode=1002)}),
         dict(evidence,results={"dmr":dict(evidence["results"]["dmr"],backup="")})):
         reject_runtime(lambda:module.verify_runtime_destination(command,plan,bad,old,new,expected))
+    for bad in (dict(zello_evidence,installationRecord=""),
+                dict(zello_evidence,installationRecord="/tmp/untrusted"),
+                dict(zello_evidence,bridgeNode=1002)):
+        reject_runtime(lambda:module.verify_runtime_destination(
+            "zello",zello_plan,bad,zello_old,zello_new,zello_expected))
     (source / "secrets.json").unlink()
     (source / "secrets.json").symlink_to(source / "config.json")
     try:
