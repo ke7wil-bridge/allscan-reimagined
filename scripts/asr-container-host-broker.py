@@ -203,12 +203,18 @@ def validate_control(program: str, args: list[str]) -> None:
 
 def execute(request: dict, profile_path: Path = PROFILE) -> dict:
     backend = load_backend()
-    profile = backend.load_profile(profile_path)
+    try:
+        profile = backend.load_profile(profile_path)
+    except backend.BackendError as exc:
+        raise BrokerError(str(exc)) from exc
     if profile is None:
         raise BrokerError("container provisioning profile is unavailable")
     if peer_uid() != profile.client_uid:
         raise BrokerError("broker peer is not authorized")
-    backend.validate_active_profile(profile)
+    try:
+        backend.validate_active_profile(profile)
+    except backend.BackendError as exc:
+        raise BrokerError(str(exc)) from exc
     executable = (HELPER if request["kind"] == "setup" else
                   UPDATER if request["kind"] == "update" else Path(PROGRAMS[request["program"]]))
     if not executable.is_file() or executable.is_symlink():
