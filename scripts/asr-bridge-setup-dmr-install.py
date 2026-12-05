@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 import re
 import shutil
 import stat
@@ -67,6 +68,14 @@ def atomic(path: Path, data: bytes, mode: int) -> None:
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def managed_rpt_owner(owner: tuple[int, int], mode: int, asterisk_uid: int) -> tuple[int, int]:
+    """Root owns ASR provenance; retain the original Asterisk-readable group."""
+    uid, gid = owner
+    if uid not in (0, asterisk_uid) or mode & 0o022:
+        raise InstallError("Unsafe Asterisk configuration owner or writable mode")
+    return 0, gid
 
 
 def is_net(plan: dict) -> bool:
@@ -356,6 +365,10 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
               if rooted(root, logical).is_file() else None for logical in paths}
     owners = {logical: (rooted(root, logical).stat().st_uid, rooted(root, logical).stat().st_gid)
               if rooted(root, logical).is_file() else None for logical in paths}
+    rpt_owner = None
+    if manage_services and planner.RPT in outputs:
+        rpt_owner = managed_rpt_owner(owners[planner.RPT], outputs[planner.RPT][1],
+                                      pwd.getpwnam("asterisk").pw_uid)
     backup = rooted(root, f"/var/lib/allscan-reimagined/bridge-setup/backups/{time.time_ns()}-{settings.bridge_id}")
     backup.mkdir(parents=True, mode=0o700)
     # Persist the actual pre-images before making any changes. A checksum-only
@@ -410,6 +423,8 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             uid,gid = owners[logical] or (os.geteuid(),os.getegid())
             if root == Path("/") and logical.startswith(plan["resources"]["root"] + "/"):
                 uid,gid=0,grp.getgrnam("asr-bridge").gr_gid
+            if logical == planner.RPT and rpt_owner is not None:
+                uid,gid=rpt_owner
             expected[logical]=(data,mode,uid,gid)
         if new_lifecycle:
             # These directories are root-private lifecycle infrastructure,
@@ -439,6 +454,8 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             if fail_after is not None and changed >= fail_after:
                 raise InstallError("injected apply failure")
         if root == Path("/") and not journal:
+            if rpt_owner is not None:
+                os.chown(rooted(root, planner.RPT), *rpt_owner)
             group = grp.getgrnam("asr-bridge").gr_gid
             for logical in outputs:
                 if logical.startswith(plan["resources"]["root"] + "/"):

@@ -86,6 +86,15 @@ def verify_tgif_handshake(proxy: Path):
     print("TGIF strict handshake, configured keepalive and health: PASS")
 
 
+assert install.managed_rpt_owner((123, 456), 0o640, 123) == (0, 456)
+assert install.managed_rpt_owner((0, 456), 0o644, 123) == (0, 456)
+for owner, mode in (((999, 456), 0o644), ((123, 456), 0o666), ((123, 456), 0o664)):
+    try:
+        install.managed_rpt_owner(owner, mode, 123)
+        raise AssertionError("unsafe rpt.conf metadata accepted")
+    except install.InstallError:
+        pass
+
 with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     root = Path(temporary)
     put(root, install.planner.CONFIG, json.dumps({"node": "623123", "bridges": []}) + "\n")

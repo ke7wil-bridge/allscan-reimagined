@@ -363,6 +363,14 @@ class Journal:
             missing.append(parent)
         for parent in reversed(missing):
             parent.mkdir(mode=0o755)
+            # Explicitly set the planned traversal permissions regardless of
+            # the operator's umask. Only newly created managed directories.
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fchmod(fd, 0o755)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
             sync(parent.parent)
         temp=self.temp(logical)
         self.remove_temp(temp, (info["uid"],))
