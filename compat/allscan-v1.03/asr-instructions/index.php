@@ -53,7 +53,7 @@ pageInit();
 	<section id="dashboard-controls" class="asr-instructions-section">
 		<h2>Dashboard, Talkers, Node Controls &amp; Favorites</h2>
 		<div class="asr-instructions-topic-grid">
-			<article><h3>Talker Cards</h3><p>The Talkers module shows Current Talker plus Last Talker 1–4. History headings include the local last-heard time in 24-hour HH:MM format. Duration stays at the bottom of each card. The Talkers checkbox shows or hides this module and that choice is remembered by the current browser.</p></article>
+			<article><h3>Talker Cards</h3><p>The Talkers module shows Current Talker plus Last Talker 1–5. History headings include the local last-heard time in 24-hour HH:MM format. Duration stays at the bottom of each card. The Talkers checkbox shows or hides this module and that choice is remembered by the current browser.</p></article>
 			<article><h3>Node Controls</h3><p>Enter an AllStar node number and use Connect or Disconnect. <strong>Disc. before Connect</strong> disconnects existing ordinary AllStar links before the new connection and is remembered by that browser. The selected <strong>Action</strong> and <strong>Permanent</strong> checkbox are also remembered by that browser until changed. <strong>Commands</strong> opens configured custom DTMF commands; administrators can add, edit, reorder, or remove custom commands.</p></article>
 			<article><h3>Favorites</h3><p>The Favs checkbox opens the Favorites module and is remembered by the browser. One click selects a Favorite and copies its node into Node Controls; <strong>double-click connects once</strong>. Manage Favorites can reorder entries, edit descriptions and colors, import compatible Supermon favorites.ini entries without replacing existing customizations, and reset the list when needed. Status indicators show networking, recent TX, Rx Busy, and scanning state.</p></article>
 			<article><h3>Dashboard Layout</h3><p>Talkers, Node Controls, Favorites, Connection Status, and Digital Bridge Status can be reordered with their six-dot handles. Module order and open/closed UI preferences are browser-local, so changing browsers or devices can have a different layout.</p></article>
@@ -66,7 +66,7 @@ pageInit();
 		<div class="asr-instructions-topic-grid">
 			<article><h3>Appearance &amp; Display</h3><p>Header title and logo, station display filters, and Display Performance live here. The title can use <strong>{CALLSIGN}</strong> and <strong>{NODE}</strong>. Low-Power Node Mode reduces node-side polling on resource-constrained hosts. Each viewer can independently select <strong>Reduce browser activity</strong> under Menu → Theme.</p></article>
 			<article><h3>Access &amp; Administration</h3><p>ASR and stock AllScan login requirements are controlled here. Administrator Tools links to Users, Advanced Configuration, and Performance Stats. Existing users and permissions are retained when access policy changes.</p></article>
-			<article><h3>Themes &amp; ST:ASL</h3><p>Theme selection is a browser preference rather than a node-level Settings value. Available Beta 8 themes include Dark Side, Bright Side, Deep Ocean, Matrix, and ST:ASL. ST:ASL uses four desktop header controls—<strong>Menu</strong>, <strong>Resources</strong>, <strong>Theme</strong>, and <strong>Lookup</strong>—while Menu opens the same shared Beta 8 hierarchy used by the other themes.</p></article>
+			<article><h3>Themes &amp; ST:ASL</h3><p>Theme selection is a browser preference rather than a node-level Settings value. Available themes include Dark Side, Bright Side, Deep Ocean, Matrix, and ST:ASL. ST:ASL uses four desktop header controls—<strong>Menu</strong>, <strong>Resources</strong>, <strong>Theme</strong>, and <strong>Lookup</strong>—while Menu opens the same shared menu hierarchy used by the other themes.</p></article>
 			<article><h3>Menu, Resources &amp; Support</h3><p>The shared menu provides Admin, Theme, Resources, Lookup, Support &amp; Feedback, and <strong>Donate to ASR</strong>. Resources links to operator references and project resources. Support &amp; Feedback is for bugs, questions, and feature requests. Donate to ASR opens the optional Support ASR contribution dialog and is separate from technical support.</p></article>
 		</div>
 	</section>
@@ -101,7 +101,7 @@ pageInit();
 			<li>Use the unified <strong>Net Bridge</strong> choice for the outbound selectable bridge. Its private AllStar transport node is managed internally rather than chosen during normal operation.</li>
 			<li>Standard bridges normally stay on one destination. Display-only cards monitor externally installed services without operating them.</li>
 			<li>Do not share USRP, TLV, DMR-network, MQTT, emulator, or vocoder ports between active bridge instances.</li>
-			<li>ASR never adopts a pre-existing bridge resource merely because a path, unit name, node, or port matches. Ownership is recorded only when ASR creates a dedicated managed resource.</li>
+			<li>ASR never adopts a pre-existing bridge resource merely because a path, unit name, node, or port matches. It verifies ownership and records which resources it manages; a verified external adoption does not transfer ownership of the vendor runtime.</li>
 			<li>Use Bridge Diagnostics after saving to verify configuration, services, paths, and optional client sources without displaying credentials.</li>
 		</ul>
 	</section>
@@ -145,7 +145,7 @@ pageInit();
 
 	<section id="standard-bridges" class="asr-instructions-section">
 		<h2>Standard Digital Bridges</h2>
-		<p>Standard cards are for fixed/home or externally managed bridge paths. DMR, YSF, P25, NXDN, M17, and Zello can be represented when their backend is installed and provides the required evidence.</p>
+		<p>Standard cards are for fixed/home or externally managed bridge paths. DMR, YSF, P25, NXDN, M17, Zello, and QSO One Beacon can be represented when their backend is installed and provides the required evidence.</p>
 		<h3>Change a Standard TGIF DMR talkgroup</h3>
 		<p>Changing the fixed talkgroup on an ASR-managed Standard DMR bridge is a normal reconfiguration. You do not need to delete the bridge or edit Linux files.</p>
 		<ol class="asr-instructions-steps">
@@ -160,7 +160,8 @@ pageInit();
 			<li><strong>DMR/TGIF:</strong> TGIF website session authentication and the DMR network connection are separate. Secured DMR uses the configured hotspot key; legacy operation can use the DMR identity without a personal key.</li>
 			<li><strong>YSF:</strong> tunable YSF paths can import a YSF Plain Text host list. The list is a snapshot; re-import it when a newly registered reflector is missing. A rejected upload never erases the previous valid list.</li>
 			<li><strong>P25/NXDN/M17:</strong> use isolated resources and valid destinations. M17 requires its reflector/module and a qualified Codec2/USRP audio path.</li>
-			<li><strong>Zello:</strong> account/sign-in management remains outside ASR. ASR displays current/recent talker information only when the external bridge exposes it.</li>
+			<li><strong>Zello:</strong> ASR can configure and manage an authorized, externally supplied Zello runtime on a supported native ASL3 host. The runtime is not bundled. Use a dedicated authorized account that is not active in another client or bridge. Choose Zello in the Standard Bridge setup wizard and provide the channel, account credentials, developer issuer and private key from your authorized provider. Review Check Setup, install only when the runtime is verified, and test both audio directions. Protect all credentials and never include them in support requests. Existing externally managed paths may still be monitored.</li>
+			<li><strong>QSO One Beacon:</strong> Use the Standard Bridge setup wizard and an authorized room link. In QSO One, open your room → Linked systems → AllStar and copy command #1 or your link key. Paste it into the masked <strong>QSO One Beacon Link Key or Install Command</strong> field; ASR extracts only the key and does not retain it. Leave the private node blank for the default 1977 on a fresh installation. Check Setup, review the plan, approve the official installer download, and separately approve activation and any Asterisk restart when the node is idle. Beacon 1.1.8 or newer is required. Use the Advanced controls to check status, update via the official installer, or remove an owned installation; an adopted external runtime can be detached without deleting it. Leave the key blank to adopt or resume a completed download. Verify the room, local link, and two-way audio.</li>
 		</ul>
 	</section>
 
@@ -182,9 +183,9 @@ pageInit();
 
 	<section id="updates" class="asr-instructions-section">
 		<h2>Update Notifications</h2>
-		<p>When a newer qualified ASR release is available, a prominent notice appears near the top of the main dashboard with the installed and available versions and verified release information. Beta 8 also exposes update and interrupted-update recovery controls under <strong>Settings → System &amp; Recovery</strong>. The final browser-update workflow is qualified as part of the Beta 8 release process; use only the controls and release instructions presented by the installed build.</p>
+		<p>When a newer qualified ASR release is available, a prominent notice appears near the top of the main dashboard with the installed and available versions and verified release information. Use <strong>Admin → Update ASR</strong> for normal updates. Select Check for Update, Run Preflight, Install verified update, and Confirm update. Return to the dialog to monitor the job and reload ASR after successful health checks. If an update was interrupted, use Check interrupted update recovery when no update is running. Docker installations must use their configured update method; some older installations require a one-time terminal bootstrap.</p>
 		<ul class="asr-instructions-list">
-			<li><strong>Start in a root shell.</strong> Run <code>sudo -i</code> first, then confirm the prompt begins with <code>root@</code> and ends with <code>#</code>. Stop if it does not.</li>
+			<li><strong>For a terminal package installation, start in a root shell.</strong> Run <code>sudo -i</code> first, then confirm the prompt begins with <code>root@</code> and ends with <code>#</code>. Stop if it does not.</li>
 			<li><strong>Check root before preflight.</strong> Run <code>[ "$(id -u)" -eq 0 ] || { echo "ERROR: Root is required. Run sudo -i first." &gt;&amp;2; exit 1; }</code> before the package lint and self-tests.</li>
 			<li><strong>Use the complete release command.</strong> Copy the full install block from that release so the package URL, SHA-256 check, preflight tests, and interactive <code>bash ./install.sh</code> stay together.</li>
 			<li><strong>Fresh installation.</strong> If stock <code>/allscan/</code> is absent, ASR offers to run the official AllScan installer first. It verifies the installed stock version and an exact compatibility layer before creating <code>/asr/</code>. Declining or failing that step leaves <code>/asr/</code> uninstalled; review the official installer output before retrying.</li>
@@ -192,7 +193,7 @@ pageInit();
 			<li>The node checks at a low frequency using a cached background service. Opening more browser tabs does not create more GitHub checks.</li>
 			<li><strong>Nothing installs automatically.</strong> The notice is informational and installation still requires deliberate manual approval.</li>
 			<li>If GitHub is offline, rate-limited, or the release is incomplete, ASR quietly keeps the previous valid result instead of displaying an unverified package.</li>
-			<li>Before installing, use the exact package and checksum shown for that release, then run the package lint and self-tests followed by the interactive installer.</li>
+			<li>For a first installation or terminal recovery, use the published ASR bootstrap command, which selects and verifies the release package and checksum before launching the supported installer. Follow the interactive prompts. For a manual package installation, use the exact release archive and checksum, package lint and self-tests.</li>
 		</ul>
 	</section>
 
@@ -218,7 +219,7 @@ pageInit();
 			<li><strong>Performance Stats:</strong> Review browser-feed and server-cache performance when status is slow.</li>
 			<li><strong>Support &amp; Feedback:</strong> Report a bug, ask a question, or suggest a feature from the main menu. Review the public issue text and any screenshots before submitting.</li>
 			<li><strong>Support ASR:</strong> The optional Donate to ASR item opens the contribution dialog. Donations are never required for updates, support, or normal ASR operation.</li>
-			<li>If DMR audio is distorted, confirm the net bridge has its own vocoder and that its gains match the known-good DMR bridge.</li>
+			<li>If DMR audio is distorted, use Bridge Diagnostics to identify the affected bridge and direction. Confirm that its dedicated runtime is healthy and investigate before changing gains or restarting services.</li>
 			<li>If TX Active never appears, confirm the dedicated bridge log is current and readable.</li>
 		</ul>
 	</section>
