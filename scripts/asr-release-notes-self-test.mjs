@@ -17,7 +17,15 @@ assert.ok(!config.includes('items: ['), 'Manually maintained highlights must not
 const categories = parseReleaseCategories(markdown)
 const realChanges = categories.flatMap((category) => category.items)
 assert.deepEqual(realChanges, parseReleaseChanges(markdown), 'Every shipped change must be included in its category')
-assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
+// A single-issue maintenance release must omit empty sections, not invent changes.
+if (pkg.version === '1.0.0-beta.8.8.1') {
+  assert.deepEqual(categories.map(c => c.title), ['General Improvements'])
+  assert.equal(realChanges.length, 1)
+  assert.match(realChanges[0], /Docker Updater Reliability.*saving Settings/)
+} else {
+  assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
+}
+assert.ok(parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md')).length >= 3)
 // Preserve the exact Beta 8.7 regression requirements without falsely repeating old features in a maintenance release.
 const beta87 = parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.7.md'))
 assert.ok(beta87.length >= 4 && beta87.some(c => /AllStar/.test(c.title)) && beta87.some(c => /Talker/.test(c.title)))
