@@ -132,6 +132,39 @@ with tempfile.TemporaryDirectory() as directory:
     before = receipt()
     assert not relay.admin_allowed(packet, 129)
     assert receipt() == before, 'invalid nonce must not create evidence'
+    # #436: the TGIF poller refreshes last_seen about every 30 s. A row up to
+    # ROSTER_ROW_MAX_AGE old is still the same connected client; media must not
+    # drop at each poll boundary.
+    policy(banned_callsigns=['OTHER'])
+    Path(relay.ROSTER_FILE).write_text(json.dumps({'clients': [
+        {'dmrid': sid, 'callsign': 'N1ABC', 'last_seen_epoch': 200}]}))
+    os.utime(relay.ROSTER_FILE, (229, 229))
+    for epoch in (231, 235, 260, 200 + relay.ROSTER_ROW_MAX_AGE):
+        os.utime(relay.ROSTER_FILE, (epoch, epoch))
+        assert relay.admin_allowed(packet, epoch), f'row aged {epoch - 200}s dropped media'
+    os.utime(relay.ROSTER_FILE, (321, 321))
+    assert not relay.admin_allowed(packet, 321), 'row older than ROSTER_ROW_MAX_AGE must block'
+    # A verified stream survives a transient roster failure; a new stream does not.
+    stream_a = bytearray(packet); stream_a[16:20] = (0xA1).to_bytes(4, 'big')
+    stream_b = bytearray(packet); stream_b[16:20] = (0xB2).to_bytes(4, 'big')
+    Path(relay.ROSTER_FILE).write_text(json.dumps({'clients': [
+        {'dmrid': sid, 'callsign': 'N1ABC', 'last_seen_epoch': 400}]}))
+    os.utime(relay.ROSTER_FILE, (400, 400))
+    assert relay.admin_allowed(stream_a, 400)
+    os.utime(relay.ROSTER_FILE, (1, 1))  # roster temporarily stale/unreadable
+    assert relay.admin_allowed(stream_a, 401), 'ongoing verified stream was chopped'
+    assert relay.admin_allowed(stream_a, 403), 'ongoing verified stream was chopped'
+    assert not relay.admin_allowed(stream_b, 403), 'new stream must not inherit a verification'
+    assert not relay.admin_allowed(stream_a, 403 + relay.STREAM_CALLSIGN_HOLD + 1), 'quiet stream must re-verify'
+    policy(banned_callsigns=['N1ABC'])
+    os.utime(relay.ROSTER_FILE, (500, 500))
+    Path(relay.ROSTER_FILE).write_text(json.dumps({'clients': [
+        {'dmrid': sid, 'callsign': 'N1ABC', 'last_seen_epoch': 500}]}))
+    os.utime(relay.ROSTER_FILE, (500, 500))
+    stream_c = bytearray(packet); stream_c[16:20] = (0xC3).to_bytes(4, 'big')
+    assert not relay.admin_allowed(stream_c, 500), 'banned callsign must block'
+    os.utime(relay.ROSTER_FILE, (1, 1))
+    assert not relay.admin_allowed(stream_c, 501), 'held name must still be checked against bans'
     assert [relay.recovery_delay(n) for n in (1, 2, 3, 4, 6, 20)] == [1, 2, 4, 8, 30, 30]
     upstream = relay.open_upstream('127.0.0.1', 62031)
     assert upstream.type == relay.socket.SOCK_DGRAM
