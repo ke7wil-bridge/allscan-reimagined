@@ -70,4 +70,32 @@ def no_asterisk(command, **kwargs):
 result = module.inspect(hub, no_asterisk)
 assert all(c['state'] == 'link-state-unavailable' and not c['ok'] for c in result['checks'] if c['kind'] == 'bridge-link')
 assert not result['ok']
+
+# Docker-based ASL: Asterisk runs in a container; query it through docker exec.
+import os, json as _json, tempfile as _tempfile
+os.environ['ASR_ASTERISK_LOG_CONTAINER'] = 'allstarlink3'
+seen = []
+def docker_runner(command, **kwargs):
+    seen.append(command)
+    if command[:2] == ['/usr/bin/docker', 'inspect']:
+        return subprocess.CompletedProcess(command, 0, 'true\n', '')
+    if command[:3] == ['/usr/bin/docker', 'exec', 'allstarlink3']:
+        assert command[3:] == ['asterisk', '-rx', 'rpt lstats 674982'], command
+        return subprocess.CompletedProcess(command, 0, LSTATS, '')
+    assert command[2] != 'asterisk.service', 'container installs have no host asterisk.service'
+    return healthy(command, **kwargs)
+hub['bridges'][0]['manualDisconnect'] = False
+result = module.inspect(hub, docker_runner)
+assert any(c.get('kind') == 'asterisk-container' and c['ok'] for c in result['checks'])
+assert any(c[:3] == ['/usr/bin/docker', 'exec', 'allstarlink3'] for c in seen)
+os.environ['ASR_ASTERISK_LOG_CONTAINER'] = 'bad name; rm -rf /'
+assert module.asterisk_container() == '', 'unsafe container names are ignored'
+del os.environ['ASR_ASTERISK_LOG_CONTAINER']
+# Report is published atomically and is world-readable JSON.
+with _tempfile.TemporaryDirectory() as d:
+    target = Path(d) / 'run' / 'post-reboot-health.json'
+    module.write_report({'ok': True, 'checks': []}, target)
+    assert _json.loads(target.read_text())['ok'] is True
+    assert oct(target.stat().st_mode & 0o777) == '0o644'
+    assert not [p for p in target.parent.iterdir() if p.name.startswith('.post-reboot-health.')]
 print('ASR post-reboot read-only health self-test: PASS')
