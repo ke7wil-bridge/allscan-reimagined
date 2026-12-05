@@ -73,7 +73,7 @@ check(modernJs.includes("setInterval(loadPerformance,4000)") && modernJs.include
 check(performanceContract.includes('fmod($seconds') && api.includes('asrPerformancePayloadValid($performancePayload)'), 'Performance Stats does not enforce a warning-free response contract.')
 check(!api.includes('$seconds % 86400') && modernJs.includes('expected response'), 'Performance Stats regression fix is incomplete.')
 check(settings.includes("'X-ASR-Requested-With':'asr-update-control'"), 'Interrupted-update recovery is missing the required header.')
-check(modernJs.includes("event.target.closest('.asr-rollback-section')"), 'Rollback selection still marks ordinary Settings as unsaved.')
+check(modernJs.includes("!field.closest('.asr-rollback-section, .asr-bridge-setup-panel, .asr-settings-section[hidden]')"), 'Rollback selection still marks ordinary Settings as unsaved.')
 check(settings.includes("asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL)"), 'Settings controller asset is not release-version cache busted.')
 check(api.includes('HTTP_X_ASR_REQUESTED_WITH') && api.includes("'asr-update-control'"), 'Update API no longer enforces its control header.')
 
@@ -106,11 +106,12 @@ const dirtySource = modernJs.match(/  function dirtyState\(\) \{[\s\S]*?\n  \}\n
 const field = (name,value,extra={}) => ({ name,value,tagName:'INPUT',type:'text',closest:()=>null,matches:()=>false,...extra })
 const title = field('bridgeTitle[]','Zello')
 const other = field('bridgeTitle[]','DMR')
-const wizard = field('','', {closest:()=>true})
+const wizard = field('setupBeaconLinkKey','', {closest:()=>true,type:'password'})
+const rollback = field('rollbackId','',{closest:()=>true})
 const checkbox = field('enabled','1',{type:'checkbox',checked:false})
 const row1 = {closest:()=>null}, row2 = {closest:()=>null}
 const hiddenCategory = field('headerTitle','original',{closest:()=>true})
-let fields = [title,other,wizard,checkbox,hiddenCategory], rows = [row1,row2]
+let fields = [title,other,wizard,rollback,checkbox,hiddenCategory], rows = [row1,row2]
 const handlers = {}, windowHandlers = {}
 const form = {get elements(){return fields}, querySelectorAll:()=>rows,addEventListener:(name,fn)=>{handlers[name]=fn}}
 const mockWindow = {addEventListener:(name,fn)=>{windowHandlers[name]=fn}}
@@ -120,10 +121,12 @@ new Function('form','window',dirtySource+'\ndirtyState()')(form,mockWindow)
 const warns = () => {let warned=false;windowHandlers.beforeunload({preventDefault(){warned=true}});return warned}
 check(!warns(),'Fresh/saved Settings warns before any edit.')
 hiddenCategory.value='background change'; check(!warns(),'Hidden category changes trigger warning.')
-wizard.value='typed wizard input'; check(!warns(),'Independent setup inputs dirty Settings.')
+wizard.value='synthetic-beacon-input'; check(!warns(),'Independent setup inputs dirty Settings.')
+rollback.value='synthetic-rollback-id'; check(!warns(),'Rollback selection dirties Settings.')
+wizard.value=''; check(!warns(),'Clearing the install-only field still warns.')
 title.value='Changed'; check(warns(),'Real bridge title edit does not protect navigation.')
 title.value='Zello'; check(!warns(),'Reverted/cancelled value still warns.')
-fields=[other,wizard,checkbox,title,hiddenCategory];check(!warns(),'Moving editor controls into a modal dirties Settings.')
+fields=[other,wizard,rollback,checkbox,title,hiddenCategory];check(!warns(),'Moving editor controls into a modal dirties Settings.')
 rows=[row2,row1];check(warns(),'Real bridge reorder does not protect navigation.')
 rows=[row1,row2];check(!warns(),'Restored bridge order still warns.')
 checkbox.checked=true;check(warns(),'Actual checkbox edit does not protect navigation.')

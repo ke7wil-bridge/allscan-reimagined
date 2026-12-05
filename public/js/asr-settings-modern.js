@@ -216,7 +216,21 @@
     activeBridge=row;bridgeSnapshot=inputState(row);bridgeOrigin=document.createComment('bridge-origin');body.parentNode.insertBefore(bridgeOrigin,body);bridgeHost.appendChild(body);body.querySelectorAll('[name]').forEach(function(field){field.setAttribute('form','asrReimaginedSettingsForm')})
     var name=row.querySelector('.asr-bridge-panel-name');document.getElementById('asrBridgeEditorTitle').textContent=name?name.textContent:'Configure Bridge'
     var footer=bridgeEditor.querySelector('footer');var old=footer.querySelector('[data-modal-delete]');if(old)old.remove();var source=row.querySelector('.asr-bridge-delete')
-    if(source){var del=document.createElement('button');del.type='button';del.dataset.modalDelete='1';del.className='asr-destructive-action';del.textContent=row.dataset.ownershipState==='owned'?'Remove Bridge and Managed Resources':'Remove Bridge from ASR';del.disabled=source.disabled;del.addEventListener('click',function(){source.click();if(!row.isConnected)form.requestSubmit()});footer.insertBefore(del,footer.firstChild)}
+    var beaconRemove=body.querySelector('[data-beacon-lifecycle="remove"]')
+    if(beaconRemove||source){
+      var del=document.createElement('button');del.type='button';del.dataset.modalDelete='1';del.className='asr-destructive-action'
+      del.textContent=beaconRemove?'Remove Beacon':row.dataset.ownershipState==='owned'?'Remove Bridge and Managed Resources':'Remove Bridge from ASR'
+      del.disabled=beaconRemove?beaconRemove.disabled:source.disabled
+      del.addEventListener('click',function(){
+        if(beaconRemove){
+          bridgeTabs.activate(body,'advanced',false)
+          beaconRemove.click()
+          return
+        }
+        source.click();if(!row.isConnected)form.requestSubmit()
+      })
+      footer.insertBefore(del,footer.firstChild)
+    }
     var icon=row.querySelector('.asr-bridge-toggle .asr-settings-toggle-icon');if(icon)icon.textContent='>';bridgeEditor.hidden=false;document.body.classList.add('asr-modal-open');startMeters(row);var first=body.querySelector('select,input,button');if(first)first.focus()
   }
   function openTgifLoginFromLink() {
