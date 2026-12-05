@@ -604,6 +604,19 @@ function asr_node_diagnostics_payload(): array {
     return ['ok' => true, 'available' => true] + $payload;
 }
 
+function asr_post_reboot_health_payload(): array {
+    // Read-only view of the #131 health timer result.
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => []];
+    $path = '/run/allscan-reimagined/post-reboot-health.json';
+    if (!is_readable($path)) return $empty;
+    $payload = json_decode((string) @file_get_contents($path), true);
+    if (!is_array($payload)) return $empty;
+    $epoch = (int) ($payload['checkedEpoch'] ?? 0);
+    $stale = $epoch <= 0 || abs(time() - $epoch) > 900;
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+        + $payload + ['ok' => false, 'checks' => [], 'warnings' => []];
+}
+
 function asr_release_status_payload(): array {
     $pending = [
         'ok' => true,
@@ -4350,6 +4363,10 @@ if ($action === 'runtime-config') asr_json(asr_runtime_config());
 if ($action === 'node-diagnostics') {
     asr_require_read();
     asr_json(asr_node_diagnostics_payload());
+}
+if ($action === 'post-reboot-health') {
+    asr_require_read();
+    asr_json(asr_post_reboot_health_payload());
 }
 if ($action === 'release-status') {
     asr_require_read();
