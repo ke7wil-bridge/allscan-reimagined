@@ -31,6 +31,16 @@ if (pkg.version === '1.0.0-beta.8.8.1') {
     assert.ok(parseReleaseUpgradeNotes(markdown).includes(advisory))
   }
   assert.ok(parseReleaseUpgradeNotes(markdown).some(item => /updater is not installed/.test(item)))
+} else if (pkg.version === '1.0.0-beta.8.8.2') {
+  const previous = parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.1.md'))
+  assert.deepEqual(categories.map(c => c.title), previous.map(c => c.title))
+  const fix = 'What’s New — Display the complete cumulative list of fixes and improvements in the ASR updater.'
+  for (const [index, category] of previous.entries()) {
+    const expected = category.title === 'General Improvements' ? [fix, ...category.items] : category.items
+    assert.deepEqual(categories[index].items, expected)
+  }
+  assert.deepEqual(parseReleaseUpgradeNotes(markdown), parseReleaseUpgradeNotes(read('../release-notes/v1.0.0-beta.8.8.1.md')))
+  assert.equal(realChanges.length, 32)
 } else {
   assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
 }
