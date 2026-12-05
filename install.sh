@@ -299,7 +299,9 @@ restore_prior_reapply_units() {
     allscan-reimagined-node-diagnostics.service \
     allscan-reimagined-node-diagnostics.timer \
     allscan-reimagined-post-reboot-health.service \
-    allscan-reimagined-post-reboot-health.timer; do
+    allscan-reimagined-post-reboot-health.timer \
+    allscan-reimagined-version-drift.service \
+    allscan-reimagined-version-drift.timer; do
     backup="$BACKUP_DIR/runtime/systemd/$unit"
     if [ -f "$backup" ]; then
       install -o root -g root -m 644 "$backup" "/etc/systemd/system/$unit"
@@ -934,7 +936,9 @@ for unit in \
   allscan-reimagined-node-diagnostics.service \
   allscan-reimagined-node-diagnostics.timer \
   allscan-reimagined-post-reboot-health.service \
-  allscan-reimagined-post-reboot-health.timer; do
+  allscan-reimagined-post-reboot-health.timer \
+  allscan-reimagined-version-drift.service \
+  allscan-reimagined-version-drift.timer; do
   if [ -f "/etc/systemd/system/$unit" ]; then
     cp -p "/etc/systemd/system/$unit" "$BACKUP_DIR/runtime/systemd/$unit"
   else

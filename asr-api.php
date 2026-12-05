@@ -617,6 +617,19 @@ function asr_post_reboot_health_payload(): array {
         + $payload + ['ok' => false, 'checks' => [], 'warnings' => []];
 }
 
+function asr_version_drift_payload(): array {
+    // Read-only view of the #132 drift timer result.
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => []];
+    $path = '/run/allscan-reimagined/version-drift.json';
+    if (!is_readable($path)) return $empty;
+    $payload = json_decode((string) @file_get_contents($path), true);
+    if (!is_array($payload)) return $empty;
+    $epoch = (int) ($payload['checkedEpoch'] ?? 0);
+    $stale = $epoch <= 0 || abs(time() - $epoch) > 5400;
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+        + $payload + ['ok' => false, 'checks' => []];
+}
+
 function asr_release_status_payload(): array {
     $pending = [
         'ok' => true,
@@ -4367,6 +4380,10 @@ if ($action === 'node-diagnostics') {
 if ($action === 'post-reboot-health') {
     asr_require_read();
     asr_json(asr_post_reboot_health_payload());
+}
+if ($action === 'version-drift') {
+    asr_require_read();
+    asr_json(asr_version_drift_payload());
 }
 if ($action === 'release-status') {
     asr_require_read();
