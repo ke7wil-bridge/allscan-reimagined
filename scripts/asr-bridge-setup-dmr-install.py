@@ -335,7 +335,20 @@ def stop_services(plan: dict) -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def ownership_manifest(plan: dict, creation_id: str) -> dict:
+def owned_rpt_block(path: Path, identity: str, creation_id: str, *, inactive_net: bool):
+    if inactive_net:
+        # This backend does not own the shared doorway. Inspect only to
+        # reject a contradictory marker; never claim or change its owner.
+        if lifecycle.marked_block(path, identity, creation_id, require_root=False) is not None:
+            raise InstallError("Inactive DMR must not own the selected Asterisk doorway")
+        return None
+    found = lifecycle.marked_block(path, identity, creation_id)
+    if found is None:
+        raise InstallError("direct DMR Asterisk ownership block is missing")
+    return found
+
+
+def ownership_manifest(plan: dict, creation_id: str, *, inactive_net: bool = False) -> dict:
     identity, root = plan["settings"]["bridge_id"], Path(plan["resources"]["root"])
     units = []
     marker = f"# ASR-BRIDGE-OWNER: {identity} {creation_id}"
@@ -343,9 +356,9 @@ def ownership_manifest(plan: dict, creation_id: str) -> dict:
         path = Path("/etc/systemd/system") / name
         units.append({"name": name, "unitFile": str(path), "sha256": lifecycle.sha256_path(path),
                       "ownerMarker": marker})
-    found = lifecycle.marked_block(Path(planner.RPT), identity, creation_id)
-    if found is None and not is_net(plan):
-        raise InstallError("direct DMR Asterisk ownership block is missing")
+    if inactive_net and not is_net(plan):
+        raise InstallError("Inactive doorway reservation requires a Net bridge")
+    found = owned_rpt_block(Path(planner.RPT), identity, creation_id, inactive_net=inactive_net)
     owned = found[1] if found is not None else []
     admin_root = Path("/run/asr-standalone-admin") / identity
     return {
@@ -531,7 +544,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                 journal.write(str(destination),data)
                 journal.update_expected(str(intent_path),None)
                 journal.remove(str(intent_path))
-            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id),
+            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id, inactive_net=net_inactive),
                 inactive_net_dmr=net_inactive,commit_writer=journal_ownership if journal else None)
         if journal:
             journal.write(record_logical,record_bytes)

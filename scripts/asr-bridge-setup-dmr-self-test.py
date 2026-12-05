@@ -126,6 +126,19 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
     except install.InstallError:
         assert sentinel.read_text() == "preserve"
 
+with tempfile.TemporaryDirectory(prefix="asr-dmr-inactive-doorway-") as tmp:
+    rpt = Path(tmp) / "rpt.conf"
+    rpt.write_text("[1999] ; existing P25 transport\n")
+    rpt.chmod(0o644)
+    creation = "a" * 32
+    assert install.owned_rpt_block(rpt, "dmr_tgif_net", creation, inactive_net=True) is None
+    rpt.write_text(f"; BEGIN ASR BRIDGE dmr_tgif_net {creation}\n[1999]\n; END ASR BRIDGE dmr_tgif_net {creation}\n")
+    try:
+        install.owned_rpt_block(rpt, "dmr_tgif_net", creation, inactive_net=True)
+        raise AssertionError("inactive DMR claimed the shared doorway")
+    except install.InstallError:
+        pass
+
 assert install.managed_rpt_owner((123, 456), 0o640, 123) == (0, 456)
 assert install.managed_rpt_owner((0, 456), 0o644, 123) == (0, 456)
 for owner, mode in (((999, 456), 0o644), ((123, 456), 0o666), ((123, 456), 0o664)):
