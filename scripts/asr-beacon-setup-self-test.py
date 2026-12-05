@@ -43,8 +43,10 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(root,{"unsupported":"field"})
     write(root,m.RPT,rpt+"\n[1006](node-main)\n")
     reject(root,{})
+    # Before vendor installation these formerly fixed endpoints are only
+    # defaults; the official installer chooses free ports at runtime.
     write(root,m.RPT,rpt+"\n[1100]\nrxchannel=USRP/127.0.0.1:34001:32100\n")
-    reject(root,{})
+    assert not m.plan(root,{})["runtimePresent"]
     write(root,m.RPT,rpt+'\n#tryinclude "custom/*.conf"\n')
     write(root,"/etc/asterisk/custom/extra.conf","[1006](node-main)\n")
     reject(root,{})
@@ -52,7 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m.plan(root,{})["bridgeNode"] == 1006
     write(root,m.RPT,rpt)
     write(root,m.CONFIG,json.dumps(dict(cfg,bridges=cfg["bridges"]+[{"id":"other","mode":"ysf","node":"1100","setupPorts":{"usrp_rx":32001}}])))
-    reject(root,{})
+    assert not m.plan(root,{})["runtimePresent"]
     write(root,m.CONFIG,json.dumps(cfg))
     write(root,m.IAX,"[general]\nbindport=4569\n")
     try:
@@ -62,16 +64,30 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("stale plan accepted")
     write(root,m.IAX,"[general]\nbindport=4574\n")
-    write(root,m.RPT,outputs[m.RPT].decode())
+    selected = {"usrp_rx":35111,"usrp_tx":35112}
+    selected_rpt = outputs[m.RPT].decode().replace(
+        m.block(1006,4574),m.block(1006,4574,selected))
+    write(root,m.RPT,selected_rpt)
     reject(root,{})
     write(root,m.RUNTIME,"synthetic binary")
-    write(root,m.VENDOR_CONFIG,"private=1006\n")
+    write(root,m.VENDOR_CONFIG,"private=1006\nusrp-listen=127.0.0.1:35111\nusrp-peer=127.0.0.1:35112\n")
+    (root/m.VENDOR_CONFIG.lstrip("/")).chmod(0o600)
     write(root,m.UNIT,"[Service]\n")
     p = m.plan(root,{})
     assert p["adoptExisting"] and p["runtimePresent"] and not p["asteriskRestartRequired"]
-    assert m.integration_files(root,p)[m.RPT] == outputs[m.RPT]
-    write(root,m.CONFIG,outputs[m.CONFIG].decode())
+    assert p["ports"]==selected and m.integration_files(root,p)[m.RPT] == selected_rpt.encode()
+    adopted_outputs=m.integration_files(root,p)
+    assert json.loads(adopted_outputs[m.CONFIG])["bridges"][-1]["setupPorts"]==selected
+    write(root,m.CONFIG,adopted_outputs[m.CONFIG].decode())
     assert m.plan(root,{})["adoptExisting"]
+    adopted_config=json.loads(adopted_outputs[m.CONFIG])
+    adopted_config["bridges"].append({"id":"other","mode":"ysf","node":"1100",
+                                       "setupPorts":{"usrp_rx":35111}})
+    write(root,m.CONFIG,json.dumps(adopted_config))
+    reject(root,{})
+    write(root,m.CONFIG,adopted_outputs[m.CONFIG].decode())
+    write(root,m.VENDOR_CONFIG,"private=1006\nusrp-listen=0.0.0.0:35111\nusrp-peer=127.0.0.1:35112\n")
+    reject(root,{})
     write(root,m.VENDOR_CONFIG,"private=1977\n")
     reject(root,{})
 print("Beacon fresh/adopt preview, custom IAX, collisions, reserved node, stale plan, preserved config: PASS")
@@ -82,6 +98,9 @@ assert m.receiver_owned("123",socket)
 assert not m.receiver_owned("456",socket)
 assert not m.receiver_owned("123",socket.replace("127.0.0.1","0.0.0.0"))
 assert not m.receiver_owned("123",socket+"\n"+socket)
+custom = socket.replace("34001","35111")
+assert m.receiver_owned("123",custom,35111)
+assert not m.receiver_owned("123",custom,34001)
 samples=iter([False,False,True])
 m.wait_for_vendor_receiver(probe=lambda:next(samples),sleep=lambda _:None,attempts=3)
 try:

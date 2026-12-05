@@ -221,6 +221,13 @@ def ownership_payload(bridge_id: str, creation_id: str) -> dict[str, Any]:
     }
 
 
+def reserved_dmr_doorway(manifest: dict[str, Any]) -> bool:
+    return (manifest.get("bridgeId") == "dmr_tgif_net"
+            and manifest.get("mode") == "dmr" and manifest.get("role") == "net"
+            and str(manifest.get("bridgeNode")) == "1999"
+            and manifest.get("asteriskBlocks") == [])
+
+
 def validate_manifest(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise LifecycleError("Ownership manifest must be a JSON object.")
@@ -254,7 +261,7 @@ def validate_manifest(payload: Any) -> dict[str, Any]:
             raise LifecycleError("Asterisk block marker must match the bridge ID.")
         if not SHA_RE.fullmatch(str(block.get("sha256", ""))):
             raise LifecycleError("Asterisk ownership block lacks an immutable checksum.")
-    if len(payload.get("asteriskBlocks", [])) != 1:
+    if len(payload.get("asteriskBlocks", [])) != 1 and not reserved_dmr_doorway(payload):
         raise LifecycleError("An ASR-owned managed bridge requires one marked Asterisk doorway block.")
 
     seen_units: set[str] = set()
@@ -703,31 +710,64 @@ def cleanup_manifest(
     removed: list[str] = []
     changed_asterisk = False
 
-    block_entry = manifest["asteriskBlocks"][0]
-    block_path = root_map.path(Path(block_entry["path"]))
-    try:
-        block_present = marked_block(
-            block_path, bridge_id, manifest["creationId"], require_root=root_map.root == Path("/")
-        ) is not None
-    except (OSError, LifecycleError) as exc:
-        block_present = False
-        errors.append(f"Asterisk doorway ownership cannot be proven: {exc}")
-    link_result = runner(["/usr/sbin/asterisk", "-rx", f"rpt lstats {manifest['mainNode']}"])
-    if link_result.returncode != 0:
-        errors.append("The main AllStar link table could not be read; unlink was not attempted.")
-        link_present = False
-        unlink_ok = False
-    else:
-        link_present = manifest["bridgeNode"] in established_nodes(link_result.stdout)
-        unlink_ok = not link_present
-    if link_present:
-        if not block_present:
-            errors.append("The bridge is linked, but its Asterisk doorway ownership cannot be proven; link was preserved.")
+    reserved = reserved_dmr_doorway(manifest)
+    if reserved:
+        # Never unlink the shared Net transport for an inactive reservation.
+        # If selection/provenance is ambiguous, preserve every resource.
+        try:
+            config = read_json_regular(root_map.path(CONFIG_PATH))
+            active = config.get("netBridgeMode")
+            rows = config.get("bridges")
+            if active not in {"ysf","p25","nxdn","m17"} or not isinstance(rows,list):
+                raise LifecycleError("Select and verify another Net mode before removing the DMR reservation.")
+            selected = [r for r in rows if isinstance(r,dict) and r.get("mode")==active
+                        and r.get("cardType")==f"{active}_net" and str(r.get("node"))=="1999"]
+            if len(selected)!=1 or any(isinstance(r,dict) and r.get("id")==bridge_id for r in rows):
+                raise LifecycleError("The shared Net doorway selection is ambiguous or DMR is still configured.")
+            path = root_map.path(RPT_PATH)
+            if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o002:
+                raise LifecycleError("The shared Net doorway cannot be inspected safely.")
+            if re.search(r"(?m)^\s*; (?:BEGIN ASR BRIDGE|ASR BRIDGE SETUP BEGIN|ASR MANAGED BRIDGE BEGIN) "
+                         + re.escape(bridge_id) + r"(?:\s|$)",path.read_text()):
+                raise LifecycleError("DMR still has a doorway marker; preserve the shared transport.")
+            for entry in manifest.get("units",[]):
+                check = runner(["/usr/bin/systemctl","show",entry["name"],"-p","LoadState","-p","ActiveState"])
+                state = dict(line.split("=",1) for line in check.stdout.splitlines() if "=" in line)
+                if (state.get("LoadState"),state.get("ActiveState")) not in {("loaded","inactive"),("not-found","inactive")}:
+                    raise LifecycleError("DMR reservation units are not safely inactive.")
+                if check.returncode and state.get("LoadState") != "not-found":
+                    raise LifecycleError("DMR reservation service state cannot be verified.")
+        except (OSError,ValueError,LifecycleError) as exc:
+            return {"bridgeId":bridge_id,"ok":False,"state":"incomplete",
+                    "removedCategories":[],"remaining":[str(exc)]}
+    block_entry = None if reserved else manifest["asteriskBlocks"][0]
+    block_path = None if reserved else root_map.path(Path(block_entry["path"]))
+    block_present = False
+    unlink_ok = False
+    if not reserved:
+        try:
+            block_present = marked_block(
+                block_path, bridge_id, manifest["creationId"], require_root=root_map.root == Path("/")
+            ) is not None
+        except (OSError, LifecycleError) as exc:
+            block_present = False
+            errors.append(f"Asterisk doorway ownership cannot be proven: {exc}")
+        link_result = runner(["/usr/sbin/asterisk", "-rx", f"rpt lstats {manifest['mainNode']}"])
+        if link_result.returncode != 0:
+            errors.append("The main AllStar link table could not be read; unlink was not attempted.")
+            link_present = False
+            unlink_ok = False
         else:
-            unlink = runner(["/usr/sbin/asterisk", "-rx", f"rpt fun {manifest['mainNode']} *1{manifest['bridgeNode']}"])
-            unlink_ok = unlink.returncode == 0
-            if not unlink_ok:
-                errors.append("The AllStar bridge link could not be disconnected.")
+            link_present = manifest["bridgeNode"] in established_nodes(link_result.stdout)
+            unlink_ok = not link_present
+        if link_present:
+            if not block_present:
+                errors.append("The bridge is linked, but its Asterisk doorway ownership cannot be proven; link was preserved.")
+            else:
+                unlink = runner(["/usr/sbin/asterisk", "-rx", f"rpt fun {manifest['mainNode']} *1{manifest['bridgeNode']}"])
+                unlink_ok = unlink.returncode == 0
+                if not unlink_ok:
+                    errors.append("The AllStar bridge link could not be disconnected.")
 
     for unit in manifest.get("units", []):
         name = unit["name"]
@@ -852,18 +892,19 @@ def cleanup_manifest(
         if reload_result.returncode != 0:
             errors.append("Asterisk could not reload the updated doorway configuration.")
 
-    verify_link = runner(["/usr/sbin/asterisk", "-rx", f"rpt lstats {manifest['mainNode']}"])
-    if verify_link.returncode != 0:
-        errors.append("The final AllStar link state could not be verified.")
-    elif manifest["bridgeNode"] in established_nodes(verify_link.stdout):
-        errors.append("The deleted bridge is still linked to the main node.")
-    try:
-        if marked_block(
-            block_path, bridge_id, manifest["creationId"], require_root=root_map.root == Path("/")
-        ) is not None:
-            errors.append("The exact ASR-owned Asterisk doorway block remains.")
-    except (OSError, LifecycleError) as exc:
-        errors.append(f"The final Asterisk doorway state could not be verified: {exc}")
+    if not reserved:
+        verify_link = runner(["/usr/sbin/asterisk", "-rx", f"rpt lstats {manifest['mainNode']}"])
+        if verify_link.returncode != 0:
+            errors.append("The final AllStar link state could not be verified.")
+        elif manifest["bridgeNode"] in established_nodes(verify_link.stdout):
+            errors.append("The deleted bridge is still linked to the main node.")
+        try:
+            if marked_block(
+                block_path, bridge_id, manifest["creationId"], require_root=root_map.root == Path("/")
+            ) is not None:
+                errors.append("The exact ASR-owned Asterisk doorway block remains.")
+        except (OSError, LifecycleError) as exc:
+            errors.append(f"The final Asterisk doorway state could not be verified: {exc}")
     for unit in manifest.get("units", []):
         unit_path = root_map.path(Path(unit["unitFile"]))
         check = runner(["/usr/bin/systemctl", "show", unit["name"], "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", "-p", "Result"])
@@ -1010,7 +1051,7 @@ def validate_pending_deletion(
 def preflight_creation(
     request: dict[str, Any], *, intent_root: Path = CREATION_INTENT_ROOT,
     manifest_root: Path = MANIFEST_ROOT, now: int | None = None,
-    root_map: RootMap = RootMap(),
+    root_map: RootMap = RootMap(), persist: bool = True,
 ) -> dict[str, Any]:
     require_keys_only(
         request,
@@ -1108,14 +1149,47 @@ def preflight_creation(
     destination = intent_root / f"{bridge_id}.json"
     if destination.exists():
         raise LifecycleError("A bridge creation preflight is already pending.")
-    atomic_json(destination, intent, 0o600)
+    if persist:
+        atomic_json(destination, intent, 0o600)
     return {"ok": True, **intent}
+
+
+def verify_inactive_net_dmr(manifest: dict[str, Any], root_map: RootMap, runner: Runner) -> None:
+    """An inactive Net DMR owns installed files, not a fabricated live admin record."""
+    if manifest.get("mode") != "dmr" or manifest.get("role") != "net" or str(manifest.get("bridgeNode")) != "1999":
+        raise LifecycleError("Inactive runtime registration is limited to Unified Net DMR.")
+    config = read_json_regular(root_map.path(CONFIG_PATH))
+    active = config.get("netBridgeMode")
+    rows = config.get("bridges")
+    if active not in {"ysf","p25","nxdn","m17"} or not isinstance(rows,list):
+        raise LifecycleError("Inactive DMR requires a different selected Net mode.")
+    selected = [r for r in rows if isinstance(r,dict) and r.get("mode")==active
+                and r.get("cardType")==f"{active}_net" and str(r.get("node"))=="1999"]
+    dmr = [r for r in rows if isinstance(r,dict) and r.get("id")==manifest["bridgeId"]
+           and r.get("mode")=="dmr" and r.get("cardType")=="dmr_net" and str(r.get("node"))=="1999"]
+    if len(selected)!=1 or len(dmr)!=1:
+        raise LifecycleError("Inactive DMR ownership does not match the configured Net modes.")
+    expected_runtime = f"/run/asr-standalone-admin/{manifest['bridgeId']}/capabilities.json"
+    if [r["path"] for r in manifest.get("runtimePaths",[])] != [expected_runtime]:
+        raise LifecycleError("Inactive DMR runtime reservation is not exact.")
+    for entry in manifest.get("units",[]):
+        result = runner(["systemctl","show","--property=ActiveState","--property=UnitFileState",entry["name"]])
+        state = dict(line.split("=",1) for line in result.stdout.splitlines() if "=" in line)
+        if result.returncode or state.get("ActiveState")!="inactive" or state.get("UnitFileState") not in {"disabled","static"}:
+            raise LifecycleError("Inactive DMR service is not safely stopped.")
 
 
 def verify_created_resources(
     manifest: dict[str, Any], root_map: RootMap = RootMap(), runner: Runner = default_runner,
+    *, inactive_net_dmr: bool = False,
 ) -> None:
     """Prove creation markers before accepting a new ownership manifest."""
+    if inactive_net_dmr:
+        if not reserved_dmr_doorway(manifest):
+            raise LifecycleError("Inactive DMR registration must reserve rather than claim the shared doorway.")
+        verify_inactive_net_dmr(manifest, root_map, runner)
+    elif reserved_dmr_doorway(manifest):
+        raise LifecycleError("A DMR doorway reservation requires verified inactive registration.")
     bridge_id = manifest["bridgeId"]
     creation_id = manifest["creationId"]
     for unit in manifest.get("units", []):
@@ -1161,6 +1235,10 @@ def verify_created_resources(
     for entry in manifest.get("runtimePaths", []):
         path = root_map.path(Path(entry["path"]))
         marker = root_map.path(Path(entry["marker"]))
+        if inactive_net_dmr:
+            if any(candidate.exists() or candidate.is_symlink() for candidate in (path,marker)):
+                raise LifecycleError("Inactive DMR runtime reservation must not contain live artifacts.")
+            continue
         if path.is_symlink() or not path.is_file():
             raise LifecycleError(f"Created runtime record cannot be proven: {path}")
         marker_payload = read_json_regular(marker, root_only=False)
@@ -1255,7 +1333,7 @@ def register_created_manifest(
     manifest: dict[str, Any], *, manifest_root: Path = MANIFEST_ROOT,
     tombstone_root: Path = TOMBSTONE_ROOT, intent_root: Path = CREATION_INTENT_ROOT,
     now: int | None = None, runner: Runner = default_runner,
-    root_map: RootMap = RootMap(),
+    root_map: RootMap = RootMap(), inactive_net_dmr: bool = False, commit_writer=None,
 ) -> dict[str, Any]:
     manifest = validate_manifest(manifest)
     bridge_id = manifest["bridgeId"]
@@ -1298,13 +1376,80 @@ def register_created_manifest(
     destination = manifest_root / f"{bridge_id}.json"
     if destination.exists():
         raise LifecycleError("An ownership manifest already exists for this bridge.")
-    verify_created_resources(manifest, root_map=root_map, runner=runner)
-    atomic_json(destination, manifest, 0o600)
-    intent_path.unlink()
+    verify_created_resources(manifest, root_map=root_map, runner=runner, inactive_net_dmr=inactive_net_dmr)
+    if commit_writer is None:
+        atomic_json(destination, manifest, 0o600)
+        intent_path.unlink()
+    else:
+        commit_writer(destination, manifest, intent_path)
     return manifest_preview(manifest)
 
 
 def self_test() -> None:
+    with tempfile.TemporaryDirectory(prefix="asr-reserved-dmr-") as temporary:
+        root = Path(temporary)
+        identity = "dmr_tgif_net"
+        creation = "a" * 32
+        logical = Path("/opt/allscan-reimagined-bridges") / identity
+        mapping = RootMap(root)
+        directory = mapping.path(logical)
+        directory.mkdir(parents=True)
+        (directory / ".asr-bridge-owner.json").write_text(json.dumps(ownership_payload(identity, creation)))
+        name = f"asr-dmr-admin-{identity}.service"
+        unit = mapping.path(Path("/etc/systemd/system") / name)
+        unit.parent.mkdir(parents=True)
+        marker = f"# ASR-BRIDGE-OWNER: {identity} {creation}"
+        unit.write_text(marker+"\n[Unit]\n")
+        runtime = f"/run/asr-standalone-admin/{identity}"
+        manifest = {"schema":1,"ownership":"asr","createdBy":CREATED_BY,"creationId":creation,
+                    "createdAt":1786500000,"bridgeId":identity,"mode":"dmr","role":"net",
+                    "mainNode":"55552","bridgeNode":"1999","asteriskBlocks":[],
+                    "units":[{"name":name,"unitFile":str(Path("/etc/systemd/system")/name),
+                              "sha256":sha256_path(unit),"ownerMarker":marker}],
+                    "ownedPaths":[{"path":str(logical),"kind":"directory",
+                                   "marker":str(logical/".asr-bridge-owner.json")}],
+                    "runtimePaths":[{"path":runtime+"/capabilities.json","marker":runtime+"/.asr-bridge-owner.json"}],
+                    "credentialEntries":[],"firewallFiles":[],"listeners":[],"topics":[]}
+        validate_manifest(manifest)
+        for other in (dict(manifest,role="standard"),dict(manifest,bridgeNode="1001")):
+            try:
+                validate_manifest(other)
+            except LifecycleError:
+                pass
+            else:
+                raise AssertionError("Nonreserved doorway omission accepted")
+        config = mapping.path(CONFIG_PATH)
+        config.parent.mkdir(parents=True)
+        p25 = {"id":"p25_net","mode":"p25","cardType":"p25_net","node":"1999"}
+        dmr = {"id":identity,"mode":"dmr","cardType":"dmr_net","node":"1999"}
+        config.write_text(json.dumps({"netBridgeMode":"p25","bridges":[p25,dmr]}))
+        rpt = mapping.path(RPT_PATH)
+        rpt.parent.mkdir(parents=True)
+        rpt.write_text("[1999] ; preserve selected P25 doorway\n")
+        calls = []
+        def runner(argv):
+            calls.append(argv)
+            if "show" in argv:
+                load = "loaded" if unit.exists() else "not-found"
+                return subprocess.CompletedProcess(argv,0,f"LoadState={load}\nActiveState=inactive\nUnitFileState=disabled\n","")
+            assert "asterisk" not in " ".join(argv), argv
+            return subprocess.CompletedProcess(argv,0,"","")
+        verify_created_resources(manifest,mapping,runner,inactive_net_dmr=True)
+        try:
+            verify_created_resources(manifest,mapping,runner)
+        except LifecycleError:
+            pass
+        else:
+            raise AssertionError("Unverified reservation accepted")
+        config.write_text(json.dumps({"netBridgeMode":"dmr","bridges":[dmr,p25]}))
+        calls.clear()
+        assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"] is False and not calls
+        assert unit.exists() and directory.exists()
+        config.write_text(json.dumps({"netBridgeMode":"p25","bridges":[p25]}))
+        prior = rpt.read_bytes()
+        assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
+        assert rpt.read_bytes()==prior and not unit.exists() and not directory.exists()
+        assert all("asterisk" not in " ".join(call) for call in calls)
     with tempfile.TemporaryDirectory(prefix="asr-bridge-lifecycle-") as temporary:
         root = Path(temporary)
         config = root / "config.json"

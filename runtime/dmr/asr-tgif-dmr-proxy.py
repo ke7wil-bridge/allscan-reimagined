@@ -528,6 +528,9 @@ def main():
                         clear_health("tgif")
                     elif packet.startswith(b"RPTK"):
                         tgif_login_phase = "confirmation"
+                    elif packet.startswith(b"RPTC") and len(packet) == 302:
+                        if tgif_login_phase == "await-config":
+                            tgif_login_phase = "configuration"
                     # The adapter is a transparent control-plane proxy.  In
                     # particular, do not synthesize MSTPONG here: doing so masks
                     # an upstream session takeover from MMDVM_Bridge and prevents
@@ -552,14 +555,22 @@ def main():
                     tgif_login_phase = ""
                     continue
                 if packet.startswith(b"RPTACK") and tgif_login_phase == "confirmation":
+                    # A credential ACK is not admission. Sending our extra
+                    # RPTPING here races the client's RPTC on strict masters.
+                    tgif_login_phase = "await-config"
+                    print("TGIF DMR credentials accepted; awaiting configuration", flush=True)
+                elif packet.startswith(b"RPTACK") and tgif_login_phase == "configuration":
                     tgif_login_phase = ""
                     if not tgif_authenticated:
                         print("TGIF DMR session authenticated", flush=True)
                     tgif_authenticated = True
+                    last_tgif_ping = time.monotonic()
                     mark_health("tgif")
                 elif packet.startswith((b"MSTNAK", b"MSTCL")):
-                    if packet.startswith(b"MSTNAK") and tgif_login_phase == "confirmation":
+                    if tgif_login_phase == "confirmation":
                         print("TGIF authentication rejected by master", flush=True)
+                    elif tgif_login_phase in ("await-config", "configuration"):
+                        print("TGIF configuration rejected by master", flush=True)
                     if tgif_authenticated:
                         print("TGIF DMR session closed", flush=True)
                     tgif_authenticated = False
