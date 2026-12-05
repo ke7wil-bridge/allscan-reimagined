@@ -3,6 +3,9 @@
 import importlib.util
 import hashlib
 import json
+import os
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +29,61 @@ def put(root: Path, logical: str, data: str) -> Path:
 def snapshot(root: Path):
     return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*")
             if path.is_file() and "/backups/" not in str(path)}
+
+
+def verify_tgif_handshake(proxy: Path):
+    """Exercise the packaged proxy against a strict loopback master, no credentials or RF."""
+    with tempfile.TemporaryDirectory() as health, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as master, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        master.bind(("127.0.0.1", 0))
+        client.bind(("127.0.0.1", 0))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        env = {**os.environ, "TGIF_HOST": "127.0.0.1", "TGIF_PORT": str(master.getsockname()[1]),
+               "LOCAL_PORT": str(port), "MMDVM_PORT": str(client.getsockname()[1]),
+               "DMR_ID": "1234567", "DMR_NETWORK_ID": "123456769", "HEALTH_DIR": health,
+               "DMR_ROSTER_FILE": "", "DMR_CONTROL_FILE": "", "DMR_EVIDENCE_FILE": ""}
+        proc = subprocess.Popen([sys.executable, str(proxy)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            assert "proxy active" in proc.stdout.readline()
+            ident = struct.pack(">I", 123456769)
+            dest = ("127.0.0.1", port)
+            marker = Path(health) / "tgif-health"
+            master.settimeout(3)
+            client.settimeout(3)
+            client.sendto(b"RPTL" + ident, dest)
+            data, addr = master.recvfrom(4096)
+            assert data == b"RPTL" + ident
+            master.sendto(b"RPTACK1234", addr)
+            assert client.recv(4096) == b"RPTACK1234"
+            client.sendto(b"RPTK" + ident + b"x" * 32, dest)
+            assert master.recv(4096).startswith(b"RPTK")
+            master.sendto(b"RPTACK" + ident, addr)
+            assert client.recv(4096) == b"RPTACK" + ident
+            master.settimeout(0.7)
+            try:
+                unexpected = master.recv(4096)
+                raise AssertionError(f"premature upstream packet: {unexpected[:7]!r}")
+            except socket.timeout:
+                pass
+            assert not marker.exists()
+            client.sendto(b"RPTC" + ident + b" " * 294, dest)
+            master.settimeout(3)
+            assert master.recv(4096).startswith(b"RPTC")
+            assert not marker.exists()
+            master.sendto(b"RPTACK" + ident, addr)
+            assert client.recv(4096) == b"RPTACK" + ident
+            assert marker.exists()
+            master.settimeout(8)
+            assert master.recv(4096) == b"RPTPING" + ident
+            master.sendto(b"MSTNAK", addr)
+            assert client.recv(4096) == b"MSTNAK"
+            assert not marker.exists()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+    print("TGIF strict handshake, configured keepalive and health: PASS")
 
 
 with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
@@ -129,6 +187,7 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
                ("TGIF_TARGET_FILE", "banned_callsigns", "dmr-local-media-v1", "admin_media_allowed"))
     subprocess.run([sys.executable, str(installed_proxy), "--self-test"],
                    check=True, capture_output=True, text=True)
+    verify_tgif_handshake(installed_proxy)
     staged_relay = root / "opt/allscan-reimagined-bridges/dmr_johnny2/mmdvm/asr-tgif-standalone-relay.py"
     assert staged_relay.is_file() and "dmr-local-media-v1" in staged_relay.read_text()
     assert "asr-tgif-dmr-proxy.py" in (root / "opt/allscan-reimagined-bridges/dmr_johnny2/mmdvm/run-mmdvm.sh").read_text()
