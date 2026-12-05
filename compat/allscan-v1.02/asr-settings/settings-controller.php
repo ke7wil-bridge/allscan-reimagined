@@ -1274,6 +1274,22 @@ function asrSettingsModernNav($activeSection) {
 	echo '</nav>';
 }
 
+function asrSettingsAccountCsrfToken($user) {
+	$userId = isset($user->user_id) ? (string) $user->user_id : '';
+	$loginSecret = (string) ($_COOKIE['cpass'] ?? '');
+	if($userId === '' || $loginSecret === '')
+		return '';
+	return hash_hmac('sha256', 'asr-settings-account-v1|' . $userId, $loginSecret);
+}
+
+function asrSettingsAccountPostValid($user) {
+	$token = asrSettingsAccountCsrfToken($user);
+	$posted = $_POST['asrAccountCsrf'] ?? '';
+	return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+		&& asrSettingsRollbackPostIsSameOrigin(true)
+		&& $token !== '' && is_string($posted) && hash_equals($token, $posted);
+}
+
 function asrSettingsRenderAccount($userModel, &$user) {
 	global $timezoneDef;
 	$updateSettings = 'Update Settings';
@@ -1285,7 +1301,12 @@ function asrSettingsRenderAccount($userModel, &$user) {
 	$accountMessage = '';
 	$accountError = '';
 	$passwordError = '';
-	if($submit === $updateSettings) {
+	$accountCsrf = asrSettingsAccountCsrfToken($user);
+	if(in_array($submit, [$updateSettings, $changePassword], true) && !asrSettingsAccountPostValid($user)) {
+		$message = 'The account security confirmation was invalid. Reload this page and try again.';
+		if($submit === $changePassword) $passwordError = $message;
+		else $accountError = $message;
+	} elseif($submit === $updateSettings) {
 		if((int)$post->permission !== (int)userPermission()) {
 			$accountError = 'Your permission level cannot be changed from My Account.';
 		} elseif(!$userModel->validateFields($post)) {
@@ -1328,6 +1349,7 @@ function asrSettingsRenderAccount($userModel, &$user) {
 		<main class="asr-settings-modern-content">
 			<header class="asr-settings-page-intro"><p class="asr-settings-eyebrow">Personal settings</p><h2>My Account</h2><p>Update your profile, managed nodes, time zone, or password.</p></header>
 			<form id="editUserForm" class="asr-account-flat-form" method="post" action="?section=account">
+				<input type="hidden" name="asrAccountCsrf" value="<?php echo asrSettingsH($accountCsrf); ?>">
 				<?php if($accountError !== ''): ?><p class="error"><?php echo asrSettingsH($accountError); ?></p><?php endif; ?>
 				<section><header><h3>Profile</h3><p>Your operator identity and optional contact details.</p></header><div class="asr-account-grid">
 					<label><span>Name / Call Sign</span><input name="name" type="text" value="<?php echo asrSettingsH($user->name ?? ''); ?>" required></label>
@@ -1344,7 +1366,7 @@ function asrSettingsRenderAccount($userModel, &$user) {
 				</select></label></section>
 				<div class="asr-account-actions"><button type="submit" name="Submit" value="<?php echo asrSettingsH($updateSettings); ?>">Save Account Settings</button></div>
 			</form>
-			<form id="changePassForm" class="asr-account-flat-form" method="post" action="?section=account"><section><header><h3>Security</h3><p>Choose a 6–16 character password for this account.</p></header>
+			<form id="changePassForm" class="asr-account-flat-form" method="post" action="?section=account"><input type="hidden" name="asrAccountCsrf" value="<?php echo asrSettingsH($accountCsrf); ?>"><section><header><h3>Security</h3><p>Choose a 6–16 character password for this account.</p></header>
 				<?php if($passwordError !== ''): ?><p class="error"><?php echo asrSettingsH($passwordError); ?></p><?php endif; ?>
 				<div class="asr-account-grid"><label><span>New Password</span><input name="pass" type="password" autocomplete="new-password" required></label><label><span>Confirm New Password</span><input name="confirm" type="password" autocomplete="new-password" required></label></div></section>
 				<div class="asr-account-actions"><button type="submit" name="Submit" value="<?php echo asrSettingsH($changePassword); ?>">Change Password</button></div>
@@ -3033,7 +3055,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			<p><?php echo asrSettingsH([
 				'home'=>'Review node configuration and go directly to the task you need.',
 				'appearance'=>'Control how ASR looks and which station activity appears.',
-				'bridges'=>'Configure bridge cards without changing active radio behavior until you save.',
+				'bridges'=>'Edit bridge cards and review changes before saving. Guided install, connect, update, and removal actions apply separately after confirmation.',
 				'lookup'=>'Manage QRZ lookup and map enrichment.',
 				'access'=>'Control dashboard access and open administrator tools.',
 				'system'=>'Check versions, update safely, or recover a previous installation.'
@@ -3210,15 +3232,15 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<div class="asr-setup-help-grid">
 			<section>
 				<h2>Before Adding a Card</h2>
-				<p>Use Add Bridge for guided installation of M17, P25, NXDN, YSF, DMR/TGIF, or Zello on a supported ASL3 host. The wizard detects the host, allocates a private bridge node and ports, previews the exact changes, installs the required runtime, verifies startup, and rolls back a failed apply. Add Existing Bridge Card is only for a bridge that is already installed and working.</p>
+				<p>Use Add Bridge for guided installation of M17, P25, NXDN, YSF, DMR/TGIF, Zello, or QSO One Beacon on a supported ASL3 host. The wizard detects the host, allocates a private bridge node and ports, previews the exact changes, installs the required runtime, verifies startup, and rolls back a failed apply. Add Existing Bridge Card is only for a bridge that is already installed and working.</p>
 			</section>
 			<section>
 				<h2>Card Basics</h2>
 				<p>Choose the card type, enter the bridge ID and node, then set the card and Connection Status names. Leave Connected Client Source disabled unless the bridge provides a real JSON file or API.</p>
 			</section>
 			<section>
-				<h2>DMR Net Bridge</h2>
-				<p>This card type needs a separately installed, tunable DMR bridge. Authorized operators can enter a talkgroup, connect it to the main node, and disconnect it when the net ends.</p>
+				<h2>Unified Net Bridge</h2>
+				<p>Use the unified Net Bridge wizard to install the desired modes on a supported native host. It reserves private node 1999; only the selected mode runs. For DMR, use the correct TGIF identity and authorized credentials.</p>
 			</section>
 		</div>
 		<p class="asr-settings-help-action"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>">Read Detailed Bridge Setup Help</a></p>
@@ -3322,7 +3344,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	<div class="asr-settings-modal-card asr-bridge-editor-modal-card"><header><div><span class="asr-settings-eyebrow">Bridge configuration</span><h2 id="asrBridgeEditorTitle">Configure Bridge</h2></div><button type="button" class="asr-modal-close" aria-label="Close bridge editor">×</button></header><div class="asr-settings-modal-body" data-bridge-editor-host></div><footer><span class="asr-modal-save-scope">Saves every unsaved change on the Bridges page.</span><button type="button" data-bridge-cancel>Cancel</button><button type="submit" form="asrReimaginedSettingsForm" name="Submit" value="<?php echo SAVE_REIMAGINED_SETTINGS; ?>" class="asr-primary-action">Save All Bridge Changes</button></footer></div>
 </div>
 <div id="asrBridgeHelpDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrBridgeHelpTitle" hidden>
-	<div class="asr-settings-modal-card"><header><h2 id="asrBridgeHelpTitle">Bridge Setup Help</h2><button type="button" class="asr-modal-close" aria-label="Close bridge setup help">×</button></header><div class="asr-settings-modal-body asr-help-modal-content"><section><h3>Before adding a bridge</h3><p>Use Add Bridge for a guided managed installation; ASR allocates the private node and ports, previews the changes, installs the runtime, verifies it, and rolls back a failed apply. Add Existing Bridge Card is only for software that is already installed and working.</p></section><div class="asr-mode-help-grid"><section><h3>DMR / TGIF</h3><p>Enter the actual audio talkgroup in the guided DMR setup. Rerun Standard DMR/TGIF setup to change it; Session Talkgroup changes only the displayed TGIF roster.</p></section><section><h3>YSF</h3><p>You need the exact published reflector name, five-digit ID, host, and port, such as US-KE7WIL-YSF. Import a host list only for a tunable YSF Net Bridge.</p></section><section><h3>P25 and NXDN</h3><p>You need the numeric destination or talkgroup assigned by that network. ASR manages controls only when the gateway backend is installed and verified.</p></section><section><h3>M17</h3><p>You need a reflector such as M17-WIL and its one-letter module. Host and port normally come from the reflector operator or installer.</p></section><section><h3>Zello</h3><p>ASR shows the active or recent Zello talker when the external bridge exposes it. Zello sign-in and account management remain outside ASR.</p></section></div><section><h3>Standard, Net, and display-only</h3><p>A Standard bridge stays on one destination. A Net Bridge lets you select only the modes you need and switch among those installed modes; only one runs at a time. Display-only means ASR monitors an externally installed service but does not operate it.</p></section><p><a href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>" target="_blank" rel="noopener noreferrer">Open detailed setup reference in a new tab</a></p></div></div>
+	<div class="asr-settings-modal-card"><header><h2 id="asrBridgeHelpTitle">Bridge Setup Help</h2><button type="button" class="asr-modal-close" aria-label="Close bridge setup help">×</button></header><div class="asr-settings-modal-body asr-help-modal-content"><section><h3>Before adding a bridge</h3><p>Use Add Bridge for a guided managed installation; ASR allocates the private node and ports, previews the changes, installs the runtime, verifies it, and rolls back a failed apply. Add Existing Bridge Card is only for software that is already installed and working.</p></section><div class="asr-mode-help-grid"><section><h3>DMR / TGIF</h3><p>Enter the actual audio talkgroup in the guided DMR setup. Rerun Standard DMR/TGIF setup to change it; Session Talkgroup changes only the displayed TGIF roster.</p></section><section><h3>YSF</h3><p>You need the exact published reflector name, five-digit ID, host, and port, such as US-KE7WIL-YSF. Import a host list only for a tunable YSF Net Bridge.</p></section><section><h3>P25 and NXDN</h3><p>You need the numeric destination or talkgroup assigned by that network. ASR manages controls only when the gateway backend is installed and verified.</p></section><section><h3>M17</h3><p>You need a reflector such as M17-WIL and its one-letter module. Host and port normally come from the reflector operator or installer.</p></section><section><h3>QSO One Beacon</h3><p>Use an authorized QSO One link key or official installer command. ASR runs the official installer, never retains the key, and asks separately before activation or an Asterisk restart.</p></section><section><h3>Zello</h3><p>ASR can manage an authorized external Zello runtime using a dedicated account and developer credentials. The runtime is not bundled. Never use the same account in two active clients.</p></section></div><section><h3>Standard, Net, and display-only</h3><p>A Standard bridge stays on one destination. A Net Bridge lets you select only the modes you need and switch among those installed modes; only one runs at a time. Display-only means ASR monitors an externally installed service but does not operate it.</p></section><p><a href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>" target="_blank" rel="noopener noreferrer">Open detailed setup reference in a new tab</a></p></div></div>
 </div>
 <div id="asrAdminDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrAdminDialogTitle" hidden>
 	<div class="asr-settings-modal-card asr-admin-modal-card"><header><h2 id="asrAdminDialogTitle">Administrator Tool</h2><button type="button" class="asr-modal-close" aria-label="Close administrator tool">×</button></header><div class="asr-settings-modal-body" data-admin-modal-body></div></div>

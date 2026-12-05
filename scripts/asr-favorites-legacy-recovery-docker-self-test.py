@@ -11,7 +11,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE = "allscan-reimagined:1.0.0-beta.8.7.2"
+IMAGE = os.environ.get("ASR_QA_IMAGE", "allscan-reimagined:" + json.loads((ROOT / "package.json").read_text())["version"])
 NAME = f"asr408-qa-{os.getpid()}"
 NETWORK = NAME + "-net"
 DESTS = ("/var/www/html", "/etc/allscan", "/etc/allscan-reimagined", "/var/lib/allscan-reimagined")
