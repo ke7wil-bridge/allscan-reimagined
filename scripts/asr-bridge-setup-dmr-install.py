@@ -70,6 +70,39 @@ def atomic(path: Path, data: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, bridge_gid: int) -> None:
+    """Prepare shared service log mounts without changing any existing logs."""
+    log_root = root / "var/log"
+    for parent in (log_root, *log_root.parents):
+        if parent != root and root not in parent.parents:
+            break
+        st = parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+            raise InstallError("Unsafe DMR log directory parent")
+    for name in ("mmdvm", "dvswitch"):
+        path = log_root / name
+        try:
+            path.mkdir(mode=0o775)
+        except FileExistsError:
+            pass
+        else:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fchown(fd, owner_uid, bridge_gid)
+                os.fchmod(fd, 0o775)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        st = path.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (owner_uid, bridge_uid)
+                or st.st_mode & 0o002):
+            raise InstallError("Unsafe existing DMR log directory")
+        mode = stat.S_IMODE(st.st_mode)
+        if not ((st.st_uid == bridge_uid and mode & 0o700 == 0o700)
+                or (st.st_gid == bridge_gid and mode & 0o070 == 0o070)):
+            raise InstallError("Existing DMR log directory is not writable by asr-bridge")
+
+
 def managed_rpt_owner(owner: tuple[int, int], mode: int, asterisk_uid: int) -> tuple[int, int]:
     """Root owns ASR provenance; retain the original Asterisk-readable group."""
     uid, gid = owner
@@ -412,6 +445,10 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
               "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False,
               "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time())}
     record_bytes=(json.dumps(record,indent=2,sort_keys=True)+"\n").encode()
+    if manage_services:
+        prepare_shared_log_dirs(root, owner_uid=0,
+                                bridge_uid=pwd.getpwnam("asr-bridge").pw_uid,
+                                bridge_gid=grp.getgrnam("asr-bridge").gr_gid)
     journal = None
     intent_logical = str(lifecycle.CREATION_INTENT_ROOT / f"{settings.bridge_id}.json")
     ownership_logical = str(lifecycle.MANIFEST_ROOT / f"{settings.bridge_id}.json")

@@ -397,6 +397,15 @@ def stalled(argv,**kwargs):
 reject(lambda:journal.Systemd(stalled,sleeper=sleeps.append).state("beacon-link.service",recovery=True))
 check(len(calls)==21 and len(sleeps)==20)
 
+def restart_loop(argv, **kwargs):
+    return CompletedProcess(argv, 0, "LoadState=loaded\nActiveState=activating\nUnitFileState=enabled\nSubState=auto-restart\n", "")
+adapter = journal.Systemd(restart_loop, sleeper=lambda _: None)
+dmr_unit = "asr-dmr-mmdvm-dmr.service"
+reject(lambda: adapter.state(dmr_unit))
+reject(lambda: adapter.state(dmr_unit, recovery=True))
+check(adapter.state(dmr_unit, recovery=True, stop_restart_loop=True) == ["loaded", "activating", "enabled"])
+reject(lambda: adapter.state(journal.RADIO, recovery=True, stop_restart_loop=True))
+
 # An unavailable touched service must prevent rollback before any other
 # service or file is modified; subsequent recovery remains available.
 with tempfile.TemporaryDirectory() as tmp:

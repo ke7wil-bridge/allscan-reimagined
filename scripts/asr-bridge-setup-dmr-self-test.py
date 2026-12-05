@@ -86,6 +86,39 @@ def verify_tgif_handshake(proxy: Path):
     print("TGIF strict handshake, configured keepalive and health: PASS")
 
 
+with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
+    log_root = Path(tmp) / "var/log"
+    log_root.mkdir(parents=True, mode=0o755)
+    log_root.chmod(0o755)
+    log_root.parent.chmod(0o755)
+    opts = {"owner_uid": os.getuid(), "bridge_uid": os.getuid() + 1, "bridge_gid": os.getgid()}
+    old_umask = os.umask(0o077)
+    try:
+        install.prepare_shared_log_dirs(Path(tmp), **opts)
+    finally:
+        os.umask(old_umask)
+    for name in ("mmdvm", "dvswitch"):
+        assert (log_root / name).stat().st_mode & 0o777 == 0o775
+    existing = log_root / "mmdvm"
+    sentinel = existing / "existing.log"
+    sentinel.write_text("preserve")
+    install.prepare_shared_log_dirs(Path(tmp), **opts)
+    assert sentinel.read_text() == "preserve"
+    existing.chmod(0o755)
+    try:
+        install.prepare_shared_log_dirs(Path(tmp), **opts)
+        raise AssertionError("unwritable shared log directory accepted")
+    except install.InstallError:
+        assert existing.stat().st_mode & 0o777 == 0o755
+    existing.chmod(0o775)
+    (log_root / "dvswitch").rmdir()
+    (log_root / "dvswitch").symlink_to(existing, target_is_directory=True)
+    try:
+        install.prepare_shared_log_dirs(Path(tmp), **opts)
+        raise AssertionError("symlink shared log directory accepted")
+    except install.InstallError:
+        assert sentinel.read_text() == "preserve"
+
 assert install.managed_rpt_owner((123, 456), 0o640, 123) == (0, 456)
 assert install.managed_rpt_owner((0, 456), 0o644, 123) == (0, 456)
 for owner, mode in (((999, 456), 0o644), ((123, 456), 0o666), ((123, 456), 0o664)):

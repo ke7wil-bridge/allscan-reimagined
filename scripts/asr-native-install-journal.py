@@ -179,18 +179,23 @@ class Systemd:
         self.runner = runner
         self.sleeper = sleeper
 
-    def state(self, service, *, recovery=False):
+    def state(self, service, *, recovery=False, stop_restart_loop=False):
         # A killed installer can leave a systemd job running independently.
         # Wait only during recovery, and bound the wait; preview still rejects
         # unstable services. No service is modified by this inspection.
         attempts=21 if recovery else 1
         for attempt in range(attempts):
             r = self.runner(["systemctl","show","--property=LoadState","--property=ActiveState",
-                             "--property=UnitFileState",service], capture_output=True,text=True,timeout=10)
+                             "--property=UnitFileState","--property=SubState",service], capture_output=True,text=True,timeout=10)
             values = dict(line.split("=",1) for line in r.stdout.splitlines() if "=" in line)
             state = [values.get(k) for k in ("LoadState","ActiveState","UnitFileState")]
             if state[:2]==["not-found","inactive"]:
                 return ["not-found","inactive",""]
+            if (recovery and stop_restart_loop and service != RADIO and not r.returncode
+                    and state[0]=="loaded" and state[1]=="activating"
+                    and values.get("SubState")=="auto-restart"
+                    and state[2] in ("enabled","disabled","static","indirect","generated")):
+                return state
             if (recovery and not r.returncode and state[0]=="loaded"
                     and state[1] in ("activating","deactivating","reloading")
                     and attempt+1<attempts):
@@ -561,12 +566,20 @@ class Journal:
         touched=self.record["touched"]
         # Settle all touched units before making any recovery mutation.
         # If even one is not safely inspectable, leave the journal pending.
+        def recovery_state(service):
+            # Only a DMR unit created by this exact journal can be stopped
+            # while auto-restarting. Existing units and radio still settle.
+            if (self.record["kind"]=="dmr" and service in touched
+                    and services[service]==["not-found","inactive",""]):
+                return self.systemd.state(service,recovery=True,stop_restart_loop=True)
+            return self.systemd.state(service,recovery=True)
         for service in touched+([RADIO] if self.record["radio"] else []):
-            self.systemd.state(service,recovery=True)
+            recovery_state(service)
         for service in reversed(touched):
-            state=self.systemd.state(service,recovery=True)
-            if state[1]=="active":
+            state=recovery_state(service)
+            if state[1] in ("active","activating"):
                 self.systemd.call("stop",service)
+                state=self.systemd.state(service,recovery=True)
             if state[1]=="failed":
                 self.systemd.call("reset-failed",service)
             if state[2]=="enabled" and services[service][2]!="enabled":
