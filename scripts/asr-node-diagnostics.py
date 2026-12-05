@@ -130,7 +130,81 @@ def recover(sample, rows, state, runner=subprocess.run, sleeper=time.sleep):
 # Native log cursor: bounded per invocation; state survives minute-spaced runs.
 # Explicit test state directory enables isolated regression without production writes.
 LOG_READ_LIMIT = 262144
+# Keep the small initial tail; only a known cursor can use the larger bounded
+# catch-up budget. A warning storm is represented by counts, not raw lines.
+LOG_CATCHUP_LIMIT = 2 * 1024 * 1024
 LOG_HISTORY_LIMIT = 12000
+LOG_SIGNALS = (
+    ("Resyncing the jb", "jbResyncs"),
+    ("iax2_transmit' queue reached", "transmitQueueHighWater"),
+    ("Silently dropping frame without existent call number", "droppedFrames"),
+    ("Max retries exceeded to host", "maxRetries"),
+    ("Log queue threshold", "loggerDiscards"),
+)
+LOG_STAMP = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+\]")
+LOG_VOICE = re.compile(r"Exceptionally long voice queue length \((\d+) voice / \d+ total\) queuing to ([-\w/]+);\d+")
+
+def compact_log_history(previous, lines, now, source_tz):
+    import datetime
+    groups = {}
+    late = {"counts": {}, "first": None, "last": None}
+    tz = os.getenv("ASR_ASTERISK_LOG_TZ", "").strip().lower() or source_tz
+    stamps = {}
+    def stamp(line):
+        match = LOG_STAMP.match(line)
+        if not match: return None
+        key = match[1]
+        if key not in stamps:
+            try:
+                dt = datetime.datetime.fromisoformat(key)
+                if tz == "utc": dt = dt.replace(tzinfo=datetime.timezone.utc)
+                stamps[key] = dt.timestamp()
+            except ValueError: stamps[key] = None
+        return stamps[key]
+    def classify(line):
+        for needle, kind in LOG_SIGNALS:
+            if needle in line:
+                if kind == "loggerDiscards" and "Discarding new messages" not in line: return None
+                return kind, ""
+        match = LOG_VOICE.search(line)
+        return ("voiceQueue", (match[2], int(match[1]))) if match else None
+    def add(epoch, line, count, newly_read):
+        signal = classify(line)
+        if signal is None or epoch is None or epoch > now: return
+        kind, detail = signal
+        if now - epoch > STALL_WINDOW:
+            if newly_read:
+                late["counts"][kind] = late["counts"].get(kind, 0) + count
+                late["first"] = epoch if late["first"] is None else min(late["first"], epoch)
+                late["last"] = epoch if late["last"] is None else max(late["last"], epoch)
+            return
+        key = (epoch, kind, detail)
+        if key in groups: groups[key][2] += count
+        else: groups[key] = [epoch, line[:350], count]
+    # Accept the previous two-element cursor schema without replaying warnings.
+    for row in previous:
+        if not isinstance(row, list) or len(row) not in (2, 3): continue
+        if not isinstance(row[0], (int, float)) or not isinstance(row[1], str): continue
+        count = row[2] if len(row) == 3 else 1
+        if isinstance(count, int) and count > 0: add(row[0], row[1], count, False)
+    for line in lines:
+        if not any(needle in line for needle, _ in LOG_SIGNALS) and "Exceptionally long voice queue length" not in line: continue
+        add(stamp(line), line, 1, True)
+    history = sorted(groups.values(), key=lambda row: row[0])
+    capped = len(history) > LOG_HISTORY_LIMIT
+    return history[-LOG_HISTORY_LIMIT:], late, capped
+
+def history_rows(history):
+    return [(row[1], row[2]) for row in history]
+
+def log_coverage(backlog, gap, late, capped):
+    result = {"backlogBytes": backlog, "monitoringGap": gap,
+              "coverageLimited": bool(backlog or gap or capped),
+              "lateSignals": late}
+    if capped:
+        result["monitoringGap"] = (gap + "; " if gap else "") + "rolling signal groups capped; warning counts may be incomplete"
+    return result
+
 def read_incremental_log(path, now):
     import hashlib, fcntl
     configured = os.getenv("ASR_ASTERISK_CURSOR_DIR")
@@ -155,6 +229,7 @@ def read_incremental_log(path, now):
             identity = [stat.st_dev, stat.st_ino]
             offset = int(state.get("offset", 0))
             gap = ""
+            rotated_bytes = 0
             if state.get("identity") != identity:
                 if state.get("identity"):
                     gap = "log rotated; unread records may be missing"
@@ -164,16 +239,20 @@ def read_incremental_log(path, now):
                     try:
                         with rotated.open("rb") as old:
                             old_stat = os.fstat(old.fileno())
-                            if [old_stat.st_dev, old_stat.st_ino] == state["identity"]:
-                                old.seek(min(offset, old_stat.st_size))
-                                tail = old.read(LOG_READ_LIMIT)
+                            unread = old_stat.st_size - offset
+                            if [old_stat.st_dev, old_stat.st_ino] == state["identity"] and 0 <= unread <= LOG_CATCHUP_LIMIT:
+                                old.seek(offset)
+                                tail = old.read(unread)
                                 tail_end = tail.rfind(bytes([10])) + 1
-                                if tail_end == len(tail) and old_stat.st_size - offset <= LOG_READ_LIMIT:
+                                rotated_bytes = len(tail)
+                                if tail_end == len(tail) == unread:
                                     state["rotationTail"] = tail.decode("utf-8", "replace").splitlines()
                                     gap = ""
                     except OSError:
                         pass
                 offset = max(0, stat.st_size - LOG_READ_LIMIT) if not state else 0
+                if not state and offset:
+                    gap = "initial tail only; older log records not examined"
             elif offset > stat.st_size:
                 gap = "log truncated; unread records may be missing"
                 offset = 0
@@ -190,48 +269,31 @@ def read_incremental_log(path, now):
                 # First-run tail starts in the middle of an arbitrary record.
                 fh.seek(offset - 1)
                 if fh.read(1) != bytes([10]):
-                    fh.readline()
+                    # Do not use an unbounded readline on an oversized line.
+                    skipped = fh.readline(LOG_READ_LIMIT)
                     offset = fh.tell()
+                    if not skipped.endswith(bytes([10])):
+                        gap = "initial tail contained an oversized partial record"
             fh.seek(offset)
-            data = fh.read(LOG_READ_LIMIT)
+            budget = (LOG_CATCHUP_LIMIT if state else LOG_READ_LIMIT) - rotated_bytes
+            data = fh.read(budget)
             # Advance only past complete newline-terminated records.
             complete = data.rfind(b"\n") + 1
-            if complete == 0 and len(data) == LOG_READ_LIMIT:
+            if complete == 0 and budget > 0 and len(data) == budget and not rotated_bytes:
                 # Pathological oversized line: advance with an explicit gap.
                 complete = len(data)
                 gap = "oversized log record skipped"
             lines = state.pop("rotationTail", []) + data[:complete].decode("utf-8", "replace").splitlines()
             next_offset = offset + complete
             backlog = max(0, stat.st_size - next_offset)
-            # Retain bounded five-minute signal history across invocations.
-            previous = state.get("history", [])
-            history = [row for row in previous if isinstance(row, list) and len(row) == 2 and
-                       isinstance(row[0], (int, float)) and now - STALL_WINDOW <= row[0] <= now]
-            import datetime
-            tz = os.getenv("ASR_ASTERISK_LOG_TZ", "local").lower()
-            stamp_re = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+\]")
-            for line in lines:
-                if not any(x in line for x in ("Resyncing the jb", "iax2_transmit' queue reached",
-                    "Silently dropping frame without existent call number", "Max retries exceeded to host",
-                    "Log queue threshold", "Exceptionally long voice queue length")): continue
-                m = stamp_re.match(line)
-                if not m: continue
-                try:
-                    dt = datetime.datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S")
-                    if tz == "utc": dt = dt.replace(tzinfo=datetime.timezone.utc)
-                    epoch = dt.timestamp()
-                except ValueError: continue
-                if 0 <= now - epoch <= STALL_WINDOW: history.append([epoch, line[:350]])
-            if len(history) > LOG_HISTORY_LIMIT:
-                history = history[-LOG_HISTORY_LIMIT:]
-                gap = "rolling event history capped; some warning counts may be incomplete"
+            history, late, capped = compact_log_history(state.get("history", []), lines, now, "local")
             checkpoint_start = max(0, next_offset - 128)
             fh.seek(checkpoint_start)
             checkpoint = hashlib.sha256(fh.read(next_offset - checkpoint_start)).hexdigest()
             atomic(state_path, {"identity": identity, "offset": next_offset, "history": history,
                                 "checkpoint": checkpoint}, 0o600)
-            return [row[1] for row in history], {"backlogBytes": backlog, "monitoringGap": gap,
-                                                   "bytesRead": len(data), "cursorOffset": next_offset}
+            return history_rows(history), {**log_coverage(backlog, gap, late, capped),
+                                           "bytesRead": len(data) + rotated_bytes, "cursorOffset": next_offset}
 
 def read_container_incremental(container, now, runner):
     """Read-only bounded container cursor, using POSIX tools and a host checkpoint."""
@@ -255,6 +317,7 @@ def read_container_incremental(container, now, runner):
         offset = int(state.get("offset", 0))
         gap = ""
         recovered = []
+        rotated_bytes = 0
         if state.get("identity") != identity:
             if state.get("identity"):
                 gap = "container log rotated; unread records may be missing"
@@ -266,11 +329,12 @@ def read_container_incremental(container, now, runner):
                         old_dev, old_ino, old_size = map(int, old_stat.stdout.decode().strip().split(":"))
                         if [old_dev, old_ino] == state["identity"] and old_size >= offset:
                             unread = old_size - offset
-                            if unread <= LOG_READ_LIMIT:
+                            if unread <= LOG_CATCHUP_LIMIT:
                                 old_data = runner(["/usr/bin/docker", "exec", container, "sh", "-c",
                                     'tail -c +"$1" "$2" | head -c "$3"', "asr-log-reader",
-                                    str(offset + 1), rotated, str(LOG_READ_LIMIT)],
+                                    str(offset + 1), rotated, str(LOG_CATCHUP_LIMIT)],
                                     capture_output=True, timeout=4, check=False)
+                                rotated_bytes = min(len(old_data.stdout), LOG_CATCHUP_LIMIT)
                                 if not old_data.returncode and len(old_data.stdout) == unread and (
                                         not unread or old_data.stdout.endswith(bytes([10]))):
                                     recovered = old_data.stdout.decode("utf-8", "replace").splitlines()
@@ -278,42 +342,29 @@ def read_container_incremental(container, now, runner):
                 except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
                     pass
             offset = max(0, size - LOG_READ_LIMIT) if not state else 0
+            if not state and offset:
+                gap = "initial container tail only; older records not examined"
         elif offset > size:
             gap = "container log truncated; unread records may be missing"
             offset = 0
         # tail's +N counts bytes from 1, head caps output; no shell interpolation.
         command = 'tail -c +"$1" "$2" | head -c "$3"'
+        budget = (LOG_CATCHUP_LIMIT if state else LOG_READ_LIMIT) - rotated_bytes
         result = runner(["/usr/bin/docker", "exec", container, "sh", "-c", command,
-                         "asr-log-reader", str(offset + 1), source, str(LOG_READ_LIMIT)],
+                         "asr-log-reader", str(offset + 1), source, str(budget)],
                         capture_output=True, timeout=4, check=False)
         if result.returncode: raise OSError("container log read failed")
-        data = result.stdout[:LOG_READ_LIMIT]
+        data = result.stdout[:budget]
         complete = data.rfind(bytes([10])) + 1
-        if not complete and len(data) == LOG_READ_LIMIT:
+        if not complete and budget > 0 and len(data) == budget and not rotated_bytes:
             complete = len(data)
             gap = "oversized container log record skipped"
         next_offset = offset + complete
-        history = [row for row in state.get("history", []) if isinstance(row, list)
-                   and len(row) == 2 and isinstance(row[0], (int, float))
-                   and 0 <= now - row[0] <= STALL_WINDOW]
-        stamp_re = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+\]")
-        for line in recovered + data[:complete].decode("utf-8", "replace").splitlines():
-            if not any(x in line for x in ("Resyncing the jb", "iax2_transmit' queue reached",
-                "Silently dropping frame without existent call number", "Max retries exceeded to host",
-                "Log queue threshold", "Exceptionally long voice queue length")): continue
-            match = stamp_re.match(line)
-            if not match: continue
-            try:
-                moment = datetime.datetime.strptime(match[1], "%Y-%m-%d %H:%M:%S")
-                timestamp = moment.replace(tzinfo=datetime.timezone.utc).timestamp()
-            except ValueError: continue
-            if 0 <= now - timestamp <= STALL_WINDOW: history.append([timestamp, line[:350]])
-        if len(history) > LOG_HISTORY_LIMIT:
-            history = history[-LOG_HISTORY_LIMIT:]
-            gap = "container rolling event history capped"
+        history, late, capped = compact_log_history(state.get("history", []),
+            recovered + data[:complete].decode("utf-8", "replace").splitlines(), now, "utc")
         atomic(state_path, {"identity": identity, "offset": next_offset, "history": history}, 0o600)
-        return [row[1] for row in history], {"mode": "container-incremental", "bytesRead": len(data),
-                "cursorOffset": next_offset, "backlogBytes": max(0, size-next_offset), "monitoringGap": gap}
+        return history_rows(history), {"mode": "container-incremental", "bytesRead": len(data) + rotated_bytes,
+                "cursorOffset": next_offset, **log_coverage(max(0, size-next_offset), gap, late, capped)}
 
 def asterisk_queue_health(log_path=None, now=None, runner=subprocess.run):
     """Read-only early warning for persistent Asterisk media queues.
@@ -365,7 +416,8 @@ def asterisk_queue_health(log_path=None, now=None, runner=subprocess.run):
     stall = {"jbResyncMaxPerSecond": 0, "transmitQueueHighWater": 0, "droppedFrames": 0,
              "maxRetries": 0, "loggerDiscards": 0, "first": None, "last": None}
     jb_per_second = {}
-    for line in lines:
+    for item in lines:
+        line, count = item if isinstance(item, tuple) else (item, 1)
         stamp = stamp_re.match(line)
         if not stamp: continue
         try: timestamp = parse(stamp[1])
@@ -373,15 +425,15 @@ def asterisk_queue_health(log_path=None, now=None, runner=subprocess.run):
         if not 0 <= now - timestamp <= STALL_WINDOW: continue
         signal = None
         if "Resyncing the jb" in line:
-            jb_per_second[stamp[1]] = jb_per_second.get(stamp[1], 0) + 1; signal = True
+            jb_per_second[stamp[1]] = jb_per_second.get(stamp[1], 0) + count; signal = True
         elif "Taskprocessor 'iax2_transmit' queue reached" in line:
-            stall["transmitQueueHighWater"] += 1; signal = True
+            stall["transmitQueueHighWater"] += count; signal = True
         elif "Silently dropping frame without existent call number" in line:
-            stall["droppedFrames"] += 1; signal = True
+            stall["droppedFrames"] += count; signal = True
         elif "Max retries exceeded to host" in line:
-            stall["maxRetries"] += 1; signal = True
+            stall["maxRetries"] += count; signal = True
         elif "Log queue threshold" in line and "Discarding new messages" in line:
-            stall["loggerDiscards"] += 1; signal = True
+            stall["loggerDiscards"] += count; signal = True
         if signal:
             stall["first"] = timestamp if stall["first"] is None else min(stall["first"], timestamp)
             stall["last"] = timestamp if stall["last"] is None else max(stall["last"], timestamp)
@@ -390,7 +442,7 @@ def asterisk_queue_health(log_path=None, now=None, runner=subprocess.run):
         if not match: continue
         channel = match[2]
         entry = recent.setdefault(channel, {"count": 0, "first": timestamp, "last": timestamp, "maxVoiceFrames": 0})
-        entry["count"] += 1
+        entry["count"] += count
         entry["first"] = min(entry["first"], timestamp)
         entry["last"] = max(entry["last"], timestamp)
         entry["maxVoiceFrames"] = max(entry["maxVoiceFrames"], int(match[1]))
@@ -427,6 +479,13 @@ def sample_once(allow_recovery=True):
     state = load_json(STATE); warnings = warning_for(sample, state)
     if queue_health.get("monitoring", {}).get("monitoringGap"):
         warnings.append("Asterisk diagnostic monitoring gap: " + queue_health["monitoring"]["monitoringGap"])
+    backlog = queue_health.get("monitoring", {}).get("backlogBytes", 0)
+    if backlog:
+        warnings.append(f"Asterisk diagnostic log backlog: {backlog} bytes; current warning coverage incomplete.")
+    late = queue_health.get("monitoring", {}).get("lateSignals", {}).get("counts", {})
+    if late:
+        warnings.append("Asterisk diagnostic catch-up found historical warnings (not a current stall): " +
+                        ", ".join(f"{key}={value}" for key, value in sorted(late.items())))
     if queue_health["persistentChannels"]:
         warnings.append("Asterisk has a persistent unconsumed audio queue; investigate IAXLink and app_rpt before TX hangs.")
     if queue_health.get("stall", {}).get("suspected"):
