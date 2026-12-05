@@ -1519,6 +1519,31 @@ AccuracySec=15s
 [Install]
 WantedBy=timers.target
 EOF
+  # Version and configuration drift (#132): read-only audit of release vs
+  # installed version, web assets and ASR timers. Never repairs anything.
+  install -m 755 "$MASTER_DIR/scripts/asr-version-drift.py" /usr/local/sbin/allscan-reimagined-version-drift
+  cat > /etc/systemd/system/allscan-reimagined-version-drift.service <<'EOF'
+[Unit]
+Description=AllScan Reimagined version and configuration drift audit (read-only)
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/allscan-reimagined-version-drift --write /run/allscan-reimagined/version-drift.json
+SuccessExitStatus=1
+TimeoutStartSec=120
+Nice=10
+IOSchedulingClass=idle
+EOF
+  cat > /etc/systemd/system/allscan-reimagined-version-drift.timer <<'EOF'
+[Unit]
+Description=Run the ASR drift audit after boot and every 30 minutes
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+AccuracySec=1min
+[Install]
+WantedBy=timers.target
+EOF
   install -d -o root -g root -m 755 /etc/systemd/system/asterisk.service.d
   cat > /etc/systemd/system/asterisk.service.d/asr-resource-priority.conf <<'EOF'
 [Service]
@@ -1551,6 +1576,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now allscan-reimagined-node-diagnostics.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-post-reboot-health.timer >/dev/null 2>&1 || true
+  systemctl enable --now allscan-reimagined-version-drift.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
 fi
 
