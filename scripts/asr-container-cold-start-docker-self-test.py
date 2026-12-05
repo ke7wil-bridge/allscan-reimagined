@@ -110,6 +110,30 @@ def main():
             assert result.returncode != 0 and "Container updater unavailable" in result.stdout, result.stdout
             print("Updater fails closed with absent host broker: PASS", flush=True)
 
+            # Settings executes this exact sudo command; sudo removes the
+            # Compose environment. Verify repair and repeated reapply.
+            helper = "/usr/local/sbin/allscan-reimagined-updater"
+            reapply = "/usr/local/sbin/allscan-reimagined-docker-reapply"
+            mode_file = "/run/allscan-reimagined-startup/update-mode"
+            docker("exec", name, "test", "-f", mode_file)
+            assert docker("exec", name, "cat", mode_file).stdout.strip() == "container"
+            assert docker("exec", "-u", "www-data", name, "test", "-w", mode_file, check=False).returncode != 0
+            docker("exec", name, "rm", helper)
+            for _ in range(2):
+                docker("exec", "-u", "www-data", name, "env", "-u", "ASR_UPDATE_MODE", "sudo", "-n", reapply)
+                docker("exec", name, "cmp", helper, "/opt/asr-source/scripts/asr-container-update-client.py")
+            result = docker("exec", "-e", "ASR_UPDATE_MODE=native", name, reapply, check=False)
+            assert result.returncode != 0 and "Conflicting ASR update mode" in result.stderr
+            docker("exec", name, "test", "-x", helper)
+            docker("exec", name, "mv", mode_file, mode_file + ".saved")
+            try:
+                result = docker("exec", "-u", "www-data", name, "env", "-u", "ASR_UPDATE_MODE", "sudo", "-n", reapply, check=False)
+                assert result.returncode != 0 and "Missing or unsafe ASR startup update mode" in result.stderr
+                docker("exec", name, "test", "-x", helper)
+            finally:
+                docker("exec", name, "mv", mode_file + ".saved", mode_file)
+            print("Settings sudo reapply repairs and preserves updater; missing/conflicting mode rejected: PASS", flush=True)
+
             # The late socket is a fixed read-only responder. No host control,
             # shell, Docker API or production path is exposed to the container.
             observed = []

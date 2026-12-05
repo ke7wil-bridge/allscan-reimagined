@@ -18,6 +18,17 @@ case "$ASR_UPDATE_MODE" in
 esac
 export ASR_UPDATE_MODE
 
+# This startup-selected value is authoritative even when later Settings
+# reapply runs through sudo with a sanitized environment. Keep it outside
+# writable web/config volumes; never source it as shell code.
+UPDATE_MODE_DIR=/run/allscan-reimagined-startup
+install -d -o root -g root -m 755 "$UPDATE_MODE_DIR"
+test ! -L "$UPDATE_MODE_DIR" && [ "$(stat -c '%u:%a' "$UPDATE_MODE_DIR")" = '0:755' ] || exit 1
+mode_tmp=$(mktemp "$UPDATE_MODE_DIR/.update-mode.XXXXXX")
+printf '%s\n' "$ASR_UPDATE_MODE" > "$mode_tmp"
+chmod 644 "$mode_tmp"
+mv -fT "$mode_tmp" "$UPDATE_MODE_DIR/update-mode"
+
 ASR_AMI_HOST_CFG="$ASR_AMI_HOST"
 if ! printf '%s' "$ASR_AMI_HOST_CFG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
   RESOLVED_AMI_HOST="$(getent hosts "$ASR_AMI_HOST_CFG" 2>/dev/null | awk 'NR==1 {print $1}')"
