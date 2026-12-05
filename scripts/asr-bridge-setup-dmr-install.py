@@ -70,7 +70,7 @@ def atomic(path: Path, data: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, bridge_gid: int) -> None:
+def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, bridge_gid: int, owner_gid: int = 0) -> None:
     """Prepare shared service log mounts without changing any existing logs."""
     log_root = root / "var/log"
     for parent in (log_root, *log_root.parents):
@@ -98,6 +98,24 @@ def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, brid
                 or st.st_mode & 0o002):
             raise InstallError("Unsafe existing DMR log directory")
         mode = stat.S_IMODE(st.st_mode)
+        # The native YSF/P25/NXDN installer creates this exact root-owned
+        # default directory. Grant only the managed bridge group access,
+        # retaining root ownership and existing log metadata; sticky protects
+        # other owners' log entries against unlink/rename by that group.
+        if (st.st_uid, st.st_gid, mode) == (owner_uid, owner_gid, 0o755):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                actual = os.fstat(fd)
+                if (actual.st_dev, actual.st_ino, actual.st_uid, actual.st_gid,
+                        stat.S_IMODE(actual.st_mode)) != (st.st_dev, st.st_ino, owner_uid, owner_gid, 0o755):
+                    raise InstallError("DMR log directory changed during preparation")
+                os.fchown(fd, owner_uid, bridge_gid)
+                os.fchmod(fd, 0o1775)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            st = path.lstat()
+            mode = stat.S_IMODE(st.st_mode)
         if not ((st.st_uid == bridge_uid and mode & 0o700 == 0o700)
                 or (st.st_gid == bridge_gid and mode & 0o070 == 0o070)):
             raise InstallError("Existing DMR log directory is not writable by asr-bridge")

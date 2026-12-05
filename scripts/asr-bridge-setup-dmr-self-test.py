@@ -106,11 +106,18 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
     assert sentinel.read_text() == "preserve"
     existing.chmod(0o755)
     try:
-        install.prepare_shared_log_dirs(Path(tmp), **opts)
+        install.prepare_shared_log_dirs(Path(tmp), **opts, owner_gid=os.getgid()+1)
         raise AssertionError("unwritable shared log directory accepted")
     except install.InstallError:
         assert existing.stat().st_mode & 0o777 == 0o755
-    existing.chmod(0o775)
+    # Exact root-owned native digital installer default can be adapted
+    # without touching any of the existing log entries.
+    prior = sentinel.stat()
+    install.prepare_shared_log_dirs(Path(tmp), **opts, owner_gid=os.getgid())
+    assert existing.stat().st_mode & 0o7777 == 0o1775
+    assert (sentinel.stat().st_uid, sentinel.stat().st_gid, sentinel.stat().st_mode,
+            sentinel.stat().st_mtime_ns) == (prior.st_uid, prior.st_gid, prior.st_mode, prior.st_mtime_ns)
+    assert sentinel.read_text() == "preserve"
     (log_root / "dvswitch").rmdir()
     (log_root / "dvswitch").symlink_to(existing, target_is_directory=True)
     try:
