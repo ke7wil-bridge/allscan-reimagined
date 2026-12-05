@@ -18,6 +18,14 @@ CONTROL_FILE = os.environ.get("DMR_CONTROL_FILE", "/run/netoholics-native-dmr/dm
 EVIDENCE_FILE = os.environ.get("DMR_EVIDENCE_FILE", "/run/netoholics-native-dmr/dmr-admin-enforcement.json")
 ROSTER_FILE = os.environ.get("DMR_ROSTER_FILE", "/run/allscan-reimagined/tgif-users/snapshots/node.json")
 ROSTER_MAX_AGE = 30
+# The TGIF poller refreshes each client row's last_seen_epoch about every 30 s,
+# so a 30 s row limit dropped all restricted DMR media for 1-2 s every cycle
+# (#436). Rows stay valid for several poll cycles; the file itself must still
+# be fresh (ROSTER_MAX_AGE).
+ROSTER_ROW_MAX_AGE = 120
+# A callsign already verified for a voice stream is kept for that stream so a
+# transient roster read failure cannot chop an ongoing transmission (#436).
+STREAM_CALLSIGN_HOLD = 5
 
 
 def _kick_hold_seconds():
@@ -145,9 +153,37 @@ def callsign_for_id(sid, now=None):
              and roster_radio_id(row.get("dmrid") or row.get("id")) == int(sid)
              and ("last_seen_epoch" not in row or
                   (isinstance(row["last_seen_epoch"], (int, float)) and
-                   0 <= epoch - row["last_seen_epoch"] <= ROSTER_MAX_AGE))
+                   0 <= epoch - row["last_seen_epoch"] <= ROSTER_ROW_MAX_AGE))
              and re.fullmatch(r"[A-Z0-9][A-Z0-9/.-]{0,14}", str(row.get("callsign", "")).strip().upper())}
     return next(iter(names)) if len(names) == 1 else None
+
+
+_stream_callsigns = {}
+
+
+def stream_id(packet):
+    return int.from_bytes(packet[16:20], "big") if packet.startswith(b"DMRD") and len(packet) >= 20 else 0
+
+
+def stream_callsign(packet, sid, epoch):
+    """Roster callsign for this packet. Within one voice stream a verified
+    callsign is reused for STREAM_CALLSIGN_HOLD seconds after the last
+    successful lookup or packet, so a brief roster gap does not drop media.
+    A new stream, or a stream that has gone quiet, is always looked up fresh."""
+    key = (sid, stream_id(packet))
+    try:
+        name = callsign_for_id(sid, epoch)
+    except (OSError, ValueError, TypeError, AttributeError):
+        name = None
+    held = _stream_callsigns.get(key)
+    if name:
+        _stream_callsigns[key] = (name, epoch)
+    elif key[1] and held and 0 <= epoch - held[1] <= STREAM_CALLSIGN_HOLD:
+        name = held[0]
+        _stream_callsigns[key] = (name, epoch)
+    for old in [k for k, (_, seen) in _stream_callsigns.items() if epoch - seen > 60]:
+        del _stream_callsigns[old]
+    return name
 
 
 def admin_allowed(packet, now=None):
@@ -166,7 +202,7 @@ def admin_allowed(packet, now=None):
         exact = {str(value).strip().upper() for value in payload.get("banned_callsigns", [])}
         prefixes = {str(value).strip().upper().rstrip("*") for value in payload.get("banned_prefixes", [])}
         if exact or prefixes:
-            name = callsign_for_id(sid, epoch)
+            name = stream_callsign(packet, sid, epoch)
             if not name or name in exact or any(name.startswith(prefix) for prefix in prefixes):
                 return False
         kicked = payload.get("kicked_ids", {})
