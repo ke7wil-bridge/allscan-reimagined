@@ -17,11 +17,20 @@ assert.ok(!config.includes('items: ['), 'Manually maintained highlights must not
 const categories = parseReleaseCategories(markdown)
 const realChanges = categories.flatMap((category) => category.items)
 assert.deepEqual(realChanges, parseReleaseChanges(markdown), 'Every shipped change must be included in its category')
-// A single-issue maintenance release must omit empty sections, not invent changes.
+// Owner requested cumulative Beta 8.8.1 notes: preserve every original
+// Beta 8.8 entry in its original category and add the one shipped hotfix.
 if (pkg.version === '1.0.0-beta.8.8.1') {
-  assert.deepEqual(categories.map(c => c.title), ['General Improvements'])
-  assert.equal(realChanges.length, 1)
-  assert.match(realChanges[0], /Docker Updater Reliability.*saving Settings/)
+  const beta88 = parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md'))
+  assert.deepEqual(categories.map(c => c.title), beta88.map(c => c.title))
+  const fix = 'Docker Updater Reliability — Preserve the configured update mode when saving Settings, preventing the browser updater from disappearing.'
+  for (const [index, category] of beta88.entries()) {
+    const expected = category.title === 'General Improvements' ? [fix, ...category.items] : category.items
+    assert.deepEqual(categories[index].items, expected)
+  }
+  for (const advisory of parseReleaseUpgradeNotes(read('../release-notes/v1.0.0-beta.8.8.md'))) {
+    assert.ok(parseReleaseUpgradeNotes(markdown).includes(advisory))
+  }
+  assert.ok(parseReleaseUpgradeNotes(markdown).some(item => /updater is not installed/.test(item)))
 } else {
   assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
 }
