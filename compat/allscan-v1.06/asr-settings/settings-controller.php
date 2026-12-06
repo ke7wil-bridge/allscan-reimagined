@@ -3488,6 +3488,10 @@ if($asrTimerSelected !== '') {
 		</div>
 		<p class="asr-settings-inline-note">Header title can use {CALLSIGN} and {NODE}, such as {CALLSIGN} | Node {NODE}.</p>
 		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 1 MB.</p>
+		<label class="asr-settings-check asr-option-row">
+			<input id="asrStickyHeader" type="checkbox" checked>
+			<span><strong>Enable Sticky Header</strong><small>Keep the dashboard header visible while scrolling. Saved immediately in this browser.</small></span>
+		</label>
 	</section>
 
 	<section class="asr-settings-section is-collapsed" data-settings-section="bridges"<?php echo asrSettingsModernHidden('bridges', $modernSettingsSection); ?>>

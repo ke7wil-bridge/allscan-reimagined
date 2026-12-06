@@ -724,6 +724,13 @@ function App({ config }: { config: RuntimeConfig }) {
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
   const [dropClientStatus, setDropClientStatus] = useState('No named client channels loaded yet.')
   const [stickyHeader, setStickyHeader] = useState(readStickyHeaderPreference)
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === STICKY_HEADER_KEY || event.key === null) setStickyHeader(readStickyHeaderPreference())
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
   const [menuOpen, setMenuOpen] = useState(false)
   const [openSubmenu, setOpenSubmenu] = useState<HeaderMenuKey | null>(null)
   useEffect(() => {
@@ -3868,21 +3875,6 @@ function App({ config }: { config: RuntimeConfig }) {
                       </button>
                     )
                   })}
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={stickyHeader}
-                    className={stickyHeader ? 'is-selected' : undefined}
-                    onClick={() => {
-                      const next = !stickyHeader
-                      setStickyHeader(next)
-                      try { window.localStorage.setItem(STICKY_HEADER_KEY, next ? '1' : '0') } catch { /* preference is session-only */ }
-                      setMenuOpen(false)
-                      setOpenSubmenu(null)
-                    }}
-                  >
-                    Sticky Header
-                  </button>
                   <button
                     type="button"
                     role="menuitemcheckbox"

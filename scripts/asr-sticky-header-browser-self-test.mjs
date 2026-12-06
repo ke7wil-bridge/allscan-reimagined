@@ -4,6 +4,9 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { readFileSync } from 'node:fs'
 const buildVersion=readFileSync('src/lib/allscanLive.ts','utf8').match(/ASR_BUILD_VERSION_LABEL = '([^']+)'/)[1]
+const settingsJS=readFileSync('public/js/asr-settings-modern.js','utf8')
+const settingsPHP=readFileSync('compat/allscan-v1.06/asr-settings/settings-controller.php','utf8')
+const settingsRow=settingsPHP.match(/<label class="asr-settings-check asr-option-row">\s*<input id="asrStickyHeader"[\s\S]*?<\/label>/)[0]
 const assert = (v,m) => { if (!v) throw new Error(m) }
 const delay = ms => new Promise(r => setTimeout(r,ms))
 const listener = createServer()
@@ -26,6 +29,9 @@ try {
       const response=await route.fetch()
       await route.fulfill({response,json:{...await response.json(),versionLabel:buildVersion}})
     })
+    await context.route('**/asr/asr-settings/**', route=>route.fulfill({contentType:'text/html',body:
+      '<!doctype html><title>Settings</title><a href="?section=appearance">Appearance &amp; Display</a><section data-settings-section="header"><h2>Header</h2>'+settingsRow+'</section><script>'+settingsJS+'</script>'
+    }))
     const page=await context.newPage()
     await page.goto(url)
     await page.locator('.allscan-header').waitFor()
@@ -47,19 +53,19 @@ try {
       await delay(100)
       assert(Math.abs((await header.boundingBox()).y-initial.y)<2,'sticky '+theme+' '+width)
       await page.evaluate(()=>window.scrollTo(0,0))
-      const openTheme=async()=>{
-        const direct=page.locator('.allscan-lcars-access-theme')
-        if(await direct.isVisible())await direct.click()
-        else {
-          await page.locator('.allscan-menu-button').click()
-          await page.locator('.allscan-menu-proxy-row').filter({hasText:/^Theme$/}).click()
-        }
-      }
-      await openTheme()
-      const toggle=page.getByRole('menuitemcheckbox',{name:'Sticky Header'})
-      assert(await toggle.getAttribute('aria-checked')==='true','default toggle')
-      await toggle.click()
-      assert(await page.locator('.allscan-app').getAttribute('data-sticky-header')==='off','toggle off')
+      const settings=await context.newPage()
+      if(width===1440 && theme==='standard' && mode==='dark'){
+        await settings.goto(url)
+        await settings.locator('.allscan-header').waitFor()
+        await settings.locator('.allscan-menu-button').click()
+        await settings.locator('.allscan-menu-proxy-row').filter({hasText:/^Admin$/}).click()
+        await settings.getByRole('menuitem',{name:'Settings',exact:true}).click()
+        await settings.getByRole('link',{name:'Appearance & Display'}).click()
+      }else await settings.goto(url+'asr-settings/?section=appearance')
+      const toggle=settings.locator('#asrStickyHeader')
+      assert(await toggle.isChecked(),'default checkbox')
+      await toggle.uncheck()
+      await page.waitForFunction(()=>document.querySelector('.allscan-app').dataset.stickyHeader==='off')
       const off=await header.boundingBox()
       assert(Math.abs(off.y-initial.y)<2,'header moved at top '+theme+' '+width+' '+JSON.stringify({initial,off}))
       assert(Math.abs(await page.locator('.allscan-app main').evaluate(e=>e.getBoundingClientRect().top)-mainTop)<2,'content jump')
@@ -70,9 +76,10 @@ try {
       await header.waitFor()
       assert(await page.locator('.allscan-app').getAttribute('data-sticky-header')==='off','reload persistence')
       await page.evaluate(()=>window.scrollTo(0,0))
-      await openTheme()
-      assert(await toggle.getAttribute('aria-checked')==='false','persisted toggle')
-      await toggle.click()
+      await settings.reload()
+      assert(!(await toggle.isChecked()),'persisted checkbox')
+      await toggle.check()
+      await settings.close()
       await page.reload({waitUntil:"domcontentloaded"})
       await header.waitFor()
       assert(await page.locator('.allscan-app').getAttribute('data-sticky-header')==='on','re-enabled persistence')

@@ -1,3 +1,22 @@
+// Browser-only appearance preference; independent of node configuration saves.
+(function () {
+  'use strict'
+  var checkbox = document.getElementById('asrStickyHeader')
+  if (!checkbox) return
+  var key = 'asr.stickyHeader'
+  function sync() {
+    try { checkbox.checked = localStorage.getItem(key) !== '0' } catch { checkbox.checked = true }
+  }
+  sync()
+  checkbox.addEventListener('change', function () {
+    try { localStorage.setItem(key, checkbox.checked ? '1' : '0') }
+    catch { sync(); alert('Unable to save the header preference in this browser.') }
+  })
+  window.addEventListener('storage', function (event) {
+    if (event.key === key || event.key === null) sync()
+  })
+})();
+
 (function (root) {
   'use strict'
   var definitions = [['basics','Basics'],['controls','Controls & Permissions'],['clients','Client Data'],['diagnostics','Status'],['advanced','Advanced']]
