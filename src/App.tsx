@@ -233,6 +233,16 @@ function writeThemeSettings(settings: ThemeSettings) {
   }
 }
 
+const STICKY_HEADER_KEY = 'asr.stickyHeader'
+
+function readStickyHeaderPreference() {
+  try {
+    return window.localStorage.getItem(STICKY_HEADER_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
 function readAutodiscPreference() {
   if (typeof window === 'undefined') return false
   try {
@@ -713,8 +723,21 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banBusy, setBanBusy] = useState(false)
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
   const [dropClientStatus, setDropClientStatus] = useState('No named client channels loaded yet.')
+  const [stickyHeader, setStickyHeader] = useState(readStickyHeaderPreference)
   const [menuOpen, setMenuOpen] = useState(false)
   const [openSubmenu, setOpenSubmenu] = useState<HeaderMenuKey | null>(null)
+  useEffect(() => {
+    if (stickyHeader) return
+    const closeOffscreenMenu = () => {
+      const header = document.querySelector('.allscan-header')
+      if (header && header.getBoundingClientRect().bottom <= 0) {
+        setMenuOpen(false)
+        setOpenSubmenu(null)
+      }
+    }
+    window.addEventListener('scroll', closeOffscreenMenu, { passive: true })
+    return () => window.removeEventListener('scroll', closeOffscreenMenu)
+  }, [stickyHeader])
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => readThemeSettings())
   const [desktopThemeViewport, setDesktopThemeViewport] = useState(() => isDesktopThemeViewport())
   const [compactConnections, setCompactConnections] = useState(() => window.matchMedia(COMPACT_CONNECTIONS_QUERY).matches)
@@ -3612,7 +3635,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
 
   return (
-    <div className="allscan-app min-h-screen bg-[#151515] text-[#eaf4f8]">
+    <div className="allscan-app min-h-screen bg-[#151515] text-[#eaf4f8]" data-sticky-header={stickyHeader ? 'on' : 'off'}>
       <div className="w-full px-0 pb-6">
         <header className="allscan-header">
           <div className="allscan-brand">
@@ -3845,6 +3868,21 @@ function App({ config }: { config: RuntimeConfig }) {
                       </button>
                     )
                   })}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={stickyHeader}
+                    className={stickyHeader ? 'is-selected' : undefined}
+                    onClick={() => {
+                      const next = !stickyHeader
+                      setStickyHeader(next)
+                      try { window.localStorage.setItem(STICKY_HEADER_KEY, next ? '1' : '0') } catch { /* preference is session-only */ }
+                      setMenuOpen(false)
+                      setOpenSubmenu(null)
+                    }}
+                  >
+                    Sticky Header
+                  </button>
                   <button
                     type="button"
                     role="menuitemcheckbox"
