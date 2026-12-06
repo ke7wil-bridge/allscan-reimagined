@@ -65,7 +65,7 @@ try {
       const toggle=settings.locator('#asrStickyHeader')
       assert(await toggle.isChecked(),'default checkbox')
       await toggle.uncheck()
-      await page.waitForFunction(()=>document.querySelector('.allscan-app').dataset.stickyHeader==='off')
+      await page.waitForFunction(()=>document.querySelector('.allscan-app')?.dataset.stickyHeader==='off')
       const off=await header.boundingBox()
       assert(Math.abs(off.y-initial.y)<2,'header moved at top '+theme+' '+width+' '+JSON.stringify({initial,off}))
       assert(Math.abs(await page.locator('.allscan-app main').evaluate(e=>e.getBoundingClientRect().top)-mainTop)<2,'content jump')
