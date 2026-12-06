@@ -188,6 +188,11 @@ def file_spec(plan: dict, stage: Path, password: str, creation_id: str,
     # markers are ordinary transaction outputs, so rollback covers them too.
     marker_bytes = json.dumps(marker, sort_keys=True).encode() + b"\n"
     directories = {Path(base)}
+    if is_net(plan):
+        # The control process creates transient membership state here.
+        # Register the directory, but do not claim mutable contents. A
+        # disconnect must remove the known state before lifecycle retirement.
+        directories.add(Path(base) / "tgif-run")
     for logical in tuple(outputs):
         path = Path(logical)
         if Path(base) in path.parents:

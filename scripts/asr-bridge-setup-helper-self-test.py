@@ -299,6 +299,8 @@ def main() -> None:
         original_map = helper.provisioning_config_path
         original_require_root = helper.require_root
         original_audit = helper.append_audit
+        original_context = helper.container_recovery_context
+        helper.container_recovery_context = lambda: True
         helper.provisioning_config_path = lambda logical: root / str(logical).lstrip("/")
         helper.require_root = lambda: None
         helper.append_audit = lambda event: None
@@ -342,6 +344,135 @@ def main() -> None:
             helper.provisioning_config_path = original_map
             helper.require_root = original_require_root
             helper.append_audit = original_audit
+            helper.container_recovery_context = original_context
+
+    # Exercise the actual ownership-bound native rotation with synthetic
+    # credentials, including refusal of a changed file and journal recovery.
+    with tempfile.TemporaryDirectory() as tmp:
+        import hashlib
+        root = Path(tmp)
+        lifecycle = load("rotation_fixture_lifecycle", "asr-bridge-lifecycle.py")
+        identity = "dmr_tgif_net"
+        creation = "3"*32
+        logical_root = Path("/opt/allscan-reimagined-bridges") / identity
+        logical_secret = logical_root / "secrets/tgif-static-token"
+        local = lambda p: root / str(p).lstrip("/")
+        for logical_dir in (logical_root, logical_root / "secrets"):
+            directory = local(logical_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            directory.chmod(0o755)
+            marker = directory / ".asr-bridge-owner.json"
+            marker.write_text(json.dumps(lifecycle.ownership_payload(identity,creation)))
+            marker.chmod(0o640)
+        token_path = local(logical_secret)
+        token_path.write_bytes(b"fixture-previous-token")
+        token_path.chmod(0o600)
+        manifest = {"schema":1,"ownership":"asr","createdBy":lifecycle.CREATED_BY,
+            "creationId":creation,"bridgeId":identity,"mode":"dmr","role":"net",
+            "mainNode":"55552","bridgeNode":"1999","createdAt":1786500000,
+            "asteriskBlocks":[],"units":[],"runtimePaths":[],"credentialEntries":[],
+            "firewallFiles":[],"listeners":[],"topics":[],
+            "ownedPaths":[
+                *[{"path":str(d),"kind":"directory","marker":str(d/".asr-bridge-owner.json")}
+                    for d in (logical_root,logical_root/"secrets")],
+                {"path":str(logical_secret),"kind":"file",
+                 "sha256":hashlib.sha256(token_path.read_bytes()).hexdigest()}]}
+        ownership = local(lifecycle.MANIFEST_ROOT / (identity+".json"))
+        ownership.parent.mkdir(parents=True)
+        ownership.write_text(json.dumps(manifest))
+        ownership.chmod(0o600)
+        record = local(lifecycle.STATE_ROOT / "bridge-setup/installations" / (identity+".json"))
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"creationId":creation,"bridgeId":identity,"role":"net",
+                                      "lifecycleOwned":True,"ownedFiles":[str(logical_secret)]}))
+        record.chmod(0o600)
+        for directory in (root/"var",root/"var/lib",root/"var/lib/allscan-reimagined",record.parent.parent):
+            directory.chmod(0o755)
+        replacement = [(logical_secret,"fixture-replacement-token",0o600)]
+        assert helper.rotate_registered_dmr_secrets(root,identity,replacement)
+        assert token_path.read_text()=="fixture-replacement-token"
+        updated = json.loads(ownership.read_text())
+        assert updated["ownedPaths"][-1]["sha256"]==hashlib.sha256(token_path.read_bytes()).hexdigest()
+        saved = ownership.read_bytes()
+        token_path.write_text("outside-edit")
+        try:
+            helper.rotate_registered_dmr_secrets(root,identity,replacement)
+            raise AssertionError("tampered credential was adopted")
+        except helper.HelperError:
+            assert ownership.read_bytes()==saved and token_path.read_text()=="outside-edit"
+        token_path.write_text("fixture-replacement-token")
+        # A real journal failure after the first write restores both files.
+        original_load=helper.load_module
+        injected = load("rotation_fixture_journal","asr-native-install-journal.py")
+        original_write=injected.Journal.write
+        def fail_second(self,logical,data):
+            result=original_write(self,logical,data)
+            if logical==str(logical_secret):
+                raise RuntimeError("fixture failure")
+            return result
+        with patch.object(helper,"load_module",side_effect=lambda n,p: injected if str(p).endswith("asr-native-install-journal.py") else original_load(n,p)),patch.object(injected.Journal,"write",fail_second):
+            try:
+                helper.rotate_registered_dmr_secrets(root,identity,[(logical_secret,"fixture-third-token",0o600)])
+                raise AssertionError("failed rotation accepted")
+            except RuntimeError:
+                pass
+        assert token_path.read_text()=="fixture-replacement-token" and ownership.read_bytes()==saved
+        assert not injected.pending(root)
+        # Explicit clear keeps only an empty registered private placeholder,
+        # and a later replacement remains possible without adopting anything.
+        assert helper.rotate_registered_dmr_secrets(root,identity,[(logical_secret,"",0o600)])
+        assert token_path.read_bytes()==b"" and token_path.stat().st_mode & 0o777 == 0o600
+        assert json.loads(ownership.read_text())["ownedPaths"][-1]["sha256"]==hashlib.sha256(b"").hexdigest()
+        assert helper.rotate_registered_dmr_secrets(root,identity,replacement)
+        assert token_path.read_text()=="fixture-replacement-token"
+        # Exercise combined hotspot and token update without real service
+        # actions. A failed service restart restores both credentials,
+        # their ownership checksums, and the previous service state.
+        logical_password=logical_root/"secrets/master-password"
+        password_path=local(logical_password)
+        password_path.write_bytes(b"fixture-old-hotspot")
+        password_path.chmod(0o640)
+        manifest=json.loads(ownership.read_text())
+        manifest["ownedPaths"].append({"path":str(logical_password),"kind":"file",
+            "sha256":hashlib.sha256(password_path.read_bytes()).hexdigest()})
+        ownership.write_text(json.dumps(manifest))
+        registration=json.loads(record.read_text())
+        registration["ownedFiles"].append(str(logical_password))
+        record.write_text(json.dumps(registration))
+        unit=f"asr-dmr-mmdvm-{identity}.service"
+        class FakeServices:
+            def __init__(self):
+                self.values={unit:["loaded","active","enabled"],
+                             "asterisk.service":["loaded","active","enabled"]}
+                self.calls=[]
+            def state(self,name,**kwargs):
+                return list(self.values[name])
+            def call(self,verb,name=None):
+                self.calls.append((verb,name))
+                if verb=="start": self.values[name][1]="active"
+                elif verb=="stop": self.values[name][1]="inactive"
+                elif verb!="daemon-reload": raise AssertionError(verb)
+        services=FakeServices()
+        saved=ownership.read_bytes()
+        both=[(logical_password,"fixture-new-hotspot",0o640),
+              (logical_secret,"fixture-new-token",0o600)]
+        def fail_restart(name):
+            assert name==unit
+            services.values[name][1]="inactive"
+            raise RuntimeError("fixture restart failure")
+        try:
+            helper.rotate_registered_dmr_secrets(root,identity,both,systemd=services,restart=fail_restart)
+            raise AssertionError("failed restart accepted")
+        except RuntimeError as exc:
+            assert str(exc)=="fixture restart failure"
+        assert password_path.read_bytes()==b"fixture-old-hotspot"
+        assert token_path.read_bytes()==b"fixture-replacement-token"
+        assert ownership.read_bytes()==saved and services.values[unit][1]=="active"
+        assert all(name!="asterisk.service" for _,name in services.calls)
+        assert helper.rotate_registered_dmr_secrets(root,identity,both,systemd=services,restart=lambda name: None)
+        assert password_path.read_bytes()==b"fixture-new-hotspot"
+        assert token_path.read_bytes()==b"fixture-new-token"
+    print("Registered DMR Net credential rotation, clear/replacement, tamper refusal, restart and rollback: PASS")
 
     with tempfile.TemporaryDirectory() as tmp:
         audit = Path(tmp) / "log" / "audit.jsonl"

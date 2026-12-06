@@ -901,6 +901,78 @@ def _net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) 
     return {**preview, "installed": True, "results": results}
 
 
+def rotate_registered_dmr_secrets(root: Path, bridge_id: str, replacements, *,
+                                  systemd=None, restart=None) -> bool:
+    """Update exact registered credentials and ownership in one durable transaction.
+
+    Legacy directory-only ownership remains on its existing maintenance path.
+    Never use a live file to legitimize an unregistered or altered credential.
+    """
+    lifecycle = load_module("asr_dmr_rotation_lifecycle", HERE / "asr-bridge-lifecycle.py")
+    journal_module = load_module("asr_dmr_rotation_journal", HERE / "asr-native-install-journal.py")
+    logical = str(lifecycle.MANIFEST_ROOT / (bridge_id + ".json"))
+    path = journal_module.mapped(root, logical)
+    if not path.exists():
+        return False
+    manifest = lifecycle.validate_manifest(lifecycle.read_json_regular(path, root_only=root == Path("/")))
+    if manifest["mode"] != "dmr" or manifest["role"] != "net" or manifest["bridgeId"] != bridge_id:
+        raise HelperError("DMR security update ownership does not match the selected Net bridge")
+    entries = {e["path"]:e for e in manifest["ownedPaths"]}
+    if not any(e["kind"] == "file" for e in entries.values()):
+        return False
+    pending = journal_module.mapped(root, str(lifecycle.PENDING_ROOT / (bridge_id + ".json")))
+    if pending.exists() or pending.is_symlink():
+        raise HelperError("Pending DMR deletion must be reconciled before changing credentials")
+    rec = lifecycle.read_json_regular(journal_module.mapped(root,
+        str(lifecycle.STATE_ROOT / "bridge-setup/installations" / (bridge_id + ".json"))),
+        root_only=root == Path("/"))
+    if (rec.get("creationId") != manifest["creationId"] or rec.get("bridgeId") != bridge_id
+            or rec.get("role") != "net" or rec.get("lifecycleOwned") is not True):
+        raise HelperError("DMR security update installation identity is inconsistent")
+    owner = lifecycle.ownership_payload(bridge_id, manifest["creationId"])
+    expected = {}
+    for name, value, mode in replacements:
+        name = str(name)
+        target = journal_module.mapped(root, name)
+        canonical = Path("/opt/allscan-reimagined-bridges") / bridge_id / "secrets"
+        if Path(name).parent != canonical or Path(name).name not in {"master-password","tgif-static-token"}:
+            raise HelperError("DMR credential target is outside its registered inventory")
+        entry = entries.get(name)
+        if not entry or entry["kind"] != "file" or name not in rec.get("ownedFiles", []):
+            raise HelperError("DMR credential is not registered; reconcile before editing")
+        data, metadata = journal_module.read_regular(target)
+        if metadata["sha256"] != entry["sha256"] or metadata["uid"] != os.geteuid() or metadata["mode"] != mode:
+            raise HelperError("DMR credential changed outside its registered maintenance path")
+        for directory in (canonical, canonical.parent):
+            marker = entries.get(str(directory))
+            mapped_dir = journal_module.mapped(root, str(directory))
+            if (not marker or marker["kind"] != "directory" or not mapped_dir.is_dir()
+                    or mapped_dir.stat().st_uid != os.geteuid() or mapped_dir.stat().st_mode & 0o022
+                    or lifecycle.read_json_regular(journal_module.mapped(root, marker["marker"]), root_only=root == Path("/")) != owner):
+                raise HelperError("DMR credential directory provenance is unsafe")
+        encoded = value.encode("ascii")
+        entry["sha256"] = hashlib.sha256(encoded).hexdigest()
+        expected[name] = (encoded, mode, metadata["uid"], metadata["gid"])
+    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    info = path.stat()
+    expected[logical] = (manifest_bytes, stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
+    service = f"asr-dmr-mmdvm-{bridge_id}.service"
+    needs_restart = any(Path(name).name == "master-password" for name, _, _ in replacements)
+    journal = journal_module.Journal.prepare(root, "dmr", bridge_id, expected,
+        (service,) if needs_restart else (), systemd=systemd)
+    try:
+        for name, (value, *_metadata) in expected.items():
+            journal.write(name, value)
+        if needs_restart:
+            journal.touch([service])
+            restart(service)
+        journal.commit()
+    except Exception:
+        journal.recover()
+        raise
+    return True
+
+
 def dmr_security_update(payload: dict[str, Any]) -> dict[str, Any]:
     """Replace root-owned TGIF credentials for an installed DMR Net Bridge."""
     require_root()
@@ -941,9 +1013,29 @@ def dmr_security_update(payload: dict[str, Any]) -> dict[str, Any]:
         secrets_to_write.append((expected_root / "master-password", password + "\n", 0o640))
     if token:
         secrets_to_write.append((token_logical, token, 0o600))
+    if not container_recovery_context():
+        journal_module = load_module("asr_dmr_security_journal", HERE / "asr-native-install-journal.py")
+        def restart_registered(service):
+            result = subprocess.run(["/usr/bin/systemctl", "try-restart", service],
+                                    capture_output=True, text=True)
+            if result.returncode:
+                raise HelperError("DMR service restart failed; credential update rolled back")
+        with native_net_lock(), setup_lock(Path("/run/lock/allscan-reimagined-managed-dmr-net-control.lock")), setup_lock(Path("/run/lock/allscan-reimagined-bridge-lifecycle.lock")):
+            registered = rotate_registered_dmr_secrets(Path("/"), bridge_id, secrets_to_write,
+                systemd=journal_module.Systemd(), restart=restart_registered)
+        if registered:
+            append_audit({"action": "dmr-security-update", "bridgeId": bridge_id, "result": "ok"})
+            return {"ok": True, "bridgeId": bridge_id, "dmrNetworkId": str(bridge.get("dmrNetworkId") or ""),
+                    "hotspotKeyUpdated": bool(password), "staticTokenUpdated": bool(token)}
     for logical, value, mode in secrets_to_write:
         path = provisioning_config_path(str(logical))
-        secure_parent(path.parent, 0o700)
+        # Existing installer directories must retain group traversal for the
+        # asr-bridge service; individual credential files restrict access.
+        if path.parent.exists():
+            if path.parent.is_symlink() or not path.parent.is_dir():
+                raise HelperError("The DMR Net Bridge credential directory is unsafe")
+        else:
+            secure_parent(path.parent, 0o750)
         if path.is_symlink():
             raise HelperError("The DMR Net Bridge credential path is unsafe")
         fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
