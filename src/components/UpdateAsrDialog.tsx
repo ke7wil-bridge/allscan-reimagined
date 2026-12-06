@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
 import {
-  asrPath, checkAsrUpdate, fetchAsrUpdateJob, queueAsrUpdate, updateJobReportUrl,
-  type UpdateCheck, type UpdateJob,
+  asrPath, checkAsrUpdate, updateJobReportUrl,
+  type UpdateCheck,
 } from '../lib/allscanLive'
 import { ASR_WHATS_NEW } from '../config/whatsNew'
 
-const STORED_JOB = 'asrUpdateJobId.v1'
-const ACTIVE = new Set(['queued', 'preflight', 'downloading', 'verifying', 'staging', 'building', 'backup', 'installing', 'restoring', 'health'])
+import { useBrowserUpdateJob } from '../lib/browserUpdateJob'
 const LABELS: Record<string, string> = {
   queued: 'Waiting to start…', preflight: 'Checking update compatibility…',
   downloading: 'Downloading the release…', verifying: 'Verifying SHA-256…',
@@ -30,56 +29,16 @@ export default function UpdateAsrDialog({
 }) {
   const [view, setView] = useState<UpdateDialogView>(initialView)
   const [available, setAvailable] = useState<UpdateCheck | null>(null)
-  const [job, setJob] = useState<UpdateJob | null>(null)
-  const [jobId, setJobId] = useState(() => window.localStorage.getItem(STORED_JOB) || '')
+  const { job, jobId, running, connectionMessage, start, clearFinished } = useBrowserUpdateJob()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
-  const [connectionMessage, setConnectionMessage] = useState('')
+  const close = () => { clearFinished(); onClose() }
 
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { clearFinished(); onClose() } }
     document.addEventListener('keydown', closeOnEscape)
     return () => document.removeEventListener('keydown', closeOnEscape)
-  }, [onClose])
-
-  useEffect(() => {
-    if (!jobId) return
-    let cancelled = false
-    const poll = async () => {
-      try {
-        const next = await fetchAsrUpdateJob(jobId)
-        if (cancelled) return
-        setJob(next)
-        setConnectionMessage('')
-        if (next.state === 'complete' || next.state === 'failed') {
-          window.localStorage.removeItem(STORED_JOB)
-          setJobId('')
-        }
-      } catch (cause) {
-        if (cancelled) return
-        // A persisted job can outlive the server-side status file after a completed update.
-        // If we have never observed this job as active, treat it as stale instead of
-        // claiming that ASR is reconnecting forever.
-        if (!job) {
-          window.localStorage.removeItem(STORED_JOB)
-          setJobId('')
-          setConnectionMessage('')
-          return
-        }
-        const detail = cause instanceof Error ? cause.message : ''
-        setConnectionMessage(
-          detail && detail !== 'ASR update request failed.'
-            ? `Update status unavailable: ${detail}`
-            : 'ASR is reconnecting. This update job continues on the server.',
-        )
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => { if (!job || ACTIVE.has(job.state)) void poll() }, 2500)
-    return () => { cancelled = true; window.clearInterval(timer) }
-    // Polling intentionally keys off the job id/state; depending on the full job object would restart the timer on every poll.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, job?.state])
+  }, [onClose, clearFinished])
 
   useEffect(() => {
     if (jobId) return
@@ -106,25 +65,19 @@ export default function UpdateAsrDialog({
       setAvailable(await checkAsrUpdate())
     })
   }
-  const apply = () => void run(async () => {
-    const next = await queueAsrUpdate()
-    window.localStorage.setItem(STORED_JOB, next.jobId)
-    setJobId(next.jobId)
-    setJob(next)
-  })
-  const running = Boolean(job && ACTIVE.has(job.state))
+  const apply = () => void run(start)
   const hasUpdate = available?.updateAvailable === true
   const externallyManaged = available?.updateMode === 'external'
   const containerManaged = available?.updateMode === 'container'
 
   return (
     <div className="asr-update-overlay" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose()
+      if (event.target === event.currentTarget) close()
     }}>
       <section className={`asr-update-dialog${view === 'whats-new' ? ' asr-update-dialog--whats-new' : ''}`} role="dialog" aria-modal="true" aria-labelledby="asr-update-title">
         <header className="asr-update-head">
           <h2 id="asr-update-title">Update ASR</h2>
-          <button type="button" aria-label="Close Update ASR" onClick={onClose}>×</button>
+          <button type="button" aria-label="Close Update ASR" onClick={close}>×</button>
         </header>
         <div className="asr-update-view-tabs" role="tablist" aria-label="Update ASR options">
           <button type="button" role="tab" aria-selected={view === 'update'} onClick={() => setView('update')}>Update</button>
@@ -155,7 +108,7 @@ export default function UpdateAsrDialog({
           <strong>{LABELS[job.state] || 'Checking update status…'}</strong>
           {job.message && job.state !== 'complete' && job.state !== 'failed' ? <p>{job.message}</p> : null}
           {running ? <p>Please do not close this window while the update is in progress.</p> : null}
-          {job.state === 'complete' ? <>
+          {job.state === 'complete' && !running ? <>
             <p><strong>ASR {job.availableVersion || 'update'} is installed successfully.</strong></p>
             <button type="button" onClick={() => window.location.reload()}>Reload ASR</button>
           </> : null}
@@ -174,6 +127,7 @@ export default function UpdateAsrDialog({
           </> : null}
           {connectionMessage ? <p>{connectionMessage}</p> : null}
         </div> : null}
+        {!job && running ? <div role="status" className="asr-update-job"><strong>Checking update status…</strong><p>Please do not close this window while the update is in progress.</p></div> : null}
         {!job && !running ? <>
           <dl className="asr-update-versions">
             <div><dt>Current</dt><dd>{available?.installedVersion || initialUpdate?.installedVersion || 'Checking…'}</dd></div>
