@@ -45,7 +45,7 @@ export function exactNamedClientMatches(node: string, clients: DropClientEntry[]
   const target = node.trim().toUpperCase()
   if (!target || /^[0-9]+$/.test(target)) return []
   return clients.filter(client =>
-    /^IAX2\/[A-Za-z0-9_.@:+-]+-[0-9]+$/.test(client.channel) &&
+    /^IAX2\/[A-Za-z0-9_.@:+-]+-[0-9]+(?![\s\S])/.test(client.channel) &&
     client.label.trim().replace(/\s+\(Web Transceiver\)$/i, '').toUpperCase() === target
   )
 }
