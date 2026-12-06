@@ -426,6 +426,23 @@ if mode == "write-error":
     def fail_write(*args):
         raise OSError(errno.EIO, "fixture output failure")
     broker.os.write = fail_write
+if mode in {"stopped-web", "invalid-mount", "invalid-profile", "backend-crash", "unauthorized-stopped"}:
+    backend = broker.load_backend()
+    broker.load_backend = lambda: backend
+    def load_profile(_):
+        if mode == "invalid-profile":
+            raise backend.BackendError("container provisioning profile is unsafe")
+        return SimpleNamespace(client_uid=os.getuid() + (mode == "unauthorized-stopped"))
+    def validate(_):
+        if mode == "backend-crash":
+            raise RuntimeError("fixture unexpected backend failure")
+        raise backend.BackendError("ASR container configuration mount changed" if mode == "invalid-mount"
+                                   else "ASR web container is not running")
+    backend.load_profile = load_profile
+    backend.validate_active_profile = validate
+    def unexpected_helper(*args, **kwargs):
+        raise AssertionError("helper must not execute after readiness rejection")
+    broker.subprocess.run = unexpected_helper
 if mode in {"success", "helper-failure", "large", "unauthorized", "unexpected", "timeout"}:
     broker.HELPER = Path("/usr/bin/true").resolve()
     broker.load_backend = lambda: SimpleNamespace(
@@ -509,6 +526,15 @@ raise SystemExit(broker.main())
         return
     assert delivered("success", 0)["stdout"] == "fixture-private-output"
     assert "not authorized" in delivered("unauthorized", 1)["stderr"]
+    for mode, message in (("stopped-web", "ASR web container is not running"),
+                          ("invalid-mount", "ASR container configuration mount changed"),
+                          ("invalid-profile", "container provisioning profile is unsafe"),
+                          ("unauthorized-stopped", "broker peer is not authorized")):
+        response = delivered(mode, 1)
+        assert not response["stdout"] and json.loads(response["stderr"]) == {"ok": False, "error": message}
+        abandoned(mode, 1, "before")
+    status, _, diagnostic = exchange("backend-crash")
+    assert status != 0 and "fixture unexpected backend failure" in diagnostic
     assert delivered("helper-failure", 17)["stderr"] == "fixture-private-error"
     abandoned("success", 0, "before")
     abandoned("unauthorized", 1, "before")

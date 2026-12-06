@@ -5,12 +5,15 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 import { createServer } from 'node:net'
-import { parseReleaseCategories } from '../src/lib/releaseNotes.js'
+import { parseReleaseCategories, parseReleaseUpgradeNotes } from '../src/lib/releaseNotes.js'
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const version = JSON.parse(read('../package.json')).version
-const actualChanges = parseReleaseCategories(read(`../release-notes/v${version}.md`)).reduce((n, c) => n + c.items.length, 0)
+const markdown = read(`../release-notes/v${version}.md`)
+const categories = parseReleaseCategories(markdown)
+const actualChanges = categories.reduce((n, c) => n + c.items.length, 0)
+const advisories = parseReleaseUpgradeNotes(markdown)
 const listener = createServer()
 await new Promise((resolve, reject) => {
   listener.once('error', reject)
@@ -56,13 +59,15 @@ try {
       // Check the same renderer when switching away and reopening the What's New tab.
       await evalJs("document.querySelector('.asr-update-view-tabs button:first-child').click()")
       await evalJs("document.querySelector('.asr-update-view-tabs button:last-child').click()")
+      assert.deepEqual(await page.locator('.asr-whats-new-category:not(.asr-whats-new-advisories) > h4').allTextContents(), categories.map(c => c.title), `${name}: category order changed`)
+      assert.deepEqual(await page.locator('.asr-whats-new-advisories li').allTextContents(), advisories, `${name}: missing upgrade advice`)
       const result = await evalJs(`(() => {
         const dialog = document.querySelector('.asr-update-dialog--whats-new');
         const scroller = dialog.querySelector('.asr-whats-new');
-        const list = scroller.querySelector('.asr-whats-new-category:last-of-type ul');
+        const list = [...scroller.querySelectorAll('.asr-whats-new-category:not(.asr-whats-new-advisories) ul')].at(-1);
         const close = dialog.querySelector('.asr-update-head button');
         const footer = dialog.querySelector('footer');
-        const original = scroller.querySelectorAll('.asr-whats-new-category li').length;
+        const original = scroller.querySelectorAll('.asr-whats-new-category:not(.asr-whats-new-advisories) li').length;
         const sections = [...scroller.querySelectorAll('.asr-whats-new-category, .asr-contributors-callout')];
         const typography = sections.map(section => {
           const heading = section.querySelector('h4');

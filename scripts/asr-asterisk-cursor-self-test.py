@@ -23,9 +23,9 @@ with tempfile.TemporaryDirectory() as td:
     with log.open("a") as f: f.write("".join(row(2,tx) for _ in range(3)))
     combined=mod.asterisk_queue_health(log,now)
     assert combined["stall"]["suspected"] and combined["stall"]["transmitQueueHighWater"]==3,combined
-    with log.open("a") as f: f.write("".join(row(3,"noise") for _ in range(15000)))
+    with log.open("a") as f: f.write("".join(row(3,"noise") for _ in range(100000)))
     burst=mod.asterisk_queue_health(log,now)
-    assert burst["monitoring"]["bytesRead"]<=mod.LOG_READ_LIMIT
+    assert burst["monitoring"]["bytesRead"]<=mod.LOG_CATCHUP_LIMIT
     assert burst["monitoring"]["backlogBytes"]>0
     assert mod.asterisk_queue_health(log,now)["monitoring"]["backlogBytes"]<burst["monitoring"]["backlogBytes"]
     rotated=Path(td)/"messages.log.1";log.rename(rotated);log.write_text(row(4,tx))

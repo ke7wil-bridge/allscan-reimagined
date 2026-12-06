@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parseReleaseChanges, parseReleaseCategories } from '../src/lib/releaseNotes.js'
+import { parseReleaseChanges, parseReleaseCategories, parseReleaseUpgradeNotes } from '../src/lib/releaseNotes.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const pkg = JSON.parse(read('../package.json'))
@@ -17,7 +17,24 @@ assert.ok(!config.includes('items: ['), 'Manually maintained highlights must not
 const categories = parseReleaseCategories(markdown)
 const realChanges = categories.flatMap((category) => category.items)
 assert.deepEqual(realChanges, parseReleaseChanges(markdown), 'Every shipped change must be included in its category')
-assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
+// Owner requested cumulative Beta 8.8.1 notes: preserve every original
+// Beta 8.8 entry in its original category and add the one shipped hotfix.
+if (pkg.version === '1.0.0-beta.8.8.1') {
+  const beta88 = parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md'))
+  assert.deepEqual(categories.map(c => c.title), beta88.map(c => c.title))
+  const fix = 'Docker Updater Reliability — Preserve the configured update mode when saving Settings, preventing the browser updater from disappearing.'
+  for (const [index, category] of beta88.entries()) {
+    const expected = category.title === 'General Improvements' ? [fix, ...category.items] : category.items
+    assert.deepEqual(categories[index].items, expected)
+  }
+  for (const advisory of parseReleaseUpgradeNotes(read('../release-notes/v1.0.0-beta.8.8.md'))) {
+    assert.ok(parseReleaseUpgradeNotes(markdown).includes(advisory))
+  }
+  assert.ok(parseReleaseUpgradeNotes(markdown).some(item => /updater is not installed/.test(item)))
+} else {
+  assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
+}
+assert.ok(parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md')).length >= 3)
 // Preserve the exact Beta 8.7 regression requirements without falsely repeating old features in a maintenance release.
 const beta87 = parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.7.md'))
 assert.ok(beta87.length >= 4 && beta87.some(c => /AllStar/.test(c.title)) && beta87.some(c => /Talker/.test(c.title)))
@@ -32,6 +49,20 @@ if (pkg.version === '1.0.0-beta.8.7.1') {
   assert.deepEqual(categories.map(c => c.title), ['Bridges', 'AllStar', 'General'])
   assert.ok(realChanges.length >= 15, 'Incomplete maintenance change list')
 }
+
+// Owner-approved standing ordering, beginning with Beta 8.8; omit empty categories.
+if (pkg.version === '1.0.0-beta.8.8' || !/^1\.0\.0-beta\.(?:[1-7](?:\.|$)|8\.[0-7](?:\.|$))/.test(pkg.version)) {
+  const order = ['Features', 'General Improvements', 'Dashboard & Appearance', 'AllStar', 'Bridge Features', 'Bridge Improvements']
+  const titles = categories.map(c => c.title)
+  const present = titles.filter(t => order.includes(t))
+  assert.deepEqual(present, order.filter(t => titles.includes(t)), 'Public release category order changed')
+  assert.equal(new Set(titles).size, titles.length, 'Duplicate release category')
+  assert.deepEqual(titles.slice(0, present.length), present, 'Additional categories must follow the standard categories')
+  assert.ok(!/ASRPlus/i.test(markdown), 'Private experimental companion must not appear in public release notes')
+}
+assert.deepEqual(parseReleaseUpgradeNotes('## Changes — Features\n- Shipped feature\n## Upgrade Notes\n- Keep backups.\n  Verify operation.\n## Installation\n- Not advice.'), ['Keep backups. Verify operation.'])
+assert.deepEqual(parseReleaseUpgradeNotes('## Changes — General\n- Fix.'), [])
+assert.ok(config.includes('parseReleaseUpgradeNotes(releaseNotes)'), 'Upgrade notes must use the authoritative release file')
 
 // Verify short and long lists, continuation lines, nested bullets, and excluded sections.
 assert.deepEqual(parseReleaseChanges('## Changes\n- One fix.\n## Known limitations\n- Not shipped.'), ['One fix.'])

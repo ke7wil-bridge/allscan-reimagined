@@ -58,15 +58,21 @@ def path(root: Path, logical: str, *, required: bool = False) -> Path:
     return result
 
 
-def block(node: int, port: int, ports: dict[str, int] | None = None) -> str:
+# Keep the vendor-selected transport while applying the approved keying tune.
+STOCK_KEYING = "duplex = 0\nhangtime = 0\nalthangtime = 0\n"
+TUNED_KEYING = ("duplex = 1\nhangtime = 600\nalthangtime = 600\n"
+                "; #105: hang bridges sub-second gaps so chopped bridge audio is not Beacon chatter;\n"
+                "; duplex=1 would add ID/courtesy tones toward Beacon, so blank them for this node\n"
+                "idtime = 0\nidrecording =\nlinkunkeyct =\nunlinkedct =\nremotect =\n")
+
+
+def block(node: int, port: int, ports: dict[str, int] | None = None, *, tuned: bool = True) -> str:
     ports = PORTS if ports is None else ports
+    keying = TUNED_KEYING if tuned else STOCK_KEYING
     return f"""{BEGIN}
 [{node}](node-main)
 rxchannel = USRP/127.0.0.1:{ports['usrp_rx']}:{ports['usrp_tx']}
-duplex = 0
-hangtime = 0
-althangtime = 0
-holdofftelem = 1
+{keying}holdofftelem = 1
 telemdefault = 0
 telemdynamic = 0
 linktolink = no
@@ -288,10 +294,16 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         raise PlanError("partial vendor runtime; repair before provisioning")
     ports = vendor_transport(root, node) if installed else dict(PORTS)
     expected = block(node, port, ports)
+    stock = block(node, port, ports, tuned=False)
     marker_count = rpt.count(BEGIN), rpt.count(END)
     existing = marker_count == (1, 1)
     if marker_count != (0, 0) and not existing:
         raise PlanError("ambiguous existing Beacon configuration")
+    # The exact stock beacon-link block is adopted and upgraded to the tuned
+    # keying on apply; anything else still requires explicit migration.
+    keying_upgrade = existing and expected not in rpt and stock in rpt
+    if keying_upgrade:
+        expected = stock
     if existing and expected not in rpt:
         raise PlanError("existing Beacon block differs; explicit migration required")
     remainder = expanded_rpt.replace(expected, "", 1) if existing else expanded_rpt
@@ -338,7 +350,8 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     result = {"schema": 1, "bridgeType": "beacon", "bridgeId": "beacon",
               "mainNode": main, "bridgeNode": node, "title": title.strip(),
               "iaxPort": port, "ports": ports, "runtimePresent": installed,
-              "adoptExisting": existing, "asteriskRestartRequired": not existing or module_change,
+              "adoptExisting": existing, "keyingUpgrade": keying_upgrade,
+              "asteriskRestartRequired": not existing or module_change or keying_upgrade,
               "hostState": fingerprints}
     if root == Path("/") and not installed:
         result["vendorStageOnly"] = qa_enabled(root, main)
@@ -374,6 +387,11 @@ def integration_files(root: Path, preview: dict[str, Any]) -> dict[str, bytes]:
     rpt = path(root, RPT, required=True).read_text()
     if not current["adoptExisting"]:
         rpt = rpt.rstrip() + "\n\n" + block(current["bridgeNode"], current["iaxPort"], current["ports"]) + "\n"
+    elif current.get("keyingUpgrade"):
+        stock = block(current["bridgeNode"], current["iaxPort"], current["ports"], tuned=False)
+        if rpt.count(stock) != 1:
+            raise PlanError("stock Beacon block changed; preview again")
+        rpt = rpt.replace(stock, block(current["bridgeNode"], current["iaxPort"], current["ports"]), 1)
     m17 = load("beacon_usrp_renderer", "asr-bridge-setup-m17.py")
     modules = path(root, MODULES, required=True).read_text()
     modules = m17.ensure_usrp_module(modules).replace("ASR M17 bridge", "ASR managed bridge")

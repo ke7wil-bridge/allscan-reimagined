@@ -54,3 +54,18 @@ export function parseReleaseCategories(markdown) {
   if (!categories.length || categories.some(c => !c.items.length)) throw new Error('Release notes require populated Changes categories.')
   return categories
 }
+
+/** Return installation advice separately from the shipped change count. */
+export function parseReleaseUpgradeNotes(markdown) {
+  const items = []
+  let active = false
+  for (const line of markdown.replace(/\r\n?/g, '\n').split('\n')) {
+    const heading = /^##\s+(.+?)\s*$/.exec(line)
+    if (heading) { active = /^upgrade notes$/i.test(heading[1]); continue }
+    if (!active) continue
+    const bullet = /^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$/.exec(line)
+    if (bullet) items.push(bullet[1])
+    else if (/^\s{2,}\S/.test(line) && items.length) items[items.length - 1] += ` ${line.trim()}`
+  }
+  return items
+}

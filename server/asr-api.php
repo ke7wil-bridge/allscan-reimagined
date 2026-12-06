@@ -41,8 +41,8 @@ const ASR_STANDARD_BRIDGE_REPAIR_HELPER = '/usr/local/sbin/allscan-reimagined-st
 const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
-const ASR_VERSION = '1.0.0-beta.8.7.2';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.7.2';
+const ASR_VERSION = '1.0.0-beta.8.8.1';
+const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.8.1';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
@@ -602,6 +602,32 @@ function asr_node_diagnostics_payload(): array {
     $payload = json_decode((string) @file_get_contents($path), true);
     if (!is_array($payload)) return ['ok' => false, 'available' => false, 'warnings' => []];
     return ['ok' => true, 'available' => true] + $payload;
+}
+
+function asr_post_reboot_health_payload(): array {
+    // Read-only view of the #131 health timer result.
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => []];
+    $path = '/run/allscan-reimagined/post-reboot-health.json';
+    if (!is_readable($path)) return $empty;
+    $payload = json_decode((string) @file_get_contents($path), true);
+    if (!is_array($payload)) return $empty;
+    $epoch = (int) ($payload['checkedEpoch'] ?? 0);
+    $stale = $epoch <= 0 || abs(time() - $epoch) > 900;
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+        + $payload + ['ok' => false, 'checks' => [], 'warnings' => []];
+}
+
+function asr_version_drift_payload(): array {
+    // Read-only view of the #132 drift timer result.
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => []];
+    $path = '/run/allscan-reimagined/version-drift.json';
+    if (!is_readable($path)) return $empty;
+    $payload = json_decode((string) @file_get_contents($path), true);
+    if (!is_array($payload)) return $empty;
+    $epoch = (int) ($payload['checkedEpoch'] ?? 0);
+    $stale = $epoch <= 0 || abs(time() - $epoch) > 5400;
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+        + $payload + ['ok' => false, 'checks' => []];
 }
 
 function asr_release_status_payload(): array {
@@ -4350,6 +4376,14 @@ if ($action === 'runtime-config') asr_json(asr_runtime_config());
 if ($action === 'node-diagnostics') {
     asr_require_read();
     asr_json(asr_node_diagnostics_payload());
+}
+if ($action === 'post-reboot-health') {
+    asr_require_read();
+    asr_json(asr_post_reboot_health_payload());
+}
+if ($action === 'version-drift') {
+    asr_require_read();
+    asr_json(asr_version_drift_payload());
 }
 if ($action === 'release-status') {
     asr_require_read();

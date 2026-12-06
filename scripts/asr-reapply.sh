@@ -1492,6 +1492,61 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
+  # Post-reboot health (#131): read-only checks of core units, timers and the
+  # actual AllStar link state of managed bridges. Never restarts anything.
+  # First run waits 3 minutes after boot so slow-starting services are not
+  # reported as failed.
+  install -m 755 "$MASTER_DIR/scripts/asr-post-reboot-health.py" /usr/local/sbin/allscan-reimagined-post-reboot-health
+  cat > /etc/systemd/system/allscan-reimagined-post-reboot-health.service <<'EOF'
+[Unit]
+Description=AllScan Reimagined post-reboot health check (read-only)
+After=network-online.target asterisk.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json
+SuccessExitStatus=1
+TimeoutStartSec=60
+Nice=10
+IOSchedulingClass=idle
+EOF
+  if command -v docker >/dev/null 2>&1 && docker container inspect allstarlink3 >/dev/null 2>&1; then
+    sed -i "/^ExecStart=\/usr\/local\/sbin\/allscan-reimagined-post-reboot-health /a Environment=ASR_ASTERISK_LOG_CONTAINER=allstarlink3" /etc/systemd/system/allscan-reimagined-post-reboot-health.service
+  fi
+  cat > /etc/systemd/system/allscan-reimagined-post-reboot-health.timer <<'EOF'
+[Unit]
+Description=Run the ASR post-reboot health check after boot and every 5 minutes
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=15s
+[Install]
+WantedBy=timers.target
+EOF
+  # Version and configuration drift (#132): read-only audit of release vs
+  # installed version, web assets and ASR timers. Never repairs anything.
+  install -m 755 "$MASTER_DIR/scripts/asr-version-drift.py" /usr/local/sbin/allscan-reimagined-version-drift
+  cat > /etc/systemd/system/allscan-reimagined-version-drift.service <<'EOF'
+[Unit]
+Description=AllScan Reimagined version and configuration drift audit (read-only)
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/allscan-reimagined-version-drift --write /run/allscan-reimagined/version-drift.json
+SuccessExitStatus=1
+TimeoutStartSec=120
+Nice=10
+IOSchedulingClass=idle
+EOF
+  cat > /etc/systemd/system/allscan-reimagined-version-drift.timer <<'EOF'
+[Unit]
+Description=Run the ASR drift audit after boot and every 30 minutes
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+AccuracySec=1min
+[Install]
+WantedBy=timers.target
+EOF
   install -d -o root -g root -m 755 /etc/systemd/system/asterisk.service.d
   cat > /etc/systemd/system/asterisk.service.d/asr-resource-priority.conf <<'EOF'
 [Service]
@@ -1523,6 +1578,8 @@ WantedBy=timers.target
 EOF
   systemctl daemon-reload
   systemctl enable --now allscan-reimagined-node-diagnostics.timer >/dev/null 2>&1 || true
+  systemctl enable --now allscan-reimagined-post-reboot-health.timer >/dev/null 2>&1 || true
+  systemctl enable --now allscan-reimagined-version-drift.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
 fi
 

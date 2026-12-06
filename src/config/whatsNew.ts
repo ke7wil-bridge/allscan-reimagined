@@ -1,11 +1,12 @@
-import releaseNotes from '../../release-notes/v1.0.0-beta.8.7.2.md?raw'
-import { parseReleaseCategories } from '../lib/releaseNotes'
+import releaseNotes from '../../release-notes/v1.0.0-beta.8.8.1.md?raw'
+import { parseReleaseCategories, parseReleaseUpgradeNotes } from '../lib/releaseNotes'
 
 // Read the authoritative notes included in this exact installed release.
 // Never maintain a second, shorter or out-of-date highlights array here.
 export const ASR_WHATS_NEW = {
-  version: '1.0.0-beta.8.7.2',
-  label: 'Beta 8.7.2',
+  version: '1.0.0-beta.8.8.1',
+  label: 'Beta 8.8.1',
   summary: 'Everything fixed and improved in this release:',
   categories: parseReleaseCategories(releaseNotes),
+  upgradeNotes: parseReleaseUpgradeNotes(releaseNotes),
 }

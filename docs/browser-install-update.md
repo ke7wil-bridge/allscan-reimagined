@@ -73,15 +73,15 @@ ASR settings, branding, or bridge configuration.
 
 ## Backups and recovery
 
-Open **Admin → Reimagined Settings → Backups & Rollback** to review available backups and choose a prior ASR version. This action has its own confirmation. Ordinary Settings **Save** does not start a rollback.
+Open **Admin → Settings → System & Recovery → Roll Back ASR Version** to review available versions. Choose the previous version, select **Roll Back to Selected Version**, review and confirm. Keep the page open until **Rollback Completed** appears, then select **OK** to return to the dashboard. Ordinary Settings **Save** does not start a rollback.
 
-If an ASR update fails during apply or health checks, the updater attempts to restore the previous known-good installation and checks its served page. The Update ASR dialog reports whether recovery succeeded. If a restart interrupted a job, use **Check interrupted update recovery** in that dialog; it refuses to act while the update service is still running.
+If an ASR update fails during apply or health checks, the updater attempts to restore the previous known-good installation and checks its served page. The Update ASR dialog reports whether recovery succeeded. If a restart interrupted a job, use **Check for Interrupted Update** under Settings → System & Recovery, or the recovery control in the Update ASR dialog. Recovery refuses to act while the update service is still running. If it requests manual review, do not retry or clear recovery state until the original installation is healthy.
 
 The release installer retains the newest ten rollback backups by default. Browser status shows human-readable steps and sanitized results. Root-owned job logs contain the installer details and are not returned through the update API.
 
 ## Configuration and user state
 
-Use **Admin → Reimagined Settings** for routine ASR configuration. AllStar node configuration and stock AllScan settings remain in their existing locations. The updater retains ASR configuration, Favorites and metadata, Custom Commands, scanning and bridge settings, branding, uploaded content, TGIF persistent state, and other user-owned paths according to the [preservation inventory](browser-updater-state-inventory.md). Browser-only dashboard preferences stay in the browser profile.
+Use **Admin → Settings** for routine ASR configuration. The current category has its own Save button. Guided bridge installation, updates, rollback and scheduled actions have separate controls and confirmations. AllStar node configuration and stock AllScan settings remain in their existing locations. The updater retains ASR configuration, Favorites and metadata, Custom Commands, scanning and bridge settings, branding, uploaded content, TGIF persistent state, and other user-owned paths according to the [preservation inventory](browser-updater-state-inventory.md). Browser-only dashboard preferences stay in the browser profile.
 
 An isolated sandbox preserved the contents of 21 sampled user files through an update, forced failure, and queued rollback. A metadata-rich Favorites fixture also retained its description, order, and color through reapply. Browser-local preferences, visual rendering, and live radio operation still need targeted checks before publication.
 

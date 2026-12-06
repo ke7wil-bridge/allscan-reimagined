@@ -5,12 +5,27 @@ SOURCE_DIR=/opt/asr-source
 CONFIG_DIR=/etc/allscan-reimagined
 WEB_GROUP=www-data
 LOCK_FILE=/run/lock/allscan-reimagined-docker-reapply.lock
-UPDATE_MODE="${ASR_UPDATE_MODE:-native}"
+UPDATE_MODE_DIR=/run/allscan-reimagined-startup
+UPDATE_MODE_FILE="$UPDATE_MODE_DIR/update-mode"
 
+# The container entrypoint owns this record. Never infer native mode from a
+# missing sudo environment, or change the updater based on web-writable data.
+if [ -L "$UPDATE_MODE_DIR" ] || [ ! -d "$UPDATE_MODE_DIR" ] \
+  || [ "$(stat -c '%u:%a' "$UPDATE_MODE_DIR")" != '0:755' ] \
+  || [ -L "$UPDATE_MODE_FILE" ] || [ ! -f "$UPDATE_MODE_FILE" ] \
+  || [ "$(stat -c '%u:%a:%h' "$UPDATE_MODE_FILE")" != '0:644:1' ]; then
+  echo "Missing or unsafe ASR startup update mode; refusing reapply." >&2
+  exit 1
+fi
+UPDATE_MODE=$(cat "$UPDATE_MODE_FILE")
 case "$UPDATE_MODE" in
   native|external|container) ;;
-  *) echo "Invalid ASR_UPDATE_MODE." >&2; exit 1 ;;
+  *) echo "Invalid ASR startup update mode." >&2; exit 1 ;;
 esac
+if [ "${ASR_UPDATE_MODE+x}" = x ] && [ "$ASR_UPDATE_MODE" != "$UPDATE_MODE" ]; then
+  echo "Conflicting ASR update mode; refusing reapply." >&2
+  exit 1
+fi
 
 mkdir -p /run/lock
 exec 9>"$LOCK_FILE"

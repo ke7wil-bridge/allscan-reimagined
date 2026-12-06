@@ -542,6 +542,49 @@ $_SERVER = [
 check(asrSettingsRollbackPostIsSameOrigin(true), 'Matching Settings origin was rejected.');
 $_SERVER['HTTP_ORIGIN'] = 'https://attacker.example';
 check(!asrSettingsRollbackPostIsSameOrigin(true), 'Forged Settings origin was accepted.');
+// My Account changes use a separate per-user, per-login CSRF token and the
+// same verified-origin contract as other Settings writes.
+$savedCookie = $_COOKIE;
+$savedPost = $_POST;
+$savedServer = $_SERVER;
+$account = (object)['user_id' => 42];
+$_COOKIE = ['cpass' => 'fixture-only-session'];
+$_SERVER = ['REQUEST_METHOD'=>'POST', 'HTTP_SEC_FETCH_SITE'=>'same-origin',
+    'HTTP_ORIGIN'=>'https://node.example', 'HTTPS'=>'on', 'HTTP_HOST'=>'node.example'];
+$accountToken = asrSettingsAccountCsrfToken($account);
+check(strlen($accountToken) === 64 && $accountToken !== asrSettingsSaveCsrfToken($account), 'Account token missing or shared with Settings.');
+$_POST = ['asrAccountCsrf'=>$accountToken];
+check(asrSettingsAccountPostValid($account), 'Valid account confirmation rejected.');
+check(!asrSettingsAccountPostValid((object)['user_id'=>43]), 'Different user accepted account token.');
+$_SERVER['REQUEST_METHOD'] = 'GET';
+check(!asrSettingsAccountPostValid($account), 'Account GET mutation accepted.');
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$_SERVER['HTTP_SEC_FETCH_SITE'] = 'cross-site';
+check(!asrSettingsAccountPostValid($account), 'Cross-site account mutation accepted.');
+$_SERVER['HTTP_SEC_FETCH_SITE'] = 'same-origin';
+$_SERVER['HTTP_ORIGIN'] = 'https://attacker.example';
+check(!asrSettingsAccountPostValid($account), 'Mismatched account origin accepted.');
+$_SERVER['HTTP_ORIGIN'] = 'https://node.example';
+$_POST = [];
+check(!asrSettingsAccountPostValid($account), 'Missing account token accepted.');
+$_POST = ['asrAccountCsrf'=>[$accountToken]];
+check(!asrSettingsAccountPostValid($account), 'Malformed account token accepted.');
+$_POST = ['asrAccountCsrf'=>$accountToken];
+$_COOKIE = ['cpass'=>'different-fixture-session'];
+check(!asrSettingsAccountPostValid($account), 'Stale account session token accepted.');
+$_COOKIE = [];
+check(!asrSettingsAccountPostValid($account), 'Missing account session accepted.');
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06'] as $version) {
+    $accountSource = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
+    check(substr_count($accountSource, 'name="asrAccountCsrf"') === 2
+        && str_contains($accountSource, '&& !asrSettingsAccountPostValid($user)')
+        && strpos($accountSource, '&& !asrSettingsAccountPostValid($user)') < strpos($accountSource, '$userModel->update($newUser)'),
+        "$version account forms or pre-mutation guard missing.");
+}
+$_COOKIE = $savedCookie;
+$_POST = $savedPost;
+$_SERVER = $savedServer;
+
 // TLS termination must be explicitly enabled for the exact loopback host.
 $proxy = ['REMOTE_ADDR'=>'127.0.0.1', 'HTTP_HOST'=>'node.example', 'HTTP_X_FORWARDED_PROTO'=>'https'];
 check(asrSettingsRequestScheme($proxy, ['node.example']) === 'https', 'Opted-in loopback TLS rejected.');
