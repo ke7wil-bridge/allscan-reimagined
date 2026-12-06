@@ -22,6 +22,30 @@ assert admin_spec and admin_spec.loader
 admin = importlib.util.module_from_spec(admin_spec); sys.modules[admin_spec.name] = admin; admin_spec.loader.exec_module(admin)
 
 
+# A newly created unit must be stopped before its definition disappears.
+# Failure to stop is surfaced rather than silently removing live resources.
+with tempfile.TemporaryDirectory(prefix="asr-dmr-rollback-units-") as tmp:
+    units = ["asr-dmr-vocoder-test.service", "asr-dmr-mmdvm-test.service",
+             "asr-dmr-analog-test.service", "asr-dmr-admin-test.service"]
+    for unit in units:
+        (Path(tmp) / unit).touch()
+    calls = []
+    def stop_runner(argv, **kwargs):
+        assert (Path(tmp) / argv[-1]).is_file()
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "inactive\n", "")
+    install.quiesce_new_services({"services": units}, stop_runner)
+    assert [args[-1] for args in calls if args[1] == "disable"] == list(reversed(units))
+    def busy_runner(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, "active\n", "")
+    try:
+        install.quiesce_new_services({"services": units}, busy_runner)
+        raise AssertionError("Live unit was accepted as stopped")
+    except install.InstallError:
+        pass
+print("DMR new-unit rollback quiescence ordering and refusal: PASS")
+
+
 def put(root: Path, logical: str, data: str) -> Path:
     path = root / logical.lstrip("/"); path.parent.mkdir(parents=True, exist_ok=True); path.write_text(data); return path
 

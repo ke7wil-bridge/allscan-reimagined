@@ -350,6 +350,21 @@ def stop_services(plan: dict) -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def quiesce_new_services(plan: dict, runner=None) -> None:
+    """Stop newly created units while their definitions and runtime ownership exist."""
+    runner = runner or subprocess.run
+    for service in reversed(plan["services"]):
+        runner(["systemctl", "disable", "--now", service], check=True,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        state = runner(["systemctl", "show", "-p", "ActiveState", "--value", service],
+                       check=True, capture_output=True, text=True).stdout.strip()
+        if state not in {"inactive", "failed"}:
+            raise InstallError("New DMR unit did not stop; rollback requires administrator review")
+        if state == "failed":
+            runner(["systemctl", "reset-failed", service], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def owned_rpt_block(path: Path, identity: str, creation_id: str, *, inactive_net: bool):
     if inactive_net:
         # This backend does not own the shared doorway. Inspect only to
@@ -604,6 +619,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             net=manage_services and is_net(plan))
     changed = 0
     asterisk_changed = False
+    services_attempted = False
     try:
         if journal and intent_bytes is not None:
             journal.write(intent_logical,intent_bytes)
@@ -631,6 +647,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
         if manage_services:
             if journal:
                 journal.touch(plan["services"],radio=asterisk_changed and not net_inactive,reload=True)
+            services_attempted = True
             if net_inactive:
                 stop_services(plan)
             else:
@@ -675,6 +692,11 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
         if journal:
             journal.recover()
             raise
+        # The unit definitions must still exist when stopping workers. Removing
+        # them first leaves systemd unable to reliably retire RuntimeDirectory
+        # resources, causing the next creation preflight to reject stale state.
+        if manage_services and not old_record and services_attempted:
+            quiesce_new_services(plan)
         for logical in reversed(paths):
             target, original = rooted(root, logical), before[logical]
             if original is None:
@@ -715,9 +737,6 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                     subprocess.run(["systemctl", "restart", service], check=False,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
-                for service in reversed(plan["services"]):
-                    subprocess.run(["systemctl", "disable", "--now", service], check=False,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 if asterisk_changed:
                     subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
