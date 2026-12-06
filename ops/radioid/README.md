@@ -4,8 +4,9 @@ RadioID approved daily DMR and NXDN downloads for the Netoholics ASR
 Talker Identity Resolver. Individual API requests and directory
 redistribution are not authorized. P25 remains independent.
 
-This is opt-in operator tooling, not a default installation or an enabled
-service. Before activation, verify the provider's data-access guide, allowed
+This is opt-in operator tooling, shipped under payload/ops/radioid in the
+release archive. The ordinary installer does not install or enable its units.
+No credentials or directory data are packaged. Before activation, verify the provider's data-access guide, allowed
 use/display terms, actual CSV headers and valid record counts using the
 authorized download credential. The current minimum counts (DMR 1000, NXDN
 100) and maximum 50% shrink from a previous snapshot are conservative local
