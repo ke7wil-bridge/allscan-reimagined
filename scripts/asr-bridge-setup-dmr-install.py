@@ -184,7 +184,17 @@ def file_spec(plan: dict, stage: Path, password: str, creation_id: str,
     for path, content in renderer.unit_texts(plan, creation_id).items():
         outputs[path] = content.encode(), 0o644
     marker = lifecycle.ownership_payload(plan["settings"]["bridge_id"], creation_id)
-    outputs[f"{base}/.asr-bridge-owner.json"] = (json.dumps(marker, sort_keys=True).encode() + b"\n", 0o640)
+    # Mark the exact dedicated directories created by this installer. The
+    # markers are ordinary transaction outputs, so rollback covers them too.
+    marker_bytes = json.dumps(marker, sort_keys=True).encode() + b"\n"
+    directories = {Path(base)}
+    for logical in tuple(outputs):
+        path = Path(logical)
+        if Path(base) in path.parents:
+            directories.update(parent for parent in path.parents
+                               if parent == Path(base) or Path(base) in parent.parents)
+    for directory in sorted(directories):
+        outputs[str(directory / ".asr-bridge-owner.json")] = (marker_bytes, 0o640)
     return outputs
 
 
@@ -348,7 +358,46 @@ def owned_rpt_block(path: Path, identity: str, creation_id: str, *, inactive_net
     return found
 
 
-def ownership_manifest(plan: dict, creation_id: str, *, inactive_net: bool = False) -> dict:
+def dedicated_ownership(plan: dict, outputs: dict[str, tuple[bytes, int]]) -> list[dict]:
+    """Bind every generated dedicated file and directory to this transaction."""
+    root = Path(plan["resources"]["root"])
+    entries = []
+    for logical, (data, _mode) in sorted(outputs.items()):
+        path = Path(logical)
+        if root not in path.parents:
+            continue
+        if path.name == ".asr-bridge-owner.json":
+            entries.append({"path": str(path.parent), "kind": "directory",
+                            "marker": str(path)})
+        else:
+            entries.append({"path": logical, "kind": "file",
+                            "sha256": hashlib.sha256(data).hexdigest()})
+    return entries
+
+
+def validate_owned_edit(root: Path, manifest: dict, plan: dict, outputs: dict) -> bool:
+    """Require the old registered files to be intact before refreshing hashes."""
+    previous = manifest["ownedPaths"]
+    if not any(entry["kind"] == "file" for entry in previous):
+        return False  # legacy directory-only records require separate reconciliation
+    generated = dedicated_ownership(plan, outputs)
+    def inventory(entries):
+        return {(entry["path"], entry["kind"]) for entry in entries}
+    if inventory(previous) != inventory(generated):
+        raise InstallError("DMR edit would change registered resource inventory; reinstall required")
+    for entry in previous:
+        target = rooted(root, entry["path"])
+        if entry["kind"] == "file":
+            if not lifecycle.exact_file_is_owned(target, entry["sha256"]):
+                raise InstallError("DMR owned file changed outside the installer; reconcile before editing")
+        elif (target.is_symlink() or not target.is_dir()
+              or lifecycle.read_json_regular(rooted(root, entry["marker"]), root_only=root == Path("/"))
+              != lifecycle.ownership_payload(manifest["bridgeId"], manifest["creationId"])):
+            raise InstallError("DMR directory ownership changed; reconcile before editing")
+    return True
+
+
+def ownership_manifest(plan: dict, creation_id: str, outputs: dict[str, tuple[bytes, int]], *, inactive_net: bool = False) -> dict:
     identity, root = plan["settings"]["bridge_id"], Path(plan["resources"]["root"])
     units = []
     marker = f"# ASR-BRIDGE-OWNER: {identity} {creation_id}"
@@ -370,8 +419,7 @@ def ownership_manifest(plan: dict, creation_id: str, *, inactive_net: bool = Fal
                              "sha256": hashlib.sha256("".join(owned).encode()).hexdigest()}]
                            if found is not None else []),
         "units": units,
-        "ownedPaths": [{"path": str(root), "kind": "directory", "sha256": "",
-                        "marker": str(root / ".asr-bridge-owner.json")}],
+        "ownedPaths": dedicated_ownership(plan, outputs),
         "runtimePaths": [{"path": str(admin_root / "capabilities.json"),
                           "marker": str(admin_root / ".asr-bridge-owner.json")}],
         "credentialEntries": [{"path": SECRETS, "rootKey": "bridges", "key": identity,
@@ -380,6 +428,21 @@ def ownership_manifest(plan: dict, creation_id: str, *, inactive_net: bool = Fal
         "listeners": [{"protocol": "udp", "port": port} for port in sorted(set(plan["ports"].values()))],
         "topics": [], "createdAt": int(time.time()),
     }
+
+
+def reinstall_tombstone(path: Path, identity: str, *, root_only: bool = True) -> bytes | None:
+    """Validate the exact completed-deletion record before explicit reinstall."""
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = lifecycle.read_json_regular(path, root_only=root_only)
+    if (not isinstance(data, dict)
+            or set(data) != {"schema", "bridgeId", "creationId", "manifestDigest", "deletedAt"}
+            or data["schema"] != 1 or data["bridgeId"] != identity
+            or not isinstance(data["deletedAt"], int)
+            or not lifecycle.CREATION_RE.fullmatch(str(data["creationId"]))
+            or not lifecycle.SHA_RE.fullmatch(str(data["manifestDigest"]))):
+        raise InstallError("Invalid DMR reinstall tombstone; administrator reconciliation required")
+    return path.read_bytes()
 
 
 def install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
@@ -395,7 +458,12 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
     record_path = rooted(root, record_logical)
     old_record = json.loads(record_path.read_text()) if record_path.is_file() else None
     new_lifecycle = False
+    refresh_lifecycle = False
+    manifest = None
     intent = None
+    retired_tombstone = None
+    tombstone_logical = str(lifecycle.TOMBSTONE_ROOT / f"{settings.bridge_id}.json")
+    tombstone_path = rooted(root, tombstone_logical)
     creation_id = "0" * 32
     if manage_services:
         manifest_path = lifecycle.MANIFEST_ROOT / f"{settings.bridge_id}.json"
@@ -403,8 +471,17 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             manifest = lifecycle.validate_manifest(lifecycle.read_json_regular(manifest_path, root_only=True))
             if manifest["bridgeId"] != settings.bridge_id or manifest["mode"] != "dmr":
                 raise InstallError("direct DMR lifecycle ownership does not match its installation record")
+            if old_record.get("creationId") != manifest["creationId"]:
+                raise InstallError("DMR installation record creation identity differs from ownership")
+            pending = lifecycle.PENDING_ROOT / f"{settings.bridge_id}.json"
+            if pending.exists() or pending.is_symlink():
+                raise InstallError("Pending DMR deletion must be reconciled before editing")
             creation_id = manifest["creationId"]
         else:
+            pending = lifecycle.PENDING_ROOT / f"{settings.bridge_id}.json"
+            if pending.exists() or pending.is_symlink():
+                raise InstallError("Complete pending DMR deletion before reinstall")
+            retired_tombstone = reinstall_tombstone(tombstone_path, settings.bridge_id)
             intent = lifecycle.preflight_creation({
                 "bridgeId": settings.bridge_id, "mode": "dmr", "role": plan.get("role", "standard"),
                 "mainNode": str(plan["mainNode"]), "bridgeNode": str(plan["bridgeNode"]),
@@ -415,7 +492,15 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             creation_id = intent["creationId"]
             new_lifecycle = True
     outputs = file_spec(plan, stage, password, creation_id, static_token)
+    if old_record:
+        # Legacy records have only a root marker; an edit must not adopt
+        # previously unregistered subdirectories. Upgrade ownership separately.
+        recorded = set(old_record.get("ownedFiles", []))
+        outputs = {path: value for path, value in outputs.items()
+                   if not path.endswith("/.asr-bridge-owner.json") or path in recorded}
     integration_files(root, plan, outputs, password, creation_id)
+    if manage_services and old_record:
+        refresh_lifecycle = validate_owned_edit(root, manifest, plan, outputs)
     allowed = set(old_record.get("ownedFiles", [])) if isinstance(old_record, dict) else set()
     shared = {planner.CONFIG, planner.RPT, planner.MODULES, SECRETS, record_logical}
     for logical in (*outputs, record_logical):
@@ -425,6 +510,10 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
         if target.exists() and (not target.is_file() or target.is_symlink() or target.stat().st_nlink != 1):
             raise InstallError(f"unsafe managed file: {logical}")
     paths = list(outputs) + [record_logical]
+    if retired_tombstone is not None:
+        paths.append(tombstone_logical)
+    if refresh_lifecycle:
+        paths.append(str(manifest_path))
     before = {logical: (rooted(root, logical).read_bytes(), stat.S_IMODE(rooted(root, logical).stat().st_mode))
               if rooted(root, logical).is_file() else None for logical in paths}
     owners = {logical: (rooted(root, logical).stat().st_uid, rooted(root, logical).stat().st_gid)
@@ -501,6 +590,10 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             intent_bytes=(json.dumps({k:v for k,v in intent.items() if k!="ok"},indent=2,sort_keys=True)+"\n").encode()
             expected[intent_logical]=(intent_bytes,0o600,0,0)
             expected[ownership_logical]=None
+            if retired_tombstone is not None:
+                expected[tombstone_logical]=None
+        if refresh_lifecycle:
+            expected[ownership_logical]=(before[ownership_logical][0],0o600,0,0)
         journal=module.Journal.prepare(root,"dmr",settings.bridge_id,expected,
             plan["services"] if manage_services else (),systemd=module.Systemd() if manage_services else None,
             net=manage_services and is_net(plan))
@@ -538,14 +631,32 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             else:
                 apply_services(plan, asterisk_changed)
         if new_lifecycle:
+            if retired_tombstone is not None:
+                if reinstall_tombstone(tombstone_path, settings.bridge_id) != retired_tombstone:
+                    raise InstallError("DMR reinstall tombstone changed during apply")
+                if journal:
+                    journal.remove(tombstone_logical)
+                else:
+                    tombstone_path.unlink()
             def journal_ownership(destination,manifest,intent_path):
                 data=(json.dumps(manifest,indent=2,sort_keys=True)+"\n").encode()
                 journal.update_expected(str(destination),(data,0o600,0,0))
                 journal.write(str(destination),data)
                 journal.update_expected(str(intent_path),None)
                 journal.remove(str(intent_path))
-            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id, inactive_net=net_inactive),
+            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id, outputs, inactive_net=net_inactive),
                 inactive_net_dmr=net_inactive,commit_writer=journal_ownership if journal else None)
+        if refresh_lifecycle:
+            refreshed = ownership_manifest(plan, creation_id, outputs, inactive_net=net_inactive)
+            refreshed["createdAt"] = manifest["createdAt"]
+            lifecycle.validate_manifest(refreshed)
+            lifecycle.verify_created_resources(refreshed, inactive_net_dmr=net_inactive)
+            data = (json.dumps(refreshed, indent=2, sort_keys=True) + "\n").encode()
+            if journal:
+                journal.update_expected(ownership_logical,(data,0o600,0,0))
+                journal.write(ownership_logical,data)
+            else:
+                atomic(manifest_path,data,0o600)
         if journal:
             journal.write(record_logical,record_bytes)
             journal.commit()
@@ -606,6 +717,11 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                     subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if new_lifecycle:
+            if manifest_path.exists() and not manifest_path.is_symlink():
+                registered = lifecycle.read_json_regular(manifest_path, root_only=True)
+                if (registered.get("bridgeId") == settings.bridge_id
+                        and registered.get("creationId") == creation_id):
+                    manifest_path.unlink()
             intent_path = lifecycle.CREATION_INTENT_ROOT / f"{settings.bridge_id}.json"
             try:
                 intent = lifecycle.read_json_regular(intent_path, root_only=True)

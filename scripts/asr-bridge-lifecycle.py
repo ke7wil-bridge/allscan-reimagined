@@ -869,17 +869,44 @@ def cleanup_manifest(
     }
     if not any_owned_path_remains:
         removed.extend(["owned-config", "owned-directory"])
-    elif root_marker_payload != expected_marker:
+    elif root_map.path(Path(dedicated_root["path"])).is_symlink() or root_marker_payload != expected_marker:
         errors.append("The dedicated bridge root no longer proves ASR ownership; all bridge files were preserved.")
     else:
+        # Nested DMR runtime files may only be removed beneath verified
+        # directory markers. A replaced directory or symlink is not proof
+        # of ownership, even when a file at its target has the same digest.
+        marked_directories = {root_map.path(Path(entry["path"])): entry
+                              for entry in directories}
+        def safe_owned_ancestors(path: Path) -> bool:
+            current = path.parent
+            dedicated = root_map.path(Path(dedicated_root["path"]))
+            while current == dedicated or dedicated in current.parents:
+                if not current.exists() and not current.is_symlink():
+                    return True
+                entry = marked_directories.get(current)
+                if current.is_symlink() or not current.is_dir() or entry is None:
+                    return False
+                try:
+                    if read_json_regular(root_map.path(Path(entry["marker"])), root_only=False) != expected_marker:
+                        return False
+                except (OSError, ValueError, LifecycleError):
+                    return False
+                current = current.parent
+            return True
         for entry in files:
             path = root_map.path(Path(entry["path"]))
+            if not safe_owned_ancestors(path):
+                errors.append(f"Owned file directory provenance cannot be proven; preserved: {path}")
+                continue
             exact_file_remove(path, entry["sha256"], "Owned file", errors)
             if not path.exists():
                 removed.append("owned-config")
         for entry in directories:
             path = root_map.path(Path(entry["path"]))
             marker = root_map.path(Path(entry["marker"]))
+            if not safe_owned_ancestors(path):
+                errors.append(f"Owned directory ancestry cannot be proven; preserved: {path}")
+                continue
             remove_owned_directory(path, marker, bridge_id, manifest["creationId"], errors)
             if not path.exists():
                 removed.append("owned-directory")
@@ -1258,6 +1285,24 @@ def verify_created_resources(
             raise LifecycleError("Created credential entry lacks immutable provenance.")
 
 
+def retire_dmr_installation_record(manifest: dict[str, Any], root_map: RootMap) -> None:
+    """Retire only the exact installer record for the already removed DMR."""
+    if manifest["mode"] != "dmr":
+        return
+    path = root_map.path(STATE_ROOT / "bridge-setup/installations" / (manifest["bridgeId"] + ".json"))
+    if not path.exists() and not path.is_symlink():
+        return
+    record = read_json_regular(path, root_only=root_map.root == Path("/"))
+    expected = {"bridgeType": "dmr", "architecture": "direct-dvswitch",
+                "bridgeId": manifest["bridgeId"], "creationId": manifest["creationId"],
+                "role": manifest["role"]}
+    if not isinstance(record, dict) or any(record.get(k) != v for k,v in expected.items()):
+        raise LifecycleError("DMR installation record does not match retired ownership; preserved.")
+    if str(record.get("bridgeNode")) != manifest["bridgeNode"] or record.get("lifecycleOwned") is not True:
+        raise LifecycleError("DMR installation record provenance is incomplete; preserved.")
+    path.unlink()
+
+
 def reconcile(
     *, config_path: Path = CONFIG_PATH, manifest_root: Path = MANIFEST_ROOT,
     tombstone_root: Path = TOMBSTONE_ROOT, pending_root: Path = PENDING_ROOT,
@@ -1301,6 +1346,12 @@ def reconcile(
         pending["expiresAt"] = retry_time + CLEANUP_RETRY_TTL
         atomic_json(pending_path, pending, 0o600)
         result = cleanup_manifest(manifest, root_map=root_map, runner=runner)
+        if result["ok"]:
+            try:
+                retire_dmr_installation_record(manifest, root_map)
+            except (OSError, ValueError, LifecycleError) as exc:
+                result.update(ok=False, state="incomplete")
+                result["remaining"].append(str(exc))
         results.append(result)
         if result["ok"]:
             if tombstone_root == TOMBSTONE_ROOT:

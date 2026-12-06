@@ -90,7 +90,8 @@ def allowed(kind, identity, logical):
         return (logical.startswith(f"/opt/allscan-reimagined-bridges/{identity}/")
                 or logical in {"/etc/allscan-reimagined/bridge-mqtt-secrets.json",
                     f"/var/lib/allscan-reimagined/bridge-ownership/{identity}.json",
-                    f"/var/lib/allscan-reimagined/bridge-creation-intents/{identity}.json"}
+                    f"/var/lib/allscan-reimagined/bridge-creation-intents/{identity}.json",
+                    f"/var/lib/allscan-reimagined/bridge-tombstones/{identity}.json"}
                 or logical in {f"/etc/systemd/system/{name}" for name in service_names(kind,identity)})
     gateway = {"ysf":"YSFGateway", "p25":"P25Gateway", "nxdn":"NXDNGateway"}[kind]
     bases = (gateway, "Analog_Bridge", "MMDVM_Bridge", "md380-emu")

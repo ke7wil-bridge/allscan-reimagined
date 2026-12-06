@@ -211,6 +211,117 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     rendered = install.renderer.mmdvm_template(plan)
     assert "Address=127.0.0.1" in rendered and "Slot2=1" in rendered
     assert "Port=23164" in rendered and "Local=23165" in rendered
+    # Reproduce the legacy directory-only manifest failure without running
+    # live services. Fresh installs must register every dedicated output,
+    # including nested directory provenance, and preserve unknown content.
+    with tempfile.TemporaryDirectory(prefix="asr-dmr-owned-removal-") as owned_tmp:
+        owned_root = Path(owned_tmp)
+        mapping = install.lifecycle.RootMap(owned_root)
+        creation = "1" * 32
+        outputs = install.file_spec(plan, stage, "fixture-only-secret", creation)
+        manifest_entries = install.dedicated_ownership(plan, outputs)
+        logical_base = Path(plan["resources"]["root"])
+        dedicated = mapping.path(logical_base)
+        for logical, (data, mode) in outputs.items():
+            if logical_base not in Path(logical).parents:
+                continue
+            target = mapping.path(Path(logical))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(mode)
+        registered = {entry["path"] for entry in manifest_entries if entry["kind"] == "file"}
+        generated = {logical for logical in outputs if logical_base in Path(logical).parents
+                     and not logical.endswith("/.asr-bridge-owner.json")}
+        assert registered == generated
+        marked = [entry for entry in manifest_entries if entry["kind"] == "directory"]
+        assert {Path(e["path"]).name for e in marked} >= {"admin", "analog", "mmdvm", "secrets", "vocoder"}
+        # Use the actual cleanup implementation with no real systemctl or
+        # Asterisk calls, and an absent doorway matching completed cleanup.
+        rpt = mapping.path(Path(install.planner.RPT))
+        rpt.parent.mkdir(parents=True)
+        rpt.write_text("[623123]\n")
+        manifest = {"bridgeId": settings.bridge_id, "creationId": creation,
+                    "mainNode": "623123", "bridgeNode": "1001",
+                    "mode": "dmr", "role": "standard", "units": [],
+                    "asteriskBlocks": [{"path": install.planner.RPT, "sha256": "0"*64}],
+                    "ownedPaths": manifest_entries}
+        # A confirmed edit may replace generated credential bytes, but must
+        # refuse to legitimize arbitrary edits or a substituted directory.
+        assert install.validate_owned_edit(owned_root, manifest, plan, outputs)
+        password_path = dedicated / "secrets" / "master-password"
+        old_password = password_path.read_bytes()
+        password_path.write_bytes(b"unregistered-change")
+        try:
+            install.validate_owned_edit(owned_root, manifest, plan, outputs)
+            raise AssertionError("out-of-band credential change accepted")
+        except install.InstallError:
+            pass
+        password_path.write_bytes(old_password)
+        edited_outputs = install.file_spec(plan, stage, "replacement-fixture-key", creation)
+        assert install.validate_owned_edit(owned_root, manifest, plan, edited_outputs)
+        for logical, (data, mode) in edited_outputs.items():
+            if logical_base in Path(logical).parents:
+                target = mapping.path(Path(logical))
+                target.write_bytes(data)
+                target.chmod(mode)
+        manifest["ownedPaths"] = install.dedicated_ownership(plan, edited_outputs)
+        # A valid old installation record must be retired; unrelated or
+        # ambiguous records must survive a cleanup attempt.
+        record = mapping.path(install.lifecycle.STATE_ROOT / "bridge-setup/installations" / (settings.bridge_id + ".json"))
+        record.parent.mkdir(parents=True)
+        rec = {"bridgeType": "dmr", "architecture": "direct-dvswitch",
+               "bridgeId": settings.bridge_id, "creationId": creation,
+               "role": "standard", "bridgeNode": 1001, "lifecycleOwned": True}
+        record.write_text(json.dumps(dict(rec, creationId="2"*32)))
+        try:
+            install.lifecycle.retire_dmr_installation_record(manifest, mapping)
+            raise AssertionError("unrelated installation record was removed")
+        except install.lifecycle.LifecycleError:
+            assert record.exists()
+        record.write_text(json.dumps(rec))
+        def runner(argv):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        unknown = dedicated / "mmdvm" / "operator-sentinel"
+        unknown.write_text("do not remove")
+        first = install.lifecycle.cleanup_manifest(manifest, root_map=mapping, runner=runner)
+        assert not first["ok"] and unknown.read_text() == "do not remove"
+        assert not (dedicated / "mmdvm" / "MMDVM_Bridge").exists()
+        unknown.unlink()
+        retry = install.lifecycle.cleanup_manifest(manifest, root_map=mapping, runner=runner)
+        assert retry["ok"] and not dedicated.exists(), retry
+        install.lifecycle.retire_dmr_installation_record(manifest, mapping)
+        assert not record.exists()
+        # Completed-deletion tombstone is consumed only by a confirmed
+        # reinstall, and journal recovery must restore it on interruption.
+        tomb = mapping.path(install.lifecycle.TOMBSTONE_ROOT / (settings.bridge_id + ".json"))
+        tomb.parent.mkdir(parents=True)
+        tomb.write_text(json.dumps({"schema":1,"bridgeId":settings.bridge_id,
+                                    "creationId":creation,"manifestDigest":"a"*64,
+                                    "deletedAt":1786500000}))
+        tomb.chmod(0o600)
+        saved = install.reinstall_tombstone(tomb, settings.bridge_id, root_only=False)
+        assert saved == tomb.read_bytes()
+        try:
+            install.reinstall_tombstone(tomb, "another_bridge", root_only=False)
+            raise AssertionError("unrelated tombstone accepted")
+        except install.InstallError:
+            pass
+        for parent in (owned_root / "var", owned_root / "var/lib",
+                       owned_root / "var/lib/allscan-reimagined",
+                       owned_root / "var/lib/allscan-reimagined/bridge-setup"):
+            parent.chmod(0o755)
+        journal_module = install.load("dmr_reinstall_test_journal", "asr-native-install-journal.py")
+        logical = "/" + str(tomb.relative_to(owned_root))
+        journal = journal_module.Journal.prepare(owned_root, "dmr", settings.bridge_id, {logical:None})
+        journal.remove(logical)
+        assert not tomb.exists()
+        journal.recover()
+        assert tomb.read_bytes() == saved and tomb.stat().st_mode & 0o777 == 0o600
+        journal = journal_module.Journal.prepare(owned_root, "dmr", settings.bridge_id, {logical:None})
+        journal.remove(logical)
+        journal.commit()
+        assert not tomb.exists()
+    print("DMR generated ownership, authorized edit, nested cleanup, record retirement and tombstone rollback: PASS")
     original = snapshot(root)
     try:
         install.install(root, settings, stage, "test-hotspot-key", expected_digest=plan["digest"], fail_after=4)
