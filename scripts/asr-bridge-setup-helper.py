@@ -953,6 +953,26 @@ def rotate_registered_dmr_secrets(root: Path, bridge_id: str, replacements, *,
         encoded = value.encode("ascii")
         entry["sha256"] = hashlib.sha256(encoded).hexdigest()
         expected[name] = (encoded, mode, metadata["uid"], metadata["gid"])
+    # A token change invalidates prior confirmation evidence. Preserve the
+    # target itself; never silently claim a new external membership.
+    if any(Path(name).name == "tgif-static-token" for name, _, _ in replacements):
+        runtime = Path("/opt/allscan-reimagined-bridges") / bridge_id / "tgif-run"
+        confirmation = runtime / "static-membership.json"
+        target = journal_module.mapped(root, str(confirmation))
+        if target.exists() or target.is_symlink():
+            entry = entries.get(str(runtime))
+            if (not entry or entry["kind"] != "directory"
+                    or lifecycle.read_json_regular(journal_module.mapped(root, entry["marker"]), root_only=root == Path("/")) != owner):
+                raise HelperError("DMR membership evidence directory lacks registered provenance")
+            data, info = journal_module.read_regular(target)
+            if info["uid"] != os.geteuid() or info["mode"] != 0o600:
+                raise HelperError("DMR membership evidence metadata is unsafe")
+            evidence = json.loads(data)
+            if (not isinstance(evidence,dict) or set(evidence)!={"schema","device","slot","talkgroup","confirmedEpoch"}
+                    or evidence["schema"] != 1 or evidence["slot"] != 2
+                    or any(type(evidence[k]) is not int or evidence[k] <= 0 for k in ("device","talkgroup","confirmedEpoch"))):
+                raise HelperError("DMR membership evidence is not a recognized record")
+            expected[str(confirmation)] = None
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
     info = path.stat()
     expected[logical] = (manifest_bytes, stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
@@ -961,8 +981,11 @@ def rotate_registered_dmr_secrets(root: Path, bridge_id: str, replacements, *,
     journal = journal_module.Journal.prepare(root, "dmr", bridge_id, expected,
         (service,) if needs_restart else (), systemd=systemd)
     try:
-        for name, (value, *_metadata) in expected.items():
-            journal.write(name, value)
+        for name, output in expected.items():
+            if output is None:
+                journal.remove(name)
+            else:
+                journal.write(name, output[0])
         if needs_restart:
             journal.touch([service])
             restart(service)

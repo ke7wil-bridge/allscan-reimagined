@@ -357,7 +357,7 @@ def main() -> None:
         logical_root = Path("/opt/allscan-reimagined-bridges") / identity
         logical_secret = logical_root / "secrets/tgif-static-token"
         local = lambda p: root / str(p).lstrip("/")
-        for logical_dir in (logical_root, logical_root / "secrets"):
+        for logical_dir in (logical_root, logical_root / "secrets", logical_root / "tgif-run"):
             directory = local(logical_dir)
             directory.mkdir(parents=True, exist_ok=True)
             directory.chmod(0o755)
@@ -374,7 +374,7 @@ def main() -> None:
             "firewallFiles":[],"listeners":[],"topics":[],
             "ownedPaths":[
                 *[{"path":str(d),"kind":"directory","marker":str(d/".asr-bridge-owner.json")}
-                    for d in (logical_root,logical_root/"secrets")],
+                    for d in (logical_root,logical_root/"secrets",logical_root/"tgif-run")],
                 {"path":str(logical_secret),"kind":"file",
                  "sha256":hashlib.sha256(token_path.read_bytes()).hexdigest()}]}
         ownership = local(lifecycle.MANIFEST_ROOT / (identity+".json"))
@@ -388,9 +388,13 @@ def main() -> None:
         record.chmod(0o600)
         for directory in (root/"var",root/"var/lib",root/"var/lib/allscan-reimagined",record.parent.parent):
             directory.chmod(0o755)
+        confirmation=local(logical_root/"tgif-run/static-membership.json")
+        confirmation_bytes=json.dumps({"schema":1,"device":123456704,"slot":2,"talkgroup":67498,"confirmedEpoch":1786500000}).encode()
+        confirmation.write_bytes(confirmation_bytes)
+        confirmation.chmod(0o600)
         replacement = [(logical_secret,"fixture-replacement-token",0o600)]
         assert helper.rotate_registered_dmr_secrets(root,identity,replacement)
-        assert token_path.read_text()=="fixture-replacement-token"
+        assert token_path.read_text()=="fixture-replacement-token" and not confirmation.exists()
         updated = json.loads(ownership.read_text())
         assert updated["ownedPaths"][-1]["sha256"]==hashlib.sha256(token_path.read_bytes()).hexdigest()
         saved = ownership.read_bytes()
@@ -407,9 +411,11 @@ def main() -> None:
         original_write=injected.Journal.write
         def fail_second(self,logical,data):
             result=original_write(self,logical,data)
-            if logical==str(logical_secret):
+            if logical=="/"+str(ownership.relative_to(root)):
                 raise RuntimeError("fixture failure")
             return result
+        confirmation.write_bytes(confirmation_bytes)
+        confirmation.chmod(0o600)
         with patch.object(helper,"load_module",side_effect=lambda n,p: injected if str(p).endswith("asr-native-install-journal.py") else original_load(n,p)),patch.object(injected.Journal,"write",fail_second):
             try:
                 helper.rotate_registered_dmr_secrets(root,identity,[(logical_secret,"fixture-third-token",0o600)])
@@ -417,6 +423,7 @@ def main() -> None:
             except RuntimeError:
                 pass
         assert token_path.read_text()=="fixture-replacement-token" and ownership.read_bytes()==saved
+        assert confirmation.read_bytes()==confirmation_bytes
         assert not injected.pending(root)
         # Explicit clear keeps only an empty registered private placeholder,
         # and a later replacement remains possible without adopting anything.

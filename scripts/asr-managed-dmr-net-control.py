@@ -572,7 +572,6 @@ def native_static_token_maintenance(bridge_id: str, token: str | None) -> dict |
             raise ControlError("Registered DMR token maintenance failed; review local recovery state") from exc
         if not registered:
             return None
-        confirmation_path(target).unlink(missing_ok=True)
         return {"ok":True,"bridgeId":bridge_id,"staticControlConfigured":bool(value)}
 
 
