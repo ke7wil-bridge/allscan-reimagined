@@ -1264,6 +1264,7 @@ function asrSettingsModernNav($activeSection) {
 	$accountClass = $activeSection === 'account' ? ' class="asr-settings-nav-account is-active" aria-current="page"' : ' class="asr-settings-nav-account"';
 	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, and password</span></a>';
 	if(!adminUser()) {
+		echo '<a href="?section=appearance"' . ($activeSection === 'appearance' ? ' aria-current="page"' : '') . '><strong>Appearance &amp; Display</strong><span>Personal display preferences</span></a>';
 		echo '</nav>';
 		return;
 	}
@@ -1373,7 +1374,7 @@ function asrSettingsRenderAccount($userModel, &$user) {
 			</form>
 		</main>
 	</div>
-	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL)); ?>"></script>
+	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
 	<?php
 	asExit();
 }
@@ -2629,8 +2630,30 @@ $modernSettings = defined('ASR_SETTINGS_MODERN_UI') && ASR_SETTINGS_MODERN_UI;
 $modernSettingsSection = $modernSettings ? asrSettingsModernSection() : '';
 if($modernSettings && $modernSettingsSection === 'account')
 	asrSettingsRenderAccount($userModel, $user);
-if(!adminUser())
-	asExit('Admin permission required.');
+if(!$modernSettings || $modernSettingsSection !== 'appearance' || adminUser()) {
+    if(!adminUser()) asExit('Admin permission required.');
+} else {
+    pageInit();
+    h1('Settings');
+    ?>
+    <div class="asr-settings-modern-shell" data-settings-category="appearance">
+        <?php asrSettingsModernNav('appearance'); ?>
+        <main class="asr-settings-modern-content">
+            <header class="asr-settings-page-intro"><h2>Appearance &amp; Display</h2><p>Personal display preferences.</p></header>
+            <section class="asr-settings-section" data-settings-section="header">
+                <h3>Header</h3>
+                <label class="asr-settings-check asr-option-row">
+                    <input id="asrStickyHeader" type="checkbox" checked disabled>
+                    <span><strong>Enable Sticky Header</strong><small>Keep the dashboard header visible while scrolling. Saved to your account only.</small><small id="asrStickyHeaderStatus" role="status"></small></span>
+                </label>
+            </section>
+        </main>
+    </div>
+    <script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
+    <?php
+    asExit();
+    return;
+}
 
 $config = asrSettingsReadConfig();
 $secrets = asrSettingsReadSecrets();
@@ -3128,6 +3151,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		</div>
 		<p class="asr-settings-inline-note">Header title can use {CALLSIGN} and {NODE}, such as {CALLSIGN} | Node {NODE}.</p>
 		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 1 MB.</p>
+		<label class="asr-settings-check asr-option-row">
+			<input id="asrStickyHeader" type="checkbox" checked disabled>
+			<span><strong>Enable Sticky Header</strong><small>Keep the dashboard header visible while scrolling. Saved to your account only.</small><small id="asrStickyHeaderStatus" role="status"></small></span>
+		</label>
 	</section>
 
 	<section class="asr-settings-section is-collapsed" data-settings-section="bridges"<?php echo asrSettingsModernHidden('bridges', $modernSettingsSection); ?>>
@@ -4752,7 +4779,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 })();
 </script>
 <?php if($modernSettings): ?>
-<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL)); ?>"></script>
+<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
 <?php endif; ?>
 <?php
 asExit();

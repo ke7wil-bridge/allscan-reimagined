@@ -5,6 +5,7 @@ const source = readFileSync(
   new URL('../src/components/UpdateAsrDialog.tsx', import.meta.url),
   'utf8',
 )
+const jobSource = readFileSync(new URL('../src/lib/browserUpdateJob.ts', import.meta.url), 'utf8')
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 const liveSource = readFileSync(new URL('../src/lib/allscanLive.ts', import.meta.url), 'utf8')
 const whatsNewSource = readFileSync(new URL('../src/config/whatsNew.ts', import.meta.url), 'utf8')
@@ -53,8 +54,9 @@ check(
   'A valid failed-job response is still rejected as a generic API error.',
 )
 check(
-  source.includes("next.state === 'complete' || next.state === 'failed'")
-    && source.includes("window.localStorage.removeItem(STORED_JOB)\n          setJobId('')")
+  jobSource.includes("job.state === 'complete' || job.state === 'failed'")
+    && jobSource.includes("if (readJobId() === jobId) writeJobId('')")
+    && jobSource.includes("setJobId('')")
     && source.includes("job.state === 'failed'"),
   'Terminal update jobs keep polling or do not render the safe failure message.',
 )
@@ -112,4 +114,7 @@ check(
   'Release notes need a keyboard-scrollable region that announces the complete list.',
 )
 
+await import('./asr-update-refresh-browser-self-test.mjs')
 console.log('ASR update dialog self-test passed')
+
+await import('./asr-update-notice-browser-self-test.mjs')

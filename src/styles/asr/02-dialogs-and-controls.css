@@ -290,7 +290,7 @@
     width: 100%;
   }
 
-  .allscan-update-actions a {
+  .allscan-update-actions > :is(a, button) {
     flex: 1 1 210px;
     min-width: 0;
     text-align: center;

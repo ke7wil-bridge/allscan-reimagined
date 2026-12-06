@@ -74,6 +74,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert m.plan(root,{})["adoptExisting"]
     write(root,m.VENDOR_CONFIG,"private=1977\n")
     reject(root,{})
+    # netoholics-vps#105: a fresh block holds the key across sub-second
+    # bridge gaps and carries no ID/courtesy tones toward Beacon.
+    fresh = outputs[m.RPT].decode()
+    assert m.TUNED_KEYING in fresh and m.STOCK_KEYING not in fresh, "fresh Beacon block is not tuned"
+    # The exact stock beacon-link block is adopted and upgraded on apply.
+    write(root,m.VENDOR_CONFIG,"private=1006\n")
+    stock_rpt = fresh.replace(m.TUNED_KEYING, m.STOCK_KEYING, 1)
+    assert stock_rpt != fresh
+    write(root,m.RPT,stock_rpt)
+    p = m.plan(root,{})
+    assert p["adoptExisting"] and p["keyingUpgrade"], p
+    upgraded = m.integration_files(root,p)[m.RPT].decode()
+    assert upgraded == fresh, "stock block was not upgraded to the tuned keying"
+    # An already tuned block is left untouched.
+    write(root,m.RPT,fresh)
+    p = m.plan(root,{})
+    assert p["adoptExisting"] and not p["keyingUpgrade"]
+    assert m.integration_files(root,p)[m.RPT].decode() == fresh
+    # Any other edit inside the block still needs explicit migration.
+    write(root,m.RPT,fresh.replace("hangtime = 600", "hangtime = 900", 1))
+    reject(root,{})
 print("Beacon fresh/adopt preview, custom IAX, collisions, reserved node, stale plan, preserved config: PASS")
 
 # A startup delay must not bypass ownership checks or require reinstalling.
