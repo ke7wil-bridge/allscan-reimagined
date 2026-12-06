@@ -682,7 +682,7 @@ def net_bridge_mode_payloads(payload: dict[str, Any]) -> dict[str, dict[str, Any
         raise HelperError("Net Bridge common configuration is incomplete")
     modes = payload["modes"]
     schemas = {
-        "dmr": {"destination", "authMode", "tgifPassword", "tgifStaticToken"},
+        "dmr": {"destination", "hotspotEssid", "authMode", "tgifPassword", "tgifStaticToken"},
         "ysf": {"destination", "name", "host", "port"},
         "p25": {"destination", "host", "port"},
         "nxdn": {"destination", "identity", "host", "port"},
@@ -691,9 +691,13 @@ def net_bridge_mode_payloads(payload: dict[str, Any]) -> dict[str, dict[str, Any
     for mode, value in modes.items():
         if not isinstance(value, dict) or set(value) - schemas[mode]:
             raise HelperError(f"Net Bridge {mode.upper()} configuration is invalid")
+    dmr_essid = str(modes.get("dmr", {}).get("hotspotEssid", "")).strip()
+    if "dmr" in selected_modes and not re.fullmatch(r"[1-9][0-9]?", dmr_essid):
+        raise HelperError("DMR Net Bridge requires a dedicated TGIF hotspot ESSID (1-99)")
     common = {"callsign": callsign, "digitalId": digital_id, "bridgeRole": "net", "bridgeNode": "1999"}
     candidates = {
         "dmr": {**common, "bridgeId": NET_MODE_IDS["dmr"], "destination": str(modes.get("dmr", {}).get("destination", "")),
+                "hotspotEssid": dmr_essid,
                 "network": "tgif", "authMode": str(modes.get("dmr", {}).get("authMode") or "legacy"),
                 "tgifPassword": str(modes.get("dmr", {}).get("tgifPassword") or ""),
                 "tgifStaticToken": str(modes.get("dmr", {}).get("tgifStaticToken") or ""), "title": "DMR Net Bridge"},

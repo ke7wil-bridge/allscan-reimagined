@@ -146,7 +146,7 @@ check(is_string($helperSource) && str_contains($helperSource, '"net-bridge-plan"
 $savedPost = $_POST;
 $_POST = [
 	'setupNetModes' => ['dmr','ysf'], 'setupCallsign' => 'KE7WIL', 'setupDigitalId' => '3224939',
-	'setupMainNode' => '641890', 'setupNetDmrDestination' => '86753', 'setupTgifAuthMode' => 'secured',
+	'setupMainNode' => '641890', 'setupNetDmrDestination' => '86753', 'setupNetTgifEssid' => '2', 'setupTgifAuthMode' => 'secured',
 	'setupNetYsfDestination' => '64189', 'setupNetYsfName' => 'US-KE7WIL-YSF',
 	'setupNetYsfHost' => '127.0.0.1', 'setupNetYsfPort' => '42000',
 ];
@@ -154,6 +154,13 @@ $selectiveError = '';
 $selectivePayload = asrSettingsNetBridgeSetupPayload(false, $selectiveError);
 check($selectiveError === '' && array_keys($selectivePayload['modes']) === ['dmr','ysf'],
 	'DMR/YSF-only Net Bridge setup did not ignore unselected mode fields.');
+check(($selectivePayload['modes']['dmr']['hotspotEssid'] ?? '') === '2',
+	'DMR Net Bridge setup did not preserve the selected TGIF hotspot ESSID.');
+foreach(['', '0', '100'] as $invalidEssid) {
+	$_POST['setupNetTgifEssid'] = $invalidEssid;
+	asrSettingsNetBridgeSetupPayload(false, $selectiveError);
+	check(str_contains($selectiveError, 'ESSID'), 'DMR Net Bridge accepted a missing or invalid TGIF hotspot ESSID.');
+}
 $_POST = $savedPost;
 $reapplySource = file_get_contents($root . '/scripts/asr-reapply.sh');
 check(is_string($reapplySource)
