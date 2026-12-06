@@ -126,15 +126,19 @@ def test_shared_state_machine() -> None:
     status.apply_activity_line(ysf, ysf_watchdog("13:00:02"), "ysf", 602)
     assert ysf["role"] == "idle" and ysf["current_user"] == ""
 
-    # A local YSF service identity marks relay traffic, not a new network
-    # talker; its EOT must not reuse a previous caller and create phantom history.
+    # The local YSF service identity seen while this bridge is transmitting
+    # is relay loopback, not a new network talker; its EOT must not reuse a
+    # previous caller and create phantom history. (Outside the bridge's own
+    # TX it is the owner's own radio; see asr-ysf-own-callsign-self-test.py.)
     ysf = status.initial_activity_state()
     status.apply_activity_line(ysf, ysf_source("13:01:00", "REMOTE"), "ysf", 603)
     status.apply_activity_line(ysf, ysf_watchdog("13:01:02"), "ysf", 605)
+    status.apply_activity_line(ysf, ysf_tx_on("13:01:03"), "ysf", 606)
     status.apply_activity_line(
         ysf, ysf_source("13:01:03", "N0LOCAL"), "ysf", 606,
         frozenset({"N0LOCAL"}),
     )
+    assert ysf["role"] == "relay" and ysf["current_user"] == ""
     status.apply_activity_line(
         ysf, ysf_watchdog("13:01:04"), "ysf", 607,
         frozenset({"N0LOCAL"}),
