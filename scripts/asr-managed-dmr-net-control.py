@@ -168,6 +168,8 @@ def read_static_token(path: Path) -> str:
         raise ControlError(
             "TGIF Static TG API token is not configured for this Net Bridge"
         ) from exc
+    if not token:
+        raise ControlError("TGIF Static TG API token is not configured for this Net Bridge")
     if (not 16 <= len(token) <= 4096
             or any(ord(ch) < 33 or ord(ch) > 126 for ch in token)):
         raise ControlError("TGIF Static TG API token is invalid")
@@ -530,6 +532,50 @@ def disconnect(config: dict, bridge: dict, path: Path, runner: Runner = run) -> 
     return result
 
 
+def native_static_token_maintenance(bridge_id: str, token: str | None) -> dict | None:
+    """Use the same durable ownership update as the Settings credential form.
+
+    An explicit clear retains an empty, registered private file; no live
+    credential remains, and subsequent replacement can verify provenance.
+    Legacy and container-owned layouts keep their existing operation.
+    """
+    if CONTAINERIZED:
+        return None
+    source = Path(__file__).resolve().parent / "asr-bridge-setup-helper.py"
+    if not source.is_file():
+        source = Path("/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py")
+    spec = importlib.util.spec_from_file_location("asr_dmr_token_maintenance", source)
+    if not spec or not spec.loader:
+        raise ControlError("DMR credential maintenance helper unavailable")
+    helper = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = helper
+    spec.loader.exec_module(helper)
+    if helper.container_recovery_context():
+        return None
+    helper.require_root()
+    # Lock order matches the native Settings helper, before the controller
+    # lock is otherwise taken by main().
+    with helper.setup_lock(), helper.native_net_lock(), helper.setup_lock(LOCK), helper.setup_lock(Path("/run/lock/allscan-reimagined-bridge-lifecycle.lock")):
+        _, bridge = bridge_config(bridge_id)
+        target = target_path(bridge)
+        token_path = static_token_path(bridge)
+        if token is None and read_target(target) is not None:
+            raise ControlError("disconnect the DMR Net Bridge before removing its Static TG token")
+        value = "" if token is None else token.strip()
+        if token is not None and (not 16 <= len(value) <= 4096 or any(ord(ch) < 33 or ord(ch) > 126 for ch in value)):
+            raise ControlError("TGIF Static TG API token is invalid")
+        logical = Path(RUNTIME_BASE) / bridge_id / "secrets/tgif-static-token"
+        try:
+            registered = helper.rotate_registered_dmr_secrets(Path("/"), bridge_id,
+                [(logical, value + "\n" if value else "", 0o600)])
+        except Exception as exc:
+            raise ControlError("Registered DMR token maintenance failed; review local recovery state") from exc
+        if not registered:
+            return None
+        confirmation_path(target).unlink(missing_ok=True)
+        return {"ok":True,"bridgeId":bridge_id,"staticControlConfigured":bool(value)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", required=True)
@@ -550,6 +596,12 @@ def main() -> int:
             talkgroup = int(args.connect)
             if not 1 <= talkgroup <= 16777215 or talkgroup == 4000:
                 raise ControlError("invalid talkgroup")
+        replacement_token = sys.stdin.readline() if args.set_static_token else None
+        if args.set_static_token or args.clear_static_token:
+            result = native_static_token_maintenance(args.bridge, replacement_token)
+            if result is not None:
+                print(json.dumps(result, separators=(",", ":")))
+                return 0
         with LOCK.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             if args.connect is not None:
@@ -557,7 +609,7 @@ def main() -> int:
             elif args.disconnect:
                 result = disconnect(config, bridge, path)
             elif args.set_static_token:
-                write_static_token(token_path, sys.stdin.readline())
+                write_static_token(token_path, replacement_token)
                 confirmation_path(path).unlink(missing_ok=True)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
             elif args.clear_static_token:
