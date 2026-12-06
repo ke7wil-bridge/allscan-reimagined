@@ -1,20 +1,36 @@
-// Browser-only appearance preference; independent of node configuration saves.
+// Account-owned preference; no browser-local or node-wide settings storage.
 (function () {
   'use strict'
+  if (typeof document === 'undefined') return
   var checkbox = document.getElementById('asrStickyHeader')
   if (!checkbox) return
-  var key = 'asr.stickyHeader'
-  function sync() {
-    try { checkbox.checked = localStorage.getItem(key) !== '0' } catch { checkbox.checked = true }
+  var status = document.getElementById('asrStickyHeaderStatus')
+  var endpoint = '../asr-api.php?action=sticky-header'
+  var saved = true
+  async function request(method, value) {
+    var response = await fetch(endpoint, {method:method, credentials:'same-origin', cache:'no-store',
+      headers:method === 'POST' ? {'Content-Type':'application/json','X-ASR-Requested-With':'account-preference'} : {},
+      body:method === 'POST' ? JSON.stringify({stickyHeader:value}) : undefined})
+    var data = await response.json()
+    if (!response.ok || data.ok !== true || typeof data.stickyHeader !== 'boolean') throw new Error('Unable to load or save account preference.')
+    return data.stickyHeader
   }
-  sync()
-  checkbox.addEventListener('change', function () {
-    try { localStorage.setItem(key, checkbox.checked ? '1' : '0') }
-    catch { sync(); alert('Unable to save the header preference in this browser.') }
+  async function load() {
+    checkbox.disabled = true
+    try { saved = await request('GET'); checkbox.checked = saved; checkbox.disabled = false; if(status) status.textContent = '' }
+    catch { if(status) status.textContent = 'Account preference unavailable. Reload to retry.' }
+  }
+  checkbox.addEventListener('change', async function () {
+    var next = checkbox.checked
+    checkbox.disabled = true
+    try {
+      saved = await request('POST', next)
+      if(status) status.textContent = 'Saved to your account.'
+      if(typeof BroadcastChannel === 'function') { var channel = new BroadcastChannel('asr.account-preferences'); channel.postMessage('changed'); channel.close() }
+    } catch { if(status) status.textContent = 'Unable to save. Reload to confirm your account preference.' }
+    finally { checkbox.checked = saved; checkbox.disabled = false }
   })
-  window.addEventListener('storage', function (event) {
-    if (event.key === key || event.key === null) sync()
-  })
+  void load()
 })();
 
 (function (root) {
@@ -302,7 +318,7 @@
   function renderPerformance(data){if(!data||data.ok!==true||!data.load||!data.memory||!data.disk||typeof data.updated!=='string')throw new Error('Performance statistics did not match the expected response.');var target=document.querySelector('[data-performance-grid]');if(!target)return;var cards=[['CPU Temperature',data.cpuTemp],['System Load',data.load&&data.load.one],['Memory',data.memory&&data.memory.percent+'%'],['Disk',data.disk&&data.disk.percent+'%'],['Active ASR Viewers',data.activeViewers],['Asterisk',data.asteriskRunning?'Running':'Stopped'],['Status Cache',data.statusCacheAge==null?'Waiting':data.statusCacheAge+'s old'],['Node Uptime',data.uptime]];target.innerHTML=cards.map(function(card){return '<article><span>'+escapeText(card[0])+'</span><strong>'+escapeText(card[1]==null?'--':card[1])+'</strong></article>'}).join('');var updated=document.querySelector('[data-performance-updated]');if(updated)updated.textContent='Updated '+new Date(data.updated).toLocaleTimeString()}
   function loadPerformance(){request('performance-stats').then(renderPerformance).catch(function(error){var target=document.querySelector('[data-performance-grid]');if(target)target.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'})}
   function openAdmin(kind){var dialog=document.getElementById('asrAdminDialog');var body=dialog.querySelector('[data-admin-modal-body]');document.getElementById('asrAdminDialogTitle').textContent=kind==='users'?'Users':kind==='config'?'Advanced Configuration':'Performance Stats';body.innerHTML='<p>Loading…</p>';openModal(dialog);if(kind==='users')request('settings-users').then(renderUsers).catch(function(error){body.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'});if(kind==='config')request('settings-config').then(renderConfig).catch(function(error){body.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'});if(kind==='performance'){body.innerHTML='<p data-performance-updated>Loading current node information…</p><div class="asr-performance-grid" data-performance-grid></div>';loadPerformance();performanceTimer=setInterval(loadPerformance,4000)}}
-  function saveLanguage(){var category=shell.dataset.settingsCategory;var labels={appearance:'Save Appearance Settings',bridges:'Save All Bridge Changes',lookup:'Save Lookup & Map Settings',access:'Save Access Settings'};if(labels[category])form.querySelectorAll('input[type="submit"][name="Submit"]').forEach(function(button){button.value=labels[category]})}
+  function saveLanguage(){if(!form)return;var category=shell.dataset.settingsCategory;var labels={appearance:'Save Appearance Settings',bridges:'Save All Bridge Changes',lookup:'Save Lookup & Map Settings',access:'Save Access Settings'};if(labels[category])form.querySelectorAll('input[type="submit"][name="Submit"]').forEach(function(button){button.value=labels[category]})}
   function loadReleaseStatus(){var target=document.querySelector('[data-release-status]');if(!target)return;fetch(base+'/asr-api.php?action=release-status',{credentials:'same-origin',cache:'no-store'}).then(function(response){return response.json().then(function(data){if(!response.ok)throw new Error();return data})}).then(function(data){target.textContent=data.updateAvailable?'Update available':data.checked?'Up to date':'Unable to check'}).catch(function(){target.textContent='Unable to check'})}
   function dirtyState() {
     if (!form || form.hidden) return

@@ -233,16 +233,6 @@ function writeThemeSettings(settings: ThemeSettings) {
   }
 }
 
-const STICKY_HEADER_KEY = 'asr.stickyHeader'
-
-function readStickyHeaderPreference() {
-  try {
-    return window.localStorage.getItem(STICKY_HEADER_KEY) !== '0'
-  } catch {
-    return true
-  }
-}
-
 function readAutodiscPreference() {
   if (typeof window === 'undefined') return false
   try {
@@ -723,14 +713,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banBusy, setBanBusy] = useState(false)
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
   const [dropClientStatus, setDropClientStatus] = useState('No named client channels loaded yet.')
-  const [stickyHeader, setStickyHeader] = useState(readStickyHeaderPreference)
-  useEffect(() => {
-    const sync = (event: StorageEvent) => {
-      if (event.key === STICKY_HEADER_KEY || event.key === null) setStickyHeader(readStickyHeaderPreference())
-    }
-    window.addEventListener('storage', sync)
-    return () => window.removeEventListener('storage', sync)
-  }, [])
+  const [stickyHeader, setStickyHeader] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
   const [openSubmenu, setOpenSubmenu] = useState<HeaderMenuKey | null>(null)
   useEffect(() => {
@@ -1557,6 +1540,7 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.canWrite === next.canWrite && current.isAdmin === next.isAdmin
               ? current : next
           ))
+          setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
           if (!next.canRead) window.location.assign(asrPath('user/'))
@@ -1565,6 +1549,7 @@ function App({ config }: { config: RuntimeConfig }) {
         if (!cancelled) {
           // Fail closed on uncertain authentication, but recover automatically.
           setAuthStatus(loggedOutAuth)
+          setStickyHeader(true)
           setAuthChecked(false)
           consecutiveFailures += 1
           // Keep the gate closed throughout uncertainty. Recover quickly
@@ -1580,6 +1565,8 @@ function App({ config }: { config: RuntimeConfig }) {
       if (document.visibilityState === 'visible') void refreshAuthStatus()
     }
     void refreshAuthStatus()
+    const preferencesChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('asr.account-preferences') : null
+    if (preferencesChannel) preferencesChannel.onmessage = () => void refreshAuthStatus()
     window.addEventListener('focus', refreshAuthStatus)
     window.addEventListener('online', refreshAuthStatus)
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -1587,6 +1574,7 @@ function App({ config }: { config: RuntimeConfig }) {
     return () => {
       cancelled = true
       window.clearTimeout(retryTimer)
+      preferencesChannel?.close()
       window.removeEventListener('focus', refreshAuthStatus)
       window.removeEventListener('online', refreshAuthStatus)
       document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -3843,7 +3831,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
                 <div className={`allscan-submenu allscan-submenu-admin${openSubmenu === 'admin' ? ' is-open' : ''}`}>
                   {authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=account')} onClick={() => setMenuOpen(false)}>My Account</a> : null}
-                  {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
+                  {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=appearance')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}

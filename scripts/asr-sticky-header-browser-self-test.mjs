@@ -25,6 +25,19 @@ try {
     const context=await browser.newContext({viewport:{width,height},...(width<851?{userAgent:"Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36"}:{})})
     // The generic mock intentionally advertises an old version. Exercise the
     // dashboard's actual menu, not the unrelated upgrade refresh alert.
+    let accountPreference = true
+    await context.route('**/asr-api.php?action=sticky-header',async route=>{
+      if(route.request().method()==='POST') {
+        const body=route.request().postDataJSON()
+        assert(Object.keys(body).length===1 && typeof body.stickyHeader==='boolean','account preference payload')
+        accountPreference=body.stickyHeader
+      }
+      await route.fulfill({json:{ok:true,stickyHeader:accountPreference}})
+    })
+    await context.route('**/asr-api.php?action=auth-status',async route=>{
+      const response=await route.fetch()
+      await route.fulfill({response,json:{...await response.json(),stickyHeader:accountPreference}})
+    })
     await context.route('**/asr-api.php?action=runtime-config',async route=>{
       const response=await route.fetch()
       await route.fulfill({response,json:{...await response.json(),versionLabel:buildVersion}})
@@ -37,9 +50,10 @@ try {
     await page.locator('.allscan-header').waitFor()
     const themes=[['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]
     for(const [theme,mode] of themes.filter(([theme])=>width>=851||theme!=='lcars-frame')){
+      accountPreference = true
       await page.evaluate(([theme,mode])=>{
         localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))
-        localStorage.removeItem('asr.stickyHeader')
+        localStorage.setItem('asr.stickyHeader','0') // obsolete browser value must be ignored
       },[theme,mode])
       await page.reload({waitUntil:"domcontentloaded"})
       const header=page.locator('.allscan-header')
@@ -63,6 +77,8 @@ try {
         await settings.getByRole('link',{name:'Appearance & Display'}).click()
       }else await settings.goto(url+'asr-settings/?section=appearance')
       const toggle=settings.locator('#asrStickyHeader')
+      await toggle.waitFor()
+      await settings.waitForFunction(()=>!document.querySelector('#asrStickyHeader').disabled)
       assert(await toggle.isChecked(),'default checkbox')
       await toggle.uncheck()
       await page.waitForFunction(()=>document.querySelector('.allscan-app')?.dataset.stickyHeader==='off')
@@ -72,13 +88,18 @@ try {
       await page.evaluate(()=>window.scrollTo(0,600))
       await delay(100)
       assert(await header.evaluate(e=>e.getBoundingClientRect().bottom)<0,'header did not scroll '+theme+' '+width)
+      await page.evaluate(()=>localStorage.setItem('asr.stickyHeader','1'))
       await page.reload({waitUntil:"domcontentloaded"})
       await header.waitFor()
+      await page.waitForFunction(()=>document.querySelector('.allscan-app')?.dataset.stickyHeader==='off')
       assert(await page.locator('.allscan-app').getAttribute('data-sticky-header')==='off','reload persistence')
       await page.evaluate(()=>window.scrollTo(0,0))
       await settings.reload()
+      await settings.waitForFunction(()=>!document.querySelector('#asrStickyHeader').disabled)
       assert(!(await toggle.isChecked()),'persisted checkbox')
       await toggle.check()
+      await settings.waitForFunction(()=>!document.querySelector('#asrStickyHeader').disabled)
+      assert(accountPreference===true,'saved server preference')
       await settings.close()
       await page.reload({waitUntil:"domcontentloaded"})
       await header.waitFor()
