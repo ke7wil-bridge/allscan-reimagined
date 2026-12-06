@@ -17,6 +17,10 @@ try {
   await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
   let response = await context.request.post(api + 'favorites-recovery', { headers, form })
   assert.equal(response.status(), 403, 'anonymous preview must be rejected')
+  response = await context.request.get(api + 'favorites-download&favsfile=favorites.ini')
+  assert.equal(response.status(), 403, 'anonymous download must be rejected')
+  assert.equal(response.headers()['content-disposition'], undefined)
+
   const page = await context.newPage()
   await page.goto(base + '/asr/user/')
   await page.locator('input[name=name]').fill('asrqa')
@@ -43,6 +47,20 @@ try {
   const favorites = await (await context.request.get(api + 'favorites&favsfile=favorites.ini')).json()
   assert.equal(favorites.rows.length, 19)
   assert.equal(favorites.filePath, '/etc/allscan/favorites.ini')
+  const raw = execFileSync('docker', ['exec', container, 'cat', '/etc/allscan/favorites.ini'])
+  response = await context.request.get(api + 'favorites-download&favsfile=favorites.ini', {maxRedirects:0})
+  assert.equal(response.status(), 200)
+  assert.equal(response.headers()['content-disposition'], 'attachment; filename="favorites.ini"')
+  assert.equal(response.headers()['content-type'], 'text/plain; charset=utf-8')
+  assert.equal(response.headers()['x-content-type-options'], 'nosniff')
+  const cache = response.headers()['cache-control'].split(',').map(value => value.trim())
+  assert.ok(cache.includes('private') && cache.includes('no-store') && !cache.includes('public'))
+  assert.deepEqual(await response.body(), raw, 'authenticated download did not match restored source')
+  response = await context.request.get(api + 'favorites-download&favsfile=favorites-missing.ini')
+  assert.equal(response.status(), 404)
+  assert.equal(response.headers()['content-disposition'], undefined)
+  console.log('PASS actual authenticated Favorites attachment, exact bytes, no missing-file fallback')
+
   // Call unmodified stock PHP's actual source resolver and parser as its
   // web-server account. The fixture intentionally has no Asterisk/AMI, so
   // the entire stock dashboard cannot be qualified here.
