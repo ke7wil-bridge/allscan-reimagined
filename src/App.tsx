@@ -3913,7 +3913,7 @@ function App({ config }: { config: RuntimeConfig }) {
               </div>
               <div className="allscan-update-actions">
                 {authStatus.isAdmin ? (
-                  <button type="button" onClick={() => { setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update in Browser</button>
+                  <button type="button" className="allscan-update-primary" onClick={() => { setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update in Browser</button>
                 ) : null}
                 <button type="button" onClick={() => {
                   writeDismissedUpdateVersion(releaseStatus.availableVersion)
