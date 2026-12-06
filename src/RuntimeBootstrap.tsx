@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import App from './App.tsx'
+import { BrowserUpdateJobProvider, readJobId, useBrowserUpdateJobState } from './lib/browserUpdateJob'
 import {
   ASR_BUILD_VERSION_LABEL,
   defaultRuntimeConfig,
@@ -8,9 +9,11 @@ import {
 } from './lib/allscanLive'
 
 export default function RuntimeBootstrap() {
+  const updateJob = useBrowserUpdateJobState()
   const [config, setConfig] = useState<RuntimeConfig>(defaultRuntimeConfig)
   const [attempted, setAttempted] = useState(false)
   const [verified, setVerified] = useState(false)
+  const [checkedRevision, setCheckedRevision] = useState(0)
   const [installedVersion, setInstalledVersion] = useState('')
   const inFlight = useRef(false)
   const lastCheck = useRef(0)
@@ -22,6 +25,7 @@ export default function RuntimeBootstrap() {
     try {
       const next = await fetchRuntimeConfig()
       setInstalledVersion(next.versionLabel)
+      setCheckedRevision(updateJob.terminalRevision)
       if (!verified) {
         setConfig(next)
         setVerified(true)
@@ -32,11 +36,11 @@ export default function RuntimeBootstrap() {
       setAttempted(true)
       inFlight.current = false
     }
-  }, [verified])
+  }, [verified, updateJob.terminalRevision])
 
   useEffect(() => {
     const initial = window.setTimeout(() => { void checkRuntime(true) }, 0)
-    const retry = verified ? undefined : window.setInterval(() => { void checkRuntime(true) }, 5_000)
+    const retry = verified && checkedRevision === updateJob.terminalRevision ? undefined : window.setInterval(() => { void checkRuntime(true) }, 5_000)
     const onFocus = () => { void checkRuntime() }
     const onVisibility = () => { if (document.visibilityState === 'visible') void checkRuntime() }
     window.addEventListener('focus', onFocus)
@@ -49,25 +53,26 @@ export default function RuntimeBootstrap() {
       window.removeEventListener('pageshow', onFocus)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [checkRuntime, verified])
+  }, [checkRuntime, verified, checkedRevision, updateJob.running, updateJob.terminalRevision])
 
   const displayConfig = useMemo(() => ({
     ...config,
     versionLabel: verified ? ASR_BUILD_VERSION_LABEL : defaultRuntimeConfig.versionLabel,
   }), [config, verified])
-  const refreshRequired = verified && installedVersion !== '' && installedVersion !== ASR_BUILD_VERSION_LABEL
+  const refreshRequired = !updateJob.running && checkedRevision === updateJob.terminalRevision && verified && installedVersion !== '' && installedVersion !== ASR_BUILD_VERSION_LABEL
 
   function refreshPage() {
+    if (!refreshRequired || readJobId()) return
     const url = new URL(window.location.href)
     url.searchParams.set('asr-refresh', String(Date.now()))
     window.location.replace(url.toString())
   }
 
-  return <>
+  return <BrowserUpdateJobProvider value={updateJob}>
     {refreshRequired ? <div className="allscan-version-refresh" role="alert">
       <span>This tab is running {ASR_BUILD_VERSION_LABEL}; the node has {installedVersion}.</span>
       <button type="button" onClick={refreshPage}>Refresh now</button>
     </div> : null}
     {attempted ? <App key={`${displayConfig.node}:${displayConfig.versionLabel}`} config={displayConfig} /> : null}
-  </>
+  </BrowserUpdateJobProvider>
 }

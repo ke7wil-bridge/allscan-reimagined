@@ -3,6 +3,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, RotateCcw, Search, Trash2, Palette } from 'lucide-react'
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
+import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
@@ -1436,7 +1437,7 @@ function App({ config }: { config: RuntimeConfig }) {
   useEffect(() => {
     if (updateAsrParamHandled.current || !authStatus.isAdmin) return
     const params = new URLSearchParams(window.location.search)
-    if (params.get('updateAsr') !== '1') return
+    if (params.get('updateAsr') !== '1' && !readJobId()) return
     updateAsrParamHandled.current = true
     params.delete('updateAsr')
     replaceDashboardQuery(params)
