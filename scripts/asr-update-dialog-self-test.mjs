@@ -116,3 +116,5 @@ check(
 
 await import('./asr-update-refresh-browser-self-test.mjs')
 console.log('ASR update dialog self-test passed')
+
+await import('./asr-update-notice-browser-self-test.mjs')

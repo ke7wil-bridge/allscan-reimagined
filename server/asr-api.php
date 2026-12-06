@@ -88,12 +88,71 @@ function asr_logged_in(): bool {
     return isset($user->user_id) && validDbID($user->user_id);
 }
 
+// Account preference is stored on the authenticated native user row, not a
+// global setting or detached numeric-ID record. Recreated accounts default on.
+function dashboard_sticky_header($db, $user, string $column): array {
+    if (!in_array($column, ['asr_sticky_header','asrplus_sticky_header'], true))
+        return [['ok'=>false,'error'=>'Unsupported preference.'],400];
+    $id = (string)($user->user_id ?? '');
+    $hash = $user->hash ?? null;
+    if (!preg_match('/^[1-9][0-9]{0,18}$/D', $id) || !is_string($hash) || $hash === ''
+        || !in_array((int)($user->permission ?? 0), [2,4,6,10,14], true)
+        || trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? '')) !== '')
+        return [['ok'=>false,'error'=>'Account login required.'],403];
+    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    if ($method === 'GET')
+        return [['ok'=>true,'stickyHeader'=>(int)($user->$column ?? 1) !== 0],200];
+    if ($method !== 'POST') return [['ok'=>false,'error'=>'Method not allowed.'],405];
+    $origin = parse_url((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+    $host = is_array($origin) ? strtolower((string)($origin['host'] ?? '') . (isset($origin['port']) ? ':'.$origin['port'] : '')) : '';
+    if ($host === '' || $host !== strtolower((string)($_SERVER['HTTP_HOST'] ?? ''))
+        || !in_array($origin['scheme'] ?? '', ['http','https'], true)
+        || ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'account-preference')
+        return [['ok'=>false,'error'=>'Invalid preference request.'],403];
+    $raw = file_get_contents('php://input', false, null, 0, 257);
+    $input = is_string($raw) && strlen($raw) <= 256 ? json_decode($raw,true) : null;
+    if (!is_array($input) || array_keys($input) !== ['stickyHeader'] || !is_bool($input['stickyHeader']))
+        return [['ok'=>false,'error'=>'Invalid preference value.'],400];
+    $value = $input['stickyHeader'] ? 1 : 0;
+    $hex = bin2hex($hash);
+    // Serialize additive schema initialization, check the current account again
+    // under the same lock, and never accept a user ID or credential from input.
+    $where = "user_id=$id AND permission IN (2,4,6,10,14) AND hash=CAST(X'$hex' AS TEXT)";
+    $transaction = false;
+    try {
+        if (!$db->exec('BEGIN IMMEDIATE')) throw new RuntimeException('Preference transaction unavailable');
+        $transaction = true;
+        $rows = $db->getRecords('user', $where);
+        if (!is_array($rows) || count($rows) !== 1 || !empty($db->error)) {
+            $db->exec('ROLLBACK');
+            return [['ok'=>false,'error'=>'Account changed. Sign in again.'],403];
+        }
+        $cols = $db->getColList('user');
+        if (!is_array($cols) || !empty($db->error)) throw new RuntimeException('Preference schema unavailable');
+        if (!in_array($column, $cols, true) &&
+            !$db->exec("ALTER TABLE user ADD COLUMN $column INTEGER NOT NULL DEFAULT 1 CHECK ($column IN (0,1))"))
+            throw new RuntimeException('Preference initialization failed');
+        if (!$db->exec("UPDATE user SET $column=$value WHERE $where"))
+            throw new RuntimeException('Preference write failed');
+        $rows = $db->getRecords('user', $where);
+        if (!is_array($rows) || count($rows) !== 1 || !empty($db->error) ||
+            (int)($rows[0]->$column ?? -1) !== $value || !$db->exec('COMMIT'))
+            throw new RuntimeException('Preference verification failed');
+        $transaction = false;
+        return [['ok'=>true,'stickyHeader'=>(bool)$value],200];
+    } catch (Throwable $error) {
+        if ($transaction) $db->exec('ROLLBACK');
+        return [['ok'=>false,'error'=>'Account preference could not be saved.'],503];
+    }
+}
+
 function asr_auth_payload(): array {
     global $user, $gCfg;
     $loggedIn = asr_logged_in();
     return [
         'ok' => true,
         'loggedIn' => $loggedIn,
+        'stickyHeader' => !$loggedIn || (int)($user->asr_sticky_header ?? 1) !== 0,
         'username' => $loggedIn ? (string) ($user->name ?? '') : '',
         'permission' => $loggedIn ? userPermission() : PERMISSION_NONE,
         'publicPermission' => (int) ($gCfg[publicPermission] ?? PERMISSION_READ_ONLY),
@@ -4327,7 +4386,12 @@ if (PHP_SAPI === 'cli' && getenv('ASR_ACCEPTANCE_READ_ONLY') === '1') {
     asr_error('Unsupported acceptance read.', 400);
 }
 
-if ($action === 'auth-status') asr_json(asr_auth_payload());
+if ($action === 'sticky-header') {
+    header('Cache-Control: no-store');
+    [$payload,$status] = dashboard_sticky_header($db,$user,'asr_sticky_header');
+    asr_json($payload,$status);
+}
+if ($action === 'auth-status') { header('Cache-Control: no-store'); asr_json(asr_auth_payload()); }
 if ($action === 'custom-commands') {
     asr_require_read();
     asr_json(asr_custom_commands_payload());

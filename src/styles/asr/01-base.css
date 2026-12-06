@@ -120,11 +120,13 @@ body {
 
 .allscan-update-actions {
   display: flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 8px;
 }
 
-.allscan-update-actions a {
+.allscan-update-actions > :is(a, button) {
   display: inline-flex;
   min-height: 34px;
   align-items: center;
@@ -137,13 +139,33 @@ body {
   font-size: 12px;
   font-weight: 800;
   text-decoration: none;
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
+  cursor: pointer;
 }
 
-.allscan-update-actions a:hover,
-.allscan-update-actions a:focus-visible {
+.allscan-update-actions > .allscan-update-primary {
+  border-color: #ffd15a;
+  background: rgba(255, 209, 90, 0.18);
+}
+
+.allscan-update-actions > :is(a, button):not(:disabled):is(:hover, :focus-visible) {
   border-color: #fff;
   background: rgba(255, 255, 255, 0.14);
+}
+
+.allscan-update-actions > .allscan-update-primary:not(:disabled):is(:hover, :focus-visible) {
+  background: rgba(255, 209, 90, 0.32);
+}
+
+.allscan-update-actions > :is(a, button):focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.allscan-update-actions > button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* ==========================================================================

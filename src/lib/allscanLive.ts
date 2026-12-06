@@ -449,6 +449,7 @@ export type FavoriteStats = {
 }
 
 export type AuthStatus = {
+  stickyHeader?: boolean
   loggedIn: boolean
   username: string
   permission: number
@@ -2259,6 +2260,7 @@ export async function fetchAuthStatus(): Promise<AuthStatus> {
     || typeof value === 'string' && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))
   if (!response.ok || payload?.ok !== true
     || typeof payload.username !== 'string'
+    || (payload.stickyHeader !== undefined && typeof payload.stickyHeader !== 'boolean')
     || !permissionValue(payload.permission) || !permissionValue(payload.publicPermission)
     || [payload.loggedIn, payload.canRead, payload.canModify, payload.canWrite, payload.isAdmin].some((value) => typeof value !== 'boolean')
     || (!payload.loggedIn && (payload.canModify || payload.canWrite || payload.isAdmin))) {
