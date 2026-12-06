@@ -3,6 +3,9 @@
 import importlib.util
 import os
 import tempfile
+import contextlib
+import io
+from unittest.mock import patch
 from pathlib import Path
 
 path = Path(__file__).with_name("asr-radioid-refresh.py")
@@ -42,4 +45,31 @@ with tempfile.TemporaryDirectory() as td:
     p.symlink_to(Path(td) / "unrelated")
     reject(lambda: r.publish(p, dmr, 2, owner=os.getuid()))
 assert r.NoRedirect().redirect_request(None, None, None, None, None, None) is None
+class Response(io.BytesIO):
+    status = 200
+
+class Opener:
+    def open(self, request, timeout):
+        assert request.full_url == "https://radioid.net/data/download/user.csv"
+        assert request.get_header("X-api-token") == "fixture-only"
+        assert "fixture-only" not in request.full_url
+        assert timeout == 60
+        return Response(fixture)
+
+with patch.object(r.urllib.request, "build_opener", return_value=Opener()):
+    assert r.download("user.csv", "fixture-only") == fixture
+    reject(lambda: r.download("api/lookup", "fixture-only"))
+with tempfile.TemporaryDirectory() as td:
+    root = Path(td)
+    (root / "DMRIds.dat").write_bytes(dmr)
+    (root / "NXDN.csv").write_bytes(nxdn)
+    with patch.object(r, "ROOT", root), patch.object(r, "token_from", return_value="fixture-only"), patch.object(r, "download", side_effect=OSError("fixture-only")), contextlib.redirect_stdout(io.StringIO()) as output:
+        assert r.main() == 1
+        assert "fixture-only" not in output.getvalue()
+        assert output.getvalue().count("refresh failed") == 2
+    assert (root / "DMRIds.dat").read_bytes() == dmr
+    assert (root / "NXDN.csv").read_bytes() == nxdn
+    bad = root / "token"
+    bad.symlink_to(root / "DMRIds.dat")
+    reject(lambda: r.token_from(bad))
 print("RadioID refresh offline tests PASS")

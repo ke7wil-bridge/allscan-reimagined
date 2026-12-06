@@ -23,17 +23,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 def token_from(path):
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
-        raise ValueError("credential must be a private root-owned regular file")
-    if info.st_size > 4096:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError("credential must be a private root-owned regular file")
+        raw = handle.read(4097)
+    if len(raw) > 4096:
         raise ValueError("invalid credential size")
-    token = path.read_text(encoding="ascii").strip()
+    token = raw.decode("ascii").strip()
     if not token or any(not 33 <= ord(c) <= 126 for c in token):
         raise ValueError("invalid credential format")
     return token
 
 def download(name, token):
+    if name not in {entry[0] for entry in MODES.values()}:
+        raise ValueError("unapproved download endpoint")
     req = urllib.request.Request(
         "https://radioid.net/data/download/" + name,
         headers={"X-API-Token": token, "Accept": "text/csv"},
@@ -94,7 +99,7 @@ def publish(path, data, count, owner=0):
         previous = path.read_bytes()
         if previous == data:
             return False
-        previous_count = len(previous.splitlines()) - int(path.suffix == ".csv")
+        previous_count = previous.count(b"\n") - int(path.suffix == ".csv")
         if count * 2 < previous_count:
             raise ValueError("large directory shrink; manual review required")
     fd, name = tempfile.mkstemp(prefix=".refresh-", dir=path.parent)

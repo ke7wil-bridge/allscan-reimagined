@@ -33,3 +33,14 @@ Rollback: disable the timer, preserve the private snapshots for evidence,
 remove the dedicated files from the active path, and restore the prior
 collector if necessary. Do not enable on a production node before
 qualification and owner approval.
+
+For layered ASR, the host DMR activity publisher runs as root and can read
+the host snapshots; the container status collector does not automatically
+see them. The optional compose.radioid.yml override exposes only the
+normalized directory read-only (never the token). Include it with the
+existing deployment's exact Compose files/options during an explicitly
+approved maintenance window; do not recreate an existing container merely
+to test it. Verify the correct service name, mounted directory, effective
+collector UID/readability and snapshot replacement visibility first. Native
+ASR does not require the override. A container-specific installed test is
+still required before deployment.
