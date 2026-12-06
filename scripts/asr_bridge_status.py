@@ -115,6 +115,7 @@ UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:-]+\.service$")
 RADIO_ID_PATH = Path("/var/lib/mmdvm/DMRIds.dat")
 NXDN_ID_PATH = Path("/etc/netoholics/nxdn/NXDN.csv")
 P25_ID_PATH = Path("/etc/netoholics/p25-reflector/DMRIds.dat")
+RADIOID_REFRESH_ROOT = Path("/var/lib/asr/radioid")
 RADIO_ID_MAX_BYTES = 64 * 1024 * 1024
 _radio_id_cache: dict[tuple, str] = {}
 _CALLSIGN_RE = re.compile(r"(?=[A-Z0-9/]*[A-Z])[A-Z0-9]{1,4}[0-9][A-Z]{1,7}(?:/[A-Z0-9]{1,8})?")
@@ -134,7 +135,17 @@ def digital_radio_id_callsign(mode: str, radio_id: str, path: Path | None = None
     source_id = int(radio_id)
     if not 0 < source_id <= (65535 if mode == "nxdn" else 16777215):
         return ""
-    path = path or paths[mode]
+    if path is None:
+        path = paths[mode]
+        if mode in ("dmr", "nxdn"):
+            refreshed = RADIOID_REFRESH_ROOT / ("DMRIds.dat" if mode == "dmr" else "NXDN.csv")
+            try:
+                refreshed.lstat()
+                path = refreshed
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return ""
     try:
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
