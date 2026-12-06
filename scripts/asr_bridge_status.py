@@ -542,7 +542,10 @@ def apply_activity_line(
         caller = clean_caller(source.group(caller_group), 20 if mode == "ysf" else 120)
         caller = resolve_digital_identity(mode, caller)
 
-        local_relay = mode == "ysf" and caller.upper() in local_identities
+        # The node callsign is bridge loopback only while this bridge is
+        # transmitting; otherwise it is the owner's own radio and a real talker.
+        local_relay = (mode == "ysf" and caller.upper() in local_identities
+                       and state.get("role") == "relay")
         state.update({
             "observed": True,
             "role": "relay" if local_relay else "source",
@@ -625,7 +628,8 @@ def apply_activity_line(
         state.update({"observed": True, "activity_epoch": epoch, "last_event_epoch": epoch})
 
 
-def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: str = "") -> None:
+def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: str = "",
+                       bridge_identity: str = "") -> None:
     """Track M17 network-origin events separately from outgoing USRP relay."""
     text = line.rstrip("\r\n")
     start = M17_START_RE.fullmatch(text)
@@ -665,7 +669,9 @@ def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: 
                        and abs(int(u.get("LastHeardTime", 0)) - event_epoch) <= 2
                        and re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]{1,3})?",
                                         str(u.get("Source", "")).strip().upper().replace(" ", "-"))]
-            if len(set(matches)) == 1 and not matches[0].startswith(bridge_call + "-") and matches[0] != bridge_call:
+            is_bridge = (matches[0] == bridge_identity if bridge_identity else
+                         bool(bridge_call) and (matches[0] == bridge_call or matches[0].startswith(bridge_call + "-")))
+            if len(set(matches)) == 1 and not is_bridge:
                 identity = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", matches[0])
         except (OSError, ValueError, TypeError):
             pass
@@ -702,7 +708,7 @@ def apply_m17_journal(state: dict[str, Any], line: str, now: int, bridge_call: s
             return  # The bridge relaying AllStar audio into the reflector (#134).
         caller = opened.group(3).strip().upper().replace(" ", "-")
         caller = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", caller)
-        if bridge_call and (caller == bridge_call or caller.startswith(bridge_call + "-")):
+        if not bridge_identity and bridge_call and (caller == bridge_call or caller.startswith(bridge_call + "-")):
             return  # Reflector bridge loopback is not a remote M17 station.
         if not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]{1,3})?", caller):
             return
@@ -1688,7 +1694,8 @@ def standard_live_payload(
     for tagged in m17_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
         if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
-            apply_m17_activity(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call)
+            apply_m17_activity(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call,
+                               m17_bridge_identity(visible[bridge_id]))
     for tagged in m17_journal_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
         if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
@@ -1709,7 +1716,7 @@ def standard_live_payload(
                 previous.get("client_events") if isinstance(previous.get("client_events"), list) else []
             )
         state = states.setdefault(bridge_id, initial_activity_state())
-        if str(bridge.get("mode", "")).lower() == "m17" and local_call:
+        if str(bridge.get("mode", "")).lower() == "m17" and local_call and not m17_bridge_identity(bridge):
             def is_bridge_identity(value: object) -> bool:
                 identity = str(value or "").upper().replace(" ", "-")
                 return identity == local_call or identity.startswith(local_call + "-")
