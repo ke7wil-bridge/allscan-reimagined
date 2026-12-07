@@ -113,6 +113,9 @@ export type LiveConnectionRow = {
 export type TalkerFeedEntry = {
   node: string
   networkNode?: string
+  identityAuthority?: string
+  originNode?: string
+  originBridge?: string
   info: string
   description: string
   location: string
@@ -593,14 +596,31 @@ type FeedNode = {
   event_epoch?: number
 }
 
+type WireTalker = {
+  node?: string
+  network_node?: string
+  identity_provenance?: string
+  identity_authority?: string
+  callsign?: string
+  origin_node?: string
+  origin_bridge?: string
+  info?: string
+  description?: string
+  location?: string
+  source?: string
+  duration?: string | number
+  event_epoch?: number
+  started_epoch?: number
+}
+
 type FeedPayload = Record<
   string,
   {
     node: string
     info: string
     remote_nodes: FeedNode[]
-    current_talker?: { node?: string; network_node?: string; identity_provenance?: string; identity_authority?: string; callsign?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; started_epoch?: number } | null
-    last_talkers?: Array<{ node?: string; network_node?: string; identity_provenance?: string; identity_authority?: string; callsign?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; event_epoch?: number; started_epoch?: number }>
+    current_talker?: WireTalker | null
+    last_talkers?: WireTalker[]
   }
 >
 
@@ -731,9 +751,11 @@ function htmlToText(html: string) {
     .trim()
 }
 
-// serverVerifiedEchoLink: the ASR talker payload already verified this
-// EchoLink callsign (source EchoLink, identity_provenance echolink_label) and
-// stores it bare, without the "CALL [EchoLink N]" suffix (#308).
+const TALKER_DIRECTION_MARKERS = new Set(['OUTBOUND', 'INBOUND', 'UNKNOWN', 'RELAY'])
+const isTalkerDirectionMarker = (value: string) => TALKER_DIRECTION_MARKERS.has(value.toUpperCase())
+
+// serverVerifiedEchoLink accepts only a callsign already verified by ASR,
+// either by legacy label provenance or the explicit session authority.
 export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLink = false) {
   const doc = parser.parseFromString(html, 'text/html')
   const raw = (doc.body.textContent || '')
@@ -748,9 +770,8 @@ export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLi
   if (echoNumber && Number(echoNumber[1]) > 0) {
     const number = String(Number(echoNumber[1]))
     const label = identity.match(/^([A-Z0-9*][A-Z0-9*/-]{1,10})\s+\[EchoLink (\d+)\]$/i)
-    const directionMarker = (value: string) => ['OUTBOUND', 'INBOUND', 'UNKNOWN', 'RELAY'].includes(value.toUpperCase())
-    const verified = label && label[2] === number && /[A-Z*]/i.test(label[1]) && !directionMarker(label[1])
-    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,11}$/i.test(identity) && /[A-Z*]/i.test(identity) && !directionMarker(identity)
+    const verified = label && label[2] === number && /[A-Z*]/i.test(label[1]) && !isTalkerDirectionMarker(label[1])
+    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,11}$/i.test(identity) && /[A-Z*]/i.test(identity) && !isTalkerDirectionMarker(identity)
     return { callsign: verified ? label[1].toUpperCase() : bare ? identity.toUpperCase() : 'Unknown EchoLink', description: 'EchoLink ' + number, location: '', sourceOverride: 'EchoLink' }
   }
   const parsedCallsign = identity.match(/^[A-Z0-9]{3,10}(?:\/[A-Z0-9]{1,6})?(?=\s|$)/i)?.[0] || ''
@@ -760,6 +781,52 @@ export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLi
   const description = identity.replace(/^[A-Z0-9]{3,10}(?:\/[A-Z0-9]{1,6})?(?=\s|$)\s*/i, '').trim().replace(/^\/\s*/, '')
   const location = chunks.join(' ').trim().replace(/^\/\s*/, '')
   return { callsign, description, location, sourceOverride: iaxClient ? 'VoIP App' : '' }
+}
+
+// Resolve the wire identity once, before the UI combines transport and bridge
+// activity. Authority is explicit even when the session has no verified call.
+export function projectWireTalker(entry: WireTalker, historical = false): TalkerFeedEntry {
+  const node = String(entry.node || '')
+  const sessionAuthority = entry.source === 'EchoLink' && entry.identity_authority === 'asr_echolink_session_v1'
+  const m17Ingress = entry.source === 'M17' && entry.identity_authority === 'asr_m17_ingress_v1'
+  const m17External = entry.source === 'M17' && entry.identity_authority === 'asr_m17_external_v1'
+    && node === '53430' && entry.origin_node === '641890' && entry.origin_bridge === '1005'
+  const m17Authority = m17Ingress || m17External
+  const echoLinkVerified = entry.source === 'EchoLink' && (sessionAuthority
+    ? ['asr_echolink_session', 'asr_echolink_session_final'].includes(entry.identity_provenance || '')
+    : entry.identity_provenance === 'echolink_label')
+  const parts = talkerInfoParts(sessionAuthority
+    ? (echoLinkVerified ? String(entry.callsign || '') : '')
+    : String(entry.info || entry.node || ''), node, echoLinkVerified)
+  const m17Callsign = String(entry.callsign || '').trim().toUpperCase()
+  return {
+    node,
+    networkNode: String(entry.network_node || '').trim() || undefined,
+    identityAuthority: sessionAuthority || m17Authority ? entry.identity_authority : undefined,
+    originNode: m17External ? entry.origin_node : undefined,
+    originBridge: m17External ? entry.origin_bridge : undefined,
+    info: m17Authority
+      ? (/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(m17Callsign) ? m17Callsign : 'Unknown M17')
+      : parts.callsign,
+    description: String(entry.description || '').trim() || (m17Authority ? 'M17 Bridge' : parts.description),
+    location: String(entry.location || '').trim() || (m17Authority ? '' : parts.location),
+    source: m17Authority ? 'M17' : parts.sourceOverride || String(entry.source || 'AllStar'),
+    duration: String(entry.duration ?? ''),
+    eventEpoch: historical ? Math.max(0, Number(entry.event_epoch || 0)) : 0,
+    startedEpoch: Math.max(0, Number(entry.started_epoch || 0)),
+  }
+}
+
+export function hasNativeTalkerAuthority(entry: TalkerFeedEntry) {
+  return entry.identityAuthority === 'asr_echolink_session_v1'
+    || entry.identityAuthority === 'asr_m17_ingress_v1'
+    || entry.identityAuthority === 'asr_m17_external_v1'
+}
+
+export function talkerDisplayNode(entry: TalkerFeedEntry) {
+  return entry.originNode && entry.originBridge
+    ? entry.originNode + '/' + entry.originBridge
+    : entry.networkNode || entry.node
 }
 
 function htmlToMessageText(html: string) {
@@ -936,33 +1003,12 @@ function buildSnapshot(
       startedEpoch: Math.max(0, Number(sourceRow?.keyed_started_epoch || 0)),
     }
   }
-  const payloadTalkerEntry = (entry: NonNullable<typeof serverCurrent>, historical = false): TalkerFeedEntry => {
-    const node = String(entry.node || '')
-    const sessionAuthority = entry.source === 'EchoLink' && entry.identity_authority === 'asr_echolink_session_v1'
-    const echoLinkVerified = entry.source === 'EchoLink' && (sessionAuthority
-      ? ['asr_echolink_session', 'asr_echolink_session_final'].includes(entry.identity_provenance || '')
-      : entry.identity_provenance === 'echolink_label')
-    const parts = talkerInfoParts(sessionAuthority
-      ? (echoLinkVerified ? String(entry.callsign || '') : '')
-      : String(entry.info || entry.node || ''), node, echoLinkVerified)
-    return {
-    node,
-    networkNode: String(entry.network_node || '').trim() || undefined,
-    info: parts.callsign,
-    description: String(entry.description || '').trim() || parts.description,
-    location: String(entry.location || '').trim() || parts.location,
-    source: parts.sourceOverride || String(entry.source || 'AllStar'),
-    duration: String(entry.duration ?? ''),
-    eventEpoch: historical ? Math.max(0, Number((entry as { event_epoch?: number }).event_epoch || 0)) : 0,
-    startedEpoch: Math.max(0, Number(entry.started_epoch || 0)),
-    }
-  }
   const fallbackCurrent = talkerRows.find((row) => row.state === 'talking' || row.state === 'both') || null
-  const currentTalker = serverCurrent?.node ? payloadTalkerEntry(serverCurrent) : (fallbackCurrent ? rowTalkerEntry(fallbackCurrent) : null)
+  const currentTalker = serverCurrent?.node ? projectWireTalker(serverCurrent) : (fallbackCurrent ? rowTalkerEntry(fallbackCurrent) : null)
   const recentTalkers = serverHistory.length
     // Up to 12 server events: the Talkers panel filters relay echoes and
     // merges bridge events before showing the newest five (#168).
-    ? serverHistory.filter((entry) => entry?.node).map((entry) => payloadTalkerEntry(entry, true)).slice(0, 12)
+    ? serverHistory.filter((entry) => entry?.node).map((entry) => projectWireTalker(entry, true)).slice(0, 12)
     : talkerRows
       .filter((row) => row.received && row.received !== 'Never' && row.received !== 'N/A')
       .map(rowTalkerEntry)
@@ -1650,13 +1696,24 @@ function bridgeTalkerEntry(
 // (e.g. KN4EWT / ZELLO) and from live bridge activity (e.g. Kn4ewt / Zello).
 // Compare identity and source case-insensitively so it shows once (#308).
 export function sameTalkerTransmission(left: TalkerFeedEntry, right: TalkerFeedEntry) {
+  // For native-owned M17 events, correlate the actual ingress interval,
+  // not a guessed callsign or a three-second time bucket. Preserve re-keys.
+  if ((hasNativeTalkerAuthority(left) && left.source === 'M17')
+      || (hasNativeTalkerAuthority(right) && right.source === 'M17')) {
+    return left.source === 'M17' && right.source === 'M17'
+      && left.node === right.node && left.startedEpoch > 0
+      && left.startedEpoch === right.startedEpoch
+  }
   return String(left.info || '').trim().toUpperCase() === String(right.info || '').trim().toUpperCase()
     && String(left.source || '').trim().toUpperCase() === String(right.source || '').trim().toUpperCase()
     && Math.abs(left.eventEpoch - right.eventEpoch) <= 3
 }
 
 export function uniqueTalkerHistory(active: TalkerFeedEntry | null, history: TalkerFeedEntry[]) {
-  return history.filter((entry, index, entries) => {
+  const authoritative = history.filter(hasNativeTalkerAuthority)
+  const resolved = history.filter((entry) => hasNativeTalkerAuthority(entry)
+    || !authoritative.some((candidate) => sameTalkerTransmission(candidate, entry)))
+  return resolved.filter((entry, index, entries) => {
     if (active && sameTalkerTransmission(active, entry)) return false
     return entries.findIndex((candidate) => sameTalkerTransmission(candidate, entry)) === index
   })
@@ -1666,6 +1723,7 @@ export function uniqueTalkerHistory(active: TalkerFeedEntry | null, history: Tal
 export function selectCurrentTalker(allstar: TalkerFeedEntry | null, digital: TalkerFeedEntry | null) {
   if (!digital) return allstar
   if (!allstar) return digital
+  if (hasNativeTalkerAuthority(allstar)) return allstar
   const source = String(allstar.source || '').trim().toUpperCase()
   // The bridge feed contains only Source/TX, never outgoing relay rows.
   // Do not let a transport-side sample displace a verified digital caller.
