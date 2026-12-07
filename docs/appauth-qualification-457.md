@@ -30,3 +30,11 @@ AppAuth is the upstream AllStarLink application-authentication transition, **not
 - Offline tests and a passing release gate do **not** prove a real AppAuth login, audio path or upstream compatibility.
 
 **Release decision:** keep PR #463 in draft until live evidence and review are complete. No production changes are authorized by this checklist.
+
+## December 7 read-only ASL3 node audit
+
+A read-only guest-agent inspection of the **existing, running** `josh-asl3-dev-1` VM found `asl3 3.18.2-2.deb12` and `asl3-asterisk-config 2:22.10.1+asl3-3.10.9-1.deb12`. Its installed `[allstar-public]` context has AppAuth validation, `OHYES` rejection and returned callsign comparison, but extracts `CALLSIGN` via `${CUT(CALLERID(name),/,2)}` **without** `${TOUPPER(...)}`.
+
+[ASL002 § Node-Side Usage](https://github.com/AllStarLink/Standards/blob/main/ASL002-App_Authentication.md#node-side-usage) calls for uppercasing the supplied callsign before comparing it with the uppercase result. This is a **configuration/spec mismatch** that could reject a lowercase caller ID; it does not establish a live failure. No credentials were used, no outbound login attempted, and neither VM nor production configuration was modified.
+
+Run the non-destructive audit as `python3 scripts/asr-appauth-dialplan-audit.py /etc/asterisk/extensions.conf` where the file is accessible. It prints only PASS/REVIEW field names, never secrets. Resolve the upstream configuration discrepancy using an approved update or separately authorized test-VM configuration; do not edit a production dialplan under this PR. Follow with genuine AppAuth client acceptance when an updated client and authorized tester are available.
