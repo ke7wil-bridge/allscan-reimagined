@@ -50,6 +50,14 @@ try {
     await button.click()
     await page.waitForFunction(()=>document.querySelector('.allscan-row-disconnect')?.disabled===false)
     assert.deepEqual(drops,[target,'IAX2/K1ABC-1'])
+    // AppAuth-adjacent boundary: never drop a channel with a trailing newline.
+    // JavaScript $ can otherwise match before the final line terminator.
+    clients=[{label:'K1ABC (Web Transceiver)',channel:target+'\n'}]
+    await button.click()
+    await dialog.waitFor()
+    assert.match(await dialog.locator('.allscan-drop-client-status').innerText(),/nothing was disconnected/)
+    assert.equal(drops.length,2)
+    await dialog.getByRole('button',{name:'Close',exact:true}).click()
     for(const list of [[other],[],[{label:'K1ABC',channel:'IAX2/K1ABC-1'},{label:'K1ABC (Web Transceiver)',channel:target}],[{label:'K1ABC',channel:'SIP/K1ABC-1'}]]){
       clients=list
       await button.click()
