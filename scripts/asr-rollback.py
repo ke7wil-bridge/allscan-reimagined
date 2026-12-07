@@ -1288,9 +1288,16 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 stable_protected_config_helper,
             )
             os.chmod(stable_protected_config_helper, 0o700)
-        stable_isolation_helper = old_master / "scripts/asr-install-preflight.py"
-        if not stable_isolation_helper.is_file() or "--isolated-api-reconcile" not in stable_isolation_helper.read_text():
-            stable_isolation_helper = None
+        stable_isolation_helper: Path | None = None
+        installed_isolation_helper = old_master / "scripts/asr-install-preflight.py"
+        if installed_isolation_helper.is_file() and "--isolated-api-reconcile" in installed_isolation_helper.read_text():
+            isolation_fd, isolation_name = tempfile.mkstemp(
+                prefix="asr-rollback-isolation-", dir=str(LOCK_PATH.parent)
+            )
+            os.close(isolation_fd)
+            stable_isolation_helper = Path(isolation_name)
+            shutil.copy2(installed_isolation_helper, stable_isolation_helper)
+            os.chmod(stable_isolation_helper, 0o700)
         version = str(manifest["pre_update_version"])
         safe_version = version.replace("/", "_")
         release_target = RELEASE_ROOT / f"{safe_version}.rollback-{backup_id}"
@@ -1562,6 +1569,8 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
             stable_reapply.unlink(missing_ok=True)
             if stable_protected_config_helper is not None:
                 stable_protected_config_helper.unlink(missing_ok=True)
+            if stable_isolation_helper is not None:
+                stable_isolation_helper.unlink(missing_ok=True)
             if reapply_units_to_restore:
                 subprocess.run(
                     ["systemctl", "start", *reapply_units_to_restore],
@@ -1620,6 +1629,10 @@ def self_test() -> None:
         assert rollback_environment["ASR_INSTALL_LOCK_HELD"] == "1"
         assert rollback_environment["ASR_PROTECTED_CONFIG_HELPER"] == str(stable_helper)
         assert "ASR_PROTECTED_CONFIG_HELPER" not in rollback_reapply_environment()
+        stable_isolation = root / "stable-isolation-helper.py"
+        assert rollback_reapply_environment(stable_helper, stable_isolation)["ASR_ISOLATION_HELPER"] == str(stable_isolation)
+        assert "ASR_ISOLATION_HELPER" not in rollback_reapply_environment()
+
         failure_message = rollback_failure_message(
             RollbackError("missing\nprotected-config helper")
         )

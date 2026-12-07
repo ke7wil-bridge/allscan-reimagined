@@ -257,4 +257,9 @@ with tempfile.TemporaryDirectory() as directory:
         (folder/('projection-'+h_new+'.php')).write_bytes(b'<?php // tampered')
         rejects(lambda:module.reconcile_projections(native,pairs,registry))
         assert contents(h_old)
+# The installer rollback must use the verified new payload when an older
+# reapply manager cannot reconcile the isolated projection itself.
+rollback_body = installer[installer.index('rollback_on_error()'):installer.index("trap 'rollback_on_error")]
+assert 'scripts/asr-install-preflight.py" --isolated-api-reconcile' in rollback_body
+assert rollback_body.index('bash "$CURRENT_LINK_PREVIOUS/scripts/asr-reapply.sh"') < rollback_body.index('scripts/asr-install-preflight.py" --isolated-api-reconcile')
 print('ASRPlus reviewed projection update, interruption, rollback and drift fixtures: PASS')

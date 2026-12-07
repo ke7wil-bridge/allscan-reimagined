@@ -505,6 +505,14 @@ rollback_on_error() {
         echo "WARNING: The previous ASR persistence wiring could not be fully reapplied." >&2
         printf '%s\n' "$prior_reapply_output" >&2
       fi
+      # The previous release may predate the projection coordinator.
+      # Reconcile against its actually restored native API using the new,
+      # already verified payload before reporting successful recovery.
+      if [ "$ASR_WEB_DIR" = /var/www/html/asr ] \
+        && ! python3 "$PAYLOAD_DIR/scripts/asr-install-preflight.py" --isolated-api-reconcile; then
+        prior_reapply_healthy=0
+        echo "WARNING: ASRPlus reviewed projection recovery requires administrator attention." >&2
+      fi
       if [ -f "$BACKUP_DIR/asr-webroot.tar.gz" ] \
         && ! python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" restore-webroot-links \
           "$BACKUP_DIR/asr-webroot.tar.gz" "$ASR_WEB_DIR" >/dev/null; then
