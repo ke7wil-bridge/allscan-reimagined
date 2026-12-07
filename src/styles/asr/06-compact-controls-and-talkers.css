@@ -113,21 +113,19 @@ html[data-asr-theme] .allscan-favorite-drag-ghost > td.allscan-fav-cell-source {
 /* Talker cards: authoritative dashboard-native mini bridge modules. */
 .allscan-talker-card:nth-child(6) { --lcars-talker-edge: var(--lcars-blue); --lcars-talker-card-color: var(--lcars-blue); }
 .allscan-talker-cards {
-  display:grid; width:min(980px,calc(100vw - 40px));
+  display:grid;
   grid-template-columns:repeat(6,minmax(0,1fr)); gap:7px; margin:0 auto;
 }
 .allscan-talker-card {
   min-height:102px; padding:8px 9px 7px; border:1px solid var(--theme-border);
   border-radius:8px; background:var(--theme-panel-solid); color:var(--theme-text); font-size:12px; line-height:1.2; text-align:left; box-shadow:none;
 }
-.allscan-talker-card-title { margin-bottom:5px; font:inherit; font-weight:800; line-height:1.1; }
-.allscan-talker-callsign { min-height:17px; color:var(--theme-bridge-text,var(--theme-text)); font:inherit; font-size:16px; font-weight:800; line-height:1.1; }
-.allscan-talker-source { margin-top:2px; color:var(--theme-bridge-text,var(--theme-text)); font:inherit; font-weight:700; }
-.allscan-talker-location { margin-top:2px; color:var(--theme-text); font:inherit; font-weight:600; opacity:.92; }
-.allscan-talker-duration { display:flex; justify-content:flex-start; gap:4px; padding-top:6px; color:var(--theme-text); font:inherit; font-weight:700; text-align:left; opacity:.94; }
-.allscan-talker-duration strong { color:var(--theme-bridge-text,var(--theme-text)); font-weight:800; font-variant-numeric:tabular-nums; }
-.allscan-talker-card.is-current { border-color:var(--theme-border-strong,var(--theme-border)); box-shadow:inset 3px 0 0 var(--theme-accent); }
-.allscan-talker-card.is-current .allscan-talker-callsign { color:var(--theme-accent); }
+.allscan-talker-card-title { font:inherit; }
+.allscan-talker-callsign { color:var(--theme-bridge-text,var(--theme-text)); font:inherit; }
+.allscan-talker-source { color:var(--theme-bridge-text,var(--theme-text)); font:inherit; }
+.allscan-talker-location { font:inherit; }
+.allscan-talker-duration { display:flex; justify-content:flex-start; gap:4px; color:var(--theme-text); font:inherit; text-align:left; }
+.allscan-talker-duration strong { color:var(--theme-bridge-text,var(--theme-text)); font-variant-numeric:tabular-nums; }
 .allscan-talker-card.is-empty .allscan-talker-source { color:var(--theme-text); font-weight:600; opacity:.9; }
 html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-card { background:#050505; border-color:#555; color:#f2f2f2; }
 html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-card-title,
@@ -137,7 +135,6 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-duration,
 html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-duration strong { color:#f2f2f2; opacity:1; }
 html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-location { color:#e0e0e0; opacity:1; }
 html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-card.is-empty .allscan-talker-source { color:#ededed; opacity:1; }
-html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-card.is-current .allscan-talker-callsign { color:var(--theme-accent); }
 @media (max-width: 780px) {
   .allscan-talker-cards {
     grid-template-columns: repeat(3, minmax(0, 1fr));
