@@ -17,7 +17,7 @@ up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
 
 
-def package(version="1.0.0-beta.8", unsafe=False):
+def package(version="1.0.0-beta.8", unsafe=False, notes=None):
     output = io.BytesIO()
     root = "allscan-reimagined-" + version
     with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as compressed, \
@@ -32,6 +32,10 @@ def package(version="1.0.0-beta.8", unsafe=False):
             info = tarfile.TarInfo(root + "/" + name)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+        if notes is not None:
+            info = tarfile.TarInfo(root + "/release-notes/v" + version + ".md")
+            info.size = len(notes)
+            archive.addfile(info, io.BytesIO(notes))
         if unsafe:
             info = tarfile.TarInfo(root + "/bad")
             info.type = tarfile.SYMTYPE
@@ -184,6 +188,20 @@ def self_test():
         fails(lambda: up.archive_valid(archive, version))
         archive.write_bytes(package())
         assert hashlib.sha256(archive.read_bytes()).hexdigest() != "0" * 64
+
+        # #480: the notes are the exact UTF-8 member of the verified archive.
+        markdown = "# Offered beta\n\n## Changes — General Improvements\n- Complete change\n\n## Upgrade Notes\n- Preserve backups\n"
+        payload = package(notes=markdown.encode())
+        archive.write_bytes(payload)
+        offer = {"version": version, "sha256": hashlib.sha256(payload).hexdigest()}
+        assert up.verified_release_notes(archive, offer) == dict(offer, markdown=markdown)
+        fails(lambda: up.verified_release_notes(archive, dict(offer, sha256="0" * 64)))
+        fails(lambda: up.verified_release_notes(archive, dict(offer, version="1.0.0-beta.99")))
+        for candidate in (package(), package(notes=b"\xff"), package(notes=b"x" * 65537),
+                          package(notes=b" "), package(notes=b"a\x00b"),
+                          package(notes=markdown.encode(), unsafe=True)):
+            archive.write_bytes(candidate)
+            fails(lambda: up.verified_release_notes(archive, dict(offer, sha256=hashlib.sha256(candidate).hexdigest())))
 
         # Preflight verifies configuration, space, backend compatibility,
         # backup storage, and service readiness without changing the host.

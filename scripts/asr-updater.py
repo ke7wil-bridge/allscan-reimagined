@@ -417,6 +417,42 @@ def archive_valid(path: Path, version: str) -> None:
 
 
 
+def verified_release_notes(package: Path, release: dict) -> dict:
+    """Return the exact archive's notes, never a mutable tag/body or installed notes.
+
+    The caller must obtain the offer from release_for_update and supply a
+    private temporary archive. No member is extracted to the filesystem.
+    """
+    version, digest = release.get("version"), release.get("sha256")
+    if (not isinstance(version, str) or not VERSION_RE.fullmatch(version)
+            or not isinstance(digest, str) or not SHA_RE.fullmatch(digest)):
+        raise UpdateError("Invalid release notes offer")
+    try:
+        if package.stat().st_size > MAX_ARCHIVE:
+            raise UpdateError("Release exceeds size limit")
+        hasher = hashlib.sha256()
+        with package.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                hasher.update(block)
+        if hasher.hexdigest() != digest:
+            raise UpdateError("Release notes package checksum mismatch")
+        archive_valid(package, version)
+        name = f"allscan-reimagined-{version}/release-notes/v{version}.md"
+        with tarfile.open(package, "r:gz") as archive:
+            member = archive.getmember(name)
+            if not member.isfile() or not 0 < member.size <= 65536:
+                raise UpdateError("Release notes exceed size limit or are missing")
+            source = archive.extractfile(member)
+            if source is None:
+                raise UpdateError("Release notes unavailable")
+            notes = source.read(65537).decode("utf-8")
+        if not notes.strip() or "\x00" in notes:
+            raise UpdateError("Invalid release notes")
+        return {"version": version, "sha256": digest, "markdown": notes}
+    except (OSError, KeyError, UnicodeError, tarfile.TarError, ValueError) as exc:
+        raise UpdateError("Release notes unavailable for the verified package") from exc
+
+
 def stage_release(package: Path, destination: Path, version: str) -> Path:
     """Extract only regular files and directories with fixed safe permissions."""
     archive_valid(package, version)
