@@ -130,6 +130,10 @@ $asrTalkerHistory = loadTalkerHistory($talkerHistoryPath);
 $bridgeTalkerEvidence = asrBridgeTalkerEvidence();
 $enrichedTalkerHistory = asrEnrichAllStarTalkers($asrTalkerHistory, $astdb);
 $enrichedTalkerHistory = asrEnrichBridgeTalkers($enrichedTalkerHistory, [], '/var/lib/asterisk/astdb.txt', $bridgeTalkerEvidence);
+if(asrEchoLinkSessionAuthorityEnabled()) {
+	$initialSessionState = asrEchoLinkSessionState(['current'=>null,'history'=>$enrichedTalkerHistory,'history_changed'=>false], asrEchoLinkSessionFeed(), $node, time());
+	$enrichedTalkerHistory = $initialSessionState['history'];
+}
 if($enrichedTalkerHistory !== $asrTalkerHistory) {
 	$asrTalkerHistory = $enrichedTalkerHistory;
 	writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
@@ -212,6 +216,8 @@ while(!empty($fp[$node])) {
 	// History is transmission-event history, not unique-station history.
 	// If the same node keys three separate times, keep all three events.
 	$talkerState = asrAdvanceTalkerState($asrCurrentTalker, $nextCurrentTalker, $asrTalkerHistory);
+	if(asrEchoLinkSessionAuthorityEnabled())
+		$talkerState = asrEchoLinkSessionState($talkerState, asrEchoLinkSessionFeed(), $node, time());
 	$asrCurrentTalker = $talkerState['current'];
 	$asrTalkerHistory = $talkerState['history'];
 	if($talkerState['history_changed']) writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);

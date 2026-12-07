@@ -154,8 +154,75 @@ function asrEchoLinkSessionTalker($row, $feed, $localNode, $current, $now) {
     $row['info'] = $call !== '' ? $call : 'Unknown EchoLink';
     $row['callsign'] = $call;
     $row['identity_provenance'] = $call !== '' ? 'asr_echolink_session' : 'echolink_transport';
+    $row['identity_authority'] = 'asr_echolink_session_v1';
     $row['network_node'] = asrEchoLinkNodeNumber($row['node']);
     $row['description'] = 'EchoLink ' . $row['network_node'];
     $row['location'] = '';
     return $row;
+}
+
+
+// Only root-owned non-writable regular files in a trusted directory may
+// activate or supply session authority. The producer is deliberately opt-in
+// until installed-service and latency qualification is complete.
+function asrEchoLinkTrustedMetadata($stat, $directory = false) {
+    return is_array($stat) && ($stat['uid'] ?? -1) === 0
+        && (($stat['mode'] ?? 0) & 0170000) === ($directory ? 0040000 : 0100000)
+        && (($stat['mode'] ?? 0) & 0022) === 0;
+}
+
+function asrEchoLinkTrustedRead($path, $limit) {
+    clearstatcache(true, $path);
+    $parent = dirname($path);
+    if(!asrEchoLinkTrustedMetadata(@lstat($parent), true)) return null;
+    $before = @lstat($path);
+    if(!asrEchoLinkTrustedMetadata($before) || $before['size'] > $limit) return null;
+    $handle = @fopen($path, 'rb');
+    if($handle === false) return null;
+    $opened = @fstat($handle);
+    if(!asrEchoLinkTrustedMetadata($opened) || $opened['dev'] !== $before['dev']
+        || $opened['ino'] !== $before['ino'] || $opened['size'] > $limit) {
+        fclose($handle); return null;
+    }
+    $raw = stream_get_contents($handle, $limit + 1);
+    fclose($handle);
+    return is_string($raw) && strlen($raw) <= $limit ? $raw : null;
+}
+
+function asrEchoLinkSessionAuthorityEnabled() {
+    return asrEchoLinkTrustedRead('/etc/allscan-reimagined/echolink-session-authority-enabled', 16) === "1\n";
+}
+
+function asrEchoLinkSessionFeed() {
+    static $second = null, $feed = [];
+    $now = time();
+    if($second === $now) return $feed;
+    $second = $now;
+    $raw = asrEchoLinkTrustedRead('/run/asr-echolink-identity/sessions.json', 2097152);
+    $decoded = is_string($raw) ? json_decode($raw, true) : null;
+    return $feed = is_array($decoded) ? $decoded : [];
+}
+
+// Resolve after state advancement so the stable original TX start, not the
+// polling time, is used. Closed events are frozen only after exact interval
+// corroboration; an unresolved event may be repaired by late evidence.
+function asrEchoLinkSessionState($state, $feed, $localNode, $now) {
+    $history = $state['history'];
+    $state['current'] = asrEchoLinkSessionTalker($state['current'], $feed, $localNode, true, $now);
+    foreach($history as $index => $row) {
+        if(!is_array($row) || strcasecmp((string)($row['source'] ?? ''), 'EchoLink') !== 0) continue;
+        if(($row['identity_provenance'] ?? '') === 'asr_echolink_session_final'
+            && ($row['callsign'] ?? '') === ($row['info'] ?? '')
+            && is_string($row['info'] ?? null) && preg_match('/^[A-Z0-9*][A-Z0-9*\/-]{1,11}$/D', $row['info'])
+            && preg_match('/[A-Z]/D', $row['info'])
+            && !in_array($row['info'], ['OUTBOUND','INBOUND','UNKNOWN','RELAY'], true)) continue;
+        $resolved = asrEchoLinkSessionTalker($row, $feed, $localNode, false, $now);
+        if(($resolved['identity_provenance'] ?? '') === 'asr_echolink_session'
+            && $now - (int)($row['event_epoch'] ?? $now) >= 4)
+            $resolved['identity_provenance'] = 'asr_echolink_session_final';
+        $history[$index] = $resolved;
+    }
+    $state['history_changed'] = $state['history_changed'] || $history !== $state['history'];
+    $state['history'] = $history;
+    return $state;
 }

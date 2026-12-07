@@ -154,6 +154,13 @@ function asrEnrichAllStarTalker($row, $astdb) {
 	if($node === '' || in_array($node, ['1001', '1999'], true)) return $row;
 	$echoNumber = asrEchoLinkNodeNumber($node);
 	if($echoNumber !== '' && in_array(strtoupper(trim((string)($row['source'] ?? ''))), ['', 'ALLSTAR', 'ECHOLINK'], true)) {
+		// Final ASR session evidence is a completed event, not a directory label.
+		if(($row['identity_provenance'] ?? '') === 'asr_echolink_session_final'
+			&& ($row['callsign'] ?? '') === ($row['info'] ?? '')
+			&& is_string($row['info'] ?? null)
+			&& preg_match('/^[A-Z0-9*][A-Z0-9*\/-]{1,11}$/D', $row['info'])
+			&& preg_match('/[A-Z]/D', $row['info'])
+			&& asrBridgeIdentityText($row['info']) !== '') return $row;
 		$info = trim(strip_tags((string)($row['info'] ?? '')));
 		$label = '';
 		if(preg_match('/^([A-Z0-9*][A-Z0-9*\/-]{1,10})\s+\[EchoLink ' . preg_quote($echoNumber, '/') . '\]$/iD', $info, $match)

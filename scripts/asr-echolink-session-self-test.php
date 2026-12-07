@@ -9,6 +9,7 @@ $feed=['schema'=>1,'authority'=>'asr_echolink_session','node'=>'674982','generat
 foreach([true,false] as $active) {
     $out=asrEchoLinkSessionTalker($row,$feed,'674982',$active,$now);
     checkSession($out['info']==='N0REAL' && $out['identity_provenance']==='asr_echolink_session','verified caller lost');
+    checkSession($out['identity_authority']==='asr_echolink_session_v1','missing authority contract');
     checkSession($out['started_epoch']===$row['started_epoch'] && $out['event_epoch']===$row['event_epoch'],'timing changed');
     foreach([[],array_replace($feed,['generated'=>$now-5]),array_replace($feed,['node'=>'123456']),array_replace($feed,['generated'=>$now+1])] as $bad)
         checkSession(asrEchoLinkSessionTalker($row,$bad,'674982',$active,$now)['info']==='Unknown EchoLink','untrusted feed accepted');
@@ -22,3 +23,26 @@ checkSession(asrEchoLinkSessionCall($bad,'674982',$row,false,$now)==='','ambiguo
 $allstar=['node'=>'63916','source'=>'AllStar','info'=>'NY7S'];
 checkSession(asrEchoLinkSessionTalker($allstar,$feed,'674982',true,$now)===$allstar,'non-EchoLink changed');
 echo "ASR EchoLink session resolver fixtures PASS\n";
+
+require_once dirname(__DIR__).'/compat/allscan-v1.02/astapi/asrTalkerIdentity.php';
+checkSession(asrEchoLinkTrustedMetadata(['uid'=>0,'mode'=>0100640]),'root-owned regular file rejected');
+checkSession(!asrEchoLinkTrustedMetadata(['uid'=>1000,'mode'=>0100640]),'untrusted owner accepted');
+checkSession(!asrEchoLinkTrustedMetadata(['uid'=>0,'mode'=>0100660]),'group writable file accepted');
+checkSession(!asrEchoLinkTrustedMetadata(['uid'=>0,'mode'=>0120777]),'symlink accepted');
+checkSession(asrEchoLinkTrustedMetadata(['uid'=>0,'mode'=>0040750],true),'trusted directory rejected');
+checkSession(!asrEchoLinkTrustedMetadata(['uid'=>0,'mode'=>0040770],true),'writable directory accepted');
+$current=asrAdvanceTalkerState(null,$row,[],$now-3);
+$state=asrEchoLinkSessionState($current,$feed,'674982',$now);
+checkSession($state['current']['info']==='N0REAL','state pipeline did not resolve current');
+$ended=asrAdvanceTalkerState($state['current'],null,[],$now);
+$state=asrEchoLinkSessionState($ended,$feed,'674982',$now);
+checkSession($state['history'][0]['info']==='N0REAL' && $state['history'][0]['identity_provenance']==='asr_echolink_session','early release not provisional');
+$later=array_replace($feed,['generated'=>$now+4]);
+$state=asrEchoLinkSessionState($state,$later,'674982',$now+4);
+checkSession($state['history'][0]['identity_provenance']==='asr_echolink_session_final','completed evidence not finalized');
+$state=asrEchoLinkSessionState($state,[],'674982',$now+100);
+checkSession($state['history'][0]['info']==='N0REAL','confirmed history lost on producer outage');
+checkSession(asrEnrichAllStarTalker($state['history'][0],[])===$state['history'][0],'restart directory enrichment erased session identity');
+$state=asrEchoLinkSessionState($ended,[],'674982',$now+5);
+checkSession($state['history'][0]['info']==='Unknown EchoLink','unconfirmed history retained identity');
+echo "Opt-in ASTAPI session state and trust metadata fixtures PASS\n";

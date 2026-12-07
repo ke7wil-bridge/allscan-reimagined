@@ -115,6 +115,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
             "info": str(row.get("info", ""))[:140],
             "source": str(row.get("source", ""))[:32],
             "identity_provenance": str(row.get("identity_provenance", ""))[:64],
+            "identity_authority": str(row.get("identity_authority", ""))[:64],
             "started_epoch": started,
             "description": str(row.get("description", ""))[:80],
             "location": str(row.get("location", ""))[:80],
