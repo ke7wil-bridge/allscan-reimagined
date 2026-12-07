@@ -59,4 +59,9 @@ assert "Content-Type: text/plain" in route
 assert "Content-Disposition: attachment" in route
 assert "$_GET['jobId']" in route
 
+release_route = sources[0][sources[0].index("if ($action === 'release-status')"):]
+release_route = release_route[:release_route.index("\nif (", 1)]
+assert release_route.index("asr_require_admin();") < release_route.index("asr_release_status_payload()")
+assert "Cache-Control: no-store" in release_route
+
 print("ASR updater API self-test: PASS")
