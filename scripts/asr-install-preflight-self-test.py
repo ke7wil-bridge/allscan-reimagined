@@ -125,6 +125,8 @@ if not (root / 'bootstrap.sh').is_file():
     root = root.parent
 bootstrap = (root / 'bootstrap.sh').read_text()
 installer = (root / 'install.sh').read_text()
+assert 'Installation resource preflight failed; free disk space/inodes and retry' not in installer
+assert 'Installation preflight failed; correct the reported errors and retry' in installer
 selection = '${ASR_STAGE_DIR:-${TMPDIR:-/var/tmp}}'
 assert selection in bootstrap and selection in installer
 assert 'export ASR_STAGE_DIR TMPDIR' in bootstrap

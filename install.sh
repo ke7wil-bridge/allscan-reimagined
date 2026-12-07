@@ -803,7 +803,7 @@ for command in curl python3 tar install find systemctl flock; do
 done
 # Fail before package mutations when disk capacity or inodes are exhausted.
 python3 "$PAYLOAD_DIR/scripts/asr-install-preflight.py" --payload "$PAYLOAD_DIR" \
-  || fail "Installation resource preflight failed; free disk space/inodes and retry"
+  || fail "Installation preflight failed; correct the reported errors and retry"
 asr_diagnostic preflight-passed
 # The upstream AllScan installer downloads a zip archive on first install.
 # Bootstrap installs unzip on clean ASL3 nodes; keep direct archive installs usable too.
@@ -1560,7 +1560,7 @@ validate_command "rollback helper self-test" \
 validate_command "bridge-control helper self-test" \
   python3 "$RELEASE_DIR/scripts/asr-bridge-control.py" --self-test >/dev/null
 validate_command "Standard Bridge stale/activity status self-test" \
-  python3 "$RELEASE_DIR/scripts/asr-bridge-stale-status-self-test.py" >/dev/null
+  python3 "$RELEASE_DIR/scripts/asr-bridge-stale-status-self-test.py" >/dev/null 2>&1
 validate_command "bridge Settings self-test" \
   php "$RELEASE_DIR/scripts/asr-settings-bridge-self-test.php" >/dev/null
 validate_command "EchoLink connected-callsign self-test" \

@@ -1079,6 +1079,111 @@ def reconcile_fixed_bridge_recovery_wiring(
     )
 
 
+def reconcile_post_reboot_health_wiring(
+    release_root: Path,
+    *,
+    systemd_dir: Path = Path("/etc/systemd/system"),
+    sbin_dir: Path = Path("/usr/local/sbin"),
+    report_path: Path = Path("/run/allscan-reimagined/post-reboot-health.json"),
+    runner: Any = subprocess.run,
+) -> None:
+    """Remove health wiring when a rollback target predates its managed unit.
+
+    The stable modern reapply manager can otherwise install its current unit
+    around an older target's helper. Beta 8.8.1 has the helper without the
+    later ``--write`` interface, which leaves the timer failing after rollback.
+    """
+    helper = release_root / "scripts/asr-post-reboot-health.py"
+    reapply = release_root / "scripts/asr-reapply.sh"
+    supported = False
+    try:
+        supported = (
+            helper.is_file()
+            and "--write" in helper.read_text(encoding="utf-8", errors="replace")
+            and reapply.is_file()
+            and "allscan-reimagined-post-reboot-health.service" in reapply.read_text(
+                encoding="utf-8", errors="replace"
+            )
+        )
+    except OSError:
+        supported = False
+    if supported:
+        return
+    runner(
+        [
+            "systemctl", "disable", "--now",
+            "allscan-reimagined-post-reboot-health.timer",
+            "allscan-reimagined-post-reboot-health.service",
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for path in (
+        systemd_dir / "allscan-reimagined-post-reboot-health.service",
+        systemd_dir / "allscan-reimagined-post-reboot-health.timer",
+        sbin_dir / "allscan-reimagined-post-reboot-health",
+        report_path,
+    ):
+        path.unlink(missing_ok=True)
+    runner(
+        ["systemctl", "daemon-reload"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def reconcile_version_drift_wiring(
+    release_root: Path,
+    *,
+    systemd_dir: Path = Path("/etc/systemd/system"),
+    sbin_dir: Path = Path("/usr/local/sbin"),
+    report_path: Path = Path("/run/allscan-reimagined/version-drift.json"),
+    runner: Any = subprocess.run,
+) -> None:
+    """Remove version-drift wiring when its restored helper cannot publish."""
+    helper = release_root / "scripts/asr-version-drift.py"
+    reapply = release_root / "scripts/asr-reapply.sh"
+    supported = False
+    try:
+        supported = (
+            helper.is_file()
+            and "--write" in helper.read_text(encoding="utf-8", errors="replace")
+            and reapply.is_file()
+            and "allscan-reimagined-version-drift.service" in reapply.read_text(
+                encoding="utf-8", errors="replace"
+            )
+        )
+    except OSError:
+        supported = False
+    if supported:
+        return
+    runner(
+        [
+            "systemctl", "disable", "--now",
+            "allscan-reimagined-version-drift.timer",
+            "allscan-reimagined-version-drift.service",
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for path in (
+        systemd_dir / "allscan-reimagined-version-drift.service",
+        systemd_dir / "allscan-reimagined-version-drift.timer",
+        sbin_dir / "allscan-reimagined-version-drift",
+        report_path,
+    ):
+        path.unlink(missing_ok=True)
+    runner(
+        ["systemctl", "daemon-reload"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def reconcile_standard_bridge_status_wiring(
     release_root: Path,
     *,
@@ -1465,6 +1570,8 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
             reconcile_next_digital_wiring(release_target)
             reconcile_net_bridge_recovery_wiring(release_target)
             reconcile_fixed_bridge_recovery_wiring(release_target)
+            reconcile_post_reboot_health_wiring(release_target)
+            reconcile_version_drift_wiring(release_target)
             reconcile_standard_bridge_status_wiring(release_target)
             reconcile_bridge_lifecycle_wiring(release_target)
             # Older releases do not support the continuous ASTAPI collector.
@@ -1676,6 +1783,87 @@ def self_test() -> None:
             current_release,
             systemd_dir=systemd_dir,
             sbin_dir=sbin_dir,
+            runner=record_reconciliation,
+        )
+        assert reconciliation_commands == []
+
+        health_systemd = root / "health-systemd"
+        health_sbin = root / "health-sbin"
+        health_run = root / "health-run.json"
+        health_systemd.mkdir()
+        health_sbin.mkdir()
+        health_paths = (
+            health_systemd / "allscan-reimagined-post-reboot-health.service",
+            health_systemd / "allscan-reimagined-post-reboot-health.timer",
+            health_sbin / "allscan-reimagined-post-reboot-health",
+            health_run,
+        )
+        for path in health_paths:
+            path.write_text("test\n", encoding="utf-8")
+        reconciliation_commands.clear()
+        reconcile_post_reboot_health_wiring(
+            legacy_release,
+            systemd_dir=health_systemd,
+            sbin_dir=health_sbin,
+            report_path=health_run,
+            runner=record_reconciliation,
+        )
+        assert not any(path.exists() for path in health_paths)
+        assert reconciliation_commands[0][0:3] == ["systemctl", "disable", "--now"]
+        assert reconciliation_commands[-1] == ["systemctl", "daemon-reload"]
+
+        (current_release / "scripts/asr-post-reboot-health.py").write_text(
+            "parser.add_argument('--write')\n", encoding="utf-8"
+        )
+        (current_release / "scripts/asr-reapply.sh").write_text(
+            "allscan-reimagined-post-reboot-health.service\n", encoding="utf-8"
+        )
+        reconciliation_commands.clear()
+        reconcile_post_reboot_health_wiring(
+            current_release,
+            systemd_dir=health_systemd,
+            sbin_dir=health_sbin,
+            report_path=health_run,
+            runner=record_reconciliation,
+        )
+        assert reconciliation_commands == []
+
+        drift_systemd = root / "drift-systemd"
+        drift_sbin = root / "drift-sbin"
+        drift_run = root / "drift-run.json"
+        drift_systemd.mkdir()
+        drift_sbin.mkdir()
+        drift_paths = (
+            drift_systemd / "allscan-reimagined-version-drift.service",
+            drift_systemd / "allscan-reimagined-version-drift.timer",
+            drift_sbin / "allscan-reimagined-version-drift",
+            drift_run,
+        )
+        for path in drift_paths:
+            path.write_text("test\n", encoding="utf-8")
+        reconciliation_commands.clear()
+        reconcile_version_drift_wiring(
+            legacy_release,
+            systemd_dir=drift_systemd,
+            sbin_dir=drift_sbin,
+            report_path=drift_run,
+            runner=record_reconciliation,
+        )
+        assert not any(path.exists() for path in drift_paths)
+        assert reconciliation_commands[0][0:3] == ["systemctl", "disable", "--now"]
+        assert reconciliation_commands[-1] == ["systemctl", "daemon-reload"]
+
+        (current_release / "scripts/asr-version-drift.py").write_text(
+            "parser.add_argument('--write')\n", encoding="utf-8"
+        )
+        with (current_release / "scripts/asr-reapply.sh").open("a", encoding="utf-8") as handle:
+            handle.write("allscan-reimagined-version-drift.service\n")
+        reconciliation_commands.clear()
+        reconcile_version_drift_wiring(
+            current_release,
+            systemd_dir=drift_systemd,
+            sbin_dir=drift_sbin,
+            report_path=drift_run,
             runner=record_reconciliation,
         )
         assert reconciliation_commands == []
