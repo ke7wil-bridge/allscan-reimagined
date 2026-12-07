@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read-only resource checks before ASR installer package mutations."""
 import argparse
+import hashlib
+import stat
 import os
 import re
 import subprocess
@@ -110,12 +112,76 @@ def supported_os(contents):
     return bool(family.intersection({'debian', 'ubuntu'}))
 
 
+# Existing optional dashboards maintain a separately reviewed native API
+# projection. Do not mutate their code or automatically approve a new digest.
+ISOLATED_APIS = (
+    (Path('/opt/netoholics-asrplus-passkeys/passkeys/native-api.php'), 'netoholicsPasskeyDeny'),
+    (Path('/opt/personal-asrplus/passkeys/native-api.php'), 'personalPasskeyDeny'),
+)
+
+def isolated_native_api_problems(candidate, installations=None):
+    installations = ISOLATED_APIS if installations is None else installations
+    problems = []
+    for path, deny in installations:
+        # Inactive/absent projection does not affect stock ASR installations.
+        # A dangling link or inaccessible existing projection fails closed.
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            problems.append('ASRPlus isolated API compatibility could not be verified')
+            continue
+        try:
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0
+                    or metadata.st_mode & 0o022 or metadata.st_size > 2 * MIB):
+                raise ValueError('untrusted isolated API')
+            for parent in path.parents:
+                if parent == Path('/'):
+                    break
+                info = parent.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                    raise ValueError('untrusted isolated API directory')
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as f:
+                opened = os.fstat(f.fileno())
+                if (opened.st_dev, opened.st_ino) != (metadata.st_dev, metadata.st_ino):
+                    raise ValueError('isolated API changed')
+                source = f.read(2 * MIB + 1)
+            if len(source) > 2 * MIB:
+                raise ValueError('oversized isolated API')
+            guard = (rb"^if \(\!hash_equals\('([0-9a-f]{64})', \(string\) @hash_file\('sha256', ?'/var/www/html/asr/asr-api\.php'\)\)\) "
+                     + deny.encode('ascii') + rb"\(503\);$")
+            hashes = re.findall(guard, source, re.M)
+            if len(hashes) != 1:
+                raise ValueError('unrecognized isolated API guard')
+            with candidate.open('rb') as f:
+                target = f.read(2 * MIB + 1)
+            if len(target) > 2 * MIB or hashlib.sha256(target).hexdigest().encode() != hashes[0]:
+                problems.append('ASRPlus isolated API requires a reviewed matching projection before this ASR update')
+        except (OSError, ValueError):
+            problems.append('ASRPlus isolated API compatibility could not be verified')
+    return problems
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--payload', type=Path, required=True)
+    parser.add_argument('--payload', type=Path)
+    parser.add_argument('--isolated-api-check', type=Path)
     args = parser.parse_args()
-    if not args.payload.is_dir():
+    if args.isolated_api_check is not None:
+        if args.payload is not None:
+            parser.error('select only one preflight operation')
+        problems = isolated_native_api_problems(args.isolated_api_check)
+        for issue in problems:
+            print('ERROR: '+issue, file=sys.stderr)
+        return int(bool(problems))
+    if args.payload is None or not args.payload.is_dir():
         parser.error('installer payload is missing')
+    problems = isolated_native_api_problems(args.payload / "server/asr-api.php")
+    if problems:
+        for issue in problems:
+            print("ERROR: "+issue, file=sys.stderr)
+        return 1
     size = payload_bytes(args.payload)
     # Reserve room for a staged copy, rollback copy, package downloads, and
     # temporary files; these are conservative estimates, not exact forecasts.

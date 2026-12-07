@@ -131,3 +131,40 @@ assert 'export ASR_STAGE_DIR TMPDIR' in bootstrap
 assert installer.index('export ASR_STAGE_DIR TMPDIR') < installer.index('asr-install-preflight.py')
 assert '${ASR_STAGE_DIR:-/var/tmp}/allscan-official-installer' in installer
 print('ASR installer resource preflight self-test: PASS')
+
+# Reviewed projection compatibility is read-only, preserves exact runtime
+# guard, and refuses an unrecognized or stale guard before API replacement.
+import hashlib
+with tempfile.TemporaryDirectory() as directory:
+    p = Path(directory)
+    native = p / 'api.php'
+    projection = p / 'projection.php'
+    native.write_bytes(b'<?php // reviewed native')
+    digest = hashlib.sha256(native.read_bytes()).hexdigest()
+    orig_lstat = Path.lstat
+    # Simulate root-owned fixture files; the temporary /tmp ancestor is not
+    # a production trust boundary and is mocked only for this fixture.
+    def root_stat(path, *args, **kwargs):
+        st = orig_lstat(path, *args, **kwargs)
+        return SimpleNamespace(st_mode=st.st_mode & ~0o022 if path in p.parents else st.st_mode,
+                               st_uid=0, st_size=st.st_size, st_dev=st.st_dev, st_ino=st.st_ino)
+    def guard(deny, spacing):
+        return f"<?php\nif (!hash_equals('{digest}', (string) @hash_file('sha256',{spacing}'/var/www/html/asr/asr-api.php'))) {deny}(503);\n"
+    with patch.object(Path, 'lstat', root_stat):
+        assert module.isolated_native_api_problems(native, [(projection, 'personalPasskeyDeny')]) == []
+        for deny,spacing in [('personalPasskeyDeny',' '),('netoholicsPasskeyDeny','')]:
+            projection.write_text(guard(deny,spacing))
+            projection.chmod(0o644)
+            assert module.isolated_native_api_problems(native, [(projection,deny)]) == []
+            native.write_bytes(b'changed')
+            assert module.isolated_native_api_problems(native, [(projection,deny)])
+            native.write_bytes(b'<?php // reviewed native')
+            projection.write_text(guard(deny,spacing)*2)
+            assert module.isolated_native_api_problems(native, [(projection,deny)])
+            projection.write_text(guard(deny,spacing))
+            projection.chmod(0o666)
+            assert module.isolated_native_api_problems(native, [(projection,deny)])
+        projection.unlink()
+        projection.symlink_to(native)
+        assert module.isolated_native_api_problems(native, [(projection,'personalPasskeyDeny')])
+print('ASRPlus isolated native API compatibility preflight: PASS')

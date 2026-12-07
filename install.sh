@@ -810,6 +810,10 @@ fi
 install -d -o root -g root -m 755 /run/lock
 exec 9>/run/lock/allscan-reimagined-rollback.lock
 flock -n 9 || fail "Another ASR installation or rollback is already running."
+# Recheck under the installer lock before modifying the installed web tree.
+python3 "$PAYLOAD_DIR/scripts/asr-install-preflight.py" --isolated-api-check "$PAYLOAD_DIR/server/asr-api.php" \
+  || fail "ASRPlus isolated API requires a reviewed matching projection before this ASR update"
+
 
 if [ -d /var/www/html ]; then
   WEB_ROOT="/var/www/html"

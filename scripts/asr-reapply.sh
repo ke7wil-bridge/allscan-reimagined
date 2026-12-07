@@ -32,6 +32,14 @@ ASR_WEB_DIR="${ASR_WEB_DIR:-$WEB_ROOT/asr}"
 
 [ -d "$MASTER_DIR/web" ] || { echo "Reimagined master web files are missing." >&2; exit 1; }
 [ -f "$MASTER_DIR/server/asr-api.php" ] || { echo "Reimagined API is missing." >&2; exit 1; }
+# The installed reapply helper also protects web-only integrity repairs.
+# Older rollback targets may lack this helper operation; their existing
+# rollback path is unchanged pending paired transition support.
+isolation_check="$MASTER_DIR/scripts/asr-install-preflight.py"
+if [ -f "$isolation_check" ] && grep -q -- '--isolated-api-check' "$isolation_check"; then
+  python3 "$isolation_check" --isolated-api-check "$MASTER_DIR/server/asr-api.php" || exit 1
+fi
+
 if [ -f "$MASTER_DIR/frontend-manifest.json" ] || [ -f "$MASTER_DIR/scripts/asr-frontend-lock.py" ]; then
   python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$MASTER_DIR/web"
 fi
