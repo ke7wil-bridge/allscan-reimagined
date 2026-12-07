@@ -1,0 +1,11 @@
+.asr-system-health { margin: .5rem 0; padding: .65rem; border: 1px solid #777; border-radius: .4rem; }
+.asr-system-health h2 { font-size: 1rem; font-weight: 700; margin: 0 0 .4rem; }
+.asr-health-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 18rem),1fr)); gap: .5rem; }
+.asr-health-report { min-width: 0; border: 1px solid #777; border-radius: .25rem; padding: .5rem; overflow-wrap: anywhere; }
+.asr-health-report summary { cursor: pointer; }
+.asr-health-report summary span { margin-left: .6rem; font-weight: 600; }
+.asr-health-report [data-status="Healthy"] { color: #80d99a; }
+.asr-health-report [data-status="Needs attention"] { color: #ff9a9a; }
+.asr-health-report p { margin: .5rem 0; }
+.asr-health-report ul { list-style: none; padding: 0; }
+.asr-health-report li { border-top: 1px solid #777; padding: .35rem 0; display: grid; gap: .15rem; }

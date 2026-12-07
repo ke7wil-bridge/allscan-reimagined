@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+const socket = createServer(); await new Promise(r=>socket.listen(0,'127.0.0.1',r)); const port=socket.address().port; await new Promise(r=>socket.close(r))
+const url=`http://127.0.0.1:${port}/asr/`
+const vite=spawn('./node_modules/.bin/vite',['--host','127.0.0.1','--port',String(port),'--strictPort'],{env:{...process.env,ASR_MOCK:'1'},stdio:'ignore'})
+let browser
+try {
+  let ready=false; for(let i=0;i<120;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok){ready=true;break}}catch{} await new Promise(r=>setTimeout(r,100))} assert(ready)
+  browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
+  for(const fixture of ['healthy','failure','stale','unavailable','unverified','warning','guest']) {
+    const page=await browser.newPage({viewport:{width:fixture==='healthy'?1280:390,height:844}}); let requests=0
+    await page.route('**/*',async route=>{
+      const req=route.request(), u=new URL(req.url()), action=u.searchParams.get('action'); if(u.origin!==new URL(url).origin)return route.abort()
+      if(action==='auth-status'&&fixture==='guest'){const response=await route.fetch(), payload=await response.json();return route.fulfill({response,json:{...payload,loggedIn:false,isAdmin:false,canModify:false,canWrite:false,permission:0}})}
+      if(['post-reboot-health','version-drift'].includes(action)){requests++;assert.equal(req.method(),'GET');if(fixture==='unavailable')return route.fulfill({status:503,json:{}});const health=action==='post-reboot-health'; const checks=health?[{mode:'dmr',node:'1001',ok:fixture!=='failure',state:fixture==='unverified'?'configured-not-connectivity-verified':fixture==='failure'?'not-linked':'manual-disconnect',warning:fixture==='warning',action:'Review bridge'}]:[{name:'web-api',ok:true,detail:'version matches'}];return route.fulfill({json:{available:true,stale:fixture==='stale',ok:fixture!=='failure'||!health,checkedEpoch:Math.floor(Date.now()/1000),checks}})}
+      return route.continue()
+    })
+    await page.goto(url,{waitUntil:'domcontentloaded'}); const panel=page.getByRole('region',{name:'System health and integrity'});
+    if(fixture==='guest'){await page.locator('.allscan-dashboard').waitFor();assert.equal(await panel.count(),0);assert.equal(requests,0)}else{
+      await panel.waitFor();const close=page.getByRole('button',{name:'Close Update ASR'});if(await close.count())await close.click();const expected={healthy:'Healthy',failure:'Needs attention',stale:'Stale',unavailable:'Unavailable',unverified:'Not fully verified',warning:'Warning'}[fixture];const runtime=panel.locator('details').first();await runtime.getByText(expected,{exact:true}).waitFor();await runtime.locator('summary').click();if(fixture==='failure')await runtime.getByText('Review bridge').waitFor();if(fixture==='healthy')await runtime.getByText(/Intentionally disconnected/).waitFor();if(fixture==='stale')await runtime.getByText(/historical, not current/).waitFor();assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+2));assert(requests >= 2 && requests <= 4)
+    } await page.close();console.log('System health '+fixture+': PASS')
+  }
+} finally {await browser?.close();vite.kill()}
