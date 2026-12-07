@@ -899,10 +899,10 @@ def run_job(job: str) -> int:
             if build.returncode:
                 raise UpdateError("Container image build failed")
             writers.enter_context(maintenance_writer_guard())
-            write_transaction(job, meta, previous_version, "prepared")
-            status(job, "backup")
             web_container = profile().web_container
             require_echolink_service_removed(web_container)
+            write_transaction(job, meta, previous_version, "prepared")
+            status(job, "backup")
             stop_attempted = True
             if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
                 raise UpdateError("ASR container could not stop for a consistent backup")
@@ -1039,6 +1039,7 @@ def bootstrap_host(checkout: Path) -> dict:
             raise UpdateError("An update job is active")
         selected = profile()
         backend().validate_active_profile(selected)
+        require_echolink_service_removed(selected.web_container)
         inventory = release_inventory(checkout, local_checkout=True)
         payload = host_payload(checkout, inventory, local_checkout=True)
         dropin_dir = Path("/etc/systemd/system/allscan-reimagined-container-update@.service.d")

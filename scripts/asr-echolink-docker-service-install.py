@@ -93,7 +93,7 @@ def guard():
     result=subprocess.run(['/usr/bin/systemctl','show',UNIT,'--property=ActiveState','--value'],capture_output=True,text=True,check=True,timeout=10)
     if result.stdout.strip()!='inactive':raise RuntimeError('service not verified inactive')
     # Do not remove a producer while its consumer is still opted in.
-    subprocess.run(['/usr/bin/docker','exec','allscan-reimagined-layered-allscan-1','sh','-eu','-c','test ! -e /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -L /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -e /run/asr-echolink-identity/sessions.json && test ! -L /run/asr-echolink-identity/sessions.json'],check=True,timeout=5)
+    subprocess.run(['/usr/bin/docker','exec','allscan-reimagined-layered-allscan-1','sh','-eu','-c','test ! -e /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -L /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -e /etc/asr-talker-authority/echolink-session-since && test ! -L /etc/asr-talker-authority/echolink-session-since && test ! -e /run/asr-echolink-identity/sessions.json && test ! -L /run/asr-echolink-identity/sessions.json'],check=True,timeout=5)
 
 def reload():subprocess.run(['/usr/bin/systemctl','daemon-reload'],check=True,timeout=30)
 def verify_updater_match(source, installed):

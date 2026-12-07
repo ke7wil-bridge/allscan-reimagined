@@ -139,6 +139,14 @@ def main() -> int:
                 pass
             else:
                 raise AssertionError('manual producer upgrade was allowed')
+            with mock.patch.object(up.os, 'geteuid', return_value=0), mock.patch.object(up, 'guard') as lock, mock.patch.object(up, 'active_jobs', return_value=False), mock.patch.object(up, 'profile', return_value=SimpleNamespace(web_container='allscan-reimagined-layered-allscan-1')), mock.patch.object(up, 'backend'), mock.patch.object(up, 'release_inventory') as inventory:
+                try:
+                    up.bootstrap_host(root)
+                except up.UpdateError as exc:
+                    assert 'manual 641890' in str(exc)
+                else:
+                    raise AssertionError('manual producer host bootstrap was allowed')
+                inventory.assert_not_called()
             dedicated.unlink()
 
         # The supported restart policy must also match the approved snapshot.
