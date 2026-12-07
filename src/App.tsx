@@ -3,6 +3,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, RotateCcw, Search, Trash2, Palette } from 'lucide-react'
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
+import SystemHealthPanel from './components/SystemHealthPanel'
 import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
@@ -3893,6 +3894,7 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
 
         <main className="allscan-dashboard mx-auto max-w-[1280px] px-1 pt-[2px] sm:px-3">
+          {authStatus.isAdmin ? <SystemHealthPanel /> : null}
           {config.resourceWarnings?.length ? (
             <aside className="allscan-resource-notice" role="alert" aria-live="polite" aria-label="Node resource warning">
               <div><strong>Node resource warning</strong>{config.resourceWarnings.map((warning) => <span key={warning}>{warning}</span>)}</div>
