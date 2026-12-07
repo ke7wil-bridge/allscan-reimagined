@@ -33,6 +33,8 @@ def check(condition: bool, message: str) -> None:
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    # Keep all fixture lookups isolated from a real installed RadioID directory.
+    module.RADIOID_REFRESH_ROOT = RootOwned(tmp) / "radioid"
     database = RootOwned(tmp) / "DMRIds.dat"
     database.write_text("3135475 KN4EWT Thomas\n3190684;KD9FSD;Chris\n3205161 N1YKT\n9999999 not-a-call\n",
                         encoding="utf-8")
