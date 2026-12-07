@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from concurrent.futures import Future
+from unittest.mock import patch
 
 import asr_bridge_status as status
 
@@ -1014,6 +1016,57 @@ def test_standard_once_writer() -> None:
         assert status._safe_json(config_path, forbidden_write_mask=0o002) is None
 
 
+def test_health_sweep_recovers_without_stopping_activity() -> None:
+    # Run the real watcher with deterministic completed health futures. A
+    # recurring auxiliary failure must not stop publication, and a recovered
+    # sweep must reach the next real payload. No installed node is touched.
+    class EndTest(BaseException):
+        pass
+
+    with tempfile.TemporaryDirectory(prefix="asr-watcher-health-") as raw:
+        root = Path(raw)
+        cfg = root / "config.json"
+        cfg.write_text(json.dumps({"node": "123456", "bridges": [
+            {"id": "dmr", "mode": "dmr", "cardType": "standard", "node": "1111"}]}))
+        cfg.chmod(0o644)
+        log_dir = root / "logs"
+        log_dir.mkdir()
+        output = root / "run/bridge-live.json"
+        futures = []
+        payloads = []
+        healthy = {"dmr": {"units": ["dmr.service"], "issues": [], "epoch": 1}}
+
+        def submit(*args):
+            result = Future()
+            futures.append(result)
+            if len(futures) <= 2:
+                result.set_exception(RuntimeError("injected health failure"))
+            else:
+                result.set_result(healthy)
+            return result
+
+        def tick(_):
+            payloads.append(json.loads(output.read_text()))
+            if len(payloads) >= 5:
+                raise EndTest()
+
+        clock = iter(range(0, 1000, 10))
+        with patch.object(status, "ThreadPoolExecutor") as pool, \
+             patch.object(status.time, "monotonic", side_effect=lambda: next(clock)), \
+             patch.object(status.time, "sleep", side_effect=tick), \
+             patch.object(status, "authoritative_client_snapshots", return_value={}), \
+             patch.object(status, "tgif_session_activity", return_value=None):
+            pool.return_value.submit.side_effect = submit
+            try:
+                status.watch_standard_status(cfg, output, log_dir, docker_host_activity=False)
+            except EndTest:
+                pass
+        assert len(futures) >= 3 and len(payloads) == 5
+        assert all("dmr" in row["bridges"] for row in payloads)
+        assert not payloads[1]["bridges"]["dmr"]["repair_available"]
+        assert payloads[-1]["bridges"]["dmr"]["repair_available"]
+
+
 def test_net_helpers() -> None:
     dmr = load_script("asr_dmr_net", "asr-bridge-control.py")
     state = dmr.initial_live_state()
@@ -1039,6 +1092,11 @@ def test_wiring_contracts() -> None:
     assert "allscan-reimagined-standard-bridge-status.service" in reapply
     assert "systemctl restart allscan-reimagined-standard-bridge-status.service" in reapply
     assert "CapabilityBoundingSet=" in reapply
+    # Recurring crashes must remain recoverable by systemd, with a bounded
+    # restart rate rather than a permanently exhausted start limit.
+    unit = reapply.split('cat > /etc/systemd/system/allscan-reimagined-standard-bridge-status.service', 1)[1].split('\nEOF', 1)[0]
+    assert "StartLimitIntervalSec=0" in unit
+    assert "Restart=on-failure" in unit and "RestartSec=5s" in unit
     installer_file = installer_path()
     if installer_file is not None:
         installer = installer_file.read_text(encoding="utf-8")
@@ -1084,6 +1142,7 @@ def main() -> None:
     test_host_dmr_activity_boundary()
     test_native_managed_dmr_path()
     test_standard_once_writer()
+    test_health_sweep_recovers_without_stopping_activity()
     test_net_helpers()
     test_wiring_contracts()
     # A managed YSF card whose log is the plain MMDVM_Bridge file (Kentucky)

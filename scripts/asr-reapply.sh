@@ -598,12 +598,15 @@ cat > /etc/systemd/system/allscan-reimagined-standard-bridge-status.service <<'E
 [Unit]
 Description=Reconcile live activity for configured Standard Bridges
 After=network.target asterisk.service
+# A recurring collector fault must not permanently exhaust the start limit.
+# Bound retry frequency instead, and let systemd discard corrupted process state.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/allscan-reimagined-standard-bridge-status --watch
 Restart=on-failure
-RestartSec=2s
+RestartSec=5s
 Nice=10
 MemoryMax=64M
 TasksMax=16
