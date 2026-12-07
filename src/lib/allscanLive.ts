@@ -599,8 +599,8 @@ type FeedPayload = Record<
     node: string
     info: string
     remote_nodes: FeedNode[]
-    current_talker?: { node?: string; network_node?: string; identity_provenance?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; started_epoch?: number } | null
-    last_talkers?: Array<{ node?: string; network_node?: string; identity_provenance?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; event_epoch?: number; started_epoch?: number }>
+    current_talker?: { node?: string; network_node?: string; identity_provenance?: string; identity_authority?: string; callsign?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; started_epoch?: number } | null
+    last_talkers?: Array<{ node?: string; network_node?: string; identity_provenance?: string; identity_authority?: string; callsign?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; event_epoch?: number; started_epoch?: number }>
   }
 >
 
@@ -748,8 +748,9 @@ export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLi
   if (echoNumber && Number(echoNumber[1]) > 0) {
     const number = String(Number(echoNumber[1]))
     const label = identity.match(/^([A-Z0-9*][A-Z0-9*/-]{1,10})\s+\[EchoLink (\d+)\]$/i)
-    const verified = label && label[2] === number && /[A-Z*]/i.test(label[1])
-    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,10}$/i.test(identity) && /[A-Z*]/i.test(identity)
+    const directionMarker = (value: string) => ['OUTBOUND', 'INBOUND', 'UNKNOWN', 'RELAY'].includes(value.toUpperCase())
+    const verified = label && label[2] === number && /[A-Z*]/i.test(label[1]) && !directionMarker(label[1])
+    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,11}$/i.test(identity) && /[A-Z*]/i.test(identity) && !directionMarker(identity)
     return { callsign: verified ? label[1].toUpperCase() : bare ? identity.toUpperCase() : 'Unknown EchoLink', description: 'EchoLink ' + number, location: '', sourceOverride: 'EchoLink' }
   }
   const parsedCallsign = identity.match(/^[A-Z0-9]{3,10}(?:\/[A-Z0-9]{1,6})?(?=\s|$)/i)?.[0] || ''
@@ -937,8 +938,13 @@ function buildSnapshot(
   }
   const payloadTalkerEntry = (entry: NonNullable<typeof serverCurrent>, historical = false): TalkerFeedEntry => {
     const node = String(entry.node || '')
-    const echoLinkVerified = entry.source === 'EchoLink' && entry.identity_provenance === 'echolink_label'
-    const parts = talkerInfoParts(String(entry.info || entry.node || ''), node, echoLinkVerified)
+    const sessionAuthority = entry.source === 'EchoLink' && entry.identity_authority === 'asr_echolink_session_v1'
+    const echoLinkVerified = entry.source === 'EchoLink' && (sessionAuthority
+      ? ['asr_echolink_session', 'asr_echolink_session_final'].includes(entry.identity_provenance || '')
+      : entry.identity_provenance === 'echolink_label')
+    const parts = talkerInfoParts(sessionAuthority
+      ? (echoLinkVerified ? String(entry.callsign || '') : '')
+      : String(entry.info || entry.node || ''), node, echoLinkVerified)
     return {
     node,
     networkNode: String(entry.network_node || '').trim() || undefined,

@@ -145,7 +145,11 @@ try {
   assert(talkerInfoParts('N0TEST', '3123456').callsign === 'Unknown EchoLink', 'unverified bare EchoLink label accepted')
   assert(talkerInfoParts('Unknown EchoLink', '3123456', true).callsign === 'Unknown EchoLink', 'EchoLink fallback text promoted to a callsign')
   assert(talkerInfoParts('3123456', '3123456', true).callsign === 'Unknown EchoLink', 'EchoLink transport ID promoted to a callsign')
-  assert(activitySource.includes("entry.source === 'EchoLink' && entry.identity_provenance === 'echolink_label'"), 'server talker cards must honor verified EchoLink identities')
+  assert(activitySource.includes("entry.identity_authority === 'asr_echolink_session_v1'") && activitySource.includes("String(entry.callsign || '')"), 'server talker cards must honor explicit session authority')
+  for (const marker of ['OUTBOUND','INBOUND','UNKNOWN','RELAY']) {
+    assert(talkerInfoParts(marker, '3123456', true).callsign === 'Unknown EchoLink', 'bare direction marker accepted')
+    assert(talkerInfoParts(marker + ' [EchoLink 123456]', '3123456').callsign === 'Unknown EchoLink', 'directory direction marker accepted')
+  }
   const iaxTalker = talkerInfoParts('IaxRpt / Web Transceiver client\u00a0\u00a0Goodyear, AZ', 'KM7GHS')
   assert(iaxTalker.callsign === 'KM7GHS', 'IaxRpt transport label replaced the Web Transceiver callsign')
   assert(iaxTalker.sourceOverride === 'VoIP App', 'Web Transceiver source label was not normalized')
