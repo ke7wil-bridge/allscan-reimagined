@@ -126,6 +126,21 @@ def main() -> int:
         assert failed["restoration"] == "not_needed" and not failed["manualInterventionRequired"]
         assert "Update offer changed" in failed["failureReason"]
 
+        # The separately installed manual EchoLink unit is not part of the
+        # updater inventory. Reject it (even a dangling symlink) before stop.
+        dedicated = root / 'dedicated-echo-service'
+        with mock.patch.object(up, 'ECHOLINK_DOCKER_SERVICE_PATHS', (dedicated,)):
+            up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+            dedicated.symlink_to(root / 'missing')
+            up.require_echolink_service_removed('different-web')
+            try:
+                up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError('manual producer upgrade was allowed')
+            dedicated.unlink()
+
         # The supported restart policy must also match the approved snapshot.
         model = {"service": "web", "approvedModel": {"services": {"web": {"restart": "unless-stopped"}}}}
         def restart(name):

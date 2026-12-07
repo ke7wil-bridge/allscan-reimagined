@@ -2,6 +2,7 @@
 """Manual inactive-only installation/removal of the dedicated 641890 host service."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ UNIT_PATH=Path('/etc/systemd/system')/UNIT
 FLAG=Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled')
 FILES=('asr-echolink-session-identity.py','asr-echolink-docker-transport.py','asr-echolink-docker-feed-writer.py','asr-echolink-docker-service.py')
 MANIFEST='installed-sha256.json'
+UPDATER=Path('/usr/local/libexec/allscan-reimagined/asr-container-updater.py')
 
 def sha(data): return hashlib.sha256(data).hexdigest()
 def trusted(path,kind):
@@ -94,14 +96,36 @@ def guard():
     subprocess.run(['/usr/bin/docker','exec','allscan-reimagined-layered-allscan-1','sh','-eu','-c','test ! -e /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -L /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -e /run/asr-echolink-identity/sessions.json && test ! -L /run/asr-echolink-identity/sessions.json'],check=True,timeout=5)
 
 def reload():subprocess.run(['/usr/bin/systemctl','daemon-reload'],check=True,timeout=30)
+def verify_updater_match(source, installed):
+    secure_parent(installed.parent)
+    if read(installed)!=read(source/'scripts/asr-container-updater.py'): raise RuntimeError('install matching qualified updater before the manual host service')
+
+
+def load_updater(source, installed, require_match):
+    expected=source/'scripts/asr-container-updater.py'
+    read(expected)
+    if require_match:verify_updater_match(source,installed)
+    spec=importlib.util.spec_from_file_location('asr_echolink_service_updater_guard',expected)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+def require_idle_updater(module):
+    if module.active_jobs(): raise RuntimeError('container update or interrupted recovery pending')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('install','remove'));args=parser.parse_args()
     if os.geteuid()!=0:parser.error('administrator authentication required')
     secure_parent(DEST.parent);secure_parent(UNIT_PATH.parent)
-    if args.action=='install':
-        source=Path(__file__).absolute().parent.parent
-        for p in (source/'scripts',source/'ops/talker-authority'):secure_parent(p)
-        install(source,DEST,UNIT_PATH,guard,reload)
-    else:remove(DEST,UNIT_PATH,guard,reload)
+    source=Path(__file__).absolute().parent.parent
+    for p in (source/'scripts',source/'ops/talker-authority'):secure_parent(p)
+    updater=load_updater(source,UPDATER,args.action=='install')
+    with updater.guard():
+        require_idle_updater(updater)
+        if args.action=='install':
+            verify_updater_match(source,UPDATER)
+            install(source,DEST,UNIT_PATH,guard,reload)
+        else:remove(DEST,UNIT_PATH,guard,reload)
     print('Completed inactive-only service '+args.action+'; no activation performed')
 if __name__=='__main__':main()

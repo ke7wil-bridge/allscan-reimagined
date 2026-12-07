@@ -42,4 +42,14 @@ class Installer(unittest.TestCase):
         p=self.src/'scripts'/m.FILES[0];p.unlink();p.symlink_to('/dev/null')
         with self.assertRaises(PermissionError):self.install()
         self.assertFalse(self.dest.exists())
+    def test_incompatible_updater_refused(self):
+        source=self.src/'scripts/asr-container-updater.py';source.write_text('source');source.chmod(0o644)
+        installed=self.root/'updater.py';installed.write_text('old');installed.chmod(0o644)
+        from unittest.mock import patch
+        with patch.object(m,'secure_parent'):
+            with self.assertRaises(RuntimeError):m.load_updater(self.src,installed,True)
+    def test_pending_update_refused(self):
+        updater=Mock();updater.active_jobs.return_value=True
+        with self.assertRaises(RuntimeError):m.require_idle_updater(updater)
+        updater.active_jobs.return_value=False;m.require_idle_updater(updater)
 if __name__=='__main__':unittest.main()

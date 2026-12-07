@@ -306,9 +306,27 @@ def validate_restart_policy(container: dict, meta: dict) -> None:
         raise UpdateError("Approved Compose restart policy differs from running container")
 
 
+# The manual EchoLink service is not managed by the generic updater. A
+# dedicated install must be removed while disarmed before replacing its web
+# container. The installer holds GATE, so no installation can begin after
+# run_job's preflight or before its Docker stop.
+ECHOLINK_DOCKER_SERVICE_PATHS = (
+    Path('/usr/local/libexec/asr-echolink-docker-641890'),
+    Path('/etc/systemd/system/allscan-reimagined-echolink-docker-641890.service'),
+    Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled'),
+)
+
+
+def require_echolink_service_removed(web_container: str) -> None:
+    if web_container == 'allscan-reimagined-layered-allscan-1' and any(
+            os.path.lexists(path) for path in ECHOLINK_DOCKER_SERVICE_PATHS):
+        raise UpdateError('Disarm and remove the manual 641890 EchoLink host service before updating')
+
+
 def preflight(include_release: bool = False) -> dict[str, Any]:
     selected = profile()
     backend().validate_active_profile(selected)
+    require_echolink_service_removed(selected.web_container)
     container = inspect(selected.web_container)
     meta = compose_metadata(container)
     meta = approved_compose(meta)
@@ -884,6 +902,7 @@ def run_job(job: str) -> int:
             write_transaction(job, meta, previous_version, "prepared")
             status(job, "backup")
             web_container = profile().web_container
+            require_echolink_service_removed(web_container)
             stop_attempted = True
             if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
                 raise UpdateError("ASR container could not stop for a consistent backup")
