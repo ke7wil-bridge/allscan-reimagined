@@ -22,6 +22,9 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   assert.ok(ready, 'Mock ASR server unavailable')
+  const runtimeResponse = await fetch(url + 'asr-api.php?action=runtime-config')
+  assert.ok(runtimeResponse.ok, 'Mock runtime configuration unavailable')
+  const runtimeFixture = await runtimeResponse.json()
   browser = await chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {})})
   for (const outcome of ['complete','failed']) {
     const context = await browser.newContext()
@@ -35,8 +38,7 @@ try {
       const action = new URL(route.request().url()).searchParams.get('action')
       const send = (json,status=200) => route.fulfill({status,json})
       if(action === 'runtime-config') {
-        const response = await route.fetch()
-        return send({...await response.json(),versionLabel:installed})
+        return send({...runtimeFixture,versionLabel:installed})
       }
       if(action === 'update-check') return send({ok:true,installedVersion:version,availableVersion:'next',updateAvailable:true,updateMode:'native'})
       if(action === 'update-queue') { await queueGate; return send(job()) }
@@ -88,6 +90,7 @@ try {
       assert.equal(await refresh.count(),0,'rollback must not display stale refresh prompt')
     }
     assert.equal(await page.evaluate(() => localStorage.getItem('asrUpdateJobId.v1')),null)
+    await context.unrouteAll({behavior:'wait'})
     await context.close()
     console.log(outcome + ': PASS queue, install, restore, close, reconnect/reload, health and terminal state')
   }

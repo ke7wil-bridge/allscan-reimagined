@@ -74,7 +74,7 @@ export default function UpdateAsrDialog({
   const externallyManaged = available?.updateMode === 'external'
   const containerManaged = available?.updateMode === 'container'
   const offeredRelease = releaseStatus?.updateAvailable ? releaseStatus : null
-  const matchingRelease = offeredRelease && (!available || available.availableVersion === offeredRelease.availableVersion) ? offeredRelease : null
+  const matchingRelease = offeredRelease && available?.updateAvailable && available.availableVersion === offeredRelease.availableVersion ? offeredRelease : null
 
   return (
     <div className="asr-update-overlay" role="presentation" onMouseDown={(event) => {
@@ -137,7 +137,7 @@ export default function UpdateAsrDialog({
         {!job && !running ? <>
           <dl className="asr-update-versions">
             <div><dt>Current</dt><dd>{available?.installedVersion || initialUpdate?.installedVersion || 'Checking…'}</dd></div>
-            <div><dt>Available</dt><dd>{busy ? (initialUpdate?.availableVersion || 'Checking…') : (available?.availableVersion || '—')}</dd></div>
+            <div><dt>Available</dt><dd>{busy ? 'Checking…' : (available?.availableVersion || '—')}</dd></div>
           </dl>
           <div className="asr-update-actions">
             <button type="button" disabled={busy} onClick={check}>Check for Update</button>
