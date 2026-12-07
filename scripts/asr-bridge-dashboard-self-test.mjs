@@ -155,6 +155,17 @@ try {
   }
   const nativeM17 = projectWireTalker({node:'1004', source:'M17', identity_authority:'asr_m17_ingress_v1',
     info:'RELAY', callsign:'N0REAL', started_epoch:2000, event_epoch:2005}, true)
+  for (const historical of [false, true]) {
+    const metadata = { description: '  Verified station  ', location: '  Phoenix, AZ  ' }
+    const m17 = projectWireTalker({node:'1004',source:'M17',identity_authority:'asr_m17_ingress_v1',callsign:'N0REAL',info:'RELAY transport',...metadata}, historical)
+    const ordinary = projectWireTalker({node:'53430',source:'AllStar',info:'N0REAL Transport',...metadata}, historical)
+    const echo = projectWireTalker({node:'3123456',source:'EchoLink',identity_authority:'asr_echolink_session_v1',identity_provenance:'asr_echolink_session',callsign:'N0REAL',...metadata}, historical)
+    for (const result of [m17,ordinary,echo]) {
+      assert(result.description==='Verified station' && result.location==='Phoenix, AZ','persisted talker metadata lost')
+    }
+    const missing = projectWireTalker({node:'1004',source:'M17',identity_authority:'asr_m17_ingress_v1',callsign:'N0REAL',info:'N0RELAY Transport'}, historical)
+    assert(missing.description==='M17 Bridge' && missing.location==='', 'M17 inherited transport metadata')
+  }
   const localGuess = {...nativeM17, identityAuthority:undefined, info:'N0GUESS', eventEpoch:2006}
   assert(nativeM17.info==='N0REAL' && selectCurrentTalker(nativeM17,localGuess)===nativeM17, 'local bridge guess replaced ASR authority')
   assert(uniqueTalkerHistory(null,[localGuess,nativeM17])[0]===nativeM17 && uniqueTalkerHistory(null,[localGuess,nativeM17]).length===1, 'authoritative history duplicated')

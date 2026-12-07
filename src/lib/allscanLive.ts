@@ -799,6 +799,9 @@ export function projectWireTalker(entry: WireTalker, historical = false): Talker
     ? (echoLinkVerified ? String(entry.callsign || '') : '')
     : String(entry.info || entry.node || ''), node, echoLinkVerified)
   const m17Callsign = String(entry.callsign || '').trim().toUpperCase()
+  // Explicit native metadata takes precedence; never inherit a relay's
+  // parsed description/location for an authoritative M17 transmission.
+  const fallback = m17Authority ? { description: 'M17 Bridge', location: '' } : parts
   return {
     node,
     networkNode: String(entry.network_node || '').trim() || undefined,
@@ -808,8 +811,8 @@ export function projectWireTalker(entry: WireTalker, historical = false): Talker
     info: m17Authority
       ? (/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(m17Callsign) ? m17Callsign : 'Unknown M17')
       : parts.callsign,
-    description: String(entry.description || '').trim() || (m17Authority ? 'M17 Bridge' : parts.description),
-    location: String(entry.location || '').trim() || (m17Authority ? '' : parts.location),
+    description: String(entry.description || '').trim() || fallback.description,
+    location: String(entry.location || '').trim() || fallback.location,
     source: m17Authority ? 'M17' : parts.sourceOverride || String(entry.source || 'AllStar'),
     duration: String(entry.duration ?? ''),
     eventEpoch: historical ? Math.max(0, Number(entry.event_epoch || 0)) : 0,
