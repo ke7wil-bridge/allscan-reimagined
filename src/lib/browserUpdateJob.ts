@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { fetchAsrUpdateJob, queueAsrUpdate, type UpdateJob } from './allscanLive'
+import { fetchAsrUpdateJob, queueAsrUpdate, type UpdateJob, type UpdateOffer } from './allscanLive'
 
 export const STORED_JOB = 'asrUpdateJobId.v1'
 const terminal = (job: UpdateJob) => job.state === 'complete' || job.state === 'failed'
@@ -72,14 +72,14 @@ export function useBrowserUpdateJobState() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [jobId])
 
-  const start = async () => {
+  const start = async (offer: UpdateOffer) => {
     if (queueInFlight.current || jobId || readJobId()) return
     queueInFlight.current = true
     setQueueing(true)
     setJob(null)
     setConnectionMessage('')
     try {
-      const next = await queueAsrUpdate()
+      const next = await queueAsrUpdate(offer)
       if (!next.jobId) throw new Error('Invalid update job ID.')
       writeJobId(next.jobId)
       setJobId(next.jobId)

@@ -35,6 +35,20 @@ def main() -> int:
         if JOB_RE.fullmatch(sys.argv[2]) is None:
             return fail("Invalid update job ID", 2)
         request["jobId"] = sys.argv[2]
+    if operation == "queue":
+        try:
+            raw = sys.stdin.buffer.read(1025) if not getattr(sys.stdin, "isatty", lambda: False)() else b""
+            if raw.strip():
+                offer = json.loads(raw)
+                if (len(raw) > 1024 or not isinstance(offer, dict)
+                        or set(offer) != {"version", "sha256"}
+                        or not isinstance(offer["version"], str) or len(offer["version"]) > 80
+                        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?", offer["version"])
+                        or not isinstance(offer["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", offer["sha256"])):
+                    return fail("Invalid update offer", 2)
+                request["offer"] = offer
+        except (OSError, ValueError, UnicodeError):
+            return fail("Invalid update offer", 2)
     path = os.environ.get("ASR_CONTAINER_HOST_SOCKET", SOCKET)
     if path != SOCKET and os.environ.get("ASR_BROKER_TESTING") != "1":
         return fail("Invalid broker socket")

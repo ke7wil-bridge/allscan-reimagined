@@ -761,7 +761,7 @@ function asr_release_status_payload(): array {
 }
 
 
-function asr_updater_command(string $operation, string $jobId = ''): array {
+function asr_updater_command(string $operation, string $jobId = '', ?array $offer = null): array {
     $mode = asr_update_mode();
     if ($mode === 'external') {
         if ($operation !== 'check') asr_error('ASR updates are managed outside this container.', 409);
@@ -795,8 +795,9 @@ function asr_updater_command(string $operation, string $jobId = ''): array {
         0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
     ], $pipes);
     if (!is_resource($process)) asr_error('ASR updater is unavailable.', 503);
+    if ($operation === 'queue' && $offer !== null) fwrite($pipes[0], json_encode($offer));
     fclose($pipes[0]);
-    $stdout = stream_get_contents($pipes[1], 16384);
+    $stdout = stream_get_contents($pipes[1], $operation === 'check' ? 524288 : 16384);
     fclose($pipes[1]);
     // The helper's raw output is root-only; never pass stderr to the browser.
     stream_get_contents($pipes[2], 16384);
@@ -4498,7 +4499,18 @@ if (in_array($action, ['update-check', 'update-preflight', 'update-queue', 'upda
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'asr-update-control') {
         asr_error('Invalid ASR update request.', 403);
     }
-    asr_json(asr_updater_command($action === 'update-preflight' ? 'preflight' : ($action === 'update-recover' ? 'recover' : 'queue')));
+    if ($action === 'update-queue') {
+        $raw = file_get_contents('php://input', false, null, 0, 1025);
+        $offer = is_string($raw) && strlen($raw) <= 1024 ? json_decode($raw, true) : null;
+        if (!is_array($offer) || count($offer) !== 2 || !is_string($offer['version'] ?? null)
+            || strlen($offer['version']) > 80
+            || !preg_match('/^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?$/D', $offer['version'])
+            || !is_string($offer['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $offer['sha256'])) {
+            asr_error('Check for updates again before installing.', 400);
+        }
+        asr_json(asr_updater_command('queue', '', $offer));
+    }
+    asr_json(asr_updater_command($action === 'update-preflight' ? 'preflight' : 'recover'));
 }
 if ($action === 'bridge-clients') {
     asr_require_read();
