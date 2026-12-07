@@ -4472,7 +4472,8 @@ if ($action === 'version-drift') {
     asr_json(asr_version_drift_payload());
 }
 if ($action === 'release-status') {
-    asr_require_read();
+    header('Cache-Control: no-store');
+    asr_require_admin();
     asr_json(asr_release_status_payload());
 }
 if ($action === 'update-job-report') {

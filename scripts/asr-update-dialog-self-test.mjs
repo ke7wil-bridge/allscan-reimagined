@@ -77,7 +77,7 @@ check(
   appSource.includes("const UPDATE_NOTICE_DISMISS_KEY = 'asrUpdateNoticeDismissedVersion.v1'")
     && appSource.includes('releaseStatus.availableVersion !== dismissedUpdateVersion')
     && appSource.includes('writeDismissedUpdateVersion(releaseStatus.availableVersion)')
-    && appSource.includes('Remind me with the next version'),
+    && source.includes('Remind me with the next version') && appSource.includes('onRemind='),
   'Update notice cannot be dismissed for only the currently offered version.',
 )
 check(
