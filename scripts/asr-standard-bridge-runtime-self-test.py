@@ -27,6 +27,73 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(json.dumps(data))
     assert m.confirmed_m17_state(bridge, 1001, Path(tmp)) == {}
 
+# Managed connector input: real source/interval from the native runtime,
+# never from its legacy log or outbound audio.
+import os
+managed = {"id": "m17_1005", "mode": "m17", "backendMode": "managed",
+           "node": "1005", "m17Callsign": "N0CALL"}
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    path = directory / "m17_1005.state.json"
+    state = m.initial_activity_state()
+    data = {"schema": 1, "bridgeId": "m17_1005", "updatedEpoch": 1000.2,
+            "digitalLinked": True, "allstarLinked": True, "audioReady": True,
+            "linkState": "linked", "outboundActive": False,
+            "talker": "N0CALL-02", "talkerAuthenticated": False, "streamId": 30649,
+            "talkerEpoch": 1000.1, "inboundStartEpoch": 995.0,
+            "recentTalkers": []}
+    def project(now=1000):
+        path.write_text(json.dumps(data))
+        path.chmod(0o644)
+        m.managed_m17_activity(managed, state, now, directory, expected_uid=os.getuid())
+    project()
+    assert state["role"] == "source" and state["current_user"] == "N0CALL"
+    assert state["active_start_epoch"] == 995
+    data.update(updatedEpoch=1001.1, talker="", streamId=0, inboundStartEpoch=0,
+                recentTalkers=[{"callsign": "N0CALL-02", "sourceId": 30649,
+                               "startEpoch": 995, "eventEpoch": 1001, "duration": 6}])
+    project(1001)
+    assert state["role"] == "idle" and state["last_source_user"] == "N0CALL"
+    assert state["last_source_epoch"] == 1001
+    assert len(state["tx_events"]) == 1
+    assert state["tx_events"][0]["direction"] == "incoming"
+    assert state["tx_events"][0]["duration_seconds"] == 6
+    project(1002)
+    assert len(state["tx_events"]) == 1
+    data.update(updatedEpoch=1003.0, outboundActive=True, outboundStartEpoch=1003,
+                talker="AB1CD", streamId=123, inboundStartEpoch=1003, talkerEpoch=1003)
+    project(1003)
+    assert state["role"] == "relay" and not state["current_user"]
+    data.update(outboundActive=False, talker="N0CALL")
+    project(1003)
+    assert state["role"] == "idle"
+    data.update(talker="AB1CD")
+    project(1010)
+    assert state["role"] == "idle" and not state["current_user"]
+    assert state["last_source_epoch"] == 1001
+    data.update(updatedEpoch=1011, bridgeId="other")
+    project(1011)
+    assert state["role"] == "idle"
+    data.update(bridgeId="m17_1005", talkerEpoch=1011, inboundStartEpoch=1011)
+    directory.chmod(0o777)
+    project(1011)
+    assert state["role"] == "idle"
+    directory.chmod(0o700)
+    data.update(recentTalkers=[{"callsign": "AB1CD", "sourceId": 77,
+                               "startEpoch": 1008, "eventEpoch": 1011, "duration": 3},
+                              {"callsign": "AB1CD", "sourceId": 76,
+                               "startEpoch": 1004, "eventEpoch": 1005, "duration": 1}])
+    project(1011)
+    assert state["role"] == "source"
+    assert state["last_source_epoch"] == 1011
+    assert len(state["tx_events"]) == 3
+    data["recentTalkers"] = data["recentTalkers"][1:]
+    project(1011)
+    assert state["last_source_epoch"] == 1011
+    assert next(row for row in state["recent_users"] if row["callsign"] == "AB1CD")["last_tx_epoch"] == 1011
+    assert len(state["tx_events"]) == 3
+print("Managed M17 native ingress, completion, replay, relay and trust: PASS")
+
 class Result:
     returncode = 0
     stdout = 'ActiveState=active\nNRestarts=0\nActiveEnterTimestampMonotonic=123456\n'

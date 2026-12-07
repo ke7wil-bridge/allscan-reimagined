@@ -516,7 +516,12 @@ class AudioBridgeCore:
         frame = parse_m17_stream(self.control, packet)
         if self.outbound_stream_id or self.outbound_pcm:
             return []
-        if self.inbound_stream_id and self.inbound_stream_id != int(frame["streamId"]):
+        if self.inbound_stream_id and (
+            self.inbound_stream_id != int(frame["streamId"])
+            or self.inbound_source != str(frame["source"])
+        ):
+            # An in-flight stream cannot change its originating identity,
+            # including on a conflicting end-of-transmission frame.
             return []
         epoch = float(time.time() if now is None else now)
         if not self.inbound_stream_id:
@@ -1178,7 +1183,13 @@ def self_test() -> None:
         control, 0x9999, "M17-M17 C", "AB1CD", 1, bytes(range(16))
     )
     assert core.handle_m17(competing, now=12.1) == []
+    conflicting_eot = build_m17_stream(
+        control, 0x4321, "M17-M17 C", "AB1CD", 8, bytes(range(16)), eot=True
+    )
+    assert core.handle_m17(conflicting_eot, now=12.2) == []
     assert link.state["talker"] == "N0CALL"
+    assert core.inbound_source == "N0CALL"
+    assert not core.recent_talkers
     timed_out_audio = core.tick_audio(now=14.1)
     assert len(timed_out_audio) == 1
     assert parse_usrp_packet(timed_out_audio[0])["ptt"] is False

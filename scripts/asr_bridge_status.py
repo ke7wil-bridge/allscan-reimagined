@@ -1313,6 +1313,107 @@ def confirmed_legacy_m17_state(bridge: dict[str, Any], now: int,
     return {"online": True, "linked": True, "reflector": target, "module": module}
 
 
+def managed_m17_bridge(bridge: dict[str, Any]) -> bool:
+    return str(bridge.get("mode", "")).lower() == "m17" and bridge.get("backendMode") == "managed"
+
+
+def managed_m17_activity(bridge: dict[str, Any], state: dict[str, Any], now: int,
+                         runtime_dir: Path = Path("/run/allscan-reimagined-m17"),
+                         *, expected_uid: int = 0) -> None:
+    """Project native connector ingress, not legacy reflector logs or TX guesses.
+
+    The connected peer supplies a claimed source callsign; this is transport
+    evidence, not cryptographic station authentication.
+    """
+    state.update(role="idle", current_user="", active_start_epoch=0,
+                 network_relay=False, relay_user="", source_slot=0)
+    bridge_id = str(bridge.get("id", ""))
+    if not BRIDGE_ID_RE.fullmatch(bridge_id):
+        return
+    try:
+        directory = runtime_dir.lstat()
+    except OSError:
+        return
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != expected_uid
+            or directory.st_mode & 0o022):
+        return
+    data = _safe_json(runtime_dir / (bridge_id + ".state.json"), required_uid=expected_uid)
+    if not data or type(data.get("schema")) is not int or data["schema"] != 1 or data.get("bridgeId") != bridge_id:
+        return
+
+    def timestamp(value: object) -> float:
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return 0.0
+        return float(value)
+
+    updated = timestamp(data.get("updatedEpoch"))
+    if not 0 < updated <= now + 1 or now - updated > 5:
+        return
+
+    def call(value: object) -> str:
+        if not isinstance(value, str):
+            return ""
+        raw = m17_identity(value)
+        # Do not hide a distinct station using the same base callsign.
+        if raw == m17_bridge_identity(bridge):
+            return ""
+        normalized = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", raw)
+        return normalized if re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}", normalized) else ""
+
+    # recentTalkers contains only completed inbound streams from AudioBridgeCore.
+    # Retain exact connector intervals, including an end in the same second.
+    events = data.get("recentTalkers")
+    valid = []
+    if isinstance(events, list):
+        for event in events[:5]:
+            if not isinstance(event, dict):
+                continue
+            identity = call(event.get("callsign"))
+            start, end = event.get("startEpoch"), event.get("eventEpoch")
+            stream = event.get("sourceId")
+            duration = event.get("duration")
+            if (not identity or type(start) is not int or type(end) is not int
+                    or not 0 < start <= end <= now or now-end > BRIDGE_RECENT_MAX_AGE_SECONDS
+                    or type(stream) is not int or not 0 < stream <= 65535
+                    or type(duration) is not int or duration < 0
+                    or abs(duration - (end-start)) > 1):
+                continue
+            valid.append((end, start, identity, duration))
+    for end, start, identity, duration in sorted(valid):
+        # Do not let replay of an older five-event window regress Last Talker.
+        previous = (state.get("last_user"), state.get("last_source_user"),
+                    state.get("last_source_epoch", 0))
+        newer_recent = next((row for row in state.get("recent_users", [])
+                             if row.get("callsign") == identity and row.get("last_tx_epoch", 0) > end), None)
+        record_transmission(state, identity, start, end, now, duration, "incoming", "m17")
+        if newer_recent is not None:
+            state["recent_users"] = [newer_recent if row.get("callsign") == identity else row
+                                     for row in state["recent_users"]]
+        if end < previous[2]:
+            state.update(last_user=previous[0], last_source_user=previous[1],
+                         last_source_epoch=previous[2])
+    state["recent_users"].sort(key=lambda row: row["last_tx_epoch"], reverse=True)
+
+    if (data.get("digitalLinked") is not True or data.get("allstarLinked") is not True
+            or data.get("audioReady") is not True or data.get("linkState") != "linked"):
+        return
+    if data.get("outboundActive") is True:
+        state.update(role="relay", active_start_epoch=int(timestamp(data.get("outboundStartEpoch"))),
+                     activity_epoch=now)
+        return
+    if data.get("outboundActive") is not False:
+        return
+    identity = call(data.get("talker"))
+    start = timestamp(data.get("inboundStartEpoch"))
+    seen = timestamp(data.get("talkerEpoch"))
+    stream = data.get("streamId")
+    if (identity and type(stream) is int and 0 < stream <= 65535
+            and 0 < start <= seen <= now + 1 and now-seen <= 3
+            and now-start <= ACTIVE_STATE_MAX_AGE_SECONDS):
+        state.update(role="source", current_user=identity, active_start_epoch=int(start),
+                     activity_epoch=int(seen), observed=True)
+
+
 def confirmed_m17_state(bridge: dict[str, Any], now: int, runtime_dir: Path = Path("/run/allscan-reimagined-m17")) -> dict[str, Any]:
     """Use fresh authoritative M17 runtime evidence, never infer from systemd."""
     bridge_id = str(bridge.get("id", ""))
@@ -1708,12 +1809,14 @@ def standard_live_payload(
                 )
     for tagged in m17_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
-        if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
+        if (sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17"
+                and not managed_m17_bridge(visible[bridge_id])):
             apply_m17_activity(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call,
                                m17_bridge_identity(visible[bridge_id]))
     for tagged in m17_journal_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
-        if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
+        if (sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17"
+                and not managed_m17_bridge(visible[bridge_id])):
             apply_m17_journal(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call,
                               m17_bridge_identity(visible[bridge_id]))
     health_cache = states.setdefault("__service_health__", {})
@@ -1830,6 +1933,8 @@ def standard_live_payload(
             if not runtime:
                 runtime = confirmed_legacy_m17_state(bridge, now)
             state.update(runtime)
+            if managed_m17_bridge(bridge):
+                managed_m17_activity(bridge, state, now)
         # Publish explicit Idle even before the first log event. Otherwise
         # configured standard bridges disappear from the live-status feed.
         entries[bridge_id] = public_entry(bridge, state, list(cached.get("units", [])), list(cached.get("issues", [])))
