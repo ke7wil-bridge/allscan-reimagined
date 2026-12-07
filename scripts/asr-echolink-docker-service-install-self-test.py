@@ -1,0 +1,45 @@
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+spec=importlib.util.spec_from_file_location('installer',Path(__file__).with_name('asr-echolink-docker-service-install.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+class Installer(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name);self.src=self.root/'source';(self.src/'scripts').mkdir(parents=True);(self.src/'ops/talker-authority').mkdir(parents=True)
+        for name in m.FILES:
+            p=self.src/'scripts'/name;p.write_text(name);p.chmod(0o644)
+        p=self.src/'ops/talker-authority'/m.UNIT;p.write_text('unit');p.chmod(0o644);self.dest=self.root/'installed';self.unit=self.root/m.UNIT;self.guard=Mock();self.reload=Mock()
+    def install(self):m.install(self.src,self.dest,self.unit,self.guard,self.reload)
+    def remove(self):m.remove(self.dest,self.unit,self.guard,self.reload)
+    def test_roundtrip(self):
+        self.install();self.assertTrue(self.unit.is_file());self.assertEqual(len(list(self.dest.iterdir())),5);self.remove();self.assertFalse(self.unit.exists());self.assertFalse(self.dest.exists());self.assertEqual(self.reload.call_count,2)
+    def test_no_overwrite(self):
+        self.install();before=self.unit.read_bytes()
+        with self.assertRaises(FileExistsError):self.install()
+        self.assertEqual(self.unit.read_bytes(),before)
+    def test_failed_install_reload(self):
+        self.reload.side_effect=RuntimeError('reload failed')
+        with self.assertRaises(RuntimeError):self.install()
+        self.assertFalse(self.dest.exists());self.assertFalse(self.unit.exists());self.assertEqual(list(self.root.glob('.asr-echo-stage-*')),[])
+    def test_failed_remove_reload(self):
+        self.install();self.reload.side_effect=RuntimeError('reload failed')
+        with self.assertRaises(RuntimeError):self.remove()
+        self.assertTrue(self.unit.exists());self.assertTrue(self.dest.exists())
+    def test_tampering(self):
+        self.install();(self.dest/m.FILES[0]).write_text('modified')
+        with self.assertRaises(ValueError):self.remove()
+        self.assertTrue(self.unit.exists())
+    def test_extra_file(self):
+        self.install();(self.dest/'unrelated').touch()
+        with self.assertRaises(ValueError):self.remove()
+        self.assertTrue((self.dest/'unrelated').exists())
+    def test_disarm_guard(self):
+        self.guard.side_effect=PermissionError('active')
+        with self.assertRaises(PermissionError):self.install()
+        self.assertFalse(self.dest.exists())
+    def test_unsafe_source(self):
+        p=self.src/'scripts'/m.FILES[0];p.unlink();p.symlink_to('/dev/null')
+        with self.assertRaises(PermissionError):self.install()
+        self.assertFalse(self.dest.exists())
+if __name__=='__main__':unittest.main()
