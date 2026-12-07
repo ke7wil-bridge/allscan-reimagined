@@ -536,6 +536,20 @@ systemd-tmpfiles --create /etc/tmpfiles.d/allscan-reimagined.conf
 chmod 1775 /run/allscan-reimagined
 install -d -o root -g "$WEB_GROUP" -m 750 /run/allscan-reimagined/release-check
 install -d -o root -g root -m 700 /run/allscan-reimagined/rollback-jobs
+# Stage the experimental identity sampler without starting it. Its root
+# activation flag and legacy sampler handoff require separate qualification.
+if [ ! -e /.dockerenv ] && [ -f "$MASTER_DIR/scripts/asr-echolink-session-identity.py" ] \
+  && [ -f "$MASTER_DIR/ops/talker-authority/allscan-reimagined-echolink-session.service" ]; then
+  if [ ! -e /etc/asr-talker-authority ] && [ ! -L /etc/asr-talker-authority ]; then
+    install -d -o root -g root -m 755 /etc/asr-talker-authority
+  fi
+  [ ! -L /etc/asr-talker-authority ] && [ "$(stat -c '%u:%a' /etc/asr-talker-authority)" = "0:755" ] || {
+    echo "Untrusted ASR talker authority configuration directory." >&2; exit 1;
+  }
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-echolink-session-identity.py" /usr/local/sbin/allscan-reimagined-echolink-session
+  install -o root -g root -m 644 "$MASTER_DIR/ops/talker-authority/allscan-reimagined-echolink-session.service" /etc/systemd/system/allscan-reimagined-echolink-session.service
+  sed -i "s/Group=www-data/Group=$WEB_GROUP/; s/--group www-data/--group $WEB_GROUP/" /etc/systemd/system/allscan-reimagined-echolink-session.service
+fi
 # The headless ASTAPI service shares the browser collector lock.
 if [ ! -e /.dockerenv ]; then
   cat > /etc/systemd/system/allscan-reimagined-astapi.service <<EOF

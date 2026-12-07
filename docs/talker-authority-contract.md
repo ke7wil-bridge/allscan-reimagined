@@ -89,3 +89,17 @@ start. Its inferred previous end is bounded by the next start; exact
 release timing still needs native completed-event qualification. This
 retention survives collector restart in the existing runtime history file,
 not a host reboot. No opt-in flags are enabled by this change.
+
+## Native sampler installation candidate
+
+The release stages a single native systemd service and executable without
+starting or enabling either. The existing general ASR configuration
+directory on MasterHub is group-writable; therefore activation flags live
+in a separate root-owned non-writable /etc/asr-talker-authority directory.
+The manually qualified session service needs a root-owned session.conf
+with ASR_NODE set to the actual node, a trusted activation marker, and the
+existing bounded driver log. No log settings or legacy collectors are
+changed by installation. Rollback to a release without this unit stops and
+removes the sampler. Layered/container support, installed rollback testing,
+exclusive legacy handoff and live CPU/AMI latency qualification are still
+required. Do not create extra test VMs.

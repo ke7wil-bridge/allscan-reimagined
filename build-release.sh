@@ -333,6 +333,8 @@ install -m 755 scripts/asr-apache-listeners.py "$STAGE/payload/scripts/asr-apach
 install -m 755 scripts/asr-standard-bridge-repair.py "$STAGE/payload/scripts/asr-standard-bridge-repair.py"
 install -m 755 scripts/asr-global-ban.py "$STAGE/payload/scripts/asr-global-ban.py"
 install -m 755 scripts/asr-native-udp-admin.py "$STAGE/payload/scripts/asr-native-udp-admin.py"
+mkdir -p "$STAGE/payload/ops/talker-authority"
+install -m 644 ops/talker-authority/allscan-reimagined-echolink-session.service "$STAGE/payload/ops/talker-authority/"
 mkdir -p "$STAGE/payload/ops/native-udp-admin"
 install -m 644 ops/native-udp-admin/allscan-reimagined-native-admin@.service "$STAGE/payload/ops/native-udp-admin/allscan-reimagined-native-admin@.service"
 install -m 755 scripts/asr-asl-ban.py "$STAGE/payload/scripts/asr-asl-ban.py"

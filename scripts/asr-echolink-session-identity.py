@@ -5,6 +5,8 @@ Publish only session callsigns and times, not log entries, addresses or names.
 import argparse
 from datetime import datetime
 import json
+import grp
+import stat
 import os
 from pathlib import Path
 import re
@@ -92,7 +94,7 @@ def read_json(path):
         return data if isinstance(data,dict) else {}
     except (OSError,ValueError):return {}
 
-def write_snapshot(data):
+def write_snapshot(data, group="www-data"):
     if OUTPUT.parent.is_symlink() or OUTPUT.parent.stat().st_uid != 0 or OUTPUT.parent.stat().st_mode & 0o022:
         raise PermissionError('untrusted session output directory')
     fd,tmp=tempfile.mkstemp(prefix='.echo-',dir=OUTPUT.parent)
@@ -100,21 +102,40 @@ def write_snapshot(data):
         with os.fdopen(fd,'w') as f: json.dump(data,f,separators=(',',':'))
         os.chmod(tmp,0o640)
         # RuntimeDirectory is root:www-data. Explicit file group is needed.
-        import grp
-        os.chown(tmp,0,grp.getgrnam('www-data').gr_gid)
+        os.chown(tmp,0,grp.getgrnam(group).gr_gid)
         os.replace(tmp,OUTPUT)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
+def trusted_flag(path):
+    try:
+        parent=path.parent.lstat()
+        before=path.lstat()
+        if parent.st_uid!=0 or not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022:
+            return False
+        if before.st_uid!=0 or not stat.S_ISREG(before.st_mode) or before.st_mode & 0o022 or before.st_size!=2:
+            return False
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            opened=os.fstat(f.fileno())
+            return (opened.st_dev,opened.st_ino)==(before.st_dev,before.st_ino) and f.read(3)==b'1\n'
+    except OSError:
+        return False
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--node',required=True)
+    parser.add_argument('--group',default='www-data')
     args=parser.parse_args()
     if not re.fullmatch(r'[0-9]{3,7}',args.node): parser.error('invalid ASR node')
     if os.geteuid()!=0: parser.error('root service required')
+    try: grp.getgrnam(args.group)
+    except KeyError: parser.error('unknown web group')
+    flag=Path('/etc/asr-talker-authority/echolink-session-authority-enabled')
+    if not trusted_flag(flag): return
     native_path=Path('/run/allscan-reimagined')/f'astapi-{args.node}.json'
     previous={}
-    while True:
+    while trusted_flag(flag):
         try:
             result=subprocess.run(['/usr/sbin/asterisk','-rx','core show channels concise'],capture_output=True,text=True,timeout=1.5,check=True)
             now=time.time()
@@ -125,7 +146,7 @@ def main():
                 start=row.get('started_epoch') or row.get('keyed_started_epoch')
                 if entry and isinstance(start,int) and entry['start']<=start<=now+1:
                     entry['talkStarts']=list(dict.fromkeys([*entry.get('talkStarts',[]),start]))[-100:]
-            write_snapshot(dict(schema=1,authority='asr_echolink_session',node=args.node,generated=int(now),current=current,sessions=sessions))
+            write_snapshot(dict(schema=1,authority='asr_echolink_session',node=args.node,generated=int(now),current=current,sessions=sessions),args.group)
             previous=sessions
         except (OSError,subprocess.SubprocessError,TypeError,ValueError):
             # A stale feed is rejected by the consumer; never publish stale current identities.

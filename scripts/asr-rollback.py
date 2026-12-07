@@ -1457,6 +1457,13 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 collector_unit.unlink()
                 run_checked(["systemctl", "daemon-reload"])
 
+            # Retire the opt-in sampler if the selected release lacks it.
+            session_unit = Path("/etc/systemd/system/allscan-reimagined-echolink-session.service")
+            if session_unit.exists() and not (release_target / "ops/talker-authority/allscan-reimagined-echolink-session.service").is_file():
+                run_checked(["systemctl", "stop", session_unit.name])
+                session_unit.unlink()
+                Path("/usr/local/sbin/allscan-reimagined-echolink-session").unlink(missing_ok=True)
+                run_checked(["systemctl", "daemon-reload"])
             ensure_manager_wiring()
             if detect_version(active_web / "asr-api.php") != version:
                 raise RollbackError("Served ASR version did not match after rollback")

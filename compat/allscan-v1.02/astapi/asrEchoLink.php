@@ -190,7 +190,7 @@ function asrEchoLinkTrustedRead($path, $limit) {
 }
 
 function asrEchoLinkSessionAuthorityEnabled() {
-    return asrEchoLinkTrustedRead('/etc/allscan-reimagined/echolink-session-authority-enabled', 16) === "1\n";
+    return asrEchoLinkTrustedRead('/etc/asr-talker-authority/echolink-session-authority-enabled', 16) === "1\n";
 }
 
 function asrEchoLinkSessionFeed() {
