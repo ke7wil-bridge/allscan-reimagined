@@ -189,6 +189,7 @@ python3 "$ROOT/scripts/asr-echolink-module-health-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-session-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-docker-transport-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-docker-feed-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-docker-service-self-test.py"
 python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
@@ -337,6 +338,7 @@ install -m 755 scripts/asr-global-ban.py "$STAGE/payload/scripts/asr-global-ban.
 install -m 755 scripts/asr-native-udp-admin.py "$STAGE/payload/scripts/asr-native-udp-admin.py"
 mkdir -p "$STAGE/payload/ops/talker-authority"
 install -m 644 ops/talker-authority/allscan-reimagined-echolink-session.service "$STAGE/payload/ops/talker-authority/"
+install -m 644 ops/talker-authority/allscan-reimagined-echolink-docker-641890.service "$STAGE/payload/ops/talker-authority/"
 mkdir -p "$STAGE/payload/ops/native-udp-admin"
 install -m 644 ops/native-udp-admin/allscan-reimagined-native-admin@.service "$STAGE/payload/ops/native-udp-admin/allscan-reimagined-native-admin@.service"
 # RadioID refresh is operator opt-in. Package tooling only; never install or enable it here.
@@ -397,7 +399,7 @@ install -m 755 scripts/asr-startup-bridge-summary.py "$STAGE/payload/scripts/asr
 install -m 755 scripts/asr-settings-bridge-self-test.php "$STAGE/payload/scripts/asr-settings-bridge-self-test.php"
 install -m 755 scripts/asr-bridge-status-privacy-self-test.php "$STAGE/payload/scripts/asr-bridge-status-privacy-self-test.php"
 install -m 755 scripts/asr-echolink-self-test.php "$STAGE/payload/scripts/asr-echolink-self-test.php"
-for session_script in asr-echolink-session-identity.py asr-echolink-session-self-test.py asr-echolink-session-self-test.php asr-echolink-docker-transport.py asr-echolink-docker-feed-writer.py asr-echolink-docker-transport-self-test.py asr-echolink-docker-feed-self-test.py; do
+for session_script in asr-echolink-session-identity.py asr-echolink-session-self-test.py asr-echolink-session-self-test.php asr-echolink-docker-transport.py asr-echolink-docker-feed-writer.py asr-echolink-docker-transport-self-test.py asr-echolink-docker-feed-self-test.py asr-echolink-docker-service.py asr-echolink-docker-service-self-test.py; do
   install -m 755 "scripts/$session_script" "$STAGE/payload/scripts/$session_script"
 done
 install -m 755 scripts/asr-talker-identity-self-test.php "$STAGE/payload/scripts/asr-talker-identity-self-test.php"
@@ -541,6 +543,7 @@ python3 "$STAGE/payload/scripts/asr-echolink-module-health-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-session-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-docker-transport-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-docker-feed-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-docker-service-self-test.py"
 python3 "$STAGE/payload/scripts/asr-post-reboot-health-self-test.py"
 python3 "$STAGE/payload/scripts/asr-version-drift-self-test.py"
 python3 "$STAGE/payload/scripts/asr-config-export-self-test.py"

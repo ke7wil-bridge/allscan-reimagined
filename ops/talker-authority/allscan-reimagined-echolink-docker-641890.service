@@ -1,0 +1,24 @@
+[Unit]
+Description=ASR EchoLink session authority for existing Docker node 641890 (manual opt-in)
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/etc/asr-talker-authority/echolink-docker-service-641890-enabled
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/allscan-reimagined/asr-echolink-docker-service.py
+RuntimeDirectory=asr-echolink-docker-service
+RuntimeDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+MemoryMax=128M
+TasksMax=32
+TimeoutStopSec=25s
+Restart=no
+
+# No Install section. No automatic activation or restart.
