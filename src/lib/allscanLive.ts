@@ -75,7 +75,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.8.1'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.8.2'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -482,6 +482,9 @@ export type ReleaseStatus = {
 }
 
 
+export type UpdateOffer = { version: string; sha256: string }
+export type VerifiedReleaseNotes = UpdateOffer & { markdown: string }
+
 export type UpdateCheck = {
   ok: boolean
   installedVersion: string
@@ -489,6 +492,8 @@ export type UpdateCheck = {
   updateAvailable: boolean
   updateMode?: 'native' | 'external' | 'container'
   checkStatus?: 'checked' | 'pending'
+  offer?: UpdateOffer
+  releaseNotes?: VerifiedReleaseNotes | null
 }
 
 export type UpdatePreflight = {
@@ -517,7 +522,7 @@ export type UpdateJob = {
   manualInterventionRequired?: boolean
 }
 
-async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', jobId = ''): Promise<T> {
+async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', jobId = '', offer?: UpdateOffer): Promise<T> {
   const url = new URL(ASR_API, window.location.href)
   url.searchParams.set('action', action)
   if (jobId) url.searchParams.set('jobId', jobId)
@@ -525,7 +530,8 @@ async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', 
     method,
     credentials: 'same-origin',
     cache: 'no-store',
-    headers: method === 'POST' ? { 'X-ASR-Requested-With': 'asr-update-control' } : undefined,
+    headers: method === 'POST' ? { 'X-ASR-Requested-With': 'asr-update-control', ...(offer ? { 'Content-Type': 'application/json' } : {}) } : undefined,
+    body: offer ? JSON.stringify(offer) : undefined,
   })
   const payload = (await response.json()) as T & { ok?: boolean; error?: string }
   const failedJobStatus = action === 'update-job-status'
@@ -541,7 +547,7 @@ async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', 
 
 export const checkAsrUpdate = () => updateRequest<UpdateCheck>('update-check')
 export const preflightAsrUpdate = () => updateRequest<UpdatePreflight>('update-preflight', 'POST')
-export const queueAsrUpdate = () => updateRequest<UpdateJob>('update-queue', 'POST')
+export const queueAsrUpdate = (offer: UpdateOffer) => updateRequest<UpdateJob>('update-queue', 'POST', '', offer)
 export const recoverAsrUpdate = () => updateRequest<{ ok: boolean; status: string }>('update-recover', 'POST')
 export const fetchAsrUpdateJob = (jobId: string) =>
   updateRequest<UpdateJob>('update-job-status', 'GET', jobId)
