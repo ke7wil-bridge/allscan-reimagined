@@ -3,7 +3,7 @@
 No activation, logger mutation, container creation, or host Docker socket mounts.
 The upstream native sampler and PHP identity pipeline remain unchanged.
 """
-import importlib.machinery, importlib.util, json, subprocess, time
+import fcntl, importlib.machinery, importlib.util, json, os, stat, subprocess, time
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -11,6 +11,7 @@ NODE = '641890'
 ASL = 'allstarlink3'
 WEB = 'allscan-reimagined-layered-allscan-1'
 LIMIT = 2097152
+LOCK = Path('/run/asr-echolink-docker-service/producer.lock')
 p = Path(__file__).with_name('asr-echolink-session-identity.py')
 loader = importlib.machinery.SourceFileLoader('native_session_identity', str(p))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -84,20 +85,47 @@ def authority_enabled():
         raise
     return True
 
+def acquire_lock(path):
+    parent=path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid!=os.geteuid() or stat.S_IMODE(parent.st_mode)!=0o700:
+        raise PermissionError('untrusted producer runtime directory')
+    fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        meta=os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.geteuid() or stat.S_IMODE(meta.st_mode)!=0o600 or meta.st_nlink!=1:
+            raise PermissionError('untrusted producer lock')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def producer_lock():
+    if os.geteuid()!=0: raise PermissionError('active producer requires administrator authentication')
+    try: LOCK.parent.mkdir(mode=0o700)
+    except FileExistsError: pass
+    return acquire_lock(LOCK)
+
+
 def run_bounded(seconds):
     """Explicit foreground qualification only. No automatic service activation."""
     if type(seconds) is not int or not 1<=seconds<=240:
         raise ValueError('qualification window must be 1–240 seconds')
-    deadline=time.monotonic()+seconds
-    previous={}
-    published=0
-    while time.monotonic()<deadline:
-        if not authority_enabled(): break
-        if time.monotonic()>=deadline: break
-        previous=publish_once(previous)
-        published+=1
-        time.sleep(max(0,min(1,deadline-time.monotonic())))
-    return published
+    if not authority_enabled(): return 0
+    fd=producer_lock()
+    try:
+        deadline=time.monotonic()+seconds
+        previous={}
+        published=0
+        while time.monotonic()<deadline and authority_enabled():
+            if time.monotonic()>=deadline: break
+            previous=publish_once(previous)
+            published+=1
+            time.sleep(max(0,min(1,deadline-time.monotonic())))
+        return published
+    finally:
+        os.close(fd)
 
 if __name__=='__main__':
     import argparse

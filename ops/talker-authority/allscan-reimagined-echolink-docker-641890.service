@@ -11,6 +11,7 @@ Group=root
 ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-docker-641890/asr-echolink-docker-service.py
 RuntimeDirectory=asr-echolink-docker-service
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

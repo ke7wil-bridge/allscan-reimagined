@@ -32,15 +32,19 @@ class Service(unittest.TestCase):
             with patch.object(m.transport,'_exec',return_value=value):self.assertEqual(m.logging_ready(),expected)
     def test_exclusive_lock(self):
         with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'lock'; fd=m.acquire_lock(p)
+            p=Path(d)/'lock'; fd=m.transport.acquire_lock(p)
             try:
-                with self.assertRaises(BlockingIOError):m.acquire_lock(p)
+                with self.assertRaises(BlockingIOError):m.transport.acquire_lock(p)
             finally:os.close(fd)
-            fd=m.acquire_lock(p);os.close(fd)
+            fd=m.transport.acquire_lock(p);os.close(fd)
     def test_unsafe_lock(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'lock';p.symlink_to('/dev/null')
-            with self.assertRaises(OSError):m.acquire_lock(p)
+            with self.assertRaises(OSError):m.transport.acquire_lock(p)
             p.unlink();Path(d).chmod(0o777)
-            with self.assertRaises(PermissionError):m.acquire_lock(p)
+            with self.assertRaises(PermissionError):m.transport.acquire_lock(p)
+    def test_service_uses_shared_producer_lock(self):
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',side_effect=BlockingIOError),patch.object(m,'run') as run:
+            with self.assertRaises(BlockingIOError):m.main()
+            run.assert_not_called()
 if __name__=='__main__':unittest.main()

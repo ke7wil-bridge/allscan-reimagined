@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import importlib.machinery, importlib.util, json, subprocess, unittest
+import importlib.machinery, importlib.util, json, os, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 p=Path(__file__).with_name('asr-echolink-docker-transport.py')
@@ -41,10 +41,10 @@ class Transport(unittest.TestCase):
         with patch.object(m,'authority_enabled',return_value=False),patch.object(m,'publish_once') as publish:
             self.assertEqual(m.run_bounded(10),0);publish.assert_not_called()
     def test_stop_on_disable(self):
-        with patch.object(m,'authority_enabled',side_effect=[True,False]),patch.object(m,'publish_once',return_value={'session':{}}) as publish,patch.object(m.time,'sleep'):
+        with patch.object(m,'authority_enabled',side_effect=[True,True,False]),patch.object(m,'producer_lock',side_effect=lambda:os.open(os.devnull,os.O_RDONLY)),patch.object(m,'publish_once',return_value={'session':{}}) as publish,patch.object(m.time,'sleep'):
             self.assertEqual(m.run_bounded(10),1);publish.assert_called_once_with({})
     def test_publish_failure_exits(self):
-        with patch.object(m,'authority_enabled',return_value=True),patch.object(m,'publish_once',side_effect=OSError) as publish:
+        with patch.object(m,'authority_enabled',return_value=True),patch.object(m,'producer_lock',side_effect=lambda:os.open(os.devnull,os.O_RDONLY)),patch.object(m,'publish_once',side_effect=OSError) as publish:
             with self.assertRaises(OSError):m.run_bounded(10)
             publish.assert_called_once_with({})
     def test_flag_probe(self):
@@ -55,4 +55,11 @@ class Transport(unittest.TestCase):
     def test_invalid_window(self):
         for value in [0,241,True,None]:
             with self.assertRaises(ValueError):m.run_bounded(value)
+    def test_lock_contention_prevents_publish(self):
+        with patch.object(m,'authority_enabled',return_value=True),patch.object(m,'producer_lock',side_effect=BlockingIOError),patch.object(m,'publish_once') as publish:
+            with self.assertRaises(BlockingIOError):m.run_bounded(10)
+            publish.assert_not_called()
+    def test_active_requires_root(self):
+        with patch.object(m.os,'geteuid',return_value=1000):
+            with self.assertRaises(PermissionError):m.producer_lock()
 if __name__=='__main__': unittest.main()
