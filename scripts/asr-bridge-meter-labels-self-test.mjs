@@ -75,8 +75,17 @@ for (const [mode, name] of [['dmr', 'DMR'], ['ysf', 'YSF'], ['p25', 'P25'], ['nx
   check(labels[0].querySelector('span').textContent === `${name} → AllStar gain (dB)`, `${mode}: inbound gain label`)
   check(labels[1].querySelector('span').textContent === `AllStar → ${name} gain (dB)`, `${mode}: outbound gain label`)
   check(displays[0].querySelector('[role="meter"]').getAttribute('aria-label') === `${name} → AllStar audio VU level`, `${mode}: inbound aria label`)
-  check(/after gain/.test(displays[0].querySelector('[data-vu-hint]').textContent), `${mode}: inbound hint says after gain`)
-  check(/before gain/.test(displays[1].querySelector('[data-vu-hint]').textContent) && displays[1].querySelector('[data-vu-hint]').textContent.includes(`keys up on ${name}`), `${mode}: outbound hint explains direction`)
+  const inHint = displays[0].querySelector('[data-vu-hint]').textContent
+  const outHint = displays[1].querySelector('[data-vu-hint]').textContent
+  check(inHint === `Shows audio from ${name} stations going into AllStar, after gain. Key up on ${name} to test it.`, `${mode}: inbound help text`)
+  check(outHint === `Shows audio going out to ${name} from AllStar and the other bridges, before gain. It stays still while you key ${name}, because AllStar does not echo a station back to its own bridge; key AllStar or another mode to test it.`, `${mode}: outbound help text`)
+  check(inHint.split('. ').length <= 2 && outHint.split('. ').length <= 2, `${mode}: help stays within two sentences`)
+}
+// The in-app instructions explain the same behaviour in every Settings compatibility copy.
+for (const version of ['1.02', '1.03', '1.04', '1.05', '1.06']) {
+  const help = readFileSync(new URL(`../compat/allscan-v${version}/asr-instructions/index.php`, import.meta.url), 'utf8')
+  check(help.includes('<dt>Live Audio Meters</dt>'), `${version}: instructions list the live audio meters`)
+  check(help.includes('stays still while you key the same mode, because AllStar does not echo a station back to its own bridge, so test it by keying AllStar or a different mode'), `${version}: instructions explain the AllStar meter test`)
 }
 // The polling loop still maps meter 0 to inbound and meter 1 to outbound values.
 check(source.includes("var values = [['inboundrms','inboundpeak'],['outboundrms','outboundpeak']]"), 'meter value mapping unchanged')

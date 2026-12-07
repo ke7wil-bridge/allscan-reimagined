@@ -129,8 +129,8 @@
   function meterTitles(mode) {
     var name = meterModeNames[String(mode || '').toLowerCase()] || 'Bridge'
     return [
-      {title: name + ' → AllStar', gain: name + ' → AllStar gain (dB)', hint: 'Audio from ' + name + ' stations into AllStar, measured after gain.'},
-      {title: 'AllStar → ' + name, gain: 'AllStar → ' + name + ' gain (dB)', hint: 'Audio from AllStar and other bridges out to ' + name + ', measured before gain. It does not move when a station keys up on ' + name + '.'}
+      {title: name + ' → AllStar', gain: name + ' → AllStar gain (dB)', hint: 'Shows audio from ' + name + ' stations going into AllStar, after gain. Key up on ' + name + ' to test it.'},
+      {title: 'AllStar → ' + name, gain: 'AllStar → ' + name + ' gain (dB)', hint: 'Shows audio going out to ' + name + ' from AllStar and the other bridges, before gain. It stays still while you key ' + name + ', because AllStar does not echo a station back to its own bridge; key AllStar or another mode to test it.'}
     ]
   }
   function installMeters(body) {
