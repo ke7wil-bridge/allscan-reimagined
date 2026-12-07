@@ -176,6 +176,10 @@ function asrEnrichAllStarTalker($row, $astdb) {
 		$row['identity_provenance'] = $label !== '' ? 'echolink_label' : 'echolink_transport';
 		return $row;
 	}
+	// Never re-label a completed, corroborated digital origin as its AllStar transport.
+	if(asrM17FinalExternalRow($row) || (($row['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
+		&& ($row['source'] ?? '') === 'M17' && ($row['callsign'] ?? '') === ($row['info'] ?? '')
+		&& preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', (string)($row['info'] ?? '')))) return $row;
 	$record = $astdb[$node] ?? null;
 	if(!is_array($record) || count($record) < 4) return $row;
 
@@ -236,11 +240,15 @@ function asrAdvanceTalkerState($current, $next, $history, $now = null, $historyL
 	$history = array_values(array_filter((array)$history, 'is_array'));
 	$previousNode = (string)($current['node'] ?? '');
 	$nextNode = (string)($next['node'] ?? '');
-	$changed = is_array($current) && $previousNode !== '' && $previousNode !== $nextNode;
+	$nativeRekey = is_array($current) && is_array($next) && $previousNode === $nextNode
+		&& ($current['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
+		&& ($next['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
+		&& (int)($next['started_epoch'] ?? 0) > (int)($current['started_epoch'] ?? 0);
+	$changed = is_array($current) && $previousNode !== '' && ($previousNode !== $nextNode || $nativeRekey);
 	if($changed) {
 		$finished = $current;
-		$finished['event_epoch'] = $now;
-		$finished['duration'] = max(0, $now - (int)($finished['started_epoch'] ?? $now));
+		$finished['event_epoch'] = $nativeRekey ? min($now, (int)$next['started_epoch']) : $now;
+		$finished['duration'] = max(0, $finished['event_epoch'] - (int)($finished['started_epoch'] ?? $now));
 		array_unshift($history, $finished);
 		$history = array_slice($history, 0, max(0, (int)$historyLimit));
 	}
@@ -459,4 +467,35 @@ function asrM17ExternalOrigin($row, $current, $feed, $localNode, $rows, $now) {
     $row['origin_node']='641890';
     $row['origin_bridge']='1005';
     return $row;
+}
+
+
+// Only independently corroborated completed intervals are retained. A current
+// projection never acquires this marker and cannot become durable history.
+function asrM17FinalExternalRow($row) {
+    return is_array($row) && ($row['identity_authority'] ?? '') === 'asr_m17_external_v1'
+        && ($row['identity_provenance'] ?? '') === 'authenticated_external_m17_final'
+        && ($row['source'] ?? '') === 'M17' && ($row['node'] ?? '') === '53430'
+        && ($row['origin_node'] ?? '') === '641890' && ($row['origin_bridge'] ?? '') === '1005'
+        && ($row['originated_locally'] ?? false) !== true
+        && is_string($row['callsign'] ?? null) && ($row['info'] ?? '') === $row['callsign']
+        && preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $row['callsign'])
+        && is_int($row['started_epoch'] ?? null) && is_int($row['event_epoch'] ?? null)
+        && $row['started_epoch'] > 0 && $row['event_epoch'] > $row['started_epoch'];
+}
+
+function asrM17ExternalHistoryState($state, $feed, $localNode, $rows, $now) {
+    if((string)$localNode !== '674982') return $state;
+    $history = $state['history'];
+    foreach($history as $i => $row) {
+        if(asrM17FinalExternalRow($row)) continue;
+        $resolved = asrM17ExternalOrigin($row, false, $feed, $localNode, $rows, $now);
+        if(($resolved['identity_provenance'] ?? '') === 'authenticated_external_m17') {
+            $resolved['identity_provenance'] = 'authenticated_external_m17_final';
+            if(asrM17FinalExternalRow($resolved)) $history[$i] = $resolved;
+        }
+    }
+    $state['history_changed'] = $state['history_changed'] || $history !== $state['history'];
+    $state['history'] = $history;
+    return $state;
 }

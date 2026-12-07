@@ -77,3 +77,15 @@ completed transmission without independent completion evidence. No
 new remote authentication path is introduced. Final history persistence,
 receiver lifecycle packaging, live timing/load parity and consumer
 migration must pass before activation.
+
+## Completed M17 event retention
+
+The external projection now promotes only independently corroborated
+completed intervals to final history; current projections remain separate
+from raw state. The normal ASR history writer retains confirmed rows, and
+directory refresh preserves their origin instead of re-labeling the relay.
+Native M17 re-key on the same transport is recognized by a changed ingress
+start. Its inferred previous end is bounded by the next start; exact
+release timing still needs native completed-event qualification. This
+retention survives collector restart in the existing runtime history file,
+not a host reboot. No opt-in flags are enabled by this change.

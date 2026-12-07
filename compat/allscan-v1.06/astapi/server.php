@@ -212,14 +212,19 @@ while(!empty($fp[$node])) {
 	}
 	if(asrEchoLinkTrustedRead('/etc/allscan-reimagined/m17-ingress-authority-enabled', 16) === "1\n")
 		$nextCurrentTalker = asrM17IncomingCurrent($nextCurrentTalker, $current[$node]['remote_nodes'], asrTalkerJson('/etc/allscan-reimagined/config.json'), asrTalkerJson('/run/allscan-reimagined-standard-bridge-status/bridge-live.json'), time());
-	$completedTalker = is_array($asrCurrentTalker)
-		&& (string)($asrCurrentTalker['node'] ?? '') !== ''
-		&& (string)($asrCurrentTalker['node'] ?? '') !== (string)($nextCurrentTalker['node'] ?? '');
 	// History is transmission-event history, not unique-station history.
 	// If the same node keys three separate times, keep all three events.
 	$talkerState = asrAdvanceTalkerState($asrCurrentTalker, $nextCurrentTalker, $asrTalkerHistory);
+	$completedTalker = $talkerState['history_changed'];
 	if(asrEchoLinkSessionAuthorityEnabled())
 		$talkerState = asrEchoLinkSessionState($talkerState, asrEchoLinkSessionFeed(), $node, time());
+    $externalEnabled = (string)$node === '674982' && asrEchoLinkTrustedRead('/etc/allscan-reimagined/m17-external-authority-enabled', 16) === "1\n";
+    if($externalEnabled) {
+        $externalFeed = asrM17ExternalOriginFeed();
+        $externalNow = time();
+        $externalRows = $current[$node]['remote_nodes'];
+        $talkerState = asrM17ExternalHistoryState($talkerState, $externalFeed, $node, $externalRows, $externalNow);
+    }
 	$asrCurrentTalker = $talkerState['current'];
 	$asrTalkerHistory = $talkerState['history'];
 	if($talkerState['history_changed']) writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
@@ -237,15 +242,10 @@ while(!empty($fp[$node])) {
 	}
 	$current[$node]['current_talker'] = $asrCurrentTalker;
 	$current[$node]['last_talkers'] = $asrTalkerHistory;
-    // Keep raw transport state/history unchanged until completed-event
-    // persistence is qualified. Only publish corroborated origin projection.
-    if((string)$node === '674982' && asrEchoLinkTrustedRead('/etc/allscan-reimagined/m17-external-authority-enabled', 16) === "1\n") {
-        $externalFeed = asrM17ExternalOriginFeed();
-        $externalNow = time();
-        $externalRows = $current[$node]['remote_nodes'];
+    // Current identity remains a projection; only completed corroborated
+    // events are retained in history.
+    if($externalEnabled)
         $current[$node]['current_talker'] = asrM17ExternalOrigin($asrCurrentTalker, true, $externalFeed, $node, $externalRows, $externalNow);
-        $current[$node]['last_talkers'] = array_map(static fn($row) => asrM17ExternalOrigin($row, false, $externalFeed, $node, $externalRows, $externalNow), $asrTalkerHistory);
-    }
 
 	// Send current nodes only when data changes
 	$nodesChanged = $current !== $saved;

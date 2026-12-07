@@ -325,3 +325,19 @@ check(asrM17ExternalOrigin($relay,true,$activeFeed,'674982',$links,$now)['info']
 check(asrM17ExternalOrigin($relay,false,$activeFeed,'674982',$links,$now)===$relay,'provisional identity became completed history');
 check(asrM17ExternalOrigin($relay,true,array_replace($activeFeed,['events'=>[$active,$active]]),'674982',$links,$now)===$relay,'ambiguous active origin accepted');
 echo "Authenticated external M17 relay projection fixtures PASS\n";
+
+// Preserve corroborated completion across collector restart and feed expiry.
+$rawState=['current'=>$relay,'history'=>[$relay],'history_changed'=>false];
+$state=asrM17ExternalHistoryState($rawState,$feed,'674982',$links,$now);
+check($state['history_changed'] && asrM17FinalExternalRow($state['history'][0]),'external completion not persisted');
+$final=$state['history'][0];
+check(asrEnrichAllStarTalker($final,['53430'=>['53430','KE7WIL','Relay','Arizona']])===$final,'directory refresh erased external origin');
+$state['history_changed']=false;
+check(asrM17ExternalHistoryState($state,[],'674982',[],$now+100)===$state,'final identity lost on feed expiration');
+check(asrM17ExternalHistoryState($rawState,$activeFeed,'674982',$links,$now)===$rawState,'current-only proof persisted');
+check(asrM17ExternalHistoryState($rawState,array_replace($feed,['events'=>[$event,$event]]),'674982',$links,$now)===$rawState,'ambiguous history persisted');
+// Native M17 re-key on the same transport must make another history event.
+$nextM17=array_replace($m17,['started_epoch'=>$now-2,'info'=>'N0NEW','callsign'=>'N0NEW']);
+$rekey=asrAdvanceTalkerState($m17,$nextM17,[],$now);
+check($rekey['history_changed'] && count($rekey['history'])===1 && $rekey['history'][0]['event_epoch']===$now-2 && $rekey['current']['info']==='N0NEW','same-node native re-key collapsed');
+echo "M17 completion retention and native re-key fixtures PASS\n";
