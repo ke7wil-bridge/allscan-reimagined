@@ -1,0 +1,32 @@
+# AppAuth compatibility qualification — ASR #457 / Netoholics #123
+
+## Operator impact
+
+AppAuth is the upstream AllStarLink application-authentication transition, **not** a replacement for direct IAX/SIP node credentials. ASL3/Appliance operators should use their upstream-supported normal software update; do not paste credentials or tokens into issue comments. Upstream announcement dates recorded in #457: legacy application authentication ends **June 3, 2027**; legacy node application acceptance ends **December 6, 2027**. Confirm any revised upstream deadlines before notifying operators.
+
+## Safe test prerequisites
+
+1. Use only an owner-authorized, already existing and idle development VM. Do not create a VM or change a production hub.
+2. Confirm ASL3 package version and that its installed `[allstar-public]` dialplan uses the upstream AppAuth validation endpoint. Record **version and boolean presence only**, never authentication headers, tokens, or full requests.
+3. Have an authorized tester initiate a legitimate AppAuth client connection using upstream instructions. Do not ask them to disclose their password or token; no automated login against upstream without approval.
+4. Capture redacted, timestamped observations of the connection, client callsign, IAX channel name and disconnect. Redact IPs, secrets and session identifiers before posting evidence.
+
+## Acceptance matrix
+
+- [ ] AppAuth client connects; its callsign is accurately displayed in Connected Clients.
+- [ ] Current/last talker and recent activity reflect actual incoming client transmissions (not relay chatter).
+- [ ] Exact named-client disconnect drops only the intended IAX2 channel; ambiguous or stale matches are refused.
+- [ ] Kick/ban and authorization restrictions work for that callsign without granting a read-only operator write access.
+- [ ] Stale sessions clear after disconnect/reconnect; no unrelated client is affected.
+- [ ] Legacy application coexistence, **only where upstream still supports it**, is documented without assuming a legacy login is available.
+- [ ] Direct IAX/SIP credentials, normal AllStar links, digital bridges and rollback retain their existing behavior.
+- [ ] Coordinate Netoholics #123 before any deployment; get explicit deployment authorization.
+
+## Evidence already available
+
+- Offline identity tests: `npm run test:appauth:identity` (27 assertions).
+- Named-client browser drop test: `node scripts/asr-384-named-drop-browser-self-test.mjs` (390px and 1440px).
+- Both tests are included in `scripts/asr-beta8-bridge-regression-self-test.sh`.
+- Offline tests and a passing release gate do **not** prove a real AppAuth login, audio path or upstream compatibility.
+
+**Release decision:** keep PR #463 in draft until live evidence and review are complete. No production changes are authorized by this checklist.
