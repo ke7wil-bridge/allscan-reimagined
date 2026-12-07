@@ -178,6 +178,7 @@ python3 "$ROOT/scripts/asr-m17-usrp-connector.py" --self-test
 python3 "$ROOT/scripts/asr-bridge-setup-m17-self-test.py"
 python3 "$ROOT/scripts/asr-reapply-m17-selection-self-test.py"
 python3 "$ROOT/scripts/asr-reapply-apache-self-test.py"
+python3 "$ROOT/scripts/asr-reapply-rollback-compat-self-test.py"
 python3 "$ROOT/scripts/asr-node-diagnostics.py" --self-test
 python3 "$ROOT/scripts/asr-asterisk-queue-self-test.py"
 python3 "$ROOT/scripts/asr-asterisk-cursor-self-test.py"
