@@ -680,10 +680,13 @@ def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: 
                        and abs(int(u.get("LastHeardTime", 0)) - event_epoch) <= 2
                        and re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]{1,3})?",
                                         str(u.get("Source", "")).strip().upper().replace(" ", "-"))]
-            is_bridge = (matches[0] == bridge_identity if bridge_identity else
-                         bool(bridge_call) and (matches[0] == bridge_call or matches[0].startswith(bridge_call + "-")))
-            if len(set(matches)) == 1 and not is_bridge:
-                identity = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", matches[0])
+            # Only a single unambiguous stream identifies the caller; with no
+            # match (or several) there is nothing to compare, so never index.
+            if len(set(matches)) == 1:
+                is_bridge = (matches[0] == bridge_identity if bridge_identity else
+                             bool(bridge_call) and (matches[0] == bridge_call or matches[0].startswith(bridge_call + "-")))
+                if not is_bridge:
+                    identity = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", matches[0])
         except (OSError, ValueError, TypeError):
             pass
         if identity:

@@ -12,6 +12,7 @@ node owner's callsign on their own radio still shows.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -111,4 +112,31 @@ with tempfile.TemporaryDirectory() as tmp:
     card = status["bridges"]["m17"]
     check(card["current_user"] == "KN4EWT",
           f"card hid the operator's own M17 radio end to end: {card['state']} {card['current_user']!r}")
+
+    # Live crash, Dec 6 2026 (674982): "M17 received end of voice" with no
+    # unique reflector user in mrefd.json indexed an empty match list, and the
+    # standard bridge-status watcher died, freezing every bridge card.
+    reflector = Path(tmp) / "mrefd.json"
+    real_path = module.Path
+
+    def redirected(value, *rest):
+        return reflector if str(value) == "/var/log/m17/mrefd.json" else real_path(value, *rest)
+
+    inbound_end = "M: 2026-11-23 16:06:01.062 M17 received end of voice transmission, 8.4 seconds"
+    module.Path = redirected
+    try:
+        for users in ([], [{"Source": "W1AW", "LastHeardTime": 1}],
+                      [{"Source": "W1AW", "LastHeardTime": EPOCH + 8}, {"Source": "K1ABC", "LastHeardTime": EPOCH + 8}]):
+            reflector.write_text(json.dumps({"Users": users}), encoding="utf-8")
+            survived = module.initial_activity_state()
+            module.apply_m17_activity(survived, inbound_end, EPOCH + 9, "KN4EWT", identity)
+            check(not any(e.get("direction") == "incoming" for e in survived["tx_events"]),
+                  f"an unidentified M17 stream was attributed: {users} -> {survived['tx_events']}")
+        reflector.write_text(json.dumps({"Users": [{"Source": "W1AW", "LastHeardTime": EPOCH + 8}]}), encoding="utf-8")
+        heard = module.initial_activity_state()
+        module.apply_m17_activity(heard, inbound_end, EPOCH + 9, "KN4EWT", identity)
+        check(any(e.get("callsign") == "W1AW" for e in heard["tx_events"]),
+              f"a unique reflector user was not recorded: {heard['tx_events']}")
+    finally:
+        module.Path = real_path
 print("M17 relay loopback self-test: ok")
