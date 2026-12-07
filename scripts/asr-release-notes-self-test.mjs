@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parseReleaseChanges, parseReleaseCategories, parseReleaseUpgradeNotes } from '../src/lib/releaseNotes.js'
+import { parseReleaseChanges, parseReleaseCategories, parseReleaseUpgradeNotes, resolveOfferedNotes } from '../src/lib/releaseNotes.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const pkg = JSON.parse(read('../package.json'))
@@ -84,6 +84,17 @@ assert.equal(items.at(-1), 'Final numbered fix.')
 assert.equal(items.at(-3), 'Another improvement with a wrapped description.')
 assert.ok(!items.includes('Not a released feature.'))
 assert.throws(() => parseReleaseChanges('## Known limitations\n- No shipped changes'), /complete bulleted Changes/)
+
+// #480: future release notes are bound to the live package identity, not the installed build.
+const offer = {version:'1.0.0-beta.99',sha256:'a'.repeat(64)}
+const futureMarkdown = '# Future fixture\n## Changes — Features\n- Future first change\n## Changes — General Improvements\n' + longList + '\n## Upgrade Notes\n- Keep a backup.\n## Installation / update\n- Use the verified installer.'
+const future = {ok:true,installedVersion:pkg.version,availableVersion:offer.version,updateAvailable:true,offer,releaseNotes:{...offer,markdown:futureMarkdown}}
+const offered = resolveOfferedNotes(future)
+assert.deepEqual(offered.categories.map(c=>c.title),['Features','General Improvements'])
+assert.equal(offered.categories.flatMap(c=>c.items).length,41)
+assert.deepEqual(offered.upgradeNotes,['Keep a backup.'])
+assert.equal(offered.markdown,futureMarkdown)
+for(const bad of [{...future,updateAvailable:false},{...future,availableVersion:pkg.version},{...future,releaseNotes:null},{...future,releaseNotes:{...future.releaseNotes,sha256:'b'.repeat(64)}},{...future,releaseNotes:{...future.releaseNotes,version:pkg.version}},{...future,releaseNotes:{...future.releaseNotes,markdown:'## Changes\n- Not categorized.'}},{...future,releaseNotes:{...future.releaseNotes,markdown:'## Changes — Features\n- One\n## Changes\n- Unaccounted change'}}]) assert.equal(resolveOfferedNotes(bad),null)
 
 // A bounded notes scroller keeps the close button and footer outside the scrolling area.
 assert.match(css, /\.asr-update-dialog--whats-new\s*\{[^}]*height:[^;]+;/s)

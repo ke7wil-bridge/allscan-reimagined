@@ -4,6 +4,7 @@ import {
   type UpdateCheck, type ReleaseStatus,
 } from '../lib/allscanLive'
 import { ASR_WHATS_NEW } from '../config/whatsNew'
+import { resolveOfferedNotes } from '../lib/releaseNotes'
 
 import { useBrowserUpdateJob } from '../lib/browserUpdateJob'
 const LABELS: Record<string, string> = {
@@ -32,6 +33,7 @@ export default function UpdateAsrDialog({
   onRemind?: () => void
 }) {
   const [view, setView] = useState<UpdateDialogView>(initialView)
+  const [installedNotes, setInstalledNotes] = useState(initialView === 'whats-new')
   const [available, setAvailable] = useState<UpdateCheck | null>(null)
   const { job, jobId, running, connectionMessage, start, clearFinished } = useBrowserUpdateJob()
   const [busy, setBusy] = useState(true)
@@ -65,16 +67,20 @@ export default function UpdateAsrDialog({
   }
   const check = () => {
     setAvailable(null)
+    setInstalledNotes(false)
     void run(async () => {
       setAvailable(await checkAsrUpdate())
     })
   }
-  const apply = () => void run(start)
+  const targetNotes = resolveOfferedNotes(available)
+  const apply = () => { if (targetNotes) void run(() => start(targetNotes.offer)) }
+  const notes = installedNotes || (available && !available.updateAvailable && available.checkStatus !== 'pending' && !busy)
+    ? ASR_WHATS_NEW : targetNotes
   const hasUpdate = available?.updateAvailable === true
   const externallyManaged = available?.updateMode === 'external'
   const containerManaged = available?.updateMode === 'container'
   const offeredRelease = releaseStatus?.updateAvailable ? releaseStatus : null
-  const matchingRelease = offeredRelease && available?.updateAvailable && available.availableVersion === offeredRelease.availableVersion ? offeredRelease : null
+  const matchingRelease = offeredRelease && available?.updateAvailable && available.availableVersion === offeredRelease.availableVersion && available.offer?.version === offeredRelease.availableVersion && available.offer.sha256 === offeredRelease.package.sha256 ? offeredRelease : null
 
   return (
     <div className="asr-update-overlay" role="presentation" onMouseDown={(event) => {
@@ -87,14 +93,17 @@ export default function UpdateAsrDialog({
         </header>
         <div className="asr-update-view-tabs" role="tablist" aria-label="Update ASR options">
           <button type="button" role="tab" aria-selected={view === 'update'} onClick={() => setView('update')}>Update</button>
-          <button type="button" role="tab" aria-selected={view === 'whats-new'} onClick={() => setView('whats-new')}>What’s New</button>
+          <button type="button" role="tab" aria-selected={view === 'whats-new'} onClick={() => { if (available?.updateAvailable || initialView !== 'whats-new') setInstalledNotes(false); setView('whats-new') }}>What’s New</button>
         </div>
         {view === 'whats-new' ? (
-          <section className="asr-whats-new" role="tabpanel" tabIndex={0} aria-label={`All ${ASR_WHATS_NEW.categories.reduce((total, category) => total + category.items.length, 0)} changes in ${ASR_WHATS_NEW.label}; scroll for the full list`}>
-            <h3>What’s New in {ASR_WHATS_NEW.label}</h3>
-            <p>{ASR_WHATS_NEW.summary}</p>
-            {ASR_WHATS_NEW.categories.map((category) => <div key={category.title} className="asr-whats-new-category"><h4>{category.title}</h4><ul>{category.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>)}
-            {ASR_WHATS_NEW.upgradeNotes.length > 0 && <div className="asr-whats-new-category asr-whats-new-advisories"><h4>Upgrade Notes</h4><ul>{ASR_WHATS_NEW.upgradeNotes.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
+          <section className="asr-whats-new" role="tabpanel" tabIndex={0} aria-label={notes ? `All ${notes.categories.reduce((total, category) => total + category.items.length, 0)} changes in ${notes.label}; scroll for the full list` : "Release notes status"}>
+            {notes ? <>
+            <h3>What’s New in {notes.label}</h3>
+            <p>{notes.summary}</p>
+            {notes.categories.map((category) => <div key={category.title} className="asr-whats-new-category"><h4>{category.title}</h4><ul>{category.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>)}
+            {notes.upgradeNotes.length > 0 && <div className="asr-whats-new-category asr-whats-new-advisories"><h4>Upgrade Notes</h4><ul>{notes.upgradeNotes.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
+            {notes === targetNotes && targetNotes && <details className="asr-whats-new-category asr-whats-new-full-document"><summary>Complete release document (including installation instructions)</summary><pre>{targetNotes.markdown}</pre></details>}
+            </> : <><h3>{available?.updateAvailable ? `What’s New in ASR ${available.availableVersion}` : 'What’s New'}</h3><p role="status">{busy ? 'Checking the offered release…' : 'Verified notes for the offered package are unavailable. Check for Update again; installed release notes will not be substituted.'}</p></>}
             <aside className="asr-contributors-callout" aria-label="Contribute to ASR">
               <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
               <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
@@ -141,12 +150,13 @@ export default function UpdateAsrDialog({
           </dl>
           <div className="asr-update-actions">
             <button type="button" disabled={busy} onClick={check}>Check for Update</button>
-            {hasUpdate && !externallyManaged ? <button type="button" disabled={busy} onClick={apply}>Update Now</button> : null}
+            {hasUpdate && !externallyManaged ? <button type="button" disabled={busy || !targetNotes} onClick={apply}>Update Now</button> : null}
           </div>
+          {hasUpdate && !targetNotes ? <p role="status">Verified release notes are unavailable for this package. Check for Update again before installing.</p> : null}
           {offeredRelease ? <section className="asr-release-details" aria-label="Release information">
             <h3>Release information</h3>
             <p className="asr-release-version-transition"><span>{offeredRelease.installedLabel || offeredRelease.installedVersion}</span> <span aria-label="to">→</span> <strong>{offeredRelease.availableLabel || offeredRelease.availableVersion}</strong></p>
-            {!matchingRelease && <p>The last scheduled release check differs from the live updater check. Refresh the release information before downloading.</p>}
+            {!matchingRelease && <p>The last scheduled release check has not been matched to the live package. Refresh the release information before downloading.</p>}
             {matchingRelease && <>
               {matchingRelease.package.name ? <details className="asr-release-package"><summary>Package and SHA-256</summary><p>{matchingRelease.package.name}</p>{matchingRelease.package.sha256 && <code>{matchingRelease.package.sha256}</code>}</details> : null}
               <div className="asr-release-detail-actions">

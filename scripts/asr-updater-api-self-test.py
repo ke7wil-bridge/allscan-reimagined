@@ -59,6 +59,12 @@ assert "Content-Type: text/plain" in route
 assert "Content-Disposition: attachment" in route
 assert "$_GET['jobId']" in route
 
+queue_route = sources[0][sources[0].index("if (in_array($action, ['update-check',"):]
+queue_route = queue_route[:queue_route.index("\nif (", 1)]
+assert queue_route.index("asr_require_admin();") < queue_route.index("asr_require_post();") < queue_route.index("asr_require_same_origin();") < queue_route.index("$offer =") < queue_route.index("asr_updater_command('queue', '', $offer)")
+assert "'php://input', false, null, 0, 1025" in queue_route
+assert "fwrite($pipes[0], json_encode($offer))" in block
+assert "524288 : 16384" in block
 release_route = sources[0][sources[0].index("if ($action === 'release-status')"):]
 release_route = release_route[:release_route.index("\nif (", 1)]
 assert release_route.index("asr_require_admin();") < release_route.index("asr_release_status_payload()")

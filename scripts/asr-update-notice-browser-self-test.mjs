@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+const offer = {version:'1.0.0-beta.6.1',sha256:'0123456789abcdef'.repeat(4)}
+const releaseNotes = {...offer,markdown:'# Future fixture\n## Changes — General Improvements\n- Fixture improvement\n## Upgrade Notes\n- Keep a backup.'}
 const listener = createServer()
 await new Promise((resolve, reject) => {
   listener.once('error', reject)
@@ -37,7 +39,7 @@ try {
       }, { theme, mode, version })
       await context.route('**/asr-api.php?*', async route => {
         const action = new URL(route.request().url()).searchParams.get('action')
-        if (action === 'update-check') return route.fulfill({json:{ok:true,installedVersion:'1.0.0-beta.6',availableVersion:'1.0.0-beta.6.1',updateAvailable:true,updateMode:'native'}})
+        if (action === 'update-check') return route.fulfill({json:{ok:true,installedVersion:'1.0.0-beta.6',availableVersion:'1.0.0-beta.6.1',updateAvailable:true,updateMode:'native',offer,releaseNotes}})
         return route.continue()
       })
       const page = await context.newPage()
@@ -45,6 +47,8 @@ try {
       const notice = page.locator('.allscan-header .allscan-brand .allscan-update-notice')
       const details = notice.getByRole('button', { name: 'Details', exact: true })
       await details.waitFor()
+      // Wait for asynchronous theme hydration before measuring the header.
+      await page.waitForFunction(({theme,mode}) => document.documentElement.dataset.asrTheme===theme && document.documentElement.dataset.asrMode===mode, {theme: mobile && theme==='lcars-frame' ? 'standard' : theme, mode})
       assert.equal(await notice.locator('span').textContent(), 'Update available')
       assert.equal(await page.locator('.allscan-dashboard .allscan-update-notice').count(),0)
       assert.equal(await notice.getByRole('button').count(),1)
@@ -67,6 +71,7 @@ try {
       const dialog = page.getByRole('dialog',{name:'Update ASR'})
       await dialog.waitFor()
       await dialog.getByRole('button',{name:'Update Now',exact:true}).waitFor()
+      assert.equal(await dialog.getByRole('button',{name:'Update Now',exact:true}).isEnabled(),true)
       assert.ok(await dialog.getByRole('link', { name: 'Release details' }).getAttribute('href'), name)
       assert.ok(await dialog.getByRole('link', { name: 'Download archive (advanced)' }).getAttribute('href'), name)
       assert.deepEqual(await dialog.locator('.asr-release-version-transition > *').allTextContents(), ['v1.0.0 Beta 6','→','v1.0.0 Beta 6.1'])
