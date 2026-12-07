@@ -1429,12 +1429,24 @@ function asr_bridge_status_payload(): array {
         $decoded = json_decode((string) file_get_contents($path), true);
         if (is_array($decoded)) $bridge = $decoded;
     }
-    foreach (asr_standard_bridge_live_statuses() as $id => $entry) {
+    $configuredBridges = (array) (asr_runtime_config()['bridges'] ?? []);
+    $standard = asr_standard_bridge_live_statuses();
+    $legacyUpdated = (int) @filemtime($path);
+    $legacyFresh = $legacyUpdated > 0 && $legacyUpdated <= time() + 300 && time() - $legacyUpdated <= 10;
+    $missingStandard = [];
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge) || ($configuredBridge['cardType'] ?? 'standard') !== 'standard'
+            || !in_array(asr_bridge_mode($configuredBridge), ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        if (!$legacyFresh) unset($bridge[$id]);
+        if (!isset($standard[$id]) && !is_array($bridge[$id] ?? null)) $missingStandard[$id] = true;
+    }
+    foreach ($standard as $id => $entry) {
         $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], $entry);
     }
     foreach (asr_dmr_net_live_statuses() as $id => $entry) $bridge[$id] = $entry;
     foreach (asr_ysf_net_live_statuses() as $id => $entry) $bridge[$id] = $entry;
-    $standardBridgeIds = array_fill_keys(array_keys(asr_standard_bridge_live_statuses()), true);
+    $standardBridgeIds = array_fill_keys(array_keys($standard), true);
     $nextModes = asr_next_mode_statuses();
     // Control backends provide link/health evidence; the standard collector
     // owns talker and completed transmission history for standard cards.
@@ -1452,7 +1464,6 @@ function asr_bridge_status_payload(): array {
         }
     }
 
-    $configuredBridges = (array) (asr_runtime_config()['bridges'] ?? []);
     $displayLinkStatuses = asr_display_only_bridge_link_statuses($configuredBridges);
     foreach ($displayLinkStatuses as $id => $entry) {
         // AllStar transport linkage is independent of external digital-network
@@ -1461,6 +1472,17 @@ function asr_bridge_status_payload(): array {
             is_array($bridge[$id] ?? null) ? $bridge[$id] : $entry,
             ['allstar_linked' => (bool) ($entry['allstar_linked'] ?? false)]
         );
+    }
+    // An expired stock file is not evidence of current Standard Bridge TX.
+    // Keep independent fresh backend or transport evidence, and distinguish
+    // missing activity monitoring from a confirmed digital link outage.
+    foreach ($missingStandard as $id => $_) {
+        if (isset($nextModes['live'][$id])) continue;
+        $warning = 'Standard bridge activity monitoring is temporarily unavailable.';
+        $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], [
+            'active'=>false, 'role'=>'idle', 'current_user'=>'', 'caller'=>'',
+            'warning'=>$warning, 'health_severity'=>'warning', 'health_issues'=>[$warning],
+        ]);
     }
     $bridge = asrPublicBridgeLiveStatuses($bridge, $configuredBridges);
     foreach ($configuredBridges as $configuredBridge) {
@@ -1492,7 +1514,6 @@ function asr_bridge_status_payload(): array {
     foreach ($configuredBridges as $configuredBridge) {
         if (asr_bridge_mode($configuredBridge) !== 'beacon') continue;
         $id = (string)$configuredBridge['id'];
-        $standard = asr_standard_bridge_live_statuses();
         $bridge[$id] = $standard[$id] ?? asr_beacon_card_entry(['online'=>false], time());
         $controls[$id] = ['allstarLinked'=>($bridge[$id]['allstar_linked'] ?? false) === true,
                           'digitalLinked'=>($bridge[$id]['linked'] ?? false) === true,
