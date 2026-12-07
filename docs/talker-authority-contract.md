@@ -1,0 +1,36 @@
+# ASR talker authority migration (#451 / Netoholics #64)
+
+ASR owns the originating station, incoming protocol, event timing and identity
+provenance. Consumers may format, order, deduplicate and reconcile explicitly
+identified hub relays; they must not replace a station with a directory guess,
+driver direction marker, transport label or separate protocol-specific caller.
+
+## Evidence and staged migration
+
+- EchoLink: the official directory maps a number to its registered owner; it
+  does not establish the caller of a temporary relay-assigned number. A
+  session-aware ASR-owned producer must match driver evidence to unique channel
+  identity and transmission intervals, reject ambiguity and direction markers,
+  and preserve verified historical events across restart. Explicit outgoing
+  connections need independently corroborated peer identity. Unknown remains
+  unknown. Do not poll the blocking EchoLink node-table command.
+- Digital: use ASR-owned incoming transmission evidence, preserve protocol and
+  exact timing, reject explicit relay/outgoing/mismatched/unavailable evidence.
+  Legacy evidence without explicit direction remains a compatibility risk
+  requiring protocol-by-protocol qualification before tightening further.
+- M17: replace dashboard-specific local and external origin reconstruction
+  only after the ASR producer and upstream node transport expose equivalent
+  authenticated origin evidence. Never remove a working overlay before parity.
+- Deploy producer first, verify native and layered compatibility, then move
+  both ASRPlus instances to the same published identity contract. Reject stale
+  feeds and conflicting evidence. Retain rollback and avoid Asterisk restarts.
+
+## Acceptance
+
+Replay current and completed transmissions for AllStar, EchoLink, DMR, YSF,
+P25, M17, NXDN, Zello, Beacon and Net Bridge where supported. Include outbound
+and relay activity, overlapping or reused node IDs, unknown identity, missing
+evidence, stale feed, restart and repeated keys. Compare the ASR authoritative
+event with both dashboard cards, not just UI labels. Live protocol tests and
+consumer migration remain required; offline fixtures do not constitute live
+acceptance.

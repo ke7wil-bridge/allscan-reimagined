@@ -263,3 +263,23 @@ $beaconEvidence=asrBridgeTalkerEvidenceFromPayloads($beaconConfig,[['bridges'=>[
 $live=asrEnrichBridgeTalker(['node'=>'1006','info'=>'Beacon Netoholics Room Bridge','source'=>'AllStar','started_epoch'=>200], [], '/dev/null', $beaconEvidence);
 check($live['info']==='N0QA/7', 'Beacon incoming current callsign lost');
 echo "Beacon authoritative identity cases PASS\n";
+
+// Direction markers must never become station identities, regardless of protocol.
+foreach(['OUTBOUND','INBOUND','RELAY'] as $marker) {
+    $bad = asrEnrichAllStarTalker(['node'=>'3939269','info'=>$marker.' [EchoLink 939269]','source'=>'AllStar'], []);
+    check($bad['info'] === 'Unknown EchoLink', 'EchoLink direction marker accepted');
+    foreach(['DMR','YSF','P25','M17','NXDN','ZELLO','BEACON'] as $mode) {
+        $config = ['bridges'=>[['id'=>'test','mode'=>strtolower($mode),'node'=>'1883']]];
+        $badEvent = ['node'=>'1883','role'=>'relay','active'=>true,'current_user'=>$marker,'active_start_epoch'=>100,
+            'tx_events'=>[
+                ['callsign'=>$marker,'direction'=>'incoming','source_protocol'=>$mode,'identity_available'=>true,'start_epoch'=>100,'epoch'=>104],
+                ['callsign'=>'N0OUT','direction'=>'outgoing','source_protocol'=>$mode,'identity_available'=>true,'start_epoch'=>100,'epoch'=>104],
+                ['callsign'=>'N0BAD','direction'=>'incoming','source_protocol'=>$mode,'identity_available'=>false,'start_epoch'=>100,'epoch'=>104]
+            ]];
+        $evidence = asrBridgeTalkerEvidenceFromPayloads($config,[['bridges'=>['test'=>$badEvent]]]);
+        check(count($evidence['transmissions'])===0, "$mode accepted invalid or outgoing evidence");
+        $row=['node'=>'1883','info'=>$marker,'source'=>$mode,'started_epoch'=>100,'event_epoch'=>104];
+        check(asrEnrichBridgeTalker($row, [], '/dev/null', $evidence)===null, "$mode preserved invalid marker");
+    }
+}
+echo "All protocol direction-marker fixtures PASS\n";

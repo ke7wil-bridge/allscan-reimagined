@@ -4,7 +4,7 @@ require_once __DIR__ . "/asrEchoLink.php";
 
 function asrBridgeIdentityText($value) {
 	$value = strtoupper(trim((string)$value));
-	return in_array($value, ['', '-', '--', 'UNKNOWN', 'NONE', 'N/A', 'NULL'], true) ? '' : $value;
+	return in_array($value, ['', '-', '--', 'UNKNOWN', 'NONE', 'N/A', 'NULL', 'OUTBOUND', 'INBOUND', 'RELAY'], true) ? '' : $value;
 }
 
 // Beacon transport/room names must never become station identities.
@@ -55,6 +55,10 @@ function asrBridgeTalkerEvidenceFromPayloads($config, $payloads, $zello = []) {
 			if($entryNode !== '' && $entryNode !== $bridge['node']) continue;
 			foreach((array)($entry['tx_events'] ?? $entry['recentTalkers'] ?? []) as $event) {
 				if(!is_array($event)) continue;
+				// Reject explicit outgoing/relay and mismatched protocol evidence.
+				if(isset($event['direction']) && strtolower((string)$event['direction']) !== 'incoming') continue;
+				if(isset($event['source_protocol']) && strtoupper((string)$event['source_protocol']) !== $bridge['mode']) continue;
+				if(($event['identity_available'] ?? true) === false) continue;
 				if($bridge['mode'] === 'BEACON' && (($event['direction'] ?? '') !== 'incoming'
 					|| strtoupper((string)($event['source_protocol'] ?? '')) !== 'BEACON'
 					|| ($event['identity_available'] ?? false) !== true)) continue;
@@ -65,7 +69,7 @@ function asrBridgeTalkerEvidenceFromPayloads($config, $payloads, $zello = []) {
 				$append($bridge, $event['callsign'] ?? $event['call'] ?? $event['name'] ?? $event['user'] ?? $event['talker'] ?? '', $start, $end);
 			}
 			$role = strtolower(trim((string)($entry['role'] ?? '')));
-			if($bridge['mode'] === 'BEACON' ? ($role === 'source' && ($entry['active'] ?? false) === true) : ($role === 'source' || !empty($entry['active']))) {
+			if($bridge['mode'] === 'BEACON' ? ($role === 'source' && ($entry['active'] ?? false) === true) : ($role === 'source' || ($role === '' && !empty($entry['active'])))) {
 				$append($bridge, $entry['current_user'] ?? $entry['caller'] ?? $entry['talker'] ?? '', $entry['active_start_epoch'] ?? $entry['inboundStartEpoch'] ?? $entry['activity_epoch'] ?? $entry['eventEpoch'] ?? 0, 0);
 			}
 			if($bridge['mode'] === 'BEACON') continue; // No roster or last-user inference.
@@ -156,6 +160,7 @@ function asrEnrichAllStarTalker($row, $astdb) {
 			&& preg_match('/[A-Z*]/i', $match[1])) $label = strtoupper($match[1]);
 		elseif(($row['source'] ?? '') === 'EchoLink' && ($row['identity_provenance'] ?? '') === 'echolink_label'
 			&& preg_match('/^[A-Z0-9*][A-Z0-9*\/-]{1,10}$/iD', $info) && preg_match('/[A-Z*]/i', $info)) $label = strtoupper($info);
+		$label = asrBridgeIdentityText($label);
 		$row['source'] = 'EchoLink';
 		$row['network_node'] = $echoNumber;
 		$row['info'] = $label !== '' ? $label : 'Unknown EchoLink';
@@ -252,7 +257,7 @@ function asrEnrichBridgeTalker($row, $events, $astdbPath = '/var/lib/asterisk/as
 	$source = strtoupper(trim((string)($row['source'] ?? '')));
 	$info = strtoupper(trim((string)($row['info'] ?? '')));
 	$hasRealIdentity = $source !== '' && $source !== 'ALLSTAR'
-		&& $info !== '';
+		&& asrBridgeIdentityText($info) !== '';
 	if(($bridgeNode['mode'] ?? '') === 'BEACON' || $source === 'BEACON')
 		$hasRealIdentity = $source === 'BEACON' && asrBeaconStationIdentity($info) !== '';
 	$best = $hasRealIdentity ? [
