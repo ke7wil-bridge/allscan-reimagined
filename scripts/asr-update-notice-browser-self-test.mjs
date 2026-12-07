@@ -47,6 +47,8 @@ try {
       const notice = page.locator('.allscan-header .allscan-brand .allscan-update-notice')
       const details = notice.getByRole('button', { name: 'Details', exact: true })
       await details.waitFor()
+      // Wait for asynchronous theme hydration before measuring the header.
+      await page.waitForFunction(({theme,mode}) => document.documentElement.dataset.asrTheme===theme && document.documentElement.dataset.asrMode===mode, {theme: mobile && theme==='lcars-frame' ? 'standard' : theme, mode})
       assert.equal(await notice.locator('span').textContent(), 'Update available')
       assert.equal(await page.locator('.allscan-dashboard .allscan-update-notice').count(),0)
       assert.equal(await notice.getByRole('button').count(),1)
