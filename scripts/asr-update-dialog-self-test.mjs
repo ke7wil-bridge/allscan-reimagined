@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs'
 
-const source = readFileSync(
-  new URL('../src/components/UpdateAsrDialog.tsx', import.meta.url),
-  'utf8',
-)
-const jobSource = readFileSync(new URL('../src/lib/browserUpdateJob.ts', import.meta.url), 'utf8')
-const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-const liveSource = readFileSync(new URL('../src/lib/allscanLive.ts', import.meta.url), 'utf8')
-const whatsNewSource = readFileSync(new URL('../src/config/whatsNew.ts', import.meta.url), 'utf8')
+// Source assertions describe logical lines, independent of checkout EOL style.
+const readSource = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const source = readSource('../src/components/UpdateAsrDialog.tsx')
+const jobSource = readSource('../src/lib/browserUpdateJob.ts')
+const appSource = readSource('../src/App.tsx')
+const liveSource = readSource('../src/lib/allscanLive.ts')
+const whatsNewSource = readSource('../src/config/whatsNew.ts')
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const check = (condition, message) => { if (!condition) throw new Error(message) }
 
