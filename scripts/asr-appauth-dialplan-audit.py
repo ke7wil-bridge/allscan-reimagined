@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
-"""Read-only ASL002 AppAuth dialplan audit; never prints caller identities or tokens."""
+"""Read-only AppAuth dialplan audit; never prints caller identities or tokens.
+
+Uppercase normalization is a non-blocking NOTE: ASL002 requires it, but the
+current upstream packaged configuration and operator guide omit it.
+"""
 import argparse
 import re
 from pathlib import Path
+
+
+UPPERCASE_NOTE = "uppercase callsign from caller ID"
+
+
+def mandatory_pass(checks: dict[str, bool]) -> bool:
+    return all(passed for name, passed in checks.items() if name != UPPERCASE_NOTE)
 
 
 def audit(contents: str) -> dict[str, bool]:
@@ -41,6 +52,9 @@ def self_test() -> None:
     checks = audit(unnormalized)
     assert not checks["uppercase callsign from caller ID"], "must catch case mismatch"
     assert sum(not value for value in checks.values()) == 1
+    assert mandatory_pass(checks), "stock upstream configuration should not fail readiness"
+    assert not mandatory_pass(audit(unnormalized.replace("appauth/validate", "appauth/invalid"))), "missing endpoint must fail"
+    assert not mandatory_pass(audit("[other]\n")), "missing public context must fail"
     assert not audit("[other]\n; [allstar-public]\n").get("public dialplan context")
     commented = sample.replace("same => n,Set(CALLSIGN=", "; same => n,Set(CALLSIGN=")
     assert not audit(commented)["uppercase callsign from caller ID"]
@@ -60,8 +74,9 @@ def main() -> int:
         parser.error("provide extensions.conf path or --self-test")
     checks = audit(Path(args.file).read_text(encoding="utf-8"))
     for label, passed in checks.items():
-        print(f"{'PASS' if passed else 'REVIEW'}: {label}")
-    return 0 if all(checks.values()) else 1
+        status = "NOTE" if label == UPPERCASE_NOTE and not passed else "PASS" if passed else "REVIEW"
+        print(f"{status}: {label}")
+    return 0 if mandatory_pass(checks) else 1
 
 
 if __name__ == "__main__":
