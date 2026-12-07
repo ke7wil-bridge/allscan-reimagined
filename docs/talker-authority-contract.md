@@ -103,3 +103,10 @@ changed by installation. Rollback to a release without this unit stops and
 removes the sampler. Layered/container support, installed rollback testing,
 exclusive legacy handoff and live CPU/AMI latency qualification are still
 required. Do not create extra test VMs.
+
+Rollback to a release lacking a given authority implementation quarantines
+its activation marker under a unique `.retired-*` filename before switching
+live code. Supported markers and session configuration are preserved. A
+quarantined marker is never re-armed automatically, even if rollback fails;
+review the retained evidence, qualify the producer, and explicitly opt in
+again. Reinstallation alone must not reactivate an unsupported producer.

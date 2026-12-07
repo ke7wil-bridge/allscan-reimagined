@@ -1079,6 +1079,71 @@ def reconcile_fixed_bridge_recovery_wiring(
     )
 
 
+def supports_echolink_session_sampler(release_root: Path) -> bool:
+    return (
+        (release_root / "ops/talker-authority/allscan-reimagined-echolink-session.service").is_file()
+        and (release_root / "scripts/asr-echolink-session-identity.py").is_file()
+    )
+
+
+def disarm_unsupported_talker_authority(
+    release_root: Path,
+    backend_version: str,
+    *,
+    config_dir: Path = Path("/etc/asr-talker-authority"),
+) -> None:
+    """Quarantine unsupported activation flags before replacing live code.
+
+    Keep the previous marker as evidence, but never automatically re-arm it,
+    including after an interrupted or failed rollback. The operator must
+    qualify the producer and explicitly opt in again.
+    """
+    try:
+        directory = config_dir.lstat()
+    except FileNotFoundError:
+        return
+    if (
+        not stat.S_ISDIR(directory.st_mode)
+        or directory.st_uid != os.geteuid()
+        or directory.st_mode & 0o022
+    ):
+        raise RollbackError("Untrusted ASR talker authority configuration directory")
+    astapi = release_root / "compat" / f"allscan-{backend_version}" / "astapi"
+
+    def has_flag(source: Path, flag: str) -> bool:
+        try:
+            return f"/etc/asr-talker-authority/{flag}" in source.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+
+    echo = "echolink-session-authority-enabled"
+    local = "m17-ingress-authority-enabled"
+    external = "m17-external-authority-enabled"
+    support = {
+        echo: supports_echolink_session_sampler(release_root)
+        and has_flag(astapi / "asrEchoLink.php", echo)
+        and (astapi / "server.php").is_file(),
+        local: has_flag(astapi / "server.php", local),
+        external: has_flag(astapi / "server.php", external),
+    }
+    for name, supported in support.items():
+        if supported:
+            continue
+        flag = config_dir / name
+        try:
+            info = flag.lstat()
+        except FileNotFoundError:
+            continue
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise RollbackError(f"Invalid talker authority marker: {name}")
+        # The directory is root-owned and not writable by other users.
+        # Rename without following symlinks; retain the original marker.
+        retired = config_dir / f"{name}.retired-{secrets.token_hex(8)}"
+        if os.path.lexists(retired):
+            raise RollbackError("Talker authority retirement name already exists")
+        flag.rename(retired)
+
+
 def reconcile_post_reboot_health_wiring(
     release_root: Path,
     *,
@@ -1503,6 +1568,8 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 run_checked(["python3", str(stable_isolation_helper), "--isolated-api-check", str(candidate_api)])
             if release_target.exists():
                 raise RollbackError("Rollback release target already exists")
+            # Fail closed before any target code is exposed to active flags.
+            disarm_unsupported_talker_authority(release_extract, backend_version)
             os.replace(release_extract, release_target)
             release_installed = True
 
@@ -1585,7 +1652,7 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
 
             # Retire the opt-in sampler if the selected release lacks it.
             session_unit = Path("/etc/systemd/system/allscan-reimagined-echolink-session.service")
-            if session_unit.exists() and not (release_target / "ops/talker-authority/allscan-reimagined-echolink-session.service").is_file():
+            if session_unit.exists() and not supports_echolink_session_sampler(release_target):
                 run_checked(["systemctl", "stop", session_unit.name])
                 session_unit.unlink()
                 Path("/usr/local/sbin/allscan-reimagined-echolink-session").unlink(missing_ok=True)
@@ -1793,6 +1860,66 @@ def self_test() -> None:
             runner=record_reconciliation,
         )
         assert reconciliation_commands == []
+
+        # Unsupported authority must remain disarmed after reinstall and
+        # after a repeated/interrupted rollback. Preserve supported flags
+        # and non-activation configuration without touching the live host.
+        authority = root / "authority"
+        authority.mkdir(mode=0o755)
+        flags = (
+            "echolink-session-authority-enabled",
+            "m17-ingress-authority-enabled",
+            "m17-external-authority-enabled",
+        )
+        for name in flags:
+            (authority / name).write_bytes(b"1\n")
+        (authority / "session.conf").write_bytes(b"ASR_NODE=1999\n")
+        target = root / "authority-target"
+        astapi = target / "compat/allscan-v1.06/astapi"
+        astapi.mkdir(parents=True)
+        (astapi / "server.php").write_text(
+            "/etc/asr-talker-authority/" + flags[1], encoding="utf-8"
+        )
+        # A partial EchoLink layer lacking the packaged sampler is unsupported.
+        (astapi / "asrEchoLink.php").write_text(
+            "/etc/asr-talker-authority/" + flags[0], encoding="utf-8"
+        )
+        disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
+        assert (authority / flags[1]).read_bytes() == b"1\n"
+        for name in (flags[0], flags[2]):
+            assert not (authority / name).exists()
+            retired = list(authority.glob(name + ".retired-*"))
+            assert len(retired) == 1 and retired[0].read_bytes() == b"1\n"
+        assert (authority / "session.conf").read_bytes() == b"ASR_NODE=1999\n"
+        disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
+        assert all(not (authority / name).exists() for name in flags)
+        evidence = sorted(authority.iterdir())
+        disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
+        assert sorted(authority.iterdir()) == evidence
+        (target / "ops/talker-authority").mkdir(parents=True)
+        (target / "ops/talker-authority/allscan-reimagined-echolink-session.service").touch()
+        (target / "scripts").mkdir()
+        (target / "scripts/asr-echolink-session-identity.py").touch()
+        (astapi / "server.php").write_text(
+            "\n".join("/etc/asr-talker-authority/" + name for name in flags[1:]),
+            encoding="utf-8",
+        )
+        for name in flags:
+            (authority / name).write_bytes(b"1\n")
+        disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
+        assert all((authority / name).read_bytes() == b"1\n" for name in flags)
+        authority.chmod(0o777)
+        expect_rollback_error(
+            lambda: disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority),
+            "Writable authority directory accepted",
+        )
+        authority.chmod(0o755)
+        # A symlink marker is quarantined as a link, not dereferenced.
+        (authority / flags[0]).unlink()
+        (authority / flags[0]).symlink_to(authority / "session.conf")
+        disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
+        assert not os.path.lexists(authority / flags[0])
+        assert (authority / "session.conf").read_bytes() == b"ASR_NODE=1999\n"
 
         health_systemd = root / "health-systemd"
         health_sbin = root / "health-sbin"
