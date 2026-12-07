@@ -1100,6 +1100,10 @@ def test_wiring_contracts() -> None:
     installer_file = installer_path()
     if installer_file is not None:
         installer = installer_file.read_text(encoding="utf-8")
+        assert (
+            'python3 "$RELEASE_DIR/scripts/asr-bridge-stale-status-self-test.py" '
+            '>/dev/null 2>&1'
+        ) in installer
         assert installer.count("allscan-reimagined-standard-bridge-status.service") >= 4
         assert "/usr/local/sbin/asr_bridge_status.py" in installer
         standard_check = installer.index(
