@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
+// Issue #136 meter direction labels run with every release-gate pass of this test.
+await import('./asr-bridge-meter-labels-self-test.mjs')
 const compat = process.argv.find(arg => arg.startsWith('--compat='))?.split('=')[1] || '1.06'
 if (!['1.02','1.03','1.04','1.05','1.06'].includes(compat)) throw new Error('Unsupported Settings compatibility version.')
 const source = await readFile(join(root, 'compat/allscan-v'+compat+'/asr-settings/settings-controller.php'), 'utf8')
