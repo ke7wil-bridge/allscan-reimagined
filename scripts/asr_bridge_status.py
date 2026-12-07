@@ -16,6 +16,7 @@ import pwd
 from pathlib import Path
 import re
 import stat
+import sys
 import subprocess
 import tempfile
 import time
@@ -2116,7 +2117,15 @@ def watch_standard_status(
         if health_pool is not None:
             if health_future is not None and health_future.done():
                 if health_config == config:
-                    health_snapshot = health_future.result()
+                    try:
+                        health_snapshot = health_future.result()
+                    except Exception as exc:
+                        # Health is auxiliary; never stop live activity because
+                        # a completed health sweep failed. Do not reuse a stale
+                        # health snapshot or log arbitrary exception contents.
+                        print(f"Standard bridge health sweep failed: {type(exc).__name__}",
+                              file=sys.stderr, flush=True)
+                        health_snapshot = {}
                 health_future = None
                 next_health = time.monotonic() + SERVICE_CHECK_INTERVAL
             if health_config != config:
