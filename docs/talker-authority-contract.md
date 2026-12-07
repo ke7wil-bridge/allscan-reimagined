@@ -110,3 +110,9 @@ live code. Supported markers and session configuration are preserved. A
 quarantined marker is never re-armed automatically, even if rollback fails;
 review the retained evidence, qualify the producer, and explicitly opt in
 again. Reinstallation alone must not reactivate an unsupported producer.
+
+## Existing Docker node qualification transport
+
+The staged transport is restricted to the existing personal 641890 container pair. It reuses the native resolver without replacing the PHP pipeline or enabling any authority marker. The packaged modules are qualification tools, not an installed or enabled host service. The container writer requires a root-owned opt-in marker, a fresh node-bound feed, and a trusted output directory; it atomically replaces the feed and rechecks the marker before publication. No Docker socket is mounted in the web container. Disabled or failed publication never advances producer state; consumers reject stale feed data. No activation is implied by packaging or a passing build. Permanent host-service installation, exclusive handoff, rollback across an actual layered update, and exact-head live tests remain explicit qualification requirements.
+
+The optional foreground qualification command requires an explicit 1–240 second window and an already trusted container activation marker; it stops at disarm or publication failure. It does not set markers, change logger settings, start a service, or install a host component.

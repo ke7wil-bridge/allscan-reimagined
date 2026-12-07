@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Opt-in qualification transport for existing personal node 641890 only.
+No activation, logger mutation, container creation, or host Docker socket mounts.
+The upstream native sampler and PHP identity pipeline remain unchanged.
+"""
+import importlib.machinery, importlib.util, json, subprocess, time
+from pathlib import Path
+from datetime import datetime, timezone
+
+NODE = '641890'
+ASL = 'allstarlink3'
+WEB = 'allscan-reimagined-layered-allscan-1'
+LIMIT = 2097152
+p = Path(__file__).with_name('asr-echolink-session-identity.py')
+loader = importlib.machinery.SourceFileLoader('native_session_identity', str(p))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+native = importlib.util.module_from_spec(spec)
+loader.exec_module(native)
+
+def _exec(container, args, limit, data=None):
+    if container not in (ASL, WEB): raise ValueError('unapproved container')
+    result = subprocess.run(['/usr/bin/docker', 'exec', *(['-i'] if data is not None else []), container, *args], input=data, capture_output=True, check=True, timeout=3)
+    if len(result.stdout) > limit: raise ValueError('oversized evidence')
+    return result.stdout
+
+def collect_inputs(node):
+    if node != NODE: raise ValueError('unapproved Docker node')
+    channels = _exec(ASL, ['/usr/sbin/asterisk','-rx','core show channels concise'], 1048576)
+    events = []
+    for suffix in ('.1',''):
+        path = str(native.LOG)+suffix
+        try: raw = _exec(ASL, ['/usr/bin/tail','-c','131072',path], 131072)
+        except subprocess.CalledProcessError:
+            if suffix: continue
+            raise
+        # Existing ASL container emits UTC. Normalize timestamps without
+        # modifying host timezone or the native parser's clock semantics.
+        for line in raw.decode('utf-8','replace').splitlines():
+            m = native.EVENT.match(line)
+            if not m: continue
+            try: stamp = datetime.fromisoformat(m.group(1))
+            except ValueError: continue
+            if stamp.tzinfo is None: stamp = stamp.replace(tzinfo=timezone.utc)
+            events.extend(native.parse_events(['['+stamp.isoformat()+']'+line[len(m.group(1))+2:]]))
+    raw = _exec(WEB, ['/usr/bin/head','-c',str(LIMIT+1),f'/run/allscan-reimagined/astapi-{NODE}.json'], LIMIT)
+    snapshot = json.loads(raw)
+    if not isinstance(snapshot,dict) or not isinstance(snapshot.get('current'),dict) or not isinstance(snapshot['current'].get(NODE),dict):
+        raise ValueError('wrong node or invalid ASTAPI snapshot')
+    return native.parse_channels(channels.decode('utf-8','replace')), events, snapshot
+
+def build_snapshot(previous, now=None):
+    active, events, snapshot = collect_inputs(NODE)
+    now = time.time() if now is None else now
+    current, sessions = native.reconcile(active, events, previous, now)
+    row = snapshot['current'][NODE].get('current_talker')
+    updated = snapshot.get('updated')
+    if isinstance(row,dict) and str(row.get('source','')).lower() == 'echolink' and type(updated) in (int,float) and 0 <= now-updated <= 4:
+        entry = current.get(str(row.get('node','')))
+        start = row.get('started_epoch') or row.get('keyed_started_epoch')
+        if entry and type(start) is int and entry['start'] <= start <= now+1:
+            entry['talkStarts'] = list(dict.fromkeys([*entry.get('talkStarts',[]),start]))[-100:]
+    return dict(schema=1,authority='asr_echolink_session',node=NODE,generated=int(now),current=current,sessions=sessions)
+
+def publish_snapshot(snapshot):
+    """Explicit host-side handoff, no activation or logger changes."""
+    if snapshot.get('node')!=NODE: raise ValueError('wrong publish node')
+    raw=json.dumps(snapshot,separators=(',',':')).encode()
+    if len(raw)>LIMIT: raise ValueError('oversized feed')
+    writer=Path(__file__).with_name('asr-echolink-docker-feed-writer.py').read_text()
+    _exec(WEB,['/usr/bin/python3','-c',writer],4096,data=raw)
+
+def publish_once(previous):
+    snapshot=build_snapshot(previous)
+    publish_snapshot(snapshot)
+    return snapshot['sessions']
+
+
+def authority_enabled():
+    writer=Path(__file__).with_name('asr-echolink-docker-feed-writer.py').read_text()
+    try:
+        _exec(WEB,['/usr/bin/python3','-c',writer,'--check-enabled'],4096)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode==3: return False
+        raise
+    return True
+
+def run_bounded(seconds):
+    """Explicit foreground qualification only. No automatic service activation."""
+    if type(seconds) is not int or not 1<=seconds<=240:
+        raise ValueError('qualification window must be 1–240 seconds')
+    deadline=time.monotonic()+seconds
+    previous={}
+    published=0
+    while time.monotonic()<deadline:
+        if not authority_enabled(): break
+        if time.monotonic()>=deadline: break
+        previous=publish_once(previous)
+        published+=1
+        time.sleep(max(0,min(1,deadline-time.monotonic())))
+    return published
+
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--qualify-seconds',required=True,type=int,choices=range(1,241),metavar='1-240')
+    args=parser.parse_args()
+    print(f'Published {run_bounded(args.qualify_seconds)} qualification snapshots')
