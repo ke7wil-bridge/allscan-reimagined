@@ -955,3 +955,7 @@ html[data-asr-mode="light"] .asr-zello-moderation-status[data-status="banned"] {
     height: 24px;
   }
 }
+
+/* #480: exact packaged Markdown is available as text, not interpreted HTML. */
+.asr-whats-new-full-document > summary { cursor: pointer; font-weight: 700; }
+.asr-whats-new-full-document > pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }

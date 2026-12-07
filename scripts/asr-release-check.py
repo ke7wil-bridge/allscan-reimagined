@@ -6,6 +6,8 @@ from __future__ import annotations
 import contextlib
 import grp
 import io
+import importlib.util
+import stat
 import json
 import os
 import re
@@ -192,6 +194,52 @@ def build_payload(release: dict[str, Any], checksum: str = "") -> dict[str, Any]
     }
 
 
+def cached_verified_notes(cache: Path, version: str, digest: str) -> dict | None:
+    try:
+        info = cache.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022 or info.st_size > 524288:
+            return None
+        data = json.loads(cache.read_text(encoding="utf-8"))
+        notes = data.get("releaseNotes")
+        if (isinstance(notes, dict) and notes.get("version") == version and notes.get("sha256") == digest
+                and isinstance(notes.get("markdown"), str) and 0 < len(notes["markdown"].encode("utf-8")) <= 65536):
+            return notes
+    except (OSError, ValueError, AttributeError, UnicodeError):
+        pass
+    return None
+
+
+def collect_verified_notes(payload: dict, cache: Path) -> dict | None:
+    if not payload.get("updateAvailable"):
+        return None
+    version = payload["availableVersion"]
+    package = payload["package"]
+    digest = package["sha256"]
+    previous = cached_verified_notes(cache, version, digest)
+    if previous:
+        return previous  # one archive read per exact version/checksum
+    # Load only the installed authoritative verifier, or the sibling source
+    # verifier during development; never a release-supplied executable.
+    source = Path(__file__).resolve().with_name("asr-updater.py")
+    if not source.is_file():
+        source = Path("/opt/allscan-reimagined/current/scripts/asr-updater.py")
+    try:
+        info = source.stat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            return None
+        spec = importlib.util.spec_from_file_location("asr_release_notes_verifier", source)
+        if not spec or not spec.loader:
+            return None
+        verifier = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verifier)
+        try:
+            return verifier.fetch_verified_release_notes({"version":version,"sha256":digest,"url":package["url"]})
+        except verifier.UpdateError:
+            return None
+    except (OSError, ValueError, ImportError):
+        return None
+
+
 def web_group() -> int:
     requested = os.environ.get("ASR_WEB_GROUP", "")
     for name in dict.fromkeys([requested, "www-data", "apache", "http"]):
@@ -333,6 +381,22 @@ def self_test() -> None:
         finally:
             web_group = original_web_group
 
+        notes_cache = Path(directory) / "verified-notes.json"
+        notes = {"version": fixture_version, "sha256": "a"*64, "markdown": "# Offered\n## Changes — Features\n- New item"}
+        try:
+            web_group = lambda: -1
+            write_cache({"releaseNotes":notes}, notes_cache)
+            assert cached_verified_notes(notes_cache,fixture_version,"a"*64) == notes
+            assert cached_verified_notes(notes_cache,fixture_version,"b"*64) is None
+            assert cached_verified_notes(notes_cache,"1.0.0-beta.0","a"*64) is None
+            notes_cache.chmod(0o666)
+            assert cached_verified_notes(notes_cache,fixture_version,"a"*64) is None
+            notes_cache.chmod(0o640)
+            assert collect_verified_notes(update_payload, notes_cache) == notes
+            assert collect_verified_notes(dict(update_payload,updateAvailable=False),notes_cache) is None
+        finally:
+            web_group = original_web_group
+
         # Network and publication failures keep the last known-good cache.
         original_cache = cache.read_bytes()
         old_cache_env = os.environ.get("ASR_RELEASE_CACHE")
@@ -410,7 +474,18 @@ def main(arguments: list[str]) -> int:
         if not checksum:
             raise ValueError("The newest release checksum is not ready.")
         payload = build_payload(release, checksum)
+        # Retain the lightweight notification if notes are unavailable. Read
+        # prior matching notes before replacing the cache with the new offer.
+        notes = cached_verified_notes(cache, version, checksum) if payload["updateAvailable"] else None
+        if notes is not None:
+            payload["releaseNotes"] = notes
         write_cache(payload, cache)
+        if payload["updateAvailable"] and notes is None:
+            # Publish metadata first so a slow archive cannot hide an update.
+            notes = collect_verified_notes(payload, cache)
+            if notes is not None:
+                payload["releaseNotes"] = notes
+                write_cache(payload, cache)
     except (
         OSError,
         UnicodeError,

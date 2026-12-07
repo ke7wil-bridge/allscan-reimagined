@@ -689,7 +689,7 @@ function asr_version_drift_payload(): array {
         + $payload + ['ok' => false, 'checks' => []];
 }
 
-function asr_release_status_payload(): array {
+function asr_release_status_payload(bool $includeNotes = false): array {
     $pending = [
         'ok' => true,
         'status' => 'pending',
@@ -740,7 +740,7 @@ function asr_release_status_payload(): array {
     $checksum = strtolower((string) ($package['sha256'] ?? ''));
     if (!preg_match('/^[a-f0-9]{64}$/', $checksum)) $checksum = '';
 
-    return [
+    $payload = [
         'ok' => true,
         'status' => !empty($decoded['updateAvailable']) ? 'update_available' : 'up_to_date',
         'updateAvailable' => !empty($decoded['updateAvailable']),
@@ -758,6 +758,17 @@ function asr_release_status_payload(): array {
             'sha256' => $checksum,
         ],
     ];
+    if ($includeNotes && $payload['updateAvailable'] && $checksum !== '') {
+        $stat = @lstat(ASR_RELEASE_STATUS_CACHE);
+        $notes = $decoded['releaseNotes'] ?? null;
+        if (is_array($stat) && ($stat['mode'] & 0170000) === 0100000 && $stat['uid'] === 0 && ($stat['mode'] & 0022) === 0
+            && is_array($notes) && ($notes['version'] ?? null) === $payload['availableVersion']
+            && ($notes['sha256'] ?? null) === $checksum && is_string($notes['markdown'] ?? null)
+            && strlen($notes['markdown']) > 0 && strlen($notes['markdown']) <= 65536) {
+            $payload['releaseNotes'] = ['version' => $notes['version'], 'sha256' => $checksum, 'markdown' => $notes['markdown']];
+        }
+    }
+    return $payload;
 }
 
 
@@ -765,7 +776,7 @@ function asr_updater_command(string $operation, string $jobId = '', ?array $offe
     $mode = asr_update_mode();
     if ($mode === 'external') {
         if ($operation !== 'check') asr_error('ASR updates are managed outside this container.', 409);
-        $release = asr_release_status_payload();
+        $release = asr_release_status_payload(true);
         return [
             'ok' => true,
             'installedVersion' => (string) ($release['installedVersion'] ?? ASR_VERSION),
@@ -773,6 +784,8 @@ function asr_updater_command(string $operation, string $jobId = '', ?array $offe
             'updateAvailable' => !empty($release['updateAvailable']),
             'updateMode' => 'external',
             'checkStatus' => ($release['status'] ?? 'pending') === 'pending' ? 'pending' : 'checked',
+            'offer' => !empty($release['updateAvailable']) ? ['version' => $release['availableVersion'], 'sha256' => $release['package']['sha256']] : null,
+            'releaseNotes' => $release['releaseNotes'] ?? null,
         ];
     }
     $allowed = [

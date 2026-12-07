@@ -102,7 +102,7 @@ export default function UpdateAsrDialog({
             <p>{notes.summary}</p>
             {notes.categories.map((category) => <div key={category.title} className="asr-whats-new-category"><h4>{category.title}</h4><ul>{category.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>)}
             {notes.upgradeNotes.length > 0 && <div className="asr-whats-new-category asr-whats-new-advisories"><h4>Upgrade Notes</h4><ul>{notes.upgradeNotes.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
-            {notes === targetNotes && targetNotes && <details className="asr-whats-new-category"><summary>Complete release document (including installation instructions)</summary><pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{targetNotes.markdown}</pre></details>}
+            {notes === targetNotes && targetNotes && <details className="asr-whats-new-category asr-whats-new-full-document"><summary>Complete release document (including installation instructions)</summary><pre>{targetNotes.markdown}</pre></details>}
             </> : <><h3>{available?.updateAvailable ? `What’s New in ASR ${available.availableVersion}` : 'What’s New'}</h3><p role="status">{busy ? 'Checking the offered release…' : 'Verified notes for the offered package are unavailable. Check for Update again; installed release notes will not be substituted.'}</p></>}
             <aside className="asr-contributors-callout" aria-label="Contribute to ASR">
               <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
