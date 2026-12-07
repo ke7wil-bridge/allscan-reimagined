@@ -540,6 +540,12 @@ def healthy(version: str) -> bool:
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           timeout=15, check=False).returncode:
             return False
+        isolation = RELEASE_ROOT / "scripts/asr-install-preflight.py"
+        if isolation.is_file() and "--isolated-api-live-check" in isolation.read_text():
+            if subprocess.run(["python3", str(isolation), "--isolated-api-live-check"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=20, check=False).returncode:
+                return False
         probe = RELEASE_ROOT / "scripts/asr-loopback-validate.py"
         if subprocess.run(
             ["python3", str(probe), "--expect", "html", "--contains",
@@ -553,10 +559,19 @@ def healthy(version: str) -> bool:
 
 def recover(previous: str, before: set[str]) -> bool:
     try:
-        if healthy(previous):
-            return True
-    except UpdateError:
+        # If interruption left the previous native version installed but its
+        # isolated projection was already replaced, restore the reviewed pair
+        # under the same lock as installation/rollback before checking health.
+        isolation = RELEASE_ROOT / "scripts/asr-install-preflight.py"
+        if (isolation.is_file() and "--isolated-api-reconcile" in isolation.read_text()
+                and current_version() == previous):
+            subprocess.run(["flock", "-n", str(INSTALL_LOCK), "python3", str(isolation),
+                            "--isolated-api-reconcile"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30, check=False)
+    except (UpdateError, OSError, subprocess.TimeoutExpired):
         pass
+    if healthy(previous):
+        return True
     backup = backup_since(before)
     if not backup:
         return False

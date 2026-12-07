@@ -168,3 +168,93 @@ with tempfile.TemporaryDirectory() as directory:
         projection.symlink_to(native)
         assert module.isolated_native_api_problems(native, [(projection,'personalPasskeyDeny')])
 print('ASRPlus isolated native API compatibility preflight: PASS')
+
+# Durable review registry: both exact old/new projections must be present;
+# exercise update, restart-style reconciliation, rollback, drift and partial
+# write failure without privileged operations or production paths.
+import json
+import os
+with tempfile.TemporaryDirectory() as directory:
+    p=Path(directory)
+    native=p/'api.php'
+    old=b'<?php // old reviewed API\n'
+    new=b'<?php // new reviewed API\n'
+    native.write_bytes(old)
+    h_old,h_new=map(module.sha256,(old,new))
+    registry=p/'registry'
+    registry.mkdir(mode=0o700)
+    pairs=[]
+    artifacts={}
+    for deny,variant in module.VARIANTS.items():
+        live=p/variant
+        live.mkdir(mode=0o700)
+        projection=live/'native-api.php'
+        folder=registry/variant
+        folder.mkdir(mode=0o700)
+        entries={}
+        for digest in (h_old,h_new):
+            content=(f"<?php\nif (!hash_equals('{digest}', (string) @hash_file('sha256', '/var/www/html/asr/asr-api.php'))) {deny}(503);\n").encode()
+            artifact=folder/('projection-'+digest+'.php')
+            artifact.write_bytes(content)
+            artifact.chmod(0o600)
+            entries[digest]=module.sha256(content)
+            artifacts[(projection,digest)]=content
+        (folder/'manifest.json').write_text(json.dumps({'schema':1,'projections':entries}))
+        (folder/'manifest.json').chmod(0o600)
+        projection.write_bytes(artifacts[(projection,h_old)])
+        projection.chmod(0o644)
+        pairs.append((projection,deny))
+    orig_lstat=Path.lstat
+    def root_stat(path,*args,**kwargs):
+        s=orig_lstat(path,*args,**kwargs)
+        return SimpleNamespace(st_mode=s.st_mode & ~0o022 if path in p.parents else s.st_mode,
+            st_uid=0,st_gid=s.st_gid,st_size=s.st_size,st_dev=s.st_dev,st_ino=s.st_ino)
+    candidate=p/'target.php'
+    candidate.write_bytes(new)
+    def contents(digest):
+        return all(path.read_bytes()==artifacts[(path,digest)] for path,_ in pairs)
+    def rejects(action):
+        try: action()
+        except (ValueError,OSError): return
+        raise AssertionError('unsafe projection accepted')
+    with patch.object(Path,'lstat',root_stat),patch.object(module.os,'geteuid',return_value=0),patch.object(module.os,'chown'):
+        assert module.isolated_native_api_problems(candidate,pairs,registry)==[]
+        assert contents(h_old)
+        native.write_bytes(new)
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)
+        assert module.reconcile_projections(native,pairs,registry)==2
+        assert contents(h_new)
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)==[]
+        assert module.reconcile_projections(native,pairs,registry)==0
+        native.write_bytes(old)
+        assert module.reconcile_projections(native,pairs,registry)==2 and contents(h_old)
+        native.write_bytes(new)
+        # Simulate process death after the first of two independently atomic writes.
+        first=pairs[0][0]
+        first.write_bytes(artifacts[(first,h_new)])
+        assert module.reconcile_projections(native,pairs,registry)==1 and contents(h_new)
+        native.write_bytes(old)
+        atomic=module.atomic_projection
+        second=pairs[1][0]
+        def fail_second(path,data):
+            if path==second and data==artifacts[(second,h_old)]:
+                raise OSError('simulated replace failure')
+            return atomic(path,data)
+        with patch.object(module,'atomic_projection',side_effect=fail_second):
+            rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert contents(h_new)
+        assert module.reconcile_projections(native,pairs,registry)==2
+        # Registry is a review record, not an automatic hash-learning scheme.
+        native.write_bytes(b'<?php // unreviewed')
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert contents(h_old)
+        native.write_bytes(new)
+        first.write_bytes(artifacts[(first,h_old)]+b'// drift')
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert first.read_bytes().endswith(b'// drift')
+        first.write_bytes(artifacts[(first,h_old)])
+        folder=registry/module.VARIANTS[pairs[0][1]]
+        (folder/('projection-'+h_new+'.php')).write_bytes(b'<?php // tampered')
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert contents(h_old)
+print('ASRPlus reviewed projection update, interruption, rollback and drift fixtures: PASS')
