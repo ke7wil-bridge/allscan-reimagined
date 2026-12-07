@@ -39,6 +39,10 @@ A read-only guest-agent inspection of the **existing, running** `josh-asl3-dev-1
 
 Run the non-destructive audit as `python3 scripts/asr-appauth-dialplan-audit.py /etc/asterisk/extensions.conf` where the file is accessible. It prints only PASS/NOTE/REVIEW field names; the uppercase mismatch is informational because upstream packages and examples omit it, never secrets. Request upstream guidance on the ASL002/packaged-file discrepancy before choosing a correction. Recheck after a *new* upstream-supported package release or separately authorized test-VM configuration; do not edit a production dialplan under this PR. Follow with genuine AppAuth client acceptance when an updated client and authorized tester are available.
 
+## Loaded Asterisk dialplan verification (December 7)
+
+The existing `josh-asl3-dev-1` guest agent ran **read-only** `asterisk -rx "dialplan show allstar-public"`. The live Asterisk process confirmed the `allstar-public` context, `appauth/validate` endpoint, `OHYES` gate and returned-callsign comparison were **loaded**, not merely present on disk. The published ASL002-versus-package `TOUPPER` difference was likewise present in the active dialplan. This establishes the installed node-side control flow only; it does **not** establish real AppAuth token validation, successful connection or audio. No service restart or dialplan reload occurred.
+
 ## Live-test feasibility (December 7, read-only check)
 
 The assigned, running `josh-asl3-dev-1` test VM has Asterisk running but **only loopback IPv4 and no IPv4 default route**, as checked inside the guest using its existing guest agent. The host-side SSH attempt also timed out. Therefore **do not ask an operator to connect a mobile/desktop AppAuth client to this VM**: it is not presently a reachable IAX endpoint for a real outside client. This is an environment constraint, **not** an AppAuth login failure. The VM was not reconfigured or restarted, and no credentials or tokens were inspected.
