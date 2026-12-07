@@ -210,6 +210,8 @@ while(!empty($fp[$node])) {
 	if($nextCurrentTalker !== null) {
 		$nextCurrentTalker = asrEnrichBridgeTalker($nextCurrentTalker, [], '/var/lib/asterisk/astdb.txt', asrBridgeTalkerEvidence());
 	}
+	if(asrEchoLinkTrustedRead('/etc/allscan-reimagined/m17-ingress-authority-enabled', 16) === "1\n")
+		$nextCurrentTalker = asrM17IncomingCurrent($nextCurrentTalker, $current[$node]['remote_nodes'], asrTalkerJson('/etc/allscan-reimagined/config.json'), asrTalkerJson('/run/allscan-reimagined-standard-bridge-status/bridge-live.json'), time());
 	$completedTalker = is_array($asrCurrentTalker)
 		&& (string)($asrCurrentTalker['node'] ?? '') !== ''
 		&& (string)($asrCurrentTalker['node'] ?? '') !== (string)($nextCurrentTalker['node'] ?? '');

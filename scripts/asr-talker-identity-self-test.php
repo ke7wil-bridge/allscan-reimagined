@@ -283,3 +283,23 @@ foreach(['OUTBOUND','INBOUND','RELAY'] as $marker) {
     }
 }
 echo "All protocol direction-marker fixtures PASS\n";
+
+// Local M17 producer authority is scoped to one configured, connected bridge.
+$now=2000000;
+$m17Config=['bridges'=>[['id'=>'m17','mode'=>'m17','node'=>'1004']]];
+$m17Rows=[['node'=>'1004','link'=>'Established']];
+$m17Entry=['node'=>'1004','role'=>'source','active'=>true,'online'=>true,'linked'=>true,'active_start_epoch'=>$now-10,'current_user'=>'N0REAL-A'];
+$m17Runtime=['updated_epoch'=>$now,'bridges'=>['m17'=>$m17Entry]];
+$m17=asrM17IncomingCurrent(null,$m17Rows,$m17Config,$m17Runtime,$now);
+check($m17['info']==='N0REAL' && $m17['identity_authority']==='asr_m17_ingress_v1' && $m17['started_epoch']===$now-10,'M17 native source not preserved');
+$state=asrAdvanceTalkerState(null,$m17,[],$now);
+check($state['current']['started_epoch']===$now-10,'M17 native start replaced');
+$other=['node'=>'63916','source'=>'AllStar','info'=>'NY7S'];
+check(asrM17IncomingCurrent($other,$m17Rows,$m17Config,$m17Runtime,$now)===$other,'unrelated ingress overwritten');
+foreach([['role'=>'relay'],['active'=>false],['linked'=>false],['current_user'=>'OUTBOUND'],['node'=>'1005'],['active_start_epoch'=>$now+1]] as $change) {
+    $bad=['updated_epoch'=>$now,'bridges'=>['m17'=>array_replace($m17Entry,$change)]];
+    check(asrM17IncomingCurrent(null,$m17Rows,$m17Config,$bad,$now)===null,'bad M17 source accepted');
+}
+check(asrM17IncomingCurrent(null,[],$m17Config,$m17Runtime,$now)===null,'unconnected M17 accepted');
+check(asrM17IncomingCurrent(null,$m17Rows,$m17Config,array_replace($m17Runtime,['updated_epoch'=>$now-6]),$now)===null,'stale M17 accepted');
+echo "Local M17 native ingress fixtures PASS\n";

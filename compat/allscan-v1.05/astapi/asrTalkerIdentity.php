@@ -246,7 +246,9 @@ function asrAdvanceTalkerState($current, $next, $history, $now = null, $historyL
 	}
 	// Each observed release ends a distinct transmission.
 	if(is_array($next)) {
-		if(!is_array($current) || $previousNode !== $nextNode)
+		if(($next['identity_authority'] ?? '') === 'asr_m17_ingress_v1' && is_int($next['started_epoch'] ?? null)) {
+			// Native ingress timestamp is authoritative.
+		} elseif(!is_array($current) || $previousNode !== $nextNode)
 			$next['started_epoch'] = $now;
 		else
 			$next['started_epoch'] = $current['started_epoch'] ?? $now;
@@ -309,7 +311,8 @@ function asrEnrichBridgeTalker($row, $events, $astdbPath = '/var/lib/asterisk/as
 	$row['info'] = (string)$best['callsign'];
 	$row['source'] = (string)$best['mode'];
 	$row['transport'] = (string)($best['transport'] ?? $best['title'] ?? ($transportNode === '1999' ? 'Net Bridge' : 'Bridge'));
-	$row['identity_provenance'] = 'bridge_runtime';
+	if(($row['identity_authority'] ?? '') !== 'asr_m17_ingress_v1' || $source !== 'M17')
+		$row['identity_provenance'] = 'bridge_runtime';
 	$description = trim((string)($row['description'] ?? ''));
 	if($description === '' || strtoupper($description) === 'BRIDGE') {
 		$row['description'] = trim((string)($best['title'] ?? '')) !== ''
@@ -341,3 +344,36 @@ function asrSanitizeTalkerFeed($current, $events, $astdbPath = '/var/lib/asteris
 	return $current;
 }
 
+
+
+// Candidate local M17 authority: consume the native ASR standard bridge
+// producer. Never replace another independently observed ingress.
+function asrM17IncomingCurrent($next, $rows, $config, $runtime, $now) {
+    $stamp = $runtime['updated_epoch'] ?? null;
+    if(!is_int($stamp) || $stamp > $now || $now-$stamp > 5) return $next;
+    $candidates = [];
+    foreach((array)($config['bridges'] ?? []) as $bridge) {
+        if(!is_array($bridge) || strtolower((string)($bridge['mode'] ?? '')) !== 'm17') continue;
+        $id = (string)($bridge['id'] ?? '');
+        $node = (string)($bridge['node'] ?? '');
+        if($id === '' || !preg_match('/^[0-9]{3,10}$/D', $node)) continue;
+        $entry = $runtime['bridges'][$id] ?? null;
+        if(!is_array($entry) || (string)($entry['node'] ?? '') !== $node
+            || ($entry['role'] ?? '') !== 'source' || ($entry['active'] ?? null) !== true
+            || ($entry['online'] ?? null) !== true || ($entry['linked'] ?? null) !== true) continue;
+        $start = $entry['active_start_epoch'] ?? null;
+        if(!is_int($start) || $start <= 0 || $start > $now || $now-$start > 86400) continue;
+        $call = preg_replace('/-(?:[0-9]{1,2}|[A-Z])$/D', '', asrBridgeIdentityText($entry['current_user'] ?? ''));
+        if(!preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $call)) continue;
+        $established = array_filter((array)$rows, static fn($r) => is_array($r)
+            && (string)($r['node'] ?? '') === $node && strcasecmp((string)($r['link'] ?? ''), 'Established') === 0);
+        if(count($established) !== 1) continue;
+        $candidates[] = ['node'=>$node,'network_node'=>$node,'source'=>'M17','info'=>$call,'callsign'=>$call,
+            'description'=>'M17 Bridge','location'=>'','started_epoch'=>$start,'duration'=>$now-$start,
+            'identity_authority'=>'asr_m17_ingress_v1','identity_provenance'=>'asr_incoming'];
+    }
+    if(count($candidates) !== 1) return $next;
+    $candidate = $candidates[0];
+    if(is_array($next) && (string)($next['node'] ?? '') !== $candidate['node']) return $next;
+    return $candidate;
+}

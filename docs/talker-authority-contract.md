@@ -52,3 +52,14 @@ continuity and load impact. Avoid simultaneous duplicate samplers. The
 candidate uses a volatile session cache; durable verified historical identity
 and outgoing peer corroboration still require qualification. Do not activate
 or switch consumers until those gates pass.
+
+## Local M17 ingress candidate
+
+An opt-in ASTAPI path accepts a fresh ASR standard-bridge runtime source
+only when its configured M17 node has one established connection and the
+runtime identifies one online, linked, active source with a valid callsign
+and native ingress timestamp. It does not overwrite another observed
+origin. It is deliberately not enabled by default. External relay matching,
+exact completion/re-key history parity, stale source handling under load
+and consumer fallback retirement remain qualification gates. The legacy
+dashboard overlays are not removed.
