@@ -377,3 +377,86 @@ function asrM17IncomingCurrent($next, $rows, $config, $runtime, $now) {
     if(is_array($next) && (string)($next['node'] ?? '') !== $candidate['node']) return $next;
     return $candidate;
 }
+
+
+// Existing restricted SSH receiver is the only authorized writer for this
+// deployment-specific origin feed. Trust neither arbitrary paths nor browser
+// input. The root-owned activation file is checked independently.
+function asrM17ExternalOriginFeed() {
+    static $second = null, $feed = [];
+    $now = time();
+    if($second === $now) return $feed;
+    $second = $now;
+    $feed = [];
+    if(!function_exists('posix_getpwnam')) return $feed;
+    $account = posix_getpwnam('asr-m17-origin');
+    if(!is_array($account) || !is_int($account['uid'] ?? null) || $account['uid'] <= 0) return $feed;
+    $uid = $account['uid'];
+    $dir = '/var/lib/asrplus-origin';
+    $path = $dir . '/m17-53430.json';
+    clearstatcache(true, $dir);
+    clearstatcache(true, $path);
+    $trusted = static function($st, $type) use ($uid) {
+        return is_array($st) && ($st['uid'] ?? -1) === $uid
+            && (($st['mode'] ?? 0) & 0170000) === $type && (($st['mode'] ?? 0) & 0022) === 0;
+    };
+    if(!asrEchoLinkTrustedMetadata(@lstat('/var/lib'), true) || !$trusted(@lstat($dir), 0040000)) return $feed;
+    $before = @lstat($path);
+    if(!$trusted($before, 0100000) || $before['size'] > 32768) return $feed;
+    $handle = @fopen($path, 'rb');
+    if($handle === false) return $feed;
+    $opened = @fstat($handle);
+    if(!$trusted($opened, 0100000) || $opened['dev'] !== $before['dev'] || $opened['ino'] !== $before['ino']) {
+        fclose($handle); return $feed;
+    }
+    $raw = stream_get_contents($handle, 32769);
+    fclose($handle);
+    if(!is_string($raw) || strlen($raw) > 32768) return $feed;
+    $decoded = json_decode($raw, true);
+    return $feed = is_array($decoded) ? $decoded : [];
+}
+
+// This deployment's authenticated 641890 -> 53430 -> 674982 route.
+// Keep the actual observed transport node and the upstream origin separate.
+function asrM17ExternalOrigin($row, $current, $feed, $localNode, $rows, $now) {
+    if(!is_array($row) || (string)$localNode !== '674982' || (string)($row['node'] ?? '') !== '53430'
+        || ($row['source'] ?? '') !== 'AllStar' || ($row['originated_locally'] ?? false) === true
+        || !is_array($feed) || ($feed['schema'] ?? null) !== 1
+        || ($feed['origin'] ?? '') !== '641890' || ($feed['bridge'] ?? '') !== '1005' || ($feed['relay'] ?? '') !== '53430') return $row;
+    $stamp = $feed['generated'] ?? null;
+    if(!is_int($stamp) || $stamp > $now+2 || $now-$stamp > 8) return $row;
+    $events = $feed['events'] ?? null;
+    if(!is_array($events) || count($events)>51 || array_values($events) !== $events) return $row;
+    $links = array_filter((array)$rows, static fn($r) => is_array($r) && (string)($r['node'] ?? '') === '53430'
+        && strcasecmp((string)($r['link'] ?? ''), 'Established') === 0);
+    if(count($links) !== 1) return $row;
+    $bs = $row['started_epoch'] ?? null;
+    $be = $row['event_epoch'] ?? null;
+    if(!is_int($bs) || $bs <= 0 || $bs > $now) return $row;
+    $matches = [];
+    $activeCount = 0;
+    foreach($events as $e) {
+        if(!is_array($e) || !is_bool($e['current'] ?? null)) return $row;
+        $activeCount += (int)$e['current'];
+        $call = $e['callsign'] ?? null;
+        if(!is_string($call) || !preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $call)) return $row;
+        $s=$e['start'] ?? null; $end=$e['end'] ?? null; $rs=$e['relayStart'] ?? null; $re=$e['relayEnd'] ?? null;
+        if(!is_int($s)||!is_int($end)||!is_int($rs)||!is_int($re)||$s<=0||$rs<=0||$s>$now+2||$rs>$now+2
+            || $now-$s>43200 || abs($s-$rs)>2) return $row;
+        if($e['current'] ? ($end!==0 || $re!==0) : ($s >= $end || $rs >= $re || $end > $now+2 || $re > $now+2 || abs($end-$re)>2)) return $row;
+        if($e['current'] !== $current || abs($bs-$rs)>2) continue;
+        if(!$current && (!is_int($be) || abs($be-$re)>2 || min($be,$re)<=max($bs,$rs))) continue;
+        $matches[]=$e;
+    }
+    if($activeCount>1 || count($matches)!==1) return $row;
+    $e=$matches[0];
+    $row['info']=$row['callsign']=$e['callsign'];
+    $row['source']='M17';
+    $row['description']='M17 Bridge · Virtual Node';
+    $row['location']='';
+    $row['identity_authority']='asr_m17_external_v1';
+    $row['identity_provenance']='authenticated_external_m17';
+    $row['origin_node']='641890';
+    $row['origin_bridge']='1005';
+    return $row;
+}

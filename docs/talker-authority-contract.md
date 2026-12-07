@@ -63,3 +63,17 @@ origin. It is deliberately not enabled by default. External relay matching,
 exact completion/re-key history parity, stale source handling under load
 and consumer fallback retirement remain qualification gates. The legacy
 dashboard overlays are not removed.
+
+## External M17 relay candidate
+
+The existing MasterHub receiver accepts bounded telemetry through a
+restricted SSH account, dedicated to the 641890/1005 via 53430 route.
+The opt-in ASR reader checks that account's ownership, file type,
+permissions, size, freshness, exact configured route and a unique
+matching current or completed relay interval. It publishes station and
+protocol separately from the observed transport node. The raw collector
+history is unchanged: provisional current identity never becomes a
+completed transmission without independent completion evidence. No
+new remote authentication path is introduced. Final history persistence,
+receiver lifecycle packaging, live timing/load parity and consumer
+migration must pass before activation.

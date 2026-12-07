@@ -234,6 +234,15 @@ while(!empty($fp[$node])) {
 	}
 	$current[$node]['current_talker'] = $asrCurrentTalker;
 	$current[$node]['last_talkers'] = $asrTalkerHistory;
+    // Keep raw transport state/history unchanged until completed-event
+    // persistence is qualified. Only publish corroborated origin projection.
+    if((string)$node === '674982' && asrEchoLinkTrustedRead('/etc/allscan-reimagined/m17-external-authority-enabled', 16) === "1\n") {
+        $externalFeed = asrM17ExternalOriginFeed();
+        $externalNow = time();
+        $externalRows = $current[$node]['remote_nodes'];
+        $current[$node]['current_talker'] = asrM17ExternalOrigin($asrCurrentTalker, true, $externalFeed, $node, $externalRows, $externalNow);
+        $current[$node]['last_talkers'] = array_map(static fn($row) => asrM17ExternalOrigin($row, false, $externalFeed, $node, $externalRows, $externalNow), $asrTalkerHistory);
+    }
 
 	// Send current nodes only when data changes
 	$nodesChanged = $current !== $saved;

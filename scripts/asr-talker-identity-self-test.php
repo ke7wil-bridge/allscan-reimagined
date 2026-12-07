@@ -303,3 +303,25 @@ foreach([['role'=>'relay'],['active'=>false],['linked'=>false],['current_user'=>
 check(asrM17IncomingCurrent(null,[],$m17Config,$m17Runtime,$now)===null,'unconnected M17 accepted');
 check(asrM17IncomingCurrent(null,$m17Rows,$m17Config,array_replace($m17Runtime,['updated_epoch'=>$now-6]),$now)===null,'stale M17 accepted');
 echo "Local M17 native ingress fixtures PASS\n";
+
+// External relay proof is scoped to one configured route, with matching
+// independent intervals and unique events. No persistence of provisional rows.
+$relay=['node'=>'53430','source'=>'AllStar','info'=>'KE7WIL','started_epoch'=>$now-10,'event_epoch'=>$now-1];
+$event=['callsign'=>'N0REAL','start'=>$now-11,'end'=>$now-1,'relayStart'=>$now-10,'relayEnd'=>$now-1,'current'=>false];
+$feed=['schema'=>1,'origin'=>'641890','bridge'=>'1005','relay'=>'53430','generated'=>$now,'events'=>[$event]];
+$links=[['node'=>'53430','link'=>'Established']];
+$resolved=asrM17ExternalOrigin($relay,false,$feed,'674982',$links,$now);
+check($resolved['node']==='53430' && $resolved['info']==='N0REAL' && $resolved['source']==='M17' && $resolved['origin_node']==='641890' && $resolved['origin_bridge']==='1005','authenticated external M17 origin lost');
+check($resolved['started_epoch']===$relay['started_epoch'] && $resolved['event_epoch']===$relay['event_epoch'],'external projection changed relay timing');
+foreach([['generated'=>$now-9],['origin'=>'641893'],['events'=>[$event,$event]],['events'=>[array_replace($event,['relayEnd'=>$now+2])]],['events'=>[array_replace($event,['callsign'=>'OUTBOUND'])]]] as $bad)
+    check(asrM17ExternalOrigin($relay,false,array_replace($feed,$bad),'674982',$links,$now)===$relay,'invalid external origin accepted');
+check(asrM17ExternalOrigin($relay,false,$feed,'674985',$links,$now)===$relay,'wrong hub accepted external origin');
+check(asrM17ExternalOrigin($relay,false,$feed,'674982',[],$now)===$relay,'missing transport accepted');
+$local=array_replace($relay,['originated_locally'=>true]);
+check(asrM17ExternalOrigin($local,false,$feed,'674982',$links,$now)===$local,'local ingress overwritten');
+$active=array_replace($event,['current'=>true,'end'=>0,'relayEnd'=>0]);
+$activeFeed=array_replace($feed,['events'=>[$active]]);
+check(asrM17ExternalOrigin($relay,true,$activeFeed,'674982',$links,$now)['info']==='N0REAL','active external origin lost');
+check(asrM17ExternalOrigin($relay,false,$activeFeed,'674982',$links,$now)===$relay,'provisional identity became completed history');
+check(asrM17ExternalOrigin($relay,true,array_replace($activeFeed,['events'=>[$active,$active]]),'674982',$links,$now)===$relay,'ambiguous active origin accepted');
+echo "Authenticated external M17 relay projection fixtures PASS\n";
