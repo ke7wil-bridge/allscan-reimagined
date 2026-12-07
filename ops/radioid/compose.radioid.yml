@@ -1,0 +1,12 @@
+# Optional override ONLY for a qualified, authorized layered deployment.
+# Bind the directory, not individual files: atomic replacements must remain
+# visible to the collector. Never mount the token or the provider's raw CSV.
+services:
+  layered-allscan:
+    volumes:
+      - type: bind
+        source: /var/lib/asr/radioid
+        target: /var/lib/asr/radioid
+        read_only: true
+        bind:
+          create_host_path: false
