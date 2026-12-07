@@ -333,6 +333,13 @@ install -m 755 scripts/asr-global-ban.py "$STAGE/payload/scripts/asr-global-ban.
 install -m 755 scripts/asr-native-udp-admin.py "$STAGE/payload/scripts/asr-native-udp-admin.py"
 mkdir -p "$STAGE/payload/ops/native-udp-admin"
 install -m 644 ops/native-udp-admin/allscan-reimagined-native-admin@.service "$STAGE/payload/ops/native-udp-admin/allscan-reimagined-native-admin@.service"
+# RadioID refresh is operator opt-in. Package tooling only; never install or enable it here.
+mkdir -p "$STAGE/payload/ops/radioid"
+install -m 755 scripts/asr-radioid-refresh.py "$STAGE/payload/ops/radioid/asr-radioid-refresh.py"
+install -m 755 scripts/asr-radioid-refresh-self-test.py "$STAGE/payload/ops/radioid/asr-radioid-refresh-self-test.py"
+for radioid_file in README.md asr-radioid-refresh.service asr-radioid-refresh.timer compose.radioid.yml; do
+  install -m 644 "ops/radioid/$radioid_file" "$STAGE/payload/ops/radioid/$radioid_file"
+done
 install -m 755 scripts/asr-asl-ban.py "$STAGE/payload/scripts/asr-asl-ban.py"
 install -m 755 scripts/asr-zello-session-patch.py "$STAGE/payload/scripts/asr-zello-session-patch.py"
 install -m 755 scripts/asr-standalone-admin.py "$STAGE/payload/scripts/asr-standalone-admin.py"
@@ -560,6 +567,11 @@ VERIFY_DIR=$(mktemp -d "$OUT/.verify-package.XXXXXX")
 trap 'rm -rf "$VERIFY_DIR"' EXIT
 tar -xzf "$PACKAGE" -C "$VERIFY_DIR"
 python3 "$ROOT/scripts/asr-frontend-lock.py" verify "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/frontend-manifest.json" "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/web"
+RADIOID_PACKAGE="$VERIFY_DIR/allscan-reimagined-$VERSION/payload/ops/radioid"
+for radioid_file in README.md asr-radioid-refresh.service asr-radioid-refresh.timer compose.radioid.yml asr-radioid-refresh.py asr-radioid-refresh-self-test.py; do
+  test -f "$RADIOID_PACKAGE/$radioid_file"
+done
+python3 "$RADIOID_PACKAGE/asr-radioid-refresh-self-test.py"
 python3 - "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/scripts" <<'PY'
 import ast
 from pathlib import Path
