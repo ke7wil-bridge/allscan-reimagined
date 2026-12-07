@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   asrPath, checkAsrUpdate, updateJobReportUrl,
-  type UpdateCheck,
+  type UpdateCheck, type ReleaseStatus,
 } from '../lib/allscanLive'
 import { ASR_WHATS_NEW } from '../config/whatsNew'
 
@@ -22,10 +22,14 @@ export default function UpdateAsrDialog({
   onClose,
   initialUpdate = null,
   initialView = 'update',
+  releaseStatus = null,
+  onRemind,
 }: {
   onClose: () => void
   initialUpdate?: UpdateCheck | null
   initialView?: UpdateDialogView
+  releaseStatus?: ReleaseStatus | null
+  onRemind?: () => void
 }) {
   const [view, setView] = useState<UpdateDialogView>(initialView)
   const [available, setAvailable] = useState<UpdateCheck | null>(null)
@@ -69,6 +73,8 @@ export default function UpdateAsrDialog({
   const hasUpdate = available?.updateAvailable === true
   const externallyManaged = available?.updateMode === 'external'
   const containerManaged = available?.updateMode === 'container'
+  const offeredRelease = releaseStatus?.updateAvailable ? releaseStatus : null
+  const matchingRelease = offeredRelease && (!available || available.availableVersion === offeredRelease.availableVersion) ? offeredRelease : null
 
   return (
     <div className="asr-update-overlay" role="presentation" onMouseDown={(event) => {
@@ -131,12 +137,25 @@ export default function UpdateAsrDialog({
         {!job && !running ? <>
           <dl className="asr-update-versions">
             <div><dt>Current</dt><dd>{available?.installedVersion || initialUpdate?.installedVersion || 'Checking…'}</dd></div>
-            <div><dt>Available</dt><dd>{busy ? 'Checking…' : (available?.availableVersion || '—')}</dd></div>
+            <div><dt>Available</dt><dd>{busy ? (initialUpdate?.availableVersion || 'Checking…') : (available?.availableVersion || '—')}</dd></div>
           </dl>
           <div className="asr-update-actions">
             <button type="button" disabled={busy} onClick={check}>Check for Update</button>
             {hasUpdate && !externallyManaged ? <button type="button" disabled={busy} onClick={apply}>Update Now</button> : null}
           </div>
+          {offeredRelease ? <section className="asr-release-details" aria-label="Release information">
+            <h3>Release information</h3>
+            <p className="asr-release-version-transition"><span>{offeredRelease.installedLabel || offeredRelease.installedVersion}</span> <span aria-label="to">→</span> <strong>{offeredRelease.availableLabel || offeredRelease.availableVersion}</strong></p>
+            {!matchingRelease && <p>The last scheduled release check differs from the live updater check. Refresh the release information before downloading.</p>}
+            {matchingRelease && <>
+              {matchingRelease.package.name ? <details className="asr-release-package"><summary>Package and SHA-256</summary><p>{matchingRelease.package.name}</p>{matchingRelease.package.sha256 && <code>{matchingRelease.package.sha256}</code>}</details> : null}
+              <div className="asr-release-detail-actions">
+                {matchingRelease.releaseUrl && <a href={matchingRelease.releaseUrl} target="_blank" rel="noreferrer">Release details</a>}
+                {matchingRelease.package.url && <a href={matchingRelease.package.url}>Download archive (advanced)</a>}
+              </div>
+            </>}
+            {onRemind && <button type="button" onClick={onRemind}>Remind me with the next version</button>}
+          </section> : null}
           {hasUpdate && externallyManaged ? <p><strong>Update available.</strong> Ask the container host administrator to apply the verified release using the documented Compose workflow.</p> : null}
           {available && !hasUpdate && available.checkStatus !== 'pending' ? <p>ASR is up to date.</p> : null}
           {available?.checkStatus === 'pending' ? <p>Release information is not available yet. Try checking again shortly.</p> : null}
