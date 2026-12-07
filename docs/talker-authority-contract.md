@@ -34,3 +34,21 @@ evidence, stale feed, restart and repeated keys. Compare the ASR authoritative
 event with both dashboard cards, not just UI labels. Live protocol tests and
 consumer migration remain required; offline fixtures do not constitute live
 acceptance.
+
+## Staged session producer (not activated)
+
+The draft now includes a generic ASR session sampler
+(`scripts/asr-echolink-session-identity.py --node NODE`) and PHP resolver
+(`asrEchoLinkSessionTalker`) for each compatibility layer. The sampler reads
+bounded driver log tails and a timed channel query, rejects conflicting
+direction markers, and emits only session identity and timing into a
+root-owned private runtime directory. The PHP resolver rejects wrong-node,
+stale, ambiguous and malformed evidence and never falls back to a directory
+owner. Tests exercise both halves offline.
+
+Before wiring this into the published ASTAPI feed, qualify the trusted file
+reader, package/service ownership, native and layered runtime paths, restart
+continuity and load impact. Avoid simultaneous duplicate samplers. The
+candidate uses a volatile session cache; durable verified historical identity
+and outgoing peer corroboration still require qualification. Do not activate
+or switch consumers until those gates pass.

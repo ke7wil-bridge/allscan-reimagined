@@ -105,3 +105,57 @@ function asrEchoLinkConnectedRowsCached(&$cache, $loader, $now = null) {
 	];
 	return $cache['rows'];
 }
+
+
+// Stage 2 of #451: the ASR-owned session producer supplies evidence, not a
+// directory label. Keep the transport number separate from the actual caller.
+function asrEchoLinkSessionCall($feed, $localNode, $row, $current, $now) {
+    if(!is_array($feed) || !is_array($row) || ($feed['schema'] ?? null) !== 1
+        || ($feed['authority'] ?? '') !== 'asr_echolink_session'
+        || ($feed['node'] ?? '') !== (string)$localNode
+        || !is_int($feed['generated'] ?? null) || $feed['generated'] > $now
+        || $now - $feed['generated'] > 4) return '';
+    $node = (string)($row['node'] ?? '');
+    if(asrEchoLinkNodeNumber($node) === '') return '';
+    $start = $row['started_epoch'] ?? $row['keyed_started_epoch'] ?? null;
+    $end = $row['event_epoch'] ?? null;
+    if(!is_int($start) || $start <= 0 || $start > $now) return '';
+    $valid = static function($entry) use ($node, $start, $now) {
+        if(!is_array($entry) || ($entry['node'] ?? '') !== $node
+            || !is_string($entry['uid'] ?? null) || !preg_match('/^([0-9]+)\.[0-9]+$/D', $entry['uid'], $m)
+            || !is_int($entry['start'] ?? null) || $entry['start'] !== (int)$m[1]
+            || $entry['start'] <= 0 || $entry['start'] > $start
+            || !is_int($entry['last'] ?? null) || $entry['last'] < $entry['start']
+            || $entry['last'] > $now + 1) return false;
+        $call = $entry['call'] ?? null;
+        return is_string($call) && preg_match('/^[A-Z0-9*][A-Z0-9*\/-]{1,11}$/D', $call)
+            && preg_match('/[A-Z]/D', $call)
+            && !in_array($call, ['OUTBOUND','INBOUND','UNKNOWN','RELAY'], true);
+    };
+    if($current) {
+        $entry = $feed['current'][$node] ?? null;
+        return $valid($entry) && $now - $entry['last'] <= 4 ? $entry['call'] : '';
+    }
+    if(!is_int($end) || $end < $start || $end > $now) return '';
+    $matches = [];
+    foreach((array)($feed['sessions'] ?? []) as $entry) {
+        if(!$valid($entry)) continue;
+        $starts = $entry['talkStarts'] ?? [];
+        if($end <= $entry['last'] || (is_array($starts) && in_array($start, $starts, true) && $end <= $entry['last'] + 2))
+            $matches[] = $entry['call'];
+    }
+    return count($matches) === 1 ? $matches[0] : '';
+}
+
+function asrEchoLinkSessionTalker($row, $feed, $localNode, $current, $now) {
+    if(!is_array($row) || strcasecmp((string)($row['source'] ?? ''), 'EchoLink') !== 0
+        || asrEchoLinkNodeNumber($row['node'] ?? '') === '') return $row;
+    $call = asrEchoLinkSessionCall($feed, $localNode, $row, $current, $now);
+    $row['info'] = $call !== '' ? $call : 'Unknown EchoLink';
+    $row['callsign'] = $call;
+    $row['identity_provenance'] = $call !== '' ? 'asr_echolink_session' : 'echolink_transport';
+    $row['network_node'] = asrEchoLinkNodeNumber($row['node']);
+    $row['description'] = 'EchoLink ' . $row['network_node'];
+    $row['location'] = '';
+    return $row;
+}
