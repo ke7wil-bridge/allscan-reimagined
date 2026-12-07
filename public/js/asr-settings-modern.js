@@ -123,19 +123,38 @@
     meterTimer = 0
     meterRms = [0, 0]
   }
+  // Name each meter after the bridge's own mode so the direction is unambiguous:
+  // keying on DMR moves "DMR → AllStar" here, and "AllStar → <mode>" on the other bridges.
+  var meterModeNames = {dmr:'DMR', ysf:'YSF', p25:'P25', nxdn:'NXDN', m17:'M17', zello:'Zello', beacon:'Beacon'}
+  function meterTitles(mode) {
+    var name = meterModeNames[String(mode || '').toLowerCase()] || 'Bridge'
+    return [
+      {title: name + ' → AllStar', gain: name + ' → AllStar gain (dB)', hint: 'Audio from ' + name + ' stations into AllStar, measured after gain.'},
+      {title: 'AllStar → ' + name, gain: 'AllStar → ' + name + ' gain (dB)', hint: 'Audio from AllStar and other bridges out to ' + name + ', measured before gain. It does not move when a station keys up on ' + name + '.'}
+    ]
+  }
   function installMeters(body) {
     var fields = [body.querySelector('[name="bridgeGainInDb[]"]'), body.querySelector('[name="bridgeGainOutDb[]"]')]
     if (!fields[0] || !fields[1]) return null
+    var modeField = body.querySelector('[name="bridgeMode[]"]')
+    var titles = meterTitles(modeField && modeField.value)
     fields.forEach(function(field, index) {
-      if (field.parentNode.querySelector('[data-bridge-vu]')) return
-      var wrap = document.createElement('div')
-      wrap.className = 'asr-settings-vu'
-      wrap.dataset.bridgeVu = String(index)
-      var title = index === 0 ? 'Bridge → AllStar' : 'AllStar → Bridge'
-      wrap.innerHTML = '<div class="asr-settings-vu-label"><strong>Live audio · ' + title + '</strong><span data-vu-value>No data</span></div>' +
-        '<div class="asr-settings-vu-track" role="meter" aria-label="' + title + ' audio VU level" aria-valuemin="-30" aria-valuemax="3" aria-valuenow="-30"><span data-vu-rms></span><i data-vu-peak></i></div>' +
-        '<small data-vu-state>Waiting for measured PCM…</small>'
-      field.parentNode.appendChild(wrap)
+      var label = titles[index]
+      var caption = field.parentNode.querySelector('span')
+      if (caption) caption.textContent = label.gain
+      var wrap = field.parentNode.querySelector('[data-bridge-vu]')
+      if (!wrap) {
+        wrap = document.createElement('div')
+        wrap.className = 'asr-settings-vu'
+        wrap.dataset.bridgeVu = String(index)
+        wrap.innerHTML = '<div class="asr-settings-vu-label"><strong data-vu-title></strong><span data-vu-value>No data</span></div>' +
+          '<div class="asr-settings-vu-track" role="meter" aria-valuemin="-30" aria-valuemax="3" aria-valuenow="-30"><span data-vu-rms></span><i data-vu-peak></i></div>' +
+          '<small data-vu-hint></small> <small data-vu-state>Waiting for measured PCM…</small>'
+        field.parentNode.appendChild(wrap)
+      }
+      wrap.querySelector('[data-vu-title]').textContent = 'Live audio · ' + label.title
+      wrap.querySelector('[role="meter"]').setAttribute('aria-label', label.title + ' audio VU level')
+      wrap.querySelector('[data-vu-hint]').textContent = label.hint
     })
     return fields.map(function(field){return field.parentNode.querySelector('[data-bridge-vu]')})
   }
