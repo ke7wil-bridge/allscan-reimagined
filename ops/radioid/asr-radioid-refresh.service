@@ -3,9 +3,11 @@ Description=ASR authorized RadioID daily directory refresh
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/asr/radioid.token
+ConditionPathExists=/etc/asr/radioid.conf
 
 [Service]
 Type=oneshot
+EnvironmentFile=/etc/asr/radioid.conf
 ExecStart=/usr/bin/python3 /usr/local/lib/asr/asr-radioid-refresh.py
 StateDirectory=asr/radioid
 StateDirectoryMode=0750

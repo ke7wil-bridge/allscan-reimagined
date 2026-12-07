@@ -36,12 +36,21 @@ def token_from(path):
         raise ValueError("invalid credential format")
     return token
 
-def download(name, token):
+def user_agent(contact):
+    # An operator-provided contact is required; never embed Netoholics
+    # credentials or contact information in the public ASR package.
+    if not isinstance(contact, str) or len(contact) > 254 or not re.fullmatch(
+        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", contact
+    ):
+        raise ValueError("valid operator contact email required")
+    return f"ASR-RadioID-Directory/1.0 (contact: {contact})"
+
+def download(name, token, contact):
     if name not in {entry[0] for entry in MODES.values()}:
         raise ValueError("unapproved download endpoint")
     req = urllib.request.Request(
         "https://radioid.net/data/download/" + name,
-        headers={"X-API-Token": token, "Accept": "text/csv"},
+        headers={"X-API-Token": token, "Accept": "text/csv", "User-Agent": user_agent(contact)},
     )
     # Never forward the credential to a redirect or inherit a proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -126,10 +135,16 @@ def main():
     except Exception:
         print("RadioID refresh disabled: private credential missing or invalid")
         return 1
+    contact = os.environ.get("ASR_RADIOID_CONTACT", "")
+    try:
+        user_agent(contact)
+    except ValueError:
+        print("RadioID refresh disabled: valid operator contact required")
+        return 1
     failed = False
     for mode, (source, target, _, _) in MODES.items():
         try:
-            data, count = normalize(download(source, token), mode)
+            data, count = normalize(download(source, token, contact), mode)
             changed = publish(ROOT / target, data, count)
             print(f"{mode}: {'updated' if changed else 'unchanged'} ({count} identities)")
         except Exception:

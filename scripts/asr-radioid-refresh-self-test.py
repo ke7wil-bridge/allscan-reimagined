@@ -52,18 +52,19 @@ class Opener:
     def open(self, request, timeout):
         assert request.full_url == "https://radioid.net/data/download/user.csv"
         assert request.get_header("X-api-token") == "fixture-only"
+        assert request.get_header("User-agent") == "ASR-RadioID-Directory/1.0 (contact: operator@example.invalid)"
         assert "fixture-only" not in request.full_url
         assert timeout == 60
         return Response(fixture)
 
 with patch.object(r.urllib.request, "build_opener", return_value=Opener()):
-    assert r.download("user.csv", "fixture-only") == fixture
-    reject(lambda: r.download("api/lookup", "fixture-only"))
+    assert r.download("user.csv", "fixture-only", "operator@example.invalid") == fixture
+    reject(lambda: r.download("api/lookup", "fixture-only", "operator@example.invalid"))
 with tempfile.TemporaryDirectory() as td:
     root = Path(td)
     (root / "DMRIds.dat").write_bytes(dmr)
     (root / "NXDN.csv").write_bytes(nxdn)
-    with patch.object(r, "ROOT", root), patch.object(r, "token_from", return_value="fixture-only"), patch.object(r, "download", side_effect=OSError("fixture-only")), contextlib.redirect_stdout(io.StringIO()) as output:
+    with patch.dict(os.environ, {"ASR_RADIOID_CONTACT": "operator@example.invalid"}), patch.object(r, "ROOT", root), patch.object(r, "token_from", return_value="fixture-only"), patch.object(r, "download", side_effect=OSError("fixture-only")), contextlib.redirect_stdout(io.StringIO()) as output:
         assert r.main() == 1
         assert "fixture-only" not in output.getvalue()
         assert output.getvalue().count("refresh failed") == 2
@@ -72,4 +73,10 @@ with tempfile.TemporaryDirectory() as td:
     bad = root / "token"
     bad.symlink_to(root / "DMRIds.dat")
     reject(lambda: r.token_from(bad))
+for bad_contact in ("", "operator", "operator@example.invalid\r\nX-Extra: test"):
+    reject(lambda: r.user_agent(bad_contact))
+with patch.dict(os.environ, {"ASR_RADIOID_CONTACT": ""}), patch.object(r, "token_from", return_value="fixture-only"), patch.object(r, "download") as request, contextlib.redirect_stdout(io.StringIO()) as output:
+    assert r.main() == 1
+    request.assert_not_called()
+    assert "fixture-only" not in output.getvalue()
 print("RadioID refresh offline tests PASS")

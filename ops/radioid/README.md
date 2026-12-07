@@ -1,8 +1,11 @@
 # RadioID download-only integration (#451)
 
 RadioID approved daily DMR and NXDN downloads for the Netoholics ASR
-Talker Identity Resolver. Individual API requests and directory
-redistribution are not authorized. P25 remains independent.
+Talker Identity Resolver. That approval and its token are specific to
+Netoholics, not to all ASR installations. Other operators must obtain
+their own applicable approval and credential. Individual API requests and
+directory redistribution are not authorized by the Netoholics grant.
+P25 remains independent.
 
 This is opt-in operator tooling, shipped under payload/ops/radioid in the
 release archive. The ordinary installer does not install or enable its units.
@@ -16,6 +19,13 @@ Install the script root-owned under /usr/local/lib/asr/ and the two units
 under /etc/systemd/system/ after review and explicit host authorization.
 Provision /etc/asr/radioid.token via a private root-only channel (0600,
 root:root); never place it in an issue, email, command argument or log.
+Create /etc/asr/radioid.conf as root-owned mode 0600, with
+ASR_RADIOID_CONTACT set to an operator-approved contact email address.
+The service refuses to download without a valid contact. The app name
+and contact are sent in the User-Agent header, as requested by RadioID's
+published API information page. Never put the token in this config file.
+For Netoholics, provision only on the authorized MasterHub; do not copy
+the credential or snapshots to other nodes without provider permission.
 Only then run a supervised initial service invocation, confirm both
 directories and resolution, and enable the daily timer if accepted.
 The script uses only fixed HTTPS download URLs and X-API-Token, rejects
