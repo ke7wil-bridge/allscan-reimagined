@@ -210,12 +210,20 @@ while(!empty($fp[$node])) {
 	if($nextCurrentTalker !== null) {
 		$nextCurrentTalker = asrEnrichBridgeTalker($nextCurrentTalker, [], '/var/lib/asterisk/astdb.txt', asrBridgeTalkerEvidence());
 	}
-	if(asrEchoLinkTrustedRead('/etc/asr-talker-authority/m17-ingress-authority-enabled', 16) === "1\n")
-		$nextCurrentTalker = asrM17IncomingCurrent($nextCurrentTalker, $current[$node]['remote_nodes'], asrTalkerJson('/etc/allscan-reimagined/config.json'), asrTalkerJson('/run/allscan-reimagined-standard-bridge-status/bridge-live.json'), time());
+    $localM17Enabled = asrEchoLinkTrustedRead('/etc/asr-talker-authority/m17-ingress-authority-enabled', 16) === "1\n";
+    if($localM17Enabled) {
+        $localM17Now = time();
+        $localM17Config = asrTalkerJson('/etc/allscan-reimagined/config.json');
+        $localM17Runtime = asrM17TrustedRuntime();
+        $nextCurrentTalker = asrM17IncomingCurrent($nextCurrentTalker, $current[$node]['remote_nodes'], $localM17Config, $localM17Runtime, $localM17Now);
+    }
 	// History is transmission-event history, not unique-station history.
 	// If the same node keys three separate times, keep all three events.
 	$talkerState = asrAdvanceTalkerState($asrCurrentTalker, $nextCurrentTalker, $asrTalkerHistory);
 	$completedTalker = $talkerState['history_changed'];
+    $pendingM17Completion = $completedTalker && (($talkerState['history'][0]['timing_provenance'] ?? '') === 'asr_m17_completion_pending');
+    if($localM17Enabled)
+        $talkerState = asrM17ManagedHistoryState($talkerState, $localM17Config, $localM17Runtime, $localM17Now);
 	if(asrEchoLinkSessionAuthorityEnabled())
 		$talkerState = asrEchoLinkSessionState($talkerState, asrEchoLinkSessionFeed(), $node, time());
     $externalEnabled = (string)$node === '674982' && asrEchoLinkTrustedRead('/etc/asr-talker-authority/m17-external-authority-enabled', 16) === "1\n";
@@ -228,8 +236,10 @@ while(!empty($fp[$node])) {
 	$asrCurrentTalker = $talkerState['current'];
 	$asrTalkerHistory = $talkerState['history'];
 	if($talkerState['history_changed']) writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
-	if($completedTalker && is_array($asrTalkerHistory[0] ?? null)) {
-		$finished = $asrTalkerHistory[0];
+    $finishedTalkers = array_reverse($talkerState['m17_finalized'] ?? []);
+    if($completedTalker && !$pendingM17Completion && is_array($asrTalkerHistory[0] ?? null))
+        $finishedTalkers[] = $asrTalkerHistory[0];
+    foreach($finishedTalkers as $finished) {
 		$asrTalkerEventSequence++;
 		$asrOriginEvents[] = [
 			'sequence' => $asrTalkerEventSequence,
@@ -241,7 +251,7 @@ while(!empty($fp[$node])) {
 		$asrOriginEvents = array_slice($asrOriginEvents, -100);
 	}
 	$current[$node]['current_talker'] = $asrCurrentTalker;
-	$current[$node]['last_talkers'] = $asrTalkerHistory;
+	$current[$node]['last_talkers'] = asrM17VisibleHistory($asrTalkerHistory);
     // Current identity remains a projection; only completed corroborated
     // events are retained in history.
     if($externalEnabled)
