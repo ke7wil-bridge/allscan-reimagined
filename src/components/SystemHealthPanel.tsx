@@ -6,7 +6,7 @@ type Check = { name?: string; unit?: string; kind?: string; mode?: string; node?
 type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string }
 const endpoints = ['post-reboot-health', 'version-drift'] as const
 const labels = ['Runtime health', 'Installation integrity']
-export function reportStatus(report: Report | null): string {
+function reportStatus(report: Report | null): string {
   if (!report?.available) return 'Unavailable'
   if (report.stale !== false) return 'Stale'
   if (report.ok !== true || report.checks.some(c => c.ok !== true)) return 'Needs attention'
