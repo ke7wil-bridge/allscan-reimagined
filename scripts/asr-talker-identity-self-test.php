@@ -303,6 +303,51 @@ foreach([['role'=>'relay'],['active'=>false],['linked'=>false],['current_user'=>
 check(asrM17IncomingCurrent(null,[],$m17Config,$m17Runtime,$now)===null,'unconnected M17 accepted');
 check(asrM17IncomingCurrent(null,$m17Rows,$m17Config,array_replace($m17Runtime,['updated_epoch'=>$now-6]),$now)===null,'stale M17 accepted');
 echo "Local M17 native ingress fixtures PASS\n";
+// Reproduce 641890 live timing failure: integer epoch span 7 seconds,
+// native elapsed 6 seconds, ASR poll completion 8 seconds.
+$managedConfig=['bridges'=>[['id'=>'m17','mode'=>'m17','node'=>'1004','backendMode'=>'managed']]];
+$managed=asrM17IncomingCurrent(null,$m17Rows,$managedConfig,$m17Runtime,$now);
+check($managed['timing_provenance']==='asr_m17_managed_start','managed start provenance missing');
+$pending=asrAdvanceTalkerState($managed,null,[],$now-2);
+check($pending['history'][0]['duration']===8 && $pending['history'][0]['timing_provenance']==='asr_m17_completion_pending','poll completion not marked pending');
+$event=['event'=>'transmit','direction'=>'incoming','source_protocol'=>'M17','identity_available'=>true,'callsign'=>'N0REAL','start_epoch'=>$now-10,'epoch'=>$now-3,'duration_seconds'=>6.0];
+$complete=['updated_epoch'=>$now,'bridges'=>['m17'=>['node'=>'1004','role'=>'idle','tx_events'=>[$event]]]];
+$empty=asrM17ManagedHistoryState($pending,$managedConfig,['updated_epoch'=>$now,'bridges'=>[]],$now);
+check($empty['history']===$pending['history'] && $empty['m17_finalized']===[],'missing proof finalized');
+check(asrM17VisibleHistory($empty['history'])===[],'pending poll estimate exposed as completed history');
+$duplicate=$pending;$duplicate['history'][]=$pending['history'][0];
+check(asrM17ManagedHistoryState($duplicate,$managedConfig,$complete,$now)['m17_finalized']===[],'ambiguous observed interval accepted');
+
+$late=asrM17ManagedHistoryState($empty,$managedConfig,$complete,$now);
+check($late['history_changed'] && count($late['m17_finalized'])===1 && $late['history'][0]['event_epoch']===$now-3
+    && $late['history'][0]['duration']===6 && $late['history'][0]['timing_provenance']==='asr_m17_connector_final','connector completion not preserved');
+check($late['history'][0]['callsign']==='N0REAL' && $late['history'][0]['identity_authority']==='asr_m17_ingress_v1','native identity changed');
+check(asrM17VisibleHistory($late['history'])===$late['history'],'finalized completion hidden');
+$replay=asrM17ManagedHistoryState(['current'=>null,'history'=>$late['history'],'history_changed'=>false],$managedConfig,$complete,$now);
+check(!$replay['history_changed'] && $replay['m17_finalized']===[] && $replay['history']===$late['history'],'final completion replayed');
+foreach([['callsign'=>'N0OTHER'],['direction'=>'outgoing'],['source_protocol'=>'YSF'],['identity_available'=>false],['start_epoch'=>$now-9],['epoch'=>$now+1],['epoch'=>$now-11],['duration_seconds'=>8.5],['duration_seconds'=>-1],['duration_seconds'=>99],['duration_seconds'=>'6']] as $change) {
+    $bad=$complete;
+    $bad['bridges']['m17']['tx_events']=[array_replace($event,$change)];
+    $out=asrM17ManagedHistoryState($pending,$managedConfig,$bad,$now);
+    check($out['m17_finalized']===[] && $out['history']===$pending['history'],'invalid native completion accepted');
+}
+foreach([[$event,$event],[$event,array_replace($event,['callsign'=>'N0OTHER'])]] as $ambiguous) {
+    $bad=$complete;$bad['bridges']['m17']['tx_events']=$ambiguous;
+    check(asrM17ManagedHistoryState($pending,$managedConfig,$bad,$now)['m17_finalized']===[],'ambiguous completion accepted');
+}
+check(asrM17ManagedHistoryState($pending,$managedConfig,array_replace($complete,['updated_epoch'=>$now-6]),$now)['m17_finalized']===[],'stale completion accepted');
+check(asrM17ManagedHistoryState($pending,$m17Config,$complete,$now)['m17_finalized']===[],'legacy bridge completion accepted');
+$wrong=$complete;$wrong['bridges']['m17']['node']='1005';
+check(asrM17ManagedHistoryState($pending,$managedConfig,$wrong,$now)['m17_finalized']===[],'wrong bridge node accepted');
+check(asrM17ManagedHistoryState(['current'=>null,'history'=>[],'history_changed'=>false],$managedConfig,$complete,$now)['history']===[],'unobserved completion replayed');
+$nextManaged=array_replace($managed,['started_epoch'=>$now-1,'callsign'=>'N0NEXT','info'=>'N0NEXT']);
+$rekeyPending=asrAdvanceTalkerState($managed,$nextManaged,[],$now);
+$rekeyFinal=asrM17ManagedHistoryState($rekeyPending,$managedConfig,$complete,$now);
+check($rekeyFinal['current']===$nextManaged && $rekeyFinal['history'][0]['duration']===6,'native rekey completion corrupted next current');
+$zero=$complete;$zero['bridges']['m17']['tx_events']=[array_replace($event,['epoch'=>$now-10,'duration_seconds'=>0.0])];
+check(asrM17ManagedHistoryState($pending,$managedConfig,$zero,$now)['history'][0]['duration']===0,'same-second completed interval lost');
+echo "Managed M17 connector completion, delay, rekey, ambiguity and replay fixtures PASS\n";
+
 
 // External relay proof is scoped to one configured route, with matching
 // independent intervals and unique events. No persistence of provisional rows.

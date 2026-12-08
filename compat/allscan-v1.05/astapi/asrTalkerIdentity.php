@@ -249,6 +249,8 @@ function asrAdvanceTalkerState($current, $next, $history, $now = null, $historyL
 		$finished = $current;
 		$finished['event_epoch'] = $nativeRekey ? min($now, (int)$next['started_epoch']) : $now;
 		$finished['duration'] = max(0, $finished['event_epoch'] - (int)($finished['started_epoch'] ?? $now));
+        if(($finished['timing_provenance'] ?? '') === 'asr_m17_managed_start')
+            $finished['timing_provenance'] = 'asr_m17_completion_pending';
 		array_unshift($history, $finished);
 		$history = array_slice($history, 0, max(0, (int)$historyLimit));
 	}
@@ -379,11 +381,97 @@ function asrM17IncomingCurrent($next, $rows, $config, $runtime, $now) {
         $candidates[] = ['node'=>$node,'network_node'=>$node,'source'=>'M17','info'=>$call,'callsign'=>$call,
             'description'=>'M17 Bridge','location'=>'','started_epoch'=>$start,'duration'=>$now-$start,
             'identity_authority'=>'asr_m17_ingress_v1','identity_provenance'=>'asr_incoming'];
+        if(($bridge['backendMode'] ?? '') === 'managed')
+            $candidates[count($candidates)-1]['timing_provenance'] = 'asr_m17_managed_start';
     }
     if(count($candidates) !== 1) return $next;
     $candidate = $candidates[0];
     if(is_array($next) && (string)($next['node'] ?? '') !== $candidate['node']) return $next;
     return $candidate;
+}
+
+
+// Read the root-owned standard producer once for both current and completed
+// managed M17 evidence. The same trust rules as the EchoLink feed apply.
+function asrM17TrustedRuntime() {
+    $raw = asrEchoLinkTrustedRead('/run/allscan-reimagined-standard-bridge-status/bridge-live.json', 2097152);
+    $data = is_string($raw) ? json_decode($raw, true) : null;
+    return is_array($data) ? $data : [];
+}
+
+// A polling observation is not an end timestamp. Match only a previously
+// observed native ingress against one exact completed connector interval.
+// Keep pending rows repairable after late publication or a process restart;
+// never revise a finalized row, infer an end from another caller, or replay
+// an unobserved transmission. Duration is the connector's truncated elapsed
+// seconds, which may differ by one from the difference of integer epochs.
+function asrM17ManagedHistoryState($state, $config, $runtime, $now) {
+    $state['m17_finalized'] = [];
+    $stamp = $runtime['updated_epoch'] ?? null;
+    if(!is_int($stamp) || $stamp > $now || $now-$stamp > 5) return $state;
+    $bridges = [];
+    foreach((array)($config['bridges'] ?? []) as $bridge) {
+        if(!is_array($bridge) || strtolower((string)($bridge['mode'] ?? '')) !== 'm17'
+            || ($bridge['backendMode'] ?? '') !== 'managed') continue;
+        $node = (string)($bridge['node'] ?? '');
+        $id = (string)($bridge['id'] ?? '');
+        if($id !== '' && preg_match('/^[0-9]{3,10}$/D', $node)) $bridges[$node][] = $id;
+    }
+    $observed = [];
+    foreach($state['history'] as $row) {
+        if(is_array($row) && ($row['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
+            && is_int($row['started_epoch'] ?? null)) {
+            $key = (string)($row['node'] ?? '') . '|' . $row['started_epoch'];
+            $observed[$key] = ($observed[$key] ?? 0) + 1;
+        }
+    }
+    foreach($state['history'] as $i => $row) {
+        if(!is_array($row) || ($row['source'] ?? '') !== 'M17'
+            || ($row['identity_authority'] ?? '') !== 'asr_m17_ingress_v1'
+            || ($row['timing_provenance'] ?? '') !== 'asr_m17_completion_pending') continue;
+        $node = (string)($row['node'] ?? '');
+        $call = $row['callsign'] ?? null;
+        $start = $row['started_epoch'] ?? null;
+        if(count($bridges[$node] ?? []) !== 1 || !is_string($call) || $call !== ($row['info'] ?? null)
+            || !preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $call)
+            || !is_int($start) || $start <= 0 || $start > $now
+            || ($observed[$node . '|' . $start] ?? 0) !== 1) continue;
+        $entry = $runtime['bridges'][$bridges[$node][0]] ?? null;
+        if(!is_array($entry) || (string)($entry['node'] ?? '') !== $node) continue;
+        // A same-second rekey or conflicting evidence must not be resolved by
+        // choosing the first plausible row; require a unique start and caller.
+        $matches = [];
+        foreach((array)($entry['tx_events'] ?? []) as $event) {
+            if(!is_array($event) || ($event['start_epoch'] ?? null) !== $start
+                || ($event['event'] ?? '') !== 'transmit'
+                || ($event['direction'] ?? '') !== 'incoming'
+                || ($event['source_protocol'] ?? '') !== 'M17') continue;
+            $matches[] = $event;
+        }
+        if(count($matches) !== 1) continue;
+        $event = $matches[0];
+        $end = $event['epoch'] ?? null;
+        $duration = $event['duration_seconds'] ?? null;
+        if(($event['callsign'] ?? null) !== $call || ($event['identity_available'] ?? null) !== true
+            || !is_int($end) || $end < $start || $end > $now
+            || (!is_int($duration) && !is_float($duration)) || !is_finite((float)$duration)
+            || $duration < 0 || floor($duration) != $duration || abs($duration-($end-$start)) > 1) continue;
+        $row['event_epoch'] = $end;
+        $row['duration'] = (int)$duration;
+        $row['timing_provenance'] = 'asr_m17_connector_final';
+        $state['history'][$i] = $row;
+        $state['history_changed'] = true;
+        $state['m17_finalized'][] = $row;
+    }
+    return $state;
+}
+
+
+// Pending poll estimates are retained privately for late reconciliation, not
+// published as completed Last Talkers with invented end times.
+function asrM17VisibleHistory($rows) {
+    return array_values(array_filter($rows, static fn($row) =>
+        ($row['timing_provenance'] ?? '') !== 'asr_m17_completion_pending'));
 }
 
 
