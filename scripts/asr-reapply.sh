@@ -32,6 +32,20 @@ ASR_WEB_DIR="${ASR_WEB_DIR:-$WEB_ROOT/asr}"
 
 [ -d "$MASTER_DIR/web" ] || { echo "Reimagined master web files are missing." >&2; exit 1; }
 [ -f "$MASTER_DIR/server/asr-api.php" ] || { echo "Reimagined API is missing." >&2; exit 1; }
+# Use the stable reviewed-projection coordinator during rollback even when
+# the selected older release predates its implementation.
+isolation_check="${ASR_ISOLATION_HELPER:-$MASTER_DIR/scripts/asr-install-preflight.py}"
+check_isolated_api() {
+  [ -f "$isolation_check" ] && grep -q -- '--isolated-api-check' "$isolation_check" || return 0
+  python3 "$isolation_check" --isolated-api-check "$1"
+}
+reconcile_isolated_api() {
+  [ "$ASR_WEB_DIR" = /var/www/html/asr ] || return 0
+  [ -f "$isolation_check" ] && grep -q -- '--isolated-api-reconcile' "$isolation_check" || return 0
+  python3 "$isolation_check" --isolated-api-reconcile
+}
+check_isolated_api "$MASTER_DIR/server/asr-api.php" || exit 1
+
 if [ -f "$MASTER_DIR/frontend-manifest.json" ] || [ -f "$MASTER_DIR/scripts/asr-frontend-lock.py" ]; then
   python3 "$MASTER_DIR/scripts/asr-frontend-lock.py" verify "$MASTER_DIR/frontend-manifest.json" "$MASTER_DIR/web"
 fi
@@ -263,6 +277,7 @@ stage_asr_web() {
     echo "Stock AllScan changed while staging /asr; refusing to continue." >&2
     return 1
   }
+  check_isolated_api "$stage/asr-api.php" || return 1
   if [ -e "$ASR_WEB_DIR" ]; then
     previous="$WEB_ROOT/.asr-previous.$$"
     mv "$ASR_WEB_DIR" "$previous"
@@ -272,9 +287,20 @@ stage_asr_web() {
     return 1
   fi
   stage=""
+  if ! reconcile_isolated_api; then
+    rm -rf -- "$ASR_WEB_DIR"
+    if [ -n "$previous" ]; then
+      mv "$previous" "$ASR_WEB_DIR"
+      reconcile_isolated_api || echo "ASRPlus projection recovery requires administrator attention." >&2
+    fi
+    return 1
+  fi
   if [ "$private_login_transition" -eq 1 ] && ! revoke_private_login_transition; then
     rm -rf -- "$ASR_WEB_DIR"
-    [ -n "$previous" ] && mv "$previous" "$ASR_WEB_DIR"
+    if [ -n "$previous" ]; then
+      mv "$previous" "$ASR_WEB_DIR"
+      reconcile_isolated_api || echo "ASRPlus projection recovery requires administrator attention." >&2
+    fi
     echo "Could not revoke private sessions while activating private-login support." >&2
     return 1
   fi
@@ -572,12 +598,15 @@ cat > /etc/systemd/system/allscan-reimagined-standard-bridge-status.service <<'E
 [Unit]
 Description=Reconcile live activity for configured Standard Bridges
 After=network.target asterisk.service
+# A recurring collector fault must not permanently exhaust the start limit.
+# Bound retry frequency instead, and let systemd discard corrupted process state.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/allscan-reimagined-standard-bridge-status --watch
 Restart=on-failure
-RestartSec=2s
+RestartSec=5s
 Nice=10
 MemoryMax=64M
 TasksMax=16

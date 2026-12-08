@@ -77,7 +77,7 @@ check(
   appSource.includes("const UPDATE_NOTICE_DISMISS_KEY = 'asrUpdateNoticeDismissedVersion.v1'")
     && appSource.includes('releaseStatus.availableVersion !== dismissedUpdateVersion')
     && appSource.includes('writeDismissedUpdateVersion(releaseStatus.availableVersion)')
-    && appSource.includes('Remind me with the next version'),
+    && source.includes('Remind me with the next version') && appSource.includes('onRemind='),
   'Update notice cannot be dismissed for only the currently offered version.',
 )
 check(
@@ -89,7 +89,7 @@ check(
 check(
   source.includes("initialView = 'update'")
     && source.includes('>What’s New</button>')
-    && source.includes('ASR_WHATS_NEW.categories.map'),
+    && source.includes('notes.categories.map') && source.includes('resolveOfferedNotes(available)'),
   'Update ASR does not contain a reusable What’s New option.',
 )
 check(
@@ -108,7 +108,7 @@ check(
 )
 check(
   source.includes('tabIndex={0}')
-    && source.includes('ASR_WHATS_NEW.categories.reduce')
+    && source.includes('notes.categories.reduce')
     && source.includes('asr-update-dialog--whats-new'),
   'Release notes need a keyboard-scrollable region that announces the complete list.',
 )
@@ -117,3 +117,5 @@ await import('./asr-update-refresh-browser-self-test.mjs')
 console.log('ASR update dialog self-test passed')
 
 await import('./asr-update-notice-browser-self-test.mjs')
+await import('./asr-release-notes-self-test.mjs')
+await import('./asr-release-notes-browser-self-test.mjs')

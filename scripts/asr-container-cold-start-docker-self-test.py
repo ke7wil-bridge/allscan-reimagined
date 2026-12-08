@@ -200,7 +200,9 @@ def main():
                                     if req == {"schema": 1, "update": "check"}:
                                         payload = {"ok": True, "installedVersion": "1.0.0-beta.8.7.1",
                                                    "availableVersion": "1.0.0-beta.8.7.2", "updateAvailable": True,
-                                                   "updateMode": "container"}
+                                                   "updateMode": "container",
+                                                   "offer": {"version":"1.0.0-beta.8.7.2","sha256":"a"*64},
+                                                   "releaseNotes": {"version":"1.0.0-beta.8.7.2","sha256":"a"*64,"markdown":"# Offered fixture\n## Changes — General Improvements\n- Fixture change\n## Upgrade Notes\n- Fixture advisory"}}
                                         code = 0
                                     else:
                                         payload = {"ok": False, "error": "Isolated QA fixture refuses host mutations"}
@@ -218,7 +220,7 @@ def main():
                     finally:
                         stopped.set()
                         worker.join(2)
-                assert sum(req == {"schema": 1, "update": "queue"} for req in requests) == 1, requests
+                assert sum(req == {"schema": 1, "update": "queue", "offer": {"version":"1.0.0-beta.8.7.2","sha256":"a"*64}} for req in requests) == 1, requests
                 print("Exactly one authenticated browser Update Now request reached the fixture: PASS", flush=True)
         finally:
             docker("rm", "-f", name, check=False)
