@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import subprocess
 import sys
@@ -200,6 +201,115 @@ def native_completion_test() -> None:
     print("Native Net completion: five modes, preserved/first selection, idempotent resume, safe M17 gate PASS")
 
 
+def registered_dmr_handoff_test():
+    lifecycle = control.load("net_handoff_test_lifecycle", "asr-bridge-lifecycle.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        profile, config = fixture(root)
+        config["bridges"] = [b for b in config["bridges"] if b["mode"] in {"dmr", "ysf"}]
+        for card in config["bridges"]:
+            card["node"] = "1999"
+        cards = control.net_bridges(config)
+        card = cards["dmr"]
+        # The real installer gives the dynamic Net DMR this reserved identity.
+        card["id"] = identity = "dmr_tgif_net"
+        card["managedTargetFile"] = f"/opt/allscan-reimagined-bridges/{identity}/tgif-run/net-target"
+        config_path = profile.asr_config / "config.json"
+        config_path.write_text(json.dumps(config))
+        rpt = profile.asterisk_config / "rpt.conf"
+        creation = "a" * 32
+        text = control.unified_rpt("[nodes]\n[unrelated]\nkeep=yes\n", cards, "dmr", 4574)
+        text = text.replace(f"{control.m17.MANAGED_PREFIX}BEGIN {identity}", f"; BEGIN ASR BRIDGE {identity} {creation}")
+        text = text.replace(f"{control.m17.MANAGED_PREFIX}END {identity}", f"; END ASR BRIDGE {identity} {creation}")
+        rpt.write_text(text)
+        block = lifecycle.marked_block(rpt, identity, creation, require_root=False)[1]
+        manifests = root / "manifests"
+        manifests.mkdir()
+        path = manifests / f"{identity}.json"
+        owned = f"/opt/allscan-reimagined-bridges/{identity}"
+        manifest = {"schema":1,"ownership":"asr","createdBy":lifecycle.CREATED_BY,
+                    "creationId":creation,"createdAt":1786500000,"bridgeId":identity,
+                    "mode":"dmr","role":"net","mainNode":"641890","bridgeNode":"1999",
+                    "asteriskBlocks":[{"path":str(lifecycle.RPT_PATH),"marker":identity,
+                        "creationId":creation,"sha256":hashlib.sha256("".join(block).encode()).hexdigest()}],
+                    "units":[],"ownedPaths":[{"path":owned,"kind":"directory",
+                                              "marker":owned+"/.asr-bridge-owner.json"}],
+                    "runtimePaths":[],"credentialEntries":[],"firewallFiles":[],
+                    "listeners":[],"topics":[]}
+        lifecycle.validate_manifest(manifest)
+        path.write_text(json.dumps(manifest))
+        path.chmod(0o600)
+        def check_active():
+            actual = json.loads(path.read_text())
+            assert actual == manifest
+            found = lifecycle.marked_block(rpt, identity, creation, require_root=False)
+            assert found and hashlib.sha256("".join(found[1]).encode()).hexdigest() == manifest["asteriskBlocks"][0]["sha256"]
+            assert rpt.read_text().count("[1999]") == 1
+            assert "[unrelated]\nkeep=yes" in rpt.read_text()
+        def select(mode, runner):
+            return control.switch_mode(mode, profile, runner, manifest_root=manifests)
+        assert select("dmr",FakeRunner())["ok"]
+        check_active()
+        assert select("ysf",FakeRunner())["ok"]
+        assert lifecycle.reserved_dmr_doorway(json.loads(path.read_text()))
+        assert lifecycle.marked_block(rpt,identity,creation,require_root=False) is None
+        control.validate_registered_dmr_selection(profile,cards,"ysf",manifests)
+        # Model interruption after rewriting the RPT and config but before
+        # updating the manifest: startup must not activate contradictory state.
+        inactive = path.read_bytes()
+        path.write_text(json.dumps(manifest))
+        rejected(control.validate_registered_dmr_selection,profile,cards,"ysf",manifests)
+        path.write_bytes(inactive)
+        prior=(config_path.read_bytes(),rpt.read_bytes(),path.read_bytes())
+        try:
+            select("dmr",FakeRunner(old_mode="ysf",fail_mode="dmr"))
+        except control.ModeError:
+            pass
+        else:
+            raise AssertionError("failed DMR activation accepted")
+        assert prior==(config_path.read_bytes(),rpt.read_bytes(),path.read_bytes())
+        assert select("dmr",FakeRunner(old_mode="ysf"))["ok"]
+        check_active()
+        # Both file and manifest preimages survive a failed handoff.
+        prior=(config_path.read_bytes(),rpt.read_bytes(),path.read_bytes())
+        try:
+            select("ysf",FakeRunner(fail_mode="ysf"))
+        except control.ModeError:
+            pass
+        else:
+            raise AssertionError("failed switch accepted")
+        assert prior==(config_path.read_bytes(),rpt.read_bytes(),path.read_bytes())
+        check_active()
+        # Reproduce the actual browser installer defect, which used
+        # unregistered setup markers in place of exact creation markers.
+        prior = rpt.read_text()
+        rpt.write_text(prior.replace(f"; BEGIN ASR BRIDGE {identity} {creation}",
+                                     f"{control.m17.MANAGED_PREFIX}BEGIN {identity}")
+                            .replace(f"; END ASR BRIDGE {identity} {creation}",
+                                     f"{control.m17.MANAGED_PREFIX}END {identity}"))
+        runner=FakeRunner()
+        rejected(control.validate_registered_dmr_selection,profile,cards,"dmr",manifests)
+        try:
+            select("dmr",runner)
+        except control.ModeError:
+            pass
+        else:
+            raise AssertionError("missing creation markers accepted")
+        assert not any("disable" in cmd or "--disconnect" in cmd for cmd in runner.commands)
+        rpt.write_text(prior)
+        # Missing or altered immutable ownership never authorizes a switch.
+        rpt.write_text(rpt.read_text().replace("beaconing = 0","beaconing = 1"))
+        runner=FakeRunner()
+        try:
+            select("ysf",runner)
+        except control.ModeError:
+            pass
+        else:
+            raise AssertionError("tampered doorway accepted")
+        assert not any("disable" in cmd or "--disconnect" in cmd for cmd in runner.commands)
+        print("Registered Net DMR: same-mode ownership, reservation handoff both ways, rollback and tamper refusal PASS")
+
+
 def main() -> None:
     original_native_flags=(control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK)
     try:
@@ -217,6 +327,8 @@ def main() -> None:
     refreshes = []
     control.backend.refresh_watch_snapshots = lambda profile: refreshes.append(profile)
     try:
+        registered_dmr_handoff_test()
+        refreshes.clear()
         with tempfile.TemporaryDirectory() as temporary:
             profile, original = fixture(Path(temporary))
             # Reproduce a native node where stopped DMR worker units are no

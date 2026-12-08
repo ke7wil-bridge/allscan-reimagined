@@ -740,6 +740,29 @@ def cleanup_manifest(
         except (OSError,ValueError,LifecycleError) as exc:
             return {"bridgeId":bridge_id,"ok":False,"state":"incomplete",
                     "removedCategories":[],"remaining":[str(exc)]}
+    # A missing marker on a still-present shared node is not completed
+    # deletion. Refuse before changing services or credentials; in particular,
+    # an interrupted mode handoff must not unlink another selected backend.
+    if (not reserved and manifest["mode"] == "dmr" and manifest["role"] == "net"
+            and manifest["bridgeNode"] == "1999"):
+        try:
+            cfg = read_json_regular(root_map.path(CONFIG_PATH))
+            rows = cfg.get("bridges") if isinstance(cfg, dict) else None
+            if not isinstance(rows, list) or any(
+                    isinstance(row, dict) and str(row.get("node")) == "1999"
+                    for row in rows):
+                raise LifecycleError("Shared Net doorway is still configured; reconcile its ownership before cleanup.")
+            path = root_map.path(RPT_PATH)
+            found = marked_block(path, bridge_id, manifest["creationId"],
+                                 require_root=root_map.root == Path("/"))
+            if found is None:
+                if path.exists() and re.search(r"(?m)^\s*\[1999\](?:\s|;|$)", path.read_text()):
+                    raise LifecycleError("Shared Net doorway remains without proven ownership; resources preserved.")
+            elif hashlib.sha256("".join(found[1]).encode()).hexdigest() != manifest["asteriskBlocks"][0]["sha256"]:
+                raise LifecycleError("Shared Net doorway checksum changed; resources preserved.")
+        except (OSError, ValueError, LifecycleError) as exc:
+            return {"bridgeId": bridge_id, "ok": False, "state": "incomplete",
+                    "removedCategories": [], "remaining": [str(exc)]}
     block_entry = None if reserved else manifest["asteriskBlocks"][0]
     block_path = None if reserved else root_map.path(Path(block_entry["path"]))
     block_present = False
@@ -945,6 +968,8 @@ def cleanup_manifest(
             errors.append(f"Dedicated unit file remains: {unit_path}")
     if root_map.root == Path("/"):
         for listener in manifest.get("listeners", []):
+            if reserved and listener["protocol"] == "udp" and listener["port"] in {52000, 52001}:
+                continue  # verified other selected mode owns the shared USRP pair
             try:
                 if listener_is_present(listener["protocol"], listener["port"], runner):
                     errors.append(f"Listener remains on {listener['protocol'].upper()} port {listener['port']}.")
@@ -1498,6 +1523,18 @@ def self_test() -> None:
         assert unit.exists() and directory.exists()
         config.write_text(json.dumps({"netBridgeMode":"p25","bridges":[p25]}))
         prior = rpt.read_bytes()
+        # An active-ownership manifest from an interrupted mode change
+        # must not stop workers or remove any files from the shared doorway.
+        stale = dict(manifest, asteriskBlocks=[{
+            "path":str(RPT_PATH),"marker":identity,"creationId":creation,"sha256":"0"*64}])
+        assert not cleanup_manifest(stale,root_map=mapping,runner=runner)["ok"]
+        assert not calls and unit.exists() and directory.exists()
+        # Even after the card disappears, a still-present unmarked node
+        # is not evidence of a completed deletion.
+        config.write_text(json.dumps({"bridges":[]}))
+        assert not cleanup_manifest(stale,root_map=mapping,runner=runner)["ok"]
+        assert not calls and unit.exists() and directory.exists()
+        config.write_text(json.dumps({"netBridgeMode":"p25","bridges":[p25]}))
         assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
         assert rpt.read_bytes()==prior and not unit.exists() and not directory.exists()
         assert all("asterisk" not in " ".join(call) for call in calls)
