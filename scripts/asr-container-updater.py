@@ -601,10 +601,29 @@ def backup_host_helpers(backup: Path, inventory=None) -> None:
     read_host_backup(backup)
 
 
+STANDARD_ACTIVITY_UNIT = Path("/etc/systemd/system/allscan-reimagined-standard-dmr-activity.service")
+
+
+def refresh_host_activity_publisher() -> None:
+    # The fixed publisher is a long-running Python process. Updating its file
+    # alone does not change the loaded code. Never start a disabled/stopped
+    # publisher or restart any radio service; legacy hosts may lack the unit.
+    if not os.path.lexists(STANDARD_ACTIVITY_UNIT):
+        return
+    if not host_existing(STANDARD_ACTIVITY_UNIT):
+        raise UpdateError("Unsafe Standard Bridge activity publisher unit")
+    result = run(["/usr/bin/systemctl", "try-restart", STANDARD_ACTIVITY_UNIT.name], timeout=30)
+    if result.returncode:
+        raise UpdateError("Standard Bridge activity publisher reload failed")
+
+
 def install_host_helpers(payload: dict[str, bytes], inventory=None) -> None:
     inventory = inventory or host_inventory()
     if set(payload) != set(inventory):
         raise UpdateError("Incomplete host helper payload")
+    publisher = inventory.get("asr_bridge_status.py")
+    refresh_publisher = publisher is not None and (
+        not host_existing(publisher[1]) or publisher[1].read_bytes() != payload["asr_bridge_status.py"])
     # Publish the broker last, after its dependencies are available.
     for name in sorted(inventory, key=lambda n: n == "asr-container-host-broker.py"):
         _, target, mode = inventory[name]
@@ -613,6 +632,8 @@ def install_host_helpers(payload: dict[str, bytes], inventory=None) -> None:
         if (not host_existing(target) or target.read_bytes() != payload[name]
                 or target.stat().st_mode & 0o777 != mode):
             raise UpdateError("Host helper verification failed: " + name)
+    if refresh_publisher:
+        refresh_host_activity_publisher()
 
 
 def read_host_backup(backup: Path):
@@ -652,6 +673,9 @@ def restore_host_helpers(backup: Path) -> None:
     if data is None:
         return
     inventory, manifest, contents = data
+    publisher = inventory.get("asr_bridge_status.py")
+    # On interrupted rollback the disk may already contain the old bytes while
+    # the process still has newer code; refresh whenever restoring this helper.
     for name in sorted(inventory, key=lambda n: n == "asr-container-host-broker.py"):
         _, target, _ = inventory[name]
         if manifest[name] is None:
@@ -667,6 +691,8 @@ def restore_host_helpers(backup: Path) -> None:
         elif (not host_existing(target) or target.read_bytes() != contents[name]
                 or target.stat().st_mode & 0o777 != manifest[name]["mode"]):
             raise UpdateError("Host rollback verification failed: " + name)
+    if publisher is not None and manifest["asr_bridge_status.py"] is not None:
+        refresh_host_activity_publisher()
 
 
 def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) -> Path:

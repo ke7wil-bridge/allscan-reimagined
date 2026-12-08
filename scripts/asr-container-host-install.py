@@ -386,7 +386,7 @@ def normalize_managed_m17_bind_address(profile) -> None:
 
 def standard_dmr_activity_unit(profile) -> str:
     return f"""[Unit]
-Description=Publish sanitized Standard DMR activity for ASR container
+Description=Publish sanitized Standard digital bridge activity for ASR container
 After=local-fs.target
 RequiresMountsFor={profile.asr_config} /var/log/mmdvm
 ConditionPathExists={profile.asr_config}/config.json
