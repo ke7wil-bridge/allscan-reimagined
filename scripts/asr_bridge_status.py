@@ -99,6 +99,10 @@ M17_START_RE = re.compile(LINE_PREFIX + r"USRP voice received as first frame\s*$
 M17_INBOUND_END_RE = re.compile(LINE_PREFIX + r"M17 received end of voice transmission,\s*([0-9.]+) seconds\s*$", re.I)
 M17_END_RE = re.compile(LINE_PREFIX + r"USRP received end of voice transmission,\s*([0-9.]+) seconds\s*$", re.I)
 KEYED_SAMPLE_GRACE_SECONDS = 3.0
+# A YSF stream from the node's own callsign is bridge loopback only when it
+# starts this close to the bridge's own TX ON edge (in either order). Log
+# times have one-second resolution, so a sub-second gap can read as 2 s.
+YSF_LOOPBACK_WINDOW_SECONDS = 3
 ACTIVE_STATE_MAX_AGE_SECONDS = 300
 BRIDGE_RECENT_MAX_AGE_SECONDS = 86400
 CLIENT_ROSTER_MAX_AGE_SECONDS = 45
@@ -556,8 +560,21 @@ def apply_activity_line(
 
         # The node callsign is bridge loopback only while this bridge is
         # transmitting; otherwise it is the owner's own radio and a real talker.
-        local_relay = (mode == "ysf" and caller.upper() in local_identities
-                       and state.get("role") == "relay")
+        # A TX ON whose OFF was never logged must not hide the owner's radio
+        # for the whole stale-state window: loopback starts right after TX ON
+        # and repeats with every frame, so each line must follow the last.
+        relay_epoch = int(state.get("active_start_epoch", 0) or 0)
+        local_caller = mode == "ysf" and caller.upper() in local_identities
+        local_relay = (local_caller and state.get("role") == "relay"
+                       and 0 <= epoch - relay_epoch <= YSF_LOOPBACK_WINDOW_SECONDS)
+        new_stream = state.get("role") != "source" or state.get("current_user") != caller
+        if not local_relay and new_stream:
+            state["source_stream_epoch"] = epoch
+            # Loopback can be logged just before the TX ON that caused it.
+            # Keep what Last Talker was so that TX ON can undo this start.
+            state["loopback_undo"] = {
+                key: state.get(key) for key in ("last_user", "last_source_user", "last_source_epoch")
+            } if local_caller else None
         state.update({
             "observed": True,
             "role": "relay" if local_relay else "source",
@@ -609,6 +626,16 @@ def apply_activity_line(
         # A local protocol TX edge proves relayed activity, but ASTAPI's
         # current caller is an AllStar identity and cannot identify a digital
         # source. Preserve the event without fabricating a protocol talker.
+        undo = state.pop("loopback_undo", None)
+        echo_first = (
+            mode == "ysf" and isinstance(undo, dict) and state.get("role") == "source"
+            and str(state.get("current_user", "")).upper() in local_identities
+            and 0 <= epoch - int(state.get("source_stream_epoch", 0) or 0) <= YSF_LOOPBACK_WINDOW_SECONDS
+        )
+        if echo_first:
+            # The node-callsign stream that just started was this bridge's
+            # own loopback, logged before its TX ON. It was never a talker.
+            state.update(undo)
         state.update({
             "observed": True,
             "role": "relay",
@@ -617,7 +644,7 @@ def apply_activity_line(
             "activity_epoch": epoch,
             "last_event_epoch": epoch,
             "source_slot": 0,
-            "network_relay": False,
+            "network_relay": echo_first,
             "relay_user": "",
         })
         return
@@ -669,6 +696,11 @@ def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: 
                       "active_start_epoch": 0, "activity_epoch": event_epoch,
                       "last_event_epoch": event_epoch})
     else:
+        # The reflector's own stream open (journal) names this stream's caller
+        # and its close records the over. LastHeardTime is only a +/-2 s guess
+        # and can name a different station, so it must not override it.
+        if state.get("role") == "source" and state.get("current_user"):
+            return
         # Reflector Users.LastHeardTime is end-of-stream evidence. Match only
         # a unique, recent stream; never infer identity from connected clients.
         duration = float(inbound_end.group(3))
