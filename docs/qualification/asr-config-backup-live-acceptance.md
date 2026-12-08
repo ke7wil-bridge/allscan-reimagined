@@ -16,7 +16,7 @@ Keep the PR draft and issue open until all remaining checks pass. Do not reuse a
 | --- | --- |
 | Standard DMR | Backup-driven setup with fresh authorized TGIF hotspot key, exact assigned node, authenticated readiness, ownership and protected backup |
 | Unified Net credential-free mode | Primary node other than 1999, backup-driven first-mode provisioning, exact transport node 1999 and verified activation |
-| Unified Net DMR | Fresh authorized hotspot key and Static TG API token; install the missing mode without changing the existing active mode, unrelated configuration or transport hold/link state |
+| Unified Net DMR | Fresh authorized hotspot key and Static TG API token; verify read-only device access and first-mode idle state with no default talkgroup, then explicitly select an authorized talkgroup. Adding an inactive mode preserves the existing active mode, unrelated configuration and transport hold/link state. |
 | Beacon | Backup-driven fresh provisioning or adoption on an authorized enrolled destination; verify explicit vendor/restart authorization as applicable and readiness |
 | Zello | Authorized external runtime and fresh credentials; ensure no simultaneous use of the same account; verify provisioning readiness and ownership |
 | Standard/Unified Net interruption | Actual controlled interruption on the isolated disposable clone; confirm exact rollback or verified forward completion, no orphaned ownership and safe service state |

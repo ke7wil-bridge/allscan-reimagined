@@ -260,6 +260,22 @@ def static_membership_confirmed(payload: dict, talkgroup: int) -> bool:
     )
 
 
+def verify_static_access(bridge: dict, token_path: Path) -> None:
+    """Verify device-scoped access without selecting or changing a talkgroup."""
+    deadline = time.monotonic() + 25
+    while True:
+        try:
+            state = tgif_static_request(bridge, token_path)
+            if not bool(state.get("enabled")) or not bool(state.get("supports_ts2")):
+                raise ControlError("TGIF Static TG is not enabled for timeslot 2 on this bridge device")
+            return
+        except StaticDeviceNotReady:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(2, remaining))
+
+
 def set_static_membership(bridge: dict, token_path: Path, talkgroup: int) -> None:
     # A running MMDVM service is not proof of TGIF login. Allow bounded
     # propagation time for explicit offline responses, and re-read membership
@@ -582,6 +598,7 @@ def main() -> int:
     operation.add_argument("--connect")
     operation.add_argument("--disconnect", action="store_true")
     operation.add_argument("--status", action="store_true")
+    operation.add_argument("--verify-static-access", action="store_true")
     operation.add_argument("--set-static-token", action="store_true")
     operation.add_argument("--clear-static-token", action="store_true")
     args = parser.parse_args()
@@ -607,6 +624,10 @@ def main() -> int:
                 result = connect(config, bridge, path, talkgroup)
             elif args.disconnect:
                 result = disconnect(config, bridge, path)
+            elif args.verify_static_access:
+                verify_owner(config, bridge)
+                verify_static_access(bridge, token_path)
+                result = {"ok": True, "bridgeId": bridge["id"], "staticAccessVerified": True}
             elif args.set_static_token:
                 write_static_token(token_path, replacement_token)
                 confirmation_path(path).unlink(missing_ok=True)

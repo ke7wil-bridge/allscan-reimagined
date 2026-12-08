@@ -29,6 +29,18 @@ function check(bool $condition, string $message): void {
 foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06'] as $compatVersion) {
 	$controllerSource = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
+	// Unified Net setup uses attribute-based input styling; implicit text inputs
+	// render without the visible control styling in the actual Settings UI.
+	$netStart = strpos($controllerSource, '<div class="asr-net-bridge-setup-fields"');
+	$netEnd = strpos($controllerSource, 'data-bridge-setup-note>', $netStart);
+	check($netStart !== false && $netEnd !== false, "$compatVersion Net setup markup is missing.");
+	$netMarkup = substr($controllerSource, $netStart, $netEnd - $netStart);
+	preg_match_all('/<input\s+[^<>]*/', $netMarkup, $netInputs);
+	check(count($netInputs[0]) > 10, "$compatVersion Net setup inputs are missing.");
+	foreach($netInputs[0] as $input) {
+		check(preg_match('/\btype="/', $input) === 1, "$compatVersion Net setup input lacks explicit type: $input");
+	}
+	check(!str_contains($netMarkup, 'data-net-dmr-destination'), "$compatVersion Net DMR setup still requires a default talkgroup.");
 	// Issue #194: missing/stale runtime client rosters must not block saves.
 	$localJsonBlockStart = strpos($controllerSource, "if(\$rawClientSource === 'local_json')");
 	$localJsonBlockEnd = strpos($controllerSource, "} elseif(\$rawClientSource === 'http_api')", $localJsonBlockStart);
@@ -146,7 +158,7 @@ check(is_string($helperSource) && str_contains($helperSource, '"net-bridge-plan"
 $savedPost = $_POST;
 $_POST = [
 	'setupNetModes' => ['dmr','ysf'], 'setupCallsign' => 'KE7WIL', 'setupDigitalId' => '3224939',
-	'setupMainNode' => '641890', 'setupNetDmrDestination' => '86753', 'setupNetTgifEssid' => '2', 'setupTgifAuthMode' => 'secured',
+	'setupMainNode' => '641890', 'setupNetTgifEssid' => '2', 'setupTgifAuthMode' => 'secured',
 	'setupNetYsfDestination' => '64189', 'setupNetYsfName' => 'US-KE7WIL-YSF',
 	'setupNetYsfHost' => '127.0.0.1', 'setupNetYsfPort' => '42000',
 ];
@@ -154,6 +166,7 @@ $selectiveError = '';
 $selectivePayload = asrSettingsNetBridgeSetupPayload(false, $selectiveError);
 check($selectiveError === '' && array_keys($selectivePayload['modes']) === ['dmr','ysf'],
 	'DMR/YSF-only Net Bridge setup did not ignore unselected mode fields.');
+check(!array_key_exists('destination', $selectivePayload['modes']['dmr']), 'Net DMR setup still submits a default talkgroup.');
 check(($selectivePayload['modes']['dmr']['hotspotEssid'] ?? '') === '2',
 	'DMR Net Bridge setup did not preserve the selected TGIF hotspot ESSID.');
 foreach(['', '0', '100'] as $invalidEssid) {

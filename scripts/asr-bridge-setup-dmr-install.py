@@ -234,7 +234,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             "managedNetControl": True, "fixedBridgeRecovery": False,
             "managedTargetFile": plan["resources"]["netTarget"],
             "tgifStaticTokenPath": plan["resources"]["staticToken"],
-            "allowTune": True, "approvedDestinations": [str(s["talkgroup"])],
+            "allowTune": True, "approvedDestinations": [],
         })
         entry.pop("fixedDestination", None)
     bridges = config.setdefault("bridges", [])

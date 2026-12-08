@@ -505,7 +505,7 @@ def direct_dmr_settings(planner, payload: dict[str, Any]):
         raise HelperError("DMR bridge role must be standard or net")
     return planner.DmrSettings(
         bridge_id=str(payload["bridgeId"]), callsign=str(payload["callsign"]),
-        dmr_id=int(payload["digitalId"]), talkgroup=int(payload["destination"]),
+        dmr_id=int(payload["digitalId"]), talkgroup=int(payload.get("destination") or 0) if role == "net" else int(payload["destination"]),
         network=str(payload.get("network") or "tgif"),
         master_host=str(payload.get("host") or "tgif.network"),
         master_port=int(payload.get("port") or 62031),
@@ -696,7 +696,7 @@ def net_bridge_mode_payloads(payload: dict[str, Any]) -> dict[str, dict[str, Any
         raise HelperError("DMR Net Bridge requires a dedicated TGIF hotspot ESSID (1-99)")
     common = {"callsign": callsign, "digitalId": digital_id, "bridgeRole": "net", "bridgeNode": "1999"}
     candidates = {
-        "dmr": {**common, "bridgeId": NET_MODE_IDS["dmr"], "destination": str(modes.get("dmr", {}).get("destination", "")),
+        "dmr": {**common, "bridgeId": NET_MODE_IDS["dmr"], "destination": "0",
                 "hotspotEssid": dmr_essid,
                 "network": "tgif", "authMode": str(modes.get("dmr", {}).get("authMode") or "legacy"),
                 "tgifPassword": str(modes.get("dmr", {}).get("tgifPassword") or ""),

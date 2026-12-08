@@ -185,12 +185,16 @@ def native_completion_test() -> None:
                 rejected(control.complete_native_install,record,cfg,unsafe)
             else:
                 result=control.complete_native_install(record,cfg,runner)
-                assert result["verified"] and not result["inactive"] and runner.transport_linked
-                assert not any("disable" in argv or "--disconnect" in argv or "ilink 11" in argv[-1]
+                assert result["verified"] and not result["inactive"]
+                assert runner.transport_linked == (mode != "dmr")
+                if mode == "dmr":
+                    assert any("--verify-static-access" in argv for argv in runner.commands)
+                    assert not any("--connect" in argv for argv in runner.commands)
+                assert not any("disable" in argv or "--disconnect" in argv or ("ilink 11" in argv[-1] and mode != "dmr")
                                or "--sync-custom-hosts" in argv or "restart" in argv for argv in runner.commands)
                 assert runner.reload_count==1
                 assert control.complete_native_install(record,cfg,runner)["verified"]
-                assert runner.transport_linked
+                assert runner.transport_linked == (mode != "dmr")
             rejected(control.complete_native_install,dict(record,services={"sshd.service":None}),cfg,runner)
             rejected(control.complete_native_install,record,dict(cfg,netBridgeMode="bogus"),runner)
     print("Native Net completion: five modes, preserved/first selection, idempotent resume, safe M17 gate PASS")
@@ -296,10 +300,11 @@ def main() -> None:
             (profile.asr_config / "config.json").write_text(json.dumps(original, indent=2) + "\n")
             dmr_runner = FakeRunner(old_mode="ysf")
             dmr_result = control.switch_mode("dmr", profile, dmr_runner)
-            assert dmr_result["ok"] and [
+            assert dmr_result["ok"] and not dmr_runner.transport_linked
+            assert [
                 "/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
                 "--bridge", "dmr_net", "--connect", "86753",
-            ] in dmr_runner.commands
+            ] not in dmr_runner.commands
 
         with tempfile.TemporaryDirectory() as temporary:
             profile, original = fixture(Path(temporary))
@@ -332,9 +337,9 @@ def main() -> None:
             runner = FakeRunner()
             restored = control.restore_transport(profile, runner)
             assert restored["ok"] and restored["mode"] == "dmr"
-            assert restored["transportLinked"] is True
-            assert runner.transport_linked is True
-            assert any(command[-1] == "rpt cmd 1999 ilink 3 641890"
+            assert restored["transportLinked"] is False
+            assert runner.transport_linked is False
+            assert not any(command[-1] == "rpt cmd 1999 ilink 3 641890"
                        for command in runner.commands)
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -342,7 +347,7 @@ def main() -> None:
             runner = FakeRunner()
             reset = control.reset_runtime(profile, runner)
             assert reset["ok"] and reset["reset"] and reset["mode"] == "dmr"
-            assert reset["transportLinked"] is True
+            assert reset["transportLinked"] is False
             assert runner.active == {mode: mode == "dmr" for mode in control.MODES}
             assert json.loads((profile.asr_config / "config.json").read_text()) == original
             assert any(command and command[0].endswith("managed-dmr-net-control")
@@ -371,6 +376,22 @@ def main() -> None:
             assert preserved["netBridgeMode"] == "dmr"
             assert runner.commands == []
             assert runner.active == {mode: mode == "dmr" for mode in control.MODES}
+
+        # A failed mode switch restores the actual operator-selected DMR
+        # talkgroup, not the legacy configured default.
+        with tempfile.TemporaryDirectory() as temporary:
+            profile, original = fixture(Path(temporary))
+            runner = FakeRunner(fail_mode="p25")
+            runner.transport_linked = True
+            def with_current_target(argv, check):
+                if argv[0].endswith("managed-dmr-net-control") and "--status" in argv:
+                    runner.commands.append(argv)
+                    return subprocess.CompletedProcess(argv, 0, '{"linked":true,"currentTg":"12345"}', "")
+                return runner(argv, check)
+            rejected(control.switch_mode, "p25", profile, with_current_target)
+            assert ["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
+                    "--bridge", "dmr_net", "--connect", "12345"] in runner.commands
+            assert runner.transport_linked
 
         # Failed mode selection must not reconnect an explicitly disconnected M17 Net.
         with tempfile.TemporaryDirectory() as temporary:

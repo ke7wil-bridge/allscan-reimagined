@@ -252,20 +252,18 @@ def prepare_backend(mode: str, runner: Runner = run) -> None:
         ], False), "applying YSF reflector catalog")
 
 
+def verify_dmr_access(bridge: dict, runner: Runner = run) -> None:
+    checked(runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
+                    "--bridge", str(bridge["id"]), "--verify-static-access"], False),
+            "verifying read-only DMR Static TG access")
+
+
 def connect_selected_backend(mode: str, bridge: dict, runner: Runner = run) -> None:
     """Restore the configured session after its exclusive runtime is ready."""
     if mode == "dmr":
-        approved = {str(value) for value in bridge.get("approvedDestinations", [])}
-        destination = str(bridge.get("fixedDestination", ""))
-        if destination == "" and len(approved) == 1:
-            # Beta 8.5.1 originally removed fixedDestination from managed DMR
-            # Net records. Preserve upgrade behavior when their allowlist has
-            # one unambiguous configured default.
-            destination = next(iter(approved))
-        if (not re.fullmatch(r"[0-9]{1,8}", destination)
-                or not 1 <= int(destination) <= 16777215 or destination == "4000"
-                or destination not in approved):
-            raise ModeError("DMR Net Bridge default talkgroup is invalid or not approved")
+        destination = str(bridge.get("_rollbackDmrTarget", ""))
+        if not re.fullmatch(r"[0-9]{1,8}", destination) or not 1 <= int(destination) <= 16777215 or destination == "4000":
+            raise ModeError("DMR rollback requires the confirmed previous talkgroup")
         checked(runner([
             "/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
             "--bridge", str(bridge["id"]), "--connect", destination,
@@ -503,6 +501,14 @@ def restore_transport(profile, runner: Runner = run) -> dict:
     ports = selected_ports(mode, bridges[mode])
     reload_and_verify(runner, expected_ports=ports)
     start_backend(mode, bridges[mode], runner)
+    if mode == "dmr":
+        status = runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
+                         "--bridge", str(bridges[mode]["id"]), "--status"], False)
+        checked(status, "reading DMR destination before transport recovery")
+        if json.loads(status.stdout).get("digitalLinked") is not True:
+            disconnect_transport(config, str(NODE), runner)
+            return {"ok": True, "mode": mode, "node": NODE,
+                    "bridgeId": bridges[mode]["id"], "transportLinked": False}
     ensure_transport_link(main_node, runner)
     return {"ok": True, "mode": mode, "node": NODE,
             "bridgeId": bridges[mode]["id"], "transportLinked": True}
@@ -531,7 +537,8 @@ def reset_runtime(profile, runner: Runner = run) -> dict:
         refresh_watch_snapshots(profile)
         reload_and_verify(runner, expected_ports=ports)
         start_backend(mode, bridges[mode], runner)
-        ensure_transport_link(main_node, runner)
+        if mode != "dmr":
+            ensure_transport_link(main_node, runner)
     except Exception as exc:
         recovery_error = ""
         try:
@@ -539,12 +546,13 @@ def reset_runtime(profile, runner: Runner = run) -> dict:
             refresh_watch_snapshots(profile)
             reload_and_verify(runner, expected_ports=ports)
             start_backend(mode, bridges[mode], runner)
-            ensure_transport_link(main_node, runner)
+            if mode != "dmr":
+                ensure_transport_link(main_node, runner)
         except Exception as recovery_exc:
             recovery_error = f"; automatic recovery failed: {recovery_exc}"
         raise ModeError(f"Net Bridge reset failed: {exc}{recovery_error}") from exc
     return {"ok": True, "reset": True, "mode": mode, "node": NODE,
-            "bridgeId": bridges[mode]["id"], "transportLinked": True}
+            "bridgeId": bridges[mode]["id"], "transportLinked": mode != "dmr"}
 
 
 def reload_and_verify(
@@ -620,6 +628,12 @@ def complete_native_install(record: dict, config: dict, runner: Runner = run) ->
     # ownership markers, disconnect a digital session, or restart radio.
     reload_and_verify(runner,expected_ports=selected_ports(mode,bridge))
     start_backend(mode,bridge,runner)
+    if mode == "dmr":
+        verify_dmr_access(bridge,runner)
+        disconnect_transport(config, str(NODE), runner)
+        if transport_linked(main,runner):
+            raise ModeError("Net DMR must remain unlinked after provisioning")
+        return {"verified":True,"inactive":False,"qualificationRequired":False,"transportLinked":False}
     connect_selected_backend(mode,bridge,runner)
     ensure_transport_link(main,runner)
     if not transport_linked(main,runner):
@@ -649,6 +663,19 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
     # mode. A failed switch must never reconnect a user-disconnected bridge.
     previous_linked = bool(old_mode and transport_linked(str(config.get("node", "")), runner))
     rollback_bridge = dict(bridges[old_mode]) if old_mode else {}
+    if previous_linked and old_mode == "dmr":
+        result = runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
+                         "--bridge", str(rollback_bridge["id"]), "--status"], False)
+        checked(result, "reading previous DMR destination")
+        try:
+            status = json.loads(result.stdout)
+            target = str(status.get("currentTg", ""))
+        except (ValueError, AttributeError) as exc:
+            raise ModeError("previous DMR status is invalid") from exc
+        if status.get("linked") is True and re.fullmatch(r"[0-9]{1,8}", target) and 1 <= int(target) <= 16777215 and target != "4000":
+            rollback_bridge["_rollbackDmrTarget"] = target
+        else:
+            previous_linked = False
     if previous_linked and old_mode == "m17":
         result = runner(["/usr/local/sbin/allscan-reimagined-m17-bridge-control",
                          "--bridge", str(rollback_bridge["id"]), "status"], False)
@@ -705,7 +732,9 @@ def switch_mode(mode: str, profile, runner: Runner = run) -> dict:
         qualification_active = (mode == "m17"
                                 and bridges[mode].get("m17AudioQualified") is not True
                                 and bridges[mode].get("m17QualificationState") == "qualifying")
-        if mode != "m17" or qualification_active:
+        if mode == "dmr":
+            verify_dmr_access(bridges[mode],runner)
+        if mode not in {"dmr", "m17"} or qualification_active:
             connect_selected_backend(mode, bridges[mode], runner)
             ensure_transport_link(str(updated.get("node", "")), runner)
         else:

@@ -159,7 +159,7 @@ def main() -> None:
     net_request = {
         "callsign": "KE7WIL", "digitalId": 3224939, "mainNode": 641890,
         "modes": {
-            "dmr": {"destination": 86753, "hotspotEssid": 2, "authMode": "legacy", "tgifPassword": ""},
+            "dmr": {"hotspotEssid": 2, "authMode": "legacy", "tgifPassword": ""},
             "ysf": {"destination": 64189, "name": "US-KE7WIL-YSF", "host": "127.0.0.1", "port": 42000},
             "p25": {"destination": 64189, "host": "127.0.0.1", "port": 41000},
             "nxdn": {"destination": 6749, "identity": 15846, "host": "127.0.0.1", "port": 41400},
@@ -169,7 +169,12 @@ def main() -> None:
     net_modes = helper.net_bridge_mode_payloads(net_request)
     assert set(net_modes) == {"dmr", "ysf", "p25", "nxdn", "m17"}
     assert all(value.get("bridgeNode") == "1999" for value in net_modes.values())
-    assert net_modes["dmr"]["destination"] == "86753"
+    assert net_modes["dmr"]["destination"] == "0"
+    idle_settings = helper.direct_dmr_settings(dmr, net_modes["dmr"])
+    assert dmr.validate(idle_settings).talkgroup == 0
+    legacy = {**net_request, "modes": {"dmr": {**net_request["modes"]["dmr"], "destination": 86753}}}
+    assert helper.net_bridge_mode_payloads(legacy)["dmr"]["destination"] == "0"
+
     assert net_modes["dmr"]["hotspotEssid"] == "2"
     assert net_modes["nxdn"]["destination"] == "6749"
     assert net_modes["nxdn"]["identity"] == "15846"

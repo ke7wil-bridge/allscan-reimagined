@@ -140,6 +140,18 @@ def main() -> None:
                 assert timeout == 12
                 return Response(next(replies))
             control.STATIC_OPENER.open = fake_urlopen
+            control.verify_static_access(bridge, token)
+            assert [request.get_method() for request in requests] == ["GET"]
+            assert requests[0].data is None
+            requests.clear()
+            replies = iter([
+                {"ok": True, "device": 322493904, "enabled": True,
+                 "supports_ts2": True, "memberships": []},
+                {"ok": True, "device": 322493904, "changed": True,
+                 "memberships": [{"slot": 2, "talkgroup": 67498}]},
+                {"ok": True, "device": 322493904, "enabled": True,
+                 "supports_ts2": True, "memberships": [{"slot": 2, "talkgroup": 67498}]},
+            ])
             original_set(bridge, token, 67498)
             assert [request.get_method() for request in requests] == ["GET", "POST", "GET"]
             assert all(request.get_header("Authorization") == "Bearer test-static-token-123456789"
