@@ -28,8 +28,26 @@ class Service(unittest.TestCase):
         with patch.object(m.transport,'authority_enabled') as p:
             self.assertEqual(m.run(lambda:True,lambda:True),0);p.assert_not_called()
     def test_logger_match(self):
-        for value,expected in [(b'/var/log/asterisk/asr-echolink-identity.log File default Enabled - DEBUG',True),(b'/var/log/asterisk/asr-echolink-identity.log File default Disabled - DEBUG',False),(b'/var/log/asterisk/messages.log File default Enabled - DEBUG',False)]:
-            with patch.object(m.transport,'_exec',return_value=value):self.assertEqual(m.logging_ready(),expected)
+        full=m.LOGGER_PATH+b' File default Enabled - DEBUG'
+        short=m.LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        for value,proof,expected in [
+            (full,b'EXACT_OPEN_LOG\n',True),
+            (short,b'EXACT_OPEN_LOG\n',True),
+            (short,b'',False),
+            (full,b'',False),
+            (short+b'\n'+short,b'EXACT_OPEN_LOG\n',False),
+            (short.replace(b'Enabled',b'Disabled'),b'EXACT_OPEN_LOG\n',False),
+            (short.replace(b'DEBUG',b'NOTICE'),b'EXACT_OPEN_LOG\n',False),
+            (b'/var/log/asterisk/messages.log File default Enabled - DEBUG',b'EXACT_OPEN_LOG\n',False),
+        ]:
+            with patch.object(m.transport,'_exec',side_effect=[value,proof]) as probe:
+                self.assertEqual(m.logging_ready(),expected)
+                if expected: self.assertEqual(probe.call_count,2)
+    def test_logger_probe_failure(self):
+        import subprocess
+        row=m.LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        with patch.object(m.transport,'_exec',side_effect=[row,subprocess.CalledProcessError(1,'probe')]):
+            self.assertFalse(m.logging_ready())
     def test_exclusive_lock(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'lock'; fd=m.transport.acquire_lock(p)
