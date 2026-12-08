@@ -349,6 +349,63 @@ check(asrM17ManagedHistoryState($pending,$managedConfig,$zero,$now)['history'][0
 echo "Managed M17 connector completion, delay, rekey, ambiguity and replay fixtures PASS\n";
 
 
+// Recorded 641890 YSF poll discrepancies and equivalent standard P25/NXDN
+// fixtures. Raw AMI-observed identity is required before anchoring a start.
+foreach(['YSF','P25','NXDN'] as $protocol) {
+    $id = strtolower($protocol).'_1002';
+    $cfg = ['bridges'=>[['id'=>$id,'mode'=>strtolower($protocol),'node'=>'1002',
+        'backendMode'=>'managed','architecture'=>'direct-dvswitch','cardType'=>'standard']]];
+    foreach([[1796769801,1796769804,2.5,2,0],[1796769817,1796769828,11.7,2,1],[1796769835,1796769846,11.2,1,1]] as [$start,$end,$duration,$pollStart,$pollEnd]) {
+        $raw = ['node'=>'1002','source'=>$protocol,'info'=>'KE7WIL','identity_provenance'=>'bridge_runtime','started_epoch'=>$start+$pollStart];
+        $entry = ['node'=>'1002','role'=>'source','active'=>true,'online'=>true,'linked'=>null,
+            'active_start_epoch'=>$start,'current_user'=>'KE7WIL'];
+        $at = $start+$pollStart;
+        $feed = ['updated_epoch'=>$at,'bridges'=>[$id=>$entry]];
+        $anchored = asrStandardTimingCurrent($raw,null,$cfg,$feed,$at);
+        check(($anchored['timing_provenance'] ?? '')==='asr_standard_bridge_start' && $anchored['started_epoch']===$start,'standard source anchor missing');
+        check(asrStandardTimingCurrent(null,null,$cfg,$feed,$at)===null,'unobserved transport created');
+        $active = asrAdvanceTalkerState(null,$anchored,[],$at);
+        check($active['current']['started_epoch']===$start,'standard source start overwritten');
+        $kept = asrStandardTimingCurrent($raw,$anchored,$cfg,[],$at+1);
+        check($kept['started_epoch']===$start && $kept['timing_provenance']==='asr_standard_bridge_start','temporary stale feed lost anchor');
+        foreach([['role'=>'relay'],['online'=>false],['linked'=>false],['active'=>false],['current_user'=>'N0OTHER'],['active_start_epoch'=>$at-10]] as $change) {
+            $bad=$feed;$bad['bridges'][$id]=array_replace($entry,$change);
+            check(asrStandardTimingCurrent($raw,null,$cfg,$bad,$at)===$raw,'untrusted source timing accepted');
+        }
+        $ambiguous=$cfg;$ambiguous['bridges'][]=array_replace($cfg['bridges'][0],['id'=>'other']);
+        check(asrStandardTimingCurrent($raw,null,$ambiguous,$feed,$at)===$raw,'shared node timing accepted');
+        $pending=asrAdvanceTalkerState($anchored,null,[],$end+$pollEnd);
+        check($pending['history'][0]['timing_provenance']==='asr_standard_bridge_pending' && asrM17VisibleHistory($pending['history'])===[],'poll estimate published');
+        $event=['event'=>'transmit','direction'=>'incoming','source_protocol'=>$protocol,'identity_available'=>true,
+            'callsign'=>'KE7WIL','start_epoch'=>$start,'epoch'=>$end,'duration_seconds'=>$duration];
+        $finished=['updated_epoch'=>$end+$pollEnd,'bridges'=>[$id=>['node'=>'1002','role'=>'idle','tx_events'=>[$event]]]];
+        $when=$end+$pollEnd;
+        $final=asrStandardTimingHistoryState($pending,$cfg,$finished,$when);
+        check(count($final['standard_finalized'])===1 && $final['history'][0]['duration']===$duration
+            && $final['history'][0]['event_epoch']===$end && $final['history'][0]['started_epoch']===$start
+            && $final['history'][0]['timing_provenance']==='asr_standard_bridge_final','recorded exact timing not preserved');
+        check(asrM17VisibleHistory($final['history'])===$final['history'],'final history hidden');
+        $replay=asrStandardTimingHistoryState(['current'=>null,'history'=>$final['history'],'history_changed'=>false],$cfg,$finished,$when);
+        check(!$replay['history_changed'] && $replay['standard_finalized']===[],'completion duplicated');
+        check(asrStandardTimingCurrent($raw,null,$cfg,$feed,$at,$final['history'])===$raw,'already observed start reused');
+        $persisted=json_decode(json_encode($pending),true);
+        check(asrStandardTimingHistoryState($persisted,$cfg,$finished,$when)['history'][0]['duration']===$duration,'persisted pending not finalized');
+        foreach([['direction'=>'outgoing'],['callsign'=>'N0OTHER'],['source_protocol'=>'M17'],['identity_available'=>false],['start_epoch'=>$start+1],
+            ['epoch'=>$when+1],['duration_seconds'=>-1],['duration_seconds'=>100],['duration_seconds'=>'2.5']] as $change) {
+            $bad=$finished;$bad['bridges'][$id]['tx_events']=[array_replace($event,$change)];
+            check(asrStandardTimingHistoryState($pending,$cfg,$bad,$when)['standard_finalized']===[],'invalid completion accepted');
+        }
+        $bad=$finished;$bad['bridges'][$id]['tx_events']=[$event,$event];
+        check(asrStandardTimingHistoryState($pending,$cfg,$bad,$when)['standard_finalized']===[],'ambiguous completion accepted');
+        check(asrStandardTimingHistoryState($pending,$cfg,array_replace($finished,['updated_epoch'=>$when-6]),$when)['standard_finalized']===[],'stale completion accepted');
+        check(asrStandardTimingHistoryState(['current'=>null,'history'=>[],'history_changed'=>false],$cfg,$finished,$when)['history']===[],'unobserved completion replayed');
+        $next=array_replace($anchored,['started_epoch'=>$end+1]);
+        $rekey=asrAdvanceTalkerState($anchored,$next,[],$end+1);
+        check($rekey['current']['started_epoch']===$end+1 && $rekey['history'][0]['timing_provenance']==='asr_standard_bridge_pending','standard rekey lost completion');
+    }
+}
+echo "Standard exact YSF recorded timing and P25/NXDN completion fixtures PASS\n";
+
 // External relay proof is scoped to one configured route, with matching
 // independent intervals and unique events. No persistence of provisional rows.
 $relay=['node'=>'53430','source'=>'AllStar','info'=>'KE7WIL','started_epoch'=>$now-10,'event_epoch'=>$now-1];

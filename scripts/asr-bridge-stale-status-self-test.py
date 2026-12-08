@@ -1018,6 +1018,17 @@ def test_host_standard_activity_boundary() -> None:
             assert status.host_dmr_activity(config,now,{},out)==[]
             feed["node"]="123456";status.atomic_json(out,feed);out.chmod(0o666)
             assert status.host_dmr_activity(config,now,{},out)==[]
+        # Repeated headers may update activity but not the stream start.
+        for mode in ("ysf","p25","nxdn"):
+            state=status.initial_activity_state()
+            source=fixtures[mode][0]
+            ending=fixtures[mode][1]
+            repeat=source.replace(stamp(now-10),stamp(now-5))
+            for line in (source,repeat):
+                status.apply_activity_line(state,status.sanitize_host_activity_line(line,mode,now),mode,now)
+            assert state["active_start_epoch"]==now-10
+            status.apply_activity_line(state,status.sanitize_host_activity_line(ending,mode,now),mode,now)
+            assert len(state["tx_events"])==1 and state["tx_events"][0]["start_epoch"]==now-10
         # Test YSF D2/D3 after sanitization, not just native log parsing.
         def line(t,body): return f"M: {stamp(t)}.100 YSF, "+body
         def apply(state,t,body):

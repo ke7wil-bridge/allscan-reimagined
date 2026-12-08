@@ -211,17 +211,27 @@ while(!empty($fp[$node])) {
 		$nextCurrentTalker = asrEnrichBridgeTalker($nextCurrentTalker, [], '/var/lib/asterisk/astdb.txt', asrBridgeTalkerEvidence());
 	}
     $localM17Enabled = asrEchoLinkTrustedRead('/etc/asr-talker-authority/m17-ingress-authority-enabled', 16) === "1\n";
+    $standardNow = time();
+    $standardNeeded = in_array($nextCurrentTalker['source'] ?? '', ['YSF','P25','NXDN'], true)
+        || ($asrCurrentTalker['timing_provenance'] ?? '') === 'asr_standard_bridge_start'
+        || count(array_filter($asrTalkerHistory, static fn($row) => ($row['timing_provenance'] ?? '') === 'asr_standard_bridge_pending')) > 0;
+    // No additional config/runtime reads on ordinary AllStar or idle polls.
+    $standardConfig = ($standardNeeded || $localM17Enabled) ? asrTalkerJson('/etc/allscan-reimagined/config.json') : [];
+    $standardRuntime = ($standardNeeded || $localM17Enabled) ? asrM17TrustedRuntime() : [];
+    if($standardNeeded)
+        $nextCurrentTalker = asrStandardTimingCurrent($nextCurrentTalker, $asrCurrentTalker, $standardConfig, $standardRuntime, $standardNow, $asrTalkerHistory);
     if($localM17Enabled) {
-        $localM17Now = time();
-        $localM17Config = asrTalkerJson('/etc/allscan-reimagined/config.json');
-        $localM17Runtime = asrM17TrustedRuntime();
+        $localM17Now = $standardNow;
+        $localM17Config = $standardConfig;
+        $localM17Runtime = $standardRuntime;
         $nextCurrentTalker = asrM17IncomingCurrent($nextCurrentTalker, $current[$node]['remote_nodes'], $localM17Config, $localM17Runtime, $localM17Now);
     }
 	// History is transmission-event history, not unique-station history.
 	// If the same node keys three separate times, keep all three events.
 	$talkerState = asrAdvanceTalkerState($asrCurrentTalker, $nextCurrentTalker, $asrTalkerHistory);
 	$completedTalker = $talkerState['history_changed'];
-    $pendingM17Completion = $completedTalker && (($talkerState['history'][0]['timing_provenance'] ?? '') === 'asr_m17_completion_pending');
+    $pendingBridgeCompletion = $completedTalker && in_array($talkerState['history'][0]['timing_provenance'] ?? '', ['asr_m17_completion_pending','asr_standard_bridge_pending'], true);
+    $talkerState = asrStandardTimingHistoryState($talkerState, $standardConfig, $standardRuntime, $standardNow);
     if($localM17Enabled)
         $talkerState = asrM17ManagedHistoryState($talkerState, $localM17Config, $localM17Runtime, $localM17Now);
 	if(asrEchoLinkSessionAuthorityEnabled())
@@ -236,8 +246,8 @@ while(!empty($fp[$node])) {
 	$asrCurrentTalker = $talkerState['current'];
 	$asrTalkerHistory = $talkerState['history'];
 	if($talkerState['history_changed']) writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
-    $finishedTalkers = array_reverse($talkerState['m17_finalized'] ?? []);
-    if($completedTalker && !$pendingM17Completion && is_array($asrTalkerHistory[0] ?? null))
+    $finishedTalkers = array_reverse(array_merge($talkerState['standard_finalized'] ?? [], $talkerState['m17_finalized'] ?? []));
+    if($completedTalker && !$pendingBridgeCompletion && is_array($asrTalkerHistory[0] ?? null))
         $finishedTalkers[] = $asrTalkerHistory[0];
     foreach($finishedTalkers as $finished) {
 		$asrTalkerEventSequence++;

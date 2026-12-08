@@ -579,7 +579,10 @@ def apply_activity_line(
             "observed": True,
             "role": "relay" if local_relay else "source",
             "current_user": "" if local_relay else caller,
-            "active_start_epoch": epoch,
+            # Repeated network headers for one source are activity, not a
+            # new transmission. Keep the actual stream start for completion.
+            "active_start_epoch": int(state.get("source_stream_epoch") or epoch)
+                if mode in ("ysf", "p25", "nxdn") and not local_relay else epoch,
             "activity_epoch": epoch,
             "last_event_epoch": epoch,
             "source_slot": int(source.group(3)) if mode == "dmr" else 0,

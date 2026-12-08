@@ -235,6 +235,128 @@ function asrSelectCurrentTalker($rows, $localNode, $localInfo, $astdb, $now = nu
 // history left slots empty while real talkers had already rolled off (#168).
 const ASR_TALKER_HISTORY_LIMIT = 12;
 
+// Exact timing from the root-owned Standard Bridge producer is scoped to
+// an already observed, keyed, identified managed transport. It does not
+// confer identity authority or create a talker from a roster/history alone.
+function asrStandardTimingBridges($config) {
+    $eligible = [];
+    $counts = [];
+    foreach((array)($config['bridges'] ?? []) as $bridge) {
+        if(!is_array($bridge)) continue;
+        $node = (string)($bridge['node'] ?? '');
+        if(!preg_match('/^[0-9]{3,10}$/D', $node)) continue;
+        $counts[$node] = ($counts[$node] ?? 0) + 1;
+        $mode = strtoupper((string)($bridge['mode'] ?? ''));
+        $id = (string)($bridge['id'] ?? '');
+        if($node !== '1999' && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
+            && in_array($mode, ['YSF','P25','NXDN'], true)
+            && ($bridge['cardType'] ?? 'standard') === 'standard'
+            && ($bridge['backendMode'] ?? '') === 'managed'
+            && ($bridge['architecture'] ?? '') === 'direct-dvswitch')
+            $eligible[$node] = ['id'=>$id,'mode'=>$mode];
+    }
+    return array_filter($eligible, static fn($key) => ($counts[$key] ?? 0) === 1, ARRAY_FILTER_USE_KEY);
+}
+
+function asrStandardTimingCurrent($next, $current, $config, $runtime, $now, $history = []) {
+    if(!is_array($next)) return $next;
+    $node = (string)($next['node'] ?? '');
+    $mode = strtoupper((string)($next['source'] ?? ''));
+    $call = asrBridgeIdentityText($next['info'] ?? '');
+    $bridge = asrStandardTimingBridges($config)[$node] ?? null;
+    if(!is_array($bridge) || $bridge['mode'] !== $mode
+        || ($next['identity_provenance'] ?? '') !== 'bridge_runtime'
+        || !preg_match('/^[A-Z0-9][A-Z0-9 \/-]{0,19}$/D', $call)) return $next;
+    $stamp = $runtime['updated_epoch'] ?? null;
+    $entry = $runtime['bridges'][$bridge['id']] ?? null;
+    $start = $entry['active_start_epoch'] ?? null;
+    if(is_int($stamp) && $stamp <= $now && $now-$stamp <= 5
+        && is_array($entry) && (string)($entry['node'] ?? '') === $node
+        && ($entry['role'] ?? '') === 'source' && ($entry['active'] ?? null) === true
+        && ($entry['online'] ?? null) === true && ($entry['linked'] ?? null) !== false
+        && asrBridgeIdentityText($entry['current_user'] ?? '') === $call
+        && is_int($start) && $start > 0 && $start <= $now && $now-$start <= 300) {
+        // An out-of-order feed must never rewind an already anchored stream.
+        $alreadyObserved = array_filter((array)$history, static fn($row) => is_array($row)
+            && (string)($row['node'] ?? '') === $node && ($row['started_epoch'] ?? null) === $start
+            && in_array($row['timing_provenance'] ?? '', ['asr_standard_bridge_pending','asr_standard_bridge_final'], true));
+        $sameTransport = is_array($current) && (string)($current['node'] ?? '') === $node;
+        $anchor = $sameTransport ? (int)($current['started_epoch'] ?? $now) : $now;
+        $anchored = $sameTransport && ($current['timing_provenance'] ?? '') === 'asr_standard_bridge_start';
+        if(!$alreadyObserved && ($anchored ? ($start > $anchor || ($start === $anchor
+                && asrBridgeIdentityText($current['info'] ?? '') === $call)) : abs($start-$anchor) <= 3)) {
+            $next['started_epoch'] = $start;
+            $next['duration'] = $now-$start;
+            $next['timing_provenance'] = 'asr_standard_bridge_start';
+            return $next;
+        }
+    }
+    // Preserve an already observed start while the transport remains keyed
+    // and identified; a transiently stale or idle producer cannot reset it.
+    if(($current['timing_provenance'] ?? '') === 'asr_standard_bridge_start'
+        && (string)($current['node'] ?? '') === $node
+        && ($current['source'] ?? '') === $mode && asrBridgeIdentityText($current['info'] ?? '') === $call) {
+        $next['started_epoch'] = $current['started_epoch'];
+        $next['duration'] = max(0, $now-$current['started_epoch']);
+        $next['timing_provenance'] = 'asr_standard_bridge_start';
+    }
+    return $next;
+}
+
+function asrStandardTimingHistoryState($state, $config, $runtime, $now) {
+    $state['standard_finalized'] = [];
+    $stamp = $runtime['updated_epoch'] ?? null;
+    if(!is_int($stamp) || $stamp > $now || $now-$stamp > 5) return $state;
+    $bridges = asrStandardTimingBridges($config);
+    $observed = [];
+    foreach($state['history'] as $row) {
+        if(!is_array($row) || !in_array($row['timing_provenance'] ?? '',
+            ['asr_standard_bridge_pending','asr_standard_bridge_final'], true)) continue;
+        $key = (string)($row['node'] ?? '') . '|' . ($row['started_epoch'] ?? '');
+        $observed[$key] = ($observed[$key] ?? 0) + 1;
+    }
+    foreach($state['history'] as $i => $row) {
+        if(!is_array($row) || ($row['timing_provenance'] ?? '') !== 'asr_standard_bridge_pending') continue;
+        $node = (string)($row['node'] ?? '');
+        $mode = (string)($row['source'] ?? '');
+        $call = asrBridgeIdentityText($row['info'] ?? '');
+        $start = $row['started_epoch'] ?? null;
+        $bridge = $bridges[$node] ?? null;
+        if(!is_array($bridge) || $bridge['mode'] !== $mode
+            || ($row['identity_provenance'] ?? '') !== 'bridge_runtime'
+            || !preg_match('/^[A-Z0-9][A-Z0-9 \/-]{0,19}$/D', $call)
+            || !is_int($start) || $start <= 0 || $start > $now
+            || ($observed[$node . '|' . $start] ?? 0) !== 1) continue;
+        $entry = $runtime['bridges'][$bridge['id']] ?? null;
+        if(!is_array($entry) || (string)($entry['node'] ?? '') !== $node) continue;
+        $matches = [];
+        foreach((array)($entry['tx_events'] ?? []) as $event) {
+            if(is_array($event) && ($event['start_epoch'] ?? null) === $start
+                && ($event['event'] ?? '') === 'transmit'
+                && ($event['direction'] ?? '') === 'incoming'
+                && ($event['source_protocol'] ?? '') === $mode) $matches[] = $event;
+        }
+        if(count($matches) !== 1) continue;
+        $event = $matches[0];
+        $end = $event['epoch'] ?? null;
+        $duration = $event['duration_seconds'] ?? null;
+        if(asrBridgeIdentityText($event['callsign'] ?? '') !== $call
+            || ($event['identity_available'] ?? null) !== true
+            || !is_int($end) || $end < $start || $end > $now
+            || (!is_int($duration) && !is_float($duration)) || !is_finite((float)$duration)
+            || $duration < 0 || $duration > 300 || abs($duration-($end-$start)) > 2) continue;
+        $row['event_epoch'] = $end;
+        // Preserve the producer's fractional elapsed seconds; UI formatting
+        // can round for display but never replace the underlying evidence.
+        $row['duration'] = $duration;
+        $row['timing_provenance'] = 'asr_standard_bridge_final';
+        $state['history'][$i] = $row;
+        $state['history_changed'] = true;
+        $state['standard_finalized'][] = $row;
+    }
+    return $state;
+}
+
 function asrAdvanceTalkerState($current, $next, $history, $now = null, $historyLimit = ASR_TALKER_HISTORY_LIMIT) {
 	$now = is_int($now) ? $now : time();
 	$history = array_values(array_filter((array)$history, 'is_array'));
@@ -244,21 +366,31 @@ function asrAdvanceTalkerState($current, $next, $history, $now = null, $historyL
 		&& ($current['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
 		&& ($next['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
 		&& (int)($next['started_epoch'] ?? 0) > (int)($current['started_epoch'] ?? 0);
-	$changed = is_array($current) && $previousNode !== '' && ($previousNode !== $nextNode || $nativeRekey);
+    $standardRekey = is_array($current) && is_array($next) && $previousNode === $nextNode
+        && ($current['timing_provenance'] ?? '') === 'asr_standard_bridge_start'
+        && ((($next['timing_provenance'] ?? '') === 'asr_standard_bridge_start'
+            && (int)($next['started_epoch'] ?? 0) > (int)($current['started_epoch'] ?? 0))
+            || (($next['timing_provenance'] ?? '') !== 'asr_standard_bridge_start'
+            && ($next['identity_provenance'] ?? '') === 'bridge_runtime'
+            && asrBridgeIdentityText($next['info'] ?? '') !== asrBridgeIdentityText($current['info'] ?? '')));
+	$changed = is_array($current) && $previousNode !== '' && ($previousNode !== $nextNode || $nativeRekey || $standardRekey);
 	if($changed) {
 		$finished = $current;
-		$finished['event_epoch'] = $nativeRekey ? min($now, (int)$next['started_epoch']) : $now;
+		$finished['event_epoch'] = ($nativeRekey || ($standardRekey && ($next['timing_provenance'] ?? '') === 'asr_standard_bridge_start')) ? min($now, (int)$next['started_epoch']) : $now;
 		$finished['duration'] = max(0, $finished['event_epoch'] - (int)($finished['started_epoch'] ?? $now));
         if(($finished['timing_provenance'] ?? '') === 'asr_m17_managed_start')
             $finished['timing_provenance'] = 'asr_m17_completion_pending';
+        if(($finished['timing_provenance'] ?? '') === 'asr_standard_bridge_start')
+            $finished['timing_provenance'] = 'asr_standard_bridge_pending';
 		array_unshift($history, $finished);
 		$history = array_slice($history, 0, max(0, (int)$historyLimit));
 	}
 	// Each observed release ends a distinct transmission.
 	if(is_array($next)) {
-		if(($next['identity_authority'] ?? '') === 'asr_m17_ingress_v1' && is_int($next['started_epoch'] ?? null)) {
+		if((($next['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
+            || ($next['timing_provenance'] ?? '') === 'asr_standard_bridge_start') && is_int($next['started_epoch'] ?? null)) {
 			// Native ingress timestamp is authoritative.
-		} elseif(!is_array($current) || $previousNode !== $nextNode)
+		} elseif(!is_array($current) || $previousNode !== $nextNode || $standardRekey)
 			$next['started_epoch'] = $now;
 		else
 			$next['started_epoch'] = $current['started_epoch'] ?? $now;
@@ -471,7 +603,7 @@ function asrM17ManagedHistoryState($state, $config, $runtime, $now) {
 // published as completed Last Talkers with invented end times.
 function asrM17VisibleHistory($rows) {
     return array_values(array_filter($rows, static fn($row) =>
-        ($row['timing_provenance'] ?? '') !== 'asr_m17_completion_pending'));
+        !in_array($row['timing_provenance'] ?? '', ['asr_m17_completion_pending','asr_standard_bridge_pending'], true)));
 }
 
 
