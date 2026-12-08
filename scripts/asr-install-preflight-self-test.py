@@ -79,6 +79,10 @@ assert not module.supported_os('ID=fedora\nID_LIKE="rhel"\n')
 assert not module.supported_os('ID=unknown\n')
 # Execute the real read-only preflight entry point against a temporary payload,
 # injecting a disk-full error and then a healthy host. No host paths are written.
+# Python 3.11 (Debian 12, ASL3) implements Path.lstat through Path.stat, so the
+# faked stat below would make absent ASRPlus installs look present. Keep lstat
+# real, as it is on Python 3.12+.
+real_lstat = lambda self: module.os.lstat(self)
 with tempfile.TemporaryDirectory() as root:
     from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
@@ -89,6 +93,7 @@ with tempfile.TemporaryDirectory() as root:
     fake_stat = SimpleNamespace(st_dev=1, st_size=4, st_mode=0o040755)
     with patch.dict(module.os.environ, {'ASR_STAGE_DIR': str(p)}), patch.object(module.sys, 'argv', argv), \
          patch.object(module.Path, 'stat', return_value=fake_stat), \
+         patch.object(module.Path, 'lstat', real_lstat), \
          patch.object(module, 'package_health', return_value=[]), \
          patch.object(module, 'supported_os', return_value=True), \
          patch.object(module, 'temporary_mount_problems', return_value=[]), \
@@ -100,6 +105,7 @@ with tempfile.TemporaryDirectory() as root:
     # alternate filesystem and entirely remove /var/tmp from the space budget.
     with patch.dict(module.os.environ, {'TMPDIR': str(p)}, clear=True), patch.object(module.sys, 'argv', argv), \
          patch.object(module.Path, 'stat', return_value=fake_stat), \
+         patch.object(module.Path, 'lstat', real_lstat), \
          patch.object(module, 'package_health', return_value=[]), \
          patch.object(module, 'supported_os', return_value=True), \
          patch.object(module, 'temporary_mount_problems', return_value=[]), \
