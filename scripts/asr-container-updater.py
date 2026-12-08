@@ -313,6 +313,7 @@ def validate_restart_policy(container: dict, meta: dict) -> None:
 ECHOLINK_DOCKER_SERVICE_PATHS = (
     Path('/usr/local/libexec/asr-echolink-docker-641890'),
     Path('/etc/systemd/system/allscan-reimagined-echolink-docker-641890.service'),
+    Path('/etc/systemd/system/multi-user.target.wants/allscan-reimagined-echolink-docker-641890.service'),
     Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled'),
 )
 

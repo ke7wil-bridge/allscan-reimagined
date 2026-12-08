@@ -9,11 +9,20 @@ Type=simple
 User=root
 Group=root
 ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-docker-641890/asr-echolink-docker-service.py
+# SERVICE_RESULT is supplied by systemd, including crashes and startup errors.
+# Do not notify on an intentional successful stop.
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then /usr/bin/logger -p daemon.crit -t asr-echolink-641890 -- "EchoLink session authority failed; administrator action required (result=$$SERVICE_RESULT)"; fi'
+ExecStopPost=/usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-docker-641890/asr-echolink-docker-service.py --cleanup-failed-service
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=asr-echolink-641890
 RuntimeDirectory=asr-echolink-docker-service
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 NoNewPrivileges=true
 ProtectSystem=strict
+# Allow removal of the activation marker on producer failure.
+ReadWritePaths=/etc/asr-talker-authority
 ProtectHome=true
 PrivateTmp=true
 UMask=0077
@@ -22,4 +31,6 @@ TasksMax=32
 TimeoutStopSec=25s
 Restart=no
 
-# No Install section. No automatic activation or restart.
+# Enable only after installed-service qualification; installation never enables it.
+[Install]
+WantedBy=multi-user.target

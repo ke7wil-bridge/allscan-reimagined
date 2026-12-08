@@ -3,6 +3,9 @@
 import importlib.util
 import os
 import signal
+import logging
+import stat
+import sys
 import time
 from pathlib import Path
 
@@ -44,6 +47,19 @@ def logging_ready():
     except (OSError,ValueError,transport.subprocess.SubprocessError):
         return False
 
+def await_existing_pair(stop, enabled=host_enabled, seconds=30):
+    """Bounded startup grace for Docker restart; never touch container lifecycle."""
+    deadline=time.monotonic()+seconds
+    while not stop() and enabled():
+        try:
+            if transport.containers_ready(): return True
+        except (OSError,transport.subprocess.SubprocessError):
+            pass
+        if time.monotonic()>=deadline:
+            raise RuntimeError('existing EchoLink container pair not ready')
+        time.sleep(1)
+    return False
+
 def run(stop, enabled=host_enabled):
     previous={}
     count=0
@@ -54,6 +70,59 @@ def run(stop, enabled=host_enabled):
         count+=1
         time.sleep(1)
     return count
+
+def remove_activation_marker(flag, owner=0):
+    """Unlink only a regular marker in a trusted directory, using pinned dirfd."""
+    try:
+        parent=os.open(flag.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        meta=os.fstat(parent)
+        if meta.st_uid!=owner or meta.st_mode&0o022:
+            raise PermissionError('untrusted activation directory')
+        try:
+            fd=os.open(flag.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise PermissionError('cannot safely open activation marker') from exc
+        try:
+            meta=os.fstat(fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=owner or meta.st_nlink!=1 or meta.st_mode&0o022:
+                raise PermissionError('untrusted activation marker')
+            current=os.stat(flag.name,dir_fd=parent,follow_symlinks=False)
+            if (current.st_dev,current.st_ino)!=(meta.st_dev,meta.st_ino):
+                raise PermissionError('activation marker changed')
+            os.unlink(flag.name,dir_fd=parent)
+            os.fsync(parent)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+def disarm_on_failure(error, flag=HOST_FLAG):
+    """Fail closed: disarm the trusted opt-in marker; never restart legacy."""
+    logging.critical('EchoLink identity producer failed; administrator action required: %s', type(error).__name__)
+    try:
+        remove_activation_marker(flag)
+    except Exception:
+        logging.exception('CRITICAL: EchoLink activation marker could not be disarmed')
+        raise
+
+def cleanup_failed_service():
+    """Handle fatal process exits that could bypass Python exception cleanup."""
+    if os.geteuid()!=0: raise PermissionError('host root service required')
+    if os.environ.get('SERVICE_RESULT') in (None,'success'): return
+    # Do not disarm a different live producer that holds the shared lock.
+    fd=transport.producer_lock()
+    try:
+        try:
+            disarm_on_failure(RuntimeError('systemd service failure'))
+        finally:
+            transport.invalidate_feed()
+    finally:
+        os.close(fd)
 
 def main():
     if os.geteuid()!=0: raise SystemExit('host root service required')
@@ -66,7 +135,26 @@ def main():
     try:
         signal.signal(signal.SIGTERM,shutdown)
         signal.signal(signal.SIGINT,shutdown)
-        run(lambda:stopped)
+        try:
+            if await_existing_pair(lambda:stopped):
+                if not transport.authority_enabled():
+                    raise RuntimeError('consumer authority not enabled')
+                run(lambda:stopped)
+        except Exception as error:
+            try:
+                disarm_on_failure(error)
+            finally:
+                try:
+                    transport.invalidate_feed()
+                except Exception:
+                    logging.exception('CRITICAL: EchoLink cached feed could not be invalidated')
+            raise
     finally:
         os.close(fd)
-if __name__=='__main__': main()
+if __name__=='__main__':
+    if sys.argv[1:]==['--cleanup-failed-service']:
+        cleanup_failed_service()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit('invalid service arguments')

@@ -281,6 +281,7 @@ if command -v php >/dev/null 2>&1; then
   php "$ROOT/scripts/asr-echolink-self-test.php"
   php "$ROOT/scripts/asr-echolink-session-self-test.php"
   php "$ROOT/scripts/asr-talker-identity-self-test.php"
+  php "$ROOT/scripts/asr-talker-history-persistence-self-test.php"
   php "$ROOT/scripts/asr-favorites-discovery-self-test.php"
   php "$ROOT/scripts/asr-runtime-source-self-test.php"
   php "$ROOT/scripts/asr-zello-connection-count-self-test.php"
@@ -404,6 +405,7 @@ for session_script in asr-echolink-session-identity.py asr-echolink-session-self
   install -m 755 "scripts/$session_script" "$STAGE/payload/scripts/$session_script"
 done
 install -m 755 scripts/asr-talker-identity-self-test.php "$STAGE/payload/scripts/asr-talker-identity-self-test.php"
+install -m 755 scripts/asr-talker-history-persistence-self-test.php "$STAGE/payload/scripts/asr-talker-history-persistence-self-test.php"
 install -m 755 scripts/asr-ami-guard-self-test.php "$STAGE/payload/scripts/asr-ami-guard-self-test.php"
 install -m 755 scripts/asr-side-by-side-self-test.sh "$STAGE/payload/scripts/asr-side-by-side-self-test.sh"
 install -m 755 scripts/asr-favorites-update.py "$STAGE/payload/scripts/asr-favorites-update.py"
@@ -526,6 +528,7 @@ if command -v php >/dev/null 2>&1; then
   php "$STAGE/payload/scripts/asr-echolink-self-test.php"
   php "$STAGE/payload/scripts/asr-echolink-session-self-test.php"
   php "$STAGE/payload/scripts/asr-talker-identity-self-test.php"
+  php "$STAGE/payload/scripts/asr-talker-history-persistence-self-test.php"
   php "$STAGE/payload/scripts/asr-ami-guard-self-test.php"
 fi
 sh -n "$STAGE/payload/scripts/asr-asterisk-read.sh"

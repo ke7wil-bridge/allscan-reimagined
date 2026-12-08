@@ -52,6 +52,28 @@ class Installer(unittest.TestCase):
         updater=Mock();updater.active_jobs.return_value=True
         with self.assertRaises(RuntimeError):m.require_idle_updater(updater)
         updater.active_jobs.return_value=False;m.require_idle_updater(updater)
+    def test_boot_enabled_guard(self):
+        from unittest.mock import patch
+        import subprocess
+        for state in ('enabled','enabled-runtime','linked','masked','disabled','static',''):
+            with patch.object(m.os.path,'lexists',return_value=False),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive', ''),subprocess.CompletedProcess([],0,state,''),subprocess.CompletedProcess([],0,'','')]) as run:
+                if state in ('disabled','static',''):
+                    m.guard()
+                    self.assertEqual(run.call_count,3)
+                else:
+                    with self.assertRaises(RuntimeError):m.guard()
+                    self.assertEqual(run.call_count,2)
+    def test_dangling_boot_link_refused(self):
+        from unittest.mock import patch
+        import subprocess
+        with patch.object(m.os.path,'lexists',side_effect=[False,True]),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive',''),subprocess.CompletedProcess([],0,'disabled','')]):
+            with self.assertRaises(RuntimeError):m.guard()
+    def test_unit_boot_wiring_without_restart(self):
+        source=Path(__file__).resolve().parent.parent
+        unit=(source/'ops/talker-authority'/m.UNIT).read_text()
+        self.assertIn('[Install]\nWantedBy=multi-user.target',unit)
+        self.assertIn('Restart=no',unit)
+        self.assertIn('ConditionPathExists='+str(m.FLAG),unit)
     def test_actual_package_roundtrip(self):
         from unittest.mock import patch
         source=Path(__file__).resolve().parent.parent

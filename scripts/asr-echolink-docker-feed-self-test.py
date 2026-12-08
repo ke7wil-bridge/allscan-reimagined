@@ -27,6 +27,26 @@ class Feed(unittest.TestCase):
             t.publish_snapshot(self.p); args,kw=x.call_args; self.assertEqual(args[0],t.WEB); self.assertEqual(json.loads(kw['data']),self.p)
             with self.assertRaises(ValueError): t.publish_snapshot(dict(self.p,node='674982'))
             self.assertEqual(x.call_count,1)
+    def test_invalidate_handoff(self):
+        with patch.object(t,'_exec') as x:
+            t.invalidate_feed()
+            args,_=x.call_args
+            self.assertEqual(args[0],t.WEB)
+            self.assertEqual(args[1][-1],'--invalidate-feed')
+    def test_invalidate_feed_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/'out';root.mkdir(mode=0o750)
+            feed=root/'sessions.json';feed.write_text('old');feed.chmod(0o640)
+            marker=Path(d)/'enabled';marker.write_text('1')
+            # Use fixture ownership, not host root.
+            with patch.object(w,'trusted',side_effect=lambda m,k,gid=None: stat.S_IFMT(m.st_mode)==k and m.st_uid==os.geteuid() and not m.st_mode&0o022):
+                w.invalidate_feed(root)
+                w.invalidate_feed(root)
+                self.assertFalse(feed.exists())
+                self.assertTrue(marker.exists())
+                feed.symlink_to(marker)
+                with self.assertRaises(PermissionError):w.invalidate_feed(root)
+                self.assertEqual(marker.read_text(),'1')
     def test_failure_not_advanced(self):
         with patch.object(t,'build_snapshot',return_value=self.p),patch.object(t,'publish_snapshot',side_effect=OSError):
             with self.assertRaises(OSError): t.publish_once({})

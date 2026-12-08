@@ -24,6 +24,12 @@ def _exec(container, args, limit, data=None):
     if len(result.stdout) > limit: raise ValueError('oversized evidence')
     return result.stdout
 
+def containers_ready():
+    """Only inspect the fixed existing pair; never start or recreate either."""
+    result=subprocess.run(['/usr/bin/docker','inspect','--format','{{.State.Running}}',ASL,WEB],
+                          capture_output=True,text=True,check=False,timeout=3)
+    return result.returncode==0 and result.stdout.splitlines()==['true','true']
+
 def collect_inputs(node):
     if node != NODE: raise ValueError('unapproved Docker node')
     channels = _exec(ASL, ['/usr/sbin/asterisk','-rx','core show channels concise'], 1048576)
@@ -75,6 +81,10 @@ def publish_once(previous):
     publish_snapshot(snapshot)
     return snapshot['sessions']
 
+
+def invalidate_feed():
+    writer=Path(__file__).with_name('asr-echolink-docker-feed-writer.py').read_text()
+    _exec(WEB,['/usr/bin/python3','-c',writer,'--invalidate-feed'],4096)
 
 def authority_enabled():
     writer=Path(__file__).with_name('asr-echolink-docker-feed-writer.py').read_text()

@@ -24,6 +24,91 @@ class Service(unittest.TestCase):
         with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'logging_ready',return_value=True),patch.object(m.transport,'publish_once',side_effect=OSError) as p:
             with self.assertRaises(OSError):m.run(lambda:False,lambda:True)
             p.assert_called_once_with({})
+    def test_failure_disarms_trusted_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'enabled';p.write_text('1\n');p.chmod(0o600)
+            m.remove_activation_marker(p,owner=os.geteuid())
+            self.assertFalse(p.exists())
+            m.remove_activation_marker(p,owner=os.geteuid())
+    def test_failure_rejects_symlink_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'enabled';target=Path(d)/'target';target.write_text('keep');p.symlink_to(target)
+            with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            self.assertEqual(target.read_text(),'keep')
+    def test_failure_rejects_unsafe_markers(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=root/'enabled';p.write_text('1\n')
+            p.chmod(0o666)
+            with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            self.assertTrue(p.exists())
+            p.chmod(0o600)
+            os.link(p,root/'alias')
+            with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            (root/'alias').unlink()
+            root.chmod(0o777)
+            try:
+                with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            finally:root.chmod(0o700)
+            self.assertTrue(p.exists())
+    def test_failure_uses_root_ownership(self):
+        with patch.object(m,'remove_activation_marker') as remove:
+            m.disarm_on_failure(RuntimeError('test'))
+            remove.assert_called_once_with(m.HOST_FLAG)
+    def test_main_failure_invalidates_even_if_disarm_fails(self):
+        for disarm_error in (None,PermissionError('marker')):
+            with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'await_existing_pair',return_value=True),patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'run',side_effect=RuntimeError('producer')),patch.object(m,'disarm_on_failure',side_effect=disarm_error) as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+                with self.assertRaises((RuntimeError,PermissionError)):m.main()
+                disarm.assert_called_once()
+                clear.assert_called_once()
+    def test_failure_alert_hook(self):
+        import subprocess, shlex
+        unit=Path(__file__).resolve().parent.parent/'ops/talker-authority/allscan-reimagined-echolink-docker-641890.service'
+        command=next(line.split('=',1)[1] for line in unit.read_text().splitlines() if line.startswith('ExecStopPost='))
+        argv=shlex.split(command.replace('$$','$'))
+        self.assertEqual(argv[:2],['/bin/sh','-c'])
+        with tempfile.TemporaryDirectory() as d:
+            mock=Path(d)/'logger'
+            mock.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$ALERT_CAPTURE"\n')
+            mock.chmod(0o700)
+            capture=Path(d)/'capture'
+            argv[2]=argv[2].replace('/usr/bin/logger',str(mock))
+            for result in ('success','exit-code','signal','timeout'):
+                capture.unlink(missing_ok=True)
+                env=dict(os.environ,SERVICE_RESULT=result,ALERT_CAPTURE=str(capture))
+                subprocess.run(argv,env=env,check=True)
+                if result=='success':self.assertFalse(capture.exists())
+                else:
+                    self.assertIn('daemon.crit',capture.read_text())
+                    self.assertIn('result='+result,capture.read_text())
+    def test_post_stop_failure_cleanup(self):
+        for result in ('success','signal','exit-code','timeout'):
+            with patch.dict(m.os.environ,{'SERVICE_RESULT':result}),patch.object(m.os,'geteuid',return_value=0),patch.object(m.transport,'producer_lock',return_value=99) as lock,patch.object(m.os,'close'),patch.object(m,'disarm_on_failure') as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+                m.cleanup_failed_service()
+                self.assertEqual(lock.call_count,int(result!='success'))
+                self.assertEqual(disarm.call_count,int(result!='success'))
+                self.assertEqual(clear.call_count,int(result!='success'))
+    def test_post_stop_does_not_disarm_another_producer(self):
+        with patch.dict(m.os.environ,{'SERVICE_RESULT':'signal'}),patch.object(m.os,'geteuid',return_value=0),patch.object(m.transport,'producer_lock',side_effect=BlockingIOError),patch.object(m,'disarm_on_failure') as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+            with self.assertRaises(BlockingIOError):m.cleanup_failed_service()
+            disarm.assert_not_called()
+            clear.assert_not_called()
+    def test_boot_wait_is_bounded_and_read_only(self):
+        with patch.object(m.transport,'containers_ready',side_effect=[False,True]) as ready,patch.object(m.time,'sleep') as sleep,patch.object(m.time,'monotonic',side_effect=[0,1]):
+            self.assertTrue(m.await_existing_pair(lambda:False,lambda:True))
+            self.assertEqual(ready.call_count,2)
+            sleep.assert_called_once_with(1)
+        with patch.object(m.transport,'containers_ready',return_value=False),patch.object(m.time,'sleep') as sleep,patch.object(m.time,'monotonic',side_effect=[0,30]):
+            with self.assertRaises(RuntimeError):m.await_existing_pair(lambda:False,lambda:True)
+            sleep.assert_not_called()
+        with patch.object(m.transport,'containers_ready') as ready:
+            self.assertFalse(m.await_existing_pair(lambda:True,lambda:True))
+            ready.assert_not_called()
+    def test_existing_pair_inspect_only(self):
+        import subprocess
+        for raw,expected in [('true\ntrue\n',True),('true\nfalse\n',False),('true\n',False)]:
+            with patch.object(m.transport.subprocess,'run',return_value=subprocess.CompletedProcess([],0,raw,'')) as run:
+                self.assertEqual(m.transport.containers_ready(),expected)
+                self.assertEqual(run.call_args.args[0],['/usr/bin/docker','inspect','--format','{{.State.Running}}',m.transport.ASL,m.transport.WEB])
     def test_signal_stop(self):
         with patch.object(m.transport,'authority_enabled') as p:
             self.assertEqual(m.run(lambda:True,lambda:True),0);p.assert_not_called()

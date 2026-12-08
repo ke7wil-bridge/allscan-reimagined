@@ -125,8 +125,8 @@ statMsg($s);
 $current = [];
 $saved = [];
 $nodeTime = [];
-$talkerHistoryPath = $sharedDir . '/talkers-' . $node . '.json';
-$asrTalkerHistory = loadTalkerHistory($talkerHistoryPath);
+$talkerHistoryPath = asrPersistentTalkerHistoryPath($node);
+$asrTalkerHistory = asrRestoreTalkerHistory($talkerHistoryPath, $sharedDir . '/talkers-' . $node . '.json');
 $bridgeTalkerEvidence = asrBridgeTalkerEvidence();
 $enrichedTalkerHistory = asrEnrichAllStarTalkers($asrTalkerHistory, $astdb);
 $enrichedTalkerHistory = asrEnrichBridgeTalkers($enrichedTalkerHistory, [], '/var/lib/asterisk/astdb.txt', $bridgeTalkerEvidence);
@@ -490,25 +490,61 @@ function writeSharedMessage($path, $event, $data) {
 }
 
 
+// The history is durable; live status and current TX remain under /run.
+function asrPersistentTalkerHistoryPath($node, $root = '/var/lib/allscan-reimagined/talker-history') {
+    if(!preg_match('/^[0-9]{3,7}$/D', (string)$node))
+        throw new RuntimeException('Invalid talker history node');
+    return $root . '/talkers-' . $node . '.json';
+}
+
+function asrRestoreTalkerHistory($path, $legacyPath) {
+    // Migrate the previous runtime history once, without changing TX timestamps.
+    if(is_file($path) || is_link($path)) return loadTalkerHistory($path);
+    $rows = loadTalkerHistory($legacyPath);
+    if($rows) writeTalkerHistory($path, $rows);
+    return $rows;
+}
+
 function loadTalkerHistory($path) {
-	if(!is_readable($path)) return [];
-	$decoded = json_decode((string) @file_get_contents($path), true);
-	if(!is_array($decoded)) return [];
-	$rows = $decoded['last_talkers'] ?? $decoded;
-	if(!is_array($rows)) return [];
-	return array_slice(array_values(array_filter($rows, static function($row) {
-		return is_array($row) && trim((string)($row['node'] ?? '')) !== '';
-	})), 0, ASR_TALKER_HISTORY_LIMIT);
+    if(is_link($path) || !is_file($path) || !is_readable($path)) return [];
+    $raw = @file_get_contents($path, false, null, 0, 2097153);
+    if(!is_string($raw) || strlen($raw) > 2097152) return [];
+    $decoded = json_decode($raw, true);
+    if(!is_array($decoded)) return [];
+    $rows = $decoded['last_talkers'] ?? $decoded;
+    if(!is_array($rows)) return [];
+    return array_slice(array_values(array_filter($rows, static function($row) {
+        return is_array($row) && trim((string)($row['node'] ?? '')) !== '';
+    })), 0, ASR_TALKER_HISTORY_LIMIT);
 }
 
 function writeTalkerHistory($path, $rows) {
-	$payload = json_encode(['updated_epoch' => time(), 'last_talkers' => array_slice(array_values($rows), 0, ASR_TALKER_HISTORY_LIMIT)]);
-	if($payload === false) return;
-	$tmp = $path . '.' . getmypid() . '.tmp';
-	if(@file_put_contents($tmp, $payload, LOCK_EX) !== false) {
-		@chmod($tmp, 0644);
-		@rename($tmp, $path);
-	} else @unlink($tmp);
+    $payload = json_encode(['updated_epoch' => time(), 'last_talkers' => array_slice(array_values($rows), 0, ASR_TALKER_HISTORY_LIMIT)]);
+    if($payload === false || strlen($payload) > 2097152 || is_link($path)) return false;
+    $directory = dirname($path);
+    if(!is_dir($directory) || is_link($directory)) {
+        error_log('ASR durable talker history directory unavailable');
+        return false;
+    }
+    $tmp = @tempnam($directory, '.talkers-');
+    if($tmp === false || dirname($tmp) !== $directory) {
+        if(is_string($tmp)) @unlink($tmp);
+        error_log('ASR durable talker history staging failed');
+        return false;
+    }
+    $handle = @fopen($tmp, 'wb');
+    $ok = $handle !== false;
+    if($ok) {
+        $ok = fwrite($handle, $payload) === strlen($payload) && fflush($handle);
+        if($ok && function_exists('fsync')) $ok = fsync($handle);
+        fclose($handle);
+    }
+    if($ok) $ok = @chmod($tmp, 0640) && @rename($tmp, $path);
+    if(!$ok) {
+        @unlink($tmp);
+        error_log('ASR durable talker history write failed');
+    }
+    return $ok;
 }
 
 function writeSharedStatus($path, $current, $nodeTime, $sourceInstance = '', $eventSequence = 0, $originEvents = []) {

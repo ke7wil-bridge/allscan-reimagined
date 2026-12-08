@@ -48,8 +48,32 @@ def write_feed(raw, root, gid, now, active):
             try: os.unlink(tmp,dir_fd=fd)
             except FileNotFoundError: pass
         os.close(fd)
+def invalidate_feed(root=ROOT):
+    """Remove only the cached feed; keep consumer authority selected (Unknown on failure)."""
+    if not trusted(root.parent.lstat(),stat.S_IFDIR):
+        raise PermissionError('untrusted feed parent')
+    try:
+        fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    try:
+        if not trusted(os.fstat(fd),stat.S_IFDIR):
+            raise PermissionError('untrusted feed directory')
+        try:
+            meta=os.stat('sessions.json',dir_fd=fd,follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if not trusted(meta,stat.S_IFREG) or meta.st_nlink!=1:
+            raise PermissionError('untrusted cached feed')
+        os.unlink('sessions.json',dir_fd=fd)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
 def main():
     if os.geteuid()!=0: raise SystemExit('fixed writer requires container root')
+    if sys.argv[1:]==['--invalidate-feed']:
+        invalidate_feed(); return
     if sys.argv[1:]==['--check-enabled']: raise SystemExit(0 if enabled() else 3)
     if sys.argv[1:]: raise SystemExit('invalid writer arguments')
     write_feed(sys.stdin.buffer.read(LIMIT+1),ROOT,grp.getgrnam('www-data').gr_gid,int(time.time()),enabled)

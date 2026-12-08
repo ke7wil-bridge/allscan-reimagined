@@ -1092,7 +1092,7 @@ def disarm_unsupported_talker_authority(
     *,
     config_dir: Path = Path("/etc/asr-talker-authority"),
 ) -> None:
-    """Quarantine unsupported activation flags before replacing live code.
+    """Quarantine EchoLink activation and unsupported other flags before replacing live code.
 
     Keep the previous marker as evidence, but never automatically re-arm it,
     including after an interrupted or failed rollback. The operator must
@@ -1120,9 +1120,9 @@ def disarm_unsupported_talker_authority(
     local = "m17-ingress-authority-enabled"
     external = "m17-external-authority-enabled"
     support = {
-        echo: supports_echolink_session_sampler(release_root)
-        and has_flag(astapi / "asrEchoLink.php", echo)
-        and (astapi / "server.php").is_file(),
+        # EchoLink requires a fresh explicit qualification after every rollback.
+        echo: False,
+        "echolink-session-since": False,
         local: has_flag(astapi / "server.php", local),
         external: has_flag(astapi / "server.php", external),
     }
@@ -1570,6 +1570,9 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 raise RollbackError("Rollback release target already exists")
             # Fail closed before any target code is exposed to active flags.
             disarm_unsupported_talker_authority(release_extract, backend_version)
+            session_unit = Path("/etc/systemd/system/allscan-reimagined-echolink-session.service")
+            if os.path.lexists(session_unit):
+                run_checked(["systemctl", "stop", session_unit.name])
             os.replace(release_extract, release_target)
             release_installed = True
 
@@ -1907,7 +1910,15 @@ def self_test() -> None:
         for name in flags:
             (authority / name).write_bytes(b"1\n")
         disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
-        assert all((authority / name).read_bytes() == b"1\n" for name in flags)
+        assert not (authority / flags[0]).exists()
+        assert all((authority / name).read_bytes() == b"1\n" for name in flags[1:])
+        # Even a supported target must not re-arm EchoLink after rollback.
+        (authority / flags[0]).write_bytes(b"1\n")
+        (authority / "echolink-session-since").write_bytes(b"1234\n")
+        disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
+        assert not (authority / flags[0]).exists()
+        assert not (authority / "echolink-session-since").exists()
+        assert len(list(authority.glob("echolink-session-since.retired-*"))) == 1
         authority.chmod(0o777)
         expect_rollback_error(
             lambda: disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority),
@@ -1915,7 +1926,7 @@ def self_test() -> None:
         )
         authority.chmod(0o755)
         # A symlink marker is quarantined as a link, not dereferenced.
-        (authority / flags[0]).unlink()
+        (authority / flags[0]).unlink(missing_ok=True)
         (authority / flags[0]).symlink_to(authority / "session.conf")
         disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
         assert not os.path.lexists(authority / flags[0])

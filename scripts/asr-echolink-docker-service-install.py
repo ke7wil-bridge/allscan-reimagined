@@ -92,6 +92,11 @@ def guard():
     if os.path.lexists(FLAG):raise PermissionError('host marker exists; disarm manually first')
     result=subprocess.run(['/usr/bin/systemctl','show',UNIT,'--property=ActiveState','--value'],capture_output=True,text=True,check=True,timeout=10)
     if result.stdout.strip()!='inactive':raise RuntimeError('service not verified inactive')
+    result=subprocess.run(['/usr/bin/systemctl','show',UNIT,'--property=UnitFileState','--value'],capture_output=True,text=True,check=True,timeout=10)
+    if result.stdout.strip() not in ('','disabled','static'):
+        raise RuntimeError('service boot activation must be disabled before installation or removal')
+    if os.path.lexists(UNIT_PATH.parent/'multi-user.target.wants'/UNIT):
+        raise RuntimeError('service boot activation link still exists')
     # Do not remove a producer while its consumer is still opted in.
     subprocess.run(['/usr/bin/docker','exec','allscan-reimagined-layered-allscan-1','sh','-eu','-c','test ! -e /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -L /etc/asr-talker-authority/echolink-session-authority-enabled && test ! -e /etc/asr-talker-authority/echolink-session-since && test ! -L /etc/asr-talker-authority/echolink-session-since && test ! -e /run/asr-echolink-identity/sessions.json && test ! -L /run/asr-echolink-identity/sessions.json'],check=True,timeout=5)
 
