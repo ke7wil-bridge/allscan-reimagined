@@ -1461,9 +1461,13 @@ def merge_portable(source: dict, target: dict, migrate: bool) -> dict:
                 if field in saved:
                     if type(saved[field]) is not expected:
                         raise ValueError("Invalid portable bridge preference type")
-                    if field == "fixedBridgeRecovery" and (
+                    if field == "fixedBridgeRecovery" and saved[field] and (
                             target_rows[row["id"]]["role"] != "standard"
                             or row.get("mode") == "beacon"):
+                        # The installer and Settings persist explicit False
+                        # for unsupported watchdogs. Accept that disabled
+                        # value, but never enable a fixed watchdog for Net
+                        # Bridge or Beacon.
                         raise ValueError("Bridge watchdog preference is not valid for this target")
                     entry[field] = saved[field]
                 elif field == "manualDisconnect":

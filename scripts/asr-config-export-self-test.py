@@ -651,6 +651,52 @@ echo "PASS";
     plan = module.display_restore(display_archive, target, "1.0.0-beta.8.8")
     assert not plan["changedFields"]
     assert not module.display_restore(display_archive, target, "1.0.0-beta.8.8", plan["confirmation"])["applied"]
+    # The real Net DMR installer and Settings write an explicit disabled
+    # fixed watchdog for Net/Beacon. Backups of those cards must be portable.
+    import copy
+    watchdog_source = {"node":"55551","callsign":"N0TEST","requireLogin":False,
+        "bridges":[
+            {"id":"dmr_tgif_net","mode":"dmr","cardType":"dmr_net","node":"1999",
+             "title":"Saved Net","fixedBridgeRecovery":False},
+            {"id":"beacon","mode":"beacon","cardType":"standard","node":"1006",
+             "title":"Saved Beacon","fixedBridgeRecovery":False},
+            {"id":"dmr","mode":"dmr","cardType":"standard","node":"1001",
+             "fixedBridgeRecovery":True}]}
+    for migrate in (False, True):
+        dest = copy.deepcopy(watchdog_source)
+        dest["requireLogin"] = True
+        dest["bridges"][0]["title"] = "Local Net"
+        dest["bridges"][1]["title"] = "Local Beacon"
+        dest["bridges"][2]["fixedBridgeRecovery"] = False
+        if migrate:
+            dest.update(node="55552",callsign="N1TEST")
+            dest["bridges"][2]["node"] = "1002"
+            extra = {"id":"local-only","mode":"ysf","node":"1008",
+                     "cardType":"standard","title":"Keep","manualDisconnect":True}
+            dest["bridges"].append(extra)
+        original = copy.deepcopy(dest)
+        merged = module.merge_portable(watchdog_source,dest,migrate)
+        assert merged["requireLogin"] is True
+        assert merged["bridges"][0]["title"] == "Saved Net"
+        assert merged["bridges"][1]["title"] == "Saved Beacon"
+        assert all(b["fixedBridgeRecovery"] is False for b in merged["bridges"][:2])
+        assert merged["bridges"][2]["fixedBridgeRecovery"] is True
+        assert merged["node"] == dest["node"] and merged["callsign"] == dest["callsign"]
+        assert merged["bridges"][2]["node"] == dest["bridges"][2]["node"]
+        assert dest == original
+        if migrate:
+            assert merged["bridges"][-1] == extra
+        for index in (0,1):
+            for invalid in (True, 0, "false"):
+                bad = copy.deepcopy(watchdog_source)
+                bad["bridges"][index]["fixedBridgeRecovery"] = invalid
+                try:
+                    module.merge_portable(bad,dest,migrate)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Unsupported watchdog value accepted")
+    print("Net/Beacon disabled watchdog restore/migration and target-only preservation: PASS")
     # Full prepared-tree transaction, including interruption and recovery.
     source_config = {"node":"55551","callsign":"N0TEST","headerTitle":"Saved",
                      "requireLogin":False,"lowPowerMode":True,"maintainFriendlyNames":True,
