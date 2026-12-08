@@ -37,6 +37,7 @@ python3 scripts/asr-zello-client-management-self-test.py
 # by breaking the fix and watching the test fail; do not weaken these tests.
 python3 scripts/asr-m17-relay-loopback-self-test.py
 python3 scripts/asr-ysf-own-callsign-self-test.py
+python3 scripts/asr-talker-sequence-edge-self-test.py
 python3 scripts/asr-radioid-refresh-self-test.py
 python3 scripts/asr-dmr-radio-id-callsign-self-test.py
 python3 scripts/asr-dmr-kick-tgif-self-test.py
