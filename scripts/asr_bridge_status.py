@@ -2108,6 +2108,65 @@ def managed_dmr_stems(config: dict[str, Any]) -> frozenset[str]:
                      and b.get("architecture") == "direct-dvswitch")
 
 
+def managed_host_activity_modes(config: dict[str, Any]) -> dict[str, str]:
+    # Keep the existing schema-1 DMR feed path and unit for mixed-version
+    # upgrades. Extend only the unambiguous managed Standard per-card logs.
+    return {f"MMDVM_Bridge_{b['id']}": mode
+            for mode, b in configured_standard_bridges(config).items()
+            if b.get("mode") == mode and b.get("backendMode") == "managed"
+            and b.get("architecture") == "direct-dvswitch"
+            and mode in ("dmr", "ysf", "p25", "nxdn")}
+
+
+def sanitize_host_activity_line(line: str, mode: str, now: int, *, resolve_id: bool = True) -> str:
+    if mode == "dmr":
+        return sanitize_host_dmr_line(line, now, resolve_id=resolve_id)
+    # Canonicalize only parser-recognized voice transitions. In particular,
+    # discard arbitrary destination strings, debug dumps, and log suffixes.
+    patterns = {"ysf": (YSF_SOURCE_RE, YSF_END_RE),
+                "p25": (P25_SOURCE_RE, P25_END_RE),
+                "nxdn": (NXDN_SOURCE_RE, NXDN_END_RE)}
+    if mode not in patterns:
+        return ""
+    text = line.rstrip("\r\n")
+    if len(text) > 512:
+        return ""
+    source, end = (regex.fullmatch(text) for regex in patterns[mode])
+    tx_on = re.fullmatch(LINE_PREFIX + rf"{mode.upper()},\s+TX state\s*=\s*ON\b", text, re.I)
+    tx_off = (YSF_TX_OFF_RE.fullmatch(text) if mode == "ysf" else
+              re.fullmatch(LINE_PREFIX + rf"{mode.upper()},\s+TX state\s*=\s*OFF\b", text, re.I))
+    # Native NXDN RF headers are outgoing evidence, not network callers.
+    if mode == "nxdn":
+        tx_on = tx_on or NXDN_RF_HEADER_RE.fullmatch(text)
+        tx_off = tx_off or NXDN_RF_END_RE.fullmatch(text)
+    match = source or end or tx_on or tx_off
+    if match is None:
+        return ""
+    epoch = match_epoch(match, 0)
+    if not 0 < epoch <= now + 2 or now - epoch > BRIDGE_RECENT_MAX_AGE_SECONDS:
+        return ""
+    timestamp = re.match(r"^[MIWEF]:\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+", text)
+    if not timestamp:
+        return ""
+    prefix = f"M: {timestamp.group(1)} {mode.upper()}, "
+    if source:
+        caller = clean_caller(source.group(3), 120).upper()
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{0,19}", caller):
+            return ""
+        if mode == "ysf":
+            return prefix + f"received network data from {caller} to ALL"
+        tg = re.search(r" to TG (\d{1,10})\b", text, re.I)
+        return prefix + f"received network transmission from {caller} to TG {tg.group(1)}" if tg else ""
+    if end:
+        duration = re.search(r",\s*(\d+(?:\.\d+)?) seconds\b", text, re.I)
+        ending = ("network watchdog has expired" if "network watchdog has expired" in text.lower()
+                  else {"ysf": "received network end of transmission",
+                        "p25": "network end of transmission",
+                        "nxdn": "received network end of transmission"}[mode])
+        return prefix + ending + (f", {duration.group(1)} seconds" if duration else "")
+    return prefix + ("TX state = ON" if tx_on else "TX state = OFF")
+
+
 def sanitize_host_dmr_line(line: str, now: int, *, resolve_id: bool = True) -> str:
     # Export only voice state transitions, never raw MMDVM logs or credentials.
     text = line.rstrip("\r\n")
@@ -2144,7 +2203,8 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
     events: dict[str, list[str]] = {}
     while True:
         config = _safe_json(config_path, required_uid=0, forbidden_write_mask=0o002) or {}
-        stems = managed_dmr_stems(config)
+        modes = managed_host_activity_modes(config)
+        stems = frozenset(modes)
         now = int(time.time())
         for stem in set(events) - stems:
             del events[stem]
@@ -2154,7 +2214,7 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
             stem, _, line = row.partition("\t")
             if stem not in stems:
                 continue
-            clean = sanitize_host_dmr_line(line, now)
+            clean = sanitize_host_activity_line(line, modes[stem], now)
             if clean:
                 rows = events.setdefault(stem, [])
                 if not rows or rows[-1] != clean:
@@ -2186,7 +2246,8 @@ def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]
     if not isinstance(events, dict):
         return []
     result = []
-    stems = managed_dmr_stems(config)
+    modes = managed_host_activity_modes(config)
+    stems = frozenset(modes)
     for stem in set(seen) - stems:
         del seen[stem]
     for stem in stems:
@@ -2198,7 +2259,7 @@ def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]
         previous = seen.get(stem, set())
         accepted = set()
         for line in rows:
-            if not isinstance(line, str) or sanitize_host_dmr_line(line, now, resolve_id=False) != line:
+            if not isinstance(line, str) or sanitize_host_activity_line(line, modes[stem], now, resolve_id=False) != line:
                 continue
             if line not in previous and line not in accepted:
                 result.append(stem + "\t" + line)
@@ -2271,6 +2332,8 @@ def watch_standard_status(
             if health_future is None and time.monotonic() >= next_health:
                 health_config = config
                 health_future = health_pool.submit(collect_service_health, config)
+        host_stems: set[str] = set()
+        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
         external_lines: list[str] = []
         sources = config.get("bridgeActivityLogs", {})
         configured = {str(b["id"]): b for b in all_configured_standard_bridges(config)}
@@ -2281,6 +2344,8 @@ def watch_standard_status(
                     continue
                 directory, stem = location.get("directory"), location.get("stem")
                 if not isinstance(directory, str) or not isinstance(stem, str):
+                    continue
+                if directory == "/var/log/mmdvm" and stem == f"MMDVM_Bridge_{bridge_id}" and stem in host_stems:
                     continue
                 if not ((directory == "/var/log/mmdvm" or
                          re.fullmatch(r"/var/log/netoholics/[a-z0-9_-]+", directory)) and
@@ -2330,8 +2395,6 @@ def watch_standard_status(
                     m17_journal_seen = set(rows)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        host_stems: set[str] = set()
-        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
         # A deployed read-only host roster feed is authoritative for local
         # Docker reflectors. Do not switch to unrelated/empty TGIF snapshots
         # when a host source is temporarily unavailable.
