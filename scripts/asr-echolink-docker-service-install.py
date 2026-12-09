@@ -91,6 +91,7 @@ def remove(dest,unit_path,guard,reload):
 
 def guard():
     if os.path.lexists(FLAG):raise PermissionError('host marker exists; disarm manually first')
+    if os.path.lexists(FLAG.with_name('echolink-docker-service-641890-manage-logging')):raise PermissionError('managed logging marker exists; retire manually first')
     result=subprocess.run(['/usr/bin/systemctl','show',UNIT,'--property=ActiveState','--value'],capture_output=True,text=True,check=True,timeout=10)
     if result.stdout.strip()!='inactive':raise RuntimeError('service not verified inactive')
     result=subprocess.run(['/usr/bin/systemctl','show',UNIT,'--property=UnitFileState','--value'],capture_output=True,text=True,check=True,timeout=10)

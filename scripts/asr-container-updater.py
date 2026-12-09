@@ -315,6 +315,7 @@ ECHOLINK_DOCKER_SERVICE_PATHS = (
     Path('/etc/systemd/system/allscan-reimagined-echolink-docker-641890.service'),
     Path('/etc/systemd/system/multi-user.target.wants/allscan-reimagined-echolink-docker-641890.service'),
     Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled'),
+    Path('/etc/asr-talker-authority/echolink-docker-service-641890-manage-logging'),
 )
 
 

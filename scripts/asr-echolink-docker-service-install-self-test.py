@@ -66,8 +66,13 @@ class Installer(unittest.TestCase):
     def test_dangling_boot_link_refused(self):
         from unittest.mock import patch
         import subprocess
-        with patch.object(m.os.path,'lexists',side_effect=[False,True]),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive',''),subprocess.CompletedProcess([],0,'disabled','')]):
+        with patch.object(m.os.path,'lexists',side_effect=[False,False,True]),patch.object(m.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'inactive',''),subprocess.CompletedProcess([],0,'disabled','')]):
             with self.assertRaises(RuntimeError):m.guard()
+    def test_managed_logging_marker_blocks_removal(self):
+        from unittest.mock import patch
+        with patch.object(m.os.path,'lexists',side_effect=[False,True]),patch.object(m.subprocess,'run') as run:
+            with self.assertRaises(PermissionError):m.guard()
+            run.assert_not_called()
     def test_unit_boot_wiring_without_restart(self):
         source=Path(__file__).resolve().parent.parent
         unit=(source/'ops/talker-authority'/m.UNIT).read_text()

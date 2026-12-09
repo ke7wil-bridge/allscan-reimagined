@@ -13,7 +13,7 @@ class Transport(unittest.TestCase):
     def fake(self, container, args, limit, data=None):
         if container==m.WEB: return json.dumps(self.snapshot).encode()
         if args[0].endswith('asterisk'): return self.channels
-        if args[-1].endswith('.1'): raise subprocess.CalledProcessError(1,args)
+        if args[-1].endswith('.1'): raise subprocess.CalledProcessError(3,args)
         return self.line
     def test_live_shape(self):
         with patch.object(m,'_exec',side_effect=self.fake):
@@ -29,10 +29,24 @@ class Transport(unittest.TestCase):
             with self.assertRaises(ValueError): m.build_snapshot({},self.now)
     def test_missing_log_fails_closed(self):
         def missing(container,args,limit,data=None):
-            if args[0].endswith('tail'): raise subprocess.CalledProcessError(1,args)
+            if args[0].endswith('python3'): raise subprocess.CalledProcessError(3,args)
             return self.fake(container,args,limit,data)
         with patch.object(m,'_exec',side_effect=missing):
             with self.assertRaises(subprocess.CalledProcessError): m.build_snapshot({},self.now)
+    def test_unsafe_rotated_log_fails_closed(self):
+        def unsafe(container,args,limit,data=None):
+            if args[-1].endswith('.1'):raise subprocess.CalledProcessError(1,args)
+            return self.fake(container,args,limit,data)
+        with patch.object(m,'_exec',side_effect=unsafe):
+            with self.assertRaises(subprocess.CalledProcessError):m.build_snapshot({},self.now)
+    def test_pinned_log_reader(self):
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);name=root/'asr-echolink-identity.log';other=root/'messages.log';other.write_text('untouched')
+            helper=m.READ_LOG.replace('/var/log/asterisk',d).replace('st.st_uid!=0','st.st_uid!=os.geteuid()')
+            def run(n):return subprocess.run([sys.executable,'-I','-B','-c',helper,n],capture_output=True)
+            self.assertEqual(run(name.name).returncode,3);name.write_bytes(b'x'*140000+b'END');name.chmod(0o640);r=run(name.name);self.assertEqual(r.returncode,0);self.assertEqual(len(r.stdout),131072);self.assertTrue(r.stdout.endswith(b'END'))
+            name.chmod(0o666);self.assertNotEqual(run(name.name).returncode,0);name.unlink();name.symlink_to(other);self.assertNotEqual(run(name.name).returncode,0);self.assertNotEqual(run(other.name).returncode,0)
     def test_stale_snapshot_does_not_bind_tx(self):
         self.snapshot['updated']=self.now-10
         with patch.object(m,'_exec',side_effect=self.fake): p=m.build_snapshot({},self.now)
