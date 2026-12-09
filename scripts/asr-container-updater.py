@@ -42,7 +42,7 @@ PERSISTENT_DESTINATIONS = {
 EPHEMERAL_WRITABLE_DESTINATIONS = {"/run/asr-standalone-admin"}
 # A change in the host worker/unit/tmpfiles contract requires an explicit,
 # qualified migration, rather than silently copying an incompatible installer.
-HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1
+HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2
 RECOVERY_UNIT = "allscan-reimagined-container-update-recovery.service"
 RECOVERY_UNIT_TEXT = """[Unit]
 Description=Recover an interrupted ASR container update
@@ -696,6 +696,159 @@ def restore_host_helpers(backup: Path) -> None:
         refresh_host_activity_publisher()
 
 
+# Legacy Docker history lived in the old container's writable layer.  Read
+# only the exact node-scoped, finalized history file after the collector has
+# stopped, before backup/recreation.  Never extract a Docker archive as root.
+LEGACY_HISTORY_MAX = 2097152
+LEGACY_HISTORY_ARCHIVE_MAX = LEGACY_HISTORY_MAX + 65536
+
+
+def legacy_history_plan(selected, mounts):
+    container = inspect(selected.web_container)
+    values = [x.split("=", 1)[1] for x in container.get("Config", {}).get("Env", [])
+              if isinstance(x, str) and x.startswith("ASR_NODE_NUMBER=")]
+    if len(values) != 1 or re.fullmatch(r"[0-9]{3,7}", values[0]) is None:
+        raise UpdateError("Legacy talker history node is not explicitly configured")
+    node = values[0]
+    state = [Path(x["source"]) for x in mounts if x["destination"] == "/var/lib/allscan-reimagined"]
+    live_mounts = [x for x in container.get("Mounts", []) if x.get("Destination") == "/var/lib/allscan-reimagined"]
+    if (len(state) != 1 or len(live_mounts) != 1 or live_mounts[0].get("RW") is not True
+            or live_mounts[0].get("Source") != str(state[0])
+            or container.get("State", {}).get("Running") is not True):
+        raise UpdateError("Legacy talker history storage is unavailable or changed")
+    # A stopped container cannot provide tmpfs contents. Do not claim that
+    # missing data is an empty history if the runtime is mounted separately.
+    path = PurePosixPath("/run/allscan-reimagined")
+    destinations = [x.get("Destination", "") for x in container.get("Mounts", [])]
+    destinations += list(container.get("HostConfig", {}).get("Tmpfs") or {})
+    if any(PurePosixPath(d) == path or PurePosixPath(d) in path.parents
+           or path in PurePosixPath(d).parents for d in destinations if d):
+        raise UpdateError("Legacy talker history runtime mount requires administrator migration")
+    return (selected.web_container, container.get("Id"), node, state[0], selected.client_uid, selected.client_gid)
+
+
+def validate_legacy_history(raw: bytes) -> dict:
+    if not 0 < len(raw) <= LEGACY_HISTORY_MAX:
+        raise UpdateError("Legacy talker history size is invalid")
+    try:
+        def reject_constant(value):
+            raise ValueError(value)
+        record = json.loads(raw, parse_constant=reject_constant)
+        rows = record["last_talkers"]
+        if (not isinstance(record, dict) or set(record) != {"updated_epoch", "last_talkers"}
+                or type(record["updated_epoch"]) is not int or record["updated_epoch"] <= 0
+                or not isinstance(rows, list) or len(rows) > 12
+                or any(not isinstance(row, dict) or not isinstance(row.get("node"), str)
+                       or re.fullmatch(r"[0-9]{3,10}", row["node"]) is None for row in rows)):
+            raise ValueError("shape")
+        json.dumps(record, allow_nan=False)
+        return record
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise UpdateError("Legacy talker history is invalid") from exc
+
+
+def read_stopped_legacy_history(web: str, node: str, uid: int, gid: int):
+    path = f"/run/allscan-reimagined/talkers-{node}.json"
+    # Bound the Docker archive on disk, not just the extracted JSON. The
+    # subprocess never receives a writable host path or an extraction root.
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(["/usr/bin/prlimit", f"--fsize={LEGACY_HISTORY_ARCHIVE_MAX}", "--",
+                                 "/usr/bin/docker", "cp", f"{web}:{path}", "-"],
+                                stdout=output, stderr=subprocess.PIPE, timeout=20, env=docker_environment())
+        if result.returncode:
+            if result.stderr.decode("utf-8", "replace").strip() == f"Error response from daemon: Could not find the file {path} in container {web}":
+                return None
+            raise UpdateError("Stopped container legacy history could not be read")
+        output.seek(0)
+        try:
+            with tarfile.open(fileobj=output, mode="r:") as archive:
+                members = archive.getmembers()
+                if len(members) != 1:
+                    raise UpdateError("Unexpected legacy history archive inventory")
+                member = members[0]
+                if (member.name != f"talkers-{node}.json" or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        or member.uid != uid or member.gid != gid or member.mode & 0o022
+                        or not 0 < member.size <= LEGACY_HISTORY_MAX):
+                    raise UpdateError("Unsafe legacy talker history archive member")
+                source = archive.extractfile(member)
+                if source is None:
+                    raise UpdateError("Legacy talker history archive is unreadable")
+                raw = source.read(LEGACY_HISTORY_MAX + 1)
+                validate_legacy_history(raw)
+                return raw
+        except (tarfile.TarError, OSError) as exc:
+            raise UpdateError("Legacy talker history archive is invalid") from exc
+
+
+def publish_legacy_history(state: Path, node: str, uid: int, gid: int, raw: bytes):
+    incoming = validate_legacy_history(raw)
+    with ExitStack() as stack:
+        parent = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, parent)
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise UpdateError("Unsafe ASR state volume root")
+        try:
+            os.mkdir("talker-history", 0o700, dir_fd=parent)
+            created = True
+        except FileExistsError:
+            created = False
+        directory = os.open("talker-history", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, directory)
+        if created:
+            os.fchown(directory, os.geteuid(), gid)
+            os.fchmod(directory, 0o2770)
+            os.fsync(parent)
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or info.st_gid != gid or stat.S_IMODE(info.st_mode) != 0o2770:
+            raise UpdateError("Unsafe durable talker history directory")
+        name = f"talkers-{node}.json"
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as existing:
+                info = os.fstat(existing.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid
+                        or info.st_gid != gid or info.st_mode & 0o022):
+                    raise UpdateError("Unsafe existing durable talker history")
+                previous = validate_legacy_history(existing.read(LEGACY_HISTORY_MAX + 1))
+            if previous["last_talkers"] != incoming["last_talkers"]:
+                raise UpdateError("Conflicting legacy and durable talker history; administrator review required")
+            return False
+        temporary = ".migration-" + secrets.token_hex(16)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                target.write(raw)
+                target.flush()
+                os.fchown(target.fileno(), uid, gid)
+                os.fchmod(target.fileno(), 0o640)
+                os.fsync(target.fileno())
+            # Never replace even a concurrently created durable record.
+            os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            os.unlink(temporary, dir_fd=directory)
+            os.fsync(directory)
+            return True
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+
+
+def migrate_stopped_legacy_history(plan):
+    web, identity, node, state, uid, gid = plan
+    current = inspect(web)
+    if not identity or current.get("Id") != identity or current.get("State", {}).get("Running") is not False:
+        raise UpdateError("Legacy history requires the original stopped container")
+    raw = read_stopped_legacy_history(web, node, uid, gid)
+    if raw is not None:
+        return publish_legacy_history(state, node, uid, gid, raw)
+    return False
+
+
 def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) -> Path:
     backup = BACKUPS / job
     backup.mkdir(parents=True, mode=0o700)
@@ -928,11 +1081,13 @@ def run_job(job: str) -> int:
             writers.enter_context(maintenance_writer_guard())
             web_container = profile().web_container
             require_echolink_service_removed(web_container)
+            history_plan = legacy_history_plan(profile(), mounts)
             write_transaction(job, meta, previous_version, "prepared")
             status(job, "backup")
             stop_attempted = True
             if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
                 raise UpdateError("ASR container could not stop for a consistent backup")
+            migrate_stopped_legacy_history(history_plan)
             candidate_backup = create_backup(job, meta, mounts)
             backup_host_helpers(candidate_backup, inventory)
             write_transaction(job, meta, previous_version, "backup_ready")

@@ -29,7 +29,7 @@ SOCKET_TMPFILES = Path("/etc/tmpfiles.d/allscan-reimagined-container-provisionin
 
 # Bump only with a qualified migration for changes to the updater's host
 # infrastructure contract (worker sandbox, recovery service, tmpfiles).
-HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1
+HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2
 HOST_FILES = (
     "asr-provisioning-backend.py", "asr-container-host-broker.py",
     "asr-container-updater.py", "asr-updater.py",
