@@ -6,10 +6,19 @@ import signal
 import logging
 import stat
 import sys
+import re
+import smtplib
+import json
+from email.message import EmailMessage
 import time
 from pathlib import Path
 
 HOST_FLAG=Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled')
+ALERT_RECIPIENT=HOST_FLAG.with_name('echolink-docker-service-641890-alert-recipient')
+LEGACY_INVENTORY=HOST_FLAG.with_name('echolink-docker-service-641890-legacy.json')
+SERVICE_UNIT='allscan-reimagined-echolink-docker-641890.service'
+FAILURE_RESULTS={'resources','protocol','timeout','exit-code','signal','core-dump','watchdog','start-limit-hit','oom-kill','exec-condition'}
+
 path=Path(__file__).with_name('asr-echolink-docker-transport.py')
 spec=importlib.util.spec_from_file_location('docker_transport',path)
 transport=importlib.util.module_from_spec(spec)
@@ -110,6 +119,96 @@ def disarm_on_failure(error, flag=HOST_FLAG):
         logging.exception('CRITICAL: EchoLink activation marker could not be disarmed')
         raise
 
+def read_private_configuration(path, owner=0, limit=4096):
+    """Read a bounded operator-provisioned, root-private regular file."""
+    parent=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        directory=os.fstat(parent)
+        if directory.st_uid!=owner or directory.st_mode&0o022:
+            raise PermissionError('untrusted configuration directory')
+        fd=os.open(path.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
+        with os.fdopen(fd,'rb') as handle:
+            meta=os.fstat(handle.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid!=owner or meta.st_nlink!=1 or stat.S_IMODE(meta.st_mode)!=0o600:
+                raise PermissionError('untrusted private configuration')
+            data=handle.read(limit+1)
+        if len(data)>limit: raise ValueError('oversized private configuration')
+        return data
+    finally:
+        os.close(parent)
+
+def read_alert_recipient(path=ALERT_RECIPIENT, owner=0):
+    address=read_private_configuration(path,owner,254).decode('ascii').removesuffix('\n')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+%-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,185}[A-Za-z0-9])?\.[A-Za-z]{2,24}',address):
+        raise ValueError('invalid alert recipient')
+    return address
+
+def read_legacy_inventory(path=LEGACY_INVENTORY, owner=0):
+    """An explicit node-scoped inventory, including an explicitly reviewed empty list."""
+    data=json.loads(read_private_configuration(path,owner))
+    if not isinstance(data,dict) or set(data)!={'node','reviewed','hostLegacyUnits'} or data['node']!='641890' or data['reviewed'] is not True:
+        raise ValueError('legacy inventory not reviewed for node 641890')
+    units=data['hostLegacyUnits']
+    if not isinstance(units,list) or len(units)>8 or any(not isinstance(unit,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}\.service',unit) or 'echolink' not in unit.lower() or unit==SERVICE_UNIT for unit in units) or len(set(units))!=len(units):
+        raise ValueError('invalid legacy unit inventory')
+    return units
+
+def legacy_unit_state(unit, runner=transport.subprocess.run):
+    result=runner(['/usr/bin/systemctl','show',unit,'--property=Id,LoadState,ActiveState,UnitFileState','--no-pager'],
+                  capture_output=True,text=True,check=True,timeout=5)
+    fields=dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
+    if fields.get('Id')!=unit:
+        raise RuntimeError('legacy service alias or unresolved identity')
+    return fields
+
+def retire_reviewed_legacy_units(runner=transport.subprocess.run):
+    """Explicit inactive-only handoff; no new tracker activation or legacy restoration."""
+    if os.geteuid()!=0: raise PermissionError('administrator authentication required')
+    units=read_legacy_inventory()
+    # Resolve all canonical units before changing any. No aliases or unknown
+    # unit identities may be used as targets.
+    states={unit:legacy_unit_state(unit,runner) for unit in units}
+    for unit,state in states.items():
+        if state.get('LoadState') not in ('loaded','masked'):
+            raise RuntimeError('legacy unit load state not verified')
+    for unit,state in states.items():
+        if state.get('LoadState')=='masked' and state.get('ActiveState')=='inactive' and state.get('UnitFileState')=='masked':
+            continue
+        runner(['/usr/bin/systemctl','disable','--now',unit],check=True,timeout=20)
+        runner(['/usr/bin/systemctl','mask',unit],check=True,timeout=10)
+        state=legacy_unit_state(unit,runner)
+        if state.get('LoadState')!='masked' or state.get('ActiveState')!='inactive' or state.get('UnitFileState')!='masked':
+            raise RuntimeError('legacy EchoLink retirement not verified')
+
+def verify_legacy_handoff():
+    """Fail closed at startup unless every reviewed host legacy unit is masked."""
+    for unit in read_legacy_inventory():
+        state=legacy_unit_state(unit)
+        if state.get('LoadState')!='masked' or state.get('ActiveState')!='inactive' or state.get('UnitFileState')!='masked':
+            raise RuntimeError('legacy EchoLink unit not permanently masked and inactive')
+
+def notify_failed_service(result=None, recipient=None, smtp_factory=smtplib.SMTP):
+    """Submit a bounded, sanitized notification to the locally managed mail relay."""
+    result=os.environ.get('SERVICE_RESULT') if result is None else result
+    if result in (None,'success'): return False
+    result=result if result in FAILURE_RESULTS else 'unknown'
+    try:
+        address=(recipient or read_alert_recipient)()
+        msg=EmailMessage()
+        msg['From']='ASR EchoLink <asr-echolink@localhost>'
+        msg['To']=address
+        msg['Subject']='ASR 641890: EchoLink authority failure'
+        msg.set_content('EchoLink session authority failed ('+result+'). Administrator review required. Inspect the host journal and verify the tracker is disarmed before reactivation. Do not restore legacy tracking automatically.')
+        with smtp_factory('127.0.0.1',25,timeout=3) as relay:
+            if relay.send_message(msg):
+                raise RuntimeError('notification recipient rejected')
+        logging.info('EchoLink failure notification accepted by local mail relay')
+        return True
+    except Exception as error:
+        # Never leak the configured address, relay response or credentials.
+        logging.critical('EchoLink remote notification unavailable: %s',type(error).__name__)
+        return False
+
 def cleanup_failed_service():
     """Handle fatal process exits that could bypass Python exception cleanup."""
     if os.geteuid()!=0: raise PermissionError('host root service required')
@@ -136,6 +235,7 @@ def main():
         signal.signal(signal.SIGTERM,shutdown)
         signal.signal(signal.SIGINT,shutdown)
         try:
+            verify_legacy_handoff()
             if await_existing_pair(lambda:stopped):
                 if not transport.authority_enabled():
                     raise RuntimeError('consumer authority not enabled')
@@ -154,6 +254,8 @@ def main():
 if __name__=='__main__':
     if sys.argv[1:]==['--cleanup-failed-service']:
         cleanup_failed_service()
+    elif sys.argv[1:]==['--notify-failed-service']:
+        notify_failed_service()
     elif not sys.argv[1:]:
         main()
     else:

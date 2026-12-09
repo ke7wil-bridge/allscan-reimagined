@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 spec=importlib.util.spec_from_file_location('service',Path(__file__).with_name('asr-echolink-docker-service.py'))
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 class Service(unittest.TestCase):
@@ -56,7 +56,7 @@ class Service(unittest.TestCase):
             remove.assert_called_once_with(m.HOST_FLAG)
     def test_main_failure_invalidates_even_if_disarm_fails(self):
         for disarm_error in (None,PermissionError('marker')):
-            with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'await_existing_pair',return_value=True),patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'run',side_effect=RuntimeError('producer')),patch.object(m,'disarm_on_failure',side_effect=disarm_error) as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+            with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'verify_legacy_handoff'),patch.object(m,'await_existing_pair',return_value=True),patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'run',side_effect=RuntimeError('producer')),patch.object(m,'disarm_on_failure',side_effect=disarm_error) as disarm,patch.object(m.transport,'invalidate_feed') as clear:
                 with self.assertRaises((RuntimeError,PermissionError)):m.main()
                 disarm.assert_called_once()
                 clear.assert_called_once()
@@ -109,6 +109,81 @@ class Service(unittest.TestCase):
             with patch.object(m.transport.subprocess,'run',return_value=subprocess.CompletedProcess([],0,raw,'')) as run:
                 self.assertEqual(m.transport.containers_ready(),expected)
                 self.assertEqual(run.call_args.args[0],['/usr/bin/docker','inspect','--format','{{.State.Running}}',m.transport.ASL,m.transport.WEB])
+    def test_remote_alert_configuration(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'recipient';p.write_text('operator@example.invalid\n');p.chmod(0o600)
+            self.assertEqual(m.read_alert_recipient(p,owner=os.geteuid()),'operator@example.invalid')
+            for content in ('operator@example.invalid\nBcc: other@example.invalid','-bad@example.invalid','no address'):
+                p.write_text(content)
+                with self.assertRaises(ValueError):m.read_alert_recipient(p,owner=os.geteuid())
+            p.write_text('operator@example.invalid')
+            p.chmod(0o644)
+            with self.assertRaises(PermissionError):m.read_alert_recipient(p,owner=os.geteuid())
+            p.chmod(0o600);link=Path(d)/'link';link.symlink_to(p)
+            with self.assertRaises(OSError):m.read_alert_recipient(link,owner=os.geteuid())
+    def test_remote_alert_delivery_mock(self):
+        recipient=MagicMock(return_value='operator@example.invalid')
+        smtp=MagicMock()
+        smtp.return_value.__enter__.return_value.send_message.return_value={}
+        self.assertFalse(m.notify_failed_service('success',recipient,smtp))
+        recipient.assert_not_called();smtp.assert_not_called()
+        self.assertTrue(m.notify_failed_service('signal',recipient,smtp))
+        smtp.assert_called_once_with('127.0.0.1',25,timeout=3)
+        msg=smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(msg['To'],'operator@example.invalid')
+        self.assertIn('signal',msg.get_content())
+        self.assertIn('641890',msg['Subject'])
+        smtp.return_value.__enter__.return_value.send_message.return_value={'operator@example.invalid':(550,'rejected')}
+        self.assertFalse(m.notify_failed_service('timeout',recipient,smtp))
+        smtp.side_effect=OSError('private relay response')
+        with self.assertLogs(level='CRITICAL') as logs:
+            self.assertFalse(m.notify_failed_service('exit-code',recipient,smtp))
+        self.assertNotIn('private relay response',' '.join(logs.output))
+    def test_legacy_inventory_validation(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'inventory';p.touch(mode=0o600)
+            base={'node':'641890','reviewed':True,'hostLegacyUnits':['legacy-echolink.service']}
+            p.write_text(json.dumps(base))
+            self.assertEqual(m.read_legacy_inventory(p,owner=os.geteuid()),['legacy-echolink.service'])
+            for bad in (dict(base,node='674982'),dict(base,reviewed=False),dict(base,hostLegacyUnits=['asterisk.service']),dict(base,hostLegacyUnits=[m.SERVICE_UNIT]),dict(base,hostLegacyUnits=['legacy-echolink.service']*2)):
+                p.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):m.read_legacy_inventory(p,owner=os.geteuid())
+            p.write_text(json.dumps(dict(base,hostLegacyUnits=[])))
+            self.assertEqual(m.read_legacy_inventory(p,owner=os.geteuid()),[])
+    def test_legacy_handoff_fail_closed(self):
+        good={'LoadState':'masked','ActiveState':'inactive','UnitFileState':'masked'}
+        with patch.object(m,'read_legacy_inventory',return_value=['legacy-echolink.service']):
+            for state in (dict(good,LoadState='loaded'),dict(good,ActiveState='active'),dict(good,UnitFileState='masked-runtime'),good):
+                with patch.object(m,'legacy_unit_state',return_value=state):
+                    if state==good:m.verify_legacy_handoff()
+                    else:
+                        with self.assertRaises(RuntimeError):m.verify_legacy_handoff()
+        with patch.object(m,'read_legacy_inventory',side_effect=FileNotFoundError):
+            with self.assertRaises(FileNotFoundError):m.verify_legacy_handoff()
+    def test_legacy_alias_refused(self):
+        import subprocess
+        unit='legacy-echolink.service'
+        runner=MagicMock(return_value=subprocess.CompletedProcess([],0,'Id=asterisk.service\nLoadState=loaded\n',''))
+        with self.assertRaises(RuntimeError):m.legacy_unit_state(unit,runner)
+    def test_explicit_legacy_retirement_only_reviewed_units(self):
+        unit='legacy-echolink.service'
+        loaded={'Id':unit,'LoadState':'loaded','ActiveState':'active','UnitFileState':'enabled'}
+        masked={'Id':unit,'LoadState':'masked','ActiveState':'inactive','UnitFileState':'masked'}
+        runner=MagicMock()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit]),patch.object(m,'legacy_unit_state',side_effect=[loaded,masked]):
+            m.retire_reviewed_legacy_units(runner)
+        self.assertEqual([c.args[0] for c in runner.call_args_list],[['/usr/bin/systemctl','disable','--now',unit],['/usr/bin/systemctl','mask',unit]])
+        runner.reset_mock()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit]),patch.object(m,'legacy_unit_state',return_value=masked):
+            m.retire_reviewed_legacy_units(runner)
+        runner.assert_not_called()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit,'another-echolink.service']),patch.object(m,'legacy_unit_state',side_effect=[loaded,RuntimeError('alias')]):
+            with self.assertRaises(RuntimeError):m.retire_reviewed_legacy_units(runner)
+        runner.assert_not_called()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit]),patch.object(m,'legacy_unit_state',side_effect=[loaded,loaded]):
+            with self.assertRaises(RuntimeError):m.retire_reviewed_legacy_units(runner)
+        self.assertEqual(runner.call_count,2)
     def test_signal_stop(self):
         with patch.object(m.transport,'authority_enabled') as p:
             self.assertEqual(m.run(lambda:True,lambda:True),0);p.assert_not_called()

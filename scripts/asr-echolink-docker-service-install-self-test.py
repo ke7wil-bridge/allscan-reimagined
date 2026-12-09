@@ -74,6 +74,21 @@ class Installer(unittest.TestCase):
         self.assertIn('[Install]\nWantedBy=multi-user.target',unit)
         self.assertIn('Restart=no',unit)
         self.assertIn('ConditionPathExists='+str(m.FLAG),unit)
+    def test_legacy_handoff_exact_package_guard(self):
+        from unittest.mock import patch
+        self.install()
+        with patch.object(m,'secure_parent'),patch.object(m.importlib.util,'spec_from_file_location') as load:
+            self.guard.side_effect=PermissionError('active')
+            with self.assertRaises(PermissionError):m.prepare_legacy_handoff(self.src,self.dest,self.unit,self.guard)
+            load.assert_not_called()
+            self.guard.side_effect=None
+            (self.dest/m.FILES[0]).write_text('wrong source')
+            with self.assertRaises(RuntimeError):m.prepare_legacy_handoff(self.src,self.dest,self.unit,self.guard)
+            load.assert_not_called()
+            (self.dest/m.FILES[0]).write_bytes((self.src/'scripts'/m.FILES[0]).read_bytes())
+            self.unit.write_text('wrong unit')
+            with self.assertRaises(RuntimeError):m.prepare_legacy_handoff(self.src,self.dest,self.unit,self.guard)
+            load.assert_not_called()
     def test_actual_package_roundtrip(self):
         from unittest.mock import patch
         source=Path(__file__).resolve().parent.parent

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import subprocess
 import tempfile
 from pathlib import Path
@@ -119,18 +120,41 @@ def require_idle_updater(module):
     if module.active_jobs(): raise RuntimeError('container update or interrupted recovery pending')
 
 
+def prepare_legacy_handoff(source,dest,unit_path,guard):
+    # Require the exact installed package and disarmed state before mutation.
+    guard()
+    secure_parent(dest)
+    for name in FILES:
+        if read(dest/name)!=read(source/'scripts'/name):
+            raise RuntimeError('legacy handoff requires exact installed service package')
+    if read(unit_path)!=read(source/'ops/talker-authority'/UNIT):
+        raise RuntimeError('legacy handoff requires exact installed unit')
+    previous=sys.dont_write_bytecode
+    sys.dont_write_bytecode=True
+    try:
+        spec=importlib.util.spec_from_file_location('asr_echolink_reviewed_handoff',dest/'asr-echolink-docker-service.py')
+        service=importlib.util.module_from_spec(spec);spec.loader.exec_module(service)
+        guard()
+        service.retire_reviewed_legacy_units()
+        service.verify_legacy_handoff()
+    finally:
+        sys.dont_write_bytecode=previous
+
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('install','remove'));args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('action',choices=('install','remove','prepare-legacy-handoff'));args=parser.parse_args()
     if os.geteuid()!=0:parser.error('administrator authentication required')
     secure_parent(DEST.parent);secure_parent(UNIT_PATH.parent)
     source=Path(__file__).absolute().parent.parent
     for p in (source/'scripts',source/'ops/talker-authority'):secure_parent(p)
-    updater=load_updater(source,UPDATER,args.action=='install')
+    updater=load_updater(source,UPDATER,args.action!='remove')
     with updater.guard():
         require_idle_updater(updater)
         if args.action=='install':
             verify_updater_match(source,UPDATER)
             install(source,DEST,UNIT_PATH,guard,reload)
-        else:remove(DEST,UNIT_PATH,guard,reload)
+        elif args.action=='remove':
+            remove(DEST,UNIT_PATH,guard,reload)
+        else:
+            prepare_legacy_handoff(source,DEST,UNIT_PATH,guard)
     print('Completed inactive-only service '+args.action+'; no activation performed')
 if __name__=='__main__':main()
