@@ -147,6 +147,25 @@ function asrEchoLinkSessionCall($feed, $localNode, $row, $current, $now) {
     return count($matches) === 1 ? $matches[0] : '';
 }
 
+// A connection label is not a historical talker. Use only a fresh active
+// session for an established direct link with a matching connection age.
+// A recycled transport number must never inherit a previous station.
+function asrEchoLinkSessionConnectionLabel($row, $feed, $localNode, $now) {
+    $node = (string)($row['node'] ?? '');
+    $number = asrEchoLinkNodeNumber($node);
+    if($number === '') return '';
+    $unknown = 'Unknown EchoLink [EchoLink ' . $number . ']';
+    if(strcasecmp((string)($row['link'] ?? ''), 'Established') !== 0) return $unknown;
+    $elapsed = $row['elapsed'] ?? null;
+    if(!is_string($elapsed) || !preg_match('/^([0-9]{1,6}):([0-5][0-9]):([0-5][0-9])$/D', $elapsed, $m)) return $unknown;
+    $age = (int)$m[1]*3600 + (int)$m[2]*60 + (int)$m[3];
+    $entry = $feed['current'][$node] ?? null;
+    if(!is_array($entry) || !is_int($entry['start'] ?? null)
+        || abs(($now - $age) - $entry['start']) > 4) return $unknown;
+    $call = asrEchoLinkSessionCall($feed, $localNode, ['node'=>$node,'started_epoch'=>$now], true, $now);
+    return $call !== '' ? $call . ' [EchoLink ' . $number . ']' : $unknown;
+}
+
 function asrEchoLinkSessionTalker($row, $feed, $localNode, $current, $now) {
     if(!is_array($row) || strcasecmp((string)($row['source'] ?? ''), 'EchoLink') !== 0
         || asrEchoLinkNodeNumber($row['node'] ?? '') === '') return $row;
