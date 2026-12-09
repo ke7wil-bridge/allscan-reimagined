@@ -19,6 +19,12 @@ class Transport(unittest.TestCase):
         with patch.object(m,'_exec',side_effect=self.fake):
             p=m.build_snapshot({},self.now)
         self.assertEqual(p['current'][self.node]['call'],'KE7WIL'); self.assertEqual(p['current'][self.node]['talkStarts'],[self.t+3]); self.assertEqual(p['node'],'641890')
+    def test_managed_transport_reads_only_managed_generations(self):
+        with patch.object(m,'_exec',side_effect=self.fake) as execute:
+            p=m.build_snapshot({},self.now,managed=True)
+        self.assertEqual(p['current'][self.node]['call'],'KE7WIL')
+        reads=[c.args[1][-1] for c in execute.call_args_list if c.args[0]==m.ASL and c.args[1][0].endswith('python3')]
+        self.assertEqual(reads,[m.MANAGED_LOG_NAME+'.1',m.MANAGED_LOG_NAME])
     def test_wrong_node(self):
         with patch.object(m,'_exec') as call:
             with self.assertRaises(ValueError): m.collect_inputs('674982')

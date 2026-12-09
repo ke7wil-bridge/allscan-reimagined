@@ -232,6 +232,20 @@ class Service(unittest.TestCase):
         with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'verify_legacy_handoff'),patch.object(m.os.path,'lexists',return_value=True),patch.object(m,'managed_logging_enabled',return_value=False),patch.object(m,'run') as run,patch.object(m,'disarm_on_failure') as disarm,patch.object(m.transport,'invalidate_feed') as clear:
             with self.assertRaises(PermissionError):m.main()
             run.assert_not_called();disarm.assert_called_once();clear.assert_called_once()
+    def test_managed_logger_exact_distinct_path(self):
+        row=m.MANAGED_LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        with patch.object(m.transport,'_exec',side_effect=[row,b'EXACT_OPEN_LOG\n']) as probe:
+            self.assertTrue(m.logging_ready(managed=True))
+            command=probe.call_args.args[1][-1]
+            self.assertIn(m.MANAGED_LOGGER_PATH.decode(),command)
+            self.assertNotIn(m.LOGGER_PATH.decode(),command)
+        with patch.object(m.transport,'_exec',return_value=m.LOGGER_PATH[:35]+b' File default Enabled - DEBUG'):
+            self.assertFalse(m.logging_ready(managed=True))
+    def test_managed_name_excluded_from_package_logrotate_glob(self):
+        import fnmatch
+        for name in (m.LOG_NAME,m.LOG_NAME+'.1'):
+            self.assertFalse(fnmatch.fnmatch(name,'*.log'))
+            self.assertNotIn(name,('queue_log','mmlog'))
     def test_managed_prepare_requires_authorization(self):
         with patch.object(m,'managed_logging_enabled',return_value=False),patch.object(m,'ast_cli') as cli:
             with self.assertRaises(PermissionError):m.prepare_managed_logging()

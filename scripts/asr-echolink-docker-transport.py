@@ -30,12 +30,15 @@ def containers_ready():
                           capture_output=True,text=True,check=False,timeout=3)
     return result.returncode==0 and result.stdout.splitlines()==['true','true']
 
-# Read only the two dedicated log generations, through pinned descriptors.
+# The managed basename deliberately does not match Asterisk package *.log.
+MANAGED_LOG_NAME='asr-echolink-session-641890'
+
+# Read only the selected two dedicated log generations, through pinned descriptors.
 # Refuse unsafe files even between service health checks or external rotation.
 READ_LOG=r"""
 import os,stat,sys
 name=sys.argv[1]
-if name not in ('asr-echolink-identity.log','asr-echolink-identity.log.1'): raise ValueError('invalid log name')
+if name not in ('asr-echolink-identity.log','asr-echolink-identity.log.1','asr-echolink-session-641890','asr-echolink-session-641890.1'): raise ValueError('invalid log name')
 d=os.open('/var/log/asterisk',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
 try:
     if os.fstat(d).st_mode&0o022: raise PermissionError('writable log directory')
@@ -49,12 +52,12 @@ try:
 finally: os.close(d)
 """
 
-def collect_inputs(node):
+def collect_inputs(node, managed=False):
     if node != NODE: raise ValueError('unapproved Docker node')
     channels = _exec(ASL, ['/usr/sbin/asterisk','-rx','core show channels concise'], 1048576)
     events = []
     for suffix in ('.1',''):
-        name = native.LOG.name+suffix
+        name = (MANAGED_LOG_NAME if managed else native.LOG.name)+suffix
         try: raw = _exec(ASL, ['/usr/bin/python3','-I','-B','-c',READ_LOG,name], 131072)
         except subprocess.CalledProcessError as error:
             if suffix and error.returncode==3: continue
@@ -74,8 +77,8 @@ def collect_inputs(node):
         raise ValueError('wrong node or invalid ASTAPI snapshot')
     return native.parse_channels(channels.decode('utf-8','replace')), events, snapshot
 
-def build_snapshot(previous, now=None):
-    active, events, snapshot = collect_inputs(NODE)
+def build_snapshot(previous, now=None, managed=False):
+    active, events, snapshot = collect_inputs(NODE,managed=managed)
     now = time.time() if now is None else now
     current, sessions = native.reconcile(active, events, previous, now)
     row = snapshot['current'][NODE].get('current_talker')
@@ -95,8 +98,8 @@ def publish_snapshot(snapshot):
     writer=Path(__file__).with_name('asr-echolink-docker-feed-writer.py').read_text()
     _exec(WEB,['/usr/bin/python3','-c',writer],4096,data=raw)
 
-def publish_once(previous):
-    snapshot=build_snapshot(previous)
+def publish_once(previous, managed=False):
+    snapshot=build_snapshot(previous,managed=managed)
     publish_snapshot(snapshot)
     return snapshot['sessions']
 

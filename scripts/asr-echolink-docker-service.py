@@ -46,27 +46,30 @@ for f in /proc/1/fd/*; do
 done
 exit 1'''
 
-def logging_ready():
+MANAGED_LOGGER_PATH=('/var/log/asterisk/'+transport.MANAGED_LOG_NAME).encode()
+
+def logging_ready(managed=False):
+    path=MANAGED_LOGGER_PATH if managed else LOGGER_PATH
     raw=transport._exec(transport.ASL,['/usr/sbin/asterisk','-rx','logger show channels'],65536)
     rows=[line.split() for line in raw.splitlines()]
-    matches=[row for row in rows if row and row[0] in (LOGGER_PATH,LOGGER_PATH[:35])]
+    matches=[row for row in rows if row and row[0] in (path,path[:35])]
     if len(matches)!=1 or len(matches[0])<6 or matches[0][1]!=b'File' or b'Enabled' not in matches[0] or b'DEBUG' not in matches[0]:
         return False
     try:
-        return transport._exec(transport.ASL,['/bin/sh','-ec',LOGGER_PROBE],4096)==b'EXACT_OPEN_LOG\n'
+        return transport._exec(transport.ASL,['/bin/sh','-ec',LOGGER_PROBE.replace(LOGGER_PATH.decode(),path.decode())],4096)==b'EXACT_OPEN_LOG\n'
     except (OSError,ValueError,transport.subprocess.SubprocessError):
         return False
 
 # A separate trusted opt-in delegates only the dedicated dynamic logger and
 # chan_echolink debug setting. Never enable global debug, edit Asterisk config,
 # rotate other logs, or start/recreate any container.
-LOG_NAME='asr-echolink-identity.log'
+LOG_NAME=transport.MANAGED_LOG_NAME
 LOG_SOFT_LIMIT=1048576
 LOG_HARD_LIMIT=2097152
 LOG_CHECK_SECONDS=10
 LOG_FILE_HELPER=r"""
 import os,stat,sys
-name='asr-echolink-identity.log'
+name='asr-echolink-session-641890'
 action=sys.argv[1]
 if action not in ('prepare','size','rotate'): raise ValueError('invalid action')
 d=os.open('/var/log/asterisk',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -103,7 +106,7 @@ def ast_cli(command):
 
 def logger_matches():
     return [row for row in (line.split() for line in ast_cli('logger show channels').splitlines())
-            if row and row[0] in (LOGGER_PATH,LOGGER_PATH[:35])]
+            if row and row[0] in (MANAGED_LOGGER_PATH,MANAGED_LOGGER_PATH[:35])]
 
 def log_file(action):
     raw=transport._exec(transport.ASL,['/usr/bin/python3','-I','-B','-c',LOG_FILE_HELPER,action],128)
@@ -119,21 +122,21 @@ def add_logger():
     if logger_matches(): raise RuntimeError('dedicated logger already exists')
     log_file('prepare')
     ast_cli('logger add channel '+LOG_NAME+' debug')
-    if not logging_ready(): raise RuntimeError('dedicated logger could not be verified')
+    if not logging_ready(managed=True): raise RuntimeError('dedicated logger could not be verified')
 
 def prepare_managed_logging():
     if not managed_logging_enabled(): raise PermissionError('managed logging not authorized')
     if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
         raise RuntimeError('global debug is not zero; refusing to change logging')
-    if not logging_ready():
+    if not logging_ready(managed=True):
         if logger_matches(): raise RuntimeError('unexpected logger configuration')
         add_logger()
     set_module_debug(1)
-    if not logging_ready(): raise RuntimeError('dedicated logger not ready')
+    if not logging_ready(managed=True): raise RuntimeError('dedicated logger not ready')
 
 def maintain_managed_logging():
     if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
-    if not logging_ready(): raise RuntimeError('dedicated logger lost or changed')
+    if not logging_ready(managed=True): raise RuntimeError('dedicated logger lost or changed')
     size=log_file('size')
     if size<LOG_SOFT_LIMIT: return
     channels=ast_cli('core show channels concise')
@@ -152,7 +155,7 @@ def cleanup_managed_logging():
     if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
         raise RuntimeError('global debug changed; administrator review required')
     if logger_matches():
-        if not logging_ready(): raise RuntimeError('unexpected logger; administrator review required')
+        if not logging_ready(managed=True): raise RuntimeError('unexpected logger; administrator review required')
         ast_cli('logger remove channel '+LOG_NAME)
         if logger_matches(): raise RuntimeError('dedicated logger did not close')
     set_module_debug(0)
@@ -194,13 +197,13 @@ def run(stop, enabled=host_enabled, managed=False):
         if managed: raise RuntimeError('consumer authority not enabled')
         return count
     if managed: prepare_managed_logging()
-    if not logging_ready(): raise RuntimeError('required EchoLink driver logging not enabled')
+    if not (logging_ready(managed=True) if managed else logging_ready()): raise RuntimeError('required EchoLink driver logging not enabled')
     next_check=time.monotonic()
     while not stop() and enabled() and transport.authority_enabled():
         if managed and time.monotonic()>=next_check:
             maintain_managed_logging()
             next_check=time.monotonic()+LOG_CHECK_SECONDS
-        previous=transport.publish_once(previous)
+        previous=transport.publish_once(previous,managed=True) if managed else transport.publish_once(previous)
         count+=1
         time.sleep(1)
     if managed and not stop() and enabled() and not transport.authority_enabled():
