@@ -67,6 +67,7 @@ LOG_NAME=transport.MANAGED_LOG_NAME
 LOG_SOFT_LIMIT=1048576
 LOG_HARD_LIMIT=2097152
 LOG_CHECK_SECONDS=10
+LOG_RECOVERY_COOLDOWN=60
 LOG_FILE_HELPER=r"""
 import os,stat,sys
 name='asr-echolink-session-641890'
@@ -105,7 +106,10 @@ def ast_cli(command):
     return transport._exec(transport.ASL,['/usr/sbin/asterisk','-rx',command],65536)
 
 def logger_matches():
-    return [row for row in (line.split() for line in ast_cli('logger show channels').splitlines())
+    raw=ast_cli('logger show channels')
+    if not any(line.split()==[b'Channel',b'Type',b'Formatter',b'Status',b'Configuration'] for line in raw.splitlines()):
+        raise RuntimeError('unrecognized logger status')
+    return [row for row in (line.split() for line in raw.splitlines())
             if row and row[0] in (MANAGED_LOGGER_PATH,MANAGED_LOGGER_PATH[:35])]
 
 def log_file(action):
@@ -133,6 +137,23 @@ def prepare_managed_logging():
         add_logger()
     set_module_debug(1)
     if not logging_ready(managed=True): raise RuntimeError('dedicated logger not ready')
+
+def recover_missing_logger(last_recovery):
+    """One bounded repair of an absent channel; never overwrite a changed channel."""
+    if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
+    if logger_matches(): raise RuntimeError('dedicated logger changed; refusing repair')
+    if last_recovery is not None and time.monotonic()-last_recovery<LOG_RECOVERY_COOLDOWN:
+        raise RuntimeError('repeated dedicated logger loss')
+    if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
+        raise RuntimeError('global debug changed; refusing repair')
+    if log_file('size')>=LOG_HARD_LIMIT:
+        raise RuntimeError('dedicated log hard limit reached; refusing repair')
+    transport.invalidate_feed()
+    add_logger()
+    set_module_debug(1)
+    if not logging_ready(managed=True): raise RuntimeError('logger recovery verification failed')
+    logging.warning('EchoLink dedicated logger restored; sessions spanning evidence gap are unverified')
+    return time.monotonic(),int(time.time())
 
 def maintain_managed_logging():
     if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
@@ -199,11 +220,20 @@ def run(stop, enabled=host_enabled, managed=False):
     if managed: prepare_managed_logging()
     if not (logging_ready(managed=True) if managed else logging_ready()): raise RuntimeError('required EchoLink driver logging not enabled')
     next_check=time.monotonic()
+    last_recovery=None
+    evidence_after=None
     while not stop() and enabled() and transport.authority_enabled():
-        if managed and time.monotonic()>=next_check:
-            maintain_managed_logging()
-            next_check=time.monotonic()+LOG_CHECK_SECONDS
-        previous=transport.publish_once(previous,managed=True) if managed else transport.publish_once(previous)
+        if managed:
+            # Check before every publication, not merely the slower size check.
+            if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
+            if not logging_ready(managed=True):
+                last_recovery,evidence_after=recover_missing_logger(last_recovery)
+                previous={}
+                next_check=time.monotonic()
+            if time.monotonic()>=next_check:
+                maintain_managed_logging()
+                next_check=time.monotonic()+LOG_CHECK_SECONDS
+        previous=transport.publish_once(previous,managed=True,evidence_after=evidence_after) if managed else transport.publish_once(previous)
         count+=1
         time.sleep(1)
     if managed and not stop() and enabled() and not transport.authority_enabled():

@@ -25,6 +25,14 @@ class Transport(unittest.TestCase):
         self.assertEqual(p['current'][self.node]['call'],'KE7WIL')
         reads=[c.args[1][-1] for c in execute.call_args_list if c.args[0]==m.ASL and c.args[1][0].endswith('python3')]
         self.assertEqual(reads,[m.MANAGED_LOG_NAME+'.1',m.MANAGED_LOG_NAME])
+    def test_recovery_boundary_rejects_old_session_and_accepts_fresh(self):
+        with patch.object(m,'_exec',side_effect=self.fake):
+            old=m.build_snapshot({},self.now,managed=True)
+            self.assertTrue(old['current'])
+            blocked=m.build_snapshot(old['sessions'],self.now,managed=True,evidence_after=self.t)
+            self.assertEqual(blocked['current'],{});self.assertEqual(blocked['sessions'],{})
+            fresh=m.build_snapshot({},self.now,managed=True,evidence_after=self.t-1)
+            self.assertEqual(fresh['current'][self.node]['call'],'KE7WIL')
     def test_wrong_node(self):
         with patch.object(m,'_exec') as call:
             with self.assertRaises(ValueError): m.collect_inputs('674982')

@@ -77,9 +77,17 @@ def collect_inputs(node, managed=False):
         raise ValueError('wrong node or invalid ASTAPI snapshot')
     return native.parse_channels(channels.decode('utf-8','replace')), events, snapshot
 
-def build_snapshot(previous, now=None, managed=False):
+def build_snapshot(previous, now=None, managed=False, evidence_after=None):
     active, events, snapshot = collect_inputs(NODE,managed=managed)
     now = time.time() if now is None else now
+    if evidence_after is not None:
+        if not managed or type(evidence_after) is not int: raise ValueError('invalid recovery boundary')
+        # Never reconstruct a session whose UID predates or shares the recovery
+        # second, even if an old event is still present in a rotated generation.
+        active={node:[uid for uid in uids if int(uid.split('.',1)[0])>evidence_after]
+                for node,uids in active.items() if len(uids)==1}
+        events=[event for event in events if event['time']>evidence_after]
+        previous={key:row for key,row in previous.items() if type(row.get('start')) is int and row['start']>evidence_after}
     current, sessions = native.reconcile(active, events, previous, now)
     row = snapshot['current'][NODE].get('current_talker')
     updated = snapshot.get('updated')
@@ -98,8 +106,8 @@ def publish_snapshot(snapshot):
     writer=Path(__file__).with_name('asr-echolink-docker-feed-writer.py').read_text()
     _exec(WEB,['/usr/bin/python3','-c',writer],4096,data=raw)
 
-def publish_once(previous, managed=False):
-    snapshot=build_snapshot(previous,managed=managed)
+def publish_once(previous, managed=False, evidence_after=None):
+    snapshot=build_snapshot(previous,managed=managed,evidence_after=evidence_after)
     publish_snapshot(snapshot)
     return snapshot['sessions']
 

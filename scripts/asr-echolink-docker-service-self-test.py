@@ -270,6 +270,26 @@ class Service(unittest.TestCase):
         with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logging_ready',return_value=False),patch.object(m,'ast_cli') as cli:
             with self.assertRaises(RuntimeError):m.maintain_managed_logging()
             cli.assert_not_called()
+    def test_recovery_only_absent_verified_channel(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[]),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m,'log_file',return_value=100),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'add_logger') as add,patch.object(m,'set_module_debug') as debug,patch.object(m,'logging_ready',return_value=True),patch.object(m.time,'time',return_value=123.9),patch.object(m.time,'monotonic',return_value=50):
+            self.assertEqual(m.recover_missing_logger(None),(50,123));clear.assert_called_once();add.assert_called_once();debug.assert_called_once_with(1)
+            with self.assertRaises(RuntimeError):m.recover_missing_logger(49)
+            add.assert_called_once()
+    def test_recovery_rejects_changed_channel_and_unsafe_file(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[b'conflict']),patch.object(m,'add_logger') as add:
+            with self.assertRaises(RuntimeError):m.recover_missing_logger(None)
+            add.assert_not_called()
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[]),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m,'log_file',side_effect=PermissionError),patch.object(m,'add_logger') as add:
+            with self.assertRaises(PermissionError):m.recover_missing_logger(None)
+            add.assert_not_called()
+    def test_recovery_refuses_unrecognized_cli(self):
+        with patch.object(m,'ast_cli',return_value=b'No such command'):
+            with self.assertRaises(RuntimeError):m.logger_matches()
+    def test_managed_loop_resets_previous_and_passes_boundary(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,True,False]),patch.object(m,'maintain_managed_logging'),patch.object(m,'recover_missing_logger',return_value=(42,123)) as recover,patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
+            states=iter([False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)
+            recover.assert_called_once_with(None)
+            self.assertEqual(publish.call_args_list[1].args,({},));self.assertEqual(publish.call_args_list[1].kwargs,{'managed':True,'evidence_after':123})
     def test_managed_boot_wait_checks_fresh_opted_in_pair(self):
         import json
         raw=json.dumps({'updated':100,'current':{'641890':{}}}).encode()
