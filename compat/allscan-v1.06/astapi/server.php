@@ -171,8 +171,7 @@ while(!empty($fp[$node])) {
         $echoConnectionFeed = asrEchoLinkSessionFeed();
         $echoConnectionNow = time();
         foreach($connectedNodes as &$echoConnection) {
-            $echoLabel = asrEchoLinkSessionConnectionLabel($echoConnection, $echoConnectionFeed, $node, $echoConnectionNow);
-            if($echoLabel !== '') $echoConnection['info'] = $echoLabel;
+            $echoConnection = asrEchoLinkSessionConnectionRow($echoConnection, $echoConnectionFeed, $node, $echoConnectionNow);
         }
         unset($echoConnection);
     }
@@ -197,6 +196,9 @@ while(!empty($fp[$node])) {
 		// Array key of remote_nodes is not node number to prevent javascript (for in) sorting
 		$current[$node]['remote_nodes'][$i]['node'] = $arr['node'] ?? '';
 		$current[$node]['remote_nodes'][$i]['info'] = $arr['info'] ?? '';
+        foreach(['source','network_node','callsign','identity_authority','identity_provenance'] as $identityField) {
+            if(array_key_exists($identityField, $arr)) $current[$node]['remote_nodes'][$i][$identityField] = $arr[$identityField];
+        }
 		$current[$node]['remote_nodes'][$i]['link'] = ucwords(strtolower($arr['link'] ?? ''));
 		$current[$node]['remote_nodes'][$i]['ip'] = $arr['ip'] ?? '';
 		$current[$node]['remote_nodes'][$i]['direction'] = $arr['direction'] ?? '';

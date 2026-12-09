@@ -144,6 +144,9 @@ function asrEchoLinkSessionConnectionLabel($row, $feed, $localNode, $now) {
     if($number === '') return '';
     $unknown = 'Unknown EchoLink [EchoLink ' . $number . ']';
     if(strcasecmp((string)($row['link'] ?? ''), 'Established') !== 0) return $unknown;
+    // The current feed proves incoming sessions only; outgoing peers need
+    // independent corroboration and must remain unknown until then.
+    if(strtoupper(trim((string)($row['direction'] ?? ''))) !== 'IN') return $unknown;
     $elapsed = $row['elapsed'] ?? null;
     if(!is_string($elapsed) || !preg_match('/^([0-9]{1,6}):([0-5][0-9]):([0-5][0-9])$/D', $elapsed, $m)) return $unknown;
     $age = (int)$m[1]*3600 + (int)$m[2]*60 + (int)$m[3];
@@ -152,6 +155,22 @@ function asrEchoLinkSessionConnectionLabel($row, $feed, $localNode, $now) {
         || abs(($now - $age) - $entry['start']) > 4) return $unknown;
     $call = asrEchoLinkSessionCall($feed, $localNode, ['node'=>$node,'started_epoch'=>$now], true, $now);
     return $call !== '' ? $call . ' [EchoLink ' . $number . ']' : $unknown;
+}
+
+// Explicit row-level authority lets consumers distinguish verified identity
+// from authoritative Unknown, without interpreting the display string.
+function asrEchoLinkSessionConnectionRow($row, $feed, $localNode, $now) {
+    $label = asrEchoLinkSessionConnectionLabel($row, $feed, $localNode, $now);
+    if($label === '') return $row;
+    $number = asrEchoLinkNodeNumber($row['node']);
+    $unknown = 'Unknown EchoLink [EchoLink ' . $number . ']';
+    $row['info'] = $label;
+    $row['source'] = 'EchoLink';
+    $row['network_node'] = $number;
+    $row['callsign'] = $label === $unknown ? '' : substr($label, 0, strpos($label, ' [EchoLink '));
+    $row['identity_authority'] = 'asr_echolink_session_v1';
+    $row['identity_provenance'] = $row['callsign'] !== '' ? 'asr_echolink_session' : 'echolink_transport';
+    return $row;
 }
 
 function asrEchoLinkSessionTalker($row, $feed, $localNode, $current, $now) {

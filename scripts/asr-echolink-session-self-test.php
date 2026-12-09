@@ -49,7 +49,7 @@ echo "Opt-in ASTAPI session state and trust metadata fixtures PASS\n";
 
 // Active connection identity must match a current verified channel, not a
 // directory or a recent TX with the same transport ID.
-$conn=['node'=>$n,'link'=>'Established','elapsed'=>'00:00:05','info'=>'N0DIR'];
+$conn=['node'=>$n,'link'=>'Established','elapsed'=>'00:00:05','info'=>'N0DIR','direction'=>'IN'];
 $unknown='Unknown EchoLink [EchoLink 939269]';
 checkSession(asrEchoLinkSessionConnectionLabel($conn,$feed,'674982',$now)==='N0REAL [EchoLink 939269]','verified connection label lost');
 foreach([[],array_replace($feed,['generated'=>$now-5]),array_replace($feed,['node'=>'123456']),array_replace($feed,['current'=>[]]),array_replace($feed,['current'=>[$n=>array_replace($entry,['call'=>'OUTBOUND'])]])] as $bad)
@@ -58,3 +58,14 @@ foreach([['elapsed'=>'00:00:00'],['elapsed'=>'01:00:05'],['elapsed'=>'Never'],['
     checkSession(asrEchoLinkSessionConnectionLabel(array_replace($conn,$bad),$feed,'674982',$now)===$unknown,'reused or unestablished connection attributed');
 checkSession(asrEchoLinkSessionConnectionLabel(['node'=>'63916'],$feed,'674982',$now)==='','non-EchoLink connection changed');
 echo "EchoLink connection projection fixtures PASS\n";
+
+$verified=asrEchoLinkSessionConnectionRow($conn,$feed,'674982',$now);
+checkSession($verified['callsign']==='N0REAL' && $verified['source']==='EchoLink' && $verified['network_node']==='939269' && $verified['identity_authority']==='asr_echolink_session_v1' && $verified['identity_provenance']==='asr_echolink_session','verified connection metadata missing');
+foreach([['direction'=>'OUT'],['direction'=>''],['direction'=>'RELAY'],['elapsed'=>'00:00:00'],['link'=>'Connecting']] as $bad) {
+    $v=asrEchoLinkSessionConnectionRow(array_replace($conn,$bad),$feed,'674982',$now);
+    checkSession($v['info']===$unknown && $v['callsign']==='' && $v['identity_authority']==='asr_echolink_session_v1' && $v['identity_provenance']==='echolink_transport','unproven peer or recycled connection accepted');
+}
+$stale=asrEchoLinkSessionConnectionRow($conn,array_replace($feed,['generated'=>$now-5]),'674982',$now);
+checkSession($stale['callsign']==='' && $stale['identity_authority']==='asr_echolink_session_v1','stale identity authority lost');
+checkSession(asrEchoLinkSessionConnectionRow($allstar,$feed,'674982',$now)===$allstar,'non-EchoLink metadata changed');
+echo "EchoLink connection authority, direction and fail-closed fixtures PASS\n";
