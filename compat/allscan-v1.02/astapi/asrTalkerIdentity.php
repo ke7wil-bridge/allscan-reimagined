@@ -176,6 +176,23 @@ function asrEnrichAllStarTalker($row, $astdb) {
 		$row['identity_provenance'] = $label !== '' ? 'echolink_label' : 'echolink_transport';
 		return $row;
 	}
+	// Standard timing rows are already tied to an observed incoming digital
+	// origin. During restart or directory refresh, ASTDB describes the
+	// transport, not that historical station. Pending rows must retain the
+	// identity needed for later exact completion matching as well.
+	$standardTiming = $row['timing_provenance'] ?? '';
+	$start = $row['started_epoch'] ?? null;
+	$end = $row['event_epoch'] ?? null;
+	$duration = $row['duration'] ?? null;
+	if(in_array($standardTiming, ['asr_standard_bridge_pending','asr_standard_bridge_final'], true)
+		&& ($row['identity_provenance'] ?? '') === 'bridge_runtime'
+		&& in_array($row['source'] ?? '', ['YSF','P25','NXDN'], true)
+		&& preg_match('/^[0-9]{3,10}$/D', $node)
+		&& is_string($row['info'] ?? null)
+		&& preg_match('/^[A-Z0-9][A-Z0-9 \/-]{0,19}$/D', asrBridgeIdentityText($row['info']))
+		&& is_int($start) && $start > 0 && is_int($end) && $end >= $start
+		&& (is_int($duration) || is_float($duration)) && is_finite((float)$duration) && $duration >= 0
+		&& ($standardTiming === 'asr_standard_bridge_pending' || ($duration <= 300 && abs($duration-($end-$start)) <= 2))) return $row;
 	// Never re-label a completed, corroborated digital origin as its AllStar transport.
 	if(asrM17FinalExternalRow($row) || (($row['identity_authority'] ?? '') === 'asr_m17_ingress_v1'
 		&& ($row['source'] ?? '') === 'M17' && ($row['callsign'] ?? '') === ($row['info'] ?? '')

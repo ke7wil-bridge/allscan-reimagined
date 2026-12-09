@@ -385,6 +385,28 @@ foreach(['YSF','P25','NXDN'] as $protocol) {
             && $final['history'][0]['event_epoch']===$end && $final['history'][0]['started_epoch']===$start
             && $final['history'][0]['timing_provenance']==='asr_standard_bridge_final','recorded exact timing not preserved');
         check(asrM17VisibleHistory($final['history'])===$final['history'],'final history hidden');
+        // The actual restart path enriches the loaded rows from ASTDB first,
+        // then from bridge evidence, which may have expired during downtime.
+        $transportDb=['1002'=>['1002','YSF REF 64189 / US-KE7WIL BRIDGE','Bridge','Phoenix, Arizona']];
+        $bridgeRoster=['nodes'=>['1002'=>['mode'=>$protocol,'title'=>$protocol.' Bridge']],'transmissions'=>[]];
+        $stored=json_decode(json_encode($final['history']),true);
+        $restored=asrEnrichAllStarTalkers($stored,$transportDb);
+        check($restored===$stored,'restart directory overwrote confirmed Standard origin');
+        foreach([['identity_provenance'=>'asl_node_database'],['source'=>'AllStar'],['info'=>'OUTBOUND'],['duration'=>-1],['event_epoch'=>$start-1],['duration'=>301],['duration'=>'10']] as $invalid) {
+            $badRow=array_replace($stored[0],$invalid);
+            check(asrEnrichAllStarTalker($badRow,$transportDb)['info']===$transportDb['1002'][1],'invalid Standard provenance bypassed directory resolution');
+        }
+
+        $visible=asrEnrichBridgeTalkers($restored,[],$astdb,$bridgeRoster);
+        check($visible[0]['info']==='KE7WIL' && $visible[0]['started_epoch']===$start && $visible[0]['event_epoch']===$end && $visible[0]['duration']===$duration,'restart lost exact Standard origin or timing');
+        $pendingStored=json_decode(json_encode($pending['history']),true);
+        $pendingRestored=asrEnrichAllStarTalkers($pendingStored,$transportDb);
+        check($pendingRestored===$pendingStored,'restart directory overwrote pending Standard origin');
+        $pendingRestored=asrEnrichBridgeTalkers($pendingRestored,[],$astdb,$bridgeRoster);
+        check(count(asrStandardTimingHistoryState(['current'=>null,'history'=>$pendingRestored,'history_changed'=>false],$cfg,$finished,$when)['standard_finalized'])===1,'restart pending origin cannot finalize');
+        $ordinary=['node'=>'1002','source'=>'AllStar','info'=>'OLD','started_epoch'=>$start];
+        check(asrEnrichAllStarTalker($ordinary,$transportDb)['info']===$transportDb['1002'][1],'ordinary AllStar directory resolution regressed');
+
         $replay=asrStandardTimingHistoryState(['current'=>null,'history'=>$final['history'],'history_changed'=>false],$cfg,$finished,$when);
         check(!$replay['history_changed'] && $replay['standard_finalized']===[],'completion duplicated');
         check(asrStandardTimingCurrent($raw,null,$cfg,$feed,$at,$final['history'])===$raw,'already observed start reused');
