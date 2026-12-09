@@ -166,6 +166,15 @@ while(!empty($fp[$node])) {
 		exit();
 	}
 	$connectedNodes = $nodeResult['nodes'];
+    if(asrEchoLinkSessionAuthorityEnabled()) {
+        $echoConnectionFeed = asrEchoLinkSessionFeed();
+        $echoConnectionNow = time();
+        foreach($connectedNodes as &$echoConnection) {
+            $echoLabel = asrEchoLinkSessionConnectionLabel($echoConnection, $echoConnectionFeed, $node, $echoConnectionNow);
+            if($echoLabel !== '') $echoConnection['info'] = $echoLabel;
+        }
+        unset($echoConnection);
+    }
 	$sortedConnectedNodes = sortNodes($connectedNodes);
 	$info = getAstInfo($fp[$node], $node);
 	// Build array of time values
@@ -680,6 +689,10 @@ function sortNodes($nodes) {
 
 function asrGetAstInfo($fp, $node) {
 	global $asrEchoLinkOfficialCache;
+    // When session authority is armed, never fall back to a directory guess.
+    $echoNumber = asrEchoLinkNodeNumber($node);
+    if($echoNumber !== '' && asrEchoLinkSessionAuthorityEnabled())
+        return 'Unknown EchoLink [EchoLink ' . $echoNumber . ']';
 	// chan_echolink's node-table command can block its AMI worker indefinitely.
 	$label = asrEchoLinkOfficialLabelCached($asrEchoLinkOfficialCache, $node);
 	if($label !== '') return $label;

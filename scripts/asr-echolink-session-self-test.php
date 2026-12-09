@@ -46,3 +46,15 @@ checkSession(asrEnrichAllStarTalker($state['history'][0],[])===$state['history']
 $state=asrEchoLinkSessionState($ended,[],'674982',$now+5);
 checkSession($state['history'][0]['info']==='Unknown EchoLink','unconfirmed history retained identity');
 echo "Opt-in ASTAPI session state and trust metadata fixtures PASS\n";
+
+// Active connection identity must match a current verified channel, not a
+// directory or a recent TX with the same transport ID.
+$conn=['node'=>$n,'link'=>'Established','elapsed'=>'00:00:05','info'=>'N0DIR'];
+$unknown='Unknown EchoLink [EchoLink 939269]';
+checkSession(asrEchoLinkSessionConnectionLabel($conn,$feed,'674982',$now)==='N0REAL [EchoLink 939269]','verified connection label lost');
+foreach([[],array_replace($feed,['generated'=>$now-5]),array_replace($feed,['node'=>'123456']),array_replace($feed,['current'=>[]]),array_replace($feed,['current'=>[$n=>array_replace($entry,['call'=>'OUTBOUND'])]])] as $bad)
+    checkSession(asrEchoLinkSessionConnectionLabel($conn,$bad,'674982',$now)===$unknown,'unverified connection label accepted');
+foreach([['elapsed'=>'00:00:00'],['elapsed'=>'01:00:05'],['elapsed'=>'Never'],['link'=>'Connecting']] as $bad)
+    checkSession(asrEchoLinkSessionConnectionLabel(array_replace($conn,$bad),$feed,'674982',$now)===$unknown,'reused or unestablished connection attributed');
+checkSession(asrEchoLinkSessionConnectionLabel(['node'=>'63916'],$feed,'674982',$now)==='','non-EchoLink connection changed');
+echo "EchoLink connection projection fixtures PASS\n";
