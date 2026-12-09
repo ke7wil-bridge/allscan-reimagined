@@ -164,12 +164,14 @@ def maintain_managed_logging():
     if any(line.lower().startswith(b'echolink/') for line in channels.splitlines()):
         if size>=LOG_HARD_LIMIT: raise RuntimeError('dedicated log hard limit reached during active session')
         return
-    # Rotate only our own file, preserving one bounded previous generation.
-    # A caller arriving in this brief gap remains Unknown if evidence is missing.
+    # Invalidate before the logging gap: a reused transport number must not
+    # borrow evidence from the previous generation.
+    transport.invalidate_feed()
     ast_cli('logger remove channel '+LOG_NAME)
     if logger_matches(): raise RuntimeError('dedicated logger did not close')
     log_file('rotate')
     add_logger()
+    return int(time.time())
 
 def cleanup_managed_logging():
     if not managed_logging_enabled(): return
@@ -217,11 +219,15 @@ def run(stop, enabled=host_enabled, managed=False):
     if not transport.authority_enabled():
         if managed: raise RuntimeError('consumer authority not enabled')
         return count
-    if managed: prepare_managed_logging()
+    evidence_after=None
+    if managed:
+        # A process restart is an evidence gap even if the logger survived.
+        transport.invalidate_feed()
+        prepare_managed_logging()
+        evidence_after=int(time.time())
     if not (logging_ready(managed=True) if managed else logging_ready()): raise RuntimeError('required EchoLink driver logging not enabled')
     next_check=time.monotonic()
     last_recovery=None
-    evidence_after=None
     while not stop() and enabled() and transport.authority_enabled():
         if managed:
             # Check before every publication, not merely the slower size check.
@@ -231,7 +237,10 @@ def run(stop, enabled=host_enabled, managed=False):
                 previous={}
                 next_check=time.monotonic()
             if time.monotonic()>=next_check:
-                maintain_managed_logging()
+                rotation_boundary=maintain_managed_logging()
+                if rotation_boundary is not None:
+                    evidence_after=rotation_boundary
+                    previous={}
                 next_check=time.monotonic()+LOG_CHECK_SECONDS
         previous=transport.publish_once(previous,managed=True,evidence_after=evidence_after) if managed else transport.publish_once(previous)
         count+=1
