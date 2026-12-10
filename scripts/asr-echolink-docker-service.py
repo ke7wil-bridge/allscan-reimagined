@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 HOST_FLAG=Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled')
+MANAGED_LOGGING=HOST_FLAG.with_name('echolink-docker-service-641890-manage-logging')
 ALERT_RECIPIENT=HOST_FLAG.with_name('echolink-docker-service-641890-alert-recipient')
 LEGACY_INVENTORY=HOST_FLAG.with_name('echolink-docker-service-641890-legacy.json')
 SERVICE_UNIT='allscan-reimagined-echolink-docker-641890.service'
@@ -45,16 +46,142 @@ for f in /proc/1/fd/*; do
 done
 exit 1'''
 
-def logging_ready():
+MANAGED_LOGGER_PATH=('/var/log/asterisk/'+transport.MANAGED_LOG_NAME).encode()
+
+def logging_ready(managed=False):
+    path=MANAGED_LOGGER_PATH if managed else LOGGER_PATH
     raw=transport._exec(transport.ASL,['/usr/sbin/asterisk','-rx','logger show channels'],65536)
     rows=[line.split() for line in raw.splitlines()]
-    matches=[row for row in rows if row and row[0] in (LOGGER_PATH,LOGGER_PATH[:35])]
+    matches=[row for row in rows if row and row[0] in (path,path[:35])]
     if len(matches)!=1 or len(matches[0])<6 or matches[0][1]!=b'File' or b'Enabled' not in matches[0] or b'DEBUG' not in matches[0]:
         return False
     try:
-        return transport._exec(transport.ASL,['/bin/sh','-ec',LOGGER_PROBE],4096)==b'EXACT_OPEN_LOG\n'
+        return transport._exec(transport.ASL,['/bin/sh','-ec',LOGGER_PROBE.replace(LOGGER_PATH.decode(),path.decode())],4096)==b'EXACT_OPEN_LOG\n'
     except (OSError,ValueError,transport.subprocess.SubprocessError):
         return False
+
+# A separate trusted opt-in delegates only the dedicated dynamic logger and
+# chan_echolink debug setting. Never enable global debug, edit Asterisk config,
+# rotate other logs, or start/recreate any container.
+LOG_NAME=transport.MANAGED_LOG_NAME
+LOG_SOFT_LIMIT=1048576
+LOG_HARD_LIMIT=2097152
+LOG_CHECK_SECONDS=10
+LOG_RECOVERY_COOLDOWN=60
+LOG_FILE_HELPER=r"""
+import os,stat,sys
+name='asr-echolink-session-641890'
+action=sys.argv[1]
+if action not in ('prepare','size','rotate'): raise ValueError('invalid action')
+d=os.open('/var/log/asterisk',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+def verify(n):
+    st=os.stat(n,dir_fd=d,follow_symlinks=False)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or stat.S_IMODE(st.st_mode)!=0o640 or st.st_nlink!=1:
+        raise PermissionError('untrusted dedicated log')
+    return st
+try:
+    if os.fstat(d).st_mode&0o022: raise PermissionError('writable log directory')
+    if action=='rotate':
+        verify(name)
+        try: verify(name+'.1')
+        except FileNotFoundError: pass
+        os.replace(name,name+'.1',src_dir_fd=d,dst_dir_fd=d)
+    if action in ('prepare','rotate'):
+        try: verify(name)
+        except FileNotFoundError:
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o640,dir_fd=d)
+            try: os.fchmod(fd,0o640);os.fsync(fd)
+            finally: os.close(fd)
+        os.fsync(d)
+    try: verify(name+'.1')
+    except FileNotFoundError: pass
+    print(verify(name).st_size)
+finally: os.close(d)
+"""
+
+def managed_logging_enabled():
+    return transport.native.trusted_flag(MANAGED_LOGGING)
+
+def ast_cli(command):
+    return transport._exec(transport.ASL,['/usr/sbin/asterisk','-rx',command],65536)
+
+def logger_matches():
+    raw=ast_cli('logger show channels')
+    if not any(line.split()==[b'Channel',b'Type',b'Formatter',b'Status',b'Configuration'] for line in raw.splitlines()):
+        raise RuntimeError('unrecognized logger status')
+    return [row for row in (line.split() for line in raw.splitlines())
+            if row and row[0] in (MANAGED_LOGGER_PATH,MANAGED_LOGGER_PATH[:35])]
+
+def log_file(action):
+    raw=transport._exec(transport.ASL,['/usr/bin/python3','-I','-B','-c',LOG_FILE_HELPER,action],128)
+    return int(raw.strip())
+
+def set_module_debug(level):
+    if level not in (0,1): raise ValueError('invalid debug level')
+    result=ast_cli(f'core set debug {level} chan_echolink.c')
+    if re.search(rb'no such|usage:|not found|failed|error',result,re.I):
+        raise RuntimeError('EchoLink module debug command rejected')
+
+def add_logger():
+    if logger_matches(): raise RuntimeError('dedicated logger already exists')
+    log_file('prepare')
+    ast_cli('logger add channel '+LOG_NAME+' debug')
+    if not logging_ready(managed=True): raise RuntimeError('dedicated logger could not be verified')
+
+def prepare_managed_logging():
+    if not managed_logging_enabled(): raise PermissionError('managed logging not authorized')
+    if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
+        raise RuntimeError('global debug is not zero; refusing to change logging')
+    if not logging_ready(managed=True):
+        if logger_matches(): raise RuntimeError('unexpected logger configuration')
+        add_logger()
+    set_module_debug(1)
+    if not logging_ready(managed=True): raise RuntimeError('dedicated logger not ready')
+
+def recover_missing_logger(last_recovery):
+    """One bounded repair of an absent channel; never overwrite a changed channel."""
+    if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
+    if logger_matches(): raise RuntimeError('dedicated logger changed; refusing repair')
+    if last_recovery is not None and time.monotonic()-last_recovery<LOG_RECOVERY_COOLDOWN:
+        raise RuntimeError('repeated dedicated logger loss')
+    if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
+        raise RuntimeError('global debug changed; refusing repair')
+    if log_file('size')>=LOG_HARD_LIMIT:
+        raise RuntimeError('dedicated log hard limit reached; refusing repair')
+    transport.invalidate_feed()
+    add_logger()
+    set_module_debug(1)
+    if not logging_ready(managed=True): raise RuntimeError('logger recovery verification failed')
+    logging.warning('EchoLink dedicated logger restored; sessions spanning evidence gap are unverified')
+    return time.monotonic(),int(time.time())
+
+def maintain_managed_logging():
+    if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
+    if not logging_ready(managed=True): raise RuntimeError('dedicated logger lost or changed')
+    size=log_file('size')
+    if size<LOG_SOFT_LIMIT: return
+    channels=ast_cli('core show channels concise')
+    if any(line.lower().startswith(b'echolink/') for line in channels.splitlines()):
+        if size>=LOG_HARD_LIMIT: raise RuntimeError('dedicated log hard limit reached during active session')
+        return
+    # Invalidate before the logging gap: a reused transport number must not
+    # borrow evidence from the previous generation.
+    transport.invalidate_feed()
+    ast_cli('logger remove channel '+LOG_NAME)
+    if logger_matches(): raise RuntimeError('dedicated logger did not close')
+    log_file('rotate')
+    add_logger()
+    return int(time.time())
+
+def cleanup_managed_logging():
+    if not managed_logging_enabled(): return
+    if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
+        raise RuntimeError('global debug changed; administrator review required')
+    if logger_matches():
+        if not logging_ready(managed=True): raise RuntimeError('unexpected logger; administrator review required')
+        ast_cli('logger remove channel '+LOG_NAME)
+        if logger_matches(): raise RuntimeError('dedicated logger did not close')
+    set_module_debug(0)
 
 def await_existing_pair(stop, enabled=host_enabled, seconds=30):
     """Bounded startup grace for Docker restart; never touch container lifecycle."""
@@ -69,15 +196,62 @@ def await_existing_pair(stop, enabled=host_enabled, seconds=30):
         time.sleep(1)
     return False
 
-def run(stop, enabled=host_enabled):
+def await_managed_ready(stop, enabled=host_enabled, seconds=60):
+    """Wait only for the existing containers, CLI and opted-in fresh ASTAPI."""
+    deadline=time.monotonic()+seconds
+    while not stop() and enabled():
+        try:
+            if transport.containers_ready() and transport.authority_enabled():
+                snapshot=json.loads(transport._exec(transport.WEB,['/usr/bin/head','-c',str(transport.LIMIT+1),'/run/allscan-reimagined/astapi-641890.json'],transport.LIMIT))
+                stamp=snapshot.get('updated')
+                if (type(stamp) in (int,float) and 0<=time.time()-stamp<=5
+                    and isinstance(snapshot.get('current',{}).get('641890'),dict)
+                    and re.search(rb'Debug level:\s+[0-9]+\b',ast_cli('core show settings'))): return True
+        except (OSError,ValueError,TypeError,AttributeError,transport.subprocess.SubprocessError): pass
+        if time.monotonic()>=deadline: raise RuntimeError('existing opted-in EchoLink pair not ready')
+        time.sleep(1)
+    return False
+
+def run(stop, enabled=host_enabled, managed=False):
     previous={}
     count=0
-    if stop() or not enabled() or not transport.authority_enabled(): return count
-    if not logging_ready(): raise RuntimeError('required EchoLink driver logging not enabled')
+    if stop() or not enabled(): return count
+    if not transport.authority_enabled():
+        if managed: raise RuntimeError('consumer authority not enabled')
+        return count
+    evidence_after=None
+    if managed:
+        # A process restart is an evidence gap even if the logger survived.
+        transport.invalidate_feed()
+        prepare_managed_logging()
+        evidence_after=int(time.time())
+    if not (logging_ready(managed=True) if managed else logging_ready()): raise RuntimeError('required EchoLink driver logging not enabled')
+    next_check=time.monotonic()
+    last_recovery=None
     while not stop() and enabled() and transport.authority_enabled():
-        previous=transport.publish_once(previous)
+        if managed:
+            # Check before every publication, not merely the slower size check.
+            if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
+            if not logging_ready(managed=True):
+                # systemd signals the entire service cgroup. If an in-flight
+                # Docker logger probe is interrupted during a normal stop, it
+                # can report false even though the logger is unchanged. Honor
+                # the stop before attempting fail-closed logger recovery.
+                if stop(): break
+                last_recovery,evidence_after=recover_missing_logger(last_recovery)
+                previous={}
+                next_check=time.monotonic()
+            if time.monotonic()>=next_check:
+                rotation_boundary=maintain_managed_logging()
+                if rotation_boundary is not None:
+                    evidence_after=rotation_boundary
+                    previous={}
+                next_check=time.monotonic()+LOG_CHECK_SECONDS
+        previous=transport.publish_once(previous,managed=True,evidence_after=evidence_after) if managed else transport.publish_once(previous)
         count+=1
         time.sleep(1)
+    if managed and not stop() and enabled() and not transport.authority_enabled():
+        raise RuntimeError('consumer authority disappeared')
     return count
 
 def remove_activation_marker(flag, owner=0):
@@ -219,7 +393,8 @@ def cleanup_failed_service():
         try:
             disarm_on_failure(RuntimeError('systemd service failure'))
         finally:
-            transport.invalidate_feed()
+            try: transport.invalidate_feed()
+            finally: cleanup_managed_logging()
     finally:
         os.close(fd)
 
@@ -236,7 +411,15 @@ def main():
         signal.signal(signal.SIGINT,shutdown)
         try:
             verify_legacy_handoff()
-            if await_existing_pair(lambda:stopped):
+            if os.path.lexists(MANAGED_LOGGING) and not managed_logging_enabled():
+                raise PermissionError('invalid managed logging opt-in marker')
+            if managed_logging_enabled():
+                if await_managed_ready(lambda:stopped):
+                    try: run(lambda:stopped,managed=True)
+                    finally:
+                        try: transport.invalidate_feed()
+                        finally: cleanup_managed_logging()
+            elif await_existing_pair(lambda:stopped):
                 if not transport.authority_enabled():
                     raise RuntimeError('consumer authority not enabled')
                 run(lambda:stopped)
