@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Opt-in, isolated Docker smoke test for late host broker startup.
 
-Uses the actual layered entrypoint with either a local release image and
-current reapply script or the unmodified reapply script from a packaged image.
+Uses either a locally built image for this checkout's version with this
+checkout's entrypoint, reapply and helper scripts mounted over it, or the
+unmodified scripts of an exact packaged release image (--packaged-image).
 No external networking, real host sockets or bridge state.
 The socket peer is a read-only protocol fixture, not a privileged broker.
 """
@@ -12,6 +13,7 @@ import json
 import argparse
 import secrets
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -20,7 +22,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = "allscan-reimagined:1.0.0-beta.8.7.1"
+# An older image with only a newer reapply script is not an upgrade path (the
+# updater always builds the whole new image), so the default pairs this
+# checkout's scripts with an image of the same version.
+BASE = os.environ.get("ASR_QA_IMAGE", "allscan-reimagined:" + json.loads((ROOT / "package.json").read_text())["version"])
 RUNTIME = ("bridge-control", "ysf-bridge-control", "p25-bridge-control",
            "nxdn-bridge-control", "m17", "host")
 
@@ -75,6 +80,13 @@ def main():
             script.write_bytes((ROOT / "docker/layered-reapply.sh").read_bytes())
             script.chmod(0o755)
             args += ["-v", f"{script}:/usr/local/sbin/allscan-reimagined-docker-reapply:ro"]
+            entry = root / "layered-entrypoint.sh"
+            entry.write_bytes((ROOT / "docker/layered-entrypoint.sh").read_bytes())
+            entry.chmod(0o755)
+            scripts = root / "scripts"
+            shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+            args += ["-v", f"{entry}:/usr/local/bin/layered-entrypoint.sh:ro",
+                     "-v", f"{scripts}:/opt/asr-source/scripts:ro"]
         else:
             print(f"Testing packaged image {image} without a reapply override", flush=True)
         for mode in RUNTIME:
