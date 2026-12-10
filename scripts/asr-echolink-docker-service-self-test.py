@@ -287,10 +287,14 @@ class Service(unittest.TestCase):
             with self.assertRaises(RuntimeError):m.logger_matches()
     def test_managed_loop_resets_previous_and_passes_boundary(self):
         with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,True,False]),patch.object(m,'maintain_managed_logging',return_value=None),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'recover_missing_logger',return_value=(42,123)) as recover,patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
-            states=iter([False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)
+            states=iter([False,False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)
             clear.assert_called_once();recover.assert_called_once_with(None)
             self.assertEqual(publish.call_args_list[0].kwargs,{'managed':True,'evidence_after':100})
             self.assertEqual(publish.call_args_list[1].args,({},));self.assertEqual(publish.call_args_list[1].kwargs,{'managed':True,'evidence_after':123})
+    def test_managed_loop_honors_stop_after_interrupted_logger_probe(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,False]),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'recover_missing_logger') as recover,patch.object(m.transport,'publish_once') as publish:
+            states=iter([False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),0)
+            clear.assert_called_once();recover.assert_not_called();publish.assert_not_called()
     def test_managed_rotation_resets_sessions_and_advances_boundary(self):
         with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',return_value=True),patch.object(m,'maintain_managed_logging',side_effect=[None,150]),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m.time,'monotonic',side_effect=[0,0,0,20,20]),patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
             states=iter([False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)

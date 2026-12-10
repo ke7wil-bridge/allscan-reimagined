@@ -233,6 +233,11 @@ def run(stop, enabled=host_enabled, managed=False):
             # Check before every publication, not merely the slower size check.
             if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
             if not logging_ready(managed=True):
+                # systemd signals the entire service cgroup. If an in-flight
+                # Docker logger probe is interrupted during a normal stop, it
+                # can report false even though the logger is unchanged. Honor
+                # the stop before attempting fail-closed logger recovery.
+                if stop(): break
                 last_recovery,evidence_after=recover_missing_logger(last_recovery)
                 previous={}
                 next_check=time.monotonic()
