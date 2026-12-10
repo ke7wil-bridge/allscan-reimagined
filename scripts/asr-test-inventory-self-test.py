@@ -3,14 +3,16 @@
 
 A test that nothing runs protects nothing: by December 2026, 30 of 193 test
 files had silently fallen out of the release gate. Starting from
-build-release.sh and the GitHub workflows, follow every script they
-(transitively) reference. Each test file must be reached, or be reached from
+build-release.sh and the release-gate workflow, follow recognized executable
+invocations and chained tests. This is a static wiring check, not runtime coverage. Each test file must be reached, or be reached from
 a script listed in docs/qualification/manual-tests.txt with the reason it
 cannot run in CI (for example, it needs real Docker).
 """
 from __future__ import annotations
 
+import ast
 import re
+import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +34,83 @@ def script_index() -> dict[str, list[Path]]:
     return index
 
 
+def command_references(path: Path, text: str) -> set[str]:
+    """Recognize test invocations, not comments, messages or source fixtures.
+
+    The gate uses direct interpreter calls and literal shell for-lists. Follow
+    those forms only; unsupported invocation forms fail closed as orphaned.
+    """
+    if path.suffix in {".mjs", ".js"}:
+        # These runners chain other tests via executable dynamic imports.
+        text = re.sub(r"/\*[\s\S]*?\*/", "", text)
+        return set(re.findall(r"""(?m)^\s*(?:if\s*\([^\n]*\)\s*)?await import\(['"]\./([^'"]+)['"]\)""", text))
+    if path.suffix == ".py":
+        # Follow subprocess calls, not arbitrary strings in assertions or comments.
+        tree = ast.parse(text)
+        references = set()
+        def subprocess_call(node):
+            return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"
+                    and node.func.attr in {"run", "check_call", "check_output", "Popen"} and node.args)
+        for node in ast.walk(tree):
+            if subprocess_call(node):
+                for part in ast.walk(node.args[0]):
+                    if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                        references.update(REFERENCE.findall(part.value))
+            if (isinstance(node, ast.For) and isinstance(node.target, ast.Name)
+                    and isinstance(node.iter, (ast.List, ast.Tuple))):
+                if any(subprocess_call(call) and any(isinstance(part, ast.Name) and part.id == node.target.id
+                       for part in ast.walk(call.args[0])) for statement in node.body for call in ast.walk(statement)):
+                    for part in node.iter.elts:
+                        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                            references.update(REFERENCE.findall(part.value))
+        return references
+    if path.suffix not in {".sh", ".yml", ".yaml"}:
+        return set()
+    references = set()
+    for line in text.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if line.startswith("- run:"):
+            line = line[len("- run:"):].strip()
+        elif line.startswith("run:"):
+            line = line[len("run:"):].strip()
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if not tokens:
+            continue
+        # Literal loop lists are recognized only when the loop body invokes
+        # the same variable as the interpreter's script argument.
+        if tokens[:1] == ["for"] and len(tokens) >= 4 and tokens[2] == "in":
+            variable = re.escape(tokens[1])
+            body = re.search(
+                r"(?m)^\s*for " + variable + r" in [\s\S]*?^\s*do\s*\n([\s\S]*?)^\s*done\b",
+                text,
+            )
+            if body and re.search(
+                r'(?m)^\s*(?:python3?|node|php|sh|bash)\s+["\']?[^\s"\']*\$' + variable + r'["\']?(?:\s|$)',
+                body.group(1),
+            ):
+                references.update(name for token in tokens[3:] for name in REFERENCE.findall(token))
+            continue
+        if tokens[0] == "run" and path.name == "asr-css-qualification.sh":
+            tokens = tokens[2:]
+        if tokens and tokens[0] in {"python", "python3", "node", "php", "sh", "bash"}:
+            args = iter(tokens[1:])
+            for arg in args:
+                if arg == "-d" and tokens[0] == "php":
+                    next(args, None)
+                    continue
+                if arg.startswith("-"):
+                    continue
+                references.update(REFERENCE.findall(arg))
+                break
+        elif tokens and tokens[0].startswith("./"):
+            references.update(REFERENCE.findall(tokens[0]))
+    return references
+
+
 def reached_from(index: dict[str, list[Path]], roots: list[Path]) -> set[Path]:
     seen: set[Path] = set(roots)
     queue = list(roots)
@@ -41,7 +120,7 @@ def reached_from(index: dict[str, list[Path]], roots: list[Path]) -> set[Path]:
             text = current.read_text(errors="replace")
         except OSError:
             continue
-        for name in set(REFERENCE.findall(text)):
+        for name in command_references(current, text):
             for target in index.get(name, []):
                 if target not in seen:
                     seen.add(target)
@@ -60,14 +139,37 @@ def manual_list() -> dict[str, str]:
         name, _, reason = line.partition(" ")
         if not reason.strip():
             raise SystemExit(f"{MANUAL.relative_to(ROOT)}:{number}: give a reason after the file name")
+        if name in entries:
+            raise SystemExit(f"{MANUAL.relative_to(ROOT)}:{number}: duplicate entry {name}")
         entries[name] = reason
     return entries
 
 
+def verify_recognizer() -> None:
+    name = "example-self-test.py"
+    script = Path("fixture.sh")
+    assert command_references(script, f"python3 scripts/{name} # comment") == {name}
+    for non_call in (
+        f"# python3 scripts/{name}",
+        f"echo 'python3 scripts/{name}'",
+        f"install -m 755 scripts/{name} /tmp/{name}",
+        f"python3 other.py # scripts/{name}",
+        f"for test in {name}\ndo\n  # python3 scripts/$test\n  echo \"$test\"\ndone",
+    ):
+        assert name not in command_references(script, non_call), non_call
+    assert command_references(script, f"for test in {name}\ndo\n  python3 scripts/$test\ndone") == {name}
+    assert name not in command_references(Path("fixture.py"), f"# subprocess.run(['python3', '{name}'])")
+    assert name not in command_references(Path("fixture.py"), f"message = '{name}'")
+    js = Path("fixture.mjs")
+    assert command_references(js, "await import('./example-self-test.mjs')") == {"example-self-test.mjs"}
+    assert not command_references(js, "/*\nawait import('./example-self-test.mjs')\n*/")
+
+
 def main() -> None:
+    verify_recognizer()
     index = script_index()
     tests = {path for paths in index.values() for path in paths if is_test(path)}
-    gate_roots = [ROOT / "build-release.sh", *sorted((ROOT / ".github/workflows").glob("*.yml"))]
+    gate_roots = [ROOT / "build-release.sh", ROOT / ".github/workflows/release-gate.yml"]
     reached = reached_from(index, gate_roots)
     manual = manual_list()
     stale = sorted(name for name in manual if name not in index)
