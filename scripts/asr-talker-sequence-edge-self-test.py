@@ -111,7 +111,56 @@ check(doubled["last_source_user"] == "KN4EWT",
 remote = ysf(data("31:00.100", "W1AW"), at("31:00.300", "TX state = ON"))
 check(remote["last_source_user"] == "W1AW", "D3 guard: remote station undone by TX ON")
 
+# --- Docker: the same YSF sequences through the sanitized host feed ---------
+# Docker installs read YSF through the host activity publisher, which rewrites
+# each line (sanitize_host_activity_line) before the container parses it.
+# The rewrite must keep each line's timestamp and every voice line, or the
+# loopback window above would behave differently on Docker.
+def host_feed(lines: tuple[str, ...]) -> list[str]:
+    fed = []
+    for line in lines:
+        clean = module.sanitize_host_activity_line(line, "ysf", NOW, resolve_id=False)
+        check(bool(clean), f"Docker: host feed dropped a YSF line: {line!r}")
+        # The container re-checks every published line; it must be stable.
+        check(module.sanitize_host_activity_line(clean, "ysf", NOW, resolve_id=False) == clean,
+              f"Docker: host feed line not stable on re-check: {clean!r}")
+        fed.append(clean)
+    return fed
+
+
+def outcome(state: dict) -> tuple:
+    return (state["role"], state["current_user"], state["last_user"],
+            state["last_source_user"], incoming(state))
+
+
+ysf_sequences = {
+    "D2 owner after missing TX OFF": (at("31:00.300", "TX state = ON"), data("32:30.000", "KN4EWT"),
+                                      end("32:40.000", 10.0)),
+    "D2 remote after missing TX OFF": (at("31:00.300", "TX state = ON"), data("32:30.000", "W1AW"),
+                                       end("32:40.000", 10.0)),
+    "D2 steady loopback": (at("31:00.300", "TX state = ON"),
+                           *[data(f"31:0{second}.500", "KN4EWT") for second in range(7)],
+                           end("31:07.000", 6.5), at("31:07.100", "TX state = OFF")),
+    "D3 echo before TX ON": (data("31:00.100", "W1AW"), end("31:04.000", 3.9),
+                             data("31:10.100", "KN4EWT"), at("31:10.300", "TX state = ON"),
+                             data("31:10.400", "KN4EWT"), end("31:15.000", 4.9),
+                             at("31:15.100", "TX state = OFF")),
+    "D3 owner over doubled later": (data("31:00.100", "KN4EWT"), data("31:00.200", "KN4EWT"),
+                                    data("31:08.000", "KN4EWT"), at("31:08.100", "TX state = ON")),
+    "D3 remote before TX ON": (data("31:00.100", "W1AW"), at("31:00.300", "TX state = ON")),
+}
+for name, lines in ysf_sequences.items():
+    native, docker = outcome(ysf(*lines)), outcome(ysf(*host_feed(lines)))
+    check(native == docker, f"Docker: {name} differs from native: native={native} docker={docker}")
+# Spot-check that the Docker run reached the expected answers, not just agreement.
+check(outcome(ysf(*host_feed(ysf_sequences["D3 echo before TX ON"])))[3:] == ("W1AW", ["W1AW"]),
+      "Docker: echo before TX ON replaced Last Talker")
+check(outcome(ysf(*host_feed(ysf_sequences["D2 owner after missing TX OFF"])))[3:] == ("KN4EWT", ["KN4EWT"]),
+      "Docker: owner's over after a missing TX OFF was not recorded")
+
 # --- D4/D5: M17 identity mismatch -------------------------------------------
+# (Docker managed M17 reads ASR's own connector feed, not mrefd.json, so the
+# reflector last-heard mismatch below applies to native installs only.)
 reflector_users: list[dict] = []
 real_path = module.Path
 
@@ -179,4 +228,4 @@ try:
 finally:
     module.Path = real_path
 
-print("Talker sequence edge cases D2-D5 self-test: ok")
+print("Talker sequence edge cases D2-D5 self-test (native + Docker host feed): ok")
