@@ -15,3 +15,5 @@ for (const change of [{ exists: false }, { symlink: true }, { bytes: null }, { b
   assert.equal(canPreviewFavoriteBackup({ ...backup, ...change }), false)
 }
 console.log('Favorites protected-backup recovery controls: ok')
+
+await import('./asr-favorites-download-browser-self-test.mjs')

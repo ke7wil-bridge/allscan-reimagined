@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// #454: exercise the real update notice in every supported theme and layout.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+const offer = {version:'1.0.0-beta.6.1',sha256:'0123456789abcdef'.repeat(4)}
+const releaseNotes = {...offer,markdown:'# Future fixture\n## Changes — General Improvements\n- Fixture improvement\n## Upgrade Notes\n- Keep a backup.'}
+const listener = createServer()
+await new Promise((resolve, reject) => {
+  listener.once('error', reject)
+  listener.listen(0, '127.0.0.1', resolve)
+})
+const port = listener.address().port
+await new Promise(resolve => listener.close(resolve))
+const url = 'http://127.0.0.1:' + port + '/asr/'
+const vite = spawn('./node_modules/.bin/vite', ['--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+  { env: { ...process.env, ASR_MOCK: '1' }, stdio: 'ignore' })
+let browser
+try {
+  let ready = false
+  for (let i = 0; i < 120; i++) {
+    try { if ((await fetch(url, { signal: AbortSignal.timeout(2000) })).ok) { ready = true; break } } catch { /* starting */ }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.ok(ready, 'Mock ASR server unavailable')
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) })
+  for (const [theme, mode] of [['standard','dark'], ['standard','light'], ['deep-ocean-animated','dark'], ['matrix','dark'], ['lcars-frame','dark']]) {
+    for (const [width, height, mobile] of [[1440,900,false], [1024,768,false], [901,700,false], [320,740,true], [390,844,true], [844,390,true]]) {
+      const name = theme + '/' + mode + ' ' + width + 'x' + height
+      const context = await browser.newContext({ viewport: { width, height }, isMobile: mobile,
+        ...(mobile ? { userAgent: 'Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36', hasTouch: true } : {}) })
+      await context.addInitScript(({ theme, mode, version }) => {
+        localStorage.setItem('asrThemeSettings.v1', JSON.stringify({ theme, mode }))
+        localStorage.setItem('asrWhatsNewSeenVersion.v1', version)
+      }, { theme, mode, version })
+      await context.route('**/asr-api.php?*', async route => {
+        const action = new URL(route.request().url()).searchParams.get('action')
+        if (action === 'update-check') return route.fulfill({json:{ok:true,installedVersion:'1.0.0-beta.6',availableVersion:'1.0.0-beta.6.1',updateAvailable:true,updateMode:'native',offer,releaseNotes}})
+        return route.continue()
+      })
+      const page = await context.newPage()
+      await page.goto(url, { waitUntil: 'domcontentloaded' })
+      const notice = page.locator('.allscan-header .allscan-brand .allscan-update-notice')
+      const details = notice.getByRole('button', { name: 'Details', exact: true })
+      await details.waitFor()
+      // Wait for asynchronous theme hydration before measuring the header.
+      await page.waitForFunction(({theme,mode}) => document.documentElement.dataset.asrTheme===theme && document.documentElement.dataset.asrMode===mode, {theme: mobile && theme==='lcars-frame' ? 'standard' : theme, mode})
+      assert.equal(await notice.locator('span').textContent(), 'Update available')
+      assert.equal(await page.locator('.allscan-dashboard .allscan-update-notice').count(),0)
+      assert.equal(await notice.getByRole('button').count(),1)
+      const metrics = await notice.evaluate(e => {
+        const r=e.getBoundingClientRect(), header=e.closest('.allscan-header').getBoundingClientRect(), brand=e.closest('.allscan-brand').querySelector('.allscan-brand-main').getBoundingClientRect(), title=document.querySelector('.allscan-header-center').getBoundingClientRect(), main=document.querySelector('.allscan-dashboard').getBoundingClientRect()
+        return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right,headerBottom:header.bottom,brandBottom:brand.bottom,titleRight:title.right,titleLeft:title.left,titleTop:title.top,titleBottom:title.bottom,mainTop:main.top,headerHeight:header.height,viewport:innerWidth}
+      })
+      assert.ok(metrics.width <= 170 && metrics.height <= 32 && metrics.x>=0 && metrics.right<=metrics.viewport && metrics.bottom<=metrics.headerBottom+1 && metrics.y>=metrics.brandBottom-2, name+': alert not contained below branding '+JSON.stringify(metrics))
+      // Compare the exact same header with the notice removed: no height increase.
+      const baselineHeight = await notice.evaluate(e => {const parent=e.parentNode,next=e.nextSibling;e.remove();const height=document.querySelector('.allscan-header').getBoundingClientRect().height;parent.insertBefore(e,next);return height})
+      assert.ok(Math.abs(metrics.headerHeight-baselineHeight)<0.5,name+': header grew '+JSON.stringify({metrics,baselineHeight}))
+      if(width>480) assert.ok(metrics.right <= metrics.titleLeft || metrics.y >= metrics.titleBottom-1, name+': alert overlaps center branding '+JSON.stringify(metrics))
+      assert.equal(await page.locator('html').getAttribute('data-asr-theme'), mobile && theme === 'lcars-frame' ? 'standard' : theme, name)
+      assert.equal(await page.locator('html').getAttribute('data-asr-mode'), mode, name)
+      await details.focus()
+      await page.keyboard.press('Shift+Tab')
+      await page.keyboard.press('Tab')
+      assert.ok(await details.evaluate(e => e === document.activeElement && e.matches(':focus-visible') && getComputedStyle(e).outlineStyle === 'solid' && parseFloat(getComputedStyle(e).outlineWidth) >= 2), name+': keyboard focus invisible')
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog',{name:'Update ASR'})
+      await dialog.waitFor()
+      await dialog.getByRole('button',{name:'Update Now',exact:true}).waitFor()
+      assert.equal(await dialog.getByRole('button',{name:'Update Now',exact:true}).isEnabled(),true)
+      assert.ok(await dialog.getByRole('link', { name: 'Release details' }).getAttribute('href'), name)
+      assert.ok(await dialog.getByRole('link', { name: 'Download archive (advanced)' }).getAttribute('href'), name)
+      assert.deepEqual(await dialog.locator('.asr-release-version-transition > *').allTextContents(), ['v1.0.0 Beta 6','→','v1.0.0 Beta 6.1'])
+      assert.equal(await dialog.getByText('Package and SHA-256',{exact:true}).count(),1)
+      assert.equal(await dialog.getByRole('button',{name:'Remind me with the next version'}).count(),1)
+      await dialog.getByRole('button',{name:'Close Update ASR'}).click()
+      assert.equal(await dialog.count(),0)
+      await context.close()
+      console.log(name + ': PASS')
+    }
+  }
+  // An update notice must never be fetched or rendered for non-admin accounts.
+  for (const permission of [0,2,4,6]) {
+    const context = await browser.newContext()
+    let releaseRequests = 0
+    await context.route('**/asr-api.php?*', async route => {
+      const action = new URL(route.request().url()).searchParams.get('action')
+      if (action === 'auth-status') return route.fulfill({json:{ok:true,loggedIn:permission!==0,username:'qa-viewer',permission,publicPermission:2,canRead:true,canModify:permission>=4,canWrite:permission>=6,isAdmin:false}})
+      if (action === 'release-status') releaseRequests++
+      return route.continue()
+    })
+    const page = await context.newPage()
+    await page.goto(url)
+    await page.locator('.allscan-dashboard').waitFor()
+    assert.equal(await page.locator('.allscan-update-notice').count(),0)
+    assert.equal(releaseRequests,0)
+    await context.close()
+  }
+  // Check that the reminder still dismisses only the current offered release.
+  const page = await browser.newPage()
+  await page.addInitScript(version => localStorage.setItem('asrWhatsNewSeenVersion.v1', version), version)
+  await page.goto(url)
+  await page.locator('.allscan-update-notice').getByRole('button',{name:'Details'}).click()
+  await page.getByRole('button', { name: 'Remind me with the next version' }).click()
+  await page.locator('.allscan-update-notice').waitFor({ state: 'hidden' })
+  await Promise.all([page.waitForResponse(r => r.url().includes('action=release-status')), page.reload()])
+  assert.ok(await page.evaluate(() => Boolean(localStorage.getItem('asrUpdateNoticeDismissedVersion.v1'))))
+  assert.equal(await page.locator('.allscan-update-notice').count(), 0)
+  await page.close()
+  console.log('ASR update notice browser self-test passed')
+} finally {
+  await browser?.close()
+  vite.kill('SIGTERM')
+}

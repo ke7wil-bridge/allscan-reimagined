@@ -79,4 +79,63 @@ assertPrivacy($clean['audio_meter'] === ['inboundpeak'=>0.5, 'outboundrms'=>0.1]
 $entry['online'] = false; $entry['roster_authoritative'] = false;
 $clean = asr_beacon_card_entry($entry, $now);
 assertPrivacy($clean['role'] === 'idle' && $clean['audio_meter'] === null && !$clean['beacon_participants'], 'Beacon offline data not suppressed');
+
+// Exercise the actual full dashboard and fast collector API during a
+// recurring watcher outage, not just the root snapshot freshness check.
+function loadWatcherApiRange(string $api, string $first, string $last): void {
+    $start = strpos($api, 'function ' . $first . '(');
+    $end = strpos($api, 'function ' . $last . '(', $start + 1);
+    assertPrivacy($start !== false && $end !== false, 'watcher API boundary missing');
+    eval(substr($api, $start, $end - $start));
+}
+function asrRuntimeFilePath($name) { return $GLOBALS['watcherDir'] . '/' . $name; }
+function asr_secure_root_json($path) { return $GLOBALS['watcherFixture']; }
+function asr_raw_runtime_config() { return ['bridges'=>[
+    ['id'=>'ysf','mode'=>'ysf','node'=>'1002','cardType'=>'standard'],
+    ['id'=>'m17','mode'=>'m17','node'=>'1004','cardType'=>'standard'],
+]]; }
+function asr_runtime_config() { return asr_raw_runtime_config(); }
+function asr_bridge_mode($bridge) { return $bridge['mode']; }
+function asr_bridge_audio_pcm($id) { return null; }
+function asr_dmr_net_live_statuses() { return []; }
+function asr_ysf_net_live_statuses() { return []; }
+function asr_next_mode_statuses() { return $GLOBALS['watcherBackend']; }
+function asr_display_only_bridge_link_statuses($config) { return ['ysf'=>['active'=>false,'role'=>'idle','state'=>'AllStar linked','allstar_linked'=>true]]; }
+function asr_dmr_net_control_statuses() { return []; }
+function asr_ysf_net_control_statuses() { return []; }
+function asr_standard_link_control_available() { return false; }
+function asr_bridge_clients_state() { return []; }
+loadWatcherApiRange($api, 'asr_standard_bridge_live_statuses', 'asr_zello_connection_evidence');
+loadWatcherApiRange($api, 'asr_bridge_status_payload', 'asr_fast_ysf_net_activity_payload');
+$watcherDir = sys_get_temp_dir() . '/asr-watcher-api-' . bin2hex(random_bytes(8));
+mkdir($watcherDir, 0700);
+try {
+    $legacy = ['ysf'=>['active'=>true,'role'=>'source','current_user'=>'N0OLD','last_source_user'=>'N0OLD'],
+        'm17'=>['active'=>true,'role'=>'source','current_user'=>'N0OLD']];
+    $file = asrRuntimeFilePath('bridge-live.json');
+    file_put_contents($file, json_encode($legacy));
+    touch($file, time()-60); clearstatcache(true, $file);
+    $watcherBackend = ['live'=>['m17'=>['active'=>true,'role'=>'source','current_user'=>'N0LIVE']], 'controls'=>[]];
+    foreach ([0, 3, 11, 30, 0] as $i=>$age) {
+        $call = $i===4 ? 'N0NEW' : 'N0FRESH';
+        $watcherFixture = ['updated_epoch'=>time()-$age, 'bridges'=>['ysf'=>['node'=>'1002','role'=>'source','current_user'=>$call]]];
+        $full = asr_bridge_status_payload()['bridge'];
+        $fast = asr_fast_standard_activity_payload()['cards'];
+        if ($age <= 10) {
+            assertPrivacy($full['ysf']['current_user'] === $call && $fast['ysf']['callsign'] === $call, 'fresh collector identity lost');
+        } else {
+            assertPrivacy(!isset($fast['ysf']) && empty($full['ysf']['active']) && empty($full['ysf']['current_user']), 'expired stock fallback resurrected stale Standard TX');
+            assertPrivacy(($full['ysf']['allstar_linked'] ?? false) === true, 'independent link evidence lost during collector outage');
+            assertPrivacy(($full['ysf']['health_severity'] ?? '') === 'warning', 'collector outage not visible');
+        }
+        assertPrivacy($full['m17']['current_user'] === 'N0LIVE', 'fresh independent backend evidence suppressed');
+    }
+    // Fresh legacy producer remains a supported fallback; no global stock
+    // AllScan runtime mutation or protocol-specific ownership change.
+    touch($file, time()); clearstatcache(true, $file);
+    $watcherFixture = null;
+    $full = asr_bridge_status_payload()['bridge'];
+    assertPrivacy($full['ysf']['current_user'] === 'N0OLD', 'fresh legacy fallback lost');
+} finally { unlink($file); rmdir($watcherDir); }
+
 echo "ASR bridge-status privacy self-test: ok\n";

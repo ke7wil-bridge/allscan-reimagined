@@ -41,11 +41,13 @@ run custom-commands node scripts/asr-custom-command-buttons-self-test.mjs
 run maintenance-regression node scripts/asr-maintenance-regression-self-test.mjs
 run settings-redesign node scripts/asr-settings-redesign-self-test.mjs
 run settings-tabs-unit node scripts/asr-settings-tabs-self-test.mjs
+run bridge-meter-labels node scripts/asr-bridge-meter-labels-self-test.mjs
 run update-dialog node scripts/asr-update-dialog-self-test.mjs
 run release-notes node scripts/asr-release-notes-self-test.mjs
 run release-notes-browser node scripts/asr-release-notes-browser-self-test.mjs
 run cpu-temperature node scripts/asr-cpu-temperature-consumers-self-test.mjs
 run mobile-layout node scripts/asr-mobile-layout-browser-self-test.mjs
+run sticky-header node scripts/asr-sticky-header-browser-self-test.mjs
 run support node scripts/asr-support-self-test.mjs
 # The default support test URL (4173) belongs to a separate legacy ASR worktree.
 # Start a dedicated mock server so this gate always tests the candidate CSS.

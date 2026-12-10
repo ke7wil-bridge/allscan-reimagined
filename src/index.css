@@ -18,3 +18,65 @@
 .asr-client-duration-line { display: grid; width: 100%; box-sizing: border-box; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr); align-items: baseline; gap: 4px; min-width: 0; }
 .asr-client-duration-line > span:first-child { grid-column: 2; justify-self: center; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asr-client-duration { grid-column: 3; justify-self: end; font-size: .8em; opacity: .75; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+
+/* #450: retain the existing header clearance and theme geometry while
+   anchoring the non-sticky header to the document rather than the viewport. */
+html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-app[data-sticky-header="off"] .allscan-header {
+  position: absolute;
+}
+@media (min-width: 851px) {
+  html[data-asr-theme="lcars-frame"] .allscan-app[data-sticky-header="off"] {
+    position: relative;
+    display: flow-root;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-app[data-sticky-header="off"] .allscan-header {
+    position: absolute;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-app[data-sticky-header="off"] .allscan-lcars-arm {
+    position: absolute;
+    height: calc(100vh - var(--picard-header-end));
+    bottom: auto;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-app[data-sticky-header="off"] .allscan-header::before {
+    position: absolute;
+    top: calc(-1 * var(--picard-header-top));
+    left: calc(-1 * var(--picard-left-inset));
+  }
+}
+@media (min-width: 851px) and (max-width: 1199px) {
+  html[data-asr-theme="lcars-frame"] .allscan-app[data-sticky-header="off"] .allscan-header::before {
+    left: 0;
+  }
+}
+
+/* #454: keep the update alert within the existing header geometry. */
+@media (min-width: 901px) {
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-brand:has(.allscan-update-notice) {
+    flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: auto; height: auto;
+  }
+}
+@media (min-width: 851px) {
+  html[data-asr-theme="lcars-frame"] .allscan-brand:has(.allscan-update-notice) {
+    flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-brand:has(.allscan-update-notice) .allscan-brand-main {
+    transform: scale(.75); transform-origin: center bottom; margin-top: -18px;
+  }
+  html[data-asr-theme="lcars-frame"] .allscan-update-notice { font-size: 9px; gap: 4px; }
+  html[data-asr-theme="lcars-frame"] .allscan-update-notice > button { min-height: 16px; padding: 0 4px; }
+}
+@media (max-width: 900px) {
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-brand:has(.allscan-update-notice) { position: relative; }
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-brand:has(.allscan-update-notice) .allscan-brand-main { translate: 0 -9px; }
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-update-notice {
+    position: absolute; left: 0; top: calc(100% - 8px); gap: 3px; font-size: 9px;
+  }
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-update-notice > button { min-height: 16px; padding: 0 4px; }
+}
+@media (max-width: 480px) {
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-brand:has(.allscan-update-notice) .allscan-brand-main { transform: scale(.65); translate: 0 -10px; }
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-update-notice { width: 68px; top: calc(100% - 10px); white-space: normal; font-size: 8px; gap: 2px; justify-content: start; }
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-update-notice > span { line-height: 1; }
+  html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-update-notice > button { padding: 0 2px; font-size: 8px; }
+}

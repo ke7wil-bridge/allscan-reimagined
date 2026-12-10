@@ -329,7 +329,7 @@ html[data-asr-theme="lcars-frame"] .asr-update-dialog footer a { color: var(--pi
 /* Consistent action colors across the dashboard, Favorites and portaled
    dialogs. Structural controls and meaningful status/swatch colors remain
    untouched. */
-html[data-asr-theme="lcars-frame"] button:not(:is(.allscan-lcars-access-button,.allscan-bridge-status-control,.allscan-bridge-detail-toggle,.allscan-module-drag-handle,.allscan-favorite-drag,.allscan-connection-sort-button,.allscan-favorites-sort-button,.allscan-favorite-color-palette button,.allscan-connection-action-options button,.allscan-submenu button,.allscan-menu-proxy-row,.asr-update-view-tabs button)) {
+html[data-asr-theme="lcars-frame"] button:not(:is(.allscan-lcars-access-button,.allscan-bridge-status-control,.allscan-bridge-detail-toggle,.allscan-module-drag-handle,.allscan-favorite-drag,.allscan-connection-sort-button,.allscan-favorites-sort-button,.allscan-favorite-color-palette button,.allscan-connection-action-options button,.allscan-submenu button,.allscan-menu-proxy-row,.asr-update-view-tabs button,.allscan-update-notice > button)) {
   background: var(--picard-action-bg, var(--picard-slate)) !important;
   color: var(--picard-action-fg, var(--picard-text)) !important;
   border-color: var(--picard-action-border, var(--picard-rail)) !important;

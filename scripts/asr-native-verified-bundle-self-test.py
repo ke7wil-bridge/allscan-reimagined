@@ -68,7 +68,8 @@ def exercise(stage_root):
                 identity=mode+"_test" if role=="standard" else journal.NET_IDS[mode]
                 if mode=="dmr":
                     settings=installer.planner.DmrSettings(bridge_id=identity,callsign="N0TEST",
-                        dmr_id=1234567,talkgroup=67498,title="Fixture",bridge_role=role)
+                        dmr_id=1234567,talkgroup=0 if role=="net" else 67498,title="Fixture",
+                        bridge_role=role,tgif_essid=98 if role=="net" else None)
                     inputs=("synthetic-fixture-key",)
                     kwargs={"static_token":"synthetic-fixture-token-"+"x"*24}
                 else:

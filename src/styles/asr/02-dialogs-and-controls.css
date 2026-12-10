@@ -266,7 +266,6 @@
     padding: 4px 6px 3px;
   }
 
-  .allscan-update-notice,
   .allscan-tgif-notice {
     align-items: stretch;
     flex-direction: column;
@@ -275,26 +274,12 @@
     padding: 9px 10px;
   }
 
-  .allscan-update-notice-copy,
   .allscan-tgif-notice-copy {
     font-size: 12px;
   }
 
-  .allscan-update-notice-copy strong,
   .allscan-tgif-notice-copy strong {
     font-size: 14px;
-  }
-
-  .allscan-update-actions {
-    flex-wrap: wrap;
-    width: 100%;
-  }
-
-  .allscan-update-actions a {
-    flex: 1 1 210px;
-    min-width: 0;
-    text-align: center;
-    white-space: normal;
   }
 
   .allscan-tgif-notice > a {

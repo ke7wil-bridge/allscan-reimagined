@@ -16,6 +16,7 @@ import pwd
 from pathlib import Path
 import re
 import stat
+import sys
 import subprocess
 import tempfile
 import time
@@ -115,6 +116,7 @@ UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:-]+\.service$")
 RADIO_ID_PATH = Path("/var/lib/mmdvm/DMRIds.dat")
 NXDN_ID_PATH = Path("/etc/netoholics/nxdn/NXDN.csv")
 P25_ID_PATH = Path("/etc/netoholics/p25-reflector/DMRIds.dat")
+RADIOID_REFRESH_ROOT = Path("/var/lib/asr/radioid")
 RADIO_ID_MAX_BYTES = 64 * 1024 * 1024
 _radio_id_cache: dict[tuple, str] = {}
 _CALLSIGN_RE = re.compile(r"(?=[A-Z0-9/]*[A-Z])[A-Z0-9]{1,4}[0-9][A-Z]{1,7}(?:/[A-Z0-9]{1,8})?")
@@ -134,7 +136,17 @@ def digital_radio_id_callsign(mode: str, radio_id: str, path: Path | None = None
     source_id = int(radio_id)
     if not 0 < source_id <= (65535 if mode == "nxdn" else 16777215):
         return ""
-    path = path or paths[mode]
+    if path is None:
+        path = paths[mode]
+        if mode in ("dmr", "nxdn"):
+            refreshed = RADIOID_REFRESH_ROOT / ("DMRIds.dat" if mode == "dmr" else "NXDN.csv")
+            try:
+                refreshed.lstat()
+                path = refreshed
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return ""
     try:
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0
@@ -542,7 +554,10 @@ def apply_activity_line(
         caller = clean_caller(source.group(caller_group), 20 if mode == "ysf" else 120)
         caller = resolve_digital_identity(mode, caller)
 
-        local_relay = mode == "ysf" and caller.upper() in local_identities
+        # The node callsign is bridge loopback only while this bridge is
+        # transmitting; otherwise it is the owner's own radio and a real talker.
+        local_relay = (mode == "ysf" and caller.upper() in local_identities
+                       and state.get("role") == "relay")
         state.update({
             "observed": True,
             "role": "relay" if local_relay else "source",
@@ -625,7 +640,8 @@ def apply_activity_line(
         state.update({"observed": True, "activity_epoch": epoch, "last_event_epoch": epoch})
 
 
-def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: str = "") -> None:
+def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: str = "",
+                       bridge_identity: str = "") -> None:
     """Track M17 network-origin events separately from outgoing USRP relay."""
     text = line.rstrip("\r\n")
     start = M17_START_RE.fullmatch(text)
@@ -665,8 +681,13 @@ def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: 
                        and abs(int(u.get("LastHeardTime", 0)) - event_epoch) <= 2
                        and re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]{1,3})?",
                                         str(u.get("Source", "")).strip().upper().replace(" ", "-"))]
-            if len(set(matches)) == 1 and not matches[0].startswith(bridge_call + "-") and matches[0] != bridge_call:
-                identity = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", matches[0])
+            # Only a single unambiguous stream identifies the caller; with no
+            # match (or several) there is nothing to compare, so never index.
+            if len(set(matches)) == 1:
+                is_bridge = (matches[0] == bridge_identity if bridge_identity else
+                             bool(bridge_call) and (matches[0] == bridge_call or matches[0].startswith(bridge_call + "-")))
+                if not is_bridge:
+                    identity = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", matches[0])
         except (OSError, ValueError, TypeError):
             pass
         if identity:
@@ -702,7 +723,7 @@ def apply_m17_journal(state: dict[str, Any], line: str, now: int, bridge_call: s
             return  # The bridge relaying AllStar audio into the reflector (#134).
         caller = opened.group(3).strip().upper().replace(" ", "-")
         caller = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", caller)
-        if bridge_call and (caller == bridge_call or caller.startswith(bridge_call + "-")):
+        if not bridge_identity and bridge_call and (caller == bridge_call or caller.startswith(bridge_call + "-")):
             return  # Reflector bridge loopback is not a remote M17 station.
         if not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]{1,3})?", caller):
             return
@@ -1688,7 +1709,8 @@ def standard_live_payload(
     for tagged in m17_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
         if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
-            apply_m17_activity(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call)
+            apply_m17_activity(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call,
+                               m17_bridge_identity(visible[bridge_id]))
     for tagged in m17_journal_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
         if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
@@ -1709,7 +1731,7 @@ def standard_live_payload(
                 previous.get("client_events") if isinstance(previous.get("client_events"), list) else []
             )
         state = states.setdefault(bridge_id, initial_activity_state())
-        if str(bridge.get("mode", "")).lower() == "m17" and local_call:
+        if str(bridge.get("mode", "")).lower() == "m17" and local_call and not m17_bridge_identity(bridge):
             def is_bridge_identity(value: object) -> bool:
                 identity = str(value or "").upper().replace(" ", "-")
                 return identity == local_call or identity.startswith(local_call + "-")
@@ -2095,7 +2117,15 @@ def watch_standard_status(
         if health_pool is not None:
             if health_future is not None and health_future.done():
                 if health_config == config:
-                    health_snapshot = health_future.result()
+                    try:
+                        health_snapshot = health_future.result()
+                    except Exception as exc:
+                        # Health is auxiliary; never stop live activity because
+                        # a completed health sweep failed. Do not reuse a stale
+                        # health snapshot or log arbitrary exception contents.
+                        print(f"Standard bridge health sweep failed: {type(exc).__name__}",
+                              file=sys.stderr, flush=True)
+                        health_snapshot = {}
                 health_future = None
                 next_health = time.monotonic() + SERVICE_CHECK_INTERVAL
             if health_config != config:

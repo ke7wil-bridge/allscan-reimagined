@@ -1,3 +1,38 @@
+// Account-owned preference; no browser-local or node-wide settings storage.
+(function () {
+  'use strict'
+  if (typeof document === 'undefined') return
+  var checkbox = document.getElementById('asrStickyHeader')
+  if (!checkbox) return
+  var status = document.getElementById('asrStickyHeaderStatus')
+  var endpoint = '../asr-api.php?action=sticky-header'
+  var saved = true
+  async function request(method, value) {
+    var response = await fetch(endpoint, {method:method, credentials:'same-origin', cache:'no-store',
+      headers:method === 'POST' ? {'Content-Type':'application/json','X-ASR-Requested-With':'account-preference'} : {},
+      body:method === 'POST' ? JSON.stringify({stickyHeader:value}) : undefined})
+    var data = await response.json()
+    if (!response.ok || data.ok !== true || typeof data.stickyHeader !== 'boolean') throw new Error('Unable to load or save account preference.')
+    return data.stickyHeader
+  }
+  async function load() {
+    checkbox.disabled = true
+    try { saved = await request('GET'); checkbox.checked = saved; checkbox.disabled = false; if(status) status.textContent = '' }
+    catch { if(status) status.textContent = 'Account preference unavailable. Reload to retry.' }
+  }
+  checkbox.addEventListener('change', async function () {
+    var next = checkbox.checked
+    checkbox.disabled = true
+    try {
+      saved = await request('POST', next)
+      if(status) status.textContent = 'Saved to your account.'
+      if(typeof BroadcastChannel === 'function') { var channel = new BroadcastChannel('asr.account-preferences'); channel.postMessage('changed'); channel.close() }
+    } catch { if(status) status.textContent = 'Unable to save. Reload to confirm your account preference.' }
+    finally { checkbox.checked = saved; checkbox.disabled = false }
+  })
+  void load()
+})();
+
 (function (root) {
   'use strict'
   var definitions = [['basics','Basics'],['controls','Controls & Permissions'],['clients','Client Data'],['diagnostics','Status'],['advanced','Advanced']]
@@ -88,19 +123,38 @@
     meterTimer = 0
     meterRms = [0, 0]
   }
+  // Name each meter after the bridge's own mode so the direction is unambiguous:
+  // keying on DMR moves "DMR → AllStar" here, and "AllStar → <mode>" on the other bridges.
+  var meterModeNames = {dmr:'DMR', ysf:'YSF', p25:'P25', nxdn:'NXDN', m17:'M17', zello:'Zello', beacon:'Beacon'}
+  function meterTitles(mode) {
+    var name = meterModeNames[String(mode || '').toLowerCase()] || 'Bridge'
+    return [
+      {title: name + ' → AllStar', gain: name + ' → AllStar gain (dB)', hint: 'Shows audio from ' + name + ' stations going into AllStar, after gain. Key up on ' + name + ' to test it.'},
+      {title: 'AllStar → ' + name, gain: 'AllStar → ' + name + ' gain (dB)', hint: 'Shows audio going out to ' + name + ' from AllStar and the other bridges, before gain. It stays still while you key ' + name + ', because AllStar does not echo a station back to its own bridge; key AllStar or another mode to test it.'}
+    ]
+  }
   function installMeters(body) {
     var fields = [body.querySelector('[name="bridgeGainInDb[]"]'), body.querySelector('[name="bridgeGainOutDb[]"]')]
     if (!fields[0] || !fields[1]) return null
+    var modeField = body.querySelector('[name="bridgeMode[]"]')
+    var titles = meterTitles(modeField && modeField.value)
     fields.forEach(function(field, index) {
-      if (field.parentNode.querySelector('[data-bridge-vu]')) return
-      var wrap = document.createElement('div')
-      wrap.className = 'asr-settings-vu'
-      wrap.dataset.bridgeVu = String(index)
-      var title = index === 0 ? 'Bridge → AllStar' : 'AllStar → Bridge'
-      wrap.innerHTML = '<div class="asr-settings-vu-label"><strong>Live audio · ' + title + '</strong><span data-vu-value>No data</span></div>' +
-        '<div class="asr-settings-vu-track" role="meter" aria-label="' + title + ' audio VU level" aria-valuemin="-30" aria-valuemax="3" aria-valuenow="-30"><span data-vu-rms></span><i data-vu-peak></i></div>' +
-        '<small data-vu-state>Waiting for measured PCM…</small>'
-      field.parentNode.appendChild(wrap)
+      var label = titles[index]
+      var caption = field.parentNode.querySelector('span')
+      if (caption) caption.textContent = label.gain
+      var wrap = field.parentNode.querySelector('[data-bridge-vu]')
+      if (!wrap) {
+        wrap = document.createElement('div')
+        wrap.className = 'asr-settings-vu'
+        wrap.dataset.bridgeVu = String(index)
+        wrap.innerHTML = '<div class="asr-settings-vu-label"><strong data-vu-title></strong><span data-vu-value>No data</span></div>' +
+          '<div class="asr-settings-vu-track" role="meter" aria-valuemin="-30" aria-valuemax="3" aria-valuenow="-30"><span data-vu-rms></span><i data-vu-peak></i></div>' +
+          '<small data-vu-hint></small> <small data-vu-state>Waiting for measured PCM…</small>'
+        field.parentNode.appendChild(wrap)
+      }
+      wrap.querySelector('[data-vu-title]').textContent = 'Live audio · ' + label.title
+      wrap.querySelector('[role="meter"]').setAttribute('aria-label', label.title + ' audio VU level')
+      wrap.querySelector('[data-vu-hint]').textContent = label.hint
     })
     return fields.map(function(field){return field.parentNode.querySelector('[data-bridge-vu]')})
   }
@@ -283,7 +337,7 @@
   function renderPerformance(data){if(!data||data.ok!==true||!data.load||!data.memory||!data.disk||typeof data.updated!=='string')throw new Error('Performance statistics did not match the expected response.');var target=document.querySelector('[data-performance-grid]');if(!target)return;var cards=[['CPU Temperature',data.cpuTemp],['System Load',data.load&&data.load.one],['Memory',data.memory&&data.memory.percent+'%'],['Disk',data.disk&&data.disk.percent+'%'],['Active ASR Viewers',data.activeViewers],['Asterisk',data.asteriskRunning?'Running':'Stopped'],['Status Cache',data.statusCacheAge==null?'Waiting':data.statusCacheAge+'s old'],['Node Uptime',data.uptime]];target.innerHTML=cards.map(function(card){return '<article><span>'+escapeText(card[0])+'</span><strong>'+escapeText(card[1]==null?'--':card[1])+'</strong></article>'}).join('');var updated=document.querySelector('[data-performance-updated]');if(updated)updated.textContent='Updated '+new Date(data.updated).toLocaleTimeString()}
   function loadPerformance(){request('performance-stats').then(renderPerformance).catch(function(error){var target=document.querySelector('[data-performance-grid]');if(target)target.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'})}
   function openAdmin(kind){var dialog=document.getElementById('asrAdminDialog');var body=dialog.querySelector('[data-admin-modal-body]');document.getElementById('asrAdminDialogTitle').textContent=kind==='users'?'Users':kind==='config'?'Advanced Configuration':'Performance Stats';body.innerHTML='<p>Loading…</p>';openModal(dialog);if(kind==='users')request('settings-users').then(renderUsers).catch(function(error){body.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'});if(kind==='config')request('settings-config').then(renderConfig).catch(function(error){body.innerHTML='<p class="asr-settings-warning">'+escapeText(error.message)+'</p>'});if(kind==='performance'){body.innerHTML='<p data-performance-updated>Loading current node information…</p><div class="asr-performance-grid" data-performance-grid></div>';loadPerformance();performanceTimer=setInterval(loadPerformance,4000)}}
-  function saveLanguage(){var category=shell.dataset.settingsCategory;var labels={appearance:'Save Appearance Settings',bridges:'Save All Bridge Changes',lookup:'Save Lookup & Map Settings',access:'Save Access Settings'};if(labels[category])form.querySelectorAll('input[type="submit"][name="Submit"]').forEach(function(button){button.value=labels[category]})}
+  function saveLanguage(){if(!form)return;var category=shell.dataset.settingsCategory;var labels={appearance:'Save Appearance Settings',bridges:'Save All Bridge Changes',lookup:'Save Lookup & Map Settings',access:'Save Access Settings'};if(labels[category])form.querySelectorAll('input[type="submit"][name="Submit"]').forEach(function(button){button.value=labels[category]})}
   function loadReleaseStatus(){var target=document.querySelector('[data-release-status]');if(!target)return;fetch(base+'/asr-api.php?action=release-status',{credentials:'same-origin',cache:'no-store'}).then(function(response){return response.json().then(function(data){if(!response.ok)throw new Error();return data})}).then(function(data){target.textContent=data.updateAvailable?'Update available':data.checked?'Up to date':'Unable to check'}).catch(function(){target.textContent='Unable to check'})}
   function dirtyState() {
     if (!form || form.hidden) return

@@ -33,6 +33,8 @@ def check(condition: bool, message: str) -> None:
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    # Keep all fixture lookups isolated from a real installed RadioID directory.
+    module.RADIOID_REFRESH_ROOT = RootOwned(tmp) / "radioid"
     database = RootOwned(tmp) / "DMRIds.dat"
     database.write_text("3135475 KN4EWT Thomas\n3190684;KD9FSD;Chris\n3205161 N1YKT\n9999999 not-a-call\n",
                         encoding="utf-8")
@@ -83,6 +85,25 @@ with tempfile.TemporaryDirectory() as tmp:
     replacement.replace(nxdn)
     check(module.resolve_digital_identity("nxdn", "17183") == "N3ABC", "negative cache did not refresh")
     check(module.resolve_digital_identity("nxdn", "12345") == "12345", "stale mapping retained")
+    # Approved downloads are a separate resolver-only directory.
+    refreshed = RootOwned(tmp) / "radioid"
+    refreshed.mkdir()
+    module.RADIOID_REFRESH_ROOT = refreshed
+    check(module.resolve_digital_identity("dmr", "12345") == "K1ABC", "missing approved directory broke fallback")
+    approved_dmr = refreshed / "DMRIds.dat"
+    approved_dmr.write_text("12345 N4ABC\n")
+    os.chmod(approved_dmr, 0o640)
+    approved_nxdn = refreshed / "NXDN.csv"
+    approved_nxdn.write_text("RADIO_ID,CALLSIGN\n17183,N3ABC\n")
+    os.chmod(approved_nxdn, 0o640)
+    check(module.resolve_digital_identity("dmr", "12345") == "N4ABC", "approved DMR directory not preferred")
+    check(module.resolve_digital_identity("nxdn", "17183") == "N3ABC", "approved NXDN directory not preferred")
+    check(module.resolve_digital_identity("p25", "12345") == "N2ABC", "RadioID changed separate P25 source")
+    new_dmr = refreshed / "new.dat"
+    new_dmr.write_text("23456 N4ABC\n")
+    os.chmod(new_dmr, 0o640)
+    new_dmr.replace(approved_dmr)
+    check(module.resolve_digital_identity("dmr", "12345") == "12345", "miss in approved directory fell back to stale data")
     state = module.initial_activity_state()
     state.update(role="source", current_user="17183", last_source_user="17183",
                  active_start_epoch=1234, tx_events=[{"callsign":"17183","direction":"incoming","epoch":1230}])

@@ -212,6 +212,8 @@ node "$ROOT/scripts/asr-beacon-dashboard-browser-self-test.mjs"
 python3 "$ROOT/scripts/beta86-talker-parity-self-test.py"
 node "$ROOT/scripts/asr-bridge-recent-activity-self-test.mjs"
 node "$ROOT/scripts/asr-mobile-layout-browser-self-test.mjs"
+node "$ROOT/scripts/asr-sticky-header-browser-self-test.mjs"
+python3 "$ROOT/scripts/asr-sticky-header-account-self-test.py" "$ROOT/asr-api.php"
 python3 "$ROOT/scripts/asr-bridge-ui-regression-self-test.py"
 python3 "$ROOT/scripts/asr-dashboard-auth-gate-self-test.py"
 python3 "$ROOT/scripts/asr-post-reboot-health-self-test.py"
@@ -263,6 +265,41 @@ python3 "$ROOT/scripts/asr-deployment-source-consistency-self-test.py"
 # relay identity, Recent Activity and real-dashboard behavioral blockers.
 sh "$ROOT/scripts/asr-beta8-bridge-regression-self-test.sh"
 sh "$ROOT/scripts/asrplus-security-regression-self-test.sh"
+# Regression tests that had fallen out of the gate (Dec 2026 coverage audit).
+# asr-test-inventory-self-test.py keeps every test file wired in from now on.
+python3 "$ROOT/scripts/asr-test-inventory-self-test.py"
+python3 "$ROOT/scripts/asr-hub-voip-sysctl-self-test.py"
+python3 "$ROOT/scripts/asr-zello-state-retention-self-test.py"
+php -d zend.assertions=1 -d assert.exception=1 "$ROOT/scripts/asr-performance-contract-self-test.php"
+php "$ROOT/scripts/asr-cpu-temperature-self-test.php"
+python3 "$ROOT/scripts/asr-authoritative-feed-self-test.py"
+python3 "$ROOT/scripts/asr-bridge-setup-core-self-test.py"
+python3 "$ROOT/scripts/asr-integrity-master-version-self-test.py"
+python3 "$ROOT/scripts/asr-issue-154-settings-permissions-self-test.py"
+python3 "$ROOT/scripts/asr-low-memory-recovery-self-test.py"
+python3 "$ROOT/scripts/asr-managed-dmr-net-control-self-test.py"
+python3 "$ROOT/scripts/asr-stock-admin-bootstrap-self-test.py"
+python3 "$ROOT/scripts/asrplus-hub-label-self-test.py"
+python3 "$ROOT/scripts/asrplus-relay-parity-self-test.py"
+php "$ROOT/scripts/asr-astapi-timing-self-test.php"
+php "$ROOT/scripts/asr-bridge-audio-meter-self-test.php"
+node "$ROOT/scripts/asr-connection-description-link-self-test.mjs"
+node "$ROOT/scripts/asr-207-dashboard-modal-self-test.mjs"
+node "$ROOT/scripts/asr-207-live-topology-self-test.mjs"
+node "$ROOT/scripts/asr-207-bubble-browser-self-test.mjs"
+node "$ROOT/scripts/asr-lookup-bubble-self-test.mjs"
+node "$ROOT/scripts/asr-settings-redesign-self-test.mjs"
+node "$ROOT/scripts/asr-settings-tabs-self-test.mjs"
+sh "$ROOT/scripts/asr-settings-tabs-browser-self-test.sh"
+node "$ROOT/scripts/asr-support-browser-self-test.mjs"
+node "$ROOT/scripts/asr-issue-155-browser-self-test.mjs"
+node "$ROOT/scripts/asr-favorites-legacy-recovery-browser-self-test.mjs"
+node "$ROOT/scripts/asr-six-talkers-browser-self-test.mjs"
+node "$ROOT/scripts/asr-johnny2-navigation-favorites-browser-self-test.mjs"
+node "$ROOT/scripts/asr-st-asl-parity-browser-self-test.mjs"
+node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
+node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
+node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs"
 if command -v php >/dev/null 2>&1; then
 	for compat_version in $COMPAT_VERSIONS; do
 		for compat_file in AMI.php asrAmiGuard.php cmd.php server.php asrEchoLink.php asrTalkerIdentity.php; do
@@ -335,6 +372,13 @@ install -m 755 scripts/asr-global-ban.py "$STAGE/payload/scripts/asr-global-ban.
 install -m 755 scripts/asr-native-udp-admin.py "$STAGE/payload/scripts/asr-native-udp-admin.py"
 mkdir -p "$STAGE/payload/ops/native-udp-admin"
 install -m 644 ops/native-udp-admin/allscan-reimagined-native-admin@.service "$STAGE/payload/ops/native-udp-admin/allscan-reimagined-native-admin@.service"
+# RadioID refresh is operator opt-in. Package tooling only; never install or enable it here.
+mkdir -p "$STAGE/payload/ops/radioid"
+install -m 755 scripts/asr-radioid-refresh.py "$STAGE/payload/ops/radioid/asr-radioid-refresh.py"
+install -m 755 scripts/asr-radioid-refresh-self-test.py "$STAGE/payload/ops/radioid/asr-radioid-refresh-self-test.py"
+for radioid_file in README.md asr-radioid-refresh.service asr-radioid-refresh.timer compose.radioid.yml; do
+  install -m 644 "ops/radioid/$radioid_file" "$STAGE/payload/ops/radioid/$radioid_file"
+done
 install -m 755 scripts/asr-asl-ban.py "$STAGE/payload/scripts/asr-asl-ban.py"
 install -m 755 scripts/asr-zello-session-patch.py "$STAGE/payload/scripts/asr-zello-session-patch.py"
 install -m 755 scripts/asr-standalone-admin.py "$STAGE/payload/scripts/asr-standalone-admin.py"
@@ -563,6 +607,11 @@ VERIFY_DIR=$(mktemp -d "$OUT/.verify-package.XXXXXX")
 trap 'rm -rf "$VERIFY_DIR"' EXIT
 tar -xzf "$PACKAGE" -C "$VERIFY_DIR"
 python3 "$ROOT/scripts/asr-frontend-lock.py" verify "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/frontend-manifest.json" "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/web"
+RADIOID_PACKAGE="$VERIFY_DIR/allscan-reimagined-$VERSION/payload/ops/radioid"
+for radioid_file in README.md asr-radioid-refresh.service asr-radioid-refresh.timer compose.radioid.yml asr-radioid-refresh.py asr-radioid-refresh-self-test.py; do
+  test -f "$RADIOID_PACKAGE/$radioid_file"
+done
+python3 "$RADIOID_PACKAGE/asr-radioid-refresh-self-test.py"
 python3 - "$VERIFY_DIR/allscan-reimagined-$VERSION/payload/scripts" <<'PY'
 import ast
 from pathlib import Path

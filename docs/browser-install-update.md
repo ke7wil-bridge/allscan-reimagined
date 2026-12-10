@@ -79,6 +79,26 @@ If an ASR update fails during apply or health checks, the updater attempts to re
 
 The release installer retains the newest ten rollback backups by default. Browser status shows human-readable steps and sanitized results. Root-owned job logs contain the installer details and are not returned through the update API.
 
+### Favorites backup downloads and Chrome security warnings
+
+In the ASR Favorites module, select the intended Favorites File and choose **Download file**. The attachment is the selected original INI file, not a full configuration backup; separate Favorites appearance/order metadata is not included in that attachment. Keep a full supported node backup as well when migrating or upgrading.
+
+If Chrome reports an unverified, insecure or blocked download, stop and check the exact warning and the dashboard address. Use the node's correct HTTPS hostname with a valid certificate trusted by the browser. A local CA can be appropriate for a private node when the administrator verifies its identity and provisions trust through the normal managed certificate process. Do not bypass certificate errors, turn off Safe Browsing, add broad download exceptions, or switch to HTTP to force a download. A trusted certificate does not guarantee that Chrome will accept an INI attachment. In controlled Windows Chrome testing, identical content served over trusted HTTPS was blocked when named `.ini` but downloaded when named `.txt`; a self-signed endpoint was rejected before either download could begin. These are separate security checks, and browser outcomes can vary by version, profile and policy. ASR retains the original INI filename and does not rename files to avoid browser protections. If a trusted HTTPS connection still produces a warning, use the terminal backup procedure below and report the Chrome version, operating system, exact warning and filename extension; do not share credentials or private Favorites contents.
+
+If a trusted browser download is unavailable, use an authenticated terminal or SSH/SFTP session with a verified host key and an account authorized to read the original file. **View file** in the Favorites module shows the selected source path and content; the terminal copy is preferable to copying text from that view because it preserves the original bytes and line endings.
+
+For the default canonical list, on the node:
+
+```bash
+umask 077
+backup=$(mktemp "$HOME/favorites-backup-XXXXXXXX.ini") &&
+  sudo cat /etc/allscan/favorites.ini > "$backup" &&
+  sudo sha256sum /etc/allscan/favorites.ini &&
+  sha256sum "$backup"
+```
+
+If any command fails or the hashes differ, discard that backup and investigate before retrying. Compare the two SHA-256 values before transferring the backup over trusted SSH/SFTP. For a different selected list, confirm its exact source path first and use that path in both source commands. Keep backups private. To restore or import, use the supported Favorites management/recovery workflow, review the selected target and keep a backup of the current file before applying changes. A compatible import preview merges new entries rather than silently replacing existing customizations.
+
 ## Configuration and user state
 
 Use **Admin → Settings** for routine ASR configuration. The current category has its own Save button. Guided bridge installation, updates, rollback and scheduled actions have separate controls and confirmations. AllStar node configuration and stock AllScan settings remain in their existing locations. The updater retains ASR configuration, Favorites and metadata, Custom Commands, scanning and bridge settings, branding, uploaded content, TGIF persistent state, and other user-owned paths according to the [preservation inventory](browser-updater-state-inventory.md). Browser-only dashboard preferences stay in the browser profile.

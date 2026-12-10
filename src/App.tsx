@@ -3,6 +3,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, RotateCcw, Search, Trash2, Palette } from 'lucide-react'
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
+import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
@@ -713,8 +714,21 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banBusy, setBanBusy] = useState(false)
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
   const [dropClientStatus, setDropClientStatus] = useState('No named client channels loaded yet.')
+  const [stickyHeader, setStickyHeader] = useState(true)
   const [menuOpen, setMenuOpen] = useState(false)
   const [openSubmenu, setOpenSubmenu] = useState<HeaderMenuKey | null>(null)
+  useEffect(() => {
+    if (stickyHeader) return
+    const closeOffscreenMenu = () => {
+      const header = document.querySelector('.allscan-header')
+      if (header && header.getBoundingClientRect().bottom <= 0) {
+        setMenuOpen(false)
+        setOpenSubmenu(null)
+      }
+    }
+    window.addEventListener('scroll', closeOffscreenMenu, { passive: true })
+    return () => window.removeEventListener('scroll', closeOffscreenMenu)
+  }, [stickyHeader])
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => readThemeSettings())
   const [desktopThemeViewport, setDesktopThemeViewport] = useState(() => isDesktopThemeViewport())
   const [compactConnections, setCompactConnections] = useState(() => window.matchMedia(COMPACT_CONNECTIONS_QUERY).matches)
@@ -741,7 +755,8 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banClientFilter, setBanClientFilter] = useState('')
   const [banAdminBusy, setBanAdminBusy] = useState(false)
   const [banAdminStatus, setBanAdminStatus] = useState('')
-  const [releaseStatus, setReleaseStatus] = useState<ReleaseStatus | null>(null)
+  const [releaseResult, setReleaseResult] = useState<{ username: string; status: ReleaseStatus } | null>(null)
+  const releaseStatus = authChecked && authStatus.isAdmin && releaseResult?.username === authStatus.username ? releaseResult.status : null
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [updateDialogView, setUpdateDialogView] = useState<'update' | 'whats-new'>('update')
@@ -1013,10 +1028,11 @@ function App({ config }: { config: RuntimeConfig }) {
   }, [browserTitle])
 
   useEffect(() => {
+    if (!authChecked || !authStatus.isAdmin) return
     let cancelled = false
     void fetchReleaseStatus()
       .then((status) => {
-        if (!cancelled) setReleaseStatus(status)
+        if (!cancelled) setReleaseResult({ username: authStatus.username, status })
       })
       .catch(() => {
         // Offline and rate-limit failures stay quiet; the server keeps the last good daily result.
@@ -1024,7 +1040,7 @@ function App({ config }: { config: RuntimeConfig }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [authChecked, authStatus.isAdmin, authStatus.username])
 
   useEffect(() => {
     if (!banAdminOpen) return
@@ -1423,7 +1439,7 @@ function App({ config }: { config: RuntimeConfig }) {
   useEffect(() => {
     if (updateAsrParamHandled.current || !authStatus.isAdmin) return
     const params = new URLSearchParams(window.location.search)
-    if (params.get('updateAsr') !== '1') return
+    if (params.get('updateAsr') !== '1' && !readJobId()) return
     updateAsrParamHandled.current = true
     params.delete('updateAsr')
     replaceDashboardQuery(params)
@@ -1527,6 +1543,8 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.canWrite === next.canWrite && current.isAdmin === next.isAdmin
               ? current : next
           ))
+          if (!next.isAdmin) setReleaseResult(null)
+          setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
           if (!next.canRead) window.location.assign(asrPath('user/'))
@@ -1535,6 +1553,8 @@ function App({ config }: { config: RuntimeConfig }) {
         if (!cancelled) {
           // Fail closed on uncertain authentication, but recover automatically.
           setAuthStatus(loggedOutAuth)
+          setReleaseResult(null)
+          setStickyHeader(true)
           setAuthChecked(false)
           consecutiveFailures += 1
           // Keep the gate closed throughout uncertainty. Recover quickly
@@ -1550,6 +1570,8 @@ function App({ config }: { config: RuntimeConfig }) {
       if (document.visibilityState === 'visible') void refreshAuthStatus()
     }
     void refreshAuthStatus()
+    const preferencesChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('asr.account-preferences') : null
+    if (preferencesChannel) preferencesChannel.onmessage = () => void refreshAuthStatus()
     window.addEventListener('focus', refreshAuthStatus)
     window.addEventListener('online', refreshAuthStatus)
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -1557,6 +1579,7 @@ function App({ config }: { config: RuntimeConfig }) {
     return () => {
       cancelled = true
       window.clearTimeout(retryTimer)
+      preferencesChannel?.close()
       window.removeEventListener('focus', refreshAuthStatus)
       window.removeEventListener('online', refreshAuthStatus)
       document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -3612,7 +3635,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
 
   return (
-    <div className="allscan-app min-h-screen bg-[#151515] text-[#eaf4f8]">
+    <div className="allscan-app min-h-screen bg-[#151515] text-[#eaf4f8]" data-sticky-header={stickyHeader ? 'on' : 'off'}>
       <div className="w-full px-0 pb-6">
         <header className="allscan-header">
           <div className="allscan-brand">
@@ -3630,6 +3653,12 @@ function App({ config }: { config: RuntimeConfig }) {
                 {config.brandByline ? <span className="allscan-byline">{config.brandByline}</span> : null}
               </div>
             </a>
+            {authChecked && authStatus.isAdmin && releaseStatus?.updateAvailable && releaseStatus.availableVersion !== dismissedUpdateVersion ? (
+              <div className="allscan-update-notice" role="status" aria-live="polite">
+                <span>Update available</span>
+                <button type="button" onClick={() => { setUpdateDialogView('update'); setUpdateDialogOpen(true) }} aria-haspopup="dialog" aria-expanded={updateDialogOpen}>Details</button>
+              </div>
+            ) : null}
           </div>
 
           <div className="allscan-header-center">
@@ -3813,7 +3842,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
                 <div className={`allscan-submenu allscan-submenu-admin${openSubmenu === 'admin' ? ' is-open' : ''}`}>
                   {authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=account')} onClick={() => setMenuOpen(false)}>My Account</a> : null}
-                  {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
+                  {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=appearance')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
@@ -3888,44 +3917,6 @@ function App({ config }: { config: RuntimeConfig }) {
                   : 'The DMR bridge can remain connected, but ASR cannot show TGIF connected users until a node administrator signs this node in again.'}</span>
               </div>
               {authStatus.isAdmin ? <a href={asrPath('asr-settings/?section=bridges&tgif=login')}>Sign in this node</a> : null}
-            </aside>
-          ) : null}
-          {releaseStatus?.updateAvailable && releaseStatus.availableVersion !== dismissedUpdateVersion ? (
-            <aside
-              className="allscan-update-notice"
-              role="status"
-              aria-live="polite"
-              aria-label="AllScan Reimagined update available"
-            >
-              <div className="allscan-update-notice-copy">
-                <strong>ASR update available: {releaseStatus.availableLabel}</strong>
-                <span>
-                  This node has {releaseStatus.installedLabel}. Administrators can install this update here in the browser; nothing will install automatically.
-                </span>
-                {releaseStatus.package.name ? (
-                  <span className="allscan-update-package">
-                    Package: {releaseStatus.package.name}
-                    {releaseStatus.package.sha256 ? (
-                      <> · SHA-256: <code>{releaseStatus.package.sha256}</code></>
-                    ) : null}
-                  </span>
-                ) : null}
-              </div>
-              <div className="allscan-update-actions">
-                {authStatus.isAdmin ? (
-                  <button type="button" onClick={() => { setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update in Browser</button>
-                ) : null}
-                <button type="button" onClick={() => {
-                  writeDismissedUpdateVersion(releaseStatus.availableVersion)
-                  setDismissedUpdateVersion(releaseStatus.availableVersion)
-                }}>Remind me with the next version</button>
-                {releaseStatus.releaseUrl ? (
-                  <a href={releaseStatus.releaseUrl} target="_blank" rel="noreferrer">Release details</a>
-                ) : null}
-                {releaseStatus.package.url ? (
-                  <a href={releaseStatus.package.url}>Download archive (advanced)</a>
-                ) : null}
-              </div>
             </aside>
           ) : null}
           {talkersOpen ? <section
@@ -4735,7 +4726,12 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
       ) : null}
 
-      {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} initialUpdate={releaseStatus ? { ok: true, installedVersion: releaseStatus.installedVersion, availableVersion: releaseStatus.availableVersion, updateAvailable: releaseStatus.updateAvailable } : null} /> : null}
+      {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onRemind={() => {
+        if (!releaseStatus?.updateAvailable) return
+        writeDismissedUpdateVersion(releaseStatus.availableVersion)
+        setDismissedUpdateVersion(releaseStatus.availableVersion)
+        setUpdateDialogOpen(false)
+      }} initialUpdate={releaseStatus ? { ok: true, installedVersion: releaseStatus.installedVersion, availableVersion: releaseStatus.availableVersion, updateAvailable: releaseStatus.updateAvailable } : null} /> : null}
 
       {bubbleNode ? <AllStarBubbleDialog node={bubbleNode} localNode={config.node} onClose={() => setBubbleNode(null)} /> : null}
 

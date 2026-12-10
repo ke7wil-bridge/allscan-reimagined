@@ -35,7 +35,7 @@ pageInit();
 
 	<section id="getting-started" class="asr-instructions-section">
 		<h2>Getting Started</h2>
-		<p>Beta 8.8.2 keeps the original AllScan and AllScan Reimagined side by side:</p>
+		<p>Beta 8.8.3 keeps the original AllScan and AllScan Reimagined side by side:</p>
 		<div class="asr-instructions-compare">
 			<article>
 				<h3>Original AllScan</h3>
@@ -78,6 +78,7 @@ pageInit();
 			<div><dt>Talking</dt><dd>Shows the current inbound digital source when the bridge supplies fresh evidence. Relay means local AllStar audio is being sent outward through the bridge.</dd></div>
 			<div><dt>Last Talker</dt><dd>The most recent verified inbound talker for that bridge. Stale or fallback local identity is not treated as a remote talker.</dd></div>
 			<div><dt>Connected Clients</dt><dd>Shows real remote clients only when that bridge provides a supported roster. Local loopback plumbing is not counted as a public client. Administrator Kick/Ban controls appear only when that backend supports them.</dd></div>
+			<div><dt>Live Audio Meters</dt><dd>Each bridge's Settings editor shows two meters: <strong>Mode → AllStar</strong> moves when a station keys up on that mode (measured after gain), and <strong>AllStar → Mode</strong> moves when AllStar or another bridge talks (measured before gain). The AllStar → Mode meter stays still while you key the same mode, because AllStar does not echo a station back to its own bridge, so test it by keying AllStar or a different mode.</dd></div>
 			<div><dt>Recent Activity</dt><dd>Recent evidence-backed bridge activity. Missing data remains empty rather than being invented.</dd></div>
 			<div><dt>Fixed Bridge Recovery</dt><dd>A Standard Bridge can optionally restore a missing local fixed link. If Asterisk already maintains a native permanent link, ASR stays out of the way. Net Bridges are excluded.</dd></div>
 		</dl>

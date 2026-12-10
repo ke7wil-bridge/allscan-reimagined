@@ -12,6 +12,7 @@ node owner's callsign on their own radio still shows.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -87,4 +88,55 @@ with tempfile.TemporaryDirectory() as tmp:
     card = status["bridges"]["m17"]
     check(card["state"] != "TX ACTIVE" and card["current_user"] == "",
           f"card shows the bridge as a talker: {card['state']} {card['current_user']!r}")
+    # Production (674982): the node callsign IS the operator's callsign
+    # (KN4EWT) and the bridge joins as "KN4EWT N". The operator's own radio
+    # ("KN4EWT", no suffix) must still be a talker; only the bridge is hidden.
+    own = module.initial_activity_state()
+    module.apply_m17_journal(own, opening("KN4EWT", "KN4EWT"), EPOCH + 1, "KN4EWT", identity)
+    check(own["role"] == "source" and own["current_user"] == "KN4EWT",
+          f"operator's own radio was hidden as bridge loopback: {own['role']} {own['current_user']!r}")
+    module.apply_m17_journal(own, closing(EPOCH + 5), EPOCH + 6, "KN4EWT", identity)
+    check(any(e.get("callsign") == "KN4EWT" and e.get("direction") == "incoming" for e in own["tx_events"]),
+          f"operator's own over was not recorded as incoming: {own['tx_events']}")
+    bridge_only = module.initial_activity_state()
+    module.apply_m17_journal(bridge_only, opening("KN4EWT N", "KN4EWT N"), EPOCH + 1, "KN4EWT", identity)
+    check(bridge_only["role"] != "source" and bridge_only["current_user"] == "",
+          "bridge stream became a talker when node and bridge share a base callsign")
+    # Without a known bridge identity the conservative base-call guard remains.
+    unknown = module.initial_activity_state()
+    module.apply_m17_journal(unknown, opening("KN4EWT", "KN4EWT"), EPOCH + 1, "KN4EWT", "")
+    check(unknown["role"] != "source", "base-call guard removed when the bridge identity is unknown")
+    config = {"node": "674982", "callsign": "KN4EWT", "bridges": [{**BRIDGE, "cardType": "standard"}]}
+    status = module.standard_live_payload(config, {}, [], EPOCH + 1, cache_dir=Path(tmp) / "own",
+                                 m17_journal_lines=["m17\t" + opening("KN4EWT", "KN4EWT")])
+    card = status["bridges"]["m17"]
+    check(card["current_user"] == "KN4EWT",
+          f"card hid the operator's own M17 radio end to end: {card['state']} {card['current_user']!r}")
+
+    # Live crash, Dec 6 2026 (674982): "M17 received end of voice" with no
+    # unique reflector user in mrefd.json indexed an empty match list, and the
+    # standard bridge-status watcher died, freezing every bridge card.
+    reflector = Path(tmp) / "mrefd.json"
+    real_path = module.Path
+
+    def redirected(value, *rest):
+        return reflector if str(value) == "/var/log/m17/mrefd.json" else real_path(value, *rest)
+
+    inbound_end = "M: 2026-11-23 16:06:01.062 M17 received end of voice transmission, 8.4 seconds"
+    module.Path = redirected
+    try:
+        for users in ([], [{"Source": "W1AW", "LastHeardTime": 1}],
+                      [{"Source": "W1AW", "LastHeardTime": EPOCH + 8}, {"Source": "K1ABC", "LastHeardTime": EPOCH + 8}]):
+            reflector.write_text(json.dumps({"Users": users}), encoding="utf-8")
+            survived = module.initial_activity_state()
+            module.apply_m17_activity(survived, inbound_end, EPOCH + 9, "KN4EWT", identity)
+            check(not any(e.get("direction") == "incoming" for e in survived["tx_events"]),
+                  f"an unidentified M17 stream was attributed: {users} -> {survived['tx_events']}")
+        reflector.write_text(json.dumps({"Users": [{"Source": "W1AW", "LastHeardTime": EPOCH + 8}]}), encoding="utf-8")
+        heard = module.initial_activity_state()
+        module.apply_m17_activity(heard, inbound_end, EPOCH + 9, "KN4EWT", identity)
+        check(any(e.get("callsign") == "W1AW" for e in heard["tx_events"]),
+              f"a unique reflector user was not recorded: {heard['tx_events']}")
+    finally:
+        module.Path = real_path
 print("M17 relay loopback self-test: ok")

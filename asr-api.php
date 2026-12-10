@@ -41,8 +41,8 @@ const ASR_STANDARD_BRIDGE_REPAIR_HELPER = '/usr/local/sbin/allscan-reimagined-st
 const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
-const ASR_VERSION = '1.0.0-beta.8.8.2';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.8.2';
+const ASR_VERSION = '1.0.0-beta.8.8.3';
+const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.8.3';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
@@ -88,12 +88,71 @@ function asr_logged_in(): bool {
     return isset($user->user_id) && validDbID($user->user_id);
 }
 
+// Account preference is stored on the authenticated native user row, not a
+// global setting or detached numeric-ID record. Recreated accounts default on.
+function dashboard_sticky_header($db, $user, string $column): array {
+    if (!in_array($column, ['asr_sticky_header','asrplus_sticky_header'], true))
+        return [['ok'=>false,'error'=>'Unsupported preference.'],400];
+    $id = (string)($user->user_id ?? '');
+    $hash = $user->hash ?? null;
+    if (!preg_match('/^[1-9][0-9]{0,18}$/D', $id) || !is_string($hash) || $hash === ''
+        || !in_array((int)($user->permission ?? 0), [2,4,6,10,14], true)
+        || trim((string)($_SERVER['HTTP_AUTHORIZATION'] ?? '')) !== '')
+        return [['ok'=>false,'error'=>'Account login required.'],403];
+    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    if ($method === 'GET')
+        return [['ok'=>true,'stickyHeader'=>(int)($user->$column ?? 1) !== 0],200];
+    if ($method !== 'POST') return [['ok'=>false,'error'=>'Method not allowed.'],405];
+    $origin = parse_url((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+    $host = is_array($origin) ? strtolower((string)($origin['host'] ?? '') . (isset($origin['port']) ? ':'.$origin['port'] : '')) : '';
+    if ($host === '' || $host !== strtolower((string)($_SERVER['HTTP_HOST'] ?? ''))
+        || !in_array($origin['scheme'] ?? '', ['http','https'], true)
+        || ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'account-preference')
+        return [['ok'=>false,'error'=>'Invalid preference request.'],403];
+    $raw = file_get_contents('php://input', false, null, 0, 257);
+    $input = is_string($raw) && strlen($raw) <= 256 ? json_decode($raw,true) : null;
+    if (!is_array($input) || array_keys($input) !== ['stickyHeader'] || !is_bool($input['stickyHeader']))
+        return [['ok'=>false,'error'=>'Invalid preference value.'],400];
+    $value = $input['stickyHeader'] ? 1 : 0;
+    $hex = bin2hex($hash);
+    // Serialize additive schema initialization, check the current account again
+    // under the same lock, and never accept a user ID or credential from input.
+    $where = "user_id=$id AND permission IN (2,4,6,10,14) AND hash=CAST(X'$hex' AS TEXT)";
+    $transaction = false;
+    try {
+        if (!$db->exec('BEGIN IMMEDIATE')) throw new RuntimeException('Preference transaction unavailable');
+        $transaction = true;
+        $rows = $db->getRecords('user', $where);
+        if (!is_array($rows) || count($rows) !== 1 || !empty($db->error)) {
+            $db->exec('ROLLBACK');
+            return [['ok'=>false,'error'=>'Account changed. Sign in again.'],403];
+        }
+        $cols = $db->getColList('user');
+        if (!is_array($cols) || !empty($db->error)) throw new RuntimeException('Preference schema unavailable');
+        if (!in_array($column, $cols, true) &&
+            !$db->exec("ALTER TABLE user ADD COLUMN $column INTEGER NOT NULL DEFAULT 1 CHECK ($column IN (0,1))"))
+            throw new RuntimeException('Preference initialization failed');
+        if (!$db->exec("UPDATE user SET $column=$value WHERE $where"))
+            throw new RuntimeException('Preference write failed');
+        $rows = $db->getRecords('user', $where);
+        if (!is_array($rows) || count($rows) !== 1 || !empty($db->error) ||
+            (int)($rows[0]->$column ?? -1) !== $value || !$db->exec('COMMIT'))
+            throw new RuntimeException('Preference verification failed');
+        $transaction = false;
+        return [['ok'=>true,'stickyHeader'=>(bool)$value],200];
+    } catch (Throwable $error) {
+        if ($transaction) $db->exec('ROLLBACK');
+        return [['ok'=>false,'error'=>'Account preference could not be saved.'],503];
+    }
+}
+
 function asr_auth_payload(): array {
     global $user, $gCfg;
     $loggedIn = asr_logged_in();
     return [
         'ok' => true,
         'loggedIn' => $loggedIn,
+        'stickyHeader' => !$loggedIn || (int)($user->asr_sticky_header ?? 1) !== 0,
         'username' => $loggedIn ? (string) ($user->name ?? '') : '',
         'permission' => $loggedIn ? userPermission() : PERMISSION_NONE,
         'publicPermission' => (int) ($gCfg[publicPermission] ?? PERMISSION_READ_ONLY),
@@ -630,7 +689,7 @@ function asr_version_drift_payload(): array {
         + $payload + ['ok' => false, 'checks' => []];
 }
 
-function asr_release_status_payload(): array {
+function asr_release_status_payload(bool $includeNotes = false): array {
     $pending = [
         'ok' => true,
         'status' => 'pending',
@@ -681,7 +740,7 @@ function asr_release_status_payload(): array {
     $checksum = strtolower((string) ($package['sha256'] ?? ''));
     if (!preg_match('/^[a-f0-9]{64}$/', $checksum)) $checksum = '';
 
-    return [
+    $payload = [
         'ok' => true,
         'status' => !empty($decoded['updateAvailable']) ? 'update_available' : 'up_to_date',
         'updateAvailable' => !empty($decoded['updateAvailable']),
@@ -699,14 +758,25 @@ function asr_release_status_payload(): array {
             'sha256' => $checksum,
         ],
     ];
+    if ($includeNotes && $payload['updateAvailable'] && $checksum !== '') {
+        $stat = @lstat(ASR_RELEASE_STATUS_CACHE);
+        $notes = $decoded['releaseNotes'] ?? null;
+        if (is_array($stat) && ($stat['mode'] & 0170000) === 0100000 && $stat['uid'] === 0 && ($stat['mode'] & 0022) === 0
+            && is_array($notes) && ($notes['version'] ?? null) === $payload['availableVersion']
+            && ($notes['sha256'] ?? null) === $checksum && is_string($notes['markdown'] ?? null)
+            && strlen($notes['markdown']) > 0 && strlen($notes['markdown']) <= 65536) {
+            $payload['releaseNotes'] = ['version' => $notes['version'], 'sha256' => $checksum, 'markdown' => $notes['markdown']];
+        }
+    }
+    return $payload;
 }
 
 
-function asr_updater_command(string $operation, string $jobId = ''): array {
+function asr_updater_command(string $operation, string $jobId = '', ?array $offer = null): array {
     $mode = asr_update_mode();
     if ($mode === 'external') {
         if ($operation !== 'check') asr_error('ASR updates are managed outside this container.', 409);
-        $release = asr_release_status_payload();
+        $release = asr_release_status_payload(true);
         return [
             'ok' => true,
             'installedVersion' => (string) ($release['installedVersion'] ?? ASR_VERSION),
@@ -714,6 +784,8 @@ function asr_updater_command(string $operation, string $jobId = ''): array {
             'updateAvailable' => !empty($release['updateAvailable']),
             'updateMode' => 'external',
             'checkStatus' => ($release['status'] ?? 'pending') === 'pending' ? 'pending' : 'checked',
+            'offer' => !empty($release['updateAvailable']) ? ['version' => $release['availableVersion'], 'sha256' => $release['package']['sha256']] : null,
+            'releaseNotes' => $release['releaseNotes'] ?? null,
         ];
     }
     $allowed = [
@@ -736,8 +808,9 @@ function asr_updater_command(string $operation, string $jobId = ''): array {
         0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w'],
     ], $pipes);
     if (!is_resource($process)) asr_error('ASR updater is unavailable.', 503);
+    if ($operation === 'queue' && $offer !== null) fwrite($pipes[0], json_encode($offer));
     fclose($pipes[0]);
-    $stdout = stream_get_contents($pipes[1], 16384);
+    $stdout = stream_get_contents($pipes[1], $operation === 'check' ? 524288 : 16384);
     fclose($pipes[1]);
     // The helper's raw output is root-only; never pass stderr to the browser.
     stream_get_contents($pipes[2], 16384);
@@ -1370,12 +1443,24 @@ function asr_bridge_status_payload(): array {
         $decoded = json_decode((string) file_get_contents($path), true);
         if (is_array($decoded)) $bridge = $decoded;
     }
-    foreach (asr_standard_bridge_live_statuses() as $id => $entry) {
+    $configuredBridges = (array) (asr_runtime_config()['bridges'] ?? []);
+    $standard = asr_standard_bridge_live_statuses();
+    $legacyUpdated = (int) @filemtime($path);
+    $legacyFresh = $legacyUpdated > 0 && $legacyUpdated <= time() + 300 && time() - $legacyUpdated <= 10;
+    $missingStandard = [];
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge) || ($configuredBridge['cardType'] ?? 'standard') !== 'standard'
+            || !in_array(asr_bridge_mode($configuredBridge), ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        if (!$legacyFresh) unset($bridge[$id]);
+        if (!isset($standard[$id]) && !is_array($bridge[$id] ?? null)) $missingStandard[$id] = true;
+    }
+    foreach ($standard as $id => $entry) {
         $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], $entry);
     }
     foreach (asr_dmr_net_live_statuses() as $id => $entry) $bridge[$id] = $entry;
     foreach (asr_ysf_net_live_statuses() as $id => $entry) $bridge[$id] = $entry;
-    $standardBridgeIds = array_fill_keys(array_keys(asr_standard_bridge_live_statuses()), true);
+    $standardBridgeIds = array_fill_keys(array_keys($standard), true);
     $nextModes = asr_next_mode_statuses();
     // Control backends provide link/health evidence; the standard collector
     // owns talker and completed transmission history for standard cards.
@@ -1393,7 +1478,6 @@ function asr_bridge_status_payload(): array {
         }
     }
 
-    $configuredBridges = (array) (asr_runtime_config()['bridges'] ?? []);
     $displayLinkStatuses = asr_display_only_bridge_link_statuses($configuredBridges);
     foreach ($displayLinkStatuses as $id => $entry) {
         // AllStar transport linkage is independent of external digital-network
@@ -1402,6 +1486,17 @@ function asr_bridge_status_payload(): array {
             is_array($bridge[$id] ?? null) ? $bridge[$id] : $entry,
             ['allstar_linked' => (bool) ($entry['allstar_linked'] ?? false)]
         );
+    }
+    // An expired stock file is not evidence of current Standard Bridge TX.
+    // Keep independent fresh backend or transport evidence, and distinguish
+    // missing activity monitoring from a confirmed digital link outage.
+    foreach ($missingStandard as $id => $_) {
+        if (isset($nextModes['live'][$id])) continue;
+        $warning = 'Standard bridge activity monitoring is temporarily unavailable.';
+        $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], [
+            'active'=>false, 'role'=>'idle', 'current_user'=>'', 'caller'=>'',
+            'warning'=>$warning, 'health_severity'=>'warning', 'health_issues'=>[$warning],
+        ]);
     }
     $bridge = asrPublicBridgeLiveStatuses($bridge, $configuredBridges);
     foreach ($configuredBridges as $configuredBridge) {
@@ -1433,7 +1528,6 @@ function asr_bridge_status_payload(): array {
     foreach ($configuredBridges as $configuredBridge) {
         if (asr_bridge_mode($configuredBridge) !== 'beacon') continue;
         $id = (string)$configuredBridge['id'];
-        $standard = asr_standard_bridge_live_statuses();
         $bridge[$id] = $standard[$id] ?? asr_beacon_card_entry(['online'=>false], time());
         $controls[$id] = ['allstarLinked'=>($bridge[$id]['allstar_linked'] ?? false) === true,
                           'digitalLinked'=>($bridge[$id]['linked'] ?? false) === true,
@@ -4327,7 +4421,12 @@ if (PHP_SAPI === 'cli' && getenv('ASR_ACCEPTANCE_READ_ONLY') === '1') {
     asr_error('Unsupported acceptance read.', 400);
 }
 
-if ($action === 'auth-status') asr_json(asr_auth_payload());
+if ($action === 'sticky-header') {
+    header('Cache-Control: no-store');
+    [$payload,$status] = dashboard_sticky_header($db,$user,'asr_sticky_header');
+    asr_json($payload,$status);
+}
+if ($action === 'auth-status') { header('Cache-Control: no-store'); asr_json(asr_auth_payload()); }
 if ($action === 'custom-commands') {
     asr_require_read();
     asr_json(asr_custom_commands_payload());
@@ -4386,7 +4485,8 @@ if ($action === 'version-drift') {
     asr_json(asr_version_drift_payload());
 }
 if ($action === 'release-status') {
-    asr_require_read();
+    header('Cache-Control: no-store');
+    asr_require_admin();
     asr_json(asr_release_status_payload());
 }
 if ($action === 'update-job-report') {
@@ -4413,7 +4513,18 @@ if (in_array($action, ['update-check', 'update-preflight', 'update-queue', 'upda
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'asr-update-control') {
         asr_error('Invalid ASR update request.', 403);
     }
-    asr_json(asr_updater_command($action === 'update-preflight' ? 'preflight' : ($action === 'update-recover' ? 'recover' : 'queue')));
+    if ($action === 'update-queue') {
+        $raw = file_get_contents('php://input', false, null, 0, 1025);
+        $offer = is_string($raw) && strlen($raw) <= 1024 ? json_decode($raw, true) : null;
+        if (!is_array($offer) || count($offer) !== 2 || !is_string($offer['version'] ?? null)
+            || strlen($offer['version']) > 80
+            || !preg_match('/^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?$/D', $offer['version'])
+            || !is_string($offer['sha256'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $offer['sha256'])) {
+            asr_error('Check for updates again before installing.', 400);
+        }
+        asr_json(asr_updater_command('queue', '', $offer));
+    }
+    asr_json(asr_updater_command($action === 'update-preflight' ? 'preflight' : 'recover'));
 }
 if ($action === 'bridge-clients') {
     asr_require_read();
