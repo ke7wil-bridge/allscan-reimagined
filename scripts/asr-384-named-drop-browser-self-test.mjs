@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { readFileSync } from 'node:fs'
+const asrBuildVersion=readFileSync('src/lib/allscanLive.ts','utf8').match(/ASR_BUILD_VERSION_LABEL = '([^']+)'/)[1] // match the build so no version-refresh banner covers controls
 const listener=createServer()
 await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve))
 const port=listener.address().port
@@ -24,7 +25,7 @@ try {
     let clients=[], drops=[], readOnly=false, beforeList
     await page.route('**/asr-api.php?*',async route=>{
       const action=new URL(route.request().url()).searchParams.get('action')
-      if(action==='runtime-config'){const response=await route.fetch();const data=await response.json();data.versionLabel='v1.0.0 Beta 8.7.2';return route.fulfill({response,json:data})}
+      if(action==='runtime-config'){const response=await route.fetch();const data=await response.json();data.versionLabel=asrBuildVersion;return route.fulfill({response,json:data})}
       if(readOnly&&action==='auth-status')return route.fulfill({json:{ok:true,loggedIn:true,username:'reader',permission:1,publicPermission:0,canRead:true,canModify:false,canWrite:false,isAdmin:false}})
       if(action==='drop-clients'){if(beforeList){const callback=beforeList;beforeList=undefined;await callback()}return route.fulfill({json:{ok:true,clients}})}
       if(action==='drop-client'){drops.push(new URLSearchParams(route.request().postData()).get('channel'));return route.fulfill({json:{ok:true,message:'Dropped test channel.'}})}

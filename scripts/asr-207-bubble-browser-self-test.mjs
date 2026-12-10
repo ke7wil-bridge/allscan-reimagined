@@ -2,13 +2,15 @@
 // Real-Chrome interaction regression for Issue #207. Uses only Vite synthetic data.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const chromePort = 9395, vitePort = 4195
+// Mark the current release's What's New as seen so its dialog does not block the chart link.
+const asrVersion = JSON.parse(readFileSync('package.json', 'utf8')).version
 const vite = spawn('./node_modules/.bin/vite', ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], { env: { ...process.env, ASR_MOCK: '1' }, stdio: 'ignore' })
 const profile = await mkdtemp(join(tmpdir(), 'asr-207-bubble-'))
 const chrome = spawn(process.env.CHROME_BIN || (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : '/usr/bin/chromium'), [
@@ -96,7 +98,7 @@ try {
   })
   await send('Page.enable'); await send('Runtime.enable')
   await send('Emulation.setDeviceMetricsOverride', { width: 1365, height: 900, deviceScaleFactor: 1, mobile: false })
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('asrFavoritesOpen.v1','1');localStorage.setItem('asrWhatsNewSeenVersion.v1','1.0.0-beta.8.6')" })
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('asrFavoritesOpen.v1','1');localStorage.setItem('asrWhatsNewSeenVersion.v1'," + JSON.stringify(asrVersion) + ")" })
   await send('Page.navigate', { url: `http://127.0.0.1:${vitePort}/asr/` })
   await until(() => evaluate(`${chartLink} && document.querySelectorAll('.allscan-favorites-table tbody tr').length>=3`), 'Dashboard fixtures did not load')
 

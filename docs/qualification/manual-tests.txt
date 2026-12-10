@@ -1,0 +1,11 @@
+# Regression tests the CI gate cannot run, and why.
+# One entry per line: <script file name> <reason>. Checked by
+# scripts/asr-test-inventory-self-test.py: every other test file must be run
+# by build-release.sh or a GitHub workflow. Run these by hand before a release.
+asr-container-cold-start-docker-self-test.py Needs a real Docker daemon and a locally built ASR image (passed on a test VM 2026-12-10).
+asr-container-updater-docker-self-test.py Needs a real Docker daemon and the Beta 8.7 base image (passed on a test VM 2026-12-10).
+asr-favorites-legacy-recovery-docker-self-test.py Needs a real Docker daemon and a locally built ASR image (passed on a test VM 2026-12-10).
+asr-bridge-setup-digital-install-self-test.py Needs compiled, source-verified gateway bundles from a build host; without them it only prints NOT RUN.
+asr-bridge-setup-digital-render-self-test.py Needs compiled, source-verified gateway bundles from a build host; without them it only prints NOT RUN.
+asr-css-qualification.sh Read-only CSS qualification runner used for visual reviews; writes evidence under /tmp.
+asr-zello-state-retention-self-test.py Zello is retired on Netoholics; kept only for installs that still use it.
