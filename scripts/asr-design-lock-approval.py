@@ -18,6 +18,10 @@ PROTECTED = frozenset({
     'scripts/asr-design-lock-approval.py',
     '.github/workflows/release-gate.yml',
     'build-release.sh',
+    # Every test file must run; weakening this or adding manual-only
+    # exemptions needs the same owner approval.
+    'scripts/asr-test-inventory-self-test.py',
+    'docs/qualification/manual-tests.txt',
 })
 
 def approved(files, comments, owner, head):
