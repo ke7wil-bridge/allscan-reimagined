@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdirSync, readFileSync } from 'node:fs'
+const asrBuildVersion=readFileSync('src/lib/allscanLive.ts','utf8').match(/ASR_BUILD_VERSION_LABEL = '([^']+)'/)[1] // match the build so no version-refresh banner covers controls
 const listener = createServer()
 await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
 const port=listener.address().port
@@ -44,7 +45,7 @@ try {
       if(action==='runtime-config'){
         const response=await route.fetch()
         const data=await response.json()
-        data.versionLabel='v1.0.0 Beta 8.7.2'
+        data.versionLabel=asrBuildVersion
         return route.fulfill({response,json:data})
       }
       if(readOnly&&action==='auth-status')

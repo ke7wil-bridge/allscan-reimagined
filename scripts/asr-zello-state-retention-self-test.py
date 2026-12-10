@@ -17,14 +17,15 @@ assert 'last_time_epoch' in reducer and '$relayFresh' in reducer
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'runner.php'
     php = '''<?php
+set_error_handler(static function(int $severity, string $message): never { throw new ErrorException($message, 0, $severity); });
 function asr_secure_service_runtime_json($path, $directory) { return []; }
 function asr_pcm_audio_meter($payload, $now) { return null; }
 $payload = json_decode($argv[1], true);
 $relayPayload = $payload['relay'];
-$zelloOnline = null;
+$externalZello = $payload['external'] ?? false;
+$zelloOnline = $payload['online'] ?? null;
+$externalSnapshot = [];
 $bridge = ['zello' => $payload['previous']];
-function asr_secure_service_runtime_json($path, $dir) { return null; }
-function asr_pcm_audio_meter($payload, $now) { return []; }
 '''+reducer+'''
 echo json_encode($bridge['zello']);
 '''
@@ -33,15 +34,18 @@ echo json_encode($bridge['zello']);
     php = php.replace("$bridge = ['zello' => $payload['previous']];\n", "$bridge = ['zello' => $payload['previous']];\nif (true) {\n")
     php = php.replace("echo json_encode($bridge['zello']);", "}\necho json_encode($bridge['zello']);")
     path.write_text(php)
-    def run(relay, previous):
-        result = subprocess.run(['php', str(path), json.dumps({'relay': relay, 'previous': previous})], capture_output=True, text=True)
+    def run(relay, previous, external=False, online=None):
+        result = subprocess.run(['php', str(path), json.dumps({'relay': relay, 'previous': previous, 'external': external, 'online': online})], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
-    prior = {'role': 'idle', 'last_time_epoch': 1800000000, 'last_user': 'N1YKT'}
+    previous_epoch = int(time.time()) - 60
+    prior = {'role': 'idle', 'last_time_epoch': previous_epoch, 'last_user': 'N1YKT'}
     old = run({'active': True, 'updated_epoch_ms': (int(time.time())-120)*1000}, prior)
-    assert old['role'] == 'idle' and old['state'] == 'Idle' and old['last_time_epoch'] >= 1800000000
+    assert old['role'] == 'idle' and old['state'] == 'Idle' and old['last_time_epoch'] == previous_epoch
     current = run({'active': True, 'updated_epoch_ms': int(time.time()*1000)}, prior)
     assert current['role'] == 'relay' and current['state'] == 'RELAY'
+    assert run({'active': True, 'updated_epoch_ms': int(time.time()*1000)}, prior, True, False)['role'] == 'idle'
+    assert run({'active': True, 'updated_epoch_ms': int(time.time()*1000)}, prior, True, True)['role'] == 'relay'
     ended = run({'active': False, 'updated_epoch_ms': int(time.time()*1000)}, current)
     assert ended['role'] == 'idle' and ended['last_time_epoch'] >= current['last_time_epoch']
     restart = run({}, ended)

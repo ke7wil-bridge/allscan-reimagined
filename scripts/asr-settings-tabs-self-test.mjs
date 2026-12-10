@@ -39,6 +39,8 @@ class Element {
 const documentStub = {
   body: { classList: { contains: () => false } },
   createElement: () => new Element(),
+  // The Sticky Header setting (#450) is not on the tested bridge page.
+  getElementById: () => null,
 }
 const windowStub = {}
 vm.runInNewContext(source, { window: windowStub, document: documentStub, globalThis: windowStub })
