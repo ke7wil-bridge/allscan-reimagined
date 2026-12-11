@@ -23,6 +23,10 @@ const dirtyController = modern.match(/  function dirtyState\(\) \{[\s\S]*?\n  \}
 const beacon = process.argv.includes('--beacon')
 const autoActivate = process.argv.includes('--auto-activate')
 const mode = beacon ? 'beacon' : 'dmr'
+// Reuse the real constrained wizard input, not an unconstrained imitation.
+const netEssidInput = source.match(/<input[^<>]*data-net-tgif-essid[^<>]*>/)?.[0]
+const setupControlsForm = source.match(/<form id="asrBridgeSetupControls" hidden><\/form>/)?.[0] || ''
+if (!netEssidInput) throw new Error('Missing real Net ESSID input')
 const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
   <input name="settingsSaveCsrf" value="test-csrf">
@@ -42,7 +46,9 @@ const html = `<!doctype html><html><body>
       </details>
     </div>
   </div>
+  <button type="submit" data-test-save>Save All Bridge Changes</button>
   <div class="asr-bridge-setup-panel" data-bridge-setup-panel>
+    <fieldset hidden>${netEssidInput}</fieldset>
     <select data-bridge-setup-mode><option value="${mode}" selected>${mode.toUpperCase()}</option></select>
     <select data-bridge-setup-path><option value="standard" selected>Standard Bridge</option></select>
     <input data-bridge-setup-id value="${mode}">
@@ -73,6 +79,7 @@ const html = `<!doctype html><html><body>
     <p data-beacon-lifecycle-result role="status"></p>
   </div>
 </form>
+${setupControlsForm}
 <pre id="result">RUNNING</pre>
 <script>
 window.__setupReloads = 0;
@@ -142,6 +149,24 @@ window.__wouldWarn=function(){return !window.dispatchEvent(new Event('beforeunlo
         'Net removal lost exact ownership confirmation.');
     check(window.__confirmations.some(function(message){return message.includes('Dedicated DMR services') && message.includes('Other bridges');}), 'Removal did not disclose scope.');
     check(window.__wouldWarn(), 'Unsaved Net removal lost navigation protection.');
+    // A real submit button must emit a native submit event, even though the
+    // separate wizard ESSID is blank and required. Never send a live POST here.
+    var settingsForm = document.querySelector('form');
+    var essid = document.querySelector('[data-net-tgif-essid]');
+    check(essid.required && !essid.validity.valid, 'Fixture lost the real required ESSID constraint.');
+    check(essid.form !== settingsForm, 'Hidden wizard input still belongs to Settings.');
+    var saveEvents = 0;
+    var captureSave = function(event) { event.preventDefault(); saveEvents++; };
+    settingsForm.addEventListener('submit', captureSave, true);
+    document.querySelector('[data-test-save]').click();
+    check(saveEvents === 1, 'Save All Bridge Changes was blocked by the closed wizard.');
+    essid.value = '100';
+    check(!essid.validity.valid, 'Fixture lost ESSID range constraint.');
+    document.querySelector('[data-test-save]').click();
+    check(saveEvents === 2, 'Invalid wizard value blocked unrelated Settings save.');
+    essid.value = '';
+    settingsForm.removeEventListener('submit', captureSave, true);
+
     // Restore the exact original controls to model discarding the unsaved deletion.
     netGroup.appendChild(modePanel); table.appendChild(netGroup);
     deletion.value = '[]';

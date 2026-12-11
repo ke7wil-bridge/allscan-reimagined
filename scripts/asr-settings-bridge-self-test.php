@@ -31,6 +31,19 @@ foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06'] as $compatVersion) {
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
 	// Unified Net setup uses attribute-based input styling; implicit text inputs
 	// render without the visible control styling in the actual Settings UI.
+	// Wizard validation must not intercept ordinary bridge Settings submits.
+	$wizardStart = strpos($controllerSource, '<div class="asr-bridge-setup-panel" data-bridge-setup-panel hidden>');
+	$wizardEnd = strpos($controllerSource, '<p class="asr-settings-inline-note">After saving bridge changes', $wizardStart);
+	check($wizardStart !== false && $wizardEnd !== false, "$compatVersion missing bridge setup wizard.");
+	$wizard = substr($controllerSource, $wizardStart, $wizardEnd - $wizardStart);
+	preg_match_all('/<(?:input|select|textarea|button)\b[^<>]*/', $wizard, $wizardControls);
+	check(count($wizardControls[0]) > 40, "$compatVersion missing setup controls.");
+	foreach($wizardControls[0] as $control) {
+		check(str_contains($control, 'form="asrBridgeSetupControls"'), "$compatVersion wizard control can block Settings save.");
+	}
+	check(str_contains($controllerSource, '<form id="asrBridgeSetupControls" hidden></form>')
+		&& str_contains($controllerSource, "setupControls.addEventListener('submit', function(event) { event.preventDefault(); })"),
+		"$compatVersion missing independent wizard form guard.");
 	$netStart = strpos($controllerSource, '<div class="asr-net-bridge-setup-fields"');
 	$netEnd = strpos($controllerSource, 'data-bridge-setup-note>', $netStart);
 	check($netStart !== false && $netEnd !== false, "$compatVersion Net setup markup is missing.");
