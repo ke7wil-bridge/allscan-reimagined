@@ -168,6 +168,8 @@ def read_static_token(path: Path) -> str:
         raise ControlError(
             "TGIF Static TG API token is not configured for this Net Bridge"
         ) from exc
+    if not token:
+        raise ControlError("TGIF Static TG API token is not configured for this Net Bridge")
     if (not 16 <= len(token) <= 4096
             or any(ord(ch) < 33 or ord(ch) > 126 for ch in token)):
         raise ControlError("TGIF Static TG API token is invalid")
@@ -256,6 +258,22 @@ def static_membership_confirmed(payload: dict, talkgroup: int) -> bool:
         and int(item.get("talkgroup") or 0) == talkgroup
         for item in payload.get("memberships", [])
     )
+
+
+def verify_static_access(bridge: dict, token_path: Path) -> None:
+    """Verify device-scoped access without selecting or changing a talkgroup."""
+    deadline = time.monotonic() + 25
+    while True:
+        try:
+            state = tgif_static_request(bridge, token_path)
+            if not bool(state.get("enabled")) or not bool(state.get("supports_ts2")):
+                raise ControlError("TGIF Static TG is not enabled for timeslot 2 on this bridge device")
+            return
+        except StaticDeviceNotReady:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(2, remaining))
 
 
 def set_static_membership(bridge: dict, token_path: Path, talkgroup: int) -> None:
@@ -430,6 +448,29 @@ def verify_owner(config: dict, bridge: dict, runner: Runner = run) -> None:
         raise ControlError("managed DMR runtime is not ready")
 
 
+def require_no_pending_retirement(bridge_id: str, root: Path = Path("/var/lib/allscan-reimagined/bridge-deletion-queue")) -> None:
+    path = root / f"{bridge_id}.json"
+    if path.is_symlink():
+        raise ControlError("DMR retirement intent is unsafe")
+    try:
+        intent = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise ControlError("DMR retirement intent is unreadable") from exc
+    raise ControlError("DMR retirement is pending; retry removal or reconcile the deletion intent")
+
+
+def verify_retirement_ready(config: dict, bridge: dict, path: Path, runner: Runner = run) -> None:
+    verify_owner(config, bridge, runner)
+    if (path.exists() or path.is_symlink() or confirmation_path(path).exists()
+            or confirmation_path(path).is_symlink() or direct_linked(str(config["node"]), runner)):
+        raise ControlError("Disconnect Net DMR before removing its managed resources")
+    state = tgif_static_request(bridge, static_token_path(bridge))
+    if state.get("memberships") != []:
+        raise ControlError("TGIF still has static memberships; clear the device membership before retirement")
+
+
 def runtime_units(bridge_id: str) -> tuple[str, ...]:
     return tuple(f"asr-dmr-{part}-{bridge_id}.service"
                  for part in ("vocoder", "mmdvm", "analog", "admin"))
@@ -530,6 +571,49 @@ def disconnect(config: dict, bridge: dict, path: Path, runner: Runner = run) -> 
     return result
 
 
+def native_static_token_maintenance(bridge_id: str, token: str | None) -> dict | None:
+    """Use the same durable ownership update as the Settings credential form.
+
+    An explicit clear retains an empty, registered private file; no live
+    credential remains, and subsequent replacement can verify provenance.
+    Legacy and container-owned layouts keep their existing operation.
+    """
+    if CONTAINERIZED:
+        return None
+    source = Path(__file__).resolve().parent / "asr-bridge-setup-helper.py"
+    if not source.is_file():
+        source = Path("/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py")
+    spec = importlib.util.spec_from_file_location("asr_dmr_token_maintenance", source)
+    if not spec or not spec.loader:
+        raise ControlError("DMR credential maintenance helper unavailable")
+    helper = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = helper
+    spec.loader.exec_module(helper)
+    if helper.container_recovery_context():
+        return None
+    helper.require_root()
+    # Lock order matches the native Settings helper, before the controller
+    # lock is otherwise taken by main().
+    with helper.setup_lock(), helper.native_net_lock(), helper.setup_lock(LOCK), helper.setup_lock(Path("/run/lock/allscan-reimagined-bridge-lifecycle.lock")):
+        _, bridge = bridge_config(bridge_id)
+        target = target_path(bridge)
+        token_path = static_token_path(bridge)
+        if token is None and read_target(target) is not None:
+            raise ControlError("disconnect the DMR Net Bridge before removing its Static TG token")
+        value = "" if token is None else token.strip()
+        if token is not None and (not 16 <= len(value) <= 4096 or any(ord(ch) < 33 or ord(ch) > 126 for ch in value)):
+            raise ControlError("TGIF Static TG API token is invalid")
+        logical = Path(RUNTIME_BASE) / bridge_id / "secrets/tgif-static-token"
+        try:
+            registered = helper.rotate_registered_dmr_secrets(Path("/"), bridge_id,
+                [(logical, value + "\n" if value else "", 0o600)])
+        except Exception as exc:
+            raise ControlError("Registered DMR token maintenance failed; review local recovery state") from exc
+        if not registered:
+            return None
+        return {"ok":True,"bridgeId":bridge_id,"staticControlConfigured":bool(value)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", required=True)
@@ -537,6 +621,7 @@ def main() -> int:
     operation.add_argument("--connect")
     operation.add_argument("--disconnect", action="store_true")
     operation.add_argument("--status", action="store_true")
+    operation.add_argument("--verify-static-access", action="store_true")
     operation.add_argument("--set-static-token", action="store_true")
     operation.add_argument("--clear-static-token", action="store_true")
     args = parser.parse_args()
@@ -550,14 +635,30 @@ def main() -> int:
             talkgroup = int(args.connect)
             if not 1 <= talkgroup <= 16777215 or talkgroup == 4000:
                 raise ControlError("invalid talkgroup")
+        replacement_token = sys.stdin.readline() if args.set_static_token else None
+        if args.set_static_token or args.clear_static_token:
+            result = native_static_token_maintenance(args.bridge, replacement_token)
+            if result is not None:
+                print(json.dumps(result, separators=(",", ":")))
+                return 0
         with LOCK.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            # Reload after acquiring the control lock: a queued retirement may
+            # have removed this card while the operation was waiting.
+            config, bridge = bridge_config(args.bridge)
+            path = target_path(bridge)
+            token_path = static_token_path(bridge)
             if args.connect is not None:
+                require_no_pending_retirement(args.bridge)
                 result = connect(config, bridge, path, talkgroup)
             elif args.disconnect:
                 result = disconnect(config, bridge, path)
+            elif args.verify_static_access:
+                verify_owner(config, bridge)
+                verify_static_access(bridge, token_path)
+                result = {"ok": True, "bridgeId": bridge["id"], "staticAccessVerified": True}
             elif args.set_static_token:
-                write_static_token(token_path, sys.stdin.readline())
+                write_static_token(token_path, replacement_token)
                 confirmation_path(path).unlink(missing_ok=True)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
             elif args.clear_static_token:

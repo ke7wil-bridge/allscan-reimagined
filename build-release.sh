@@ -135,6 +135,9 @@ python3 "$ROOT/scripts/asr-net-bridge-plumbing-acceptance.py" --self-test
 python3 "$ROOT/scripts/asr-bridge-setup-helper-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-setup-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-install-self-test.py"
+python3 "$ROOT/scripts/asr-native-install-journal-self-test.py"
+python3 "$ROOT/scripts/asr-native-install-process-self-test.py"
+python3 "$ROOT/scripts/asr-native-runtime-cache-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-status-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-control-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-self-test.py"
@@ -188,6 +191,7 @@ python3 "$ROOT/scripts/asr-broadcastify-health-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-module-health-self-test.py"
 python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
+node "$ROOT/scripts/asr-config-backup-browser-self-test.mjs"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
 python3 "$ROOT/scripts/asr-standard-bridge-repair.py" --self-test
 python3 "$ROOT/scripts/asr-patch-html-nullability.py" --self-test
@@ -392,7 +396,7 @@ install -m 755 scripts/asr-installer-rollback-self-test.py "$STAGE/payload/scrip
 install -m 755 scripts/asr-reapply-apache-self-test.py "$STAGE/payload/scripts/asr-reapply-apache-self-test.py"
 install -m 755 scripts/asr-bridge-control.py "$STAGE/payload/scripts/asr-bridge-control.py"
 install -m 755 scripts/asr-managed-dmr-net-control.py "$STAGE/payload/scripts/asr-managed-dmr-net-control.py"
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-beacon-control.py asr-beacon-global-ban.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-beacon-control.py asr-beacon-global-ban.py; do
   install -m 755 "scripts/$setup_script" "$STAGE/payload/scripts/$setup_script"
 done
 # ASR-owned isolated runtime support only; no third-party images or source.
@@ -448,6 +452,7 @@ install -m 755 scripts/asr-instructions-self-test.py "$STAGE/payload/scripts/asr
 install -m 755 scripts/asr-stock-count-helper.py "$STAGE/payload/scripts/asr-stock-count-helper.py"
 install -m 755 scripts/asr-lookup-map-self-test.php "$STAGE/payload/scripts/asr-lookup-map-self-test.php"
 install -m 755 scripts/asr-lookup-map-browser-self-test.mjs "$STAGE/payload/scripts/asr-lookup-map-browser-self-test.mjs"
+install -m 644 scripts/asr-config-backup-browser-self-test.mjs "$STAGE/payload/scripts/asr-config-backup-browser-self-test.mjs"
 install -m 755 scripts/asr-access-policy-self-test.php "$STAGE/payload/scripts/asr-access-policy-self-test.php"
 install -m 755 scripts/asr-runtime-source-self-test.php "$STAGE/payload/scripts/asr-runtime-source-self-test.php"
 install -m 644 scripts/asr-cpu-temperature-consumers-self-test.mjs "$STAGE/payload/scripts/asr-cpu-temperature-consumers-self-test.mjs"

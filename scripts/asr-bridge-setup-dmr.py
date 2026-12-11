@@ -105,7 +105,7 @@ def validate(value: DmrSettings) -> DmrSettings:
         raise PlanError("only direct TGIF DMR is currently supported")
     if not isinstance(value.dmr_id, int) or not 1 <= value.dmr_id <= 9_999_999:
         raise PlanError("enter a valid 1-7 digit DMR ID")
-    if not isinstance(value.talkgroup, int) or not 1 <= value.talkgroup <= 16_777_215 or value.talkgroup == 4000:
+    if type(value.talkgroup) is not int or (not (value.bridge_role == "net" and value.talkgroup == 0) and (not 1 <= value.talkgroup <= 16_777_215 or value.talkgroup == 4000)):
         raise PlanError("enter a valid fixed DMR talkgroup")
     if value.tgif_essid is not None and (not isinstance(value.tgif_essid, int) or not 1 <= value.tgif_essid <= 99):
         raise PlanError("TGIF hotspot ESSID must be 1-99")

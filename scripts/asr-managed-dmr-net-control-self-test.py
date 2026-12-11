@@ -140,6 +140,18 @@ def main() -> None:
                 assert timeout == 12
                 return Response(next(replies))
             control.STATIC_OPENER.open = fake_urlopen
+            control.verify_static_access(bridge, token)
+            assert [request.get_method() for request in requests] == ["GET"]
+            assert requests[0].data is None
+            requests.clear()
+            replies = iter([
+                {"ok": True, "device": 322493904, "enabled": True,
+                 "supports_ts2": True, "memberships": []},
+                {"ok": True, "device": 322493904, "changed": True,
+                 "memberships": [{"slot": 2, "talkgroup": 67498}]},
+                {"ok": True, "device": 322493904, "enabled": True,
+                 "supports_ts2": True, "memberships": [{"slot": 2, "talkgroup": 67498}]},
+            ])
             original_set(bridge, token, 67498)
             assert [request.get_method() for request in requests] == ["GET", "POST", "GET"]
             assert all(request.get_header("Authorization") == "Bearer test-static-token-123456789"
@@ -187,6 +199,37 @@ def main() -> None:
             assert memberships == set()
             assert not target.exists()
             assert any("ilink 11 1999" in command[-1] for command in runner.commands)
+
+            # Retirement uses a read-only device-scoped membership check.
+            requests.clear()
+            replies = iter([{"ok":True,"device":322493904,"memberships":[]}])
+            control.STATIC_OPENER.open = fake_urlopen
+            control.verify_retirement_ready(loaded, bridge, target, runner)
+            assert [request.get_method() for request in requests] == ["GET"]
+            replies = iter([{"ok":True,"device":322493904,"memberships":[{"slot":2,"talkgroup":67498}]}])
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            replies = iter([{"ok":True,"device":322493904}])
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, FakeRunner(linked=True))
+            control.write_target(target, 12345)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            target.unlink()
+            control.write_confirmation(control.confirmation_path(target), bridge, 12345)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            control.confirmation_path(target).unlink()
+            control.STATIC_OPENER.open = original_open
+            queue = Path(temporary) / "queue"
+            queue.mkdir()
+            intent = queue / "dmr_tgif_net.json"
+            control.require_no_pending_retirement("dmr_tgif_net", queue)
+            intent.write_text(json.dumps({"bridgeId":"dmr_tgif_net","state":"authorized","expiresAt":int(control.time.time())+600}))
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            intent.write_text(json.dumps({"bridgeId":"dmr_tgif_net","state":"incomplete","expiresAt":0}))
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            intent.write_text(json.dumps({"bridgeId":"dmr_tgif_net","state":"authorized","expiresAt":0}))
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            intent.write_text("malformed")
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
 
             control.write_target(target, 12345)
             rejected(control.connect, loaded, bridge, target, 67498, FakeRunner(fail_link=True))

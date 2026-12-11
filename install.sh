@@ -741,16 +741,17 @@ ensure_tgif_python_runtime() {
   local -a missing=()
   python3 -c 'import socketio' >/dev/null 2>&1 || missing+=(python3-socketio)
   python3 -c 'import websocket' >/dev/null 2>&1 || missing+=(python3-websocket)
+  python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.kdf.scrypt import Scrypt' >/dev/null 2>&1 || missing+=(python3-cryptography)
   [ "${#missing[@]}" -eq 0 ] && return 0
   command -v apt-get >/dev/null 2>&1 \
-    || fail "TGIF authentication requires ${missing[*]}, but apt-get is unavailable"
-  echo "Installing TGIF authentication dependencies: ${missing[*]}"
+    || fail "ASR Python runtime requires ${missing[*]}, but apt-get is unavailable"
+  echo "Installing ASR Python runtime dependencies: ${missing[*]}"
   DEBIAN_FRONTEND=noninteractive apt-get update \
-    || fail "Could not refresh package metadata for TGIF authentication"
+    || fail "Could not refresh package metadata for ASR Python runtime"
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}" \
-    || fail "Could not install TGIF authentication dependencies: ${missing[*]}"
-  python3 -c 'import socketio, websocket' >/dev/null 2>&1 \
-    || fail "TGIF authentication Python dependencies are still unavailable after installation"
+    || fail "Could not install ASR Python runtime dependencies: ${missing[*]}"
+  python3 -c 'import socketio, websocket; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.kdf.scrypt import Scrypt' >/dev/null 2>&1 \
+    || fail "ASR Python runtime dependencies are still unavailable after installation"
 }
 
 ensure_scheduler_cron() {

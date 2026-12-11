@@ -748,12 +748,19 @@ def test_payload_validators(digital, dmr_planner) -> None:
     dmr = dmr_planner.DmrSettings("qa_dmr", "N0CALL", 1234567, 11111,
                                   title="DMR Net Bridge", bridge_role="net")
     assert dmr_planner.validate(dmr).bridge_id == "qa_dmr"
+    # Net DMR accepts the idle sentinel only; Standard DMR still requires
+    # a real fixed talkgroup. Boolean inputs must never count as integers.
+    idle = dmr_planner.DmrSettings(**{**dmr.__dict__, "talkgroup": 0})
+    assert dmr_planner.validate(idle).talkgroup == 0
+    rejected(dmr_planner.validate, dmr_planner.DmrSettings(**{
+        **idle.__dict__, "bridge_role": "standard"}))
     assert dmr_planner.network_id(1234567, 4) == 123456704
     assert dmr_planner.network_id(1234567, None) == 123456701
     assert dmr_planner.network_id(314133, None) == 314133
     for change in (
         {"bridge_id": "qa_dmr.service"}, {"bridge_id": "qa_dmr;id"},
-        {"dmr_id": 0}, {"talkgroup": 0}, {"talkgroup": 16_777_216}, {"talkgroup": 4000},
+        {"dmr_id": 0}, {"talkgroup": -1}, {"talkgroup": False}, {"talkgroup": True},
+        {"talkgroup": 0.0}, {"talkgroup": 16_777_216}, {"talkgroup": 4000},
         {"bridge_node": 2000}, {"bridge_node": 1005},
         {"bridge_role": "docker"}, {"title": "bad\nunit"},
     ):

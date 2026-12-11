@@ -404,6 +404,7 @@ def active_tgif_tg():
                 return value
         except (OSError, ValueError):
             pass
+        return None
     return TGIF_TG
 
 
@@ -411,8 +412,11 @@ def inbound_matches_active_tg(packet):
     """Relay the selected group or a private call addressed only to this subscriber."""
     if not packet.startswith(b"DMRD"):
         return True
+    target = active_tgif_tg()
+    if target is None:
+        return False
     destination = destination_id(packet)
-    return destination == active_tgif_tg() or (
+    return destination == target or (
         len(packet) > 15 and bool(packet[15] & 0x40) and destination == DMR_ID
     )
 
@@ -423,11 +427,16 @@ def rewrite_outbound_target(packet):
     Only a configured TGIF_TARGET_FILE (Net Bridge) retargets traffic; a
     fixed Standard bridge forwards MMDVM_Bridge's own talkgroup unchanged.
     Disconnect TG 4000 is never rewritten."""
-    if not TARGET_FILE or not packet.startswith(b"DMRD") or len(packet) < 11:
+    if not TARGET_FILE or not packet.startswith(b"DMRD"):
         return packet
+    if len(packet) < 11:
+        return None
+    target = active_tgif_tg()
+    if target is None:
+        return None
     if destination_id(packet) == 4000:
         return packet
-    return rewrite_dst(packet, active_tgif_tg())
+    return rewrite_dst(packet, target)
 
 
 def connect_tgif():
@@ -451,7 +460,7 @@ def validate_config():
         raise ValueError("DMR_ID must fit the DMR 24-bit source-ID field")
     if not 1 <= DMR_NETWORK_ID <= 0xFFFFFFFF:
         raise ValueError("DMR_NETWORK_ID must fit the MMDVM 32-bit repeater-ID field")
-    if not 1 <= TGIF_TG <= 0xFFFFFF or TGIF_TG == 4000:
+    if not (TARGET_FILE and TGIF_TG == 0) and (not 1 <= TGIF_TG <= 0xFFFFFF or TGIF_TG == 4000):
         raise ValueError("TGIF_TG must be 1-16777215 and cannot be disconnect TG 4000")
 
 
@@ -528,13 +537,18 @@ def main():
                         clear_health("tgif")
                     elif packet.startswith(b"RPTK"):
                         tgif_login_phase = "confirmation"
+                    elif packet.startswith(b"RPTC") and len(packet) == 302:
+                        if tgif_login_phase == "await-config":
+                            tgif_login_phase = "configuration"
                     # The adapter is a transparent control-plane proxy.  In
                     # particular, do not synthesize MSTPONG here: doing so masks
                     # an upstream session takeover from MMDVM_Bridge and prevents
                     # its normal timeout/re-authentication path from running.
                     if tgif is not None and admin_media_allowed(packet, "outbound"):
                         try:
-                            tgif.send(rewrite_outbound_target(packet))
+                            outbound = rewrite_outbound_target(packet)
+                            if outbound is not None:
+                                tgif.send(outbound)
                         except OSError as error:
                             close_tgif(tgif, error)
                             tgif = None
@@ -552,14 +566,22 @@ def main():
                     tgif_login_phase = ""
                     continue
                 if packet.startswith(b"RPTACK") and tgif_login_phase == "confirmation":
+                    # A credential ACK is not admission. Sending our extra
+                    # RPTPING here races the client's RPTC on strict masters.
+                    tgif_login_phase = "await-config"
+                    print("TGIF DMR credentials accepted; awaiting configuration", flush=True)
+                elif packet.startswith(b"RPTACK") and tgif_login_phase == "configuration":
                     tgif_login_phase = ""
                     if not tgif_authenticated:
                         print("TGIF DMR session authenticated", flush=True)
                     tgif_authenticated = True
+                    last_tgif_ping = time.monotonic()
                     mark_health("tgif")
                 elif packet.startswith((b"MSTNAK", b"MSTCL")):
-                    if packet.startswith(b"MSTNAK") and tgif_login_phase == "confirmation":
+                    if tgif_login_phase == "confirmation":
                         print("TGIF authentication rejected by master", flush=True)
+                    elif tgif_login_phase in ("await-config", "configuration"):
+                        print("TGIF configuration rejected by master", flush=True)
                     if tgif_authenticated:
                         print("TGIF DMR session closed", flush=True)
                     tgif_authenticated = False
@@ -690,7 +712,12 @@ def self_test():
             assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
             with open(globals()["TARGET_FILE"], "w", encoding="ascii") as handle:
                 handle.write("4000\n")
-            assert active_tgif_tg() == TGIF_TG
+            assert active_tgif_tg() is None
+            assert not inbound_matches_active_tg(bytes(packet))
+            assert rewrite_outbound_target(bytes(outbound)) is None
+            os.unlink(globals()["TARGET_FILE"])
+            assert active_tgif_tg() is None
+            assert rewrite_outbound_target(bytes(packet)) is None
     finally:
         globals()["ROSTER_FILE"] = old_roster
         globals()["TARGET_FILE"] = old_target
