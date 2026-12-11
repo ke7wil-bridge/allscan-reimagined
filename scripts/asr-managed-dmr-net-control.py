@@ -448,6 +448,29 @@ def verify_owner(config: dict, bridge: dict, runner: Runner = run) -> None:
         raise ControlError("managed DMR runtime is not ready")
 
 
+def require_no_pending_retirement(bridge_id: str, root: Path = Path("/var/lib/allscan-reimagined/bridge-deletion-queue")) -> None:
+    path = root / f"{bridge_id}.json"
+    if path.is_symlink():
+        raise ControlError("DMR retirement intent is unsafe")
+    try:
+        intent = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise ControlError("DMR retirement intent is unreadable") from exc
+    raise ControlError("DMR retirement is pending; retry removal or reconcile the deletion intent")
+
+
+def verify_retirement_ready(config: dict, bridge: dict, path: Path, runner: Runner = run) -> None:
+    verify_owner(config, bridge, runner)
+    if (path.exists() or path.is_symlink() or confirmation_path(path).exists()
+            or confirmation_path(path).is_symlink() or direct_linked(str(config["node"]), runner)):
+        raise ControlError("Disconnect Net DMR before removing its managed resources")
+    state = tgif_static_request(bridge, static_token_path(bridge))
+    if state.get("memberships") != []:
+        raise ControlError("TGIF still has static memberships; clear the device membership before retirement")
+
+
 def runtime_units(bridge_id: str) -> tuple[str, ...]:
     return tuple(f"asr-dmr-{part}-{bridge_id}.service"
                  for part in ("vocoder", "mmdvm", "analog", "admin"))
@@ -620,7 +643,13 @@ def main() -> int:
                 return 0
         with LOCK.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            # Reload after acquiring the control lock: a queued retirement may
+            # have removed this card while the operation was waiting.
+            config, bridge = bridge_config(args.bridge)
+            path = target_path(bridge)
+            token_path = static_token_path(bridge)
             if args.connect is not None:
+                require_no_pending_retirement(args.bridge)
                 result = connect(config, bridge, path, talkgroup)
             elif args.disconnect:
                 result = disconnect(config, bridge, path)

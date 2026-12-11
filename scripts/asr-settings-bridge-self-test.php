@@ -190,8 +190,38 @@ $unifiedHtml = (string)ob_get_clean();
 check(substr_count($unifiedHtml, 'asr-unified-net-bridge-settings') === 1
 	&& substr_count($unifiedHtml, 'class="asr-net-mode-settings"') === 5
 	&& substr_count($unifiedHtml, 'asr-bridge-drag-handle') === 1
-	&& !str_contains($unifiedHtml, 'asr-bridge-delete'),
+	&& substr_count($unifiedHtml, 'class="asr-bridge-delete" disabled') === 5,
 	'Existing unified configuration did not render as one Settings bridge with five modes.');
+$soleNet = ['id'=>'dmr_tgif_net','mode'=>'dmr','node'=>'1999','cardType'=>'dmr_net',
+    'backendMode'=>'managed','managedNetControl'=>true,'title'=>'DMR Net Bridge'];
+$netPreview = ['bridgeId'=>'dmr_tgif_net','owned'=>true,'creationId'=>str_repeat('a',32),
+    'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64),
+    'resources'=>['Dedicated DMR services'],'willNotTouch'=>['Other bridges']];
+$netLifecycle = ['available'=>true,'bridges'=>['dmr_tgif_net'=>$netPreview]];
+ob_start();
+asrSettingsUnifiedNetBridgePanel([$soleNet], 'dmr', [], [], $netLifecycle);
+$soleHtml = (string)ob_get_clean();
+check(str_contains($soleHtml, 'class="asr-bridge-delete">Remove DMR Net Bridge and Managed Resources'),
+    'Sole owned DMR Net removal control missing.');
+foreach([[[$soleNet],'ysf',$netLifecycle],[[$soleNet],'dmr',['available'=>false]],
+        [[$soleNet,$unified[1]],'dmr',$netLifecycle]] as [$rows,$active,$ownership]) {
+    ob_start(); asrSettingsUnifiedNetBridgePanel($rows,$active,[],[],$ownership);
+    $html = (string)ob_get_clean();
+    check(!str_contains($html,'class="asr-bridge-delete">'), 'Unsafe shared or unknown removal enabled.');
+}
+$netConfirmation = json_encode([array_intersect_key($netPreview,array_flip(['bridgeId','creationId','manifestDigest','deletionToken','owned']))]);
+$error = '';
+check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,$netLifecycle,$error)['missingIds'] === ['dmr_tgif_net'],
+    'Exact sole DMR deletion not accepted: '.$error);
+check(asrSettingsValidateDeletionPlan([$soleNet,$unified[1]],[$unified[1]],$netConfirmation,$netLifecycle,$error) === null,
+    'Shared mode retirement incorrectly accepted.');
+check(asrSettingsValidateDeletionPlan([$soleNet],[$unified[1]],$netConfirmation,$netLifecycle,$error) === null,
+    'Replacing active shared transport in one save accepted.');
+check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,['available'=>true,'bridges'=>[]],$error) === null,
+    'Unowned Net removal accepted.');
+check(str_contains($settingsSource, "closest('.asr-bridge-settings-row, .asr-net-mode-settings-row')")
+    && str_contains($settingsSource, "if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove()"),
+    'Unified mode removal does not remove the empty Settings group.');
 check(str_contains($settingsSource, "function orderRows()")
 	&& str_contains($settingsSource, "closest('.asr-bridge-order-item')")
 	&& str_contains($settingsSource, '$lastNetBridgeIndex'),

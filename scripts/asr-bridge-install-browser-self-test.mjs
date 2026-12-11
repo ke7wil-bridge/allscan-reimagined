@@ -27,6 +27,21 @@ const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">
   <input name="settingsSaveCsrf" value="test-csrf">
   <input name="bridgeTitle[]" value="Existing bridge">
+  <input id="asrBridgeDeletionConfirmations" name="bridgeDeletionConfirmations" value="[]">
+  <div class="asr-bridge-settings-table">
+    <div class="asr-bridge-settings-row asr-bridge-order-item" data-saved-bridge-id="standard_fixture">
+      <input name="bridgeId[]" value="standard_fixture">
+    </div>
+    <div class="asr-unified-net-bridge-settings asr-bridge-order-item">
+      <details class="asr-net-mode-settings" open><summary>DMR configuration</summary>
+        <div class="asr-net-mode-settings-row" data-saved-bridge-id="dmr_tgif_net" data-ownership-state="owned" data-delete-preview='{"owned":true,"creationId":"${'a'.repeat(32)}","manifestDigest":"${'b'.repeat(64)}","deletionToken":"${'c'.repeat(64)}","resources":["Dedicated DMR services"],"willNotTouch":["Other bridges"]}'>
+          <strong class="asr-bridge-panel-name">DMR Net Bridge</strong>
+          <input name="bridgeId[]" value="dmr_tgif_net">
+          <button type="button" class="asr-bridge-delete">Remove DMR Net Bridge and Managed Resources</button>
+        </div>
+      </details>
+    </div>
+  </div>
   <div class="asr-bridge-setup-panel" data-bridge-setup-panel>
     <select data-bridge-setup-mode><option value="${mode}" selected>${mode.toUpperCase()}</option></select>
     <select data-bridge-setup-path><option value="standard" selected>Standard Bridge</option></select>
@@ -104,6 +119,33 @@ window.__wouldWarn=function(){return !window.dispatchEvent(new Event('beforeunlo
     var install = document.querySelector('[data-bridge-setup-install]');
     var key = document.querySelector('[data-bridge-setup-tgif-password]');
     var output = document.querySelector('[data-bridge-setup-output]');
+    var remove = document.querySelector('.asr-net-mode-settings-row .asr-bridge-delete');
+    var deletion = document.getElementById('asrBridgeDeletionConfirmations');
+    var netGroup = remove.closest('.asr-unified-net-bridge-settings');
+    var modePanel = remove.closest('.asr-net-mode-settings');
+    var table = netGroup.parentNode;
+    remove.disabled = true;
+    remove.click();
+    check(remove.isConnected && deletion.value==='[]', 'Disabled Net removal changed the form.');
+    remove.disabled = false;
+    window.__decline = 'Remove';
+    remove.click();
+    check(remove.isConnected && deletion.value==='[]', 'Cancelled Net removal changed the form.');
+    window.__decline = '';
+    remove.click();
+    check(!document.querySelector('.asr-unified-net-bridge-settings'), 'Empty Net group remains after removal.');
+    check(document.querySelector('[data-saved-bridge-id="standard_fixture"]'), 'Net removal removed Standard bridge.');
+    check(new FormData(document.querySelector('form')).getAll('bridgeId[]').join(',')==='standard_fixture', 'Removed DMR fields still submit.');
+    var confirmed = JSON.parse(deletion.value);
+    check(confirmed.length===1 && confirmed[0].bridgeId==='dmr_tgif_net' && confirmed[0].creationId==='a'.repeat(32)
+        && confirmed[0].manifestDigest==='b'.repeat(64) && confirmed[0].deletionToken==='c'.repeat(64) && confirmed[0].owned===true,
+        'Net removal lost exact ownership confirmation.');
+    check(window.__confirmations.some(function(message){return message.includes('Dedicated DMR services') && message.includes('Other bridges');}), 'Removal did not disclose scope.');
+    check(window.__wouldWarn(), 'Unsaved Net removal lost navigation protection.');
+    // Restore the exact original controls to model discarding the unsaved deletion.
+    netGroup.appendChild(modePanel); table.appendChild(netGroup);
+    deletion.value = '[]';
+    check(!window.__wouldWarn(), 'Discarded deletion remained dirty.');
     if (${beacon}) {
       var beaconKey = document.querySelector('[data-bridge-setup-beacon-key]');
       var updateKey = document.querySelector('[data-beacon-update-key]');

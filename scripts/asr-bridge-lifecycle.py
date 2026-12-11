@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -752,6 +753,10 @@ def cleanup_manifest(
                     isinstance(row, dict) and str(row.get("node")) == "1999"
                     for row in rows):
                 raise LifecycleError("Shared Net doorway is still configured; reconcile its ownership before cleanup.")
+            target_dir = root_map.path(Path("/opt/allscan-reimagined-bridges") / bridge_id / "tgif-run")
+            if any(p.exists() or p.is_symlink() for p in
+                   (target_dir / "net-target", target_dir / "static-membership.json")):
+                raise LifecycleError("DMR target or membership evidence remains; resources preserved.")
             path = root_map.path(RPT_PATH)
             found = marked_block(path, bridge_id, manifest["creationId"],
                                  require_root=root_map.root == Path("/"))
@@ -1060,6 +1065,44 @@ def queue_deletion(
         "expiresAt": pending["expiresAt"],
         "queued": True,
     }
+
+
+def queue_live_deletion(request: dict[str, Any]) -> dict[str, Any]:
+    """Validate the live DMR retirement before publishing its exact intent."""
+    identity = require_bridge_id(request.get("bridgeId", ""))
+    item = load_manifests(MANIFEST_ROOT).get(identity)
+    if item is None:
+        raise LifecycleError("No current ASR ownership manifest exists for this bridge.")
+    manifest = item[1]
+    if not (manifest["mode"] == "dmr" and manifest["role"] == "net"
+            and manifest["bridgeNode"] == "1999" and not reserved_dmr_doorway(manifest)):
+        return queue_deletion(request)
+    # Nonblocking because mode switching/credential maintenance may acquire
+    # these locks in the opposite order. Fail closed instead of deadlocking.
+    control_path = Path("/opt/allscan-reimagined/current/scripts/asr-managed-dmr-net-control.py")
+    spec = importlib.util.spec_from_file_location("asr_retirement_dmr_control", control_path)
+    if spec is None or spec.loader is None:
+        raise LifecycleError("Managed Net DMR control unavailable.")
+    control = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = control
+    spec.loader.exec_module(control)
+    with control.LOCK.open("a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LifecycleError("DMR control is busy; retry removal.") from exc
+        try:
+            config, bridge = control.bridge_config(identity)
+            net = [row for row in config.get("bridges", []) if isinstance(row, dict)
+                   and (str(row.get("node")) == "1999" or row.get("cardType") in
+                        {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})]
+            if net != [bridge]:
+                raise LifecycleError("Select a qualified retirement path for the shared Net modes.")
+            verify_created_resources(manifest)
+            control.verify_retirement_ready(config, bridge, control.target_path(bridge))
+        except control.ControlError as exc:
+            raise LifecycleError(str(exc)) from exc
+        return queue_deletion(request)
 
 
 def validate_pending_deletion(
@@ -1842,7 +1885,7 @@ def main() -> int:
         with LOCK_PATH.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             if arguments.command == "queue-deletion":
-                payload = queue_deletion(read_bounded_stdin())
+                payload = queue_live_deletion(read_bounded_stdin())
             elif arguments.command == "preflight":
                 payload = preflight_creation(read_bounded_stdin())
             elif arguments.command == "register-created":

@@ -1204,6 +1204,18 @@ function asrSettingsWriteConfig(&$config, &$error) {
 				return false;
 			}
 			if(!asrSettingsProtectIsolatedZello($current['bridges'] ?? [], $config['bridges'] ?? [], $error)) return false;
+            $currentNet = asrSettingsNetRows($current['bridges'] ?? []);
+            $nextNet = asrSettingsNetRows($config['bridges'] ?? []);
+            $nextNetIds = array_column($nextNet, 'id');
+            foreach($currentNet as $netRow) {
+                if(in_array($netRow['id'] ?? '', $nextNetIds, true)) continue;
+                if(!asrSettingsSoleNetDmr($current['bridges'] ?? []) || $nextNet
+                    || ($current['netBridgeMode'] ?? '') !== 'dmr') {
+                    $error = 'Net Bridge selection changed or shared retirement is not qualified. Reload Settings.';
+                    return false;
+                }
+                unset($config['netBridgeMode']);
+            }
 			$config = asrSettingsPreserveManualHolds($config, $current);
 			$config = asrSettingsPreserveM17Qualification($config, $current);
 		}
@@ -1850,6 +1862,22 @@ function asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, &$error
 	return true;
 }
 
+// #127: only the sole, registered managed DMR Net runtime has a qualified
+// retirement path here. Never remove an active shared doorway under other modes.
+function asrSettingsNetRows($bridges) {
+    return array_values(array_filter((array)$bridges, static fn($row) => is_array($row)
+        && (in_array(($row['cardType'] ?? ''), ['dmr_net','ysf_net','p25_net','nxdn_net','m17_net'], true)
+            || (string)($row['node'] ?? '') === '1999')));
+}
+
+function asrSettingsSoleNetDmr($bridges) {
+    $net = asrSettingsNetRows($bridges);
+    return count($net) === 1 && ($net[0]['id'] ?? '') === 'dmr_tgif_net'
+        && ($net[0]['cardType'] ?? '') === 'dmr_net' && ($net[0]['mode'] ?? '') === 'dmr'
+        && ($net[0]['backendMode'] ?? '') === 'managed' && ($net[0]['managedNetControl'] ?? false) === true
+        && (string)($net[0]['node'] ?? '') === '1999';
+}
+
 function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
 	$error = '';
 	$existing = [];
@@ -1899,6 +1927,11 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	$previews = is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : [];
 	$queue = [];
 	foreach($missing as $id) {
+        if(asrSettingsNetRows([$existing[$id]]) && (!asrSettingsSoleNetDmr($existingBridges)
+            || asrSettingsNetRows($nextBridges) || empty($previews[$id]['owned']))) {
+            $error = 'Net Bridge removal requires the sole ASR-owned managed DMR mode. Other Net mode retirement is not yet qualified.';
+            return null;
+        }
 		$confirmation = $byId[$id];
 		if(isset($previews[$id])) {
 			$preview = $previews[$id];
@@ -2218,7 +2251,7 @@ function asrSettingsRenderTgifAccount($title = 'TGIF Account') {
 }
 
 
-function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $unifiedNetMode = false) {
+function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $unifiedNetMode = false, $netRemovalAllowed = false) {
 	$modernUi = defined('ASR_SETTINGS_MODERN_UI') && ASR_SETTINGS_MODERN_UI;	$id = (string)($bridge['id'] ?? '');
 	$mode = asrSettingsBridgeMode($bridge);
 	$source = (string)($bridge['clientSource'] ?? 'auto');
@@ -2292,6 +2325,12 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 			</button>
 			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
 		</div>
+		<?php else: ?>
+            <div class="asr-bridge-panel-header">
+                <strong class="asr-bridge-panel-name"><?php echo asrSettingsH($modeLabel); ?> Net Bridge</strong>
+                <button type="button" class="asr-bridge-delete"<?php echo (!$netRemovalAllowed || !$isAsrOwned) ? ' disabled title="Removal requires the sole ASR-owned managed DMR mode."' : ''; ?>>Remove <?php echo asrSettingsH($modeLabel); ?> Net Bridge and Managed Resources</button>
+            </div>
+            <p class="asr-settings-inline-note"><?php echo ($netRemovalAllowed && $isAsrOwned) ? 'Disconnect Net DMR first. Confirm removal, then Save All Bridge Changes. Other bridges are preserved.' : 'Removal is not qualified for this Net mode or shared configuration.'; ?></p>
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
@@ -2556,7 +2595,8 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 		</div>
 		<?php foreach($modeLabels as $mode => $label): if(empty($byMode[$mode])) continue; ?>
 		<details class="asr-net-mode-settings"><summary><?php echo $label; ?> configuration</summary>
-			<?php asrSettingsBridgePanel($byMode[$mode], $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true); ?>
+			<?php asrSettingsBridgePanel($byMode[$mode], $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
+                $activeMode === 'dmr' && asrSettingsSoleNetDmr($bridges)); ?>
 		</details>
 		<?php endforeach; ?>
 	</div>
@@ -4577,11 +4617,16 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			}
 		}
 		if(event.target && event.target.classList.contains('asr-bridge-delete')) {
-			var row = event.target.closest('.asr-bridge-settings-row');
+			var row = event.target.closest('.asr-bridge-settings-row, .asr-net-mode-settings-row');
 			var beaconBody = row && (row._asrEditorBody || row.querySelector('.asr-bridge-panel-body'));
 			var beaconRemove = beaconBody && beaconBody.querySelector('[data-beacon-lifecycle="remove"]');
 			if(beaconRemove) { beaconRemove.click(); return; }
-			if(row && confirmBridgeDeletion(row)) row.remove();
+            if(row && !event.target.disabled && confirmBridgeDeletion(row)) {
+                var group = row.closest('.asr-unified-net-bridge-settings');
+                var modePanel = row.closest('.asr-net-mode-settings');
+                if(modePanel) modePanel.remove(); else row.remove();
+                if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove();
+            }
 			updateAddButton();
 			updateBridgeOrderControls();
 		}
