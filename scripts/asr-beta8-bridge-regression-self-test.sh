@@ -31,6 +31,9 @@ python3 scripts/asr-m17-bridge-control.py --self-test
 python3 scripts/asr-m17-usrp-connector.py --self-test
 node scripts/asr-bridge-dashboard-self-test.mjs
 node scripts/asr-client-management-browser-self-test.mjs
+node scripts/asr-384-named-drop-browser-self-test.mjs  # #384/#457: exact named-client drop and boundary safety
+node scripts/asr-appauth-identity-self-test.mjs  # #457: offline named IAX identity/channel safety
+python3 scripts/asr-appauth-dialplan-audit.py --self-test  # #457: safe ASL002 dialplan readiness
 python3 scripts/asr-bridge-ui-regression-self-test.py
 python3 scripts/asr-zello-client-management-self-test.py
 # #134 Netoholics live-accepted fixes (Nov 23-24, 2026). Each lock was proven
