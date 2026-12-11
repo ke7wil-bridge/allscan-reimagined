@@ -362,17 +362,19 @@ def trusted_marker(path: Path) -> str:
 
 
 ECHOLINK_CONSUMER_MARKER = "/etc/asr-talker-authority/echolink-session-authority-enabled"
-ECHOLINK_CONSUMER_SOURCE = Path("/etc/asr-talker-authority/echolink-docker-service-641890-consumer-enabled")
+ECHOLINK_CONSUMER_DIRECTORY = str(Path(ECHOLINK_CONSUMER_MARKER).parent)
+ECHOLINK_CONSUMER_SOURCE = Path("/etc/asr-talker-authority-641890-consumer")
 
 
 def require_persistent_echolink_consumer(container: dict, meta: dict) -> None:
-    """Refuse downtime unless the approved model preserves consumer authorization.
+    """Require an isolated, revocable directory bind; never grant authority.
 
-    A private update may not recreate or grant authorization. An explicit,
-    separately reviewed administrator migration must provide a dedicated
-    read-only bind of the marker. Never expose the host authority directory.
+    A single-file bind pins an inode and does not observe host-side unlink.
+    The host authority directory itself must never be exposed. A dedicated
+    directory can contain only the consumer opt-in, not producer or M17 flags.
+    The reviewed administrator migration is separate from this updater.
     """
-    target = ECHOLINK_CONSUMER_MARKER
+    target = ECHOLINK_CONSUMER_DIRECTORY
     live = [m for m in container.get("Mounts", []) if m.get("Destination") == target]
     model = meta.get("approvedModel", {}).get("services", {}).get(meta.get("service"), {})
     approved = [m for m in model.get("volumes", [])
@@ -383,19 +385,29 @@ def require_persistent_echolink_consumer(container: dict, meta: dict) -> None:
     source = mount.get("Source")
     if (mount.get("Type") != "bind" or mount.get("RW") is not False
             or declared.get("type") != "bind" or declared.get("read_only") is not True
-            or not isinstance(source, str) or declared.get("source") != source):
-        raise UpdateError("EchoLink consumer authorization mount is not approved and read-only")
-    path = Path(source)
-    if path != ECHOLINK_CONSUMER_SOURCE or source != str(ECHOLINK_CONSUMER_SOURCE):
-        raise UpdateError("EchoLink consumer authorization source is not dedicated")
-    for parent in path.parents:
+            or source != str(ECHOLINK_CONSUMER_SOURCE) or declared.get("source") != source):
+        raise UpdateError("EchoLink consumer directory is not approved and read-only")
+    # A nested mount must not override the dedicated directory or marker.
+    for item in container.get("Mounts", []):
+        dest = item.get("Destination", "")
+        if isinstance(dest, str) and dest.startswith(target + "/"):
+            raise UpdateError("EchoLink consumer directory has an overriding mount")
+    for item in model.get("volumes", []):
+        dest = item.get("target", "") if isinstance(item, dict) else ""
+        if isinstance(dest, str) and dest.startswith(target + "/"):
+            raise UpdateError("Approved EchoLink consumer directory has an overriding mount")
+    path = ECHOLINK_CONSUMER_SOURCE
+    for parent in (path, *path.parents):
         try:
             info = parent.lstat()
         except OSError as exc:
             raise UpdateError("EchoLink consumer authorization path unavailable") from exc
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise UpdateError("EchoLink consumer authorization path is untrusted")
-    trusted_marker(path)
+    name = Path(ECHOLINK_CONSUMER_MARKER).name
+    if {entry.name for entry in path.iterdir()} != {name}:
+        raise UpdateError("Unexpected or missing dedicated consumer authorization")
+    trusted_marker(path / name)
 
 
 def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:

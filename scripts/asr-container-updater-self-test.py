@@ -186,21 +186,36 @@ def main() -> int:
                 pass
             else:
                 raise AssertionError("volatile consumer authorization accepted")
-        target = up.ECHOLINK_CONSUMER_MARKER
-        source = "/etc/fixture-consumer"
-        declared = {"type": "bind", "target": target, "source": source, "read_only": True}
+        target = up.ECHOLINK_CONSUMER_DIRECTORY
+        source = root / "fixture-consumer"
+        source.mkdir()
+        marker = source / Path(up.ECHOLINK_CONSUMER_MARKER).name
+        marker.write_text("fixture")
+        declared = {"type": "bind", "target": target, "source": str(source), "read_only": True}
         model["approvedModel"]["services"]["asr"]["volumes"] = [declared]
-        live = {"Mounts": [{"Type": "bind", "Destination": target, "Source": source, "RW": False}]}
+        live = {"Mounts": [{"Type": "bind", "Destination": target, "Source": str(source), "RW": False}]}
         with mock.patch.object(up, "trusted_marker", return_value="fixture"), mock.patch.object(
-                up, "ECHOLINK_CONSUMER_SOURCE", Path(source)):
+                up, "ECHOLINK_CONSUMER_SOURCE", source), mock.patch.object(
+                Path, "lstat", return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)):
             up.require_persistent_echolink_consumer(live, model)
-            declared["source"] = "/etc/different"
-            try:
-                up.require_persistent_echolink_consumer(live, model)
-            except up.UpdateError:
-                pass
-            else:
-                raise AssertionError("unapproved consumer source accepted")
+            for mutation in ("source", "nested", "extra"):
+                if mutation == "source":
+                    declared["source"] = "/etc/different"
+                elif mutation == "nested":
+                    live["Mounts"].append({"Destination": up.ECHOLINK_CONSUMER_MARKER})
+                else:
+                    (source / "unexpected").write_text("fixture")
+                try:
+                    up.require_persistent_echolink_consumer(live, model)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Invalid consumer directory accepted: " + mutation)
+                finally:
+                    declared["source"] = str(source)
+                    live["Mounts"] = live["Mounts"][:1]
+                    if mutation == "extra":
+                        (source / "unexpected").unlink()
         stamp = 100
         good = {"schema": 1, "authority": "asr_echolink_session", "node": "641890",
                 "generated": stamp, "current": {}, "sessions": {}}
