@@ -33,9 +33,20 @@ def release(version: str = "1.0.0-beta.8.7"):
     return {"version": version, "url": "https://example.invalid/release", "sha256": "0" * 64}
 
 
-def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_failure: bool = False) -> dict:
+def exercise_job(up, root: Path, *, health: bool, restored: bool | None,
+                 backup_failure: bool = False, private: bool = False) -> dict:
     job = "20261124-120000-aabbccdd" if health else "20261124-120001-aabbccdd"
-    up.status(job, "queued")
+    private_record = None
+    if private:
+        archive = root / "private.tar.gz"
+        archive.write_bytes(b"payload")
+        private_record = {"archive": str(archive),
+                          "sha256": __import__("hashlib").sha256(b"payload").hexdigest(),
+                          "version": "1.0.0-beta.8.7", "image": "allscan-reimagined:private-test",
+                          "imageId": "sha256:" + "2" * 64, "workflowSha256": "b" * 64}
+        up.status(job, "queued", privateCandidate=private_record)
+    else:
+        up.status(job, "queued")
     staged = root / ("staged-ok" if health else "staged-fail")
     (staged / "container").mkdir(parents=True, exist_ok=True)
     (staged / "container/Dockerfile.layered").write_text("FROM scratch\n")
@@ -55,6 +66,10 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_
                     "configFiles": [str(root / "compose.yml")], "project": "asr"},
         "mounts": [],
     }
+    if private:
+        checks.update({"privateCandidate": private_record,
+                       "echoLinkAuthority": {"schema": 1, "unit": up.ECHOLINK_DOCKER_UNIT,
+                                             "wasActive": True, "files": {}, "markers": {}}})
     backup = root / ("backup-ok" if health else "backup-fail")
     backup.mkdir(exist_ok=True)
     patches = [
@@ -71,23 +86,37 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_
         mock.patch.object(up, "install_host_helpers"),
         mock.patch.object(up, "docker_compose", return_value=completed()),
         mock.patch.object(up, "healthy", return_value=health),
+        mock.patch.object(up, "validate_private_candidate", return_value=private_record),
+        mock.patch.object(up, "image_identity", return_value="sha256:" + "2" * 64),
+        mock.patch.object(up, "verify_echolink_snapshot"),
+        mock.patch.object(up, "stop_echolink_authority"),
+        mock.patch.object(up, "restore_echolink_authority"),
     ]
     if restored is not None:
         patches.append(mock.patch.object(up, "restore_backup", return_value=restored))
     for item in patches:
         item.start()
     try:
-        assert up.run_job(job) == (0 if health and not backup_failure else 1)
+        outcome = up.run_job(job)
+        assert outcome == (0 if health and not backup_failure else 1), up.read_status(job)
         up.legacy_history_plan.assert_called_once_with(selected, [])
         up.migrate_stopped_legacy_history.assert_called_once_with("history-plan")
         if not backup_failure:
             up.backup_host_helpers.assert_called_once_with(backup, {})
-            up.install_host_helpers.assert_called_once_with({}, {})
+            if private:
+                installed_payload, installed_inventory = up.install_host_helpers.call_args.args
+                assert installed_inventory == {}
+                assert set(installed_payload) == {"asr-container-updater.py"}
+            else:
+                up.install_host_helpers.assert_called_once_with({}, {})
         if backup_failure:
             up.run.assert_any_call(["/usr/bin/docker", "start", "asr-web"], timeout=120)
         if restored is not None:
             up.restore_backup.assert_called_once_with(
                 backup, "sha256:" + "1" * 64, "1.0.0-beta.8.6.1")
+        if private:
+            up.stop_echolink_authority.assert_called_once()
+            up.restore_echolink_authority.assert_called_once()
     finally:
         for item in reversed(patches):
             item.stop()
@@ -121,6 +150,16 @@ def main() -> int:
             current = up.release_check("asr-web")
             assert not current["updateAvailable"] and current["availableVersion"] == "1.0.0-beta.8.7"
 
+        with mock.patch.object(up.os, "geteuid", return_value=0):
+            try:
+                up.queue_private_candidate(root / "missing", "a" * 64, "1.0.0-beta.8.7",
+                                           "allscan-reimagined:test", "sha256:" + "2" * 64,
+                                           "b" * 64)
+            except up.UpdateError as exc:
+                assert "authorization" in str(exc)
+            else:
+                raise AssertionError("mismatched private-candidate authorization was accepted")
+
         # #480: replacement of the offered archive must abort before download,
         # backup, Docker stop, or host helper changes.
         offer = {"version":"1.0.0-beta.8.7","sha256":"a" * 64}
@@ -132,6 +171,13 @@ def main() -> int:
         failed = up.read_status(job)
         assert failed["restoration"] == "not_needed" and not failed["manualInterventionRequired"]
         assert "Update offer changed" in failed["failureReason"]
+
+        private_result = exercise_job(up, root, health=True, restored=None, private=True)
+        assert private_result["state"] == "complete"
+        assert private_result["echoLinkAuthority"] == "restored"
+        private_failed = exercise_job(up, root, health=False, restored=True, private=True)
+        assert private_failed["state"] == "failed"
+        assert private_failed["restoration"] == "succeeded"
 
         # The separately installed manual EchoLink unit is not part of the
         # updater inventory. Reject it (even a dangling symlink) before stop.
@@ -524,6 +570,20 @@ def main() -> int:
             assert up.recover()["status"] == "restored"
             up.run.assert_called_once_with(["/usr/bin/docker", "start", "asr-web"], timeout=120)
         assert not up.active_jobs()
+
+        private_recovery_job = "20261124-120009-aabbccdd"
+        echo_record = {"schema": 1, "unit": up.ECHOLINK_DOCKER_UNIT,
+                       "wasActive": True, "files": {}, "markers": {}}
+        private_recovery = {"phase": "prepared", "compose": meta,
+                            "previousVersion": "1.0.0-beta.8.6.1",
+                            "echoLinkAuthority": echo_record}
+        with mock.patch.object(up, "inspect", return_value={"Image": meta["imageId"]}), mock.patch.object(
+                up, "run", return_value=completed()), mock.patch.object(
+                up, "healthy", return_value=True), mock.patch.object(
+                up, "restore_echolink_authority") as restore_authority:
+            assert up.recover_transaction(private_recovery_job, private_recovery)["status"] == "restored"
+            restore_authority.assert_called_once_with(echo_record, "asr-web")
+
         assert up.recover()["status"] == "nothing_to_recover"
         early_job = "20261124-120010-aabbccdd"
         up.status(early_job, "building")

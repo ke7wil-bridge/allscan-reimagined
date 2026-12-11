@@ -24,6 +24,20 @@ The browser API requires an authenticated AllScan administrator. State-changing 
 
 The host updater accepts only the fixed GitHub release assets already enforced by the native updater. It verifies the companion SHA-256, validates the archive, requires a packaged container Dockerfile, and derives the Compose project/service/config files from Docker labels on the uniquely configured ASR container.
 
+### Administrator-only private candidates
+
+A reviewed private candidate can be installed only through the host command line. It is never accepted from the browser, broker protocol, a URL, or an image name supplied by PHP. The administrator must authorize the exact archive digest, packaged version, local image tag, and immutable image ID. The updater copies the archive into its root-owned cache, validates it with the normal release stager, and rechecks both archive and image identity in the worker before downtime.
+
+The private workflow is deliberately separate from a public release update:
+
+1. Run `bootstrap-private-host` from the reviewed checkout stacked on the approved candidate. This creates a complete host-helper rollback backup and installs the recovery-aware worker without stopping the web container, Asterisk, bridges, or EchoLink authority.
+2. Run `queue-private` through the installed root helper with the archive path, SHA-256, packaged version, image tag, image ID, and the same SHA-256 again as the explicit authorization value.
+3. Record the returned job ID and follow it through the normal status/diagnostic interface.
+
+The workflow is accepted only when the running 641890 EchoLink authority is active, boot-disabled, has both trusted opt-in markers, and is byte-identical to the candidate package. Before web-container downtime it writes a durable transaction, stops the authority cleanly, and verifies that its package and markers did not change. It then uses the existing four-volume backup, host-helper backup, immutable previous-image record, Compose replacement, and health checks. The authority is restarted only after the candidate serves the expected version and publishes a fresh identity feed. Any handled failure restores the previous image, volumes, helpers, and authority. Boot recovery uses the same transaction and restores the authority after restoring the previous web container. A changed service package, marker, archive, workflow, image, Compose model, or restart policy fails closed.
+
+Keep both the workflow-bootstrap backup and the update job backup until live protocol acceptance is complete. This path does not publish a release, merge a branch, enable the EchoLink unit at boot, activate idle disconnection, or authorize a different node.
+
 ## Packaged stock AllScan
 
 Both the source-tree development image and the staged release image package the exact
