@@ -281,7 +281,7 @@ php "$ROOT/scripts/asr-astapi-timing-self-test.php"
 php "$ROOT/scripts/asr-bridge-audio-meter-self-test.php"
 node "$ROOT/scripts/asr-connection-description-link-self-test.mjs"
 node "$ROOT/scripts/asr-207-dashboard-modal-self-test.mjs"
-node "$ROOT/scripts/asr-207-live-topology-self-test.mjs"
+# Actual public-node connectivity is operator-dependent; see manual-tests.txt.
 node "$ROOT/scripts/asr-207-bubble-browser-self-test.mjs"
 node "$ROOT/scripts/asr-lookup-bubble-self-test.mjs"
 node "$ROOT/scripts/asr-settings-redesign-self-test.mjs"
