@@ -838,6 +838,18 @@ export function talkerDisplayNode(entry: TalkerFeedEntry) {
     : entry.networkNode || entry.node
 }
 
+/** Avoid rendering the EchoLink protocol/number a second time as metadata. */
+export function talkerCardDescription(entry: TalkerFeedEntry | null) {
+  if (!entry) return ''
+  const description = String(entry.description || '').trim()
+  if (entry.source.trim().toUpperCase() === 'ECHOLINK') {
+    const number = talkerDisplayNode(entry)
+    const normalized = description.replace(/\s+/g, ' ').toUpperCase()
+    if (/^\d+$/.test(number) && normalized === 'ECHOLINK ' + number) return ''
+  }
+  return description
+}
+
 function htmlToMessageText(html: string) {
   const withBreaks = html
     .replace(/<br\s*\/?>/gi, '\n')
@@ -1736,7 +1748,23 @@ export function selectCurrentTalker(allstar: TalkerFeedEntry | null, digital: Ta
   const source = String(allstar.source || '').trim().toUpperCase()
   // The bridge feed contains only Source/TX, never outgoing relay rows.
   // Do not let a transport-side sample displace a verified digital caller.
-  if (source === 'ALLSTAR' || source === '' || source === String(digital.source || '').toUpperCase()) return digital
+  const digitalSource = String(digital.source || '').trim().toUpperCase()
+  // Both feeds can describe the same incoming over. Preserve ASR metadata
+  // instead of replacing the bridge description with its destination label.
+  // Scope strictly to the same caller, protocol, node and positive start;
+  // never borrow metadata from a relay, a different caller or a re-key.
+  if (source && source !== 'ALLSTAR' && source === digitalSource
+      && allstar.node === digital.node
+      && String(allstar.info || '').trim() !== ''
+      && String(allstar.info || '').trim().toUpperCase() === String(digital.info || '').trim().toUpperCase()
+      && allstar.startedEpoch > 0 && allstar.startedEpoch === digital.startedEpoch) {
+    return {
+      ...digital,
+      description: allstar.description || digital.description,
+      location: allstar.location || digital.location,
+    }
+  }
+  if (source === 'ALLSTAR' || source === '' || source === digitalSource) return digital
   return allstar
 }
 
