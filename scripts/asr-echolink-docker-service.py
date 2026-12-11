@@ -105,11 +105,19 @@ def managed_logging_enabled():
 def ast_cli(command):
     return transport._exec(transport.ASL,['/usr/sbin/asterisk','-rx',command],65536)
 
+class LoggerStatusUnavailable(RuntimeError):
+    pass
+
+class MaintenanceProbeUnavailable(LoggerStatusUnavailable):
+    pass
+
 def logger_matches():
     raw=ast_cli('logger show channels')
-    if not any(line.split()==[b'Channel',b'Type',b'Formatter',b'Status',b'Configuration'] for line in raw.splitlines()):
-        raise RuntimeError('unrecognized logger status')
-    return [row for row in (line.split() for line in raw.splitlines())
+    rows=[line.split() for line in raw.splitlines()]
+    if (not any(row==[b'Channel',b'Type',b'Formatter',b'Status',b'Configuration'] for row in rows)
+        or not any(b'Enabled' in row or b'Disabled' in row for row in rows)):
+        raise LoggerStatusUnavailable('unrecognized logger status')
+    return [row for row in rows
             if row and row[0] in (MANAGED_LOGGER_PATH,MANAGED_LOGGER_PATH[:35])]
 
 def log_file(action):
@@ -155,9 +163,50 @@ def recover_missing_logger(last_recovery):
     logging.warning('EchoLink dedicated logger restored; sessions spanning evidence gap are unverified')
     return time.monotonic(),int(time.time())
 
+def reverify_logger_gap(last_recovery, stop, enabled):
+    """Pause identity on an uncertain read; never mutate on ambiguous evidence.
+
+    A bounded fresh proof of the existing channel can resume publication, but
+    no session may span the gap. Only two recognized absent listings authorize
+    the existing strictly checked recovery routine. Exhaustion fails closed.
+    """
+    transport.invalidate_feed()
+    absent=0
+    for attempt in range(3):
+        if stop() or not enabled(): return None
+        if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
+        try:
+            rows=logger_matches()
+            if rows:
+                absent=0
+                if len(rows)!=1 or len(rows[0])<6 or rows[0][1]!=b'File' or b'Enabled' not in rows[0] or b'DEBUG' not in rows[0]:
+                    raise RuntimeError('dedicated logger changed; refusing repair')
+                if logging_ready(managed=True):
+                    debug=re.search(rb'Debug level:\s+(\d+)\b',ast_cli('core show settings'))
+                    if debug is None:
+                        raise LoggerStatusUnavailable('global debug status not verified')
+                    if int(debug.group(1))!=0:
+                        raise RuntimeError('global debug changed; refusing repair')
+                    if stop() or not enabled(): return None
+                    logging.warning('EchoLink logger proof recovered; sessions spanning evidence gap are unverified')
+                    return last_recovery,int(time.time())
+            else:
+                absent+=1
+        except (LoggerStatusUnavailable,OSError,transport.subprocess.SubprocessError):
+            absent=0
+        if absent>=2:
+            if stop() or not enabled(): return None
+            return recover_missing_logger(last_recovery)
+        if attempt<2: time.sleep(1)
+    raise RuntimeError('dedicated logger evidence unavailable; administrator review required')
+
 def maintain_managed_logging():
     if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
-    if not logging_ready(managed=True): raise RuntimeError('dedicated logger lost or changed')
+    try:
+        ready=logging_ready(managed=True)
+    except (OSError,transport.subprocess.SubprocessError):
+        ready=False
+    if not ready: raise MaintenanceProbeUnavailable('dedicated logger proof unavailable before maintenance')
     size=log_file('size')
     if size<LOG_SOFT_LIMIT: return
     channels=ast_cli('core show channels concise')
@@ -232,17 +281,34 @@ def run(stop, enabled=host_enabled, managed=False):
         if managed:
             # Check before every publication, not merely the slower size check.
             if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
-            if not logging_ready(managed=True):
-                # systemd signals the entire service cgroup. If an in-flight
-                # Docker logger probe is interrupted during a normal stop, it
-                # can report false even though the logger is unchanged. Honor
-                # the stop before attempting fail-closed logger recovery.
+            try:
+                ready=logging_ready(managed=True)
+            except (OSError,transport.subprocess.SubprocessError):
+                ready=False
+            if not ready:
+                # An interrupted or unrecognized probe is not proof of loss.
                 if stop(): break
-                last_recovery,evidence_after=recover_missing_logger(last_recovery)
+                recovered=reverify_logger_gap(last_recovery,stop,enabled)
+                if recovered is None: break
+                last_recovery,evidence_after=recovered
                 previous={}
                 next_check=time.monotonic()
             if time.monotonic()>=next_check:
-                rotation_boundary=maintain_managed_logging()
+                try:
+                    rotation_boundary=maintain_managed_logging()
+                except MaintenanceProbeUnavailable:
+                    if stop(): break
+                    recovered=reverify_logger_gap(last_recovery,stop,enabled)
+                    if recovered is None: break
+                    last_recovery,evidence_after=recovered
+                    previous={}
+                    # Require the size check before resuming publication. A
+                    # second ambiguous maintenance check fails closed.
+                    try:
+                        rotation_boundary=maintain_managed_logging()
+                    except MaintenanceProbeUnavailable:
+                        if stop(): break
+                        raise
                 if rotation_boundary is not None:
                     evidence_after=rotation_boundary
                     previous={}

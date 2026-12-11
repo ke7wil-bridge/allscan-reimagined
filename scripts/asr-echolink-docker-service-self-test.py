@@ -285,14 +285,46 @@ class Service(unittest.TestCase):
     def test_recovery_refuses_unrecognized_cli(self):
         with patch.object(m,'ast_cli',return_value=b'No such command'):
             with self.assertRaises(RuntimeError):m.logger_matches()
+    def test_transient_unrecognized_logger_then_exact_channel(self):
+        row=m.MANAGED_LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        row=row.split()
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',side_effect=[m.LoggerStatusUnavailable('empty'),[row]]),patch.object(m,'logging_ready',return_value=True),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'recover_missing_logger') as recover,patch.object(m.time,'sleep'),patch.object(m.time,'time',return_value=123.9):
+            self.assertEqual(m.reverify_logger_gap(50,lambda:False,lambda:True),(50,123));clear.assert_called_once();recover.assert_not_called()
+    def test_gap_requires_two_confirmed_absent_listings(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',side_effect=[m.LoggerStatusUnavailable('bad'),[],[]]) as probe,patch.object(m.transport,'invalidate_feed'),patch.object(m,'recover_missing_logger',return_value=(50,123)) as recover,patch.object(m.time,'sleep'):
+            self.assertEqual(m.reverify_logger_gap(None,lambda:False,lambda:True),(50,123));self.assertEqual(probe.call_count,3);recover.assert_called_once_with(None)
+    def test_gap_exhaustion_and_conflict_never_mutate(self):
+        for responses in ([m.LoggerStatusUnavailable('bad')]*3,[[],m.LoggerStatusUnavailable('bad'),[]],[[b'conflict']]):
+            with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',side_effect=responses),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'recover_missing_logger') as recover,patch.object(m.time,'sleep'):
+                with self.assertRaises(RuntimeError):m.reverify_logger_gap(None,lambda:False,lambda:True)
+                clear.assert_called_once();recover.assert_not_called()
+    def test_gap_stop_does_not_mutate(self):
+        with patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'logger_matches') as probe,patch.object(m,'recover_missing_logger') as recover:
+            self.assertIsNone(m.reverify_logger_gap(None,lambda:True,lambda:True));clear.assert_called_once();probe.assert_not_called();recover.assert_not_called()
+    def test_gap_rejects_nonzero_global_debug(self):
+        row=(m.MANAGED_LOGGER_PATH[:35]+b' File default Enabled - DEBUG').split()
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[row]),patch.object(m,'logging_ready',return_value=True),patch.object(m,'ast_cli',return_value=b'Debug level: 2'),patch.object(m.transport,'invalidate_feed'),patch.object(m,'recover_missing_logger') as recover,patch.object(m.time,'sleep') as delay:
+            with self.assertRaisesRegex(RuntimeError,'global debug changed'):m.reverify_logger_gap(None,lambda:False,lambda:True)
+            recover.assert_not_called();delay.assert_not_called()
+    def test_loop_maintenance_probe_gap_requires_size_check(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',return_value=True),patch.object(m,'maintain_managed_logging',side_effect=[m.MaintenanceProbeUnavailable('bad'),None]) as maintenance,patch.object(m,'reverify_logger_gap',return_value=(None,123)) as verify,patch.object(m.transport,'invalidate_feed'),patch.object(m.time,'time',return_value=100),patch.object(m.transport,'publish_once',return_value={}) as publish,patch.object(m.time,'sleep'):
+            states=iter([False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),1)
+            self.assertEqual(maintenance.call_count,2);verify.assert_called_once();publish.assert_called_once_with({},managed=True,evidence_after=123)
+    def test_loop_maintenance_second_uncertain_probe_never_publishes(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',return_value=True),patch.object(m,'maintain_managed_logging',side_effect=m.MaintenanceProbeUnavailable('bad')),patch.object(m,'reverify_logger_gap',return_value=(None,123)) as verify,patch.object(m.transport,'invalidate_feed'),patch.object(m.transport,'publish_once') as publish:
+            with self.assertRaises(m.MaintenanceProbeUnavailable):m.run(lambda:False,lambda:True,managed=True)
+            verify.assert_called_once();publish.assert_not_called()
+    def test_header_only_is_not_absence_proof(self):
+        with patch.object(m,'ast_cli',return_value=b'Channel Type Formatter Status Configuration\n'):
+            with self.assertRaises(m.LoggerStatusUnavailable):m.logger_matches()
     def test_managed_loop_resets_previous_and_passes_boundary(self):
-        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,True,False]),patch.object(m,'maintain_managed_logging',return_value=None),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'recover_missing_logger',return_value=(42,123)) as recover,patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,True,False]),patch.object(m,'maintain_managed_logging',return_value=None),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'reverify_logger_gap',return_value=(42,123)) as recover,patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
             states=iter([False,False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)
-            clear.assert_called_once();recover.assert_called_once_with(None)
+            clear.assert_called_once();self.assertEqual(recover.call_count,1);self.assertIsNone(recover.call_args.args[0])
             self.assertEqual(publish.call_args_list[0].kwargs,{'managed':True,'evidence_after':100})
             self.assertEqual(publish.call_args_list[1].args,({},));self.assertEqual(publish.call_args_list[1].kwargs,{'managed':True,'evidence_after':123})
     def test_managed_loop_honors_stop_after_interrupted_logger_probe(self):
-        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,False]),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'recover_missing_logger') as recover,patch.object(m.transport,'publish_once') as publish:
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,False]),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'reverify_logger_gap') as recover,patch.object(m.transport,'publish_once') as publish:
             states=iter([False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),0)
             clear.assert_called_once();recover.assert_not_called();publish.assert_not_called()
     def test_managed_rotation_resets_sessions_and_advances_boundary(self):
