@@ -48,6 +48,7 @@ try {
     talkerInfoParts,
     projectWireTalker,
     talkerDisplayNode,
+    talkerCardDescription,
     uniqueTalkerHistory,
   } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
 
@@ -177,6 +178,12 @@ try {
   assert(uniqueTalkerHistory(null,[externalM17,nativeM17]).length===2,'unrelated M17 ingress collapsed')
   const unknownEcho = projectWireTalker({node:'3123456',source:'EchoLink',identity_authority:'asr_echolink_session_v1',info:'N0GUESS',identity_provenance:'echolink_label'})
   assert(unknownEcho.info==='Unknown EchoLink' && selectCurrentTalker(unknownEcho,localGuess)===unknownEcho,'unknown authoritative EchoLink overridden')
+  for (const historical of [false,true]) {
+    const echo = projectWireTalker({node:'3872568', network_node:'872568', source:'EchoLink', identity_authority:'asr_echolink_session_v1', identity_provenance:'asr_echolink_session_final', callsign:'KE7WIL', description:'EchoLink 872568'}, historical)
+    assert(talkerDisplayNode(echo)==='872568' && talkerCardDescription(echo)==='', 'duplicate EchoLink card metadata')
+    assert(talkerCardDescription({...echo,description:'Verified station'})==='Verified station', 'real EchoLink description removed')
+    assert(talkerCardDescription({...echo,source:'AllStar'})==='EchoLink 872568', 'non-EchoLink description removed')
+  }
   const iaxTalker = talkerInfoParts('IaxRpt / Web Transceiver client\u00a0\u00a0Goodyear, AZ', 'KM7GHS')
   assert(iaxTalker.callsign === 'KM7GHS', 'IaxRpt transport label replaced the Web Transceiver callsign')
   assert(iaxTalker.sourceOverride === 'VoIP App', 'Web Transceiver source label was not normalized')
@@ -513,6 +520,20 @@ try {
     'genuine AllStar-only source was suppressed')
   assert(selectCurrentTalker(null, dmrTalkers.currentTalker) === dmrTalkers.currentTalker,
     'digital-only talker disappeared')
+  // #473: a delayed bridge-status update must not replace ASR's station
+  // description/location with the reflector/talkgroup of the same over.
+  for (const [source,node,destination] of [['DMR','1001','91'],['YSF','1002','64189'],['P25','1003','64189'],['NXDN','1004','15846'],['M17','1005','M17-WIL'],['Beacon','1006','Test Room'],['Zello','1007','Channel']]) {
+    const server = {node,source,info:'N0REAL',description:source+' Bridge',location:'Phoenix, Arizona',startedEpoch:2000,eventEpoch:0,duration:'4'}
+    const bridge = {...server,description:destination,location:'',eventEpoch:2004,duration:'0'}
+    const selected = selectCurrentTalker(server,bridge)
+    assert(selected.description===server.description && selected.location===server.location, source+' lost ASR card metadata after bridge poll')
+    assert(selected.info===bridge.info && selected.startedEpoch===bridge.startedEpoch && selected.eventEpoch===bridge.eventEpoch, source+' identity or timing changed')
+    assert(selectCurrentTalker({...server,info:'N0OTHER'},bridge)===bridge, 'different caller metadata leaked')
+    assert(selectCurrentTalker({...server,node:'9999'},bridge)===bridge, 'different bridge metadata leaked')
+    assert(selectCurrentTalker({...server,startedEpoch:1999},bridge)===bridge, 'different transmission metadata leaked')
+    assert(selectCurrentTalker({...server,startedEpoch:0},bridge)===bridge, 'unscoped metadata leaked')
+  }
+
   // A transport-side AllStar/EchoLink event matching a digital outgoing relay
   // must not replace the originating digital callsign in dashboard talkers.
   const relayEpochs = [2_000_000_467]
