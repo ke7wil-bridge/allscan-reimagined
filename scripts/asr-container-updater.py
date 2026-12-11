@@ -361,6 +361,60 @@ def trusted_marker(path: Path) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+ECHOLINK_CONSUMER_MARKER = "/etc/asr-talker-authority/echolink-session-authority-enabled"
+ECHOLINK_CONSUMER_SOURCE = Path("/etc/asr-talker-authority/echolink-docker-service-641890-consumer-enabled")
+
+
+def require_persistent_echolink_consumer(container: dict, meta: dict) -> None:
+    """Refuse downtime unless the approved model preserves consumer authorization.
+
+    A private update may not recreate or grant authorization. An explicit,
+    separately reviewed administrator migration must provide a dedicated
+    read-only bind of the marker. Never expose the host authority directory.
+    """
+    target = ECHOLINK_CONSUMER_MARKER
+    live = [m for m in container.get("Mounts", []) if m.get("Destination") == target]
+    model = meta.get("approvedModel", {}).get("services", {}).get(meta.get("service"), {})
+    approved = [m for m in model.get("volumes", [])
+                if isinstance(m, dict) and m.get("target") == target]
+    if len(live) != 1 or len(approved) != 1:
+        raise UpdateError("EchoLink consumer authorization is not persistent; reviewed migration required")
+    mount, declared = live[0], approved[0]
+    source = mount.get("Source")
+    if (mount.get("Type") != "bind" or mount.get("RW") is not False
+            or declared.get("type") != "bind" or declared.get("read_only") is not True
+            or not isinstance(source, str) or declared.get("source") != source):
+        raise UpdateError("EchoLink consumer authorization mount is not approved and read-only")
+    path = Path(source)
+    if path != ECHOLINK_CONSUMER_SOURCE or source != str(ECHOLINK_CONSUMER_SOURCE):
+        raise UpdateError("EchoLink consumer authorization source is not dedicated")
+    for parent in path.parents:
+        try:
+            info = parent.lstat()
+        except OSError as exc:
+            raise UpdateError("EchoLink consumer authorization path unavailable") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise UpdateError("EchoLink consumer authorization path is untrusted")
+    trusted_marker(path)
+
+
+def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
+    """Reject stale, future-dated, malformed or wrong-node identity evidence."""
+    if len(raw) > 2097152:
+        return False
+    try:
+        value = json.loads(raw)
+        stamp = value.get("generated")
+        return (type(value.get("schema")) is int and value["schema"] == 1
+                and value.get("authority") == "asr_echolink_session"
+                and value.get("node") == "641890" and type(stamp) is int
+                and stamp >= not_before and 0 <= now - stamp <= 5
+                and isinstance(value.get("current"), dict)
+                and isinstance(value.get("sessions"), dict))
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
 def echolink_candidate_snapshot(staged: Path, *, require_active: bool) -> dict[str, Any]:
     """Prove that the live manual producer is exactly the candidate package."""
     payload = staged / "payload" if (staged / "payload").is_dir() else staged
@@ -388,12 +442,21 @@ def echolink_candidate_snapshot(staged: Path, *, require_active: bool) -> dict[s
             "files": hashes, "markers": marker_hashes}
 
 
-def verify_echolink_snapshot(snapshot: dict[str, Any]) -> None:
-    if (snapshot.get("schema") != 1 or snapshot.get("unit") != ECHOLINK_DOCKER_UNIT
+def validate_echolink_snapshot_record(snapshot: dict[str, Any]) -> None:
+    if (not isinstance(snapshot, dict) or snapshot.get("schema") != 1
+            or snapshot.get("unit") != ECHOLINK_DOCKER_UNIT
             or snapshot.get("wasActive") is not True
-            or set(snapshot.get("files", {})) != set((*ECHOLINK_DOCKER_FILES, ECHOLINK_DOCKER_UNIT))
-            or set(snapshot.get("markers", {})) != {path.name for path in ECHOLINK_HOST_MARKERS}):
+            or not isinstance(snapshot.get("files"), dict)
+            or not isinstance(snapshot.get("markers"), dict)
+            or set(snapshot["files"]) != set((*ECHOLINK_DOCKER_FILES, ECHOLINK_DOCKER_UNIT))
+            or set(snapshot["markers"]) != {path.name for path in ECHOLINK_HOST_MARKERS}
+            or any(not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                   for digest in (*snapshot["files"].values(), *snapshot["markers"].values()))):
         raise UpdateError("Private candidate EchoLink transaction is invalid")
+
+
+def verify_echolink_snapshot(snapshot: dict[str, Any]) -> None:
+    validate_echolink_snapshot_record(snapshot)
     for name, digest in snapshot["files"].items():
         path = ECHOLINK_DOCKER_UNIT_PATH if name == ECHOLINK_DOCKER_UNIT else ECHOLINK_DOCKER_DEST / name
         if not host_existing(path) or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -412,15 +475,38 @@ def stop_echolink_authority(snapshot: dict[str, Any]) -> None:
     verify_echolink_snapshot(snapshot)
 
 
+def quiesce_echolink_before_rollback(snapshot: dict[str, Any]) -> bool:
+    """Do not recreate a web container under a running identity producer.
+
+    If the service has already failed and disarmed, rollback of the web
+    container remains possible, but automatic authority reactivation is not.
+    """
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if state.get("ActiveState") == "active":
+        stop_echolink_authority(snapshot)
+        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") not in {"inactive", "failed"}
+            or state.get("MainPID") != "0"):
+        raise UpdateError("EchoLink authority not verified stopped; rollback requires review")
+    return state.get("ActiveState") == "inactive" and state.get("Result") == "success"
+
+
 def restore_echolink_authority(snapshot: dict[str, Any], web_container: str) -> None:
     verify_echolink_snapshot(snapshot)
+    boundary = int(time.time())
     run(["/usr/bin/systemctl", "start", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
-    deadline = time.monotonic() + 30
+    # The producer has its own 60-second readiness deadline.
+    deadline = time.monotonic() + 75
     while time.monotonic() < deadline:
         state = systemd_properties(ECHOLINK_DOCKER_UNIT)
-        feed = run(["/usr/bin/docker", "exec", web_container, "sh", "-eu", "-c",
-                    "test -s /run/asr-echolink-identity/sessions.json"], timeout=10)
-        if state.get("ActiveState") == "active" and state.get("SubState") == "running" and feed.returncode == 0:
+        if state.get("ActiveState") == "failed":
+            raise UpdateError("EchoLink authority failed; administrator review required")
+        feed = run(["/usr/bin/docker", "exec", web_container, "/usr/bin/head", "-c",
+                    "2097153", "/run/asr-echolink-identity/sessions.json"], timeout=10)
+        if (state.get("ActiveState") == "active" and state.get("SubState") == "running"
+                and state.get("UnitFileState") == "disabled" and state.get("NRestarts") == "0"
+                and state.get("Result") == "success" and feed.returncode == 0
+                and fresh_echolink_feed(feed.stdout, now=time.time(), not_before=boundary)):
             verify_echolink_snapshot(snapshot)
             return
         time.sleep(1)
@@ -496,6 +582,7 @@ def preflight(include_release: bool = False, *, private: dict[str, Any] | None =
                  "availableVersion": private_record["version"], "updateAvailable": True,
                  "release": {"version": private_record["version"],
                              "sha256": private_record["sha256"], "url": "private-candidate"}}
+        require_persistent_echolink_consumer(container, meta)
         authority = echolink_candidate_snapshot(staged, require_active=True)
     if run(["/usr/bin/docker", "compose", "version"]).returncode:
         raise UpdateError("Docker Compose is unavailable")
@@ -1239,7 +1326,10 @@ def read_transaction(job: str) -> dict:
                 or record["compose"]["webContainer"] != profile().web_container):
             raise UpdateError("Interrupted update transaction is invalid")
         if "echoLinkAuthority" in record:
-            verify_echolink_snapshot(record["echoLinkAuthority"])
+            # A valid root-owned journal must permit recovery of the web
+            # image even after the producer has failed closed. Recheck live
+            # marker and service hashes before any authority activation.
+            validate_echolink_snapshot_record(record["echoLinkAuthority"])
         return record
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise UpdateError("Interrupted update transaction is invalid") from exc
@@ -1325,6 +1415,8 @@ def run_job(job: str) -> int:
             if echo_snapshot is None:
                 require_echolink_service_removed(web_container)
             history_plan = legacy_history_plan(profile(), mounts)
+            if echo_snapshot is not None:
+                require_persistent_echolink_consumer(inspect(web_container), meta)
             write_transaction(job, meta, previous_version, "prepared", echo_snapshot)
             if echo_snapshot is not None:
                 status(job, "authority-stopping")
@@ -1349,6 +1441,7 @@ def run_job(job: str) -> int:
             if not healthy(profile().web_container, release["version"]):
                 raise UpdateError("Updated ASR container failed health checks")
             if echo_snapshot is not None:
+                require_persistent_echolink_consumer(inspect(web_container), meta)
                 status(job, "authority-restoring")
                 restore_echolink_authority(echo_snapshot, profile().web_container)
                 echo_stopped = False
@@ -1381,9 +1474,18 @@ def run_job(job: str) -> int:
                        manualInterventionRequired=not recovered)
             else:
                 status(job, "restoring")
-                restored = restore_backup(backup, previous_image, previous_version)
-                if restored and echo_snapshot is not None and echo_stopped:
+                can_restore_authority = True
+                try:
+                    if echo_snapshot is not None:
+                        can_restore_authority = quiesce_echolink_before_rollback(echo_snapshot)
+                    restored = restore_backup(backup, previous_image, previous_version)
+                except Exception:
+                    restored = False
+                if restored and echo_snapshot is not None:
                     try:
+                        if not can_restore_authority:
+                            raise UpdateError("Failed authority requires explicit administrator recovery")
+                        require_persistent_echolink_consumer(inspect(web_container), meta)
                         restore_echolink_authority(echo_snapshot, web_container)
                         echo_stopped = False
                     except Exception:
@@ -1442,6 +1544,8 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
     echo_snapshot = record.get("echoLinkAuthority")
     status(job, "restoring")
     try:
+        can_restore_authority = (echo_snapshot is None
+                                 or quiesce_echolink_before_rollback(echo_snapshot))
         if record["phase"] == "prepared":
             # Only a stop/backup was possible before the durable ready record.
             current = inspect(meta["webContainer"])
@@ -1459,6 +1563,9 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
                 raise UpdateError("Interrupted update backup identity is invalid")
             restored = restore_backup(backup, meta["imageId"], version)
         if restored and echo_snapshot is not None:
+            if not can_restore_authority:
+                raise UpdateError("Failed authority requires explicit administrator recovery")
+            require_persistent_echolink_consumer(inspect(meta["webContainer"]), meta)
             restore_echolink_authority(echo_snapshot, meta["webContainer"])
     except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.TimeoutExpired):
         restored = False
