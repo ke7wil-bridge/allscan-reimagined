@@ -254,6 +254,7 @@ function writeAutodiscPreference(checked: boolean) {
 
 const connectionCommandOptions = [
   { value: 'connect', label: 'Connect' },
+  { value: 'disconnect', label: 'Disconnect' },
   { value: 'monitor', label: 'Monitor' },
   { value: 'localmonitor', label: 'Local Mon' },
   { value: 'dtmf', label: 'Send DTMF' },
