@@ -96,6 +96,7 @@ class Installer(unittest.TestCase):
             load.assert_not_called()
     def test_actual_package_roundtrip(self):
         from unittest.mock import patch
+        from types import SimpleNamespace
         source=Path(__file__).resolve().parent.parent
         for name in (*m.FILES,'asr-container-updater.py'):
             target=self.src/'scripts'/name;target.write_bytes((source/'scripts'/name).read_bytes());target.chmod(0o644)
@@ -107,8 +108,12 @@ class Installer(unittest.TestCase):
         for name in m.FILES:self.assertEqual((self.dest/name).read_bytes(),(source/'scripts'/name).read_bytes())
         self.assertEqual(self.unit.read_bytes(),unit.read_bytes())
         # Use the real updater guard against the actual installed inventory.
+        disarmed=self.root/'disarmed-consumer';disarmed.mkdir()
         with patch.object(updater,'ECHOLINK_DOCKER_SERVICE_PATHS',(self.dest,self.unit)):
             with self.assertRaises(updater.UpdateError):updater.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
-            self.remove();updater.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+            self.remove()
+            with patch.object(updater,'ECHOLINK_CONSUMER_SOURCE',disarmed),patch.object(
+                    updater.Path,'lstat',return_value=SimpleNamespace(st_mode=0o40755,st_uid=0)):
+                updater.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
         self.assertFalse(self.dest.exists());self.assertFalse(self.unit.exists())
 if __name__=='__main__':unittest.main()

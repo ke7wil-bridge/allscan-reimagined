@@ -377,14 +377,40 @@ def trusted_marker(path: Path) -> str:
 ECHOLINK_CONSUMER_MARKER = "/etc/asr-talker-authority/echolink-session-authority-enabled"
 ECHOLINK_CONSUMER_DIRECTORY = str(Path(ECHOLINK_CONSUMER_MARKER).parent)
 ECHOLINK_CONSUMER_SOURCE = Path("/etc/asr-talker-authority-641890-consumer")
+M17_CONSUMER_MARKER = "/etc/asr-talker-authority/m17-ingress-authority-enabled"
+PRIVATE_CONSUMER_MARKERS = {
+    Path(ECHOLINK_CONSUMER_MARKER).name,
+    Path(M17_CONSUMER_MARKER).name,
+}
 
 
-def require_persistent_echolink_consumer(container: dict, meta: dict) -> None:
+def consumer_marker_snapshot() -> dict[str, str]:
+    path = ECHOLINK_CONSUMER_SOURCE
+    for parent in (path, *path.parents):
+        try:
+            info = parent.lstat()
+        except OSError as exc:
+            raise UpdateError("EchoLink consumer authorization path unavailable") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise UpdateError("EchoLink consumer authorization path is untrusted")
+    names = {entry.name for entry in path.iterdir()}
+    required = Path(ECHOLINK_CONSUMER_MARKER).name
+    if required not in names or not names <= PRIVATE_CONSUMER_MARKERS:
+        raise UpdateError("Unexpected or missing dedicated consumer authorization")
+    return {name: trusted_marker(path / name) for name in sorted(names)}
+
+
+def require_persistent_echolink_consumer(
+    container: dict,
+    meta: dict,
+    expected_markers: dict[str, str] | None = None,
+) -> dict[str, str]:
     """Require an isolated, revocable directory bind; never grant authority.
 
     A single-file bind pins an inode and does not observe host-side unlink.
     The host authority directory itself must never be exposed. A dedicated
-    directory can contain only the consumer opt-in, not producer or M17 flags.
+    directory can contain only the EchoLink consumer opt-in and the separately
+    authorized M17 ingress consumer opt-in, never producer or external flags.
     The reviewed administrator migration is separate from this updater.
     """
     target = ECHOLINK_CONSUMER_DIRECTORY
@@ -409,18 +435,10 @@ def require_persistent_echolink_consumer(container: dict, meta: dict) -> None:
         dest = item.get("target", "") if isinstance(item, dict) else ""
         if isinstance(dest, str) and dest.startswith(target + "/"):
             raise UpdateError("Approved EchoLink consumer directory has an overriding mount")
-    path = ECHOLINK_CONSUMER_SOURCE
-    for parent in (path, *path.parents):
-        try:
-            info = parent.lstat()
-        except OSError as exc:
-            raise UpdateError("EchoLink consumer authorization path unavailable") from exc
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise UpdateError("EchoLink consumer authorization path is untrusted")
-    name = Path(ECHOLINK_CONSUMER_MARKER).name
-    if {entry.name for entry in path.iterdir()} != {name}:
-        raise UpdateError("Unexpected or missing dedicated consumer authorization")
-    trusted_marker(path / name)
+    markers = consumer_marker_snapshot()
+    if expected_markers is not None and markers != expected_markers:
+        raise UpdateError("Dedicated consumer authorization changed during private installation")
+    return markers
 
 
 def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
@@ -440,7 +458,12 @@ def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
         return False
 
 
-def echolink_candidate_snapshot(staged: Path, *, require_active: bool) -> dict[str, Any]:
+def echolink_candidate_snapshot(
+    staged: Path,
+    *,
+    require_active: bool,
+    consumer_markers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Prove that the live manual producer is exactly the candidate package."""
     payload = staged / "payload" if (staged / "payload").is_dir() else staged
     sources = {name: payload / "scripts" / name for name in ECHOLINK_DOCKER_FILES}
@@ -463,11 +486,15 @@ def echolink_candidate_snapshot(staged: Path, *, require_active: bool) -> dict[s
     active = state.get("ActiveState") == "active" and state.get("SubState") == "running"
     if require_active and not active:
         raise UpdateError("EchoLink authority service must be active before private installation")
-    return {"schema": 1, "unit": ECHOLINK_DOCKER_UNIT, "wasActive": active,
-            "files": hashes, "markers": marker_hashes}
+    snapshot = {"schema": 1, "unit": ECHOLINK_DOCKER_UNIT, "wasActive": active,
+                "files": hashes, "markers": marker_hashes}
+    if consumer_markers is not None:
+        snapshot["consumerMarkers"] = consumer_markers
+    return snapshot
 
 
 def validate_echolink_snapshot_record(snapshot: dict[str, Any]) -> None:
+    consumer_markers = snapshot.get("consumerMarkers") if isinstance(snapshot, dict) else None
     if (not isinstance(snapshot, dict) or snapshot.get("schema") != 1
             or snapshot.get("unit") != ECHOLINK_DOCKER_UNIT
             or snapshot.get("wasActive") is not True
@@ -478,6 +505,14 @@ def validate_echolink_snapshot_record(snapshot: dict[str, Any]) -> None:
             or any(not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
                    for digest in (*snapshot["files"].values(), *snapshot["markers"].values()))):
         raise UpdateError("Private candidate EchoLink transaction is invalid")
+    if consumer_markers is not None:
+        required = Path(ECHOLINK_CONSUMER_MARKER).name
+        if (not isinstance(consumer_markers, dict) or required not in consumer_markers
+                or not set(consumer_markers) <= PRIVATE_CONSUMER_MARKERS
+                or any(not isinstance(digest, str)
+                       or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                       for digest in consumer_markers.values())):
+            raise UpdateError("Private candidate consumer authorization is invalid")
 
 
 def verify_echolink_snapshot(snapshot: dict[str, Any]) -> None:
@@ -489,6 +524,9 @@ def verify_echolink_snapshot(snapshot: dict[str, Any]) -> None:
     for path in ECHOLINK_HOST_MARKERS:
         if trusted_marker(path) != snapshot["markers"][path.name]:
             raise UpdateError("EchoLink authority marker changed during private installation")
+    if ("consumerMarkers" in snapshot
+            and consumer_marker_snapshot() != snapshot["consumerMarkers"]):
+        raise UpdateError("Consumer authorization changed during private installation")
 
 
 def stop_echolink_authority(snapshot: dict[str, Any]) -> None:
@@ -607,8 +645,9 @@ def preflight(include_release: bool = False, *, private: dict[str, Any] | None =
                  "availableVersion": private_record["version"], "updateAvailable": True,
                  "release": {"version": private_record["version"],
                              "sha256": private_record["sha256"], "url": "private-candidate"}}
-        require_persistent_echolink_consumer(container, meta)
-        authority = echolink_candidate_snapshot(staged, require_active=True)
+        consumer_markers = require_persistent_echolink_consumer(container, meta)
+        authority = echolink_candidate_snapshot(
+            staged, require_active=True, consumer_markers=consumer_markers)
     if run(["/usr/bin/docker", "compose", "version"]).returncode:
         raise UpdateError("Docker Compose is unavailable")
     if shutil.disk_usage(BACKUPS).free < 2 * 1024 ** 3 or shutil.disk_usage(WORK).free < 2 * 1024 ** 3:
@@ -1441,7 +1480,8 @@ def run_job(job: str) -> int:
                 require_echolink_service_removed(web_container)
             history_plan = legacy_history_plan(profile(), mounts)
             if echo_snapshot is not None:
-                require_persistent_echolink_consumer(inspect(web_container), meta)
+                require_persistent_echolink_consumer(
+                    inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
             write_transaction(job, meta, previous_version, "prepared", echo_snapshot)
             if echo_snapshot is not None:
                 status(job, "authority-stopping")
@@ -1466,7 +1506,8 @@ def run_job(job: str) -> int:
             if not healthy(profile().web_container, release["version"]):
                 raise UpdateError("Updated ASR container failed health checks")
             if echo_snapshot is not None:
-                require_persistent_echolink_consumer(inspect(web_container), meta)
+                require_persistent_echolink_consumer(
+                    inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
                 status(job, "authority-restoring")
                 restore_echolink_authority(echo_snapshot, profile().web_container)
                 echo_stopped = False
@@ -1510,7 +1551,8 @@ def run_job(job: str) -> int:
                     try:
                         if not can_restore_authority:
                             raise UpdateError("Failed authority requires explicit administrator recovery")
-                        require_persistent_echolink_consumer(inspect(web_container), meta)
+                        require_persistent_echolink_consumer(
+                            inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
                         restore_echolink_authority(echo_snapshot, web_container)
                         echo_stopped = False
                     except Exception:
@@ -1590,7 +1632,8 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
         if restored and echo_snapshot is not None:
             if not can_restore_authority:
                 raise UpdateError("Failed authority requires explicit administrator recovery")
-            require_persistent_echolink_consumer(inspect(meta["webContainer"]), meta)
+            require_persistent_echolink_consumer(
+                inspect(meta["webContainer"]), meta, echo_snapshot.get("consumerMarkers"))
             restore_echolink_authority(echo_snapshot, meta["webContainer"])
     except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.TimeoutExpired):
         restored = False

@@ -197,7 +197,44 @@ def main() -> int:
         with mock.patch.object(up, "trusted_marker", return_value="fixture"), mock.patch.object(
                 up, "ECHOLINK_CONSUMER_SOURCE", source), mock.patch.object(
                 Path, "lstat", return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)):
-            up.require_persistent_echolink_consumer(live, model)
+            baseline = up.require_persistent_echolink_consumer(live, model)
+            assert set(baseline) == {Path(up.ECHOLINK_CONSUMER_MARKER).name}
+            m17 = source / Path(up.M17_CONSUMER_MARKER).name
+            m17.write_text("fixture")
+            both = up.require_persistent_echolink_consumer(live, model)
+            assert set(both) == {
+                Path(up.ECHOLINK_CONSUMER_MARKER).name,
+                Path(up.M17_CONSUMER_MARKER).name,
+            }
+            up.require_persistent_echolink_consumer(live, model, both)
+            m17.unlink()
+            try:
+                up.require_persistent_echolink_consumer(live, model, both)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("consumer authorization mutation accepted")
+            digest = "0" * 64
+            snapshot = {
+                "schema": 1,
+                "unit": up.ECHOLINK_DOCKER_UNIT,
+                "wasActive": True,
+                "files": {name: digest for name in (*up.ECHOLINK_DOCKER_FILES,
+                                                       up.ECHOLINK_DOCKER_UNIT)},
+                "markers": {path.name: digest for path in up.ECHOLINK_HOST_MARKERS},
+                "consumerMarkers": {name: digest for name in both},
+            }
+            up.validate_echolink_snapshot_record(snapshot)
+            for invalid in (
+                {Path(up.M17_CONSUMER_MARKER).name: digest},
+                {**snapshot["consumerMarkers"], "m17-external-authority-enabled": digest},
+            ):
+                try:
+                    up.validate_echolink_snapshot_record({**snapshot, "consumerMarkers": invalid})
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("invalid consumer authorization journal accepted")
             for mutation in ("source", "nested", "extra"):
                 if mutation == "source":
                     declared["source"] = "/etc/different"
@@ -278,7 +315,11 @@ def main() -> int:
         # The separately installed manual EchoLink unit is not part of the
         # updater inventory. Reject it (even a dangling symlink) before stop.
         dedicated = root / 'dedicated-echo-service'
-        with mock.patch.object(up, 'ECHOLINK_DOCKER_SERVICE_PATHS', (dedicated,)):
+        disarmed = root / 'disarmed-consumer'
+        disarmed.mkdir()
+        with mock.patch.object(up, 'ECHOLINK_DOCKER_SERVICE_PATHS', (dedicated,)), mock.patch.object(
+                up, 'ECHOLINK_CONSUMER_SOURCE', disarmed), mock.patch.object(
+                Path, 'lstat', return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)):
             up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
             dedicated.symlink_to(root / 'missing')
             up.require_echolink_service_removed('different-web')
