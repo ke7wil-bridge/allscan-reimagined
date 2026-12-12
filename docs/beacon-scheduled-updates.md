@@ -17,6 +17,19 @@ use an explicit America/Phoenix override, within its 03:00–03:45 slot.
 Do not enable a persistent catch-up timer for a future disruptive update.
 No global maintenance override is needed for read-only discovery.
 
-Remaining: authenticated Settings status, operator notification, package
+The unit requires the dedicated non-login account declared in
+`scripts/systemd/asr-beacon-update-check.sysusers.conf`; install that
+declaration under /etc/sysusers.d and apply systemd-sysusers before
+enabling it. Its public, non-secret runtime cache is written atomically
+to /run/allscan-reimagined-beacon-update-check/status.json. The Settings
+panel displays an allowlisted status and last-check time; results older
+than 26 hours are marked stale. The service has no privileges to modify
+the runtime or restart bridges.
+
+Netoholics pilot (#197): use the Netoholics-owned unit names, dedicated
+helper and explicit Arizona calendar. Do not run both the Netoholics
+pilot and ASR unit on one host.
+
+Remaining: browser acceptance, operator notification, package
 lifecycle integration, vendor-approved unattended update and real upgrade
 and rollback qualification. No vendor runtime or credential is bundled.

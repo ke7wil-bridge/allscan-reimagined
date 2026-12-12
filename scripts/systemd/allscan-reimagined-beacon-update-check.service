@@ -5,10 +5,21 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -B /opt/allscan-reimagined/current/scripts/asr-beacon-update-check.py
-DynamicUser=yes
+ExecStart=/usr/bin/python3 -B /opt/allscan-reimagined/current/scripts/asr-beacon-update-check.py --write-status
+User=asr-beacon-check
+Group=asr-beacon-check
+RuntimeDirectory=allscan-reimagined-beacon-update-check
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 TimeoutStartSec=45

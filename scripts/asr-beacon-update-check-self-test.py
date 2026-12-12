@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -29,6 +30,13 @@ class Tests(unittest.TestCase):
             self.assertNotIn("private detail", str(result))
             self.assertFalse(result["automatic_install"])
             self.assertEqual(checker.check(path, "unknown")["status"], "unsupported_architecture")
+            cache = Path(tmp) / "status.json"
+            checker.write_status(result, cache)
+            self.assertEqual(json.loads(cache.read_text()), result)
+            self.assertEqual(cache.stat().st_mode & 0o777, 0o644)
+            checker.write_status({"status": "current"}, cache)
+            self.assertEqual(json.loads(cache.read_text()), {"status": "current"})
+            self.assertFalse(list(Path(tmp).glob(".status-*")))
             path.unlink()
             self.assertEqual(checker.check(path, "x86_64", unavailable)["status"], "not_installed")
 
