@@ -88,6 +88,8 @@ import {
   type FavoriteNode,
   type LiveConnectionRow,
   type TalkerFeedEntry,
+  hasNativeTalkerAuthority,
+  talkerDisplayNode,
   type RuntimeConfig,
   type ReleaseStatus,
   type GlobalBan,
@@ -845,6 +847,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
   const enrichBridgeTalker = useCallback((talker: TalkerFeedEntry | null): TalkerFeedEntry | null => {
     if (!talker) return null
+    if (hasNativeTalkerAuthority(talker)) return talker
     const transportNode = String(talker.node || '')
     if (transportNode !== '1001' && transportNode !== '1999') return talker
     const isCurrentTalker = talker === currentTalker
@@ -3936,7 +3939,7 @@ function App({ config }: { config: RuntimeConfig }) {
                 >
                   <div className="allscan-talker-card-title">{index === 0 ? 'Current Talker' : `Last Talker ${index} · ${talker ? talkerLastHeard(talker, index) : '--:--'}`}</div>
                   <div className="allscan-talker-callsign">{talker ? (talker.info || talker.node) : '\u00a0'}</div>
-                  <div className="allscan-talker-source">{talker ? `${talker.source}${talker.node ? ` · ${talker.networkNode || talker.node}` : ''}` : (index === 0 ? 'No one talking' : 'No recent talker')}</div>
+                  <div className="allscan-talker-source">{talker ? `${talker.source}${talker.node ? ` · ${talkerDisplayNode(talker)}` : ''}` : (index === 0 ? 'No one talking' : 'No recent talker')}</div>
                   <div className="allscan-talker-description">{talker?.description || '\u00a0'}</div>
                   <div className="allscan-talker-location">{talker?.location || '\u00a0'}</div>
                   <div className="allscan-talker-duration"><span>Duration</span><strong>{talkerDuration(talker, index)}</strong></div>

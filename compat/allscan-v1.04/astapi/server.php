@@ -124,11 +124,15 @@ statMsg($s);
 $current = [];
 $saved = [];
 $nodeTime = [];
-$talkerHistoryPath = $sharedDir . '/talkers-' . $node . '.json';
-$asrTalkerHistory = loadTalkerHistory($talkerHistoryPath);
+$talkerHistoryPath = asrPersistentTalkerHistoryPath($node);
+$asrTalkerHistory = asrRestoreTalkerHistory($talkerHistoryPath, $sharedDir . '/talkers-' . $node . '.json');
 $bridgeTalkerEvidence = asrBridgeTalkerEvidence();
 $enrichedTalkerHistory = asrEnrichAllStarTalkers($asrTalkerHistory, $astdb);
 $enrichedTalkerHistory = asrEnrichBridgeTalkers($enrichedTalkerHistory, [], '/var/lib/asterisk/astdb.txt', $bridgeTalkerEvidence);
+if(asrEchoLinkSessionAuthorityEnabled()) {
+	$initialSessionState = asrEchoLinkSessionState(['current'=>null,'history'=>$enrichedTalkerHistory,'history_changed'=>false], asrEchoLinkSessionFeed(), $node, time());
+	$enrichedTalkerHistory = $initialSessionState['history'];
+}
 if($enrichedTalkerHistory !== $asrTalkerHistory) {
 	$asrTalkerHistory = $enrichedTalkerHistory;
 	writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
@@ -162,6 +166,14 @@ while(!empty($fp[$node])) {
 		exit();
 	}
 	$connectedNodes = $nodeResult['nodes'];
+    if(asrEchoLinkSessionAuthorityEnabled()) {
+        $echoConnectionFeed = asrEchoLinkSessionFeed();
+        $echoConnectionNow = time();
+        foreach($connectedNodes as &$echoConnection) {
+            $echoConnection = asrEchoLinkSessionConnectionRow($echoConnection, $echoConnectionFeed, $node, $echoConnectionNow);
+        }
+        unset($echoConnection);
+    }
 	$sortedConnectedNodes = sortNodes($connectedNodes);
 	$info = getAstInfo($fp[$node], $node);
 	// Build array of time values
@@ -181,6 +193,9 @@ while(!empty($fp[$node])) {
 		// Array key of remote_nodes is not node number to prevent javascript (for in) sorting
 		$current[$node]['remote_nodes'][$i]['node'] = $arr['node'] ?? '';
 		$current[$node]['remote_nodes'][$i]['info'] = $arr['info'] ?? '';
+        foreach(['source','network_node','callsign','identity_authority','identity_provenance'] as $identityField) {
+            if(array_key_exists($identityField, $arr)) $current[$node]['remote_nodes'][$i][$identityField] = $arr[$identityField];
+        }
 		$current[$node]['remote_nodes'][$i]['link'] = ucwords(strtolower($arr['link'] ?? ''));
 		$current[$node]['remote_nodes'][$i]['ip'] = $arr['ip'] ?? '';
 		$current[$node]['remote_nodes'][$i]['direction'] = $arr['direction'] ?? '';
@@ -203,17 +218,46 @@ while(!empty($fp[$node])) {
 	if($nextCurrentTalker !== null) {
 		$nextCurrentTalker = asrEnrichBridgeTalker($nextCurrentTalker, [], '/var/lib/asterisk/astdb.txt', asrBridgeTalkerEvidence());
 	}
-	$completedTalker = is_array($asrCurrentTalker)
-		&& (string)($asrCurrentTalker['node'] ?? '') !== ''
-		&& (string)($asrCurrentTalker['node'] ?? '') !== (string)($nextCurrentTalker['node'] ?? '');
+    $localM17Enabled = asrEchoLinkTrustedRead('/etc/asr-talker-authority/m17-ingress-authority-enabled', 16) === "1\n";
+    $standardNow = time();
+    $standardNeeded = in_array($nextCurrentTalker['source'] ?? '', ['YSF','P25','NXDN'], true)
+        || ($asrCurrentTalker['timing_provenance'] ?? '') === 'asr_standard_bridge_start'
+        || count(array_filter($asrTalkerHistory, static fn($row) => ($row['timing_provenance'] ?? '') === 'asr_standard_bridge_pending')) > 0;
+    // No additional config/runtime reads on ordinary AllStar or idle polls.
+    $standardConfig = ($standardNeeded || $localM17Enabled) ? asrTalkerJson('/etc/allscan-reimagined/config.json') : [];
+    $standardRuntime = ($standardNeeded || $localM17Enabled) ? asrM17TrustedRuntime() : [];
+    if($standardNeeded)
+        $nextCurrentTalker = asrStandardTimingCurrent($nextCurrentTalker, $asrCurrentTalker, $standardConfig, $standardRuntime, $standardNow, $asrTalkerHistory);
+    if($localM17Enabled) {
+        $localM17Now = $standardNow;
+        $localM17Config = $standardConfig;
+        $localM17Runtime = $standardRuntime;
+        $nextCurrentTalker = asrM17IncomingCurrent($nextCurrentTalker, $current[$node]['remote_nodes'], $localM17Config, $localM17Runtime, $localM17Now);
+    }
 	// History is transmission-event history, not unique-station history.
 	// If the same node keys three separate times, keep all three events.
 	$talkerState = asrAdvanceTalkerState($asrCurrentTalker, $nextCurrentTalker, $asrTalkerHistory);
+	$completedTalker = $talkerState['history_changed'];
+    $pendingBridgeCompletion = $completedTalker && in_array($talkerState['history'][0]['timing_provenance'] ?? '', ['asr_m17_completion_pending','asr_standard_bridge_pending'], true);
+    $talkerState = asrStandardTimingHistoryState($talkerState, $standardConfig, $standardRuntime, $standardNow);
+    if($localM17Enabled)
+        $talkerState = asrM17ManagedHistoryState($talkerState, $localM17Config, $localM17Runtime, $localM17Now);
+	if(asrEchoLinkSessionAuthorityEnabled())
+		$talkerState = asrEchoLinkSessionState($talkerState, asrEchoLinkSessionFeed(), $node, time());
+    $externalEnabled = (string)$node === '674982' && asrEchoLinkTrustedRead('/etc/asr-talker-authority/m17-external-authority-enabled', 16) === "1\n";
+    if($externalEnabled) {
+        $externalFeed = asrM17ExternalOriginFeed();
+        $externalNow = time();
+        $externalRows = $current[$node]['remote_nodes'];
+        $talkerState = asrM17ExternalHistoryState($talkerState, $externalFeed, $node, $externalRows, $externalNow);
+    }
 	$asrCurrentTalker = $talkerState['current'];
 	$asrTalkerHistory = $talkerState['history'];
 	if($talkerState['history_changed']) writeTalkerHistory($talkerHistoryPath, $asrTalkerHistory);
-	if($completedTalker && is_array($asrTalkerHistory[0] ?? null)) {
-		$finished = $asrTalkerHistory[0];
+    $finishedTalkers = array_reverse(array_merge($talkerState['standard_finalized'] ?? [], $talkerState['m17_finalized'] ?? []));
+    if($completedTalker && !$pendingBridgeCompletion && is_array($asrTalkerHistory[0] ?? null))
+        $finishedTalkers[] = $asrTalkerHistory[0];
+    foreach($finishedTalkers as $finished) {
 		$asrTalkerEventSequence++;
 		$asrOriginEvents[] = [
 			'sequence' => $asrTalkerEventSequence,
@@ -225,7 +269,11 @@ while(!empty($fp[$node])) {
 		$asrOriginEvents = array_slice($asrOriginEvents, -100);
 	}
 	$current[$node]['current_talker'] = $asrCurrentTalker;
-	$current[$node]['last_talkers'] = $asrTalkerHistory;
+	$current[$node]['last_talkers'] = asrM17VisibleHistory($asrTalkerHistory);
+    // Current identity remains a projection; only completed corroborated
+    // events are retained in history.
+    if($externalEnabled)
+        $current[$node]['current_talker'] = asrM17ExternalOrigin($asrCurrentTalker, true, $externalFeed, $node, $externalRows, $externalNow);
 
 	// Send current nodes only when data changes
 	$nodesChanged = $current !== $saved;
@@ -424,25 +472,61 @@ function writeSharedMessage($path, $event, $data) {
 }
 
 
+// The history is durable; live status and current TX remain under /run.
+function asrPersistentTalkerHistoryPath($node, $root = '/var/lib/allscan-reimagined/talker-history') {
+    if(!preg_match('/^[0-9]{3,7}$/D', (string)$node))
+        throw new RuntimeException('Invalid talker history node');
+    return $root . '/talkers-' . $node . '.json';
+}
+
+function asrRestoreTalkerHistory($path, $legacyPath) {
+    // Migrate the previous runtime history once, without changing TX timestamps.
+    if(is_file($path) || is_link($path)) return loadTalkerHistory($path);
+    $rows = loadTalkerHistory($legacyPath);
+    if($rows) writeTalkerHistory($path, $rows);
+    return $rows;
+}
+
 function loadTalkerHistory($path) {
-	if(!is_readable($path)) return [];
-	$decoded = json_decode((string) @file_get_contents($path), true);
-	if(!is_array($decoded)) return [];
-	$rows = $decoded['last_talkers'] ?? $decoded;
-	if(!is_array($rows)) return [];
-	return array_slice(array_values(array_filter($rows, static function($row) {
-		return is_array($row) && trim((string)($row['node'] ?? '')) !== '';
-	})), 0, ASR_TALKER_HISTORY_LIMIT);
+    if(is_link($path) || !is_file($path) || !is_readable($path)) return [];
+    $raw = @file_get_contents($path, false, null, 0, 2097153);
+    if(!is_string($raw) || strlen($raw) > 2097152) return [];
+    $decoded = json_decode($raw, true);
+    if(!is_array($decoded)) return [];
+    $rows = $decoded['last_talkers'] ?? $decoded;
+    if(!is_array($rows)) return [];
+    return array_slice(array_values(array_filter($rows, static function($row) {
+        return is_array($row) && trim((string)($row['node'] ?? '')) !== '';
+    })), 0, ASR_TALKER_HISTORY_LIMIT);
 }
 
 function writeTalkerHistory($path, $rows) {
-	$payload = json_encode(['updated_epoch' => time(), 'last_talkers' => array_slice(array_values($rows), 0, ASR_TALKER_HISTORY_LIMIT)]);
-	if($payload === false) return;
-	$tmp = $path . '.' . getmypid() . '.tmp';
-	if(@file_put_contents($tmp, $payload, LOCK_EX) !== false) {
-		@chmod($tmp, 0644);
-		@rename($tmp, $path);
-	} else @unlink($tmp);
+    $payload = json_encode(['updated_epoch' => time(), 'last_talkers' => array_slice(array_values($rows), 0, ASR_TALKER_HISTORY_LIMIT)]);
+    if($payload === false || strlen($payload) > 2097152 || is_link($path)) return false;
+    $directory = dirname($path);
+    if(!is_dir($directory) || is_link($directory)) {
+        error_log('ASR durable talker history directory unavailable');
+        return false;
+    }
+    $tmp = @tempnam($directory, '.talkers-');
+    if($tmp === false || dirname($tmp) !== $directory) {
+        if(is_string($tmp)) @unlink($tmp);
+        error_log('ASR durable talker history staging failed');
+        return false;
+    }
+    $handle = @fopen($tmp, 'wb');
+    $ok = $handle !== false;
+    if($ok) {
+        $ok = fwrite($handle, $payload) === strlen($payload) && fflush($handle);
+        if($ok && function_exists('fsync')) $ok = fsync($handle);
+        fclose($handle);
+    }
+    if($ok) $ok = @chmod($tmp, 0640) && @rename($tmp, $path);
+    if(!$ok) {
+        @unlink($tmp);
+        error_log('ASR durable talker history write failed');
+    }
+    return $ok;
 }
 
 function writeSharedStatus($path, $current, $nodeTime, $sourceInstance = '', $eventSequence = 0, $originEvents = []) {
@@ -607,6 +691,10 @@ function sortNodes($nodes) {
 
 function asrGetAstInfo($fp, $node) {
 	global $asrEchoLinkOfficialCache;
+    // When session authority is armed, never fall back to a directory guess.
+    $echoNumber = asrEchoLinkNodeNumber($node);
+    if($echoNumber !== '' && asrEchoLinkSessionAuthorityEnabled())
+        return 'Unknown EchoLink [EchoLink ' . $echoNumber . ']';
 	// chan_echolink's node-table command can block its AMI worker indefinitely.
 	$label = asrEchoLinkOfficialLabelCached($asrEchoLinkOfficialCache, $node);
 	if($label !== '') return $label;

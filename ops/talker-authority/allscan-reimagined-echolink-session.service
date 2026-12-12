@@ -1,0 +1,28 @@
+[Unit]
+Description=ASR EchoLink session identity (opt-in)
+After=asterisk.service allscan-reimagined-astapi.service
+ConditionPathExists=/etc/asr-talker-authority/echolink-session-authority-enabled
+ConditionPathExists=/var/log/asterisk/asr-echolink-identity.log
+
+[Service]
+Type=simple
+User=root
+Group=www-data
+EnvironmentFile=/etc/asr-talker-authority/session.conf
+ExecStart=/usr/local/sbin/allscan-reimagined-echolink-session --node ${ASR_NODE} --group www-data
+RuntimeDirectory=asr-echolink-identity
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/asr-echolink-identity
+UMask=0027
+MemoryMax=64M
+TasksMax=16
+
+# No Install section: manual single-instance qualification only. Do not
+# enable/start through reapply, and do not run alongside legacy samplers.

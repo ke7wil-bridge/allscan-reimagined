@@ -46,6 +46,9 @@ try {
     summarizeBridgeClientCounts,
     summarizeConnectionTotal,
     talkerInfoParts,
+    projectWireTalker,
+    talkerDisplayNode,
+    uniqueTalkerHistory,
   } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
 
   const beaconOriginalFetch = globalThis.fetch
@@ -145,7 +148,35 @@ try {
   assert(talkerInfoParts('N0TEST', '3123456').callsign === 'Unknown EchoLink', 'unverified bare EchoLink label accepted')
   assert(talkerInfoParts('Unknown EchoLink', '3123456', true).callsign === 'Unknown EchoLink', 'EchoLink fallback text promoted to a callsign')
   assert(talkerInfoParts('3123456', '3123456', true).callsign === 'Unknown EchoLink', 'EchoLink transport ID promoted to a callsign')
-  assert(activitySource.includes("entry.source === 'EchoLink' && entry.identity_provenance === 'echolink_label'"), 'server talker cards must honor verified EchoLink identities')
+  assert(activitySource.includes("entry.identity_authority === 'asr_echolink_session_v1'") && activitySource.includes("String(entry.callsign || '')"), 'server talker cards must honor explicit session authority')
+  for (const marker of ['OUTBOUND','INBOUND','UNKNOWN','RELAY']) {
+    assert(talkerInfoParts(marker, '3123456', true).callsign === 'Unknown EchoLink', 'bare direction marker accepted')
+    assert(talkerInfoParts(marker + ' [EchoLink 123456]', '3123456').callsign === 'Unknown EchoLink', 'directory direction marker accepted')
+  }
+  const nativeM17 = projectWireTalker({node:'1004', source:'M17', identity_authority:'asr_m17_ingress_v1',
+    info:'RELAY', callsign:'N0REAL', started_epoch:2000, event_epoch:2005}, true)
+  for (const historical of [false, true]) {
+    const metadata = { description: '  Verified station  ', location: '  Phoenix, AZ  ' }
+    const m17 = projectWireTalker({node:'1004',source:'M17',identity_authority:'asr_m17_ingress_v1',callsign:'N0REAL',info:'RELAY transport',...metadata}, historical)
+    const ordinary = projectWireTalker({node:'53430',source:'AllStar',info:'N0REAL Transport',...metadata}, historical)
+    const echo = projectWireTalker({node:'3123456',source:'EchoLink',identity_authority:'asr_echolink_session_v1',identity_provenance:'asr_echolink_session',callsign:'N0REAL',...metadata}, historical)
+    for (const result of [m17,ordinary,echo]) {
+      assert(result.description==='Verified station' && result.location==='Phoenix, AZ','persisted talker metadata lost')
+    }
+    const missing = projectWireTalker({node:'1004',source:'M17',identity_authority:'asr_m17_ingress_v1',callsign:'N0REAL',info:'N0RELAY Transport'}, historical)
+    assert(missing.description==='M17 Bridge' && missing.location==='', 'M17 inherited transport metadata')
+  }
+  const localGuess = {...nativeM17, identityAuthority:undefined, info:'N0GUESS', eventEpoch:2006}
+  assert(nativeM17.info==='N0REAL' && selectCurrentTalker(nativeM17,localGuess)===nativeM17, 'local bridge guess replaced ASR authority')
+  assert(uniqueTalkerHistory(null,[localGuess,nativeM17])[0]===nativeM17 && uniqueTalkerHistory(null,[localGuess,nativeM17]).length===1, 'authoritative history duplicated')
+  const rekey = {...nativeM17, startedEpoch:2002, eventEpoch:2006}
+  assert(uniqueTalkerHistory(null,[rekey,nativeM17]).length===2, 'nearby native re-key collapsed')
+  const externalM17 = projectWireTalker({node:'53430',source:'M17',identity_authority:'asr_m17_external_v1',
+    origin_node:'641890',origin_bridge:'1005',callsign:'N0ORIG',started_epoch:2000,event_epoch:2005}, true)
+  assert(externalM17.node==='53430' && talkerDisplayNode(externalM17)==='641890/1005' && externalM17.info==='N0ORIG','external M17 origin lost')
+  assert(uniqueTalkerHistory(null,[externalM17,nativeM17]).length===2,'unrelated M17 ingress collapsed')
+  const unknownEcho = projectWireTalker({node:'3123456',source:'EchoLink',identity_authority:'asr_echolink_session_v1',info:'N0GUESS',identity_provenance:'echolink_label'})
+  assert(unknownEcho.info==='Unknown EchoLink' && selectCurrentTalker(unknownEcho,localGuess)===unknownEcho,'unknown authoritative EchoLink overridden')
   const iaxTalker = talkerInfoParts('IaxRpt / Web Transceiver client\u00a0\u00a0Goodyear, AZ', 'KM7GHS')
   assert(iaxTalker.callsign === 'KM7GHS', 'IaxRpt transport label replaced the Web Transceiver callsign')
   assert(iaxTalker.sourceOverride === 'VoIP App', 'Web Transceiver source label was not normalized')

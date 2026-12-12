@@ -1,0 +1,319 @@
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+spec=importlib.util.spec_from_file_location('service',Path(__file__).with_name('asr-echolink-docker-service.py'))
+m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+class Service(unittest.TestCase):
+    def test_host_disabled(self):
+        with patch.object(m.transport,'authority_enabled') as a:
+            self.assertEqual(m.run(lambda:False,lambda:False),0);a.assert_not_called()
+    def test_container_disabled(self):
+        with patch.object(m.transport,'authority_enabled',return_value=False),patch.object(m,'logging_ready') as logger:
+            self.assertEqual(m.run(lambda:False,lambda:True),0);logger.assert_not_called()
+    def test_logging_required(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'logging_ready',return_value=False),patch.object(m.transport,'publish_once') as p:
+            with self.assertRaises(RuntimeError):m.run(lambda:False,lambda:True)
+            p.assert_not_called()
+    def test_disarm(self):
+        with patch.object(m.transport,'authority_enabled',side_effect=[True,True,False]),patch.object(m,'logging_ready',return_value=True),patch.object(m.transport,'publish_once',return_value={}) as p,patch.object(m.time,'sleep'):
+            self.assertEqual(m.run(lambda:False,lambda:True),1);p.assert_called_once_with({})
+    def test_failure_exits(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'logging_ready',return_value=True),patch.object(m.transport,'publish_once',side_effect=OSError) as p:
+            with self.assertRaises(OSError):m.run(lambda:False,lambda:True)
+            p.assert_called_once_with({})
+    def test_failure_disarms_trusted_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'enabled';p.write_text('1\n');p.chmod(0o600)
+            m.remove_activation_marker(p,owner=os.geteuid())
+            self.assertFalse(p.exists())
+            m.remove_activation_marker(p,owner=os.geteuid())
+    def test_failure_rejects_symlink_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'enabled';target=Path(d)/'target';target.write_text('keep');p.symlink_to(target)
+            with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            self.assertEqual(target.read_text(),'keep')
+    def test_failure_rejects_unsafe_markers(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=root/'enabled';p.write_text('1\n')
+            p.chmod(0o666)
+            with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            self.assertTrue(p.exists())
+            p.chmod(0o600)
+            os.link(p,root/'alias')
+            with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            (root/'alias').unlink()
+            root.chmod(0o777)
+            try:
+                with self.assertRaises(PermissionError):m.remove_activation_marker(p,owner=os.geteuid())
+            finally:root.chmod(0o700)
+            self.assertTrue(p.exists())
+    def test_failure_uses_root_ownership(self):
+        with patch.object(m,'remove_activation_marker') as remove:
+            m.disarm_on_failure(RuntimeError('test'))
+            remove.assert_called_once_with(m.HOST_FLAG)
+    def test_main_failure_invalidates_even_if_disarm_fails(self):
+        for disarm_error in (None,PermissionError('marker')):
+            with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'verify_legacy_handoff'),patch.object(m,'await_existing_pair',return_value=True),patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'run',side_effect=RuntimeError('producer')),patch.object(m,'disarm_on_failure',side_effect=disarm_error) as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+                with self.assertRaises((RuntimeError,PermissionError)):m.main()
+                disarm.assert_called_once()
+                clear.assert_called_once()
+    def test_failure_alert_hook(self):
+        import subprocess, shlex
+        unit=Path(__file__).resolve().parent.parent/'ops/talker-authority/allscan-reimagined-echolink-docker-641890.service'
+        command=next(line.split('=',1)[1] for line in unit.read_text().splitlines() if line.startswith('ExecStopPost='))
+        argv=shlex.split(command.replace('$$','$'))
+        self.assertEqual(argv[:2],['/bin/sh','-c'])
+        with tempfile.TemporaryDirectory() as d:
+            mock=Path(d)/'logger'
+            mock.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$ALERT_CAPTURE"\n')
+            mock.chmod(0o700)
+            capture=Path(d)/'capture'
+            argv[2]=argv[2].replace('/usr/bin/logger',str(mock))
+            for result in ('success','exit-code','signal','timeout'):
+                capture.unlink(missing_ok=True)
+                env=dict(os.environ,SERVICE_RESULT=result,ALERT_CAPTURE=str(capture))
+                subprocess.run(argv,env=env,check=True)
+                if result=='success':self.assertFalse(capture.exists())
+                else:
+                    self.assertIn('daemon.crit',capture.read_text())
+                    self.assertIn('result='+result,capture.read_text())
+    def test_post_stop_failure_cleanup(self):
+        for result in ('success','signal','exit-code','timeout'):
+            with patch.dict(m.os.environ,{'SERVICE_RESULT':result}),patch.object(m.os,'geteuid',return_value=0),patch.object(m.transport,'producer_lock',return_value=99) as lock,patch.object(m.os,'close'),patch.object(m,'disarm_on_failure') as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+                m.cleanup_failed_service()
+                self.assertEqual(lock.call_count,int(result!='success'))
+                self.assertEqual(disarm.call_count,int(result!='success'))
+                self.assertEqual(clear.call_count,int(result!='success'))
+    def test_post_stop_does_not_disarm_another_producer(self):
+        with patch.dict(m.os.environ,{'SERVICE_RESULT':'signal'}),patch.object(m.os,'geteuid',return_value=0),patch.object(m.transport,'producer_lock',side_effect=BlockingIOError),patch.object(m,'disarm_on_failure') as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+            with self.assertRaises(BlockingIOError):m.cleanup_failed_service()
+            disarm.assert_not_called()
+            clear.assert_not_called()
+    def test_boot_wait_is_bounded_and_read_only(self):
+        with patch.object(m.transport,'containers_ready',side_effect=[False,True]) as ready,patch.object(m.time,'sleep') as sleep,patch.object(m.time,'monotonic',side_effect=[0,1]):
+            self.assertTrue(m.await_existing_pair(lambda:False,lambda:True))
+            self.assertEqual(ready.call_count,2)
+            sleep.assert_called_once_with(1)
+        with patch.object(m.transport,'containers_ready',return_value=False),patch.object(m.time,'sleep') as sleep,patch.object(m.time,'monotonic',side_effect=[0,30]):
+            with self.assertRaises(RuntimeError):m.await_existing_pair(lambda:False,lambda:True)
+            sleep.assert_not_called()
+        with patch.object(m.transport,'containers_ready') as ready:
+            self.assertFalse(m.await_existing_pair(lambda:True,lambda:True))
+            ready.assert_not_called()
+    def test_existing_pair_inspect_only(self):
+        import subprocess
+        for raw,expected in [('true\ntrue\n',True),('true\nfalse\n',False),('true\n',False)]:
+            with patch.object(m.transport.subprocess,'run',return_value=subprocess.CompletedProcess([],0,raw,'')) as run:
+                self.assertEqual(m.transport.containers_ready(),expected)
+                self.assertEqual(run.call_args.args[0],['/usr/bin/docker','inspect','--format','{{.State.Running}}',m.transport.ASL,m.transport.WEB])
+    def test_remote_alert_configuration(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'recipient';p.write_text('operator@example.invalid\n');p.chmod(0o600)
+            self.assertEqual(m.read_alert_recipient(p,owner=os.geteuid()),'operator@example.invalid')
+            for content in ('operator@example.invalid\nBcc: other@example.invalid','-bad@example.invalid','no address'):
+                p.write_text(content)
+                with self.assertRaises(ValueError):m.read_alert_recipient(p,owner=os.geteuid())
+            p.write_text('operator@example.invalid')
+            p.chmod(0o644)
+            with self.assertRaises(PermissionError):m.read_alert_recipient(p,owner=os.geteuid())
+            p.chmod(0o600);link=Path(d)/'link';link.symlink_to(p)
+            with self.assertRaises(OSError):m.read_alert_recipient(link,owner=os.geteuid())
+    def test_remote_alert_delivery_mock(self):
+        recipient=MagicMock(return_value='operator@example.invalid')
+        smtp=MagicMock()
+        smtp.return_value.__enter__.return_value.send_message.return_value={}
+        self.assertFalse(m.notify_failed_service('success',recipient,smtp))
+        recipient.assert_not_called();smtp.assert_not_called()
+        self.assertTrue(m.notify_failed_service('signal',recipient,smtp))
+        smtp.assert_called_once_with('127.0.0.1',25,timeout=3)
+        msg=smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(msg['To'],'operator@example.invalid')
+        self.assertIn('signal',msg.get_content())
+        self.assertIn('641890',msg['Subject'])
+        smtp.return_value.__enter__.return_value.send_message.return_value={'operator@example.invalid':(550,'rejected')}
+        self.assertFalse(m.notify_failed_service('timeout',recipient,smtp))
+        smtp.side_effect=OSError('private relay response')
+        with self.assertLogs(level='CRITICAL') as logs:
+            self.assertFalse(m.notify_failed_service('exit-code',recipient,smtp))
+        self.assertNotIn('private relay response',' '.join(logs.output))
+    def test_legacy_inventory_validation(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'inventory';p.touch(mode=0o600)
+            base={'node':'641890','reviewed':True,'hostLegacyUnits':['legacy-echolink.service']}
+            p.write_text(json.dumps(base))
+            self.assertEqual(m.read_legacy_inventory(p,owner=os.geteuid()),['legacy-echolink.service'])
+            for bad in (dict(base,node='674982'),dict(base,reviewed=False),dict(base,hostLegacyUnits=['asterisk.service']),dict(base,hostLegacyUnits=[m.SERVICE_UNIT]),dict(base,hostLegacyUnits=['legacy-echolink.service']*2)):
+                p.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):m.read_legacy_inventory(p,owner=os.geteuid())
+            p.write_text(json.dumps(dict(base,hostLegacyUnits=[])))
+            self.assertEqual(m.read_legacy_inventory(p,owner=os.geteuid()),[])
+    def test_legacy_handoff_fail_closed(self):
+        good={'LoadState':'masked','ActiveState':'inactive','UnitFileState':'masked'}
+        with patch.object(m,'read_legacy_inventory',return_value=['legacy-echolink.service']):
+            for state in (dict(good,LoadState='loaded'),dict(good,ActiveState='active'),dict(good,UnitFileState='masked-runtime'),good):
+                with patch.object(m,'legacy_unit_state',return_value=state):
+                    if state==good:m.verify_legacy_handoff()
+                    else:
+                        with self.assertRaises(RuntimeError):m.verify_legacy_handoff()
+        with patch.object(m,'read_legacy_inventory',side_effect=FileNotFoundError):
+            with self.assertRaises(FileNotFoundError):m.verify_legacy_handoff()
+    def test_legacy_alias_refused(self):
+        import subprocess
+        unit='legacy-echolink.service'
+        runner=MagicMock(return_value=subprocess.CompletedProcess([],0,'Id=asterisk.service\nLoadState=loaded\n',''))
+        with self.assertRaises(RuntimeError):m.legacy_unit_state(unit,runner)
+    def test_explicit_legacy_retirement_only_reviewed_units(self):
+        unit='legacy-echolink.service'
+        loaded={'Id':unit,'LoadState':'loaded','ActiveState':'active','UnitFileState':'enabled'}
+        masked={'Id':unit,'LoadState':'masked','ActiveState':'inactive','UnitFileState':'masked'}
+        runner=MagicMock()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit]),patch.object(m,'legacy_unit_state',side_effect=[loaded,masked]):
+            m.retire_reviewed_legacy_units(runner)
+        self.assertEqual([c.args[0] for c in runner.call_args_list],[['/usr/bin/systemctl','disable','--now',unit],['/usr/bin/systemctl','mask',unit]])
+        runner.reset_mock()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit]),patch.object(m,'legacy_unit_state',return_value=masked):
+            m.retire_reviewed_legacy_units(runner)
+        runner.assert_not_called()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit,'another-echolink.service']),patch.object(m,'legacy_unit_state',side_effect=[loaded,RuntimeError('alias')]):
+            with self.assertRaises(RuntimeError):m.retire_reviewed_legacy_units(runner)
+        runner.assert_not_called()
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'read_legacy_inventory',return_value=[unit]),patch.object(m,'legacy_unit_state',side_effect=[loaded,loaded]):
+            with self.assertRaises(RuntimeError):m.retire_reviewed_legacy_units(runner)
+        self.assertEqual(runner.call_count,2)
+    def test_signal_stop(self):
+        with patch.object(m.transport,'authority_enabled') as p:
+            self.assertEqual(m.run(lambda:True,lambda:True),0);p.assert_not_called()
+    def test_logger_match(self):
+        full=m.LOGGER_PATH+b' File default Enabled - DEBUG'
+        short=m.LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        for value,proof,expected in [
+            (full,b'EXACT_OPEN_LOG\n',True),
+            (short,b'EXACT_OPEN_LOG\n',True),
+            (short,b'',False),
+            (full,b'',False),
+            (short+b'\n'+short,b'EXACT_OPEN_LOG\n',False),
+            (short.replace(b'Enabled',b'Disabled'),b'EXACT_OPEN_LOG\n',False),
+            (short.replace(b'DEBUG',b'NOTICE'),b'EXACT_OPEN_LOG\n',False),
+            (b'/var/log/asterisk/messages.log File default Enabled - DEBUG',b'EXACT_OPEN_LOG\n',False),
+        ]:
+            with patch.object(m.transport,'_exec',side_effect=[value,proof]) as probe:
+                self.assertEqual(m.logging_ready(),expected)
+                if expected: self.assertEqual(probe.call_count,2)
+    def test_logger_probe_failure(self):
+        import subprocess
+        row=m.LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        with patch.object(m.transport,'_exec',side_effect=[row,subprocess.CalledProcessError(1,'probe')]):
+            self.assertFalse(m.logging_ready())
+    def test_exclusive_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'lock'; fd=m.transport.acquire_lock(p)
+            try:
+                with self.assertRaises(BlockingIOError):m.transport.acquire_lock(p)
+            finally:os.close(fd)
+            fd=m.transport.acquire_lock(p);os.close(fd)
+    def test_unsafe_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'lock';p.symlink_to('/dev/null')
+            with self.assertRaises(OSError):m.transport.acquire_lock(p)
+            p.unlink();Path(d).chmod(0o777)
+            with self.assertRaises(PermissionError):m.transport.acquire_lock(p)
+    def test_service_uses_shared_producer_lock(self):
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',side_effect=BlockingIOError),patch.object(m,'run') as run:
+            with self.assertRaises(BlockingIOError):m.main()
+            run.assert_not_called()
+    def test_managed_main_shutdown_invalidates_and_cleans(self):
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'verify_legacy_handoff'),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'await_managed_ready',return_value=True),patch.object(m,'run') as run,patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'cleanup_managed_logging') as cleanup:
+            m.main();self.assertTrue(run.call_args.kwargs['managed']);clear.assert_called_once();cleanup.assert_called_once()
+    def test_managed_invalid_marker_refuses_legacy_fallback(self):
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m,'host_enabled',return_value=True),patch.object(m.transport,'producer_lock',return_value=99),patch.object(m.os,'close'),patch.object(m.signal,'signal'),patch.object(m,'verify_legacy_handoff'),patch.object(m.os.path,'lexists',return_value=True),patch.object(m,'managed_logging_enabled',return_value=False),patch.object(m,'run') as run,patch.object(m,'disarm_on_failure') as disarm,patch.object(m.transport,'invalidate_feed') as clear:
+            with self.assertRaises(PermissionError):m.main()
+            run.assert_not_called();disarm.assert_called_once();clear.assert_called_once()
+    def test_managed_logger_exact_distinct_path(self):
+        row=m.MANAGED_LOGGER_PATH[:35]+b' File default Enabled - DEBUG'
+        with patch.object(m.transport,'_exec',side_effect=[row,b'EXACT_OPEN_LOG\n']) as probe:
+            self.assertTrue(m.logging_ready(managed=True))
+            command=probe.call_args.args[1][-1]
+            self.assertIn(m.MANAGED_LOGGER_PATH.decode(),command)
+            self.assertNotIn(m.LOGGER_PATH.decode(),command)
+        with patch.object(m.transport,'_exec',return_value=m.LOGGER_PATH[:35]+b' File default Enabled - DEBUG'):
+            self.assertFalse(m.logging_ready(managed=True))
+    def test_managed_name_excluded_from_package_logrotate_glob(self):
+        import fnmatch
+        for name in (m.LOG_NAME,m.LOG_NAME+'.1'):
+            self.assertFalse(fnmatch.fnmatch(name,'*.log'))
+            self.assertNotIn(name,('queue_log','mmlog'))
+    def test_managed_prepare_requires_authorization(self):
+        with patch.object(m,'managed_logging_enabled',return_value=False),patch.object(m,'ast_cli') as cli:
+            with self.assertRaises(PermissionError):m.prepare_managed_logging()
+            cli.assert_not_called()
+    def test_managed_boot_sets_only_scoped_debug(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'ast_cli',return_value=b'Debug level: 0') as cli,patch.object(m,'logging_ready',side_effect=[False,True]),patch.object(m,'logger_matches',return_value=[]),patch.object(m,'add_logger') as add:
+            m.prepare_managed_logging();add.assert_called_once();self.assertEqual([c.args[0] for c in cli.call_args_list],['core show settings','core set debug 1 chan_echolink.c'])
+    def test_managed_rejects_global_debug(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'ast_cli',return_value=b'Debug level: 2'),patch.object(m,'add_logger') as add,patch.object(m,'set_module_debug') as debug:
+            with self.assertRaises(RuntimeError):m.prepare_managed_logging()
+            with self.assertRaises(RuntimeError):m.cleanup_managed_logging()
+            add.assert_not_called();debug.assert_not_called()
+    def test_managed_rotation_only_dedicated_log(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logging_ready',return_value=True),patch.object(m,'log_file',side_effect=[m.LOG_SOFT_LIMIT,0]) as file,patch.object(m,'ast_cli',return_value=b'') as cli,patch.object(m,'logger_matches',return_value=[]),patch.object(m,'add_logger') as add,patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=123.9):
+            self.assertEqual(m.maintain_managed_logging(),123);clear.assert_called_once();self.assertEqual([c.args[0] for c in file.call_args_list],['size','rotate']);self.assertEqual([c.args[0] for c in cli.call_args_list],['core show channels concise','logger remove channel '+m.LOG_NAME]);add.assert_called_once()
+    def test_managed_rotation_defers_active_session_then_fails_closed_at_limit(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logging_ready',return_value=True),patch.object(m,'log_file',side_effect=[m.LOG_SOFT_LIMIT,m.LOG_HARD_LIMIT]) as file,patch.object(m,'ast_cli',return_value=b'EchoLink/el0-1!') as cli,patch.object(m,'add_logger') as add:
+            m.maintain_managed_logging()
+            with self.assertRaises(RuntimeError):m.maintain_managed_logging()
+            self.assertEqual([c.args[0] for c in file.call_args_list],['size','size']);self.assertTrue(all(c.args[0]=='core show channels concise' for c in cli.call_args_list));add.assert_not_called()
+    def test_managed_logger_loss_never_rearms(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logging_ready',return_value=False),patch.object(m,'ast_cli') as cli:
+            with self.assertRaises(RuntimeError):m.maintain_managed_logging()
+            cli.assert_not_called()
+    def test_recovery_only_absent_verified_channel(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[]),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m,'log_file',return_value=100),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'add_logger') as add,patch.object(m,'set_module_debug') as debug,patch.object(m,'logging_ready',return_value=True),patch.object(m.time,'time',return_value=123.9),patch.object(m.time,'monotonic',return_value=50):
+            self.assertEqual(m.recover_missing_logger(None),(50,123));clear.assert_called_once();add.assert_called_once();debug.assert_called_once_with(1)
+            with self.assertRaises(RuntimeError):m.recover_missing_logger(49)
+            add.assert_called_once()
+    def test_recovery_rejects_changed_channel_and_unsafe_file(self):
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[b'conflict']),patch.object(m,'add_logger') as add:
+            with self.assertRaises(RuntimeError):m.recover_missing_logger(None)
+            add.assert_not_called()
+        with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[]),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m,'log_file',side_effect=PermissionError),patch.object(m,'add_logger') as add:
+            with self.assertRaises(PermissionError):m.recover_missing_logger(None)
+            add.assert_not_called()
+    def test_recovery_refuses_unrecognized_cli(self):
+        with patch.object(m,'ast_cli',return_value=b'No such command'):
+            with self.assertRaises(RuntimeError):m.logger_matches()
+    def test_managed_loop_resets_previous_and_passes_boundary(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,True,False]),patch.object(m,'maintain_managed_logging',return_value=None),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'recover_missing_logger',return_value=(42,123)) as recover,patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
+            states=iter([False,False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)
+            clear.assert_called_once();recover.assert_called_once_with(None)
+            self.assertEqual(publish.call_args_list[0].kwargs,{'managed':True,'evidence_after':100})
+            self.assertEqual(publish.call_args_list[1].args,({},));self.assertEqual(publish.call_args_list[1].kwargs,{'managed':True,'evidence_after':123})
+    def test_managed_loop_honors_stop_after_interrupted_logger_probe(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',side_effect=[True,False]),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m,'recover_missing_logger') as recover,patch.object(m.transport,'publish_once') as publish:
+            states=iter([False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),0)
+            clear.assert_called_once();recover.assert_not_called();publish.assert_not_called()
+    def test_managed_rotation_resets_sessions_and_advances_boundary(self):
+        with patch.object(m.transport,'authority_enabled',return_value=True),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'prepare_managed_logging'),patch.object(m,'logging_ready',return_value=True),patch.object(m,'maintain_managed_logging',side_effect=[None,150]),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m.time,'time',return_value=100),patch.object(m.time,'monotonic',side_effect=[0,0,0,20,20]),patch.object(m.transport,'publish_once',side_effect=[{'old':{}},{}]) as publish,patch.object(m.time,'sleep'):
+            states=iter([False,False,False,True,True]);self.assertEqual(m.run(lambda:next(states),lambda:True,managed=True),2)
+            clear.assert_called_once()
+            self.assertEqual(publish.call_args_list[0].kwargs,{'managed':True,'evidence_after':100})
+            self.assertEqual(publish.call_args_list[1].args,({},));self.assertEqual(publish.call_args_list[1].kwargs,{'managed':True,'evidence_after':150})
+    def test_managed_boot_wait_checks_fresh_opted_in_pair(self):
+        import json
+        raw=json.dumps({'updated':100,'current':{'641890':{}}}).encode()
+        with patch.object(m.transport,'containers_ready',return_value=True),patch.object(m.transport,'authority_enabled',side_effect=[False,True]),patch.object(m.transport,'_exec',return_value=raw),patch.object(m,'ast_cli',return_value=b'Debug level: 0'),patch.object(m.time,'time',return_value=102),patch.object(m.time,'monotonic',side_effect=[0,1]),patch.object(m.time,'sleep'):
+            self.assertTrue(m.await_managed_ready(lambda:False,lambda:True))
+        with patch.object(m.transport,'containers_ready',return_value=True),patch.object(m.transport,'authority_enabled',return_value=False),patch.object(m.time,'monotonic',side_effect=[0,60]),patch.object(m.time,'sleep'):
+            with self.assertRaises(RuntimeError):m.await_managed_ready(lambda:False,lambda:True)
+    def test_dedicated_file_helper_retains_only_previous_generation(self):
+        import subprocess,sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);name=root/m.LOG_NAME;other=root/'messages.log';other.write_text('untouched')
+            helper=m.LOG_FILE_HELPER.replace('/var/log/asterisk',d).replace('st.st_uid!=0','st.st_uid!=os.geteuid()')
+            def run(action):return subprocess.run([sys.executable,'-I','-B','-c',helper,action],capture_output=True,text=True)
+            self.assertEqual(run('prepare').returncode,0);name.write_text('first');self.assertEqual(run('rotate').returncode,0);self.assertEqual((root/(m.LOG_NAME+'.1')).read_text(),'first');name.write_text('second');self.assertEqual(run('rotate').returncode,0);self.assertEqual((root/(m.LOG_NAME+'.1')).read_text(),'second');self.assertEqual(other.read_text(),'untouched');self.assertEqual(name.stat().st_size,0)
+            name.unlink();name.symlink_to(other);self.assertNotEqual(run('prepare').returncode,0);self.assertEqual(other.read_text(),'untouched')
+if __name__=='__main__':unittest.main()

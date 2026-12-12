@@ -97,7 +97,12 @@ if "transportNode !== '1001' && transportNode !== '1999'" not in talker_enrichme
     errors.append("Talker Cards no longer guard both private transport nodes 1001 and 1999")
 if "bridgeTalkerFeed(bridgeState.cards)" not in talker_composition or "bridgeTalkers.currentTalker" not in talker_composition:
     errors.append("bridge-only digital callers are not promoted into the main Talkers cards")
-if "String(entry.description || '').trim() || parts.description" not in live or "String(entry.location || '').trim() || parts.location" not in live:
+# The shared wire projector selects a protocol-specific fallback before
+# applying persisted metadata. Both fields must retain native priority.
+projection = live[live.find("export function projectWireTalker("):live.find("export function hasNativeTalkerAuthority(")]
+if ("String(entry.description || '').trim() || fallback.description" not in projection
+        or "String(entry.location || '').trim() || fallback.location" not in projection
+        or "const fallback = m17Authority ? { description: 'M17 Bridge', location: '' } : parts" not in projection):
     errors.append("persisted Talker Card description/location metadata is discarded")
 if "if (!isCurrentTalker) return null" not in talker_enrichment or "info: 'Identifying…'" not in talker_enrichment:
     errors.append("generic transport identity can masquerade as the caller")

@@ -29,7 +29,7 @@ SOCKET_TMPFILES = Path("/etc/tmpfiles.d/allscan-reimagined-container-provisionin
 
 # Bump only with a qualified migration for changes to the updater's host
 # infrastructure contract (worker sandbox, recovery service, tmpfiles).
-HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1
+HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2
 HOST_FILES = (
     "asr-provisioning-backend.py", "asr-container-host-broker.py",
     "asr-container-updater.py", "asr-updater.py",
@@ -386,7 +386,7 @@ def normalize_managed_m17_bind_address(profile) -> None:
 
 def standard_dmr_activity_unit(profile) -> str:
     return f"""[Unit]
-Description=Publish sanitized Standard DMR activity for ASR container
+Description=Publish sanitized Standard digital bridge activity for ASR container
 After=local-fs.target
 RequiresMountsFor={profile.asr_config} /var/log/mmdvm
 ConditionPathExists={profile.asr_config}/config.json

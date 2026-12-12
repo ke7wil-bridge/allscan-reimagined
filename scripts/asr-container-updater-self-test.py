@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import io
+import os
+import tarfile
 import subprocess
 import tempfile
 from pathlib import Path
@@ -59,6 +62,8 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_
         mock.patch.object(up, "native_updater", return_value=verifier),
         mock.patch.object(up, "run", return_value=completed()),
         mock.patch.object(up, "profile", return_value=selected),
+        mock.patch.object(up, "legacy_history_plan", return_value="history-plan"),
+        mock.patch.object(up, "migrate_stopped_legacy_history"),
         mock.patch.object(up, "create_backup", side_effect=OSError("simulated backup failure") if backup_failure else None, return_value=backup),
         mock.patch.object(up, "release_inventory", return_value={}),
         mock.patch.object(up, "host_payload", return_value={}),
@@ -73,6 +78,8 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_
         item.start()
     try:
         assert up.run_job(job) == (0 if health and not backup_failure else 1)
+        up.legacy_history_plan.assert_called_once_with(selected, [])
+        up.migrate_stopped_legacy_history.assert_called_once_with("history-plan")
         if not backup_failure:
             up.backup_host_helpers.assert_called_once_with(backup, {})
             up.install_host_helpers.assert_called_once_with({}, {})
@@ -126,6 +133,29 @@ def main() -> int:
         assert failed["restoration"] == "not_needed" and not failed["manualInterventionRequired"]
         assert "Update offer changed" in failed["failureReason"]
 
+        # The separately installed manual EchoLink unit is not part of the
+        # updater inventory. Reject it (even a dangling symlink) before stop.
+        dedicated = root / 'dedicated-echo-service'
+        with mock.patch.object(up, 'ECHOLINK_DOCKER_SERVICE_PATHS', (dedicated,)):
+            up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+            dedicated.symlink_to(root / 'missing')
+            up.require_echolink_service_removed('different-web')
+            try:
+                up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError('manual producer upgrade was allowed')
+            with mock.patch.object(up.os, 'geteuid', return_value=0), mock.patch.object(up, 'guard') as lock, mock.patch.object(up, 'active_jobs', return_value=False), mock.patch.object(up, 'profile', return_value=SimpleNamespace(web_container='allscan-reimagined-layered-allscan-1')), mock.patch.object(up, 'backend'), mock.patch.object(up, 'release_inventory') as inventory:
+                try:
+                    up.bootstrap_host(root)
+                except up.UpdateError as exc:
+                    assert 'manual 641890' in str(exc)
+                else:
+                    raise AssertionError('manual producer host bootstrap was allowed')
+                inventory.assert_not_called()
+            dedicated.unlink()
+
         # The supported restart policy must also match the approved snapshot.
         model = {"service": "web", "approvedModel": {"services": {"web": {"restart": "unless-stopped"}}}}
         def restart(name):
@@ -151,7 +181,7 @@ def main() -> int:
         control = root / "control"
         host.mkdir(mode=0o755); control.mkdir(mode=0o755); (host / "bridge-relays").mkdir(mode=0o755)
         stage = root / "host-stage"
-        with mock.patch.object(up, "HOST_DEST", host), mock.patch.object(up, "CONTROL_DEST", control):
+        with mock.patch.object(up, "HOST_DEST", host), mock.patch.object(up, "CONTROL_DEST", control), mock.patch.object(up, "STANDARD_ACTIVITY_UNIT", root / "fixture-publisher.service"):
             inventory = up.host_inventory()
             installer = stage / "payload/scripts/asr-container-host-install.py"
             installer.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +192,7 @@ def main() -> int:
             assert set(up.release_inventory(stage)) == set(inventory) - {"asr-host-bridge-clients.py"}
             installer.write_text(source.replace('    "asr-bridge-control.py",\n', ""))
             assert set(up.release_inventory(stage)) == set(inventory) - {"asr-bridge-control.py"}
-            installer.write_text(source.replace("HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1", "HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2"))
+            installer.write_text(source.replace("HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2", "HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1"))
             try:
                 up.release_inventory(stage)
             except up.UpdateError:
@@ -180,6 +210,25 @@ def main() -> int:
             transaction.mkdir()
             data = up.host_payload(stage)
             up.backup_host_helpers(transaction)
+            unit = up.STANDARD_ACTIVITY_UNIT
+            unit.write_text("[Service]\nType=exec\n"); unit.chmod(0o644)
+            with mock.patch.object(up, "run", return_value=completed(0)) as reload:
+                up.install_host_helpers(data)
+                reload.assert_called_once_with(["/usr/bin/systemctl", "try-restart", unit.name], timeout=30)
+                reload.reset_mock()
+                up.install_host_helpers(data)
+                reload.assert_not_called()
+                up.restore_host_helpers(transaction)
+                reload.assert_called_once_with(["/usr/bin/systemctl", "try-restart", unit.name], timeout=30)
+                reload.reset_mock()
+                reload.return_value=completed(1)
+                try:
+                    up.install_host_helpers(data)
+                except up.UpdateError as exc:
+                    assert "publisher reload failed" in str(exc)
+                else:
+                    raise AssertionError("failed publisher refresh accepted")
+            unit.unlink()
             up.install_host_helpers(data)
             assert (host / "asr-container-standard-link.py").is_file()
             assert all(target.read_bytes() == data[name] for name, (_, target, _) in inventory.items())
@@ -265,6 +314,63 @@ def main() -> int:
         backup_failed = exercise_job(up, root, health=True, restored=None, backup_failure=True)
         assert backup_failed["restoration"] == "succeeded"
         assert backup_failed["manualInterventionRequired"] is False
+
+        # Legacy history is read from a stopped container, before its writable
+        # layer disappears. All archive content is inspected, never extracted.
+        uid, gid = os.getuid(), os.getgid()
+        history = {"updated_epoch": 1796816520, "last_talkers": [{"node": "1002", "source": "YSF",
+                    "info": "KE7WIL", "duration": 10.7, "started_epoch": 1796816508, "event_epoch": 1796816519}]}
+        raw = json.dumps(history).encode()
+        state = root / "history-state"; state.mkdir(mode=0o755)
+        selected = SimpleNamespace(web_container="asr-web", client_uid=uid, client_gid=gid)
+        container = {"Id": "fixture", "State": {"Running": True}, "Config": {"Env": ["ASR_NODE_NUMBER=641890"]},
+                     "Mounts": [{"Destination": "/var/lib/allscan-reimagined", "Source": str(state), "RW": True}], "HostConfig": {"Tmpfs": None}}
+        state_mount = [{"destination": "/var/lib/allscan-reimagined", "source": str(state)}]
+        with mock.patch.object(up, "inspect", return_value=container):
+            plan = up.legacy_history_plan(selected, state_mount)
+        def rejects(call):
+            try:
+                call()
+            except (up.UpdateError, OSError):
+                return
+            raise AssertionError("Unsafe history migration accepted")
+        with mock.patch.object(up, "inspect", return_value=dict(container, Mounts=[])):
+            rejects(lambda: up.legacy_history_plan(selected, state_mount))
+        with mock.patch.object(up, "inspect", return_value=dict(container, HostConfig={"Tmpfs": {"/run": "rw"}})):
+            rejects(lambda: up.legacy_history_plan(selected, state_mount))
+        with mock.patch.object(up, "inspect", return_value=dict(container, Config={"Env": ["ASR_NODE_NUMBER=../../bad"]})):
+            rejects(lambda: up.legacy_history_plan(selected, state_mount))
+        with mock.patch.object(up, "inspect", return_value=container), mock.patch.object(up, "read_stopped_legacy_history") as copy:
+            rejects(lambda: up.migrate_stopped_legacy_history(plan)); copy.assert_not_called()
+        stopped = dict(container, State={"Running": False})
+        def archive_reply(name="talkers-641890.json", member_type=tarfile.REGTYPE, content=raw, mode=0o644, owner=uid, extra=False):
+            def reply(argv, **kwargs):
+                assert argv[0]=="/usr/bin/prlimit" and argv[-3:]==["cp", "asr-web:/run/allscan-reimagined/talkers-641890.json", "-"]
+                with tarfile.open(fileobj=kwargs["stdout"], mode="w") as archive:
+                    info=tarfile.TarInfo(name); info.type=member_type; info.uid=owner; info.gid=gid; info.mode=mode; info.size=len(content)
+                    archive.addfile(info, io.BytesIO(content))
+                    if extra: archive.addfile(tarfile.TarInfo("extra"))
+                return subprocess.CompletedProcess(argv, 0, None, b"")
+            return reply
+        with mock.patch.object(up, "inspect", return_value=stopped), mock.patch.object(up.subprocess, "run", side_effect=archive_reply()):
+            assert up.migrate_stopped_legacy_history(plan)
+            target=state / "talker-history/talkers-641890.json"
+            assert target.read_bytes()==raw and target.stat().st_mode & 0o777==0o640
+            assert not up.migrate_stopped_legacy_history(plan)
+        for reply in (archive_reply(name="../escape"), archive_reply(member_type=tarfile.SYMTYPE), archive_reply(mode=0o666),
+                      archive_reply(owner=uid+1), archive_reply(content=b"bad json"), archive_reply(extra=True)):
+            with mock.patch.object(up.subprocess, "run", side_effect=reply):
+                rejects(lambda: up.read_stopped_legacy_history("asr-web", "641890", uid, gid))
+        with mock.patch.object(up.subprocess, "run", return_value=subprocess.CompletedProcess([],1,None,b"Docker daemon unavailable")):
+            rejects(lambda: up.read_stopped_legacy_history("asr-web", "641890", uid, gid))
+        missing=b"Error response from daemon: Could not find the file /run/allscan-reimagined/talkers-641890.json in container asr-web"
+        with mock.patch.object(up.subprocess,"run",return_value=subprocess.CompletedProcess([],1,None,missing)):
+            assert up.read_stopped_legacy_history("asr-web","641890",uid,gid) is None
+        conflicting=dict(history,last_talkers=[dict(history["last_talkers"][0],info="N0OTHER")])
+        rejects(lambda: up.publish_legacy_history(state,"641890",uid,gid,json.dumps(conflicting).encode()))
+        assert target.read_bytes()==raw
+        target.unlink(); target.symlink_to(root/"unrelated")
+        rejects(lambda: up.publish_legacy_history(state,"641890",uid,gid,raw)); assert target.is_symlink()
 
         # Real archive/restore coverage proves all four persistent volume roots
         # survive a failed replacement, including bridge configuration/state.

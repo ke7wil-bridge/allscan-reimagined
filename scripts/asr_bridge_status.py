@@ -99,6 +99,10 @@ M17_START_RE = re.compile(LINE_PREFIX + r"USRP voice received as first frame\s*$
 M17_INBOUND_END_RE = re.compile(LINE_PREFIX + r"M17 received end of voice transmission,\s*([0-9.]+) seconds\s*$", re.I)
 M17_END_RE = re.compile(LINE_PREFIX + r"USRP received end of voice transmission,\s*([0-9.]+) seconds\s*$", re.I)
 KEYED_SAMPLE_GRACE_SECONDS = 3.0
+# A YSF stream from the node's own callsign is bridge loopback only when it
+# starts this close to the bridge's own TX ON edge (in either order). Log
+# times have one-second resolution, so a sub-second gap can read as 2 s.
+YSF_LOOPBACK_WINDOW_SECONDS = 3
 ACTIVE_STATE_MAX_AGE_SECONDS = 300
 BRIDGE_RECENT_MAX_AGE_SECONDS = 86400
 CLIENT_ROSTER_MAX_AGE_SECONDS = 45
@@ -556,13 +560,29 @@ def apply_activity_line(
 
         # The node callsign is bridge loopback only while this bridge is
         # transmitting; otherwise it is the owner's own radio and a real talker.
-        local_relay = (mode == "ysf" and caller.upper() in local_identities
-                       and state.get("role") == "relay")
+        # A TX ON whose OFF was never logged must not hide the owner's radio
+        # for the whole stale-state window: loopback starts right after TX ON
+        # and repeats with every frame, so each line must follow the last.
+        relay_epoch = int(state.get("active_start_epoch", 0) or 0)
+        local_caller = mode == "ysf" and caller.upper() in local_identities
+        local_relay = (local_caller and state.get("role") == "relay"
+                       and 0 <= epoch - relay_epoch <= YSF_LOOPBACK_WINDOW_SECONDS)
+        new_stream = state.get("role") != "source" or state.get("current_user") != caller
+        if not local_relay and new_stream:
+            state["source_stream_epoch"] = epoch
+            # Loopback can be logged just before the TX ON that caused it.
+            # Keep what Last Talker was so that TX ON can undo this start.
+            state["loopback_undo"] = {
+                key: state.get(key) for key in ("last_user", "last_source_user", "last_source_epoch")
+            } if local_caller else None
         state.update({
             "observed": True,
             "role": "relay" if local_relay else "source",
             "current_user": "" if local_relay else caller,
-            "active_start_epoch": epoch,
+            # Repeated network headers for one source are activity, not a
+            # new transmission. Keep the actual stream start for completion.
+            "active_start_epoch": int(state.get("source_stream_epoch") or epoch)
+                if mode in ("ysf", "p25", "nxdn") and not local_relay else epoch,
             "activity_epoch": epoch,
             "last_event_epoch": epoch,
             "source_slot": int(source.group(3)) if mode == "dmr" else 0,
@@ -609,6 +629,16 @@ def apply_activity_line(
         # A local protocol TX edge proves relayed activity, but ASTAPI's
         # current caller is an AllStar identity and cannot identify a digital
         # source. Preserve the event without fabricating a protocol talker.
+        undo = state.pop("loopback_undo", None)
+        echo_first = (
+            mode == "ysf" and isinstance(undo, dict) and state.get("role") == "source"
+            and str(state.get("current_user", "")).upper() in local_identities
+            and 0 <= epoch - int(state.get("source_stream_epoch", 0) or 0) <= YSF_LOOPBACK_WINDOW_SECONDS
+        )
+        if echo_first:
+            # The node-callsign stream that just started was this bridge's
+            # own loopback, logged before its TX ON. It was never a talker.
+            state.update(undo)
         state.update({
             "observed": True,
             "role": "relay",
@@ -617,7 +647,7 @@ def apply_activity_line(
             "activity_epoch": epoch,
             "last_event_epoch": epoch,
             "source_slot": 0,
-            "network_relay": False,
+            "network_relay": echo_first,
             "relay_user": "",
         })
         return
@@ -669,6 +699,11 @@ def apply_m17_activity(state: dict[str, Any], line: str, now: int, bridge_call: 
                       "active_start_epoch": 0, "activity_epoch": event_epoch,
                       "last_event_epoch": event_epoch})
     else:
+        # The reflector's own stream open (journal) names this stream's caller
+        # and its close records the over. LastHeardTime is only a +/-2 s guess
+        # and can name a different station, so it must not override it.
+        if state.get("role") == "source" and state.get("current_user"):
+            return
         # Reflector Users.LastHeardTime is end-of-stream evidence. Match only
         # a unique, recent stream; never infer identity from connected clients.
         duration = float(inbound_end.group(3))
@@ -1313,6 +1348,107 @@ def confirmed_legacy_m17_state(bridge: dict[str, Any], now: int,
     return {"online": True, "linked": True, "reflector": target, "module": module}
 
 
+def managed_m17_bridge(bridge: dict[str, Any]) -> bool:
+    return str(bridge.get("mode", "")).lower() == "m17" and bridge.get("backendMode") == "managed"
+
+
+def managed_m17_activity(bridge: dict[str, Any], state: dict[str, Any], now: int,
+                         runtime_dir: Path = Path("/run/allscan-reimagined-m17"),
+                         *, expected_uid: int = 0) -> None:
+    """Project native connector ingress, not legacy reflector logs or TX guesses.
+
+    The connected peer supplies a claimed source callsign; this is transport
+    evidence, not cryptographic station authentication.
+    """
+    state.update(role="idle", current_user="", active_start_epoch=0,
+                 network_relay=False, relay_user="", source_slot=0)
+    bridge_id = str(bridge.get("id", ""))
+    if not BRIDGE_ID_RE.fullmatch(bridge_id):
+        return
+    try:
+        directory = runtime_dir.lstat()
+    except OSError:
+        return
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != expected_uid
+            or directory.st_mode & 0o022):
+        return
+    data = _safe_json(runtime_dir / (bridge_id + ".state.json"), required_uid=expected_uid)
+    if not data or type(data.get("schema")) is not int or data["schema"] != 1 or data.get("bridgeId") != bridge_id:
+        return
+
+    def timestamp(value: object) -> float:
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return 0.0
+        return float(value)
+
+    updated = timestamp(data.get("updatedEpoch"))
+    if not 0 < updated <= now + 1 or now - updated > 5:
+        return
+
+    def call(value: object) -> str:
+        if not isinstance(value, str):
+            return ""
+        raw = m17_identity(value)
+        # Do not hide a distinct station using the same base callsign.
+        if raw == m17_bridge_identity(bridge):
+            return ""
+        normalized = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", raw)
+        return normalized if re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}", normalized) else ""
+
+    # recentTalkers contains only completed inbound streams from AudioBridgeCore.
+    # Retain exact connector intervals, including an end in the same second.
+    events = data.get("recentTalkers")
+    valid = []
+    if isinstance(events, list):
+        for event in events[:5]:
+            if not isinstance(event, dict):
+                continue
+            identity = call(event.get("callsign"))
+            start, end = event.get("startEpoch"), event.get("eventEpoch")
+            stream = event.get("sourceId")
+            duration = event.get("duration")
+            if (not identity or type(start) is not int or type(end) is not int
+                    or not 0 < start <= end <= now or now-end > BRIDGE_RECENT_MAX_AGE_SECONDS
+                    or type(stream) is not int or not 0 < stream <= 65535
+                    or type(duration) is not int or duration < 0
+                    or abs(duration - (end-start)) > 1):
+                continue
+            valid.append((end, start, identity, duration))
+    for end, start, identity, duration in sorted(valid):
+        # Do not let replay of an older five-event window regress Last Talker.
+        previous = (state.get("last_user"), state.get("last_source_user"),
+                    state.get("last_source_epoch", 0))
+        newer_recent = next((row for row in state.get("recent_users", [])
+                             if row.get("callsign") == identity and row.get("last_tx_epoch", 0) > end), None)
+        record_transmission(state, identity, start, end, now, duration, "incoming", "m17")
+        if newer_recent is not None:
+            state["recent_users"] = [newer_recent if row.get("callsign") == identity else row
+                                     for row in state["recent_users"]]
+        if end < previous[2]:
+            state.update(last_user=previous[0], last_source_user=previous[1],
+                         last_source_epoch=previous[2])
+    state["recent_users"].sort(key=lambda row: row["last_tx_epoch"], reverse=True)
+
+    if (data.get("digitalLinked") is not True or data.get("allstarLinked") is not True
+            or data.get("audioReady") is not True or data.get("linkState") != "linked"):
+        return
+    if data.get("outboundActive") is True:
+        state.update(role="relay", active_start_epoch=int(timestamp(data.get("outboundStartEpoch"))),
+                     activity_epoch=now)
+        return
+    if data.get("outboundActive") is not False:
+        return
+    identity = call(data.get("talker"))
+    start = timestamp(data.get("inboundStartEpoch"))
+    seen = timestamp(data.get("talkerEpoch"))
+    stream = data.get("streamId")
+    if (identity and type(stream) is int and 0 < stream <= 65535
+            and 0 < start <= seen <= now + 1 and now-seen <= 3
+            and now-start <= ACTIVE_STATE_MAX_AGE_SECONDS):
+        state.update(role="source", current_user=identity, active_start_epoch=int(start),
+                     activity_epoch=int(seen), observed=True)
+
+
 def confirmed_m17_state(bridge: dict[str, Any], now: int, runtime_dir: Path = Path("/run/allscan-reimagined-m17")) -> dict[str, Any]:
     """Use fresh authoritative M17 runtime evidence, never infer from systemd."""
     bridge_id = str(bridge.get("id", ""))
@@ -1708,12 +1844,14 @@ def standard_live_payload(
                 )
     for tagged in m17_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
-        if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
+        if (sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17"
+                and not managed_m17_bridge(visible[bridge_id])):
             apply_m17_activity(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call,
                                m17_bridge_identity(visible[bridge_id]))
     for tagged in m17_journal_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
-        if sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17":
+        if (sep and bridge_id in visible and str(visible[bridge_id].get("mode", "")).lower() == "m17"
+                and not managed_m17_bridge(visible[bridge_id])):
             apply_m17_journal(states.setdefault(bridge_id, initial_activity_state()), message, now, local_call,
                               m17_bridge_identity(visible[bridge_id]))
     health_cache = states.setdefault("__service_health__", {})
@@ -1830,6 +1968,8 @@ def standard_live_payload(
             if not runtime:
                 runtime = confirmed_legacy_m17_state(bridge, now)
             state.update(runtime)
+            if managed_m17_bridge(bridge):
+                managed_m17_activity(bridge, state, now)
         # Publish explicit Idle even before the first log event. Otherwise
         # configured standard bridges disappear from the live-status feed.
         entries[bridge_id] = public_entry(bridge, state, list(cached.get("units", [])), list(cached.get("issues", [])))
@@ -1971,6 +2111,65 @@ def managed_dmr_stems(config: dict[str, Any]) -> frozenset[str]:
                      and b.get("architecture") == "direct-dvswitch")
 
 
+def managed_host_activity_modes(config: dict[str, Any]) -> dict[str, str]:
+    # Keep the existing schema-1 DMR feed path and unit for mixed-version
+    # upgrades. Extend only the unambiguous managed Standard per-card logs.
+    return {f"MMDVM_Bridge_{b['id']}": mode
+            for mode, b in configured_standard_bridges(config).items()
+            if b.get("mode") == mode and b.get("backendMode") == "managed"
+            and b.get("architecture") == "direct-dvswitch"
+            and mode in ("dmr", "ysf", "p25", "nxdn")}
+
+
+def sanitize_host_activity_line(line: str, mode: str, now: int, *, resolve_id: bool = True) -> str:
+    if mode == "dmr":
+        return sanitize_host_dmr_line(line, now, resolve_id=resolve_id)
+    # Canonicalize only parser-recognized voice transitions. In particular,
+    # discard arbitrary destination strings, debug dumps, and log suffixes.
+    patterns = {"ysf": (YSF_SOURCE_RE, YSF_END_RE),
+                "p25": (P25_SOURCE_RE, P25_END_RE),
+                "nxdn": (NXDN_SOURCE_RE, NXDN_END_RE)}
+    if mode not in patterns:
+        return ""
+    text = line.rstrip("\r\n")
+    if len(text) > 512:
+        return ""
+    source, end = (regex.fullmatch(text) for regex in patterns[mode])
+    tx_on = re.fullmatch(LINE_PREFIX + rf"{mode.upper()},\s+TX state\s*=\s*ON\b", text, re.I)
+    tx_off = (YSF_TX_OFF_RE.fullmatch(text) if mode == "ysf" else
+              re.fullmatch(LINE_PREFIX + rf"{mode.upper()},\s+TX state\s*=\s*OFF\b", text, re.I))
+    # Native NXDN RF headers are outgoing evidence, not network callers.
+    if mode == "nxdn":
+        tx_on = tx_on or NXDN_RF_HEADER_RE.fullmatch(text)
+        tx_off = tx_off or NXDN_RF_END_RE.fullmatch(text)
+    match = source or end or tx_on or tx_off
+    if match is None:
+        return ""
+    epoch = match_epoch(match, 0)
+    if not 0 < epoch <= now + 2 or now - epoch > BRIDGE_RECENT_MAX_AGE_SECONDS:
+        return ""
+    timestamp = re.match(r"^[MIWEF]:\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+", text)
+    if not timestamp:
+        return ""
+    prefix = f"M: {timestamp.group(1)} {mode.upper()}, "
+    if source:
+        caller = clean_caller(source.group(3), 120).upper()
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{0,19}", caller):
+            return ""
+        if mode == "ysf":
+            return prefix + f"received network data from {caller} to ALL"
+        tg = re.search(r" to TG (\d{1,10})\b", text, re.I)
+        return prefix + f"received network transmission from {caller} to TG {tg.group(1)}" if tg else ""
+    if end:
+        duration = re.search(r",\s*(\d+(?:\.\d+)?) seconds\b", text, re.I)
+        ending = ("network watchdog has expired" if "network watchdog has expired" in text.lower()
+                  else {"ysf": "received network end of transmission",
+                        "p25": "network end of transmission",
+                        "nxdn": "received network end of transmission"}[mode])
+        return prefix + ending + (f", {duration.group(1)} seconds" if duration else "")
+    return prefix + ("TX state = ON" if tx_on else "TX state = OFF")
+
+
 def sanitize_host_dmr_line(line: str, now: int, *, resolve_id: bool = True) -> str:
     # Export only voice state transitions, never raw MMDVM logs or credentials.
     text = line.rstrip("\r\n")
@@ -2007,7 +2206,8 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
     events: dict[str, list[str]] = {}
     while True:
         config = _safe_json(config_path, required_uid=0, forbidden_write_mask=0o002) or {}
-        stems = managed_dmr_stems(config)
+        modes = managed_host_activity_modes(config)
+        stems = frozenset(modes)
         now = int(time.time())
         for stem in set(events) - stems:
             del events[stem]
@@ -2017,7 +2217,7 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
             stem, _, line = row.partition("\t")
             if stem not in stems:
                 continue
-            clean = sanitize_host_dmr_line(line, now)
+            clean = sanitize_host_activity_line(line, modes[stem], now)
             if clean:
                 rows = events.setdefault(stem, [])
                 if not rows or rows[-1] != clean:
@@ -2049,7 +2249,8 @@ def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]
     if not isinstance(events, dict):
         return []
     result = []
-    stems = managed_dmr_stems(config)
+    modes = managed_host_activity_modes(config)
+    stems = frozenset(modes)
     for stem in set(seen) - stems:
         del seen[stem]
     for stem in stems:
@@ -2061,7 +2262,7 @@ def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]
         previous = seen.get(stem, set())
         accepted = set()
         for line in rows:
-            if not isinstance(line, str) or sanitize_host_dmr_line(line, now, resolve_id=False) != line:
+            if not isinstance(line, str) or sanitize_host_activity_line(line, modes[stem], now, resolve_id=False) != line:
                 continue
             if line not in previous and line not in accepted:
                 result.append(stem + "\t" + line)
@@ -2134,6 +2335,8 @@ def watch_standard_status(
             if health_future is None and time.monotonic() >= next_health:
                 health_config = config
                 health_future = health_pool.submit(collect_service_health, config)
+        host_stems: set[str] = set()
+        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
         external_lines: list[str] = []
         sources = config.get("bridgeActivityLogs", {})
         configured = {str(b["id"]): b for b in all_configured_standard_bridges(config)}
@@ -2144,6 +2347,8 @@ def watch_standard_status(
                     continue
                 directory, stem = location.get("directory"), location.get("stem")
                 if not isinstance(directory, str) or not isinstance(stem, str):
+                    continue
+                if directory == "/var/log/mmdvm" and stem == f"MMDVM_Bridge_{bridge_id}" and stem in host_stems:
                     continue
                 if not ((directory == "/var/log/mmdvm" or
                          re.fullmatch(r"/var/log/netoholics/[a-z0-9_-]+", directory)) and
@@ -2193,8 +2398,6 @@ def watch_standard_status(
                     m17_journal_seen = set(rows)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        host_stems: set[str] = set()
-        host_lines = host_dmr_activity(config, now, host_dmr_seen, available=host_stems) if docker_host_activity else []
         # A deployed read-only host roster feed is authoritative for local
         # Docker reflectors. Do not switch to unrelated/empty TGIF snapshots
         # when a host source is temporarily unavailable.
