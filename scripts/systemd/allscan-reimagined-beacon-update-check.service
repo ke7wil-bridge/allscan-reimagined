@@ -1,0 +1,14 @@
+[Unit]
+Description=ASR Beacon artifact update discovery (read only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/allscan-reimagined/current/scripts/asr-beacon-update-check.py
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=45
