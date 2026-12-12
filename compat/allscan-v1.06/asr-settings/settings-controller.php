@@ -2072,6 +2072,32 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
         <?php endif; ?>
 		<?php if($mode === 'beacon'): ?>
 		<div class="asr-bridge-panel-section">
+			<?php
+                // The optional read-only timer publishes a bounded, non-secret cache.
+                $beaconUpdateCache = '/run/allscan-reimagined-beacon-update-check/status.json';
+                $beaconUpdateLabels = [
+                    'current' => 'Installed runtime matches the published artifact.',
+                    'artifact_changed' => 'Published artifact differs; review the official update.',
+                    'not_installed' => 'Beacon runtime is not installed.',
+                    'upstream_unavailable' => 'Official update source unavailable.',
+                    'invalid_manifest' => 'Official update manifest could not be validated.',
+                    'unsupported_architecture' => 'Architecture is not supported.',
+                    'local_read_failed' => 'Installed runtime could not be read.',
+                ];
+                $beaconUpdateRaw = @file_get_contents($beaconUpdateCache, false, null, 0, 4097);
+                $beaconUpdateData = is_string($beaconUpdateRaw) && strlen($beaconUpdateRaw) <= 4096 ? json_decode($beaconUpdateRaw, true) : null;
+                $beaconUpdateStatus = 'No scheduled check result. The optional systemd timer may not be enabled.';
+                $beaconUpdateCode = is_array($beaconUpdateData) ? ($beaconUpdateData['status'] ?? null) : null;
+                $beaconUpdateTime = is_array($beaconUpdateData) ? ($beaconUpdateData['checked_at'] ?? null) : null;
+                if(is_string($beaconUpdateCode) && isset($beaconUpdateLabels[$beaconUpdateCode])
+                    && is_string($beaconUpdateTime) && strlen($beaconUpdateTime) <= 40
+                    && ($beaconUpdateStamp = strtotime($beaconUpdateTime)) !== false
+                    && $beaconUpdateStamp <= time() + 60) {
+                    $beaconUpdateStatus = $beaconUpdateLabels[$beaconUpdateCode] . ' Checked ' . gmdate('Y-m-d H:i', $beaconUpdateStamp) . ' UTC.';
+                    if(time() - $beaconUpdateStamp > 26 * 3600) $beaconUpdateStatus = 'Stale result — ' . $beaconUpdateStatus;
+                }
+            ?>
+            <p class="asr-bridge-section-note" data-beacon-scheduled-update-status><strong>Scheduled update check:</strong> <?php echo asrSettingsH($beaconUpdateStatus); ?> Automatic installation is not enabled.</p>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="check">Check Beacon Status</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>
