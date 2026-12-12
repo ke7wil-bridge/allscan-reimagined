@@ -298,6 +298,25 @@ def main() -> int:
                 inventory.assert_not_called()
             dedicated.unlink()
 
+        # The dedicated directory can outlive removal; residual authorization
+        # (including dangling links) must still block ordinary updates.
+        residue = root / 'consumer-residue'
+        residue.mkdir()
+        with mock.patch.object(up, 'ECHOLINK_DOCKER_SERVICE_PATHS', ()), mock.patch.object(
+                up, 'ECHOLINK_CONSUMER_SOURCE', residue), mock.patch.object(
+                Path, 'lstat', return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)):
+            for entry in ('unexpected', 'echolink-session-authority-enabled'):
+                path = residue / entry
+                path.symlink_to(root / 'absent')
+                try:
+                    up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError('residual consumer authorization accepted')
+                path.unlink()
+            up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+
         # The supported restart policy must also match the approved snapshot.
         model = {"service": "web", "approvedModel": {"services": {"web": {"restart": "unless-stopped"}}}}
         def restart(name):

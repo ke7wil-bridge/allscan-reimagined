@@ -335,9 +335,22 @@ ECHOLINK_HOST_MARKERS = (
 
 
 def require_echolink_service_removed(web_container: str) -> None:
-    if web_container == 'allscan-reimagined-layered-allscan-1' and any(
-            os.path.lexists(path) for path in ECHOLINK_DOCKER_SERVICE_PATHS):
+    if web_container != 'allscan-reimagined-layered-allscan-1':
+        return
+    if any(os.path.lexists(path) for path in ECHOLINK_DOCKER_SERVICE_PATHS):
         raise UpdateError('Disarm and remove the manual 641890 EchoLink host service before updating')
+    # The dedicated consumer directory may outlive service removal, but
+    # residual authorization, unexpected files, or an unsafe directory must
+    # never be carried through a public update.
+    source = ECHOLINK_CONSUMER_SOURCE
+    if os.path.lexists(source):
+        try:
+            info = source.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or info.st_mode & 0o022 or any(source.iterdir())):
+                raise UpdateError('Residual EchoLink consumer authorization requires administrator review')
+        except OSError as exc:
+            raise UpdateError('EchoLink consumer directory cannot be verified disarmed') from exc
 
 
 def systemd_properties(unit: str) -> dict[str, str]:
