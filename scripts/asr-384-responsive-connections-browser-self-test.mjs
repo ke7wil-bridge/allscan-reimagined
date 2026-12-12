@@ -69,7 +69,7 @@ try {
       const commands=page.getByRole('form',{name:'Connection commands'})
       assert.equal(await commands.getByLabel('Connection action').textContent(),'Connect')
       await commands.getByLabel('Connection action').click()
-      assert.deepEqual(await commands.getByRole('menuitemradio').allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      assert.deepEqual(await commands.getByRole('menuitemradio').allTextContents(),['Connect','Disconnect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
       await commands.getByRole('menuitemradio').first().press('Escape')
       const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
       assert.equal(clipped,false,'command toolbar clipping')
