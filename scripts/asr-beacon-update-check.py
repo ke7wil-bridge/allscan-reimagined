@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 import platform
 import re
 import sys
@@ -15,6 +17,7 @@ BINARY = Path("/usr/local/bin/beacon-link")
 ARCHES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64",
           "arm64": "arm64", "armv6l": "armv6", "armv7l": "armv6", "armv8l": "armv6"}
 MAX_MANIFEST = 65536
+STATUS_CACHE = Path("/run/allscan-reimagined-beacon-update-check/status.json")
 
 def fetch_manifest():
     # Use the same HTTPS transport as the vendor installer; no redirects or user config.
@@ -66,9 +69,30 @@ def check(binary=BINARY, machine=None, fetch=fetch_manifest):
     return dict(result, status="current" if digest.hexdigest() == expected else "artifact_changed",
                 installed_sha256=digest.hexdigest(), upstream_sha256=expected)
 
+def write_status(result, path=STATUS_CACHE):
+    # The unit owns the directory. Publish the whole bounded, sanitized record atomically.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".status-", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            os.fchmod(handle.fileno(), 0o644)
+            json.dump(result, handle, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write-status", action="store_true",
+                        help="publish the local scheduled-check result")
+    args = parser.parse_args()
     result = check()
+    if args.write_status:
+        write_status(result)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in ("current", "artifact_changed", "not_installed") else 1
 
