@@ -33,9 +33,20 @@ def release(version: str = "1.0.0-beta.8.7"):
     return {"version": version, "url": "https://example.invalid/release", "sha256": "0" * 64}
 
 
-def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_failure: bool = False) -> dict:
+def exercise_job(up, root: Path, *, health: bool, restored: bool | None,
+                 backup_failure: bool = False, private: bool = False) -> dict:
     job = "20261124-120000-aabbccdd" if health else "20261124-120001-aabbccdd"
-    up.status(job, "queued")
+    private_record = None
+    if private:
+        archive = root / "private.tar.gz"
+        archive.write_bytes(b"payload")
+        private_record = {"archive": str(archive),
+                          "sha256": __import__("hashlib").sha256(b"payload").hexdigest(),
+                          "version": "1.0.0-beta.8.7", "image": "allscan-reimagined:private-test",
+                          "imageId": "sha256:" + "2" * 64, "workflowSha256": "b" * 64}
+        up.status(job, "queued", privateCandidate=private_record)
+    else:
+        up.status(job, "queued")
     staged = root / ("staged-ok" if health else "staged-fail")
     (staged / "container").mkdir(parents=True, exist_ok=True)
     (staged / "container/Dockerfile.layered").write_text("FROM scratch\n")
@@ -55,6 +66,10 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_
                     "configFiles": [str(root / "compose.yml")], "project": "asr"},
         "mounts": [],
     }
+    if private:
+        checks.update({"privateCandidate": private_record,
+                       "echoLinkAuthority": {"schema": 1, "unit": up.ECHOLINK_DOCKER_UNIT,
+                                             "wasActive": True, "files": {}, "markers": {}}})
     backup = root / ("backup-ok" if health else "backup-fail")
     backup.mkdir(exist_ok=True)
     patches = [
@@ -71,23 +86,40 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None, backup_
         mock.patch.object(up, "install_host_helpers"),
         mock.patch.object(up, "docker_compose", return_value=completed()),
         mock.patch.object(up, "healthy", return_value=health),
+        mock.patch.object(up, "validate_private_candidate", return_value=private_record),
+        mock.patch.object(up, "image_identity", return_value="sha256:" + "2" * 64),
+        mock.patch.object(up, "verify_echolink_snapshot"),
+        mock.patch.object(up, "inspect", return_value={}),
+        mock.patch.object(up, "require_persistent_echolink_consumer"),
+        mock.patch.object(up, "quiesce_echolink_before_rollback", return_value=True),
+        mock.patch.object(up, "stop_echolink_authority"),
+        mock.patch.object(up, "restore_echolink_authority"),
     ]
     if restored is not None:
         patches.append(mock.patch.object(up, "restore_backup", return_value=restored))
     for item in patches:
         item.start()
     try:
-        assert up.run_job(job) == (0 if health and not backup_failure else 1)
+        outcome = up.run_job(job)
+        assert outcome == (0 if health and not backup_failure else 1), up.read_status(job)
         up.legacy_history_plan.assert_called_once_with(selected, [])
         up.migrate_stopped_legacy_history.assert_called_once_with("history-plan")
         if not backup_failure:
             up.backup_host_helpers.assert_called_once_with(backup, {})
-            up.install_host_helpers.assert_called_once_with({}, {})
+            if private:
+                installed_payload, installed_inventory = up.install_host_helpers.call_args.args
+                assert installed_inventory == {}
+                assert set(installed_payload) == {"asr-container-updater.py"}
+            else:
+                up.install_host_helpers.assert_called_once_with({}, {})
         if backup_failure:
             up.run.assert_any_call(["/usr/bin/docker", "start", "asr-web"], timeout=120)
         if restored is not None:
             up.restore_backup.assert_called_once_with(
                 backup, "sha256:" + "1" * 64, "1.0.0-beta.8.6.1")
+        if private:
+            up.stop_echolink_authority.assert_called_once()
+            up.restore_echolink_authority.assert_called_once()
     finally:
         for item in reversed(patches):
             item.stop()
@@ -121,6 +153,16 @@ def main() -> int:
             current = up.release_check("asr-web")
             assert not current["updateAvailable"] and current["availableVersion"] == "1.0.0-beta.8.7"
 
+        with mock.patch.object(up.os, "geteuid", return_value=0):
+            try:
+                up.queue_private_candidate(root / "missing", "a" * 64, "1.0.0-beta.8.7",
+                                           "allscan-reimagined:test", "sha256:" + "2" * 64,
+                                           "b" * 64)
+            except up.UpdateError as exc:
+                assert "authorization" in str(exc)
+            else:
+                raise AssertionError("mismatched private-candidate authorization was accepted")
+
         # #480: replacement of the offered archive must abort before download,
         # backup, Docker stop, or host helper changes.
         offer = {"version":"1.0.0-beta.8.7","sha256":"a" * 64}
@@ -132,6 +174,106 @@ def main() -> int:
         failed = up.read_status(job)
         assert failed["restoration"] == "not_needed" and not failed["manualInterventionRequired"]
         assert "Update offer changed" in failed["failureReason"]
+
+        # Installed #509 regression: a writable-layer consumer marker is
+        # lost on both candidate recreation and rollback. Refuse before stop.
+        model = {"service": "asr", "approvedModel": {"services": {"asr": {"volumes": []}}}}
+        for live in ([], [{"Type": "bind", "Destination": up.ECHOLINK_CONSUMER_MARKER,
+                          "Source": "/etc/fixture-consumer", "RW": True}]):
+            try:
+                up.require_persistent_echolink_consumer({"Mounts": live}, model)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("volatile consumer authorization accepted")
+        target = up.ECHOLINK_CONSUMER_DIRECTORY
+        source = root / "fixture-consumer"
+        source.mkdir()
+        marker = source / Path(up.ECHOLINK_CONSUMER_MARKER).name
+        marker.write_text("fixture")
+        declared = {"type": "bind", "target": target, "source": str(source), "read_only": True}
+        model["approvedModel"]["services"]["asr"]["volumes"] = [declared]
+        live = {"Mounts": [{"Type": "bind", "Destination": target, "Source": str(source), "RW": False}]}
+        with mock.patch.object(up, "trusted_marker", return_value="fixture"), mock.patch.object(
+                up, "ECHOLINK_CONSUMER_SOURCE", source), mock.patch.object(
+                Path, "lstat", return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)):
+            up.require_persistent_echolink_consumer(live, model)
+            for mutation in ("source", "nested", "extra"):
+                if mutation == "source":
+                    declared["source"] = "/etc/different"
+                elif mutation == "nested":
+                    live["Mounts"].append({"Destination": up.ECHOLINK_CONSUMER_MARKER})
+                else:
+                    (source / "unexpected").write_text("fixture")
+                try:
+                    up.require_persistent_echolink_consumer(live, model)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Invalid consumer directory accepted: " + mutation)
+                finally:
+                    declared["source"] = str(source)
+                    live["Mounts"] = live["Mounts"][:1]
+                    if mutation == "extra":
+                        (source / "unexpected").unlink()
+        stamp = 100
+        good = {"schema": 1, "authority": "asr_echolink_session", "node": "641890",
+                "generated": stamp, "current": {}, "sessions": {}}
+        assert up.fresh_echolink_feed(json.dumps(good), now=101, not_before=100)
+        for changes, now, boundary in (
+            ({}, 106, 100), ({}, 99, 100), ({}, 101, 101),
+            ({"node": "641893"}, 101, 100), ({"schema": True}, 101, 100),
+            ({"current": []}, 101, 100), ({"generated": True}, 101, 100),
+        ):
+            assert not up.fresh_echolink_feed(json.dumps(dict(good, **changes)), now=now, not_before=boundary)
+        assert not up.fresh_echolink_feed("{}", now=101, not_before=100)
+        assert not up.fresh_echolink_feed("not json", now=101, not_before=100)
+
+        active_state = {"ActiveState": "active", "SubState": "running",
+                        "UnitFileState": "disabled", "NRestarts": "0", "Result": "success"}
+        with mock.patch.object(up, "verify_echolink_snapshot") as verify, mock.patch.object(
+                up, "systemd_properties", return_value=active_state), mock.patch.object(
+                up.time, "time", return_value=101), mock.patch.object(up.time, "sleep"), mock.patch.object(
+                up, "run", side_effect=[completed(), completed(stdout=json.dumps(good)),
+                                      completed(stdout=json.dumps(dict(good, generated=101)))]) as commands:
+            up.restore_echolink_authority({}, "asr-web")
+            assert commands.call_count == 3, "Pre-start identity evidence accepted"
+            assert verify.call_count == 2
+        with mock.patch.object(up, "verify_echolink_snapshot"), mock.patch.object(
+                up, "systemd_properties", return_value={"ActiveState": "failed"}), mock.patch.object(
+                up, "run", return_value=completed()) as commands:
+            try:
+                up.restore_echolink_authority({}, "asr-web")
+            except up.UpdateError:
+                assert commands.call_count == 1, "Failed producer must not be automatically rearmed"
+            else:
+                raise AssertionError("Failed authority accepted")
+
+        # Rollback cannot race an active producer or re-arm a failed one.
+        failed_state = {"ActiveState": "failed", "MainPID": "0", "Result": "exit-code"}
+        stopped_state = {"ActiveState": "inactive", "MainPID": "0", "Result": "success"}
+        with mock.patch.object(up, "systemd_properties", return_value=failed_state), mock.patch.object(
+                up, "stop_echolink_authority") as stop:
+            assert not up.quiesce_echolink_before_rollback({})
+            stop.assert_not_called()
+        with mock.patch.object(up, "systemd_properties", side_effect=[active_state, stopped_state]), mock.patch.object(
+                up, "stop_echolink_authority") as stop:
+            assert up.quiesce_echolink_before_rollback({})
+            stop.assert_called_once_with({})
+        with mock.patch.object(up, "systemd_properties", return_value={"ActiveState": "deactivating", "MainPID": "100"}):
+            try:
+                up.quiesce_echolink_before_rollback({})
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Rollback under live producer accepted")
+
+        private_result = exercise_job(up, root, health=True, restored=None, private=True)
+        assert private_result["state"] == "complete"
+        assert private_result["echoLinkAuthority"] == "restored"
+        private_failed = exercise_job(up, root, health=False, restored=True, private=True)
+        assert private_failed["state"] == "failed"
+        assert private_failed["restoration"] == "succeeded"
 
         # The separately installed manual EchoLink unit is not part of the
         # updater inventory. Reject it (even a dangling symlink) before stop.
@@ -155,6 +297,25 @@ def main() -> int:
                     raise AssertionError('manual producer host bootstrap was allowed')
                 inventory.assert_not_called()
             dedicated.unlink()
+
+        # The dedicated directory can outlive removal; residual authorization
+        # (including dangling links) must still block ordinary updates.
+        residue = root / 'consumer-residue'
+        residue.mkdir()
+        with mock.patch.object(up, 'ECHOLINK_DOCKER_SERVICE_PATHS', ()), mock.patch.object(
+                up, 'ECHOLINK_CONSUMER_SOURCE', residue), mock.patch.object(
+                Path, 'lstat', return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)):
+            for entry in ('unexpected', 'echolink-session-authority-enabled'):
+                path = residue / entry
+                path.symlink_to(root / 'absent')
+                try:
+                    up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError('residual consumer authorization accepted')
+                path.unlink()
+            up.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
 
         # The supported restart policy must also match the approved snapshot.
         model = {"service": "web", "approvedModel": {"services": {"web": {"restart": "unless-stopped"}}}}
@@ -524,6 +685,38 @@ def main() -> int:
             assert up.recover()["status"] == "restored"
             up.run.assert_called_once_with(["/usr/bin/docker", "start", "asr-web"], timeout=120)
         assert not up.active_jobs()
+
+        private_recovery_job = "20261124-120009-aabbccdd"
+        echo_record = {"schema": 1, "unit": up.ECHOLINK_DOCKER_UNIT,
+                       "wasActive": True, "files": {}, "markers": {}}
+        private_recovery = {"phase": "prepared", "compose": meta,
+                            "previousVersion": "1.0.0-beta.8.6.1",
+                            "echoLinkAuthority": echo_record}
+        with mock.patch.object(up, "inspect", return_value={"Image": meta["imageId"]}), mock.patch.object(
+                up, "run", return_value=completed()), mock.patch.object(
+                up, "healthy", return_value=True), mock.patch.object(
+                up, "quiesce_echolink_before_rollback", return_value=True), mock.patch.object(
+                up, "require_persistent_echolink_consumer"), mock.patch.object(
+                up, "restore_echolink_authority") as restore_authority:
+            assert up.recover_transaction(private_recovery_job, private_recovery)["status"] == "restored"
+            restore_authority.assert_called_once_with(echo_record, "asr-web")
+        # Interrupted rollback can recover the web without falsely reporting
+        # success or re-arming a producer that failed closed.
+        with mock.patch.object(up, "inspect", return_value={"Image": meta["imageId"]}), mock.patch.object(
+                up, "run", return_value=completed()) as command, mock.patch.object(
+                up, "healthy", return_value=True), mock.patch.object(
+                up, "quiesce_echolink_before_rollback", return_value=False), mock.patch.object(
+                up, "restore_echolink_authority") as restore_authority:
+            try:
+                up.recover_transaction(private_recovery_job, private_recovery)
+            except up.UpdateError:
+                command.assert_called_once_with(["/usr/bin/docker", "start", "asr-web"], timeout=120)
+                restore_authority.assert_not_called()
+                assert up.read_status(private_recovery_job)["manualInterventionRequired"]
+            else:
+                raise AssertionError("Failed authority reported as recovered")
+        up.status(private_recovery_job, "failed", manualInterventionRequired=False)
+
         assert up.recover()["status"] == "nothing_to_recover"
         early_job = "20261124-120010-aabbccdd"
         up.status(early_job, "building")
