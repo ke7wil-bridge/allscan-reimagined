@@ -755,6 +755,7 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
         write(RECORD)
         return_value={"ok":True,"digest":plan["digest"],"bridgeId":"zello",
                 "bridgeNode":plan["bridgeNode"],"service":record["service"],
+                "installationRecord":RECORD,
                 "provisioningVerified":True,"liveAudioVerified":False}
     except Exception:
         recover(root,legacy,planner,lifecycle,ownership=ownership)

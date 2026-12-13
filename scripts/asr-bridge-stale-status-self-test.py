@@ -949,6 +949,109 @@ def test_host_dmr_activity_boundary() -> None:
             assert status.host_dmr_activity(config, now, {}, output) == []
 
 
+def test_host_standard_activity_boundary() -> None:
+    now = int(time.time())
+    stamp = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t))
+    config = {"node":"123456","callsign":"N0OWNER","bridges":[
+        {"id":f"{mode}_100{i}","mode":mode,"node":f"100{i}","cardType":"standard",
+         "architecture":"direct-dvswitch","backendMode":"managed"}
+        for i,mode in enumerate(("dmr","ysf","p25","nxdn"),1)]}
+    config["bridges"].extend([
+        {"id":"ysf_net","mode":"ysf","node":"1999","cardType":"ysf_net",
+         "architecture":"direct-dvswitch","backendMode":"managed"},
+        {"id":"m17_1005","mode":"m17","node":"1005","backendMode":"managed"}])
+    modes = status.managed_host_activity_modes(config)
+    assert len(modes)==4 and set(modes.values())=={"dmr","ysf","p25","nxdn"}
+    with tempfile.TemporaryDirectory(prefix="asr-standard-host-") as raw:
+        root=Path(raw); cfg=root/"config.json"; cfg.write_text(json.dumps(config))
+        logs=root/"logs"; logs.mkdir(mode=0o755); out=root/"activity.json"
+        fixtures = {
+            "ysf": (f"M: {stamp(now-10)}.455 YSF, received network data from N0OWNER    to ALL        at N0OWNER",
+                    f"M: {stamp(now)}.708 YSF, received network end of transmission, 10.4 seconds, 0% packet loss, BER: 0.0%"),
+            "p25": (f"M: {stamp(now-10)}.100 P25, received network transmission from N0P25 to TG 101",
+                    f"M: {stamp(now)}.200 P25, network end of transmission, 10.1 seconds"),
+            "nxdn": (f"M: {stamp(now-10)}.100 NXDN, received network transmission from N0NXDN to TG 101",
+                     f"M: {stamp(now)}.200 NXDN, received network end of transmission, 10.1 seconds")}
+        for stem,mode in modes.items():
+            if mode not in fixtures: continue
+            source,end=fixtures[mode]
+            path=logs/(stem+".log")
+            path.write_text(source+"\n"+end+"\n"+f"M: {stamp(now)}.999 {mode.upper()}, password should-not-leak\n")
+            path.chmod(0o600)
+        (logs/"MMDVM_Bridge_ysf_net.log").write_text(fixtures["ysf"][0]+"\n")
+        original=status._safe_json
+        def fixture_read(path, **kw):
+            kw.pop("required_uid",None)
+            return original(path,**kw)
+        with patch.object(status,"_safe_json",side_effect=fixture_read):
+            status.publish_host_dmr_activity(cfg,out,logs,once=True)
+            feed=json.loads(out.read_text())
+            assert set(feed["events"])==set(modes)
+            assert "should-not-leak" not in out.read_text()
+            assert "ysf_net" not in out.read_text()
+            seen={}; available=set()
+            tagged=status.host_dmr_activity(config,now,seen,out,available)
+            assert len(tagged)==6 and available==set(modes),tagged
+            assert status.host_dmr_activity(config,now,seen,out)==[]
+            states={}
+            # Exercise actual parser through host-to-container contract.
+            # Start first, then finish; no native log mount is involved.
+            sources=[x for x in tagged if "received network" in x and " from " in x]
+            endings=[x for x in tagged if "end of transmission" in x]
+            active=status.standard_live_payload(config,states,[],now-1,root,tagged_lines=sources)["bridges"]
+            for key in ("ysf_1002","p25_1003","nxdn_1004"):
+                assert active[key]["role"]=="source",active[key]
+            idle=status.standard_live_payload(config,states,[],now,root,tagged_lines=endings)["bridges"]
+            for key,call,duration in (("ysf_1002","N0OWNER",10.4),("p25_1003","N0P25",10.1),("nxdn_1004","N0NXDN",10.1)):
+                assert idle[key]["role"]=="idle" and idle[key]["last_source_user"]==call,idle[key]
+                assert len(idle[key]["tx_events"])==1 and idle[key]["tx_events"][0]["duration_seconds"]==duration,idle[key]
+            # A cross-mode line, invalid timestamp, arbitrary suffix, and
+            # unconfigured/ambiguous card cannot enter through this boundary.
+            ysf_stem="MMDVM_Bridge_ysf_1002"
+            feed["events"][ysf_stem].append(status.sanitize_host_activity_line(fixtures["p25"][0],"p25",now))
+            feed["events"][ysf_stem].append(f"M: {stamp(now+60)}.000 YSF, TX state = ON")
+            feed["events"][ysf_stem].append(f"M: {stamp(now)}.000 YSF, received network data from N0OWNER to SECRET")
+            status.atomic_json(out,feed)
+            assert status.host_dmr_activity(config,now,seen,out)==[]
+            assert status.host_dmr_activity(config,now+10,{},out)==[]
+            feed["node"]="654321";status.atomic_json(out,feed)
+            assert status.host_dmr_activity(config,now,{},out)==[]
+            feed["node"]="123456";status.atomic_json(out,feed);out.chmod(0o666)
+            assert status.host_dmr_activity(config,now,{},out)==[]
+        # Repeated headers may update activity but not the stream start.
+        for mode in ("ysf","p25","nxdn"):
+            state=status.initial_activity_state()
+            source=fixtures[mode][0]
+            ending=fixtures[mode][1]
+            repeat=source.replace(stamp(now-10),stamp(now-5))
+            for line in (source,repeat):
+                status.apply_activity_line(state,status.sanitize_host_activity_line(line,mode,now),mode,now)
+            assert state["active_start_epoch"]==now-10
+            status.apply_activity_line(state,status.sanitize_host_activity_line(ending,mode,now),mode,now)
+            assert len(state["tx_events"])==1 and state["tx_events"][0]["start_epoch"]==now-10
+        # Test YSF D2/D3 after sanitization, not just native log parsing.
+        def line(t,body): return f"M: {stamp(t)}.100 YSF, "+body
+        def apply(state,t,body):
+            clean=status.sanitize_host_activity_line(line(t,body),"ysf",now)
+            assert clean and status.sanitize_host_activity_line(clean,"ysf",now)==clean
+            status.apply_activity_line(state,clean,"ysf",now,frozenset({"N0OWNER"}))
+        state=status.initial_activity_state()
+        apply(state,now-100,"TX state = ON")
+        apply(state,now-10,"received network data from N0OWNER to ALL")
+        apply(state,now,"received network end of transmission, 10.0 seconds")
+        assert state["role"]=="idle" and state["last_source_user"]=="N0OWNER"
+        assert len(state["tx_events"])==1 and state["tx_events"][0]["direction"]=="incoming"
+        state=status.initial_activity_state()
+        apply(state,now-10,"received network data from N0OWNER to ALL")
+        apply(state,now-9,"TX state = ON")
+        apply(state,now-1,"received network end of transmission, 9.0 seconds")
+        apply(state,now,"TX state = OFF")
+        assert not any(e["direction"]=="incoming" for e in state["tx_events"])
+        assert not state["last_source_user"]
+        ambiguous={"bridges":config["bridges"]+[dict(config["bridges"][1],id="ysf_other",node="1006")]}
+        assert "ysf" not in status.managed_host_activity_modes(ambiguous).values()
+
+
 def test_native_managed_dmr_path() -> None:
     """Native direct-DMR must work from local logs without Docker evidence."""
     from unittest.mock import patch
@@ -1144,6 +1247,7 @@ def main() -> None:
     test_asrplus_recent_activity_parity()
     test_client_event_retention()
     test_host_dmr_activity_boundary()
+    test_host_standard_activity_boundary()
     test_native_managed_dmr_path()
     test_standard_once_writer()
     test_health_sweep_recovers_without_stopping_activity()

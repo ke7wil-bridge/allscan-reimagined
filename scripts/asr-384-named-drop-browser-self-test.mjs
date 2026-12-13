@@ -32,7 +32,7 @@ try {
       return route.continue()
     })
     const feed=async names=>page.evaluate(names=>{
-      const rows=names.map(node=>({node,info:'Test client',keyed:'no',mode:'T',direction:'IN',elapsed:'00:01:01',last_keyed:'00:01:01',lnodes:[]}))
+      const rows=names.map(node=>({node,info:node.endsWith('iax')||node.endsWith('-IAX')?'IaxRpt / Web Transceiver client':'Test client',keyed:'no',mode:'T',direction:'IN',elapsed:'00:01:01',last_keyed:'00:01:01',lnodes:[]}))
       window.__source.dispatchEvent(new MessageEvent('nodes',{data:JSON.stringify({100000:{remote_nodes:[{node:'1',info:'LOCAL',keyed:'no',mode:'T',num_alinks:rows.length,lnodes:names},...rows]}})}))
     },names)
     const connect=async()=>{await page.goto(url);await page.waitForFunction(()=>!!window.__source&&!document.querySelector('#allscan-connection-node-box')?.disabled);await feed(['K1ABC','K1ABCD']);await page.getByRole('button',{name:'Disconnect K1ABC',exact:true}).waitFor()}
@@ -65,13 +65,26 @@ try {
     await dialog.waitFor()
     assert.equal(drops.length,2)
     await dialog.getByRole('button',{name:'Close',exact:true}).click()
+    // Explicit IAX account suffix is not a reason to hide Disconnect.
+    await feed(['K1ABC-IAX'])
+    const alias=page.getByRole('button',{name:'Disconnect K1ABC-IAX',exact:true})
+    await alias.waitFor()
+    clients=[{label:'K1ABC (Web Transceiver)',channel:target}]
+    await alias.click()
+    await page.waitForFunction(()=>document.querySelector('.allscan-row-disconnect')?.disabled===false)
+    assert.deepEqual(drops,[target,'IAX2/K1ABC-1',target])
+    await feed(['K1ABC-IAX','K1ABC'])
+    await page.getByRole('button',{name:'Disconnect K1ABC',exact:true}).waitFor()
+    await alias.click()
+    await page.waitForTimeout(100)
+    assert.equal(drops.length,3,'duplicate alias must not cause a hangup')
     readOnly=true
     await page.reload()
     await page.waitForFunction(()=>!!window.__source&&!!document.querySelector('#allscan-connection-node-box')?.disabled)
     await feed(['K1ABC'])
     await page.locator('.allscan-connection-table').getByText('K1ABC',{exact:true}).waitFor()
     assert.equal(await button.count(),0)
-    assert.equal(drops.length,2)
+    assert.equal(drops.length,3)
     await page.close()
     console.log(width+'px: exact web/peer drops; ambiguous, missing, unsafe, stale and read-only cases PASS')
   }

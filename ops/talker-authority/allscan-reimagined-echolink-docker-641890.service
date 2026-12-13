@@ -1,0 +1,37 @@
+[Unit]
+Description=ASR EchoLink session authority for existing Docker node 641890 (manual opt-in)
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/etc/asr-talker-authority/echolink-docker-service-641890-enabled
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-docker-641890/asr-echolink-docker-service.py
+# SERVICE_RESULT is supplied by systemd, including crashes and startup errors.
+# Do not notify on an intentional successful stop.
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then /usr/bin/logger -p daemon.crit -t asr-echolink-641890 -- "EchoLink session authority failed; administrator action required (result=$$SERVICE_RESULT)"; fi'
+ExecStopPost=-/usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-docker-641890/asr-echolink-docker-service.py --cleanup-failed-service
+ExecStopPost=-/usr/bin/timeout 8s /usr/bin/python3 -I -B /usr/local/libexec/asr-echolink-docker-641890/asr-echolink-docker-service.py --notify-failed-service
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=asr-echolink-641890
+RuntimeDirectory=asr-echolink-docker-service
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+# Allow removal of the activation marker on producer failure.
+ReadWritePaths=/etc/asr-talker-authority
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+MemoryMax=128M
+TasksMax=32
+TimeoutStopSec=25s
+Restart=no
+
+# Enable only after installed-service qualification; installation never enables it.
+[Install]
+WantedBy=multi-user.target

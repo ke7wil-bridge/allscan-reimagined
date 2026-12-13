@@ -60,7 +60,7 @@ def compose_model(project: str, service: str, container: str, image: str,
         "cpus": 1,
         "pids_limit": 256,
         "security_opt": ["no-new-privileges:true"],
-        "environment": {"ASR_UPDATE_MODE": "container"},
+        "environment": {"ASR_UPDATE_MODE": "container", "ASR_NODE_NUMBER": "641890"},
         "volumes": [{"type": "bind", "source": item["source"],
                      "target": item["destination"]} for item in mounts],
     }}}
@@ -110,6 +110,14 @@ def main() -> int:
             print(f"docker acceptance command failed: {args[0]!r}\n{result.stderr}")
         return result
     up.run = diagnostic_run
+    real_migrate = up.migrate_stopped_legacy_history
+    def diagnostic_migrate(plan):
+        try:
+            return real_migrate(plan)
+        except Exception as exc:
+            print(f"legacy fixture migration failed: {type(exc).__name__}: {exc}")
+            raise
+    up.migrate_stopped_legacy_history = diagnostic_migrate
     suffix = str(os.getpid())
     old_version = f"9.9.9-beta.190.{suffix}"
     new_version = f"9.9.9-beta.191.{suffix}"
@@ -141,6 +149,8 @@ def main() -> int:
         shutil.move(stage / "Dockerfile", stage / "container/Dockerfile.layered")
         up.HOST_DEST = root / "host-helpers"
         up.CONTROL_DEST = root / "host-controls"
+        # No real host publisher may be restarted by this isolated fixture.
+        up.STANDARD_ACTIVITY_UNIT = root / "fixture-publisher.service"
         up.HOST_DEST.mkdir(mode=0o755); up.CONTROL_DEST.mkdir(mode=0o755)
         (up.HOST_DEST / "bridge-relays").mkdir(mode=0o755)
         for name, (relative, target, mode) in up.host_inventory().items():
@@ -165,7 +175,7 @@ def main() -> int:
         mounts = []
         for index, destination in enumerate(DESTINATIONS):
             source = root / f"volume-{index}"
-            source.mkdir()
+            source.mkdir(mode=0o755)
             (source / "sentinel.txt").write_text(f"persistent:{destination}\n")
             mounts.append({"source": str(source), "destination": destination})
         web_root = Path(mounts[0]["source"])
@@ -180,10 +190,21 @@ def main() -> int:
                      "-f", str(compose_file), "up", "-d"])
             old_inspect = up.inspect(container)
             old_image_id = old_inspect["Image"]
-            selected = SimpleNamespace(web_container=container)
+            selected = SimpleNamespace(web_container=container, client_uid=os.getuid(), client_gid=os.getgid())
             up.profile = lambda: selected
             assert up.installed_version(container) == old_version
             assert up.healthy(container, old_version)
+            # A real volatile history fixture on the OLD writable layer.
+            history = {"updated_epoch": 1796816520, "last_talkers": [{"node": "1002", "source": "YSF",
+                        "info": "KE7WIL", "duration": 10.7, "started_epoch": 1796816508, "event_epoch": 1796816519}]}
+            raw_history = json.dumps(history)
+            command(["/usr/bin/docker", "exec", container, "install", "-d", "-o", str(os.getuid()),
+                     "-g", str(os.getgid()), "-m", "0755", "/run/allscan-reimagined"])
+            command(["/usr/bin/docker", "exec", "-u", f"{os.getuid()}:{os.getgid()}", container,
+                     "python3", "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])",
+                     "/run/allscan-reimagined/talkers-641890.json", raw_history])
+            durable = Path(mounts[3]["source"]) / "talker-history/talkers-641890.json"
+            assert not durable.exists()
 
             def checks(sha256: str, installed: str = old_version) -> dict:
                 current = up.inspect(container)
@@ -212,9 +233,11 @@ def main() -> int:
             failed = run_job(up, f"20261124-130001-{suffix[-8:].zfill(8)}", checks(good_sha),
                              stage, payload, health=fail_new_health)
             assert failed["state"] == "failed" and failed["restoration"] == "succeeded", failed
+            assert failed["failureReason"] == "Updated ASR container failed health checks", failed
             assert up.inspect(container)["Image"] == old_image_id
             assert_host_state(migrated=False)
             assert up.installed_version(container) == old_version
+            assert durable.read_text() == raw_history
 
             # A bad checksum cannot stop or replace the running container.
             before = up.inspect(container)["Id"]
@@ -265,6 +288,7 @@ def main() -> int:
                                 checks(good_sha), stage, payload)
             assert completed["state"] == "complete"
             assert completed["currentVersion"] == new_version
+            assert durable.read_text() == raw_history
             assert up.installed_version(container) == new_version
             assert_host_state(migrated=True)
             assert up.healthy(container, new_version)

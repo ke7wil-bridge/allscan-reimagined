@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 import re
 import shutil
 import stat
@@ -69,6 +70,65 @@ def atomic(path: Path, data: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, bridge_gid: int, owner_gid: int = 0) -> None:
+    """Prepare shared service log mounts without changing any existing logs."""
+    log_root = root / "var/log"
+    for parent in (log_root, *log_root.parents):
+        if parent != root and root not in parent.parents:
+            break
+        st = parent.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+            raise InstallError("Unsafe DMR log directory parent")
+    for name in ("mmdvm", "dvswitch"):
+        path = log_root / name
+        try:
+            path.mkdir(mode=0o775)
+        except FileExistsError:
+            pass
+        else:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fchown(fd, owner_uid, bridge_gid)
+                os.fchmod(fd, 0o775)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        st = path.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid not in (owner_uid, bridge_uid)
+                or st.st_mode & 0o002):
+            raise InstallError("Unsafe existing DMR log directory")
+        mode = stat.S_IMODE(st.st_mode)
+        # The native YSF/P25/NXDN installer creates this exact root-owned
+        # default directory. Grant only the managed bridge group access,
+        # retaining root ownership and existing log metadata; sticky protects
+        # other owners' log entries against unlink/rename by that group.
+        if (st.st_uid, st.st_gid, mode) == (owner_uid, owner_gid, 0o755):
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                actual = os.fstat(fd)
+                if (actual.st_dev, actual.st_ino, actual.st_uid, actual.st_gid,
+                        stat.S_IMODE(actual.st_mode)) != (st.st_dev, st.st_ino, owner_uid, owner_gid, 0o755):
+                    raise InstallError("DMR log directory changed during preparation")
+                os.fchown(fd, owner_uid, bridge_gid)
+                os.fchmod(fd, 0o1775)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            st = path.lstat()
+            mode = stat.S_IMODE(st.st_mode)
+        if not ((st.st_uid == bridge_uid and mode & 0o700 == 0o700)
+                or (st.st_gid == bridge_gid and mode & 0o070 == 0o070)):
+            raise InstallError("Existing DMR log directory is not writable by asr-bridge")
+
+
+def managed_rpt_owner(owner: tuple[int, int], mode: int, asterisk_uid: int) -> tuple[int, int]:
+    """Root owns ASR provenance; retain the original Asterisk-readable group."""
+    uid, gid = owner
+    if uid not in (0, asterisk_uid) or mode & 0o022:
+        raise InstallError("Unsafe Asterisk configuration owner or writable mode")
+    return 0, gid
+
+
 def is_net(plan: dict) -> bool:
     return str(plan.get("role") or plan["settings"].get("bridge_role") or "standard") == "net"
 
@@ -124,7 +184,22 @@ def file_spec(plan: dict, stage: Path, password: str, creation_id: str,
     for path, content in renderer.unit_texts(plan, creation_id).items():
         outputs[path] = content.encode(), 0o644
     marker = lifecycle.ownership_payload(plan["settings"]["bridge_id"], creation_id)
-    outputs[f"{base}/.asr-bridge-owner.json"] = (json.dumps(marker, sort_keys=True).encode() + b"\n", 0o640)
+    # Mark the exact dedicated directories created by this installer. The
+    # markers are ordinary transaction outputs, so rollback covers them too.
+    marker_bytes = json.dumps(marker, sort_keys=True).encode() + b"\n"
+    directories = {Path(base)}
+    if is_net(plan):
+        # The control process creates transient membership state here.
+        # Register the directory, but do not claim mutable contents. A
+        # disconnect must remove the known state before lifecycle retirement.
+        directories.add(Path(base) / "tgif-run")
+    for logical in tuple(outputs):
+        path = Path(logical)
+        if Path(base) in path.parents:
+            directories.update(parent for parent in path.parents
+                               if parent == Path(base) or Path(base) in parent.parents)
+    for directory in sorted(directories):
+        outputs[str(directory / ".asr-bridge-owner.json")] = (marker_bytes, 0o640)
     return outputs
 
 
@@ -159,7 +234,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             "managedNetControl": True, "fixedBridgeRecovery": False,
             "managedTargetFile": plan["resources"]["netTarget"],
             "tgifStaticTokenPath": plan["resources"]["staticToken"],
-            "allowTune": True, "approvedDestinations": [str(s["talkgroup"])],
+            "allowTune": True, "approvedDestinations": [],
         })
         entry.pop("fixedDestination", None)
     bridges = config.setdefault("bridges", [])
@@ -179,7 +254,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
         bridges[matches[0]] = entry
     else:
         bridges.append(entry)
-    if net and "netBridgeMode" not in config:
+    if net and (not prior_net_ids or "netBridgeMode" not in config):
         config["netBridgeMode"] = "dmr"
     outputs[planner.CONFIG] = json.dumps(config, indent=2, sort_keys=True).encode() + b"\n", config_path.stat().st_mode & 0o777
     rpt_path = rooted(root, planner.RPT)
@@ -275,7 +350,74 @@ def stop_services(plan: dict) -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def ownership_manifest(plan: dict, creation_id: str) -> dict:
+def quiesce_new_services(plan: dict, runner=None) -> None:
+    """Stop newly created units while their definitions and runtime ownership exist."""
+    runner = runner or subprocess.run
+    for service in reversed(plan["services"]):
+        runner(["systemctl", "disable", "--now", service], check=True,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        state = runner(["systemctl", "show", "-p", "ActiveState", "--value", service],
+                       check=True, capture_output=True, text=True).stdout.strip()
+        if state not in {"inactive", "failed"}:
+            raise InstallError("New DMR unit did not stop; rollback requires administrator review")
+        if state == "failed":
+            runner(["systemctl", "reset-failed", service], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def owned_rpt_block(path: Path, identity: str, creation_id: str, *, inactive_net: bool):
+    if inactive_net:
+        # This backend does not own the shared doorway. Inspect only to
+        # reject a contradictory marker; never claim or change its owner.
+        if lifecycle.marked_block(path, identity, creation_id, require_root=False) is not None:
+            raise InstallError("Inactive DMR must not own the selected Asterisk doorway")
+        return None
+    found = lifecycle.marked_block(path, identity, creation_id)
+    if found is None:
+        raise InstallError("direct DMR Asterisk ownership block is missing")
+    return found
+
+
+def dedicated_ownership(plan: dict, outputs: dict[str, tuple[bytes, int]]) -> list[dict]:
+    """Bind every generated dedicated file and directory to this transaction."""
+    root = Path(plan["resources"]["root"])
+    entries = []
+    for logical, (data, _mode) in sorted(outputs.items()):
+        path = Path(logical)
+        if root not in path.parents:
+            continue
+        if path.name == ".asr-bridge-owner.json":
+            entries.append({"path": str(path.parent), "kind": "directory",
+                            "marker": str(path)})
+        else:
+            entries.append({"path": logical, "kind": "file",
+                            "sha256": hashlib.sha256(data).hexdigest()})
+    return entries
+
+
+def validate_owned_edit(root: Path, manifest: dict, plan: dict, outputs: dict) -> bool:
+    """Require the old registered files to be intact before refreshing hashes."""
+    previous = manifest["ownedPaths"]
+    if not any(entry["kind"] == "file" for entry in previous):
+        return False  # legacy directory-only records require separate reconciliation
+    generated = dedicated_ownership(plan, outputs)
+    def inventory(entries):
+        return {(entry["path"], entry["kind"]) for entry in entries}
+    if inventory(previous) != inventory(generated):
+        raise InstallError("DMR edit would change registered resource inventory; reinstall required")
+    for entry in previous:
+        target = rooted(root, entry["path"])
+        if entry["kind"] == "file":
+            if not lifecycle.exact_file_is_owned(target, entry["sha256"]):
+                raise InstallError("DMR owned file changed outside the installer; reconcile before editing")
+        elif (target.is_symlink() or not target.is_dir()
+              or lifecycle.read_json_regular(rooted(root, entry["marker"]), root_only=root == Path("/"))
+              != lifecycle.ownership_payload(manifest["bridgeId"], manifest["creationId"])):
+            raise InstallError("DMR directory ownership changed; reconcile before editing")
+    return True
+
+
+def ownership_manifest(plan: dict, creation_id: str, outputs: dict[str, tuple[bytes, int]], *, inactive_net: bool = False) -> dict:
     identity, root = plan["settings"]["bridge_id"], Path(plan["resources"]["root"])
     units = []
     marker = f"# ASR-BRIDGE-OWNER: {identity} {creation_id}"
@@ -283,9 +425,9 @@ def ownership_manifest(plan: dict, creation_id: str) -> dict:
         path = Path("/etc/systemd/system") / name
         units.append({"name": name, "unitFile": str(path), "sha256": lifecycle.sha256_path(path),
                       "ownerMarker": marker})
-    found = lifecycle.marked_block(Path(planner.RPT), identity, creation_id)
-    if found is None and not is_net(plan):
-        raise InstallError("direct DMR Asterisk ownership block is missing")
+    if inactive_net and not is_net(plan):
+        raise InstallError("Inactive doorway reservation requires a Net bridge")
+    found = owned_rpt_block(Path(planner.RPT), identity, creation_id, inactive_net=inactive_net)
     owned = found[1] if found is not None else []
     admin_root = Path("/run/asr-standalone-admin") / identity
     return {
@@ -297,8 +439,7 @@ def ownership_manifest(plan: dict, creation_id: str) -> dict:
                              "sha256": hashlib.sha256("".join(owned).encode()).hexdigest()}]
                            if found is not None else []),
         "units": units,
-        "ownedPaths": [{"path": str(root), "kind": "directory", "sha256": "",
-                        "marker": str(root / ".asr-bridge-owner.json")}],
+        "ownedPaths": dedicated_ownership(plan, outputs),
         "runtimePaths": [{"path": str(admin_root / "capabilities.json"),
                           "marker": str(admin_root / ".asr-bridge-owner.json")}],
         "credentialEntries": [{"path": SECRETS, "rootKey": "bridges", "key": identity,
@@ -309,9 +450,24 @@ def ownership_manifest(plan: dict, creation_id: str) -> dict:
     }
 
 
+def reinstall_tombstone(path: Path, identity: str, *, root_only: bool = True) -> bytes | None:
+    """Validate the exact completed-deletion record before explicit reinstall."""
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = lifecycle.read_json_regular(path, root_only=root_only)
+    if (not isinstance(data, dict)
+            or set(data) != {"schema", "bridgeId", "creationId", "manifestDigest", "deletedAt"}
+            or data["schema"] != 1 or data["bridgeId"] != identity
+            or not isinstance(data["deletedAt"], int)
+            or not lifecycle.CREATION_RE.fullmatch(str(data["creationId"]))
+            or not lifecycle.SHA_RE.fullmatch(str(data["manifestDigest"]))):
+        raise InstallError("Invalid DMR reinstall tombstone; administrator reconciliation required")
+    return path.read_bytes()
+
+
 def install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
             manage_services: bool = False, fail_after: int | None = None,
-            static_token: str = "") -> dict:
+            static_token: str = "", durable: bool = False) -> dict:
     if manage_services and root != Path("/"):
         raise InstallError("service management is valid only on the real host")
     plan = planner.plan(root, settings)
@@ -322,6 +478,12 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
     record_path = rooted(root, record_logical)
     old_record = json.loads(record_path.read_text()) if record_path.is_file() else None
     new_lifecycle = False
+    refresh_lifecycle = False
+    manifest = None
+    intent = None
+    retired_tombstone = None
+    tombstone_logical = str(lifecycle.TOMBSTONE_ROOT / f"{settings.bridge_id}.json")
+    tombstone_path = rooted(root, tombstone_logical)
     creation_id = "0" * 32
     if manage_services:
         manifest_path = lifecycle.MANIFEST_ROOT / f"{settings.bridge_id}.json"
@@ -329,19 +491,36 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             manifest = lifecycle.validate_manifest(lifecycle.read_json_regular(manifest_path, root_only=True))
             if manifest["bridgeId"] != settings.bridge_id or manifest["mode"] != "dmr":
                 raise InstallError("direct DMR lifecycle ownership does not match its installation record")
+            if old_record.get("creationId") != manifest["creationId"]:
+                raise InstallError("DMR installation record creation identity differs from ownership")
+            pending = lifecycle.PENDING_ROOT / f"{settings.bridge_id}.json"
+            if pending.exists() or pending.is_symlink():
+                raise InstallError("Pending DMR deletion must be reconciled before editing")
             creation_id = manifest["creationId"]
         else:
+            pending = lifecycle.PENDING_ROOT / f"{settings.bridge_id}.json"
+            if pending.exists() or pending.is_symlink():
+                raise InstallError("Complete pending DMR deletion before reinstall")
+            retired_tombstone = reinstall_tombstone(tombstone_path, settings.bridge_id)
             intent = lifecycle.preflight_creation({
                 "bridgeId": settings.bridge_id, "mode": "dmr", "role": plan.get("role", "standard"),
                 "mainNode": str(plan["mainNode"]), "bridgeNode": str(plan["bridgeNode"]),
                 "units": plan["services"],
                 "runtimePaths": [f"/run/asr-standalone-admin/{settings.bridge_id}/capabilities.json"],
                 "firewallFiles": [], "credentialEntry": True,
-            })
+            }, persist=not durable)
             creation_id = intent["creationId"]
             new_lifecycle = True
     outputs = file_spec(plan, stage, password, creation_id, static_token)
+    if old_record:
+        # Legacy records have only a root marker; an edit must not adopt
+        # previously unregistered subdirectories. Upgrade ownership separately.
+        recorded = set(old_record.get("ownedFiles", []))
+        outputs = {path: value for path, value in outputs.items()
+                   if not path.endswith("/.asr-bridge-owner.json") or path in recorded}
     integration_files(root, plan, outputs, password, creation_id)
+    if manage_services and old_record:
+        refresh_lifecycle = validate_owned_edit(root, manifest, plan, outputs)
     allowed = set(old_record.get("ownedFiles", [])) if isinstance(old_record, dict) else set()
     shared = {planner.CONFIG, planner.RPT, planner.MODULES, SECRETS, record_logical}
     for logical in (*outputs, record_logical):
@@ -351,26 +530,114 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
         if target.exists() and (not target.is_file() or target.is_symlink() or target.stat().st_nlink != 1):
             raise InstallError(f"unsafe managed file: {logical}")
     paths = list(outputs) + [record_logical]
+    if retired_tombstone is not None:
+        paths.append(tombstone_logical)
+    if refresh_lifecycle:
+        paths.append(str(manifest_path))
     before = {logical: (rooted(root, logical).read_bytes(), stat.S_IMODE(rooted(root, logical).stat().st_mode))
               if rooted(root, logical).is_file() else None for logical in paths}
     owners = {logical: (rooted(root, logical).stat().st_uid, rooted(root, logical).stat().st_gid)
               if rooted(root, logical).is_file() else None for logical in paths}
+    rpt_owner = None
+    if manage_services and planner.RPT in outputs:
+        rpt_owner = managed_rpt_owner(owners[planner.RPT], outputs[planner.RPT][1],
+                                      pwd.getpwnam("asterisk").pw_uid)
     backup = rooted(root, f"/var/lib/allscan-reimagined/bridge-setup/backups/{time.time_ns()}-{settings.bridge_id}")
     backup.mkdir(parents=True, mode=0o700)
-    atomic(backup / "manifest.json", (json.dumps({k: {"existed": v is not None,
-           "sha256": hashlib.sha256(v[0]).hexdigest() if v else None} for k, v in before.items()},
-           indent=2, sort_keys=True) + "\n").encode(), 0o600)
+    # Persist the actual pre-images before making any changes. A checksum-only
+    # manifest cannot support recovery if this installer process is interrupted.
+    backup_manifest = {}
+    for index, (logical, original) in enumerate(before.items()):
+        entry = {"existed": original is not None,
+                 "sha256": hashlib.sha256(original[0]).hexdigest() if original is not None else None}
+        if original is not None:
+            slot = f"{index:04d}.bak"
+            atomic(backup / slot, original[0], 0o600)
+            entry.update({"backup": slot, "mode": original[1],
+                          "uid": owners[logical][0], "gid": owners[logical][1]})
+        backup_manifest[logical] = entry
+    atomic(backup / "manifest.json",
+           (json.dumps(backup_manifest, indent=2, sort_keys=True) + "\n").encode(), 0o600)
+    for directory in (backup, backup.parent):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    # Track only absent directories inside this bridge's dedicated root.
+    # Do not recursively delete anything, or remove any shared parent.
+    dedicated = rooted(root, plan["resources"]["root"])
+    absent_directories = set()
+    for logical in outputs:
+        parent = rooted(root, logical).parent
+        while parent == dedicated or dedicated in parent.parents:
+            if not parent.exists() and not parent.is_symlink():
+                absent_directories.add(parent)
+            parent = parent.parent
+    net_inactive = is_net(plan) and str(json.loads(outputs[planner.CONFIG][0]).get("netBridgeMode") or "").lower() != "dmr"
+    record = {"schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
+              "role": plan.get("role", "standard"),
+              "bridgeId": settings.bridge_id, "bridgeNode": plan["bridgeNode"],
+              "dmrNetworkId": plan["dmrNetworkId"], "ports": plan["ports"],
+              "services": plan["services"], "credentialRef": f"{plan['resources']['root']}/secrets/master-password",
+              "creationId": creation_id, "lifecycleOwned": manage_services,
+              "ownedFiles": sorted(path for path in outputs if path not in shared),
+              "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False,
+              "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time())}
+    record_bytes=(json.dumps(record,indent=2,sort_keys=True)+"\n").encode()
+    if manage_services:
+        prepare_shared_log_dirs(root, owner_uid=0,
+                                bridge_uid=pwd.getpwnam("asr-bridge").pw_uid,
+                                bridge_gid=grp.getgrnam("asr-bridge").gr_gid)
+    journal = None
+    intent_logical = str(lifecycle.CREATION_INTENT_ROOT / f"{settings.bridge_id}.json")
+    ownership_logical = str(lifecycle.MANIFEST_ROOT / f"{settings.bridge_id}.json")
+    intent_bytes = None
+    if durable:
+        module = load("native_dmr_journal", "asr-native-install-journal.py")
+        expected = {}
+        for logical,(data,mode) in {**outputs,record_logical:(record_bytes,0o600)}.items():
+            uid,gid = owners[logical] or (os.geteuid(),os.getegid())
+            if root == Path("/") and logical.startswith(plan["resources"]["root"] + "/"):
+                uid,gid=0,grp.getgrnam("asr-bridge").gr_gid
+            if logical == planner.RPT and rpt_owner is not None:
+                uid,gid=rpt_owner
+            expected[logical]=(data,mode,uid,gid)
+        if new_lifecycle:
+            # These directories are root-private lifecycle infrastructure,
+            # not bridge-owned runtime paths; ensure their required mode.
+            lifecycle.ensure_safe_state_root(lifecycle.MANIFEST_ROOT,create=True)
+            intent_bytes=(json.dumps({k:v for k,v in intent.items() if k!="ok"},indent=2,sort_keys=True)+"\n").encode()
+            expected[intent_logical]=(intent_bytes,0o600,0,0)
+            expected[ownership_logical]=None
+            if retired_tombstone is not None:
+                expected[tombstone_logical]=None
+        if refresh_lifecycle:
+            expected[ownership_logical]=(before[ownership_logical][0],0o600,0,0)
+        journal=module.Journal.prepare(root,"dmr",settings.bridge_id,expected,
+            plan["services"] if manage_services else (),systemd=module.Systemd() if manage_services else None,
+            net=manage_services and is_net(plan))
     changed = 0
     asterisk_changed = False
+    services_attempted = False
     try:
+        if journal and intent_bytes is not None:
+            journal.write(intent_logical,intent_bytes)
         for logical, (data, mode) in outputs.items():
-            if before[logical] == (data, mode):
-                continue
-            atomic(rooted(root, logical), data, mode); changed += 1
+            if journal:
+                if not journal.write(logical,data):
+                    continue
+            else:
+                if before[logical] == (data, mode):
+                    continue
+                atomic(rooted(root, logical), data, mode)
+            changed += 1
             asterisk_changed |= logical in {planner.RPT, planner.MODULES}
             if fail_after is not None and changed >= fail_after:
                 raise InstallError("injected apply failure")
-        if root == Path("/"):
+        if root == Path("/") and not journal:
+            if rpt_owner is not None:
+                os.chown(rooted(root, planner.RPT), *rpt_owner)
             group = grp.getgrnam("asr-bridge").gr_gid
             for logical in outputs:
                 if logical.startswith(plan["resources"]["root"] + "/"):
@@ -378,33 +645,86 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
         net_inactive = is_net(plan) and str(json.loads(rooted(root, planner.CONFIG).read_text()).get(
             "netBridgeMode") or "").lower() != "dmr"
         if manage_services:
+            if journal:
+                journal.touch(plan["services"],radio=asterisk_changed and not net_inactive,reload=True)
+            services_attempted = True
             if net_inactive:
                 stop_services(plan)
             else:
                 apply_services(plan, asterisk_changed)
         if new_lifecycle:
-            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id))
-        record = {"schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
-                  "role": plan.get("role", "standard"),
-                  "bridgeId": settings.bridge_id, "bridgeNode": plan["bridgeNode"],
-                  "dmrNetworkId": plan["dmrNetworkId"], "ports": plan["ports"],
-                  "services": plan["services"], "credentialRef": f"{plan['resources']['root']}/secrets/master-password",
-                  "creationId": creation_id, "lifecycleOwned": manage_services,
-                  "ownedFiles": sorted(path for path in outputs if path not in shared),
-                  "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False,
-                  "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time())}
-        atomic(record_path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode(), 0o600)
+            if retired_tombstone is not None:
+                if reinstall_tombstone(tombstone_path, settings.bridge_id) != retired_tombstone:
+                    raise InstallError("DMR reinstall tombstone changed during apply")
+                if journal:
+                    journal.remove(tombstone_logical)
+                else:
+                    tombstone_path.unlink()
+            def journal_ownership(destination,manifest,intent_path):
+                data=(json.dumps(manifest,indent=2,sort_keys=True)+"\n").encode()
+                journal.update_expected(str(destination),(data,0o600,0,0))
+                journal.write(str(destination),data)
+                journal.update_expected(str(intent_path),None)
+                journal.remove(str(intent_path))
+            lifecycle.register_created_manifest(ownership_manifest(plan, creation_id, outputs, inactive_net=net_inactive),
+                inactive_net_dmr=net_inactive,commit_writer=journal_ownership if journal else None)
+        if refresh_lifecycle:
+            refreshed = ownership_manifest(plan, creation_id, outputs, inactive_net=net_inactive)
+            refreshed["createdAt"] = manifest["createdAt"]
+            lifecycle.validate_manifest(refreshed)
+            lifecycle.verify_created_resources(refreshed, inactive_net_dmr=net_inactive)
+            data = (json.dumps(refreshed, indent=2, sort_keys=True) + "\n").encode()
+            if journal:
+                journal.update_expected(ownership_logical,(data,0o600,0,0))
+                journal.write(ownership_logical,data)
+            else:
+                atomic(manifest_path,data,0o600)
+        if journal:
+            journal.write(record_logical,record_bytes)
+            journal.commit()
+        else:
+            atomic(record_path,record_bytes,0o600)
         return {"ok": True, "digest": plan["digest"], "bridgeId": settings.bridge_id,
                 "bridgeNode": plan["bridgeNode"], "dmrNetworkId": str(plan["dmrNetworkId"]),
                 "services": plan["services"], "changedFiles": changed, "backup": str(backup),
                 "provisioningVerified": manage_services and not net_inactive, "liveAudioVerified": False}
     except Exception:
+        if journal:
+            journal.recover()
+            raise
+        # The unit definitions must still exist when stopping workers. Removing
+        # them first leaves systemd unable to reliably retire RuntimeDirectory
+        # resources, causing the next creation preflight to reject stale state.
+        if manage_services and not old_record and services_attempted:
+            quiesce_new_services(plan)
         for logical in reversed(paths):
             target, original = rooted(root, logical), before[logical]
             if original is None:
                 target.unlink(missing_ok=True)
             else:
                 atomic(target, original[0], original[1]); os.chown(target, *owners[logical])
+        # Verify the byte and metadata pre-images rather than silently
+        # treating an incomplete rollback as success.
+        for logical, original in before.items():
+            target = rooted(root, logical)
+            if original is None:
+                if target.exists() or target.is_symlink():
+                    raise InstallError("DMR rollback left an unexpected managed file")
+            else:
+                info = target.stat()
+                if (target.read_bytes() != original[0]
+                        or stat.S_IMODE(info.st_mode) != original[1]
+                        or (info.st_uid, info.st_gid) != owners[logical]):
+                    raise InstallError("DMR rollback verification failed")
+        for directory in sorted(absent_directories, key=lambda path: len(path.parts), reverse=True):
+            try:
+                directory.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                # Preserve unexpected contents. A subsequent setup preflight
+                # must refuse adoption rather than deleting an unknown file.
+                pass
         if manage_services:
             subprocess.run(["systemctl", "daemon-reload"], check=False)
             if old_record:
@@ -417,10 +737,15 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                     subprocess.run(["systemctl", "restart", service], check=False,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
-                for service in reversed(plan["services"]):
-                    subprocess.run(["systemctl", "disable", "--now", service], check=False,
+                if asterisk_changed:
+                    subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if new_lifecycle:
+            if manifest_path.exists() and not manifest_path.is_symlink():
+                registered = lifecycle.read_json_regular(manifest_path, root_only=True)
+                if (registered.get("bridgeId") == settings.bridge_id
+                        and registered.get("creationId") == creation_id):
+                    manifest_path.unlink()
             intent_path = lifecycle.CREATION_INTENT_ROOT / f"{settings.bridge_id}.json"
             try:
                 intent = lifecycle.read_json_regular(intent_path, root_only=True)

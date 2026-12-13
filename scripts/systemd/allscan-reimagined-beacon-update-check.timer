@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily ASR Beacon artifact update discovery
+
+[Timer]
+OnCalendar=*-*-* 03:35:00
+Persistent=false
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
