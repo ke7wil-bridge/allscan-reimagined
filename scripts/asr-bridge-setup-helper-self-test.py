@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 
@@ -23,6 +25,45 @@ def load(name: str, filename: str):
 def main() -> None:
     core = load("setup_core_test", "asr-bridge-setup-core.py")
     helper = load("setup_helper_test", "asr-bridge-setup-helper.py")
+    # Native setup/recovery locks must not follow a symlink or a hardlink,
+    # and cannot be group/world writable.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp); lock=root/"setup.lock"
+        with helper.setup_lock(lock,expected_uid=os.getuid()):
+            assert lock.stat().st_mode & 0o777 == 0o600
+        alternate=root/"alternate"
+        os.link(lock,alternate)
+        for candidate in (lock,):
+            try:
+                with helper.setup_lock(candidate,expected_uid=os.getuid()):
+                    raise AssertionError("Hardlinked lock accepted")
+            except helper.HelperError:
+                pass
+        alternate.unlink()
+        lock.chmod(0o666)
+        try:
+            with helper.setup_lock(lock,expected_uid=os.getuid()):
+                raise AssertionError("Writable lock accepted")
+        except helper.HelperError:
+            pass
+        lock.chmod(0o600)
+        alternate.symlink_to(lock)
+        try:
+            with helper.setup_lock(alternate,expected_uid=os.getuid()):
+                raise AssertionError("Symlink lock accepted")
+        except OSError:
+            pass
+        with helper.setup_lock(lock,expected_uid=os.getuid()):
+            pass
+    # The host adapter profile is sufficient to reject native recovery even
+    # when a privileged direct invocation does not inherit the broker env.
+    with patch.dict(os.environ,{},clear=True),patch.object(Path,"exists",return_value=False):
+        assert not helper.container_recovery_context()
+        with patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":"fixture"}):
+            assert helper.container_recovery_context()
+    for marker in ("/etc/allscan-reimagined/container-provisioning.json","/.dockerenv","/run/.containerenv"):
+        with patch.dict(os.environ,{},clear=True),patch.object(Path,"exists",lambda path:str(path)==marker):
+            assert helper.container_recovery_context()
     facts = core.HostFacts("asl3", "/etc/asterisk", "/etc/asterisk/rpt.conf",
                            (641890, 1001), True, False, False, "test")
     plan = core.make_plan(
@@ -118,7 +159,7 @@ def main() -> None:
     net_request = {
         "callsign": "KE7WIL", "digitalId": 3224939, "mainNode": 641890,
         "modes": {
-            "dmr": {"destination": 86753, "authMode": "legacy", "tgifPassword": ""},
+            "dmr": {"hotspotEssid": 2, "authMode": "legacy", "tgifPassword": ""},
             "ysf": {"destination": 64189, "name": "US-KE7WIL-YSF", "host": "127.0.0.1", "port": 42000},
             "p25": {"destination": 64189, "host": "127.0.0.1", "port": 41000},
             "nxdn": {"destination": 6749, "identity": 15846, "host": "127.0.0.1", "port": 41400},
@@ -128,7 +169,13 @@ def main() -> None:
     net_modes = helper.net_bridge_mode_payloads(net_request)
     assert set(net_modes) == {"dmr", "ysf", "p25", "nxdn", "m17"}
     assert all(value.get("bridgeNode") == "1999" for value in net_modes.values())
-    assert net_modes["dmr"]["destination"] == "86753"
+    assert net_modes["dmr"]["destination"] == "0"
+    idle_settings = helper.direct_dmr_settings(dmr, net_modes["dmr"])
+    assert dmr.validate(idle_settings).talkgroup == 0
+    legacy = {**net_request, "modes": {"dmr": {**net_request["modes"]["dmr"], "destination": 86753}}}
+    assert helper.net_bridge_mode_payloads(legacy)["dmr"]["destination"] == "0"
+
+    assert net_modes["dmr"]["hotspotEssid"] == "2"
     assert net_modes["nxdn"]["destination"] == "6749"
     assert net_modes["nxdn"]["identity"] == "15846"
     dmr_ysf_request = {**net_request, "modes": {
@@ -147,6 +194,47 @@ def main() -> None:
         raise AssertionError("unrestricted Net Bridge command field accepted")
     except helper.HelperError:
         pass
+    for invalid_essid in (None, 0, 100, "bogus"):
+        invalid_request = {**net_request, "modes": {**net_request["modes"], "dmr": {
+            **net_request["modes"]["dmr"], "hotspotEssid": invalid_essid,
+        }}}
+        try:
+            helper.net_bridge_mode_payloads(invalid_request)
+            raise AssertionError("invalid Net DMR hotspot ESSID accepted")
+        except (helper.HelperError, ValueError):
+            pass
+    active_config = {"netBridgeMode":"p25", "bridges":[{"id":"p25_net","mode":"p25","cardType":"p25_net","node":"1999"}]}
+    assert helper.net_active_selection(active_config, ["dmr"]) == ("p25", True)
+    assert helper.net_active_selection(active_config, ["p25"]) == ("p25", False)
+    assert helper.net_active_selection(active_config, ["dmr","p25"]) == ("p25", False)
+    assert helper.net_active_selection({"netBridgeMode":"p25","bridges":[]}, ["dmr"]) == ("dmr", False)
+    assert helper.net_active_selection({}, ["p25"]) == ("p25", False)
+    # A one-mode add to a configured P25 Net must not call the mode
+    # controller or reconnect an existing manually disconnected transport.
+    with tempfile.TemporaryDirectory() as tmp:
+        config_path = Path(tmp) / "config.json"
+        config_path.write_text(json.dumps(active_config))
+        digest = "a" * 64
+        dmr_plan = type("Planner", (), {"plan": staticmethod(lambda *_: {"digest":digest})})()
+        preview = {"digest":digest,"activeMode":"p25","preservedActiveMode":True}
+        result = {"ok":True,"backup":"/fixture/backup","services":["fixture-dmr.service"]}
+        with patch.object(helper,"net_bridge_plan",return_value=preview), \
+             patch.object(helper,"net_bridge_mode_payloads",return_value={"dmr":{}}), \
+             patch.object(helper,"require_root"), patch.object(helper,"load_module",return_value=dmr_plan), \
+             patch.object(helper,"direct_dmr_settings",return_value={}), \
+             patch.object(helper,"direct_dmr_command",return_value=result), \
+             patch.object(helper,"provisioning_config_path",return_value=config_path), \
+             patch.object(helper,"append_audit"), \
+             patch.object(helper.subprocess,"run",return_value=helper.subprocess.CompletedProcess([],0,"ActiveState=inactive\nUnitFileState=disabled\n","")) as runner:
+            installed = helper.net_bridge_command({"planDigest":digest},True)
+            assert installed["activeMode"] == "p25" and installed["inactiveProvisioningVerified"]
+            assert runner.call_count == 1 and runner.call_args.args[0][:2] == ["systemctl","show"]
+            runner.return_value = helper.subprocess.CompletedProcess([],0,"ActiveState=active\nUnitFileState=enabled\n","")
+            try:
+                helper.net_bridge_command({"planDigest":digest},True)
+                raise AssertionError("Unsafe inactive Net service was credited")
+            except helper.HelperError:
+                pass
     sync_calls = []
     def sync_runner(argv, **kwargs):
         sync_calls.append((argv, kwargs))
@@ -226,6 +314,8 @@ def main() -> None:
         original_map = helper.provisioning_config_path
         original_require_root = helper.require_root
         original_audit = helper.append_audit
+        original_context = helper.container_recovery_context
+        helper.container_recovery_context = lambda: True
         helper.provisioning_config_path = lambda logical: root / str(logical).lstrip("/")
         helper.require_root = lambda: None
         helper.append_audit = lambda event: None
@@ -269,6 +359,142 @@ def main() -> None:
             helper.provisioning_config_path = original_map
             helper.require_root = original_require_root
             helper.append_audit = original_audit
+            helper.container_recovery_context = original_context
+
+    # Exercise the actual ownership-bound native rotation with synthetic
+    # credentials, including refusal of a changed file and journal recovery.
+    with tempfile.TemporaryDirectory() as tmp:
+        import hashlib
+        root = Path(tmp)
+        lifecycle = load("rotation_fixture_lifecycle", "asr-bridge-lifecycle.py")
+        identity = "dmr_tgif_net"
+        creation = "3"*32
+        logical_root = Path("/opt/allscan-reimagined-bridges") / identity
+        logical_secret = logical_root / "secrets/tgif-static-token"
+        local = lambda p: root / str(p).lstrip("/")
+        for logical_dir in (logical_root, logical_root / "secrets", logical_root / "tgif-run"):
+            directory = local(logical_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            directory.chmod(0o755)
+            marker = directory / ".asr-bridge-owner.json"
+            marker.write_text(json.dumps(lifecycle.ownership_payload(identity,creation)))
+            marker.chmod(0o640)
+        token_path = local(logical_secret)
+        token_path.write_bytes(b"fixture-previous-token")
+        token_path.chmod(0o600)
+        manifest = {"schema":1,"ownership":"asr","createdBy":lifecycle.CREATED_BY,
+            "creationId":creation,"bridgeId":identity,"mode":"dmr","role":"net",
+            "mainNode":"55552","bridgeNode":"1999","createdAt":1786500000,
+            "asteriskBlocks":[],"units":[],"runtimePaths":[],"credentialEntries":[],
+            "firewallFiles":[],"listeners":[],"topics":[],
+            "ownedPaths":[
+                *[{"path":str(d),"kind":"directory","marker":str(d/".asr-bridge-owner.json")}
+                    for d in (logical_root,logical_root/"secrets",logical_root/"tgif-run")],
+                {"path":str(logical_secret),"kind":"file",
+                 "sha256":hashlib.sha256(token_path.read_bytes()).hexdigest()}]}
+        ownership = local(lifecycle.MANIFEST_ROOT / (identity+".json"))
+        ownership.parent.mkdir(parents=True)
+        ownership.write_text(json.dumps(manifest))
+        ownership.chmod(0o600)
+        record = local(lifecycle.STATE_ROOT / "bridge-setup/installations" / (identity+".json"))
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"creationId":creation,"bridgeId":identity,"role":"net",
+                                      "lifecycleOwned":True,"ownedFiles":[str(logical_secret)]}))
+        record.chmod(0o600)
+        for directory in (root/"var",root/"var/lib",root/"var/lib/allscan-reimagined",record.parent.parent):
+            directory.chmod(0o755)
+        confirmation=local(logical_root/"tgif-run/static-membership.json")
+        confirmation_bytes=json.dumps({"schema":1,"device":123456704,"slot":2,"talkgroup":67498,"confirmedEpoch":1786500000}).encode()
+        confirmation.write_bytes(confirmation_bytes)
+        confirmation.chmod(0o600)
+        replacement = [(logical_secret,"fixture-replacement-token",0o600)]
+        assert helper.rotate_registered_dmr_secrets(root,identity,replacement)
+        assert token_path.read_text()=="fixture-replacement-token" and not confirmation.exists()
+        updated = json.loads(ownership.read_text())
+        assert updated["ownedPaths"][-1]["sha256"]==hashlib.sha256(token_path.read_bytes()).hexdigest()
+        saved = ownership.read_bytes()
+        token_path.write_text("outside-edit")
+        try:
+            helper.rotate_registered_dmr_secrets(root,identity,replacement)
+            raise AssertionError("tampered credential was adopted")
+        except helper.HelperError:
+            assert ownership.read_bytes()==saved and token_path.read_text()=="outside-edit"
+        token_path.write_text("fixture-replacement-token")
+        # A real journal failure after the first write restores both files.
+        original_load=helper.load_module
+        injected = load("rotation_fixture_journal","asr-native-install-journal.py")
+        original_write=injected.Journal.write
+        def fail_second(self,logical,data):
+            result=original_write(self,logical,data)
+            if logical=="/"+str(ownership.relative_to(root)):
+                raise RuntimeError("fixture failure")
+            return result
+        confirmation.write_bytes(confirmation_bytes)
+        confirmation.chmod(0o600)
+        with patch.object(helper,"load_module",side_effect=lambda n,p: injected if str(p).endswith("asr-native-install-journal.py") else original_load(n,p)),patch.object(injected.Journal,"write",fail_second):
+            try:
+                helper.rotate_registered_dmr_secrets(root,identity,[(logical_secret,"fixture-third-token",0o600)])
+                raise AssertionError("failed rotation accepted")
+            except RuntimeError:
+                pass
+        assert token_path.read_text()=="fixture-replacement-token" and ownership.read_bytes()==saved
+        assert confirmation.read_bytes()==confirmation_bytes
+        assert not injected.pending(root)
+        # Explicit clear keeps only an empty registered private placeholder,
+        # and a later replacement remains possible without adopting anything.
+        assert helper.rotate_registered_dmr_secrets(root,identity,[(logical_secret,"",0o600)])
+        assert token_path.read_bytes()==b"" and token_path.stat().st_mode & 0o777 == 0o600
+        assert json.loads(ownership.read_text())["ownedPaths"][-1]["sha256"]==hashlib.sha256(b"").hexdigest()
+        assert helper.rotate_registered_dmr_secrets(root,identity,replacement)
+        assert token_path.read_text()=="fixture-replacement-token"
+        # Exercise combined hotspot and token update without real service
+        # actions. A failed service restart restores both credentials,
+        # their ownership checksums, and the previous service state.
+        logical_password=logical_root/"secrets/master-password"
+        password_path=local(logical_password)
+        password_path.write_bytes(b"fixture-old-hotspot")
+        password_path.chmod(0o640)
+        manifest=json.loads(ownership.read_text())
+        manifest["ownedPaths"].append({"path":str(logical_password),"kind":"file",
+            "sha256":hashlib.sha256(password_path.read_bytes()).hexdigest()})
+        ownership.write_text(json.dumps(manifest))
+        registration=json.loads(record.read_text())
+        registration["ownedFiles"].append(str(logical_password))
+        record.write_text(json.dumps(registration))
+        unit=f"asr-dmr-mmdvm-{identity}.service"
+        class FakeServices:
+            def __init__(self):
+                self.values={unit:["loaded","active","enabled"],
+                             "asterisk.service":["loaded","active","enabled"]}
+                self.calls=[]
+            def state(self,name,**kwargs):
+                return list(self.values[name])
+            def call(self,verb,name=None):
+                self.calls.append((verb,name))
+                if verb=="start": self.values[name][1]="active"
+                elif verb=="stop": self.values[name][1]="inactive"
+                elif verb!="daemon-reload": raise AssertionError(verb)
+        services=FakeServices()
+        saved=ownership.read_bytes()
+        both=[(logical_password,"fixture-new-hotspot",0o640),
+              (logical_secret,"fixture-new-token",0o600)]
+        def fail_restart(name):
+            assert name==unit
+            services.values[name][1]="inactive"
+            raise RuntimeError("fixture restart failure")
+        try:
+            helper.rotate_registered_dmr_secrets(root,identity,both,systemd=services,restart=fail_restart)
+            raise AssertionError("failed restart accepted")
+        except RuntimeError as exc:
+            assert str(exc)=="fixture restart failure"
+        assert password_path.read_bytes()==b"fixture-old-hotspot"
+        assert token_path.read_bytes()==b"fixture-replacement-token"
+        assert ownership.read_bytes()==saved and services.values[unit][1]=="active"
+        assert all(name!="asterisk.service" for _,name in services.calls)
+        assert helper.rotate_registered_dmr_secrets(root,identity,both,systemd=services,restart=lambda name: None)
+        assert password_path.read_bytes()==b"fixture-new-hotspot"
+        assert token_path.read_bytes()==b"fixture-new-token"
+    print("Registered DMR Net credential rotation, clear/replacement, tamper refusal, restart and rollback: PASS")
 
     with tempfile.TemporaryDirectory() as tmp:
         audit = Path(tmp) / "log" / "audit.jsonl"

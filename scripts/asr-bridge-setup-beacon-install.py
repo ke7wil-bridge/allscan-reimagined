@@ -123,6 +123,11 @@ def atomic(path: Path, data: bytes, mode: int, owner: tuple[int, int] | None = N
             f.flush()
             os.fsync(f.fileno())
         os.replace(name, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         Path(name).unlink(missing_ok=True)
 
@@ -158,7 +163,7 @@ def verify(plan: dict[str, Any]) -> None:
     raise InstallError("Beacon room and AllStar transport were not both verified")
 
 
-FRESH_PENDING = "/var/lib/allscan-reimagined/bridge-setup/beacon-fresh-pending.json"
+FRESH_PENDING = planner.FRESH_PENDING
 
 
 qa_enabled = planner.qa_enabled
@@ -203,17 +208,96 @@ def qa_vendor_stage(root: Path, plan: dict[str, Any], request: dict[str, Any], *
         if [line.partition("=")[2].strip() for line in config.read_text().splitlines()
                 if line.startswith("panel=")] != ["asr"]:
             raise InstallError("Vendor panel attribution not confirmed.")
+        planner.vendor_transport(root, plan["bridgeNode"])
         for logical, prior in plan["hostState"].items():
             if hashlib.sha256(planner.path(root, logical, required=True).read_bytes()).hexdigest() != prior:
                 raise InstallError("Installer changed ASR or Asterisk configuration unexpectedly.")
     except Exception:
         raise InstallError("Beacon vendor stage requires review; do not retry until recovered.") from None
     atomic(marker, b'{"schema":1,"operation":"install","state":"vendor-installed"}\n', 0o600)
-    return {"ok": True, "vendorStageOnly": True,
+    return {"ok": True, "vendorStageOnly": True, "bridgeNode": plan["bridgeNode"],
+            "provisioningVerified": False,
             "message": "Official Beacon installer completed. Local AllStar transport setup and verification are pending."}
 
 
-def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
+def enrollment_bytes(plan: dict[str, Any]) -> bytes:
+    return (json.dumps({"schema":1,"bridgeType":"beacon","bridgeId":"beacon",
+             "bridgeNode":plan["bridgeNode"],"ports":plan["ports"],"service":SERVICE,
+             "vendorRuntimeOwned":True,"provisioningVerified":True},sort_keys=True)+"\n").encode()
+
+
+def write_native_enrollment(root: Path, config_bytes: bytes, enrollment: bytes, metadata: list[int]) -> str:
+    module = planner.load("asr_native_beacon_activation_journal", "asr-native-install-journal.py")
+    journal = module.Journal.prepare(root,"beacon","beacon",{
+        planner.CONFIG:(config_bytes,*metadata),
+        STATE:(enrollment,0o600,os.geteuid(),os.getegid())},(COLLECTOR,),systemd=module.Systemd())
+    journal.write(planner.CONFIG,config_bytes)
+    journal.write(STATE,enrollment)
+    journal.touch((COLLECTOR,))
+    run("systemctl","enable","--now",COLLECTOR)
+    if not is_service("is-active",COLLECTOR):
+        raise InstallError("Beacon status collector did not start.")
+    journal.commit()
+    return str(journal.directory)
+
+
+def clear_activation_marker(marker: Path) -> None:
+    marker.unlink()
+    fd=os.open(marker.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def reconcile_native_enrollment(root: Path) -> dict[str, Any]:
+    """Complete only a previously verified vendor transport; never touch the vendor or radio."""
+    record=planner.fresh_pending_record(root)
+    if record is None:
+        return {"ok":True,"recovery":"no-pending-transaction"}
+    if record["state"]!="transport-verified":
+        return {"ok":False,"recovery":"beacon-vendor-review-required",
+                "vendorRecoveryReviewRequired":True}
+    if not qa_enabled(root,record["mainNode"]):
+        raise InstallError("Beacon enrollment recovery requires the existing QA authorization.")
+    plan=planner.plan(root,{"bridgeNode":record["bridgeNode"],"title":record["title"]})
+    if (not plan["adoptExisting"] or not plan["runtimePresent"] or plan["mainNode"]!=record["mainNode"]
+            or {k:v for k,v in plan["hostState"].items() if k!=planner.CONFIG}!=record["radioState"]):
+        raise InstallError("Beacon transport changed; preserve recovery evidence for review.")
+    facts=runtime_readiness(root,plan["mainNode"])
+    if not all(facts[k] for k in ("versionSupported","connected","panelAsr","configPrivate")):
+        raise InstallError("Beacon runtime readiness not verified; preserve recovery evidence.")
+    verify(plan)
+    validate_update_links(plan,run("/usr/sbin/asterisk","-rx",f"rpt lstats {plan['mainNode']}"))
+    config=planner.path(root,planner.CONFIG,required=True)
+    state=planner.path(root,STATE)
+    st=config.stat()
+    metadata=[stat.S_IMODE(st.st_mode),st.st_uid,st.st_gid]
+    if metadata!=record["configMetadata"]:
+        raise InstallError("ASR configuration metadata changed during recovery.")
+    current=hashlib.sha256(config.read_bytes()).hexdigest()
+    enrollment=enrollment_bytes(plan)
+    if hashlib.sha256(enrollment).hexdigest()!=record["ownerAfter"]:
+        raise InstallError("Beacon enrollment intent differs; preserve recovery evidence.")
+    if current==record["configBefore"] and not state.exists():
+        output=planner.integration_files(root,plan)[planner.CONFIG]
+        if hashlib.sha256(output).hexdigest()!=record["configAfter"]:
+            raise InstallError("ASR configuration intent differs; preserve recovery evidence.")
+        backup=write_native_enrollment(root,output,enrollment,metadata)
+    elif current==record["configAfter"] and state.is_file():
+        st=state.stat()
+        if (stat.S_IMODE(st.st_mode)!=0o600 or st.st_uid!=os.geteuid()
+                or state.read_bytes()!=enrollment or not is_service("is-active",COLLECTOR)):
+            raise InstallError("Committed Beacon enrollment differs; preserve recovery evidence.")
+        backup=None
+    else:
+        raise InstallError("Unrelated or partial Beacon state; preserve recovery evidence.")
+    clear_activation_marker(planner.path(root,FRESH_PENDING,required=True))
+    return {"ok":True,"recovery":"verified-forward-completion","bridgeId":"beacon",
+            "bridgeNode":plan["bridgeNode"],"provisioningVerified":True,"backup":backup}
+
+
+def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any], *, durable=False) -> dict[str, Any]:
     """Resume the approved QA install using the vendor's native Asterisk command."""
     if not qa_enabled(root, plan["mainNode"]) or not plan.get("vendorActivationPending"):
         raise InstallError("Beacon vendor activation is not qualified.")
@@ -225,21 +309,17 @@ def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any]) -> di
     facts = runtime_readiness(root, plan["mainNode"])
     if not all(facts[name] for name in ("versionSupported", "connected", "panelAsr", "configPrivate")):
         raise InstallError("Beacon runtime readiness not verified.")
-    # The current QA path deliberately accepts only the observed default
-    # endpoints; general vendor-selected endpoint support is not qualified.
-    conf = planner.path(root, planner.VENDOR_CONFIG, required=True)
-    rows = conf.read_text().splitlines()
-    expected = {"private": str(plan["bridgeNode"]), "usrp-listen": "127.0.0.1:34001", "usrp-peer": "127.0.0.1:32001"}
-    for name, value in expected.items():
-        if [line.partition("=")[2].strip() for line in rows if line.startswith(name+"=")] != [value]:
-            raise InstallError("Vendor transport differs from the validated QA plan.")
-    block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+    if planner.vendor_transport(root, plan["bridgeNode"]) != plan["ports"]:
+        raise InstallError("Vendor transport differs from the validated QA plan.")
+    block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
     proposed = run(planner.RUNTIME, "asterisk")
     if proposed.count(block) != 1:
         raise InstallError("Vendor Asterisk preview differs from the validated transport.")
     if planner.plan(root, {"bridgeNode":plan["bridgeNode"],"title":plan["title"]})["digest"] != plan["digest"]:
         raise InstallError("Host changed; check setup again.")
     marker = planner.path(root, FRESH_PENDING, required=True)
+    if planner.fresh_pending_state(root) != "vendor-installed":
+        raise InstallError("Beacon vendor activation marker is invalid; administrator review required.")
     state = planner.path(root, STATE)
     if state.exists():
         raise InstallError("Existing ownership record requires review.")
@@ -270,25 +350,38 @@ def qa_activate(root: Path, plan: dict[str, Any], request: dict[str, Any]) -> di
             raise InstallError("ASR configuration changed during activation.")
         # Only the ASR card and enrollment are written by ASR. Vendor
         # runtime/config/unit and Asterisk files remain vendor-managed.
-        atomic(config,outputs[planner.CONFIG],stat.S_IMODE(st.st_mode),(st.st_uid,st.st_gid))
-        atomic(state,(json.dumps({"schema":1,"bridgeType":"beacon","bridgeId":"beacon",
-                 "bridgeNode":post["bridgeNode"],"ports":post["ports"],"service":SERVICE,
-                 "vendorRuntimeOwned":True,"provisioningVerified":True},sort_keys=True)+"\n").encode(),0o600)
-        # Start the ASR status collector only; the generic fixed-link recovery
-        # timer remains outside this isolated Beacon QA transaction.
-        run("systemctl", "enable", "--now", COLLECTOR)
-        if not is_service("is-active", COLLECTOR):
-            raise InstallError("Beacon status collector did not start.")
-        marker.unlink()
+        enrollment=enrollment_bytes(post)
+        backup=None
+        if durable:
+            metadata=[stat.S_IMODE(st.st_mode),st.st_uid,st.st_gid]
+            record={"schema":2,"operation":"install","state":"transport-verified",
+                    "mainNode":post["mainNode"],"bridgeNode":post["bridgeNode"],"title":post["title"],
+                    "configBefore":hashlib.sha256(original).hexdigest(),
+                    "configAfter":hashlib.sha256(outputs[planner.CONFIG]).hexdigest(),
+                    "ownerAfter":hashlib.sha256(enrollment).hexdigest(),
+                    "configMetadata":metadata,
+                    "radioState":{k:v for k,v in post["hostState"].items() if k!=planner.CONFIG}}
+            atomic(marker,(json.dumps(record,sort_keys=True)+"\n").encode(),0o600)
+            backup=write_native_enrollment(root,outputs[planner.CONFIG],enrollment,metadata)
+        else:
+            atomic(config,outputs[planner.CONFIG],stat.S_IMODE(st.st_mode),(st.st_uid,st.st_gid))
+            atomic(state,enrollment,0o600)
+            run("systemctl","enable","--now",COLLECTOR)
+            if not is_service("is-active",COLLECTOR):
+                raise InstallError("Beacon status collector did not start.")
+        clear_activation_marker(marker)
     except Exception:
         raise InstallError("Beacon activation requires recovery review; prior state is not guaranteed.") from None
-    return {"ok":True,"bridgeNode":post["bridgeNode"],"provisioningVerified":True,
+    result={"ok":True,"bridgeNode":post["bridgeNode"],"provisioningVerified":True,
             "message":"Beacon installed and AllStar transport verified."}
+    if durable:
+        result["backup"]=backup
+    return result
 
 
 def install(root: Path, request: dict[str, Any], *, manage_services: bool = False,
             runtime_source: Callable[[], bytes] = fetch_runtime,
-            fail_after: int | None = None) -> dict[str, Any]:
+            fail_after: int | None = None, durable: bool = False) -> dict[str, Any]:
     if set(request) - {"bridgeNode", "title", "planDigest", "allowRestart", "linkKey", "vendorDownloadApproved"}:
         raise InstallError("unsupported Beacon install fields")
     if manage_services and (root != Path("/") or os.geteuid() != 0):
@@ -302,6 +395,30 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
         raise InstallError("preview is stale; preview again")
     if plan["asteriskRestartRequired"] and request.get("allowRestart") is not True:
         raise InstallError("Asterisk restart requires explicit approval")
+    if durable and manage_services:
+        # The existing node-specific lifecycle gate remains mandatory.
+        if plan.get("vendorStageOnly") is True:
+            if request.get("allowRestart") is True:
+                raise InstallError("Vendor stage must not authorize a radio restart; preview activation separately.")
+            return qa_vendor_stage(root, plan, request)
+        if plan.get("vendorActivationPending") is True:
+            return qa_activate(root, plan, request, durable=True)
+    if durable:
+        # The upstream two-stage operation cannot be rolled back by the ASR
+        # journal. Native backup recovery can currently adopt only a verified
+        # pre-existing vendor transport; do not start or resume a vendor
+        # transaction under the old single-stage recovery contract.
+        if not plan["runtimePresent"] or not plan["adoptExisting"] or plan.get("vendorActivationPending"):
+            raise InstallError("Backup-driven fresh Beacon installation requires separate upstream lifecycle qualification.")
+        if any(planner.path(root, p).exists() for p in (FRESH_PENDING, UPDATE_PENDING, REMOVE_PENDING)):
+            raise InstallError("Previous Beacon operation requires recovery review.")
+        if plan["asteriskRestartRequired"]:
+            raise InstallError("Backup-driven Beacon adoption requires an already configured radio transport.")
+        if manage_services:
+            facts = runtime_readiness(root, plan["mainNode"])
+            if not all(facts[k] for k in ("versionSupported", "connected", "panelAsr", "configPrivate")):
+                raise InstallError("Existing Beacon runtime must be qualified before backup-driven adoption.")
+            verify(plan)
     if manage_services and plan.get("vendorActivationPending"):
         return qa_activate(root, plan, request)
     if manage_services and any(planner.path(root, p).exists() for p in (FRESH_PENDING, UPDATE_PENDING, REMOVE_PENDING)):
@@ -310,6 +427,12 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     if fresh and manage_services:
         return qa_vendor_stage(root, plan, request)
     outputs = planner.integration_files(root, plan)
+    if durable:
+        # Existing vendor routing must remain byte-identical during adoption.
+        for logical in (planner.RPT, planner.MODULES):
+            if outputs[logical] != planner.path(root, logical, required=True).read_bytes():
+                raise InstallError("Backup-driven Beacon adoption cannot change radio configuration.")
+            del outputs[logical]
     if fresh:
         if request.get("vendorDownloadApproved") is not True:
             raise InstallError("vendor download authorization is required")
@@ -319,7 +442,9 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
             raise InstallError("invalid Beacon executable")
         outputs.update({
             planner.RUNTIME: binary,
-            planner.VENDOR_CONFIG: (f"key={key}\napi=https://beacon-api.qso1.net\nprivate={plan['bridgeNode']}\nconnect=yes\n").encode(),
+            planner.VENDOR_CONFIG: (f"key={key}\napi=https://beacon-api.qso1.net\nprivate={plan['bridgeNode']}\n"
+                                    f"usrp-listen=127.0.0.1:{plan['ports']['usrp_rx']}\n"
+                                    f"usrp-peer=127.0.0.1:{plan['ports']['usrp_tx']}\nconnect=yes\n").encode(),
             planner.UNIT: UNIT,
         })
     elif request.get("linkKey"):
@@ -380,9 +505,23 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     collector_touched = False
     service_touched = False
     asterisk_touched = False
+    journal = None
+    if durable:
+        module = planner.load("asr_native_beacon_journal", "asr-native-install-journal.py")
+        expected = {}
+        for logical, data in outputs.items():
+            original = before[logical]
+            mode = modes.get(logical, original[1] if original else 0o640)
+            uid, gid = original[2] if original else (os.geteuid(), os.getegid())
+            expected[logical] = (data, mode, uid, gid)
+        journal = module.Journal.prepare(root, "beacon", "beacon", expected,
+            (COLLECTOR,) if manage_services else (),
+            systemd=module.Systemd() if manage_services else None)
     changed = []
     try:
         if manage_services and plan["asteriskRestartRequired"] and was_active:
+            if journal:
+                journal.touch((SERVICE,))
             service_touched = True
             run("systemctl", "stop", SERVICE)
         for logical, data in outputs.items():
@@ -390,30 +529,51 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
             mode = modes.get(logical, original[1] if original else 0o640)
             if original is not None and original[:2] == (data, mode):
                 continue
-            atomic(paths[logical], data, mode, original[2] if original else None)
+            if journal:
+                journal.write(logical, data)
+            else:
+                atomic(paths[logical], data, mode, original[2] if original else None)
             changed.append(logical)
             if fail_after is not None and len(changed) >= fail_after:
                 raise InstallError("injected transaction failure")
         if manage_services:
             if fresh:
+                if journal:
+                    journal.touch(reload=True)
                 run("systemctl", "daemon-reload")
             if plan["asteriskRestartRequired"]:
+                if journal:
+                    journal.touch(radio=True)
                 asterisk_touched = True
                 run("systemctl", "restart", "asterisk.service")
-            if not was_enabled or not was_active or plan["asteriskRestartRequired"]:
+            if not durable and (not was_enabled or not was_active or plan["asteriskRestartRequired"]):
+                if journal:
+                    journal.touch((SERVICE,))
                 service_touched = True
                 run("systemctl", "enable", "--now", SERVICE)
             verify(plan)
             if not collector_active or not collector_enabled:
+                if journal:
+                    journal.touch((COLLECTOR,))
                 collector_touched = True
                 run("systemctl", "enable", "--now", COLLECTOR)
-            if not recovery_active or not recovery_enabled:
+            if not durable and (not recovery_active or not recovery_enabled):
+                if journal:
+                    journal.touch((recovery_timer,))
                 recovery_touched = True
                 run("systemctl", "enable", "--now", recovery_timer)
+        if journal:
+            journal.commit()
         return {"ok": True, "bridgeId": "beacon", "bridgeNode": plan["bridgeNode"],
                 "backup": str(backup), "changedFiles": len(changed),
                 "provisioningVerified": manage_services, "adoptExisting": plan["adoptExisting"]}
     except Exception as exc:
+        if journal:
+            try:
+                journal.recover()
+            except Exception as rollback:
+                raise InstallError("Beacon installation interrupted; preserve native recovery journal") from rollback
+            raise InstallError("Beacon installation failed; previous configuration restored") from exc
         try:
             service_errors = []
             def restore_service(*args: str) -> None:
@@ -516,6 +676,8 @@ def lifecycle_plan(root: Path) -> dict[str, Any]:
     plan = planner.plan(root, {"bridgeNode": record["bridgeNode"], "title": cards[0].get("title", "Beacon")})
     if not plan["adoptExisting"] or not plan["runtimePresent"]:
         raise InstallError("Beacon installation differs from its enrolled configuration.")
+    if record.get("ports") != plan["ports"] or cards[0].get("setupPorts") != plan["ports"]:
+        raise InstallError("Beacon endpoint ownership differs from the vendor transport.")
     owned = record.get("vendorRuntimeOwned") is True
     # Fingerprint the executable and unit, never publish a credential-file hash.
     for logical in (planner.RUNTIME, planner.UNIT, STATE):
@@ -653,7 +815,7 @@ def verify_live_update(plan: dict[str, Any]) -> bool:
 def removal_preflight(root: Path, plan: dict[str, Any]) -> dict[str, bytes]:
     """Refuse stale upstream Asterisk backups rather than restoring unrelated routing."""
     rpt = planner.path(root, planner.RPT, required=True).read_text()
-    block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+    block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
     if rpt.count(block) != 1:
         raise InstallError("Beacon routing block is not exact.")
     expected = rpt.replace(block, "", 1).rstrip()
@@ -818,7 +980,7 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
         outputs[STATE] = None
         if operation == "uninstall":
             rpt = planner.path(root, planner.RPT, required=True).read_text()
-            block = planner.block(plan["bridgeNode"], plan["iaxPort"])
+            block = planner.block(plan["bridgeNode"], plan["iaxPort"], plan["ports"])
             if rpt.count(block) != 1:
                 raise InstallError("Beacon transport block changed; removal refused.")
             outputs[planner.RPT] = rpt.replace(block, "", 1).encode()

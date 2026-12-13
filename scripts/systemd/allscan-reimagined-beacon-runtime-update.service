@@ -1,0 +1,25 @@
+[Unit]
+Description=Apply an explicitly reviewed Beacon binary update under maintenance guard
+After=network-online.target beacon-link.service allscan-reimagined-beacon-update-check.service
+Wants=network-online.target allscan-reimagined-beacon-update-check.service
+ConditionFileIsExecutable=/usr/local/bin/beacon-link
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=allscan-reimagined-beacon-runtime-update
+StateDirectoryMode=0700
+RuntimeDirectory=allscan-reimagined-beacon-runtime-update
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -B /opt/allscan-reimagined/current/scripts/asr-beacon-automatic-update.py
+TimeoutStartSec=5min
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=256M
+TasksMax=32
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/lock /usr/local/bin /var/lib/allscan-reimagined-beacon-runtime-update /run/allscan-reimagined-beacon-runtime-update

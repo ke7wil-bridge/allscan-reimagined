@@ -98,6 +98,17 @@ with holder:
     assert "[1999]" in rpt and f"usrp/127.0.0.1:{NET_RX}:{NET_TX}" in rpt.lower()
     record = json.loads((root / install.planner.STATE.lstrip("/") / "dmr_tgif_net.json").read_text())
     assert record["role"] == "net"
+    runtime_dir = Path(plan["resources"]["netTarget"]).parent
+    marker = runtime_dir / ".asr-bridge-owner.json"
+    assert str(marker) in record["ownedFiles"]
+    assert json.loads((root / str(marker).lstrip("/")).read_text()) == install.lifecycle.ownership_payload(settings.bridge_id,record["creationId"])
+    assert not (root / plan["resources"]["netTarget"].lstrip("/")).exists()
+    # Mutable talkgroup state must never be captured as immutable ownership.
+    outputs = install.file_spec(plan,stage,"fixture-hotspot",record["creationId"],TOKEN)
+    paths = install.dedicated_ownership(plan,outputs)
+    assert any(e["path"]==str(runtime_dir) and e["kind"]=="directory" for e in paths)
+    assert not any(e["path"]==str(runtime_dir/"net-target") for e in paths)
+    assert not any(e["path"]==str(runtime_dir/"static-membership.json") for e in paths)
     # The role is part of the installation and cannot be flipped by an edit.
     try:
         install.planner.plan(root, install.planner.DmrSettings(**{**settings.__dict__, "bridge_role": "standard"}))

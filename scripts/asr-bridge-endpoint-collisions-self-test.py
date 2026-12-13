@@ -91,6 +91,49 @@ with tempfile.TemporaryDirectory() as temp:
     assert len(report["endpoints"]) >= 2
     assert report["conflicts"] == []
 
+# Real managed Analog_Bridge INIs corroborate a shared Net receiver.
+# Missing ownership, changed bind addresses, and manual INIs still conflict.
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    ports = {"usrp_rx": 52000, "usrp_tx": 52001}
+    cfg = {"bridges": [{"id": "p25_net", "mode": "p25", "node": "1999",
+                        "cardType": "p25_net", "setupPorts": ports}]}
+    logical = "/opt/Analog_Bridge_p25_net/Analog_Bridge.ini"
+    ini = root / logical.lstrip("/")
+    ini.parent.mkdir(parents=True)
+    ini.write_text("[USRP]\naddress=127.0.0.1\nrxPort=52000\n")
+    state = root / "var/lib/allscan-reimagined/bridge-setup/installations"
+    state.mkdir(parents=True)
+    record = state / "p25_net.json"
+    ownership = {"schema": 1, "bridgeId": "p25_net", "bridgeType": "p25",
+                 "bridgeNode": 1999, "ports": ports, "ownedFiles": [logical]}
+    def assert_blocked():
+        try:
+            guard.check_candidate(root, cfg, "nxdn_net", "nxdn", ports, role="net")
+            raise AssertionError("unverified shared INI endpoint accepted")
+        except ValueError:
+            pass
+    assert_blocked()
+    record.write_text(json.dumps(ownership))
+    record.chmod(0o600)
+    guard.check_candidate(root, cfg, "nxdn_net", "nxdn", ports, role="net")
+    assert any(e.shared_group == "net-usrp" for e in guard.legacy_service_endpoints(root, cfg))
+    try:
+        guard.check_candidate(root, cfg, "standard", "nxdn", ports)
+        raise AssertionError("standard bridge reused managed Net audio")
+    except ValueError:
+        pass
+    record.write_text(json.dumps(dict(ownership, ownedFiles=[])))
+    assert_blocked()
+    record.write_text(json.dumps(ownership))
+    ini.write_text("[USRP]\naddress=0.0.0.0\nrxPort=52000\n")
+    assert_blocked()
+    ini.write_text("[USRP]\naddress=127.0.0.1\nrxPort=52000\n")
+    manual = root / "opt/Analog_Bridge_manual/Analog_Bridge.ini"
+    manual.parent.mkdir(parents=True)
+    manual.write_text(ini.read_text())
+    assert_blocked()
+
 # Inactive installation records block accidental reuse even if no card is live.
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)

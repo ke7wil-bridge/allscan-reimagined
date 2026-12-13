@@ -32,7 +32,8 @@ compatible=SimpleNamespace(runtime_plan=lambda *_:calls.append("legacy-preview")
 isolated=SimpleNamespace(preview=preview,install_host=install)
 def load(name,path):
     return {helper.ZELLO_PLAN_PATH:planner,helper.ZELLO_INSTALL_PATH:compatible,
-            HERE/"asr-bridge-setup-zello-isolated.py":isolated}[path]
+            HERE/"asr-bridge-setup-zello-isolated.py":isolated,
+            HERE/"asr-native-install-journal.py":native_journal}[path]
 payload={"bridgeId":"zello","username":"fixture","channel":"fixture",
          "issuer":"fixture","wsEndpoint":"wss://zello.io/ws"}
 with tempfile.TemporaryDirectory() as raw:
@@ -40,6 +41,15 @@ with tempfile.TemporaryDirectory() as raw:
     manifest=root/"manifest.json"
     pending=root/"pending.json"
     retiring=root/"retiring.json"
+    native_pending=root/"native-pending"
+    native_journal=SimpleNamespace(pending=lambda:native_pending.exists())
+    real_setup_lock=helper.setup_lock
+    # The test runs unprivileged. Exercise the real lock validation with
+    # the fixture owner's UID, never the host lock or host journal.
+    def fixture_lock():
+        return real_setup_lock(expected_uid=os.getuid())
+    def fixture_container_context():
+        return bool(os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"))
     def invoke(action,body):
         stdout,stderr=io.StringIO(),io.StringIO()
         with patch.object(sys,"argv",["helper",action]),patch.object(helper,"read_request",return_value=dict(body)),contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
@@ -49,7 +59,14 @@ with tempfile.TemporaryDirectory() as raw:
         return rc,data
     with patch.multiple(helper,ZELLO_LOCAL_MANIFEST=manifest,ZELLO_PENDING_INSTALL=pending,
                         ZELLO_PENDING_RETIREMENT=retiring,LOCK_PATH=root/"setup.lock",load_module=load,
-                        require_root=lambda:None,append_audit=lambda *_:None),patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":""}):
+                        require_root=lambda:None,append_audit=lambda *_:None,
+                        setup_lock=fixture_lock,container_recovery_context=fixture_container_context),patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":""}):
+        native_pending.touch()
+        for action in ("zello-plan","zello-install","zello-retire-plan","zello-retire"):
+            rc,data=invoke(action,payload)
+            assert rc==1 and "administrator recovery required" in data["error"]
+        assert not calls
+        native_pending.unlink()
         rc,data=invoke("zello-plan",payload)
         assert rc==0 and data["legacy"]
         manifest.write_text("{}")
