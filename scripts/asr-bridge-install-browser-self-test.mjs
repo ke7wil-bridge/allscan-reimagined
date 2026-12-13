@@ -22,6 +22,11 @@ const modern = await readFile(join(root, 'public/js/asr-settings-modern.js'), 'u
 const dirtyController = modern.match(/  function dirtyState\(\) \{[\s\S]*?\n  \}\n/)[0]
 const beacon = process.argv.includes('--beacon')
 const autoActivate = process.argv.includes('--auto-activate')
+if (beacon && (!source.includes('data-beacon-automatic-update-status')
+    || !source.includes('data-beacon-automatic-update-control')
+    || !source.includes('allscan-reimagined-beacon-runtime-update.timer'))) {
+  throw new Error('Guarded Beacon automatic-update status or controls are missing.')
+}
 const mode = beacon ? 'beacon' : 'dmr'
 const html = `<!doctype html><html><body>
 <form class="asr-reimagined-settings-form" data-max-bridges="16">

@@ -2063,8 +2063,28 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
                     $beaconUpdateStatus = $beaconUpdateLabels[$beaconUpdateCode] . ' Checked ' . gmdate('Y-m-d H:i', $beaconUpdateStamp) . ' UTC.';
                     if(time() - $beaconUpdateStamp > 26 * 3600) $beaconUpdateStatus = 'Stale result — ' . $beaconUpdateStatus;
                 }
+                $beaconAutomaticStatus = 'No guarded automatic update has run.';
+                $beaconAutomaticRaw = @file_get_contents('/run/allscan-reimagined-beacon-runtime-update/status.json', false, null, 0, 4097);
+                $beaconAutomaticData = is_string($beaconAutomaticRaw) && strlen($beaconAutomaticRaw) <= 4096 ? json_decode($beaconAutomaticRaw, true) : null;
+                $beaconAutomaticLabels = [
+                    'current'=>'Installed runtime is current', 'updated'=>'Update completed and verified',
+                    'rolled_back'=>'Candidate failed verification; rollback completed',
+                    'recovered_old'=>'Interrupted transaction recovered to the prior runtime',
+                    'maintenance_blocked'=>'Waiting for complete maintenance admission',
+                    'release_review_required'=>'Waiting for exact release compatibility approval',
+                    'no_candidate'=>'No fresh changed artifact is eligible',
+                    'recovery_required'=>'Manual recovery required', 'checksum_failed'=>'Candidate checksum failed',
+                    'backup_failed'=>'Verified backup failed', 'preflight_failed'=>'Update preflight failed',
+                    'health_or_version_blocked'=>'Runtime health or version gate refused the update',
+                    'unsafe_path'=>'Unsafe runtime or state path refused', 'busy'=>'Another update transaction is active',
+                ];
+                $beaconAutomaticCode = is_array($beaconAutomaticData) ? ($beaconAutomaticData['status'] ?? null) : null;
+                if(is_string($beaconAutomaticCode) && isset($beaconAutomaticLabels[$beaconAutomaticCode]))
+                    $beaconAutomaticStatus = $beaconAutomaticLabels[$beaconAutomaticCode] . '.';
             ?>
-            <p class="asr-bridge-section-note" data-beacon-scheduled-update-status><strong>Scheduled update check:</strong> <?php echo asrSettingsH($beaconUpdateStatus); ?> Automatic installation is not enabled.</p>
+            <p class="asr-bridge-section-note" data-beacon-scheduled-update-status><strong>Scheduled update check:</strong> <?php echo asrSettingsH($beaconUpdateStatus); ?> This check never installs updates.</p>
+            <p class="asr-bridge-section-note" data-beacon-automatic-update-status><strong>Guarded automatic update:</strong> <?php echo asrSettingsH($beaconAutomaticStatus); ?> Exact release review and fresh maintenance admission are always required.</p>
+            <a class="asr-action-button" data-beacon-automatic-update-control href="?section=scheduling&amp;scope=system&amp;timer=allscan-reimagined-beacon-runtime-update.timer">Manage guarded Beacon update schedule</a>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="check">Check Beacon Status</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>

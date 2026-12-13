@@ -1129,10 +1129,13 @@ fi
 # Read-only Beacon checker; never enable it automatically or compete with the
 # existing Netoholics-owned pilot. Admin can opt in via the ASR timer manager.
 beacon_check=allscan-reimagined-beacon-update-check
+beacon_update=allscan-reimagined-beacon-runtime-update
 beacon_units="$MASTER_DIR/scripts/systemd"
 if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
    && [ -f "$beacon_units/$beacon_check.service" ] \
    && [ -f "$beacon_units/$beacon_check.timer" ] \
+   && [ -f "$beacon_units/$beacon_update.service" ] \
+   && [ -f "$beacon_units/$beacon_update.timer" ] \
    && [ -f "$beacon_units/asr-beacon-update-check.sysusers.conf" ] \
    && [ -x /usr/local/bin/beacon-link ] \
    && ! systemctl is-active --quiet netoholics-beacon-update-check.timer \
@@ -1140,15 +1143,16 @@ if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
   install -d -o root -g root -m 755 /etc/sysusers.d
   install -o root -g root -m 644 "$beacon_units/asr-beacon-update-check.sysusers.conf" /etc/sysusers.d/asr-beacon-update-check.conf
   systemd-sysusers /etc/sysusers.d/asr-beacon-update-check.conf
-  for kind in service timer; do
-    install -o root -g root -m 644 "$beacon_units/$beacon_check.$kind" "/etc/systemd/system/$beacon_check.$kind"
+  for unit in "$beacon_check.service" "$beacon_check.timer" "$beacon_update.service" "$beacon_update.timer"; do
+    install -o root -g root -m 644 "$beacon_units/$unit" "/etc/systemd/system/$unit"
   done
   systemctl daemon-reload
 else
-  if [ -f "/etc/systemd/system/$beacon_check.timer" ]; then
-    systemctl disable --now "$beacon_check.timer"
-    systemctl stop "$beacon_check.service"
-    rm -f "/etc/systemd/system/$beacon_check.service" "/etc/systemd/system/$beacon_check.timer"
+  if [ -f "/etc/systemd/system/$beacon_check.timer" ] || [ -f "/etc/systemd/system/$beacon_update.timer" ]; then
+    systemctl disable --now "$beacon_check.timer" "$beacon_update.timer" >/dev/null 2>&1 || true
+    systemctl stop "$beacon_check.service" "$beacon_update.service" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$beacon_check.service" "/etc/systemd/system/$beacon_check.timer" \
+      "/etc/systemd/system/$beacon_update.service" "/etc/systemd/system/$beacon_update.timer"
     systemctl daemon-reload
   fi
 fi
