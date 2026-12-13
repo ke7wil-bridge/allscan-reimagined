@@ -512,6 +512,8 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
     if review_path(path).exists() or (old_talkgroup is None and confirmation_path(path).exists()):
         raise ControlError("Previous TGIF disconnect is not confirmed; retry Disconnect before connecting")
     old_confirmed = read_confirmation(confirmation_path(path), bridge, old_talkgroup)
+    if old_talkgroup is not None and not old_confirmed:
+        raise ControlError("Current TGIF membership ownership is not confirmed; reconcile Disconnect before connecting")
     set_static_membership(bridge, token_path, talkgroup)
     old_removed = False
     try:

@@ -175,6 +175,11 @@ def main() -> None:
             assert status["staticControlConfigured"] is True
             assert status["staticMembershipConfirmed"] is False
 
+            # Initial status fixture contains an unconfirmed target. Do not
+            # silently adopt it, even when the requested talkgroup is the same.
+            rejected(control.connect, loaded, bridge, target, 67498, runner)
+            assert not memberships and control.read_target(target) == 67498
+            target.unlink()
             connected = control.connect(loaded, bridge, target, 67498, runner)
             assert connected["linked"] is True and runner.linked is True
             assert connected["staticMembershipConfirmed"] is True
@@ -222,9 +227,35 @@ def main() -> None:
             control.review_path(target).unlink()  # simulated operator review in fixture only
             memberships.clear()
 
-            control.write_target(target, 12345)
+            # Retuning cannot remove or adopt an unconfirmed remote membership.
+            control.write_target(target, 22222)
+            memberships.add(22222)
+            calls = []
+            control.set_static_membership = lambda *args: calls.append(("set", args[-1]))
+            control.remove_static_membership = lambda *args: calls.append(("remove", args[-1]))
+            for requested in (22222, 67498):
+                rejected(control.connect, loaded, bridge, target, requested, runner)
+                assert not calls and memberships == {22222}
+                assert control.read_target(target) == 22222
+            # A receipt for the wrong target does not confer ownership.
+            control.write_confirmation(control.confirmation_path(target), bridge, 12345)
+            rejected(control.connect, loaded, bridge, target, 67498, runner)
+            assert not calls and memberships == {22222}
+            control.confirmation_path(target).unlink()
+            target.unlink()
+            memberships.clear()
+            control.set_static_membership = lambda bridge, token, tg: memberships.add(tg)
+            control.remove_static_membership = lambda bridge, token, tg: memberships.discard(tg)
+
+            # Confirmed retune and actual link failure rollback remain supported.
+            control.connect(loaded, bridge, target, 67498, runner)
+            control.connect(loaded, bridge, target, 12345, runner)
+            assert memberships == {12345}
+            assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
             rejected(control.connect, loaded, bridge, target, 67498, FakeRunner(fail_link=True))
             assert control.read_target(target) == 12345
+            assert memberships == {12345}
+            assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
 
             wrong_mode = dict(loaded, netBridgeMode="m17")
             rejected(control.connect, wrong_mode, bridge, target, 67498, FakeRunner())
