@@ -106,16 +106,22 @@ class Tests(unittest.TestCase):
 
     def test_admission_contract(self):
         now=datetime.now(timezone.utc)
-        good={"schema":1,"action":"beacon-binary-update","authorized":True,
+        digest="a"*64
+        good={"schema":2,"action":"beacon-binary-update","authorized":True,"sha256":digest,
               "continuous_quiet_verified":True,"scheduled_net_clear":True,
               "backup_clear":True,"other_maintenance_clear":True,
               "checked_at":now.isoformat()}
         completed=type("Completed",(),{"stdout":json.dumps(good)})()
         with patch.object(a.subprocess,"run",return_value=completed), \
              patch.object(Path,"lstat",return_value=SimpleNamespace(st_mode=stat.S_IFREG|0o755,st_uid=0)):
-            self.assertTrue(a.admission(now=now))
+            self.assertTrue(a.admission(digest,now=now))
+            self.assertEqual(a.subprocess.run.call_args.args[0][-1],digest)
+            completed.stdout=json.dumps(dict(good,sha256="b"*64))
+            self.assertFalse(a.admission(digest,now=now))
+            completed.stdout=json.dumps(dict(good,schema=1))
+            self.assertFalse(a.admission(digest,now=now))
             completed.stdout=json.dumps(dict(good,continuous_quiet_verified=False))
-            self.assertFalse(a.admission(now=now))
+            self.assertFalse(a.admission(digest,now=now))
 
 
 if __name__ == "__main__":
