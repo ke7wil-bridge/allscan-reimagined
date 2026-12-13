@@ -404,6 +404,8 @@ def active_tgif_tg():
                 return value
         except (OSError, ValueError):
             pass
+        # A managed Net Bridge has no media destination until explicitly tuned.
+        return None
     return TGIF_TG
 
 
@@ -411,8 +413,11 @@ def inbound_matches_active_tg(packet):
     """Relay the selected group or a private call addressed only to this subscriber."""
     if not packet.startswith(b"DMRD"):
         return True
+    target = active_tgif_tg()
+    if target is None:
+        return False
     destination = destination_id(packet)
-    return destination == active_tgif_tg() or (
+    return destination == target or (
         len(packet) > 15 and bool(packet[15] & 0x40) and destination == DMR_ID
     )
 
@@ -427,7 +432,10 @@ def rewrite_outbound_target(packet):
         return packet
     if destination_id(packet) == 4000:
         return packet
-    return rewrite_dst(packet, active_tgif_tg())
+    target = active_tgif_tg()
+    if target is None:
+        return None
+    return rewrite_dst(packet, target)
 
 
 def connect_tgif():
@@ -534,7 +542,9 @@ def main():
                     # its normal timeout/re-authentication path from running.
                     if tgif is not None and admin_media_allowed(packet, "outbound"):
                         try:
-                            tgif.send(rewrite_outbound_target(packet))
+                            outbound = rewrite_outbound_target(packet)
+                            if outbound is not None:
+                                tgif.send(outbound)
                         except OSError as error:
                             close_tgif(tgif, error)
                             tgif = None
@@ -690,7 +700,24 @@ def self_test():
             assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
             with open(globals()["TARGET_FILE"], "w", encoding="ascii") as handle:
                 handle.write("4000\n")
-            assert active_tgif_tg() == TGIF_TG
+            # Disconnect, invalid and missing target all fail closed for media.
+            for idle_value in ("4000", "", "invalid", "0", "16777216", None):
+                target_path = globals()["TARGET_FILE"]
+                if idle_value is None:
+                    os.unlink(target_path)
+                else:
+                    with open(target_path, "w", encoding="ascii") as handle:
+                        handle.write(idle_value)
+                assert active_tgif_tg() is None
+                for destination in (TGIF_TG, 67498, DMR_ID):
+                    idle_packet = bytearray(packet)
+                    idle_packet[8:11] = destination.to_bytes(3, "big")
+                    idle_packet[15] = 0x40 if destination == DMR_ID else 0
+                    assert not inbound_matches_active_tg(bytes(idle_packet))
+                    assert rewrite_outbound_target(bytes(idle_packet)) is None
+                assert rewrite_outbound_target(bytes(outbound)) == bytes(outbound)
+                assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
+                assert inbound_matches_active_tg(b"MSTPONG")
     finally:
         globals()["ROSTER_FILE"] = old_roster
         globals()["TARGET_FILE"] = old_target
