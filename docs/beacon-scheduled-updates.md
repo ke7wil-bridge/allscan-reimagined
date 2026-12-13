@@ -8,8 +8,10 @@ or invokes the installer, and logs no vendor response body.
 Run `python3 scripts/asr-beacon-update-check.py` to get a JSON result.
 A matching artifact requires no action. A changed artifact requires the
 operator's authorized key and the existing official installer workflow.
-See #432 for the binding vendor contract. Unattended installation remains
-blocked pending an upstream-approved noninteractive authorization path.
+See #432 for the binding vendor contract. The vendor has now authorized checksum-verified binary-only replacement
+for existing enrolled links. Fresh install still uses the official keyed
+installer. Do not read or copy enrollment configuration. Releases requiring
+additional actions must not use the binary-only path.
 
 Optional example units in scripts/systemd are not automatically installed
 or enabled by ASR. Their default schedule is 03:35 local time. On MasterHub
@@ -33,3 +35,24 @@ pilot and ASR unit on one host.
 Remaining: browser acceptance, operator notification, package
 lifecycle integration, vendor-approved unattended update and real upgrade
 and rollback qualification. No vendor runtime or credential is bundled.
+
+
+## Binary-only transaction candidate (December 12)
+
+The vendor-approved replacement sequence is implemented in
+`scripts/asr-beacon-runtime-update.py` as a transaction library, not
+an enabled root service. It stages only official architecture-specific
+artifacts, verifies the digest, requires review of the exact release
+digest/version and rejects same/older versions, preserves the old
+executable, stops only Beacon, replaces it atomically, and verifies
+fresh status, version, room, target and unchanged Asterisk PID.
+It rolls back on failed verification and retains a pending marker
+if recovery cannot be confirmed. Never bundle or redistribute the runtime.
+
+Do not enable automatic application until the existing guarded maintenance
+controller supplies trusted complete quiet-network admission (including
+scheduled nets), the release-note compatibility decision is reliable,
+and interrupted-transaction recovery, unrelated bridge health, actual
+version change and audio are qualified. The current systemd checker stays
+read-only; notification remains enabled. A pending marker requires
+operator recovery; it must not be silently cleared.
