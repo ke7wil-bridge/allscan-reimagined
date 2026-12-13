@@ -112,3 +112,28 @@ except m.PlanError:
 else:
     raise AssertionError("unverified receiver accepted")
 print("Beacon receiver startup delay and strict ownership checks: PASS")
+
+# Adoption may have no listeners while disconnected. A matching configured
+# endpoint must not exempt a foreign process at either receiver.
+asterisk_socket = socket.replace("34001", "32001").replace("beacon-link", "asterisk").replace("pid=123", "pid=456")
+m.verify_existing_receivers("", "", "")
+m.verify_existing_receivers(asterisk_socket, "", "456")
+m.verify_existing_receivers(socket + "\n" + asterisk_socket, "123", "456")
+for rows, beacon_pid, asterisk_pid in (
+    (socket, "789", "456"),
+    (socket, "", "456"),
+    (asterisk_socket, "123", "789"),
+    (asterisk_socket, "123", ""),
+    (socket.replace("127.0.0.1", "0.0.0.0"), "123", "456"),
+    (asterisk_socket.replace("127.0.0.1", "[::]"), "123", "456"),
+    (socket.split(" users:")[0], "123", "456"),
+    (socket + "\n" + socket, "123", "456"),
+    (socket.replace("pid=123,fd=24", "pid=123,fd=24),(\"foreign\",pid=789,fd=25"), "123", "456"),
+):
+    try:
+        m.verify_existing_receivers(rows, beacon_pid, asterisk_pid)
+    except m.PlanError:
+        pass
+    else:
+        raise AssertionError("foreign or ambiguous Beacon receiver accepted")
+print("Beacon adoption receiver ownership: absent, matching, foreign, wildcard, unattributed and duplicate sockets PASS")

@@ -170,6 +170,50 @@ def receiver_owned(pid: str, sockets: str) -> bool:
             and re.findall(r"pid=(\d+)", receive[0]) == [pid])
 
 
+def verify_existing_receivers(sockets: str, beacon_pid: str, asterisk_pid: str) -> None:
+    """A configured endpoint is not proof that the listening process owns it.
+
+    Existing vendor adoption may have either receiver absent while disconnected.
+    Any present receiver must be the single expected loopback socket of the
+    matching verified service. Do not accept wildcard, foreign, ambiguous or
+    unattributed sockets merely because a matching ASR card was synthesized.
+    """
+    for port, pid in ((PORTS["usrp_rx"], beacon_pid), (PORTS["usrp_tx"], asterisk_pid)):
+        rows = [line for line in sockets.splitlines() if len(line.split()) >= 5
+                and line.split()[0].startswith("udp")
+                and line.split()[4].rsplit(":", 1)[-1] == str(port)]
+        if not rows:
+            continue
+        if (not pid.isdecimal() or int(pid) <= 1 or len(rows) != 1
+                or rows[0].split()[4] != f"127.0.0.1:{port}"
+                or re.findall(r"pid=(\d+)", rows[0]) != [pid]):
+            raise PlanError(f"Beacon UDP endpoint {port} has unverified socket ownership; resolve before activation")
+
+
+def verified_service_pid(service: str, executable: Path) -> str:
+    pid = subprocess.run(["systemctl", "show", service, "-p", "MainPID", "--value"],
+                         capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+    if not pid.isdecimal() or int(pid) <= 1:
+        return ""
+    try:
+        if Path("/proc", pid, "exe").resolve(strict=True) == executable.resolve(strict=True):
+            return pid
+    except OSError:
+        pass
+    return ""
+
+
+def check_live_receiver_ownership(*, existing: bool) -> None:
+    try:
+        beacon_pid = verified_service_pid("beacon-link.service", Path(RUNTIME))
+        asterisk_pid = verified_service_pid("asterisk.service", Path("/usr/sbin/asterisk")) if existing else ""
+        sockets = subprocess.run(["ss", "-H", "-lntup"], capture_output=True,
+                                 text=True, timeout=5, check=True).stdout
+        verify_existing_receivers(sockets, beacon_pid, asterisk_pid)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PlanError("Cannot verify Beacon receiver socket ownership; retry before activation") from exc
+
+
 def wait_for_vendor_receiver(*, probe=None, sleep=time.sleep, attempts=20) -> None:
     """Allow the official installer service to bind its socket before activation.
     No foreign receiver is accepted; timeout leaves installation resumable.
@@ -275,6 +319,10 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
             wait_for_vendor_receiver()
             guard_config["bridges"].append({"id":"beacon","mode":"beacon","node":str(node),"setupPorts":{"usrp_rx":34001}})
     guard.check_candidate(root, guard_config, "beacon", "beacon", PORTS)
+    if root == Path("/") and (existing or activation_pending):
+        # The generic guard deduplicates configured sockets, so independently
+        # corroborate the actual owners before accepting these exemptions.
+        check_live_receiver_ownership(existing=existing)
     # Inspect both configured RX/TX endpoints independently of the shared
     # guard's own-owner exemption.
     for line in remainder.splitlines():
