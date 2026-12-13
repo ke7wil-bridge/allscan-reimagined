@@ -804,10 +804,20 @@ export function projectWireTalker(entry: WireTalker, historical = false): Talker
   const parts = talkerInfoParts(sessionAuthority
     ? (echoLinkVerified ? String(entry.callsign || '') : '')
     : String(entry.info || entry.node || ''), node, echoLinkVerified)
+  // Zello's verified runtime identity is a username, not an amateur
+  // callsign or an ASTDB label. Preserve spaces and punctuation exactly.
+  const zelloRuntime = String(entry.source || '').toUpperCase() === 'ZELLO'
+    && entry.identity_provenance === 'bridge_runtime'
+  const zelloName = String(entry.info || '').trim().toUpperCase()
+  const validZelloName = /^[A-Z0-9 @._#/+:-]{1,48}$/.test(zelloName)
+    && zelloName !== node && !['-', '--', 'UNKNOWN', 'NONE', 'N/A', 'NULL'].includes(zelloName)
+    && !isTalkerDirectionMarker(zelloName)
+  const zelloIdentity = validZelloName ? zelloName : 'Unknown Zello'
   const m17Callsign = String(entry.callsign || '').trim().toUpperCase()
   // Explicit native metadata takes precedence; never inherit a relay's
   // parsed description/location for an authoritative M17 transmission.
   const fallback = m17Authority ? { description: 'M17 Bridge', location: '' } : parts
+  const zelloMetadata = { description: 'Zello Bridge', location: '' }
   return {
     node,
     networkNode: String(entry.network_node || '').trim() || undefined,
@@ -816,10 +826,10 @@ export function projectWireTalker(entry: WireTalker, historical = false): Talker
     originBridge: m17External ? entry.origin_bridge : undefined,
     info: m17Authority
       ? (/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(m17Callsign) ? m17Callsign : 'Unknown M17')
-      : parts.callsign,
-    description: String(entry.description || '').trim() || fallback.description,
-    location: String(entry.location || '').trim() || fallback.location,
-    source: m17Authority ? 'M17' : parts.sourceOverride || String(entry.source || 'AllStar'),
+      : zelloRuntime ? zelloIdentity : parts.callsign,
+    description: zelloRuntime ? String(entry.description || '').trim() || zelloMetadata.description : String(entry.description || '').trim() || fallback.description,
+    location: zelloRuntime ? String(entry.location || '').trim() || zelloMetadata.location : String(entry.location || '').trim() || fallback.location,
+    source: m17Authority ? 'M17' : zelloRuntime ? 'ZELLO' : parts.sourceOverride || String(entry.source || 'AllStar'),
     duration: String(entry.duration ?? ''),
     eventEpoch: historical ? Math.max(0, Number(entry.event_epoch || 0)) : 0,
     startedEpoch: Math.max(0, Number(entry.started_epoch || 0)),

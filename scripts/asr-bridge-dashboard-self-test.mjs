@@ -184,6 +184,25 @@ try {
     assert(talkerCardDescription({...echo,description:'Verified station'})==='Verified station', 'real EchoLink description removed')
     assert(talkerCardDescription({...echo,source:'AllStar'})==='EchoLink 872568', 'non-EchoLink description removed')
   }
+  // Real node 641893 wire shape: Zello username is not an AllStar call.
+  for (const name of ['JOSH_KE7WIL', 'TAURUS 78', '@NET OP', 'USER+ONE:2']) {
+    for (const historical of [false, true]) {
+      const row = projectWireTalker({node:'1010', info:name, source:'ZELLO',
+        identity_provenance:'bridge_runtime', description:'ZELLO Bridge',
+        started_epoch:1797175005, event_epoch:1797175007, duration:2}, historical)
+      assert(row.info===name && row.source==='ZELLO' && row.description==='ZELLO Bridge', 'Zello username lost: '+name)
+      assert(row.startedEpoch===1797175005 && row.eventEpoch===(historical?1797175007:0), 'Zello timing changed')
+      if (historical) {
+        const bridgeRow = {...row, source:'Zello', duration:'2'}
+        assert(uniqueTalkerHistory(null,[row,bridgeRow]).length===1,'duplicate Zello identity survived merge')
+      }
+    }
+  }
+  for (const info of ['1010', 'RELAY', '', '<script>']) {
+    const row = projectWireTalker({node:'1010',info,source:'ZELLO',identity_provenance:'bridge_runtime'})
+    assert(row.info==='Unknown Zello','invalid Zello identity promoted')
+  }
+  assert(projectWireTalker({node:'1010',info:'JOSH_KE7WIL',source:'AllStar'}).info==='1010','AllStar parsing changed')
   const iaxTalker = talkerInfoParts('IaxRpt / Web Transceiver client\u00a0\u00a0Goodyear, AZ', 'KM7GHS')
   assert(iaxTalker.callsign === 'KM7GHS', 'IaxRpt transport label replaced the Web Transceiver callsign')
   assert(iaxTalker.sourceOverride === 'VoIP App', 'Web Transceiver source label was not normalized')
