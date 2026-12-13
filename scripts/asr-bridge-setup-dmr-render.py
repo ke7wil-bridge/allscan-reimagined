@@ -158,6 +158,7 @@ export CALLSIGN={s['callsign']} TGIF_HOST={s['master_host']} TGIF_PORT={s['maste
 export LOCAL_PORT={p['mmdvm_local']} MMDVM_PORT={p['mmdvm_remote']}
 {net_target}export HEALTH_DIR="$runtime" DMR_ROSTER_FILE="$runtime/dmr-clients.json" DMR_CONTROL_FILE="$runtime/dmr-admin.json"
 export DMR_EVIDENCE_FILE="$runtime/dmr-admin-enforcement.json"
+export DMR_DYNAMIC_DISCONNECT_FILE="$runtime/dynamic-disconnect.json"
 export DMR_ID_LOOKUP_FILE={root}/mmdvm/DMRIds.dat
 python3 {root}/mmdvm/asr-tgif-dmr-proxy.py &
 proxy_pid=$!

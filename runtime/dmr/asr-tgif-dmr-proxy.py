@@ -27,6 +27,10 @@ EVIDENCE_FILE = os.environ.get(
     "DMR_EVIDENCE_FILE",
     os.path.join(os.path.dirname(CONTROL_FILE), "dmr-admin-enforcement.json") if CONTROL_FILE else "",
 )
+DYNAMIC_DISCONNECT_FILE = os.environ.get(
+    "DMR_DYNAMIC_DISCONNECT_FILE",
+    os.path.join(HEALTH_DIR, "dynamic-disconnect.json") if HEALTH_DIR else "",
+)
 ID_LOOKUP_FILE = os.environ.get("DMR_ID_LOOKUP_FILE", "")
 CALLSIGN = os.environ.get("CALLSIGN", "").strip().upper()
 id_lookup_cache = {"mtime": -1.0, "values": {}}
@@ -99,6 +103,35 @@ def clear_health(name):
         pass
     except OSError:
         pass
+
+
+def record_dynamic_disconnect(packet, now=None):
+    """Record only a TG 4000 frame actually sent on an authenticated session."""
+    if (not DYNAMIC_DISCONNECT_FILE or not packet.startswith(b"DMRD")
+            or destination_id(packet) != 4000):
+        return
+    payload = {
+        "schema": 1,
+        "device": DMR_NETWORK_ID,
+        "subscriber": DMR_ID,
+        "slot": 2,
+        "talkgroup": 4000,
+        "transmittedEpoch": int(time.time() if now is None else now),
+    }
+    directory = os.path.dirname(DYNAMIC_DISCONNECT_FILE)
+    os.makedirs(directory, mode=0o750, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".dynamic-disconnect.", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, DYNAMIC_DISCONNECT_FILE)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def publish_dmr_client(source, now=None):
@@ -545,6 +578,8 @@ def main():
                             outbound = rewrite_outbound_target(packet)
                             if outbound is not None:
                                 tgif.send(outbound)
+                                if tgif_authenticated:
+                                    record_dynamic_disconnect(outbound)
                         except OSError as error:
                             close_tgif(tgif, error)
                             tgif = None
@@ -606,10 +641,12 @@ def self_test():
     old_target = globals().get("TARGET_FILE", "")
     old_control = globals().get("CONTROL_FILE", "")
     old_evidence = globals().get("EVIDENCE_FILE", "")
+    old_dynamic_disconnect = globals().get("DYNAMIC_DISCONNECT_FILE", "")
     try:
         with tempfile.TemporaryDirectory() as scratch:
             globals()["CONTROL_FILE"] = os.path.join(scratch, "dmr-admin.json")
             globals()["EVIDENCE_FILE"] = os.path.join(scratch, "dmr-admin-enforcement.json")
+            globals()["DYNAMIC_DISCONNECT_FILE"] = os.path.join(scratch, "dynamic-disconnect.json")
             with open(globals()["CONTROL_FILE"], "w", encoding="utf-8") as handle:
                 json.dump({"policy_digest": "a" * 64, "kick_tokens": {"1234567": "b" * 32},
                            "banned_ids": [1234567], "banned_callsigns": ["N7BAN"],
@@ -718,11 +755,21 @@ def self_test():
                 assert rewrite_outbound_target(bytes(outbound)) == bytes(outbound)
                 assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
                 assert inbound_matches_active_tg(b"MSTPONG")
+            disconnect_packet = bytearray(packet)
+            disconnect_packet[8:11] = (4000).to_bytes(3, "big")
+            record_dynamic_disconnect(bytes(disconnect_packet), 1234567890)
+            with open(globals()["DYNAMIC_DISCONNECT_FILE"], encoding="utf-8") as handle:
+                receipt = json.load(handle)
+            assert receipt == {
+                "schema": 1, "device": DMR_NETWORK_ID, "subscriber": DMR_ID,
+                "slot": 2, "talkgroup": 4000, "transmittedEpoch": 1234567890,
+            }
     finally:
         globals()["ROSTER_FILE"] = old_roster
         globals()["TARGET_FILE"] = old_target
         globals()["CONTROL_FILE"] = old_control
         globals()["EVIDENCE_FILE"] = old_evidence
+        globals()["DYNAMIC_DISCONNECT_FILE"] = old_dynamic_disconnect
     # Without a Net Bridge target file the fixed Standard talkgroup is untouched.
     assert rewrite_outbound_target(bytes(packet)) == bytes(packet)
     print("TGIF DMR proxy self-test: ok")
