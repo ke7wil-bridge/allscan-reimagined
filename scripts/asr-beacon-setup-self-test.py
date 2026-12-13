@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert stock_rpt != fresh
     write(root,m.RPT,stock_rpt)
     p = m.plan(root,{})
-    assert p["adoptExisting"] and p["keyingUpgrade"], p
+    assert p["adoptExisting"] and p["keyingUpgrade"] and p["asteriskRestartRequired"], p
     upgraded = m.integration_files(root,p)[m.RPT].decode()
     assert upgraded == fresh, "stock block was not upgraded to the tuned keying"
     # An already tuned block is left untouched.

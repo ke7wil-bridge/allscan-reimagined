@@ -336,7 +336,7 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
               "mainNode": main, "bridgeNode": node, "title": title.strip(),
               "iaxPort": port, "ports": dict(PORTS), "runtimePresent": installed,
               "adoptExisting": existing, "keyingUpgrade": keying_upgrade,
-              "asteriskRestartRequired": not existing or module_change,
+              "asteriskRestartRequired": not existing or module_change or keying_upgrade,
               "hostState": fingerprints}
     if root == Path("/") and not installed:
         result["vendorStageOnly"] = qa_enabled(root, main)
