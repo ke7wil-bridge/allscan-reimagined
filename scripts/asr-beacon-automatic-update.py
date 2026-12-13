@@ -130,11 +130,13 @@ def admission(digest, command=ADMISSION, now=None):
         return False
 
 
-def write_result(status, path=RESULT, *, offer=None, version=None):
+def write_result(status, path=RESULT, *, offer=None, version=None, sha256=None):
     row = {"schema": 1, "checked_at": datetime.now(timezone.utc).isoformat(),
            "status": status}
     if offer:
         row.update({"arch": offer["arch"], "sha256": offer["sha256"]})
+    elif isinstance(sha256,str) and UPDATER.HEX.fullmatch(sha256):
+        row["sha256"] = sha256
     if version:
         row["version"] = version
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -240,11 +242,16 @@ def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args(arguments)
     offer = version = None
+    pending_digest = None
+    try:
+        pending_digest = UPDATER.read_pending(STATE / "pending.json")["new_sha256"]
+    except (OSError,ValueError,KeyError,TypeError):
+        pass
     try:
         outcome, offer, version = lifecycle_execute()
     except (OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
         outcome = "preflight_failed"
-    write_result(outcome, offer=offer, version=version)
+    write_result(outcome, offer=offer, version=version, sha256=pending_digest)
     print(json.dumps({"status": outcome}, sort_keys=True))
     return 1 if outcome in FAILURES else 0
 
