@@ -113,6 +113,7 @@ def self_test() -> None:
         create_fixture(native, "1")
         before = native.read_bytes()
         assert migrate(native, "v1.06") == "native-v1.06-preserved"
+        assert migrate(native, "v1.07") == "native-v1.06-preserved"
         assert native.read_bytes() == before
         assert values(native) == {14: "1"}
 

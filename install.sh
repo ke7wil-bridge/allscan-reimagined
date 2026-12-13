@@ -248,6 +248,13 @@ reconcile_scheduler_crontab() {
   rm -f "$before" "$after"
 }
 
+stock_has_native_scheduler() {
+  case "$1" in
+    v1.06|v1.07) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 capture_official_shared_baseline() {
   local stage="$BACKUP_DIR/.official-shared-baseline.new.$$"
   rm -rf "$stage"
@@ -257,9 +264,9 @@ capture_official_shared_baseline() {
   else
     : > "$stage/runtime/etc-favorites.ini.absent"
   fi
-  if [ "$latest_version" != "v1.06" ] && [ -f /etc/allscan/allscan.db ]; then
+  if ! stock_has_native_scheduler "$latest_version" && [ -f /etc/allscan/allscan.db ]; then
     install -m 600 /etc/allscan/allscan.db "$stage/allscan.db"
-  elif [ "$latest_version" != "v1.06" ]; then
+  elif ! stock_has_native_scheduler "$latest_version"; then
     : > "$stage/allscan.db.absent"
   fi
 
@@ -269,7 +276,7 @@ capture_official_shared_baseline() {
   rm -f \
     "$BACKUP_DIR/runtime/etc-favorites.ini" \
     "$BACKUP_DIR/runtime/etc-favorites.ini.absent"
-  if [ "$latest_version" != "v1.06" ]; then
+  if ! stock_has_native_scheduler "$latest_version"; then
     rm -f "$BACKUP_DIR/allscan.db" "$BACKUP_DIR/allscan.db.absent"
   fi
   cp -a "$stage/runtime/." "$BACKUP_DIR/runtime/"
@@ -1076,15 +1083,15 @@ if [ "$BROWSER_UPDATE" -eq 1 ]; then
   /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" installing >/dev/null
 fi
 
-if [ "$latest_version" = "v1.06" ] \
-  && [ "$current_version" != "v1.06" ] \
+if stock_has_native_scheduler "$latest_version" \
+  && ! stock_has_native_scheduler "$current_version" \
   && [ -f /etc/allscan/allscan.db ]; then
   echo "Migrating the ASR command-button setting away from AllScan v1.06 scheduler key 14..."
   python3 "$PAYLOAD_DIR/scripts/asr-allscan-v106-migrate.py" migrate \
     --database /etc/allscan/allscan.db --from-version "$current_version" \
     || fail "The AllScan v1.06 configuration migration could not be completed safely."
   reconcile_scheduler_crontab disable
-elif [ "$latest_version" = "v1.06" ] && [ "$current_version" = "v1.06" ]; then
+elif stock_has_native_scheduler "$latest_version" && stock_has_native_scheduler "$current_version"; then
   reconcile_scheduler_crontab deduplicate
 fi
 systemctl stop \

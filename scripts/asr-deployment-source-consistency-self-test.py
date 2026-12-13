@@ -77,6 +77,16 @@ def static_checks() -> None:
         raise RuntimeError("AllScan v1.06 config IDs are not isolated")
     if "checkScheduleActivity();" not in v106_server or "scheduleUtils.php" not in v106_server:
         raise RuntimeError("AllScan v1.06 native scheduler SSE is not integrated")
+    v107 = ROOT / "compat/allscan-v1.07"
+    v107_files = {path.relative_to(v107) for path in v107.rglob("*") if path.is_file()}
+    if v107_files != v106_files:
+        raise RuntimeError("AllScan v1.07 overlay file set differs from v1.06")
+    for relative in v106_files - {Path("include/common.php")}:
+        require_equal(v106 / relative, v107 / relative)
+    if (v107 / "include/common.php").read_text().replace(
+        '$AllScanVersion = "v1.07";', '$AllScanVersion = "v1.06";', 1
+    ) != (v106 / "include/common.php").read_text():
+        raise RuntimeError("AllScan v1.07 common.php differs beyond version")
     for relative in CRITICAL_COMPAT:
         for version in ("v1.03", "v1.04", "v1.05"):
             require_equal(ROOT / "compat/allscan-v1.02" / relative,
@@ -96,7 +106,7 @@ def static_checks() -> None:
             raise RuntimeError(f"layered recreation can delete persistent runtime state: {runtime_name}")
     if 'compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"' not in reapply:
         raise RuntimeError("native reapply does not select an exact detected compatibility version")
-    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06"):
+    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07"):
         source = ROOT / f"compat/allscan-{version}/astapi/server.php"
         text = source.read_text()
         if "asrSanitizeTalkerFeed($payload['current']" not in text:

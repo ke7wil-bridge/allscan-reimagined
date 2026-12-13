@@ -318,6 +318,14 @@ def assert_installer_order(installer: Path) -> None:
     ) < text.index('mv "$STOCK_STAGE_PARENT/allscan" "$STOCK_ALLSCAN_DIR"')
     assert "backup_scheduler_state" in text
     assert "reconcile_scheduler_crontab disable" in text
+    # v1.07 keeps scheduler ownership and the original pre-upgrade DB baseline.
+    scheduler_fn = text[text.index("stock_has_native_scheduler() {"):text.index("capture_official_shared_baseline() {")]
+    for version, expected in (("v1.05", 1), ("v1.06", 0), ("v1.07", 0), ("unknown", 1)):
+        result = subprocess.run(["bash", "-c", scheduler_fn + 'stock_has_native_scheduler "$1"', "_", version])
+        assert result.returncode == expected, version
+    assert 'if stock_has_native_scheduler "$latest_version"' in text
+    assert 'elif stock_has_native_scheduler "$latest_version" && stock_has_native_scheduler "$current_version"; then' in text
+    assert 'if ! stock_has_native_scheduler "$latest_version"; then' in text
     for scheduler_file in ("schedule.json", "schedule.activity", "schedule.heartbeat", "schedule.log", "schedule.pending.json", "schedule.state.json", "schedule.history.jsonl"):
         assert scheduler_file in text
     assert 'crontab -u "$WEB_USER"' in text
@@ -600,7 +608,7 @@ def assert_lifecycle_reapply_contract(reapply: Path, integrity: Path) -> None:
     assert '"root:$WEB_GROUP:2750"' in integrity_text
     assert "allscan-reimagined-reapply-delayed.timer" in integrity_text
     project_root = reapply.parents[1]
-    for backend_version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06"):
+    for backend_version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07"):
         settings = (
             project_root
             / "compat"
