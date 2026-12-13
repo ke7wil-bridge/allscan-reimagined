@@ -75,6 +75,7 @@ ASR_WEB_WAS_PRESENT=0
 ASR_FRIENDLY_NAMES_DROPIN_WAS_PRESENT=0
 OFFICIAL_INSTALL_ATTEMPTED=0
 OFFICIAL_SHARED_BASELINE_CAPTURED=0
+STOCK_UPGRADE_BACKED_UP=0
 ASR_LOOPBACK_BASE_URL=""
 STOCK_PREVIOUS_ARMED=0
 STOCK_PREVIOUS_DIR=""
@@ -121,7 +122,8 @@ restore_shared_backup() {
   local restore_stock_shared=1 scheduler_tmp
   [ -d "$BACKUP_DIR/runtime" ] || return 0
   if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] \
-    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ]; then
+    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ] \
+    && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then
     restore_stock_shared=0
     echo "Preserving shared files from the incomplete official AllScan installation." >&2
   fi
@@ -445,13 +447,59 @@ restore_reapply_unit_states() {
   fi
 }
 
+# Restore the validated pre-upgrade stock tree before reapplying the previous
+# ASR overlay. Stage beside the active tree so both renames stay on one filesystem.
+restore_official_stock_upgrade() {
+  local stage
+  stage=$(mktemp -d "$WEB_ROOT/.allscan-official-recovery.XXXXXX") || return 1
+  if ! python3 - "$PAYLOAD_DIR/scripts/asr-rollback.py" "$BACKUP_DIR/stock-allscan.tar.gz" "$stage/extracted" <<'PYRESTORE'
+import json
+import runpy
+import sys
+from pathlib import Path
+
+helper = runpy.run_path(sys.argv[1])
+archive = Path(sys.argv[2])
+manifest = json.loads((archive.parent / "manifest.json").read_text())
+if manifest["artifacts"]["stock"] != helper["artifact_record"](archive.parent, archive.name, "stock"):
+    raise ValueError("Stock recovery archive does not match its manifest")
+helper["extract_archive"](archive, Path(sys.argv[3]), "stock")
+PYRESTORE
+  then
+    rm -rf -- "$stage"
+    return 1
+  fi
+  if [ ! -d "$stage/extracted/allscan" ]; then
+    rm -rf -- "$stage"
+    return 1
+  fi
+  if [ -e "$STOCK_ALLSCAN_DIR" ] || [ -L "$STOCK_ALLSCAN_DIR" ]; then
+    mv -- "$STOCK_ALLSCAN_DIR" "$stage/previous" || return 1
+  fi
+  if ! mv -- "$stage/extracted/allscan" "$STOCK_ALLSCAN_DIR"; then
+    if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+      mv -- "$stage/previous" "$STOCK_ALLSCAN_DIR" || true
+    fi
+    return 1
+  fi
+  rm -rf -- "$stage"
+}
+
 rollback_on_error() {
   status="${1:-$?}"
   trap - ERR INT TERM
   set +e
   asr_diagnostic rollback-started
+  if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] && [ "$STOCK_UPGRADE_BACKED_UP" -eq 1 ]; then
+    if ! restore_official_stock_upgrade; then
+      echo "ERROR: Stock AllScan recovery failed; preserved backup requires administrator attention." >&2
+      # Do not apply a previous overlay or shared DB against an unverified backend.
+      exit "$status"
+    fi
+  fi
   if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] \
-    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ]; then
+    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ] \
+    && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then
     rm -f "$BACKUP_DIR/manifest.json"
   fi
   [ -n "$RELEASE_STAGE" ] && rm -rf "$RELEASE_STAGE"
@@ -488,7 +536,7 @@ rollback_on_error() {
     [ -d "$ASR_WEB_DIR" ] && mv "$ASR_WEB_DIR" "$BACKUP_DIR/failed-asr"
     tar -xzf "$BACKUP_DIR/asr-webroot.tar.gz" -C "$WEB_ROOT"
     restore_runtime_backup
-    echo "Previous AllScan Reimagined tree restored; stock AllScan was left untouched." >&2
+    echo "Previous AllScan Reimagined tree restored." >&2
   elif [ "$CHANGES_STARTED" -eq 1 ] && [ -f "$BACKUP_DIR/asr-webroot.absent" ]; then
     rm -rf -- "$ASR_WEB_DIR"
   fi
@@ -1063,7 +1111,10 @@ if [ -n "$PRE_UPDATE_MASTER" ]; then
     -czf "$BACKUP_DIR/asr-release.tar.gz" -C "$PRE_UPDATE_MASTER" .
   chmod 600 "$BACKUP_DIR/asr-release.tar.gz"
 fi
-if [ "$BROWSER_UPDATE" -eq 1 ] && [ "$current_version" != "$latest_version" ]; then
+# Both interactive and browser upgrades need the old stock tree for schema-3
+# rollback. A fresh install or legacy in-place overlay is not clean stock.
+if [ -d "$STOCK_ALLSCAN_DIR" ] && [ "$STOCK_OVERLAY_DETECTED" -eq 0 ] \
+  && [ "$current_version" != "$latest_version" ]; then
   COPYFILE_DISABLE=1 tar --ignore-failed-read --warning=no-file-changed \
     -czf "$BACKUP_DIR/stock-allscan.tar.gz" -C "$WEB_ROOT" allscan \
     || fail "Stock AllScan rollback backup failed."
@@ -1078,6 +1129,9 @@ else
 fi
 python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" \
   finalize-backup "$BACKUP_DIR" "$PRE_UPDATE_ASR_VERSION"
+if [ -f "$BACKUP_DIR/stock-allscan.tar.gz" ]; then
+  STOCK_UPGRADE_BACKED_UP=1
+fi
 CHANGES_STARTED=1
 if [ "$BROWSER_UPDATE" -eq 1 ]; then
   /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" installing >/dev/null
@@ -1183,7 +1237,7 @@ installed_version=$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' "$STOCK_A
 [ "$installed_version" = "$latest_version" ] || fail "Official AllScan is still $installed_version; expected $latest_version."
 [ -f "$PAYLOAD_DIR/compat/allscan-$installed_version/include/common.php" ] \
   || fail "This ASR release has no exact compatibility layer for stock AllScan $installed_version; /asr was not changed."
-if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ]; then
+if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then
   capture_official_shared_baseline
 fi
 

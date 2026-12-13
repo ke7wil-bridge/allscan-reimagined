@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -293,7 +296,8 @@ def assert_installer_order(installer: Path) -> None:
     assert compatibility < capture_shared < release_stage
     assert (
         'if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] \\\n'
-        '    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ]; then'
+        '    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ] \\\n'
+        '    && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then'
     ) in text
     assert "Preserving shared files from the incomplete official AllScan installation." in text
     assert 'OFFICIAL_SHARED_BASELINE_CAPTURED=1' in text
@@ -1094,6 +1098,65 @@ def exercise_rollback_reapply_older_tree(reapply: Path) -> None:
         assert len(staged) == len(names) + 1, staged
 
 
+def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path) -> None:
+    """Execute the installer backup guard and recovery function in temp trees."""
+    text = installer.read_text()
+    start = text.index('# Both interactive and browser upgrades need the old stock tree')
+    guard = text[start:text.index('if [ -f /etc/allscan/allscan.db ]; then', start)]
+    recover = text[text.index('restore_official_stock_upgrade() {'):text.index('rollback_on_error() {')]
+    helper = runpy.run_path(str(scripts_dir / "asr-rollback.py"))
+    with tempfile.TemporaryDirectory(prefix="asr-stock-upgrade-test.") as tmp:
+        root = Path(tmp)
+        for browser, overlay, current, present, expected in (
+            (0, 0, "v1.06", True, True),
+            (1, 0, "v1.06", True, True),
+            (0, 0, "v1.07", True, False),
+            (0, 1, "v1.06", True, False),
+            (0, 0, "not installed", False, False),
+        ):
+            case = root / f"case-{browser}-{overlay}-{current.replace(' ', '-')}"
+            web = case / "web"
+            backup = case / "backup"
+            web.mkdir(parents=True)
+            backup.mkdir()
+            stock = web / "allscan"
+            if present:
+                (stock / "include").mkdir(parents=True)
+                (stock / "include/common.php").write_text(f'$AllScanVersion = "{current}";')
+            env = {
+                "WEB_ROOT": str(web), "STOCK_ALLSCAN_DIR": str(stock),
+                "BACKUP_DIR": str(backup), "PAYLOAD_DIR": str(scripts_dir.parent),
+                "BROWSER_UPDATE": str(browser), "STOCK_OVERLAY_DETECTED": str(overlay),
+                "current_version": current, "latest_version": "v1.07",
+            }
+            env = {**os.environ, **env}
+            subprocess.run(["bash", "-e", "-c", guard], env=env, check=True)
+            archive = backup / "stock-allscan.tar.gz"
+            assert archive.exists() == expected
+            if not expected:
+                continue
+            record = helper["artifact_record"](backup, archive.name, "stock")
+            (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": record}}))
+            common = stock / "include/common.php"
+            common.write_text('$AllScanVersion = "v1.07";')
+            if browser == 0:
+                # Corrupt the digest: the active tree must be untouched.
+                (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": {**record, "sha256": "0" * 64}}}))
+                failed = subprocess.run(["bash", "-c", recover + "restore_official_stock_upgrade"], env=env, capture_output=True)
+                assert failed.returncode != 0
+                assert '"v1.07"' in common.read_text()
+                (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": record}}))
+            else:
+                # The upstream installer may have removed the active tree.
+                shutil.rmtree(stock)
+            subprocess.run(["bash", "-e", "-c", recover + "restore_official_stock_upgrade"], env=env, check=True)
+            assert '"v1.06"' in common.read_text()
+            assert not list(web.glob(".allscan-official-recovery.*"))
+    assert text.index("if ! restore_official_stock_upgrade; then") < text.index("  restore_shared_backup", text.index("rollback_on_error() {"))
+    assert 'if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then\n  capture_official_shared_baseline' in text
+    print("Official stock upgrade backup and recovery: PASS")
+
+
 def self_test(*, model_only: bool = False) -> None:
     if not model_only:
         script_path = Path(__file__).resolve()
@@ -1118,6 +1181,7 @@ def self_test(*, model_only: bool = False) -> None:
             layout_candidates[0],
         )
         assert_installer_order(installer)
+        exercise_official_stock_upgrade_recovery(installer, scripts_dir)
         exercise_zello_installed_layout(scripts_dir)
         exercise_zello_external_runtime(scripts_dir)
         assert_lifecycle_reapply_contract(
