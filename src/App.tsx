@@ -17,7 +17,7 @@ import { replaceDashboardQuery } from './lib/dashboardQuery'
 import { startReadRefresh } from './lib/readRefresh'
 import { startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
-import { exactNamedClientMatches, identityFromConnection, isBannableConnection } from './lib/participantIdentity'
+import { exactNamedClientMatches, identityFromConnection, isBannableConnection, namedDisconnectIdentity, namedDisconnectMatches } from './lib/participantIdentity'
 import {
   activateNetBridgeMode,
   asrPath,
@@ -2638,23 +2638,35 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
+  function canDisconnectConnection(row: LiveConnectionRow) {
+    if (row.state === 'message' || row.state === 'unknown' || row.node === config.node
+      || row.bridgeId || row.configuredTransport
+      || config.bridges.some(bridge => bridge.node === row.node)
+      || isProtectedBanConnection(row)) return false
+    if (/^[0-9]{3,10}$/.test(row.node)) return true
+    const identity = namedDisconnectIdentity(row)
+    return Boolean(identity && !config.protectedBanIdentities.some(value => [identity, identity.replace(/-(?:L|R)$/, '')].includes(value.toUpperCase())))
+  }
+
   async function dropNamedConnection(row: LiveConnectionRow) {
     if (!authStatus.isAdmin || !authStatus.canModify || busy || namedDropPending.current) return
+    if (connectionRowsRef.current.some(candidate => candidate.node === config.node && candidate.state === 'unknown')) return
+    const identity = namedDisconnectIdentity(row)
+    if (!identity || !canDisconnectConnection(row)) return
     const eligible = (candidate: LiveConnectionRow) =>
-      candidate.node.trim().toUpperCase() === row.node.trim().toUpperCase()
-      && candidate.state !== 'message' && candidate.node !== config.node
-      && !candidate.bridgeId && !candidate.configuredTransport
-      && !config.bridges.some(bridge => bridge.node === candidate.node)
-      && isBannableConnection(candidate) && !isProtectedBanConnection(candidate)
-      && !/^\d+$/.test(candidate.node)
-    if (!eligible(row)) return
+      namedDisconnectIdentity(candidate) === identity
+    const currentBefore = connectionRowsRef.current.filter(eligible)
+    if (currentBefore.length !== 1 || currentBefore[0].node !== row.node || !canDisconnectConnection(currentBefore[0])) {
+      appendNodeMessage('No unique eligible live client; nothing was disconnected.')
+      return
+    }
     namedDropPending.current = true
     setBusy(true)
     try {
       const clients = await fetchDropClients()
-      const matches = exactNamedClientMatches(row.node, clients)
+      const matches = namedDisconnectMatches(row, clients)
       const current = connectionRowsRef.current.filter(eligible)
-      if (matches.length !== 1 || current.length !== 1) {
+      if (matches.length !== 1 || current.length !== 1 || current[0].node !== row.node || !canDisconnectConnection(current[0]) || connectionRowsRef.current.some(candidate => candidate.node === config.node && candidate.state === 'unknown')) {
         setDropClients(clients)
         setDropClientStatus('Could not uniquely identify ' + row.node + '. Select the correct live channel manually; nothing was disconnected.')
         setDropClientOpen(true)
@@ -4090,9 +4102,9 @@ function App({ config }: { config: RuntimeConfig }) {
                         <button key="ban" type="button" className="allscan-action-button allscan-row-ban" aria-label={'Ban ' + row.node}
                           title={'Ban ' + row.node} onClick={() => openParticipantBan(row)}>Ban</button>
                       ) : null
-                      const disconnectButton = canManageRow ? (
+                      const disconnectButton = authStatus.isAdmin && !statusUnknown && canDisconnectConnection(row) ? (
                         <button key="disconnect" type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
-                          aria-label={'Disconnect ' + row.node} title={'Disconnect ' + row.node}
+                          aria-label={'Disconnect ' + row.node} title={busy ? 'Command in progress' : !authStatus.canModify ? 'Control permission required' : 'Disconnect ' + row.node}
                           onClick={() => {
                             if (/^[0-9]{3,10}$/.test(row.node)) void runCommandForNode('disconnect', row.node)
                             else void dropNamedConnection(row)
@@ -4169,9 +4181,9 @@ function App({ config }: { config: RuntimeConfig }) {
                               </td>
                               </>}
                               {showConnectionActions ? <td className="allscan-connection-actions-cell">
-                                {canManageRow ? <div className="allscan-connection-actions">
+                                {(banButton || disconnectButton) ? <div className="allscan-connection-actions">
                                   {compactConnections ? [banButton, disconnectButton] : [disconnectButton, banButton]}
-                                </div> : <span aria-label="No connection actions">—</span>}
+                                </div> : <span aria-label="No connection actions" title={statusUnknown ? 'Connection status unavailable' : 'Local, protected, configured bridge or unsupported connection'}>—</span>}
                               </td> : null}
                             </>
                           )}
