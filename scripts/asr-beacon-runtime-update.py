@@ -51,6 +51,41 @@ def durable_copy(source, destination, mode):
         finally:
             temporary.unlink(missing_ok=True)
 
+def private_regular(path, mode):
+    try:
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == mode)
+    except OSError:
+        return False
+
+def baseline_fingerprint(old):
+    # Room and target stay local, and no vendor configuration is opened.
+    return hashlib.sha256(json.dumps([old["room"], old["target"]],
+                                      separators=(",", ":")).encode()).hexdigest()
+
+def matches_baseline(snapshot, record):
+    return (snapshot["version"] == record["old_version"]
+            and baseline_fingerprint(snapshot) == record["transport_fingerprint"])
+
+def read_pending(path):
+    if not private_regular(path, 0o600) or path.stat().st_size > 4096:
+        raise ValueError("invalid recovery marker")
+    value = json.loads(path.read_text())
+    expected = {"schema", "old_sha256", "new_sha256", "old_version",
+                "new_version", "transport_fingerprint"}
+    if not isinstance(value, dict) or set(value) != expected or value["schema"] != 2:
+        raise ValueError("invalid recovery marker")
+    for key in ("old_sha256", "new_sha256", "transport_fingerprint"):
+        if not isinstance(value[key], str) or not HEX.fullmatch(value[key]):
+            raise ValueError("invalid recovery marker")
+    for key in ("old_version", "new_version"):
+        if not isinstance(value[key], str) or not VERSION.fullmatch(value[key]):
+            raise ValueError("invalid recovery marker")
+    if value["old_sha256"] == value["new_sha256"]:
+        raise ValueError("invalid recovery marker")
+    return value
+
 def release_ok(arch, checksum, version, approved):
     return (arch in ARCHES and isinstance(checksum, str) and HEX.fullmatch(checksum)
             and isinstance(version, str) and VERSION.fullmatch(version)
@@ -94,6 +129,13 @@ class Runtime:
                 "room": b["room"]["id"], "target": b["target"],
                 "tx": s["transmission"]["active"]}
 
+    def asterisk_pid(self):
+        return int(command("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", "asterisk.service"))
+
+    def service_state(self):
+        return command("/usr/bin/systemctl", "show", "-p", "ActiveState", "--value",
+                       "beacon-link.service")
+
     def stop(self):
         command("/usr/bin/systemctl", "stop", "beacon-link.service")
 
@@ -114,7 +156,8 @@ class Runtime:
             time.sleep(1)
         return False
 
-def apply(binary, state, arch, checksum, version, approved, guard, runtime, fetch=download):
+def locked_operation(state, operation):
+    """Serialize both updates and recovery; never accept a symlink state directory."""
     if state.is_symlink() or not state.is_dir():
         return "unsafe_path"
     st = state.stat()
@@ -126,9 +169,13 @@ def apply(binary, state, arch, checksum, version, approved, guard, runtime, fetc
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return "busy"
-        return _apply(binary, state, arch, checksum, version, approved, guard, runtime, fetch)
+        return operation()
     finally:
         os.close(fd)
+
+def apply(binary, state, arch, checksum, version, approved, guard, runtime, fetch=download):
+    return locked_operation(state, lambda: _apply(
+        binary, state, arch, checksum, version, approved, guard, runtime, fetch))
 
 def _apply(binary, state, arch, checksum, version, approved, guard, runtime, fetch):
     """Caller serializes lifecycle work and supplies a fail-closed admission guard.
@@ -170,14 +217,24 @@ def _apply(binary, state, arch, checksum, version, approved, guard, runtime, fet
                 return "backup_failed"
             if not guard() or runtime.snapshot() != old:
                 return "maintenance_blocked"
-            with pending.open("x", encoding="utf-8") as f:
-                json.dump({"old_sha256": installed, "new_sha256": checksum,
-                           "old_version": old["version"], "new_version": version}, f)
+            fd = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"schema": 2, "old_sha256": installed, "new_sha256": checksum,
+                           "old_version": old["version"], "new_version": version,
+                           "transport_fingerprint": baseline_fingerprint(old)}, f)
                 f.flush()
                 os.fsync(f.fileno())
             syncdir(state)
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             return "preflight_failed"
+        try:
+            if not guard() or runtime.snapshot() != old:
+                pending.unlink()
+                syncdir(state)
+                return "maintenance_blocked"
+        except Exception:
+            # The binary was never changed; keep the marker if cleanup fails.
+            return "recovery_required"
         try:
             runtime.stop()
             durable_copy(stage, binary, 0o755)
@@ -201,3 +258,70 @@ def _apply(binary, state, arch, checksum, version, approved, guard, runtime, fet
         pending.unlink()
         syncdir(state)
         return "updated"
+
+
+def recover(binary, state, guard, runtime, *, timeout=45, sleep=time.sleep):
+    """Explicit interrupted-update recovery; never automatically clear ambiguity.
+
+    No caller is wired to production. A healthy old runtime can be reconciled
+    without disruption. Any service stop/start requires fresh authorization.
+    """
+    return locked_operation(state, lambda: _recover(binary, state, guard, runtime, timeout, sleep))
+
+def _recover(binary, state, guard, runtime, timeout, sleep):
+    pending, backup = state / "pending.json", state / "beacon-link.prev"
+    if not pending.exists() and not pending.is_symlink():
+        return "no_pending"
+    try:
+        record = read_pending(pending)
+        if not private_regular(backup, 0o700) or digest(backup) != record["old_sha256"]:
+            return "recovery_required"
+        if not private_regular(binary, 0o755):
+            return "recovery_required"
+        current = digest(binary)
+        if current not in (record["old_sha256"], record["new_sha256"]):
+            return "recovery_required"
+        try:
+            snapshot = runtime.snapshot()
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            snapshot = None
+        if current == record["old_sha256"] and snapshot and matches_baseline(snapshot, record):
+            pending.unlink()
+            syncdir(state)
+            return "reconciled_old"
+        if not guard():
+            return "maintenance_blocked"
+        ast = runtime.asterisk_pid()
+        if ast <= 0:
+            return "recovery_required"
+        # Refuse to stop a running link whose idle/room state cannot be proven.
+        service_state = runtime.service_state()
+        if service_state not in ("active", "inactive", "failed"):
+            return "recovery_required"
+        if service_state == "active":
+            if (not snapshot or snapshot["tx"] is not False
+                or baseline_fingerprint(snapshot) != record["transport_fingerprint"]):
+                return "recovery_required"
+            if not guard():
+                return "maintenance_blocked"
+            runtime.stop()
+        elif not guard():
+            return "maintenance_blocked"
+        if current != record["old_sha256"]:
+            durable_copy(backup, binary, 0o755)
+        runtime.start()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                snapshot = runtime.snapshot()
+                if (digest(binary) == record["old_sha256"] and matches_baseline(snapshot, record)
+                    and snapshot["asterisk_pid"] == ast):
+                    pending.unlink()
+                    syncdir(state)
+                    return "rolled_back"
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                pass
+            sleep(1)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    return "recovery_required"
