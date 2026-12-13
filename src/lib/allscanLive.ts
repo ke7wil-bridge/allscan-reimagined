@@ -1591,6 +1591,13 @@ export function bridgeCardShowsClientDetails(cardType: BridgeCardView['cardType'
   return cardType === 'standard'
 }
 
+// An explicit draft (including an empty string) takes precedence over live status.
+export function dmrNetTalkgroupInput(draft: string | undefined, card: Pick<BridgeCardView, 'controlLinked' | 'currentDestination'>): string {
+  const target = card.currentDestination
+  return draft ?? (card.controlLinked && /^\d{1,8}$/.test(target)
+    && Number(target) >= 1 && Number(target) <= 16777215 && Number(target) !== 4000 ? target : '')
+}
+
 export function netBridgeTalkerDestinationLabel(
   cardType: BridgeCardView['cardType'],
   destination: string,

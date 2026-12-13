@@ -54,6 +54,7 @@ import {
   isNodeMessageAuthNotice,
   normalizedBridgeMode,
   netBridgeTalkerDestinationLabel,
+  dmrNetTalkgroupInput,
   orderedVisibleBridgeCards,
   fetchGlobalBans,
   exactZelloBanPolicy,
@@ -2975,7 +2976,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
   async function connectDmrNetCard(card: BridgeCardView) {
     if (!authStatus.canModify) return
-    const talkgroup = String(dmrTalkgroupInputs[card.id] || '').trim()
+    const talkgroup = dmrNetTalkgroupInput(dmrTalkgroupInputs[card.id], card).trim()
     if (!/^\d{1,8}$/.test(talkgroup) || Number(talkgroup) < 1 || Number(talkgroup) > 16777215) {
       appendNodeMessage('Enter a valid DMR talkgroup.')
       return
@@ -2994,7 +2995,11 @@ function App({ config }: { config: RuntimeConfig }) {
       if (!acquired) throw new Error('Bridge control is busy. Try Connect again in a moment.')
       await connectBridge(card.id, talkgroup)
       const canonical = await confirmBridgeControlState(card.id, true, talkgroup)
-      setDmrTalkgroupInputs((current) => ({ ...current, [card.id]: '' }))
+      setDmrTalkgroupInputs((current) => {
+        const next = { ...current }
+        delete next[card.id]
+        return next
+      })
       appendNodeMessage(`DMR Net Bridge connected to ${canonical.currentDestinationLabel || `TG ${canonical.currentDestination}`}.`)
     } catch (error) {
       appendNodeMessage(error instanceof Error ? error.message : 'DMR Net Bridge connection failed.')
@@ -3012,7 +3017,11 @@ function App({ config }: { config: RuntimeConfig }) {
       setBridgeControlAction('disconnect')
       await disconnectBridge(card.id)
       await confirmBridgeControlState(card.id, false)
-      setDmrTalkgroupInputs((current) => ({ ...current, [card.id]: '' }))
+      setDmrTalkgroupInputs((current) => {
+        const next = { ...current }
+        delete next[card.id]
+        return next
+      })
       appendNodeMessage('DMR Net Bridge disconnected.')
     } catch (error) {
       appendNodeMessage(error instanceof Error ? error.message : 'DMR Net Bridge disconnect failed.')
@@ -4300,7 +4309,7 @@ function App({ config }: { config: RuntimeConfig }) {
                 const bridgeActionBusy = Boolean(bridgeControlBusy && !modeSwitchBusy)
                 const connectPending = bridgeControlAction === 'connect'
                 const destinationInput = bridgeDestinationInputs[card.id] || ''
-                const dmrTalkgroupCandidate = dmrTalkgroupInputs[card.id] || ''
+                const dmrTalkgroupCandidate = dmrNetTalkgroupInput(dmrTalkgroupInputs[card.id], card)
                 const validDmrTalkgroup = /^\d{1,8}$/.test(dmrTalkgroupCandidate)
                   && Number(dmrTalkgroupCandidate) >= 1
                   && Number(dmrTalkgroupCandidate) <= 16777215

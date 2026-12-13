@@ -40,6 +40,7 @@ try {
     isNodeMessageAuthNotice,
     normalizedBridgeMode,
     netBridgeTalkerDestinationLabel,
+    dmrNetTalkgroupInput,
     orderedVisibleBridgeCards,
     provisionedNetBridgeModes,
     resolveBridgeLastCaller,
@@ -771,21 +772,28 @@ try {
       && !appSource.includes('Choose approved destination'),
     'P25/NXDN Net Bridge destinations are not free numeric entry fields',
   )
-  assert(
-    appSource.includes("const dmrTalkgroupCandidate = dmrTalkgroupInputs[card.id] || ''")
-      && !appSource.includes('bridgeLinked ? card.currentTg')
-      && !appSource.includes('next[card.id] = card.currentDestination'),
-    'a Net Bridge destination field is still prefilled from the current connection',
-  )
-  assert(
-    !appSource.includes('[card.id]: canonicalId')
-      && !appSource.includes('[card.id]: canonical.currentDestination'),
-    'a Net Bridge destination field is not cleared after connecting',
-  )
-  assert(
-    (appSource.match(/\[card\.id\]: ''/g) || []).length >= 5,
-    'a Net Bridge destination field is not cleared after connect and disconnect actions',
-  )
+  // #517: the DMR input follows canonical state unless the operator is editing it.
+  const linkedDmr = { controlLinked: true, currentDestination: '67498' }
+  const disconnectedDmr = { controlLinked: false, currentDestination: '67498' }
+  assert(dmrNetTalkgroupInput(undefined, linkedDmr) === '67498', 'connected TG lost after connect or reload')
+  assert(dmrNetTalkgroupInput('', linkedDmr) === '', 'explicitly cleared draft must remain editable')
+  assert(dmrNetTalkgroupInput('12345', linkedDmr) === '12345', 'live status overwrote operator draft')
+  assert(dmrNetTalkgroupInput(undefined, disconnectedDmr) === '', 'disconnected TG remained visible')
+  assert(dmrNetTalkgroupInput(undefined, { controlLinked: true, currentDestination: '4000' }) === '', 'disconnect TG presented as connected target')
+  assert(dmrNetTalkgroupInput(undefined, { controlLinked: true, currentDestination: 'invalid' }) === '', 'invalid canonical TG displayed')
+  assert(dmrNetTalkgroupInput(undefined, { controlLinked: true, currentDestination: '86753' }) === '86753', 'external target change did not follow canonical state')
+  assert(appSource.includes('const dmrTalkgroupCandidate = dmrNetTalkgroupInput(dmrTalkgroupInputs[card.id], card)')
+    && appSource.includes('const talkgroup = dmrNetTalkgroupInput(dmrTalkgroupInputs[card.id], card).trim()'),
+    'DMR display and action disagree on target')
+  for (const action of ['connectDmrNetCard', 'disconnectDmrNetCard']) {
+    const body = appSource.split('async function ' + action + '(')[1].split('async function ')[0]
+    assert(body.indexOf('delete next[card.id]') > body.indexOf('await confirmBridgeControlState(')
+      && body.includes('await confirmBridgeControlState('), 'DMR draft reset must follow confirmed action')
+  }
+  assert(dmrControls.includes('disabled={busy || Boolean(bridgeControlBusy) || !canDisconnect}'),
+    'DMR disconnect incorrectly depends on draft validity')
+  assert((appSource.match(/\[card\.id\]: ''/g) || []).length >= 3,
+    'other Net Bridge destination fields no longer clear after actions')
   assert(
     appSource.includes('allscan-menu-proxy-row allscan-menu-logout-row'),
     'the theme-independent Logout action was removed',
