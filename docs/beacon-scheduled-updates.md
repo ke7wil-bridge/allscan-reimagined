@@ -64,7 +64,8 @@ without this review remains notification-only.
 
 Immediately before each safety-sensitive phase the driver invokes the fixed
 local helper /usr/local/sbin/allscan-reimagined-beacon-update-admission.
-Its bounded JSON response must freshly and positively attest authorization,
+The helper takes the exact candidate SHA-256 as its sole argument and returns
+a schema-2 response with that same digest, including for recovery. Its bounded JSON response must freshly and positively attest authorization,
 continuous quiet, complete scheduled-net clearance, backup clearance and no
 other maintenance. Missing, stale, partial or negative evidence fails closed.
 Sites integrate that helper with their trusted maintenance controller; ASR

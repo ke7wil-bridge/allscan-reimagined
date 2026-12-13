@@ -102,13 +102,15 @@ def compatible(approval, offer):
                 "version": approval.get("version"), "binary_swap_reviewed": True}))
 
 
-def admission(command=ADMISSION, now=None):
+def admission(digest, command=ADMISSION, now=None):
+    if not isinstance(digest,str) or not UPDATER.HEX.fullmatch(digest):
+        return False
     try:
         info = command.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
                 or info.st_mode & 0o022 or not info.st_mode & 0o100):
             return False
-        result = subprocess.run([str(command)], check=True, timeout=5, text=True,
+        result = subprocess.run([str(command), digest], check=True, timeout=5, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         if len(result.stdout.encode()) > MAX_JSON:
             return False
@@ -117,8 +119,9 @@ def admission(command=ADMISSION, now=None):
         age = ((datetime.now(timezone.utc) if now is None else now) - checked).total_seconds()
         expected = {"schema", "action", "authorized", "continuous_quiet_verified",
                     "scheduled_net_clear", "backup_clear", "other_maintenance_clear",
-                    "checked_at"}
-        return (isinstance(row, dict) and set(row) == expected and row["schema"] == 1
+                    "checked_at", "sha256"}
+        return (isinstance(row, dict) and set(row) == expected and row["schema"] == 2
+                and row["sha256"] == digest
                 and row["action"] == "beacon-binary-update" and -2 <= age <= 10
                 and all(row.get(key) is True for key in (
                     "authorized", "continuous_quiet_verified", "scheduled_net_clear",
@@ -218,7 +221,17 @@ def bridge_lifecycle_execute():
                 return "no_candidate", None, None
             if expected != offer["sha256"]:
                 return "no_candidate", None, None
-        return execute(check, approval, BINARY, STATE, UPDATER.Runtime(), admission)
+        # The maintenance permit must be bound to the exact candidate or the
+        # durable interrupted transaction, not just any approved action.
+        digest = offer["sha256"] if offer else None
+        pending = STATE / "pending.json"
+        if pending.exists() or pending.is_symlink():
+            try:
+                digest = UPDATER.read_pending(pending)["new_sha256"]
+            except (OSError, ValueError, KeyError):
+                return "recovery_required", None, None
+        return execute(check, approval, BINARY, STATE, UPDATER.Runtime(),
+                       lambda: admission(digest))
     finally:
         os.close(fd)
 
