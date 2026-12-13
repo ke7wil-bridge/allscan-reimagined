@@ -57,5 +57,19 @@ controller supplies trusted complete quiet-network admission (including
 scheduled nets), the release-note compatibility decision is reliable,
 and interrupted-transaction recovery, unrelated bridge health, actual
 version change and audio are qualified. The current systemd checker stays
-read-only; notification remains enabled. A pending marker requires
-operator recovery; it must not be silently cleared.
+read-only; notification remains enabled. A pending marker requires explicit recovery; it must not be silently
+cleared. The recovery library reconciles an unchanged healthy old
+runtime without restarting it. If an interruption left the service
+stopped or the new binary installed, it requires fresh maintenance
+admission before restoring and verifying the previous runtime. Invalid
+journal/backup, unknown binary, active TX or an ambiguous service
+transition fail closed. The transaction and recovery share a lock.
+The recovery marker contains only artifact hashes, versions and a
+fingerprint of the non-secret room/target identity; no enrollment data.
+
+Fixture acceptance: unchanged, successful swap, failed verification,
+verified rollback, failed rollback, rejected checksum/release/admission,
+and ten interruption-state scenarios. No live runtime changed. The
+Netoholics existing maintenance decision adapter explicitly reports
+continuous quiet and authorization as false until trusted evidence
+is available; sampled inactivity is not sufficient.
