@@ -137,6 +137,7 @@ python3 "$ROOT/scripts/asr-beacon-setup-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-install-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-update-check-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-runtime-update-self-test.py"
+python3 "$ROOT/scripts/asr-beacon-automatic-update-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-status-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-control-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-self-test.py"
@@ -402,10 +403,10 @@ for zello_script in asr-zello-service-manager.py asr-zello-service-peer.py asr-z
   install -m 755 "scripts/$zello_script" "$STAGE/payload/scripts/$zello_script"
 done
 install -D -m 644 scripts/systemd/allscan-reimagined-zello-isolated.service "$STAGE/payload/scripts/systemd/allscan-reimagined-zello-isolated.service"
-for beacon_script in asr-beacon-update-check.py asr-beacon-update-check-self-test.py asr-beacon-runtime-update.py asr-beacon-runtime-update-self-test.py; do
+for beacon_script in asr-beacon-update-check.py asr-beacon-update-check-self-test.py asr-beacon-runtime-update.py asr-beacon-runtime-update-self-test.py asr-beacon-automatic-update.py asr-beacon-automatic-update-self-test.py; do
   install -m 755 "scripts/$beacon_script" "$STAGE/payload/scripts/$beacon_script"
 done
-for beacon_unit in allscan-reimagined-beacon-update-check.service allscan-reimagined-beacon-update-check.timer asr-beacon-update-check.sysusers.conf; do
+for beacon_unit in allscan-reimagined-beacon-update-check.service allscan-reimagined-beacon-update-check.timer allscan-reimagined-beacon-runtime-update.service allscan-reimagined-beacon-runtime-update.timer asr-beacon-update-check.sysusers.conf; do
   install -D -m 644 "scripts/systemd/$beacon_unit" "$STAGE/payload/scripts/systemd/$beacon_unit"
 done
 for container_script in asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
@@ -579,6 +580,7 @@ python3 "$STAGE/payload/scripts/asr-timer-control-self-test.py"
 python3 "$STAGE/payload/scripts/asr-schedule-safety-self-test.py"
 python3 "$STAGE/payload/scripts/asr-beacon-update-check-self-test.py"
 python3 "$STAGE/payload/scripts/asr-beacon-runtime-update-self-test.py"
+python3 "$STAGE/payload/scripts/asr-beacon-automatic-update-self-test.py"
 
 find "$STAGE" \( -name '._*' -o -name '.DS_Store' \) -delete
 find "$STAGE" -type d -name '__pycache__' -prune -exec rm -rf -- {} +

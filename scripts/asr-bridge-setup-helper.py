@@ -966,6 +966,10 @@ def main() -> int:
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
             with LOCK_PATH.open("a+") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                beacon_update_pending = Path("/var/lib/allscan-reimagined-beacon-runtime-update/pending.json")
+                if args.command in ("beacon-install", "beacon-lifecycle") and (
+                        beacon_update_pending.exists() or beacon_update_pending.is_symlink()):
+                    raise HelperError("unfinished automatic Beacon update; administrator recovery required")
                 if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
                     raise HelperError("unfinished isolated Zello retirement; administrator recovery required")
                 if args.command == "backup":

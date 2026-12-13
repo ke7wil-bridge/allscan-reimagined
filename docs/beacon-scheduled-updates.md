@@ -35,9 +35,11 @@ Netoholics pilot (#197): use the Netoholics-owned unit names, dedicated
 helper and explicit Arizona calendar. Do not run both the Netoholics
 pilot and ASR unit on one host.
 
-Remaining: installed-release and browser acceptance, general ASR notification
-transport, maintenance admission, unattended application and real upgrade
-and rollback qualification. No vendor runtime or credential is bundled.
+The release also installs a second, disabled-by-default guarded update timer.
+ASR Settings → Scheduling exposes its audited enable/disable controls as
+allscan-reimagined-beacon-runtime-update.timer. Enabling the timer is not an
+approval to install a release: every run still requires all gates below.
+No vendor runtime or credential is bundled.
 
 
 ## Binary-only transaction candidate (December 12)
@@ -52,13 +54,27 @@ fresh status, version, room, target and unchanged Asterisk PID.
 It rolls back on failed verification and retains a pending marker
 if recovery cannot be confirmed. Never bundle or redistribute the runtime.
 
-Do not enable automatic application until the existing guarded maintenance
-controller supplies trusted complete quiet-network admission (including
-scheduled nets), the release-note compatibility decision is reliable,
-and interrupted-transaction recovery, unrelated bridge health, actual
-version change and audio are qualified. The current systemd checker stays
-read-only; notification remains enabled. A pending marker requires explicit recovery; it must not be silently
-cleared. The recovery library reconciles an unchanged healthy old
+Automatic application uses scripts/asr-beacon-automatic-update.py. It accepts
+only a changed-artifact cache no more than ten minutes old and an exact root-owned
+/etc/allscan-reimagined/beacon-update-approval.json containing schema 1,
+architecture, checksum, version, positive binary-swap and release-note review,
+and explicit false values for Asterisk restart and configuration change.
+The checksum must match the freshly retrieved official manifest result exactly. The installed binary must still match the discovery digest. The driver shares ASR's installation and native bridge lifecycle locks and refuses pending manual lifecycle operations. A changed digest
+without this review remains notification-only.
+
+Immediately before each safety-sensitive phase the driver invokes the fixed
+local helper /usr/local/sbin/allscan-reimagined-beacon-update-admission.
+Its bounded JSON response must freshly and positively attest authorization,
+continuous quiet, complete scheduled-net clearance, backup clearance and no
+other maintenance. Missing, stale, partial or negative evidence fails closed.
+Sites integrate that helper with their trusted maintenance controller; ASR
+does not infer quiet from sampled inactivity. Netoholics additionally needs a
+Beacon-specific coordinator reservation; the current controller cannot issue
+one. Keep automatic installation disabled until that capability is qualified.
+
+The current systemd checker stays read-only; site notification remains
+enabled. A pending marker is recovered only through the same fresh guard. The
+recovery library reconciles an unchanged healthy old
 runtime without restarting it. If an interruption left the service
 stopped or the new binary installed, it requires fresh maintenance
 admission before restoring and verifying the previous runtime. Invalid
@@ -69,7 +85,7 @@ fingerprint of the non-secret room/target identity; no enrollment data.
 
 Fixture acceptance: unchanged, successful swap, failed verification,
 verified rollback, failed rollback, rejected checksum/release/admission,
-and ten interruption-state scenarios. No live runtime changed. The
-Netoholics existing maintenance decision adapter explicitly reports
-continuous quiet and authorization as false until trusted evidence
-is available; sampled inactivity is not sufficient.
+exact compatibility review, stale discovery, guarded driver outcome, and ten
+interruption-state scenarios. No live runtime changed. Installed-service,
+browser and actual changed-version/audio evidence remain release gates; do not
+represent same-version current checks as upgrade acceptance.
