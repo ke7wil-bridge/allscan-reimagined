@@ -379,6 +379,8 @@ remove_asr_managed_wiring() {
     allscan-reimagined-startup-bridge-summary.service \
     allscan-reimagined-net-bridge-recovery.service \
     allscan-reimagined-release-check.timer \
+    allscan-reimagined-beacon-update-check.timer \
+    allscan-reimagined-beacon-update-check.service \
     allscan-reimagined-standard-bridge-status.service \
     allscan-reimagined-bridge-audio-telemetry.service \
     allscan-reimagined-dmr-net-live.service \

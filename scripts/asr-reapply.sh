@@ -1126,6 +1126,32 @@ else
   rm -f /etc/systemd/system/allscan-reimagined-release-check.timer
   systemctl daemon-reload
 fi
+# Read-only Beacon checker; never enable it automatically or compete with the
+# existing Netoholics-owned pilot. Admin can opt in via the ASR timer manager.
+beacon_check=allscan-reimagined-beacon-update-check
+beacon_units="$MASTER_DIR/scripts/systemd"
+if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
+   && [ -f "$beacon_units/$beacon_check.service" ] \
+   && [ -f "$beacon_units/$beacon_check.timer" ] \
+   && [ -f "$beacon_units/asr-beacon-update-check.sysusers.conf" ] \
+   && [ -x /usr/local/bin/beacon-link ] \
+   && ! systemctl is-active --quiet netoholics-beacon-update-check.timer \
+   && ! systemctl is-enabled --quiet netoholics-beacon-update-check.timer; then
+  install -d -o root -g root -m 755 /etc/sysusers.d
+  install -o root -g root -m 644 "$beacon_units/asr-beacon-update-check.sysusers.conf" /etc/sysusers.d/asr-beacon-update-check.conf
+  systemd-sysusers /etc/sysusers.d/asr-beacon-update-check.conf
+  for kind in service timer; do
+    install -o root -g root -m 644 "$beacon_units/$beacon_check.$kind" "/etc/systemd/system/$beacon_check.$kind"
+  done
+  systemctl daemon-reload
+else
+  if [ -f "/etc/systemd/system/$beacon_check.timer" ]; then
+    systemctl disable --now "$beacon_check.timer"
+    systemctl stop "$beacon_check.service"
+    rm -f "/etc/systemd/system/$beacon_check.service" "/etc/systemd/system/$beacon_check.timer"
+    systemctl daemon-reload
+  fi
+fi
 cat > /etc/systemd/system/allscan-reimagined-rollback@.service <<'EOF'
 [Unit]
 Description=Run a queued AllScan Reimagined rollback
