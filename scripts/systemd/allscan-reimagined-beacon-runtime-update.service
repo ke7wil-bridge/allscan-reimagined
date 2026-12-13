@@ -1,8 +1,8 @@
 [Unit]
 Description=Apply an explicitly reviewed Beacon binary update under maintenance guard
 After=network-online.target beacon-link.service allscan-reimagined-beacon-update-check.service
-Wants=network-online.target
-ConditionPathIsExecutable=/usr/local/bin/beacon-link
+Wants=network-online.target allscan-reimagined-beacon-update-check.service
+ConditionFileIsExecutable=/usr/local/bin/beacon-link
 
 [Service]
 Type=oneshot
@@ -22,4 +22,4 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/usr/local/bin /var/lib/allscan-reimagined-beacon-runtime-update /run/allscan-reimagined-beacon-runtime-update
+ReadWritePaths=/run/lock /usr/local/bin /var/lib/allscan-reimagined-beacon-runtime-update /run/allscan-reimagined-beacon-runtime-update
