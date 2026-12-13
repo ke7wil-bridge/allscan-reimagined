@@ -256,6 +256,13 @@ def main() -> None:
             assert control.read_target(target) == 12345
             assert memberships == {12345}
             assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
+            # Reconnecting to the confirmed current TG must not remove that
+            # membership when the local AllStar link attempt fails.
+            rejected(control.connect, loaded, bridge, target, 12345, FakeRunner(fail_link=True))
+            assert memberships == {12345}, "Same-target rollback removed the confirmed membership"
+            assert control.read_target(target) == 12345
+            assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
+
 
             wrong_mode = dict(loaded, netBridgeMode="m17")
             rejected(control.connect, wrong_mode, bridge, target, 67498, FakeRunner())

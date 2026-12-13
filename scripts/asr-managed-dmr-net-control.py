@@ -525,7 +525,10 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
         set_direct_link(str(config["node"]), True, runner)
     except Exception:
         try:
-            remove_static_membership(bridge, token_path, talkgroup)
+            # A same-target reconnect did not select a different membership.
+            # Preserve the existing confirmed membership on local link failure.
+            if old_talkgroup != talkgroup:
+                remove_static_membership(bridge, token_path, talkgroup)
             if old_talkgroup is not None and old_removed:
                 set_static_membership(bridge, token_path, old_talkgroup)
         except ControlError:
