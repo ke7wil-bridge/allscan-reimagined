@@ -188,6 +188,40 @@ def main() -> None:
             assert not target.exists()
             assert any("ilink 11 1999" in command[-1] for command in runner.commands)
 
+            # Missing live target must not erase a known remote membership.
+            control.connect(loaded, bridge, target, 67498, runner)
+            target.unlink()
+            assert control.status_payload(loaded, bridge, target, runner)["remoteDisconnectPending"]
+            rejected(control.connect, loaded, bridge, target, 12345, runner)
+            def failed_remove(*args):
+                raise control.ControlError("simulated TGIF failure")
+            working_remove = control.remove_static_membership
+            control.remove_static_membership = failed_remove
+            rejected(control.disconnect, loaded, bridge, target, runner)
+            assert not runner.linked and not target.exists()
+            assert control.confirmation_path(target).exists() and memberships == {67498}
+            control.remove_static_membership = working_remove
+            assert not control.disconnect(loaded, bridge, target, runner)["remoteDisconnectPending"]
+            assert not memberships and not control.confirmation_path(target).exists()
+
+            # Mismatched identities cannot select or delete a remote membership.
+            mismatch = dict(bridge, tgifEssid="98")
+            rejected(control.verified_dmr_network_id, mismatch)
+            assert control.verified_dmr_network_id(dict(bridge, tgifEssid="04")) == 322493904
+            rejected(control.connect, loaded, mismatch, target, 67498, runner)
+            assert not memberships and not target.exists()
+            assert not control.status_payload(loaded, mismatch, target, runner)["ready"]
+
+            # Unconfirmed local state cannot be used to delete unrelated remote TGs.
+            control.write_target(target, 22222)
+            memberships.add(22222)
+            rejected(control.disconnect, loaded, bridge, target, runner)
+            assert not target.exists() and memberships == {22222}
+            assert control.status_payload(loaded, bridge, target, runner)["remoteDisconnectPending"]
+            rejected(control.disconnect, loaded, bridge, target, runner)
+            control.review_path(target).unlink()  # simulated operator review in fixture only
+            memberships.clear()
+
             control.write_target(target, 12345)
             rejected(control.connect, loaded, bridge, target, 67498, FakeRunner(fail_link=True))
             assert control.read_target(target) == 12345

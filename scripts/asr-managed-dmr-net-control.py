@@ -204,10 +204,23 @@ def dmr_network_id(bridge: dict) -> int:
     return int(raw)
 
 
+def verified_dmr_network_id(bridge: dict) -> int:
+    """Refuse remote mutations for an inconsistent configured hotspot identity."""
+    device = dmr_network_id(bridge)
+    base = str(bridge.get("dmrId") or "").strip()
+    essid = str(bridge.get("tgifEssid") or "").strip()
+    if essid:
+        if not re.fullmatch(r"[1-9][0-9]{6}", base) or not essid.isdigit() or not 1 <= int(essid) <= 99:
+            raise ControlError("Invalid configured TGIF DMR ID/ESSID; repair bridge identity")
+        if device != int(base) * 100 + int(essid):
+            raise ControlError("Configured TGIF DMR ID/ESSID does not match network ID; repair bridge identity")
+    return device
+
+
 def tgif_static_request(bridge: dict, token_path: Path, method: str = "GET",
                         talkgroup: int | None = None) -> dict:
     token = read_static_token(token_path)
-    device = dmr_network_id(bridge)
+    device = verified_dmr_network_id(bridge)
     body = None
     headers = {
         "Accept": "application/json",
@@ -319,22 +332,31 @@ def confirmation_path(target: Path) -> Path:
     return target.with_name("static-membership.json")
 
 
-def read_confirmation(path: Path, bridge: dict, talkgroup: int | None) -> bool:
-    if talkgroup is None:
-        return False
+def review_path(target: Path) -> Path:
+    return target.with_name("disconnect-review")
+
+
+def confirmed_membership_tg(path: Path, bridge: dict) -> int | None:
     try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
+            return None
         payload = json.loads(path.read_text(encoding="utf-8"))
-        info = path.stat()
-    except (OSError, ValueError):
-        return False
-    return (
-        stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o077
-        and isinstance(payload, dict) and payload.get("schema") == 1
-        and int(payload.get("device") or 0) == dmr_network_id(bridge)
-        and int(payload.get("slot") or 0) == 2
-        and int(payload.get("talkgroup") or 0) == talkgroup
-        and int(payload.get("confirmedEpoch") or 0) > 0
-    )
+        if not isinstance(payload, dict) or payload.get("schema") != 1:
+            return None
+        tg = int(payload.get("talkgroup") or 0)
+        if (int(payload.get("device") or 0) == dmr_network_id(bridge)
+                and int(payload.get("slot") or 0) == 2
+                and 1 <= tg <= 16777215 and tg != 4000
+                and int(payload.get("confirmedEpoch") or 0) > 0):
+            return tg
+    except (OSError, ValueError, TypeError, ControlError):
+        pass
+    return None
+
+
+def read_confirmation(path: Path, bridge: dict, talkgroup: int | None) -> bool:
+    return talkgroup is not None and confirmed_membership_tg(path, bridge) == talkgroup
 
 
 def write_confirmation(path: Path, bridge: dict, talkgroup: int) -> None:
@@ -455,7 +477,16 @@ def status_payload(config: dict, bridge: dict, path: Path, runner: Runner = run)
         token_ready = True
     except ControlError as exc:
         owner_error = owner_error or str(exc)
-    static_confirmed = read_confirmation(confirmation_path(path), bridge, talkgroup)
+    confirmation = confirmation_path(path)
+    static_confirmed = read_confirmation(confirmation, bridge, talkgroup)
+    remote_disconnect_pending = (talkgroup is None and confirmation.exists()) or review_path(path).exists()
+    if remote_disconnect_pending:
+        owner_error = owner_error or "TGIF disconnect is not confirmed; retry Disconnect"
+    try:
+        verified_dmr_network_id(bridge)
+    except ControlError as exc:
+        owner_ready = False
+        owner_error = owner_error or str(exc)
     digital_linked = talkgroup is not None and owner_ready and token_ready and static_confirmed
     linked = digital_linked and allstar_linked
     result = {
@@ -464,6 +495,7 @@ def status_payload(config: dict, bridge: dict, path: Path, runner: Runner = run)
         "digitalLinked": digital_linked, "allstarLinked": allstar_linked,
         "ready": owner_ready, "staticControlConfigured": token_ready,
         "staticMembershipConfirmed": static_confirmed,
+        "remoteDisconnectPending": remote_disconnect_pending,
     }
     if owner_error:
         result["error"] = owner_error
@@ -475,7 +507,10 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
     verify_owner(config, bridge, runner)
     token_path = static_token_path(bridge)
     read_static_token(token_path)
+    verified_dmr_network_id(bridge)
     old_talkgroup = read_target(path)
+    if review_path(path).exists() or (old_talkgroup is None and confirmation_path(path).exists()):
+        raise ControlError("Previous TGIF disconnect is not confirmed; retry Disconnect before connecting")
     old_confirmed = read_confirmation(confirmation_path(path), bridge, old_talkgroup)
     set_static_membership(bridge, token_path, talkgroup)
     old_removed = False
@@ -513,13 +548,29 @@ def disconnect(config: dict, bridge: dict, path: Path, runner: Runner = run) -> 
     talkgroup = read_target(path)
     api_error = None
     token_path = static_token_path(bridge)
-    if talkgroup is not None and token_path.exists():
+    confirmation = confirmation_path(path)
+    owned_tg = confirmed_membership_tg(confirmation, bridge)
+    # Quarantine media first. Keep ownership evidence until remote removal is
+    # confirmed, even when the local target was lost or a previous call failed.
+    if review_path(path).exists():
+        api_error = ControlError("TGIF disconnect requires ownership review")
+    elif talkgroup is not None and owned_tg != talkgroup:
+        # Preserve the unresolved target separately from the live media target.
+        write_target(review_path(path), talkgroup)
+        api_error = ControlError("TGIF membership ownership is not confirmed; remote cleanup requires review")
+    elif confirmation.exists() and owned_tg is None:
+        api_error = ControlError("TGIF membership ownership evidence is invalid; remote cleanup requires review")
+    path.unlink(missing_ok=True)
+    if owned_tg is not None and api_error is None:
         try:
-            remove_static_membership(bridge, token_path, talkgroup)
+            verified_dmr_network_id(bridge)
+            if not token_path.exists():
+                raise ControlError("TGIF Static TG token is missing; disconnect is not confirmed")
+            remove_static_membership(bridge, token_path, owned_tg)
         except ControlError as exc:
             api_error = exc
-    path.unlink(missing_ok=True)
-    confirmation_path(path).unlink(missing_ok=True)
+        else:
+            confirmation.unlink(missing_ok=True)
     set_direct_link(str(config["node"]), False, runner)
     result = status_payload(config, bridge, path, runner)
     if result["allstarLinked"] or result["currentTg"]:
@@ -558,11 +609,12 @@ def main() -> int:
                 result = disconnect(config, bridge, path)
             elif args.set_static_token:
                 write_static_token(token_path, sys.stdin.readline())
-                confirmation_path(path).unlink(missing_ok=True)
+                # A replacement token may be needed to retry a failed cleanup.
+                # Never erase the evidence of a previously confirmed membership.
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
             elif args.clear_static_token:
-                if read_target(path) is not None:
-                    raise ControlError("disconnect the DMR Net Bridge before removing its Static TG token")
+                if read_target(path) is not None or confirmation_path(path).exists() or review_path(path).exists():
+                    raise ControlError("confirm DMR Net Bridge disconnect before removing its Static TG token")
                 token_path.unlink(missing_ok=True)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": False}
             else:
