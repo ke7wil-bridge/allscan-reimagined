@@ -153,4 +153,36 @@ with tempfile.TemporaryDirectory() as tmp:
     upgraded_exact = patch.patch_text(previous)
     check(upgraded_exact.count("def _ke7wil_zello_is_exact_banned(user):") == 1, "exact-ban upgrade failed")
     check(patch.patch_text(upgraded_exact) == upgraded_exact, "exact-ban upgrade not idempotent")
+# Simulate the actual managed read-only mount: open(O_RDWR|O_CREAT) fails,
+# but the atomically published snapshot remains readable. Never mutate it.
+from unittest.mock import patch as mock_patch
+import errno
+with tempfile.TemporaryDirectory() as tmp:
+    kicks = Path(tmp) / "asr-zello-kicks.json"
+    os.environ["ZELLO_SESSION_KICKS"] = str(kicks)
+    namespace = {}
+    exec(compile(fresh, "patched-zello-bridge", "exec"), namespace)
+    now = int(time.time())
+    def publish(created):
+        pending = kicks.with_suffix(".pending")
+        pending.write_text(json.dumps({"schema": 1, "sessions": {"JOSH_QA": {"createdAt": created}}}))
+        os.replace(pending, kicks)
+    publish(now)
+    original = kicks.read_bytes()
+    with mock_patch("os.open", side_effect=OSError(errno.EROFS, "read-only policy")):
+        assert namespace["on_start"]("Josh_QA") == "suppressed"
+        assert namespace["on_audio"](SimpleNamespace(_talk_user="Josh_QA")) == "suppressed"
+        namespace["_ke7wil_zello_clear_kick"]("Josh_QA")
+        assert namespace["on_start"]("Josh_QA") == "suppressed"
+        assert namespace["on_start"]("Josh_QA2") is None
+        assert kicks.read_bytes() == original
+        publish(now - 61)
+        expired = kicks.read_bytes()
+        assert namespace["on_start"]("Josh_QA") is None
+        namespace["_ke7wil_zello_clear_kick"]("Josh_QA")
+        assert kicks.read_bytes() == expired
+        publish(now)
+        assert namespace["on_start"]("Josh_QA") == "suppressed"
+    previous = fresh.replace(patch.READONLY_LOCK_NEW, patch.READONLY_LOCK_OLD, 1)
+    assert patch.patch_text(previous) == fresh
 print("Zello Kick one-minute mute self-test: ok")

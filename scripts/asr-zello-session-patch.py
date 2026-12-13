@@ -30,7 +30,18 @@ def _ke7wil_zello_kick_state(user, clear=False):
     try:
         lock = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     except OSError:
-        return False
+        # Managed containers mount the host-owned policy directory read-only.
+        # The host writer uses atomic replace; readers need no writable lock.
+        # Never try to prune expired holds from this read-only consumer.
+        try:
+            with open(ZELLO_SESSION_KICKS, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            sessions = payload.get("sessions") if isinstance(payload, dict) else None
+            record = sessions.get(name) if isinstance(sessions, dict) else None
+            created = record.get("createdAt") if isinstance(record, dict) else None
+            return type(created) is int and 0 <= time.time() - created < ZELLO_KICK_HOLD_SECONDS
+        except (OSError, ValueError):
+            return False
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -151,17 +162,27 @@ TIMED_ACTIVE = '''        record = sessions.get(name)
         if clear and name in sessions and not active:'''
 assert LEGACY_ACTIVE in LEGACY_HELPERS and TIMED_ACTIVE in HELPERS and HOLD_BLOCK in HELPERS
 
+# Upgrade already-installed timed and legacy helpers without touching the
+# configured policy path or the existing stream/identity contract.
+READONLY_LOCK_OLD = '    except OSError:\n        return False\n    try:\n        fcntl.flock(lock, fcntl.LOCK_EX)\n'
+READONLY_LOCK_NEW = '    except OSError:\n        # Managed containers mount the host-owned policy directory read-only.\n        # The host writer uses atomic replace; readers need no writable lock.\n        # Never try to prune expired holds from this read-only consumer.\n        try:\n            with open(ZELLO_SESSION_KICKS, "r", encoding="utf-8") as handle:\n                payload = json.load(handle)\n            sessions = payload.get("sessions") if isinstance(payload, dict) else None\n            record = sessions.get(name) if isinstance(sessions, dict) else None\n            created = record.get("createdAt") if isinstance(record, dict) else None\n            return type(created) is int and 0 <= time.time() - created < ZELLO_KICK_HOLD_SECONDS\n        except (OSError, ValueError):\n            return False\n    try:\n        fcntl.flock(lock, fcntl.LOCK_EX)\n'
+
 def _patch_kick_text(text: str) -> str:
     if "def _ke7wil_zello_is_kicked(user):" in text:
         if "ZELLO_KICK_HOLD_SECONDS" in text:
-            return text
+            if READONLY_LOCK_NEW in text:
+                return text
+            if text.count(READONLY_LOCK_OLD) != 1:
+                raise RuntimeError("unsupported Zello source: Kick lock helper changed")
+            return text.replace(READONLY_LOCK_OLD, READONLY_LOCK_NEW, 1)
         # Upgrade the earlier one-shot Kick to the timed mute. Installers set
         # their own kicks-file default, so only the two changed spots are matched.
         hold_anchor = "\ndef _ke7wil_zello_kick_state(user, clear=False):\n"
         if text.count(hold_anchor) != 1 or text.count(LEGACY_ACTIVE) != 1:
             raise RuntimeError("unsupported Zello source: earlier Kick helpers changed")
         text = text.replace(hold_anchor, "\n" + HOLD_BLOCK + hold_anchor, 1)
-        return text.replace(LEGACY_ACTIVE, TIMED_ACTIVE, 1)
+        text = text.replace(LEGACY_ACTIVE, TIMED_ACTIVE, 1)
+        return _patch_kick_text(text)
     helper_anchor = "\n# KE7WIL safe Zello stream debug export\n"
     if helper_anchor not in text or "def _ke7wil_zello_is_banned(user):" not in text:
         raise RuntimeError("unsupported Zello source: ASR ban integration is missing")
