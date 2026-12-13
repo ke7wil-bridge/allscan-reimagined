@@ -102,8 +102,30 @@ try {
   await send('Page.navigate', { url: `http://127.0.0.1:${vitePort}/asr/` })
   await until(() => evaluate(`${chartLink} && document.querySelectorAll('.allscan-favorites-table tbody tr').length>=3`), 'Dashboard fixtures did not load')
 
+  // Reproduce the #207 live incident without requiring a fixed public pair
+  // to stay connected: clicked node has no stats; its local peer reports it.
+  const topologyFixture = await evaluate(`(async () => {
+    const lookup = n => fetch('/asr/lookup/network-graph.php?node='+n,{signal:AbortSignal.timeout(5000)}).then(r=>r.json());
+    const [clicked, local] = await Promise.all([lookup('123456'),lookup('100000')]);
+    return {clicked,local};
+  })()`)
+  assert.equal(topologyFixture.clicked.reported, false, 'Clicked fixture must not report stats')
+  assert.deepEqual(topologyFixture.clicked.links, [])
+  assert.equal(topologyFixture.local.reported, true, 'Local fixture must report stats')
+  assert.ok(topologyFixture.local.links.includes('123456'), 'Local fixture must report the clicked node')
   await openChart()
   await delay(1200)
+  const topology = await evaluate(`(() => {
+    const graph=document.querySelector('.asr-bubble-frame svg');
+    const points=new Map([...graph.querySelectorAll('[data-node]')].map(n=>[[+n.dataset.x,+n.dataset.y].map(v=>v.toFixed(2)).join(','),n.dataset.node]));
+    const edges=[...graph.querySelectorAll('line')].map(line=>{
+      const lookup=(x,y)=>points.get([+line.getAttribute(x),+line.getAttribute(y)].map(v=>v.toFixed(2)).join(','));
+      return [lookup('x1','y1'),lookup('x2','y2')].sort().join(':');
+    }).sort();
+    return {root:graph.querySelector('.asr-bubble-root')?.dataset.node,edges};
+  })()`)
+  assert.equal(topology.root,'123456','Non-reporting clicked node must remain graph root')
+  assert.deepEqual(topology.edges,['100000:123456','100000:234567','100000:345678','234567:456789','345678:567890'],'Only actual fixture edges may be rendered')
   assert.equal(await evaluate("document.querySelector('.asr-bubble-dialog')?.open"), true, 'Chart closed during live dashboard updates')
   const layout = await evaluate(`(() => {
     const dialog=document.querySelector('.asr-bubble-dialog'),frame=document.querySelector('.asr-bubble-frame'),svg=frame.querySelector('svg'),root=frame.querySelector('.asr-bubble-root circle'),node=frame.querySelector('[data-node="234567"] circle');

@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-const reportingNode = '623123'
-const connectedNode = '637355'
+const [reportingNode = '623123', connectedNode = '637355', ...extra] = process.argv.slice(2)
+assert.ok([0,2].includes(process.argv.length-2) && !extra.length && /^[0-9]{3,7}$/.test(reportingNode) && /^[0-9]{3,7}$/.test(connectedNode) && reportingNode !== connectedNode, 'Usage: node scripts/asr-207-live-topology-self-test.mjs [reportingNode connectedNonReportingNode]')
 const fetchStats = async node => {
   const response = await fetch(`https://stats.allstarlink.org/api/stats/${node}`, {
     headers: { Accept: 'application/json', 'User-Agent': 'ASR-Issue-207-Live-Regression/1.0' },
