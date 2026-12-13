@@ -21,6 +21,15 @@ def reject(root, request):
         return
     raise AssertionError("unsafe plan accepted")
 
+CARD_DEFAULTS = {
+    "detailTitle": "Connected Clients", "friendlyName": "",
+    "gainInDb": 0, "gainOutDb": 0, "clientUrl": "", "clientUsername": "",
+    "abinfoPath": "", "dvswitchScript": "", "analogConfig": "",
+    "ysfGatewayConfig": "", "mmdvmConfig": "", "ysfGatewayService": "",
+    "mmdvmService": "", "analogBridgeService": "", "emulatorService": "",
+    "ysfHostsPath": "", "ysfCustomReflectors": [], "commandTransport": "",
+}
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     cfg = {"node":"123456","bridges":[{"id":"dmr","mode":"dmr","node":"1001","setupPorts":{"usrp_rx":40000,"usrp_tx":40001}}]}
@@ -35,8 +44,11 @@ with tempfile.TemporaryDirectory() as tmp:
     outputs = m.integration_files(root,p)
     assert "1006 = radio@127.0.0.1:4574/1006,NONE" in outputs[m.RPT].decode()
     assert outputs[m.RPT].decode().startswith(rpt.rstrip())
-    assert json.loads(outputs[m.CONFIG])["bridges"][0] == cfg["bridges"][0]
-    assert json.loads(outputs[m.CONFIG])["bridges"][1]["mode"] == "beacon"
+    rendered = json.loads(outputs[m.CONFIG])
+    assert rendered["bridges"][0] == cfg["bridges"][0]
+    fresh_card = rendered["bridges"][1]
+    assert fresh_card["mode"] == "beacon"
+    assert {key: fresh_card[key] for key in CARD_DEFAULTS} == CARD_DEFAULTS
     assert (root/m.RPT.lstrip("/")).read_text() == rpt
     reject(root,{"bridgeNode":1999})
     reject(root,{"bridgeNode":1001})
@@ -69,9 +81,26 @@ with tempfile.TemporaryDirectory() as tmp:
     write(root,m.UNIT,"[Service]\n")
     p = m.plan(root,{})
     assert p["adoptExisting"] and p["runtimePresent"] and not p["asteriskRestartRequired"]
-    assert m.integration_files(root,p)[m.RPT] == outputs[m.RPT]
+    adopted = m.integration_files(root,p)
+    assert adopted[m.RPT] == outputs[m.RPT]
+    assert adopted[m.CONFIG] == outputs[m.CONFIG], "default fresh/adopted cards differ"
     write(root,m.CONFIG,outputs[m.CONFIG].decode())
-    assert m.plan(root,{})["adoptExisting"]
+    p = m.plan(root,{})
+    assert p["adoptExisting"]
+    assert m.integration_files(root,p)[m.CONFIG] == outputs[m.CONFIG], "repeat adoption changed config"
+    customized = json.loads(outputs[m.CONFIG])
+    customized["bridges"][1].update({"detailTitle":"My Beacon Room", "friendlyName":"Local Beacon"})
+    write(root,m.CONFIG,json.dumps(customized))
+    p = m.plan(root,{})
+    preserved = json.loads(m.integration_files(root,p)[m.CONFIG])["bridges"][1]
+    assert preserved["detailTitle"] == "My Beacon Room" and preserved["friendlyName"] == "Local Beacon"
+    # Deliberate detach removes custom card metadata; re-adoption starts from
+    # normalized defaults and does not invent recovery of the removed values.
+    write(root,m.CONFIG,json.dumps(cfg))
+    p = m.plan(root,{})
+    readopted = json.loads(m.integration_files(root,p)[m.CONFIG])["bridges"][1]
+    assert {key: readopted[key] for key in CARD_DEFAULTS} == CARD_DEFAULTS
+    assert readopted["detailTitle"] != "My Beacon Room" and readopted["friendlyName"] != "Local Beacon"
     write(root,m.VENDOR_CONFIG,"private=1977\n")
     reject(root,{})
     # netoholics-vps#105: a fresh block holds the key across sub-second

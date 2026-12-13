@@ -359,10 +359,22 @@ def integration_files(root: Path, preview: dict[str, Any]) -> dict[str, bytes]:
     config = json.loads(path(root, CONFIG, required=True).read_text())
     cards = config.setdefault("bridges", [])
     prior = next((r for r in cards if isinstance(r, dict) and r.get("id") == "beacon"), None)
-    card = dict(prior or {}, id="beacon", mode="beacon", node=str(current["bridgeNode"]),
-                title=current["title"], cardType="standard", backendMode="managed",
-                bridgePermission="self_owned", clientSource="auto",
-                fixedBridgeRecovery=False, allowTune=False, setupPorts=dict(PORTS))
+    defaults = {
+        "detailTitle": "Connected Clients", "friendlyName": "",
+        "gainInDb": 0, "gainOutDb": 0, "clientUrl": "", "clientUsername": "",
+        "abinfoPath": "", "dvswitchScript": "", "analogConfig": "",
+        "ysfGatewayConfig": "", "mmdvmConfig": "", "ysfGatewayService": "",
+        "mmdvmService": "", "analogBridgeService": "", "emulatorService": "",
+        "ysfHostsPath": "", "ysfCustomReflectors": [], "commandTransport": "",
+    }
+    # Defaults normalize a fresh or deliberately detached card; prior metadata
+    # wins so ordinary re-adoption never overwrites operator customization.
+    card = {**defaults, **(prior or {}), "id": "beacon", "mode": "beacon",
+            "node": str(current["bridgeNode"]), "title": current["title"],
+            "cardType": "standard", "backendMode": "managed",
+            "bridgePermission": "self_owned", "clientSource": "auto",
+            "fixedBridgeRecovery": False, "allowTune": False,
+            "setupPorts": dict(PORTS)}
     if prior is None:
         cards.append(card)
     else:
