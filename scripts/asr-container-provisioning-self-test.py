@@ -1328,12 +1328,29 @@ def test_client_lost_mutating_response(setup_client, control_client, update_clie
     )
     for module, argv, expected, updater in cases:
         for partial in (b"", b'{"schema":1,"exitCode":0'):
-            code, stdout, stderr, fake = run_client(module, argv, partial)
+            code, stdout, stderr, fake = run_client(module, argv, partial, payload=b"" if updater else b"{}")
             assert code == 1
             assert json.loads(stdout if updater else stderr)["ok"] is False
             assert fake.connect_count == 1 and fake.send_count == 1
             assert json.loads(fake.sent) == expected
 
+
+def test_pinned_update_offer(broker, update_client) -> None:
+    offer = {"version":"1.0.0-beta.99", "sha256":"a" * 64}
+    request = {"schema":1,"update":"queue","offer":offer}
+    assert broker.read_request(io.BytesIO(json.dumps(request).encode()))["offer"] == offer
+    for invalid in ({**request,"update":"check"}, {**request,"offer":dict(offer,url="https://example.invalid")}, {**request,"offer":dict(offer,sha256="x")}, {**request,"offer":dict(offer,version="../other")}):
+        try:
+            broker.read_request(io.BytesIO(json.dumps(invalid).encode()))
+        except broker.BrokerError:
+            pass
+        else:
+            raise AssertionError("invalid update offer accepted by broker")
+    response = {"schema":1,"exitCode":0,"stdout":"{}","stderr":""}
+    code,_,_,fake = run_client(update_client,["asr-container-update-client.py","--queue-update"],response,payload=json.dumps(offer).encode())
+    assert code==0 and json.loads(fake.sent)==request
+    code,_,_,fake = run_client(update_client,["asr-container-update-client.py","--queue-update"],response,payload=b'{"version":"bad"}')
+    assert code==2 and fake.connect_count==0
 
 def test_recovery(recovery) -> None:
     # The first cold-boot timer must not restart M17 already in the current netns.
@@ -1535,6 +1552,8 @@ def main() -> int:
     test_client_error_forwarding(setup_client, control_client)
     update_client = load("asr_container_test_update_client", "asr-container-update-client.py")
     test_client_lost_mutating_response(setup_client, control_client, update_client)
+    test_pinned_update_offer(broker, update_client)
+
     test_recovery(recovery)
     test_adapter_allowlists(systemctl)
     print("container provisioning self-test passed")

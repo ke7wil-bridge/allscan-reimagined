@@ -7,6 +7,7 @@ import datetime as dt
 import fcntl
 import grp
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -83,7 +84,7 @@ def status(job: str, state: str, **extra: object) -> dict:
     # Explicit allowlist: never serialize subprocess output, paths, or config.
     data = {"ok": state != "failed", "jobId": job, "state": state, "updatedAt": now()}
     for key in ("currentVersion", "availableVersion", "message", "failureReason",
-                "restoration", "manualInterventionRequired"):
+                "restoration", "manualInterventionRequired", "offer"):
         if key in extra:
             value = extra[key]
             if key.endswith("Version") and (not isinstance(value, str) or not VERSION_RE.fullmatch(value)):
@@ -97,6 +98,8 @@ def status(job: str, state: str, **extra: object) -> dict:
                 raise UpdateError("Invalid restoration status")
             if key == "manualInterventionRequired" and not isinstance(value, bool):
                 raise UpdateError("Invalid intervention status")
+            if key == "offer":
+                value = validate_offer(value)
             data[key] = value
     path = JOB_ROOT / (job + ".json")
     fd, temp = tempfile.mkstemp(prefix=".update-", dir=JOB_ROOT)
@@ -174,6 +177,7 @@ def safe_failure_reason(error: Exception, job: str) -> str:
             return installer_failure_reason(job)
         known = {
             "Release checksum mismatch": "The downloaded release failed checksum verification.",
+            "Update offer changed; check again before installing": "The offered version or package changed. Check for updates again before installing.",
             "Installed application health check failed": "The installed application failed its health check.",
             "Installed stock AllScan version is unavailable": "The installed AllScan version could not be verified.",
             "Release would downgrade stock AllScan": "The release would downgrade the installed AllScan version.",
@@ -226,7 +230,7 @@ def read_status(job: str) -> dict:
         raise UpdateError("Invalid update status")
     return {k: data[k] for k in ("ok", "jobId", "state", "updatedAt",
             "currentVersion", "availableVersion", "message", "failureReason",
-            "restoration", "manualInterventionRequired") if k in data}
+            "restoration", "manualInterventionRequired", "offer") if k in data}
 
 
 def browser_status(job: str) -> dict:
@@ -417,6 +421,120 @@ def archive_valid(path: Path, version: str) -> None:
 
 
 
+def verified_release_notes(package: Path, release: dict) -> dict:
+    """Return the exact archive's notes, never a mutable tag/body or installed notes.
+
+    The caller must obtain the offer from release_for_update and supply a
+    private temporary archive. No member is extracted to the filesystem.
+    """
+    version, digest = release.get("version"), release.get("sha256")
+    if (not isinstance(version, str) or not VERSION_RE.fullmatch(version)
+            or not isinstance(digest, str) or not SHA_RE.fullmatch(digest)):
+        raise UpdateError("Invalid release notes offer")
+    try:
+        if package.stat().st_size > MAX_ARCHIVE:
+            raise UpdateError("Release exceeds size limit")
+        hasher = hashlib.sha256()
+        with package.open("rb") as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                hasher.update(block)
+        if hasher.hexdigest() != digest:
+            raise UpdateError("Release notes package checksum mismatch")
+        archive_valid(package, version)
+        name = f"allscan-reimagined-{version}/release-notes/v{version}.md"
+        with tarfile.open(package, "r:gz") as archive:
+            member = archive.getmember(name)
+            if not member.isfile() or not 0 < member.size <= 65536:
+                raise UpdateError("Release notes exceed size limit or are missing")
+            source = archive.extractfile(member)
+            if source is None:
+                raise UpdateError("Release notes unavailable")
+            notes = source.read(65537).decode("utf-8")
+        if not notes.strip() or "\x00" in notes:
+            raise UpdateError("Invalid release notes")
+        return {"version": version, "sha256": digest, "markdown": notes}
+    except (OSError, KeyError, UnicodeError, tarfile.TarError, ValueError, EOFError) as exc:
+        raise UpdateError("Release notes unavailable for the verified package") from exc
+
+
+def release_offer(release: dict) -> dict:
+    offer = {"version": release.get("version"), "sha256": release.get("sha256")}
+    return validate_offer(offer)
+
+
+def validate_offer(offer: dict) -> dict:
+    if (not isinstance(offer, dict) or set(offer) != {"version", "sha256"}
+            or not isinstance(offer["version"], str) or len(offer["version"]) > 80
+            or not VERSION_RE.fullmatch(offer["version"])
+            or not isinstance(offer["sha256"], str) or not SHA_RE.fullmatch(offer["sha256"])):
+        raise UpdateError("Invalid update offer")
+    return dict(offer)
+
+
+def read_offer_input(stream) -> dict | None:
+    if getattr(stream, "isatty", lambda: False)():
+        return None
+    raw = stream.read(1025)
+    if not raw.strip():
+        return None  # legacy local clients and previously authorized CLI operations
+    try:
+        if len(raw) > 1024:
+            raise ValueError("oversized offer")
+        return validate_offer(json.loads(raw))
+    except (ValueError, UnicodeError) as exc:
+        raise UpdateError("Invalid update offer") from exc
+
+
+def check_expected_offer(expected: dict | None, release: dict) -> None:
+    if expected is not None and validate_offer(expected) != release_offer(release):
+        raise UpdateError("Update offer changed; check again before installing")
+
+
+def fetch_verified_release_notes(release: dict) -> dict:
+    # Download only on an explicit browser update check, not the dashboard poll.
+    # Stream into a private disposable directory; never execute or unpack files.
+    offer = release_offer(release)
+    version = offer["version"]
+    name = f"allscan-reimagined-{version}.tar.gz"
+    allowed = {f"https://github.com/ke7wil-bridge/allscan-reimagined/releases/download/{tag}/{name}"
+               for tag in (version, "v" + version)}
+    if release.get("url") not in allowed:
+        raise UpdateError("Untrusted release notes package URL")
+    request = urllib.request.Request(release["url"], headers={"Accept": "application/octet-stream",
+        "User-Agent": "AllScan-Reimagined/updater"})
+    try:
+        with tempfile.TemporaryDirectory(prefix="asr-release-notes-") as temporary:
+            package = Path(temporary) / "release.tar.gz"
+            deadline = time.monotonic() + 20
+            with urllib.request.urlopen(request, timeout=10) as response, package.open("xb") as output:
+                length = response.headers.get("Content-Length")
+                if length and int(length) > MAX_ARCHIVE:
+                    raise UpdateError("Release exceeds size limit")
+                size = 0
+                while True:
+                    if time.monotonic() > deadline:
+                        raise UpdateError("Release notes download timed out")
+                    block = response.read(1024 * 1024)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > MAX_ARCHIVE:
+                        raise UpdateError("Release exceeds size limit")
+                    output.write(block)
+            return verified_release_notes(package, release)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise UpdateError("Release notes unavailable for the verified package") from exc
+
+
+def browser_offer_details(release: dict) -> dict:
+    offer = release_offer(release)
+    try:
+        notes = fetch_verified_release_notes(release)
+    except UpdateError:
+        notes = None
+    return {"offer": offer, "releaseNotes": notes}
+
+
 def stage_release(package: Path, destination: Path, version: str) -> Path:
     """Extract only regular files and directories with fixed safe permissions."""
     archive_valid(package, version)
@@ -439,7 +557,7 @@ def stage_release(package: Path, destination: Path, version: str) -> Path:
     return destination / root
 
 
-def check_available() -> dict:
+def check_available(*, include_notes=False) -> dict:
     installed = current_version()
     try:
         release = release_for_update(installed)
@@ -449,7 +567,8 @@ def check_available() -> dict:
         return {"ok": True, "installedVersion": installed,
                 "availableVersion": installed, "updateAvailable": False}
     return {"ok": True, "installedVersion": installed,
-            "availableVersion": release["version"], "updateAvailable": True}
+            "availableVersion": release["version"], "updateAvailable": True,
+            **(browser_offer_details(release) if include_notes else {})}
 
 def preflight() -> dict:
     installed = current_version()
@@ -504,7 +623,7 @@ def install_busy() -> bool:
     return False
 
 
-def queue() -> dict:
+def queue(offer=None) -> dict:
     if os.geteuid() != 0:
         raise UpdateError("Root required")
     with guard():
@@ -512,7 +631,7 @@ def queue() -> dict:
             raise UpdateError("Another maintenance operation is running")
         owned_jobs()
         job = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
-        status(job, "queued")
+        status(job, "queued", **({"offer": validate_offer(offer)} if offer is not None else {}))
         result = subprocess.run(["systemctl", "start", "--no-block",
                                  f"allscan-reimagined-update@{job}.service"],
                                 capture_output=True, check=False)
@@ -540,6 +659,12 @@ def healthy(version: str) -> bool:
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           timeout=15, check=False).returncode:
             return False
+        isolation = RELEASE_ROOT / "scripts/asr-install-preflight.py"
+        if isolation.is_file() and "--isolated-api-live-check" in isolation.read_text():
+            if subprocess.run(["python3", str(isolation), "--isolated-api-live-check"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=20, check=False).returncode:
+                return False
         probe = RELEASE_ROOT / "scripts/asr-loopback-validate.py"
         if subprocess.run(
             ["python3", str(probe), "--expect", "html", "--contains",
@@ -553,10 +678,19 @@ def healthy(version: str) -> bool:
 
 def recover(previous: str, before: set[str]) -> bool:
     try:
-        if healthy(previous):
-            return True
-    except UpdateError:
+        # If interruption left the previous native version installed but its
+        # isolated projection was already replaced, restore the reviewed pair
+        # under the same lock as installation/rollback before checking health.
+        isolation = RELEASE_ROOT / "scripts/asr-install-preflight.py"
+        if (isolation.is_file() and "--isolated-api-reconcile" in isolation.read_text()
+                and current_version() == previous):
+            subprocess.run(["flock", "-n", str(INSTALL_LOCK), "python3", str(isolation),
+                            "--isolated-api-reconcile"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30, check=False)
+    except (UpdateError, OSError, subprocess.TimeoutExpired):
         pass
+    if healthy(previous):
+        return True
     backup = backup_since(before)
     if not backup:
         return False
@@ -624,10 +758,12 @@ def run(job: str) -> int:
         try:
             if active_jobs(ROLLBACK_JOBS) or install_busy():
                 raise UpdateError("Another maintenance operation is running")
+            expected = read_status(job).get("offer")
             status(job, "preflight")
             checks = preflight()
-            previous = checks["installedVersion"]
             release = checks["release"]
+            check_expected_offer(expected, release)
+            previous = checks["installedVersion"]
             before = {p.name for p in BACKUPS.iterdir() if p.is_dir()}
             metadata = PERSIST_ROOT / (job + ".meta.json")
             metadata.write_text(json.dumps({
@@ -753,13 +889,13 @@ def recover_interrupted() -> dict:
 def main(argv: list[str]) -> int:
     try:
         if argv == ["--queue-update"]:
-            print(json.dumps(queue()))
+            print(json.dumps(queue(read_offer_input(sys.stdin.buffer))))
         elif argv == ["--recover-json"]:
             print(json.dumps(recover_interrupted()))
         elif argv == ["--check-json"]:
             if os.geteuid() != 0:
                 raise UpdateError("Root required")
-            print(json.dumps(check_available()))
+            print(json.dumps(check_available(include_notes=True)))
         elif argv == ["--preflight-json"]:
             if os.geteuid() != 0:
                 raise UpdateError("Root required")

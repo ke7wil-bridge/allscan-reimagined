@@ -107,13 +107,20 @@ def read_request(stream=sys.stdin.buffer) -> dict:
         if not isinstance(value.get("payload"), dict):
             raise BrokerError("broker payload must be an object")
         value["kind"] = "setup"
-    elif set(value) in ({"schema", "update"}, {"schema", "update", "jobId"}):
+    elif set(value) in ({"schema", "update"}, {"schema", "update", "jobId"}, {"schema", "update", "offer"}):
         operation = value.get("update")
         job = value.get("jobId", "")
         if (value.get("schema") != 1 or operation not in UPDATE_OPERATIONS
                 or (operation in {"status", "diagnostic"}) != bool(job)
                 or (job and re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", job) is None)):
             raise BrokerError("broker update operation is not allowed")
+        if "offer" in value:
+            offer = value["offer"]
+            if (operation != "queue" or not isinstance(offer, dict) or set(offer) != {"version", "sha256"}
+                    or not isinstance(offer["version"], str) or len(offer["version"]) > 80
+                    or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?", offer["version"])
+                    or not isinstance(offer["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", offer["sha256"])):
+                raise BrokerError("invalid update offer")
         value["kind"] = "update"
     elif set(value) in ({"schema", "program", "args"},
                         {"schema", "program", "args", "stdinBase64"}):
@@ -248,7 +255,9 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
         argv = [str(netns), "--container", profile.asterisk_container,
                 "--proc-root", str(profile.host_proc), "--", *argv]
     input_data = (json.dumps(request["payload"], separators=(",", ":"))
-                  if request["kind"] == "setup" else request.get("controlStdin"))
+                  if request["kind"] == "setup" else
+                  json.dumps(request["offer"], separators=(",", ":")) if request["kind"] == "update" and "offer" in request
+                  else b"" if request["kind"] == "update" else request.get("controlStdin"))
     text_mode = isinstance(input_data, str)
     result = subprocess.run(
         argv, input=input_data,

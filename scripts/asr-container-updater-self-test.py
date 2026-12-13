@@ -114,6 +114,18 @@ def main() -> int:
             current = up.release_check("asr-web")
             assert not current["updateAvailable"] and current["availableVersion"] == "1.0.0-beta.8.7"
 
+        # #480: replacement of the offered archive must abort before download,
+        # backup, Docker stop, or host helper changes.
+        offer = {"version":"1.0.0-beta.8.7","sha256":"a" * 64}
+        job = "20261207-150000-aabbccdd"
+        up.status(job, "queued", offer=offer)
+        with mock.patch.object(up, "preflight", return_value={"release":dict(offer,sha256="b"*64)}), mock.patch.object(up,"run") as command, mock.patch.object(up,"create_backup") as backup:
+            assert up.run_job(job) == 1
+            command.assert_not_called(); backup.assert_not_called()
+        failed = up.read_status(job)
+        assert failed["restoration"] == "not_needed" and not failed["manualInterventionRequired"]
+        assert "Update offer changed" in failed["failureReason"]
+
         # The supported restart policy must also match the approved snapshot.
         model = {"service": "web", "approvedModel": {"services": {"web": {"restart": "unless-stopped"}}}}
         def restart(name):

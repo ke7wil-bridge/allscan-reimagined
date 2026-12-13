@@ -77,11 +77,13 @@ try {
   await delay(100)
   const beforeUp=await evaluate('scrollY')
   await evaluate("window.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:window.__asrDragData,clientY:5}))")
-  await delay(280)
+  // Auto-scroll is frame-driven; wait for movement (up to 3 s) instead of a fixed delay, which a loaded host can miss.
+  const settle=async moved=>{for(let i=0;i<30;i++){await delay(100);if(moved(await evaluate('scrollY')))break}}
+  await settle(y=>y<beforeUp-20)
   const afterUp=await evaluate('scrollY')
   assert.ok(afterUp<beforeUp-20,'Favorites drag must auto-scroll up while pointer is outside the rows '+JSON.stringify({started,beforeUp,afterUp}))
   await evaluate("window.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:window.__asrDragData,clientY:innerHeight-3}))")
-  await delay(280)
+  await settle(y=>y>afterUp+20)
   const afterDown=await evaluate('scrollY')
   assert.ok(afterDown>afterUp+20,'Favorites drag must auto-scroll down '+JSON.stringify({afterUp,afterDown}))
   await evaluate("document.querySelector('.allscan-favorites-table tbody tr button.allscan-favorite-drag').dispatchEvent(new DragEvent('dragend',{bubbles:true,cancelable:true,dataTransfer:window.__asrDragData}))")

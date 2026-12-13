@@ -49,6 +49,8 @@ try {
         localStorage.setItem('asrThemeSettings.v1', JSON.stringify({ theme, mode }))
         localStorage.removeItem('asrWhatsNewSeenVersion.v1')
       }, { theme, mode })
+      await context.route('**/asr-api.php?*', route => new URL(route.request().url()).searchParams.get('action') === 'update-check'
+        ? route.fulfill({json:{ok:true,installedVersion:version,availableVersion:version,updateAvailable:false}}) : route.continue())
       const page = await context.newPage()
       const evalJs = expression => page.evaluate(expression)
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
@@ -125,6 +127,49 @@ try {
       await context.close()
     }
   }
+  // #480: use real React with a synthetic newer offer, complete note list and package identity.
+  const context = await browser.newContext()
+  await context.addInitScript(version => localStorage.setItem('asrWhatsNewSeenVersion.v1',version),version)
+  const offer = {version:'1.0.0-beta.99',sha256:'a'.repeat(64)}
+  const offeredMarkdown = '# Future release\n## Changes — Features\n- Future feature\n## Changes — General Improvements\n' + Array.from({length:40},(_,i)=>`- Future change ${i+1}`).join('\n') + '\n## Upgrade Notes\n- Future upgrade advisory.\n## Installation / update\n- Future install instruction.'
+  let response = {ok:true,installedVersion:version,availableVersion:offer.version,updateAvailable:true,updateMode:'native',offer,releaseNotes:{...offer,markdown:offeredMarkdown}}
+  let queueCalls=0
+  await context.route('**/asr-api.php?*',route=>{
+    const action=new URL(route.request().url()).searchParams.get('action')
+    if(action==='update-check') return route.fulfill({json:response})
+    if(action==='update-queue'){queueCalls++;assert.deepEqual(route.request().postDataJSON(),offer);return route.fulfill({status:409,json:{ok:false,error:'Fixture refuses installation'}})}
+    return route.continue()
+  })
+  const page = await context.newPage()
+  await page.goto(url+'?updateAsr=1')
+  const dialog=page.getByRole('dialog',{name:'Update ASR'})
+  await dialog.getByRole('button',{name:'Update Now',exact:true}).waitFor()
+  await dialog.getByRole('tab',{name:'What’s New'}).click()
+  await dialog.getByRole('heading',{name:`What’s New in ASR ${offer.version}`}).waitFor()
+  assert.deepEqual(await dialog.locator('.asr-whats-new-category:not(.asr-whats-new-advisories) > h4').allTextContents(),['Features','General Improvements'])
+  assert.equal(await dialog.locator('.asr-whats-new-category:not(.asr-whats-new-advisories) li').count(),41)
+  assert.deepEqual(await dialog.locator('.asr-whats-new-advisories li').allTextContents(),['Future upgrade advisory.'])
+  await dialog.getByText('Complete release document (including installation instructions)',{exact:true}).click()
+  assert.equal(await dialog.locator('pre').textContent(),offeredMarkdown)
+  // Install request carries the precise reviewed package. Fixture rejects it.
+  await dialog.getByRole('tab',{name:'Update',exact:true}).click()
+  await dialog.getByRole('button',{name:'Update Now',exact:true}).click()
+  await dialog.getByText('Fixture refuses installation',{exact:true}).waitFor()
+  assert.equal(queueCalls,1)
+  // Same-version replacement or missing notes must never show installed notes as the offer.
+  for(const invalid of [{...response.releaseNotes,sha256:'b'.repeat(64)},null,{...response.releaseNotes,version}]) {
+    response={...response,releaseNotes:invalid}
+    await dialog.getByRole('button',{name:'Check for Update'}).click()
+    await dialog.getByText(/Verified release notes are unavailable for this package/).waitFor()
+    assert.equal(await dialog.getByRole('button',{name:'Update Now',exact:true}).isEnabled(),false)
+    await dialog.getByRole('tab',{name:'What’s New'}).click()
+    await dialog.getByText(/installed release notes will not be substituted/).waitFor()
+    assert.equal(await dialog.locator('.asr-whats-new-category > h4').count(),0)
+    await dialog.getByRole('tab',{name:'Update',exact:true}).click()
+  }
+  assert.equal(queueCalls,1)
+  await context.close()
+  console.log('PASS #480 target notes, category order, full document, advisories, pinned queue and mismatched/missing notes')
 } finally {
   await browser?.close()
   vite.kill('SIGTERM')

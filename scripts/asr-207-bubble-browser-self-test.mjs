@@ -2,13 +2,15 @@
 // Real-Chrome interaction regression for Issue #207. Uses only Vite synthetic data.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const chromePort = 9395, vitePort = 4195
+// Mark the current release's What's New as seen so its dialog does not block the chart link.
+const asrVersion = JSON.parse(readFileSync('package.json', 'utf8')).version
 const vite = spawn('./node_modules/.bin/vite', ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], { env: { ...process.env, ASR_MOCK: '1' }, stdio: 'ignore' })
 const profile = await mkdtemp(join(tmpdir(), 'asr-207-bubble-'))
 const chrome = spawn(process.env.CHROME_BIN || (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : '/usr/bin/chromium'), [
@@ -96,12 +98,34 @@ try {
   })
   await send('Page.enable'); await send('Runtime.enable')
   await send('Emulation.setDeviceMetricsOverride', { width: 1365, height: 900, deviceScaleFactor: 1, mobile: false })
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('asrFavoritesOpen.v1','1');localStorage.setItem('asrWhatsNewSeenVersion.v1','1.0.0-beta.8.6')" })
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('asrFavoritesOpen.v1','1');localStorage.setItem('asrWhatsNewSeenVersion.v1'," + JSON.stringify(asrVersion) + ")" })
   await send('Page.navigate', { url: `http://127.0.0.1:${vitePort}/asr/` })
   await until(() => evaluate(`${chartLink} && document.querySelectorAll('.allscan-favorites-table tbody tr').length>=3`), 'Dashboard fixtures did not load')
 
+  // Reproduce the #207 live incident without requiring a fixed public pair
+  // to stay connected: clicked node has no stats; its local peer reports it.
+  const topologyFixture = await evaluate(`(async () => {
+    const lookup = n => fetch('/asr/lookup/network-graph.php?node='+n,{signal:AbortSignal.timeout(5000)}).then(r=>r.json());
+    const [clicked, local] = await Promise.all([lookup('123456'),lookup('100000')]);
+    return {clicked,local};
+  })()`)
+  assert.equal(topologyFixture.clicked.reported, false, 'Clicked fixture must not report stats')
+  assert.deepEqual(topologyFixture.clicked.links, [])
+  assert.equal(topologyFixture.local.reported, true, 'Local fixture must report stats')
+  assert.ok(topologyFixture.local.links.includes('123456'), 'Local fixture must report the clicked node')
   await openChart()
   await delay(1200)
+  const topology = await evaluate(`(() => {
+    const graph=document.querySelector('.asr-bubble-frame svg');
+    const points=new Map([...graph.querySelectorAll('[data-node]')].map(n=>[[+n.dataset.x,+n.dataset.y].map(v=>v.toFixed(2)).join(','),n.dataset.node]));
+    const edges=[...graph.querySelectorAll('line')].map(line=>{
+      const lookup=(x,y)=>points.get([+line.getAttribute(x),+line.getAttribute(y)].map(v=>v.toFixed(2)).join(','));
+      return [lookup('x1','y1'),lookup('x2','y2')].sort().join(':');
+    }).sort();
+    return {root:graph.querySelector('.asr-bubble-root')?.dataset.node,edges};
+  })()`)
+  assert.equal(topology.root,'123456','Non-reporting clicked node must remain graph root')
+  assert.deepEqual(topology.edges,['100000:123456','100000:234567','100000:345678','234567:456789','345678:567890'],'Only actual fixture edges may be rendered')
   assert.equal(await evaluate("document.querySelector('.asr-bubble-dialog')?.open"), true, 'Chart closed during live dashboard updates')
   const layout = await evaluate(`(() => {
     const dialog=document.querySelector('.asr-bubble-dialog'),frame=document.querySelector('.asr-bubble-frame'),svg=frame.querySelector('svg'),root=frame.querySelector('.asr-bubble-root circle'),node=frame.querySelector('[data-node="234567"] circle');

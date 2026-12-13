@@ -41,6 +41,7 @@ run custom-commands node scripts/asr-custom-command-buttons-self-test.mjs
 run maintenance-regression node scripts/asr-maintenance-regression-self-test.mjs
 run settings-redesign node scripts/asr-settings-redesign-self-test.mjs
 run settings-tabs-unit node scripts/asr-settings-tabs-self-test.mjs
+run bridge-meter-labels node scripts/asr-bridge-meter-labels-self-test.mjs
 run update-dialog node scripts/asr-update-dialog-self-test.mjs
 run release-notes node scripts/asr-release-notes-self-test.mjs
 run release-notes-browser node scripts/asr-release-notes-browser-self-test.mjs

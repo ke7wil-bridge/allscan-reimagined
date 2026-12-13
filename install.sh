@@ -505,6 +505,14 @@ rollback_on_error() {
         echo "WARNING: The previous ASR persistence wiring could not be fully reapplied." >&2
         printf '%s\n' "$prior_reapply_output" >&2
       fi
+      # The previous release may predate the projection coordinator.
+      # Reconcile against its actually restored native API using the new,
+      # already verified payload before reporting successful recovery.
+      if [ "$ASR_WEB_DIR" = /var/www/html/asr ] \
+        && ! python3 "$PAYLOAD_DIR/scripts/asr-install-preflight.py" --isolated-api-reconcile; then
+        prior_reapply_healthy=0
+        echo "WARNING: ASRPlus reviewed projection recovery requires administrator attention." >&2
+      fi
       if [ -f "$BACKUP_DIR/asr-webroot.tar.gz" ] \
         && ! python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" restore-webroot-links \
           "$BACKUP_DIR/asr-webroot.tar.gz" "$ASR_WEB_DIR" >/dev/null; then
@@ -795,7 +803,7 @@ for command in curl python3 tar install find systemctl flock; do
 done
 # Fail before package mutations when disk capacity or inodes are exhausted.
 python3 "$PAYLOAD_DIR/scripts/asr-install-preflight.py" --payload "$PAYLOAD_DIR" \
-  || fail "Installation resource preflight failed; free disk space/inodes and retry"
+  || fail "Installation preflight failed; correct the reported errors and retry"
 asr_diagnostic preflight-passed
 # The upstream AllScan installer downloads a zip archive on first install.
 # Bootstrap installs unzip on clean ASL3 nodes; keep direct archive installs usable too.
@@ -810,6 +818,10 @@ fi
 install -d -o root -g root -m 755 /run/lock
 exec 9>/run/lock/allscan-reimagined-rollback.lock
 flock -n 9 || fail "Another ASR installation or rollback is already running."
+# Recheck under the installer lock before modifying the installed web tree.
+python3 "$PAYLOAD_DIR/scripts/asr-install-preflight.py" --isolated-api-check "$PAYLOAD_DIR/server/asr-api.php" \
+  || fail "ASRPlus isolated API requires a reviewed matching projection before this ASR update"
+
 
 if [ -d /var/www/html ]; then
   WEB_ROOT="/var/www/html"
@@ -1548,7 +1560,7 @@ validate_command "rollback helper self-test" \
 validate_command "bridge-control helper self-test" \
   python3 "$RELEASE_DIR/scripts/asr-bridge-control.py" --self-test >/dev/null
 validate_command "Standard Bridge stale/activity status self-test" \
-  python3 "$RELEASE_DIR/scripts/asr-bridge-stale-status-self-test.py" >/dev/null
+  python3 "$RELEASE_DIR/scripts/asr-bridge-stale-status-self-test.py" >/dev/null 2>&1
 validate_command "bridge Settings self-test" \
   php "$RELEASE_DIR/scripts/asr-settings-bridge-self-test.php" >/dev/null
 validate_command "EchoLink connected-callsign self-test" \

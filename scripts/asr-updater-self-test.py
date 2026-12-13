@@ -17,7 +17,7 @@ up = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(up)
 
 
-def package(version="1.0.0-beta.8", unsafe=False):
+def package(version="1.0.0-beta.8", unsafe=False, notes=None):
     output = io.BytesIO()
     root = "allscan-reimagined-" + version
     with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as compressed, \
@@ -32,6 +32,10 @@ def package(version="1.0.0-beta.8", unsafe=False):
             info = tarfile.TarInfo(root + "/" + name)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+        if notes is not None:
+            info = tarfile.TarInfo(root + "/release-notes/v" + version + ".md")
+            info.size = len(notes)
+            archive.addfile(info, io.BytesIO(notes))
         if unsafe:
             info = tarfile.TarInfo(root + "/bad")
             info.type = tarfile.SYMTYPE
@@ -184,6 +188,39 @@ def self_test():
         fails(lambda: up.archive_valid(archive, version))
         archive.write_bytes(package())
         assert hashlib.sha256(archive.read_bytes()).hexdigest() != "0" * 64
+
+        # #480: the notes are the exact UTF-8 member of the verified archive.
+        markdown = "# Offered beta\n\n## Changes — General Improvements\n- Complete change\n\n## Upgrade Notes\n- Preserve backups\n"
+        payload = package(notes=markdown.encode())
+        archive.write_bytes(payload)
+        offer = {"version": version, "sha256": hashlib.sha256(payload).hexdigest()}
+        assert up.verified_release_notes(archive, offer) == dict(offer, markdown=markdown)
+        fails(lambda: up.verified_release_notes(archive, dict(offer, sha256="0" * 64)))
+        fails(lambda: up.verified_release_notes(archive, dict(offer, version="1.0.0-beta.99")))
+        for candidate in (package(), package(notes=b"\xff"), package(notes=b"x" * 65537),
+                          package(notes=b" "), package(notes=b"a\x00b"),
+                          package(notes=markdown.encode(), unsafe=True)):
+            archive.write_bytes(candidate)
+            fails(lambda: up.verified_release_notes(archive, dict(offer, sha256=hashlib.sha256(candidate).hexdigest())))
+
+        # Pin selection through the queue journal and reject a changed package
+        # or version before downloading, backing up, or installing anything.
+        pinned = {"version": version, "sha256": "a" * 64}
+        assert up.read_offer_input(io.BytesIO(json.dumps(pinned).encode())) == pinned
+        for bad in ({}, dict(pinned, url="https://example.invalid"), dict(pinned, sha256="invalid"), dict(pinned, version="../other")):
+            fails(lambda: up.read_offer_input(io.BytesIO(json.dumps(bad).encode())))
+        fails(lambda: up.read_offer_input(io.BytesIO(b"x" * 1025)))
+        up.check_expected_offer(pinned, dict(pinned, url=base + name))
+        fails(lambda: up.check_expected_offer(pinned, dict(pinned, sha256="b" * 64)))
+        fails(lambda: up.check_expected_offer(pinned, dict(pinned, version="1.0.0-beta.99")))
+        with mock.patch.object(up.os, "geteuid", return_value=0), mock.patch.object(up, "owned_jobs"), mock.patch.object(up, "install_busy", return_value=False), mock.patch.object(up.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+            queued = up.queue(pinned)
+        assert up.read_status(queued["jobId"])["offer"] == pinned
+        with mock.patch.object(up.os, "geteuid", return_value=0), mock.patch.object(up, "install_busy", return_value=False), mock.patch.object(up, "preflight", return_value={"installedVersion":"1.0.0-beta.7.5","release":dict(pinned, sha256="b" * 64)}), mock.patch.object(up,"fetch") as fetch_package, mock.patch.object(up,"install_release") as install:
+            assert up.run(queued["jobId"]) != 0
+            fetch_package.assert_not_called(); install.assert_not_called()
+        assert up.read_status(queued["jobId"])["restoration"] == "not_needed"
+        assert "offered version or package changed" in up.read_status(queued["jobId"])["failureReason"]
 
         # Preflight verifies configuration, space, backend compatibility,
         # backup storage, and service readiness without changing the host.

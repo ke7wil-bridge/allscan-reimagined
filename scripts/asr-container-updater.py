@@ -422,12 +422,12 @@ def maintenance_writer_guard():
         yield
 
 
-def queue() -> dict[str, Any]:
+def queue(offer=None) -> dict[str, Any]:
     with guard():
         if active_jobs():
             raise UpdateError("Another maintenance operation is running")
         job = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
-        status(job, "queued")
+        status(job, "queued", **({"offer": native_updater().validate_offer(offer)} if offer is not None else {}))
         result = run(["/usr/bin/systemctl", "start", "--no-block",
                       f"allscan-reimagined-container-update@{job}.service"])
         if result.returncode:
@@ -843,9 +843,16 @@ def run_job(job: str) -> int:
         stop_attempted = False
         writers = ExitStack()
         try:
+            expected = read_status(job).get("offer")
             status(job, "preflight")
             checks = preflight(include_release=True)
             release = checks.pop("release")
+            if expected is not None:
+                verifier = native_updater()
+                try:
+                    verifier.check_expected_offer(expected, release)
+                except verifier.UpdateError as exc:
+                    raise UpdateError(str(exc)) from exc
             meta = checks.pop("compose")
             mounts = checks.pop("mounts")
             previous_image = meta["imageId"]
@@ -1079,14 +1086,25 @@ def main(argv: list[str]) -> int:
             selected = profile()
             backend().validate_active_profile(selected)
             result = release_check(selected.web_container)
-            result.pop("release", None)
+            release = result.pop("release", None)
+            if release is not None:
+                verifier = native_updater()
+                try:
+                    result.update(verifier.browser_offer_details(release))
+                except verifier.UpdateError as exc:
+                    raise UpdateError(str(exc)) from exc
         elif argv == ["preflight"]:
             with guard():
                 if active_jobs():
                     raise UpdateError("Another maintenance operation is running")
                 result = preflight()
         elif argv == ["queue"]:
-            result = queue()
+            verifier = native_updater()
+            try:
+                expected = verifier.read_offer_input(sys.stdin.buffer)
+                result = queue(expected)
+            except verifier.UpdateError as exc:
+                raise UpdateError(str(exc)) from exc
         elif argv == ["recover"]:
             with guard():
                 if active_jobs():

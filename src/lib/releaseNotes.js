@@ -69,3 +69,22 @@ export function parseReleaseUpgradeNotes(markdown) {
   }
   return items
 }
+
+/** The live check, not the installed build or cached banner, identifies the offer.
+ * Reject mismatched package identity and unparseable/incomplete changes.
+ * All Markdown is rendered as text, never executable HTML.
+ */
+export function resolveOfferedNotes(check) {
+  const offer = check?.offer, notes = check?.releaseNotes
+  if (!check?.updateAvailable || !offer || !notes || offer.version !== check.availableVersion ||
+      typeof offer.version !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?$/.test(offer.version) ||
+      !/^[a-f0-9]{64}$/.test(offer.sha256) || notes.version !== offer.version || notes.sha256 !== offer.sha256 ||
+      typeof notes.markdown !== 'string' || !notes.markdown.trim() || notes.markdown.length > 65536) return null
+  try {
+    const categories = parseReleaseCategories(notes.markdown)
+    const complete = parseReleaseChanges(notes.markdown)
+    if (JSON.stringify(categories.flatMap(c => c.items)) !== JSON.stringify(complete)) return null
+    return {version: offer.version, label: 'ASR ' + offer.version, summary: 'Complete changes in the offered update:',
+      categories, upgradeNotes: parseReleaseUpgradeNotes(notes.markdown), markdown: notes.markdown, offer: {version: offer.version, sha256: offer.sha256}}
+  } catch { return null }
+}

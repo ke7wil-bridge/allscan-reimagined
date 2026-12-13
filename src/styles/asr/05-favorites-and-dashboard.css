@@ -575,7 +575,6 @@
   display: flex;
   flex-direction: column;
 }
-.allscan-dashboard > .allscan-update-notice { order: -10; }
 .allscan-dashboard > .allscan-tgif-notice { order: -11; }
 .allscan-dashboard > .allscan-footer { order: 100; }
 .allscan-dashboard-module {

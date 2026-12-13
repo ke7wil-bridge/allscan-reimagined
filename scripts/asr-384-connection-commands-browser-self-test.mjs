@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdirSync, readFileSync } from 'node:fs'
+const asrBuildVersion=readFileSync('src/lib/allscanLive.ts','utf8').match(/ASR_BUILD_VERSION_LABEL = '([^']+)'/)[1] // match the build so no version-refresh banner covers controls
 const listener = createServer()
 await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
 const port=listener.address().port
@@ -44,7 +45,7 @@ try {
       if(action==='runtime-config'){
         const response=await route.fetch()
         const data=await response.json()
-        data.versionLabel='v1.0.0 Beta 8.7.2'
+        data.versionLabel=asrBuildVersion
         return route.fulfill({response,json:data})
       }
       if(readOnly&&action==='auth-status')
@@ -200,7 +201,7 @@ try {
       await select.click()
       const actions=commands.getByRole('menu',{name:'Connection actions'})
       const items=actions.getByRole('menuitemradio')
-      assert.deepEqual(await items.allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      assert.deepEqual(await items.allTextContents(),['Connect','Disconnect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
       assert.equal(await items.first().getAttribute('aria-checked'),'true')
       assert.equal(await items.first().evaluate(el=>getComputedStyle(el).fontWeight),weights.commands)
       await items.first().press('ArrowDown')
@@ -214,7 +215,7 @@ try {
       assert.equal(clipped,false,'command toolbar clipping')
       await commands.getByLabel('Permanent',{exact:true}).check()
       await commands.getByLabel('Disc. before Connect',{exact:true}).uncheck()
-      for(const [action,label] of [['connect','Connect'],['monitor','Monitor'],['localmonitor','Local Mon'],['dtmf','Send DTMF'],['addfav','Add Fav'],['delfav','Delete Fav']]){
+      for(const [action,label] of [['connect','Connect'],['disconnect','Disconnect'],['monitor','Monitor'],['localmonitor','Local Mon'],['dtmf','Send DTMF'],['addfav','Add Fav'],['delfav','Delete Fav']]){
         await page.evaluate(()=>{window.__commandTrace=[]})
         const n=sent.length
         await select.click()
@@ -234,7 +235,7 @@ try {
         else if(action.endsWith('fav')){assert.equal(last.favoriteAction,action);assert.equal(last.node,'55553')}
         else {assert.equal(last.button,action,evidence);assert.equal(last.remotenode,'55553',evidence);assert.equal(last.perm,'true',evidence)}
       }
-      console.log(theme,mode,width,'all six commands PASS')
+      console.log(theme,mode,width,'all seven commands PASS')
     }
     await page.close()
   }

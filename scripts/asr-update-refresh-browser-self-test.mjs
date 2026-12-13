@@ -7,6 +7,9 @@ import { readFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const label = readFileSync(new URL('../src/lib/allscanLive.ts', import.meta.url), 'utf8').match(/ASR_BUILD_VERSION_LABEL = '([^']+)'/)[1]
+const offeredVersion = '1.0.0-beta.99'
+const offer = {version:offeredVersion,sha256:'a'.repeat(64)}
+const releaseNotes = {...offer,markdown:'# Offered release\n## Changes — General Improvements\n- Fixture change\n## Upgrade Notes\n- Fixture advisory'}
 const jobId = '20261206-120000-abcdef12'
 const listener = createServer()
 await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve) })
@@ -22,6 +25,9 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   assert.ok(ready, 'Mock ASR server unavailable')
+  const runtimeResponse = await fetch(url + 'asr-api.php?action=runtime-config')
+  assert.ok(runtimeResponse.ok, 'Mock runtime configuration unavailable')
+  const runtimeFixture = await runtimeResponse.json()
   browser = await chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {})})
   for (const outcome of ['complete','failed']) {
     const context = await browser.newContext()
@@ -29,17 +35,16 @@ try {
     const page = await context.newPage()
     let state = 'installing', installed = label, unavailable = false, polls = 0, queueResponse
     const queueGate = new Promise(resolve => { queueResponse = resolve })
-    const job = () => ({ok:state !== 'failed',jobId,state,updatedAt:new Date().toISOString(),availableVersion:'next',
+    const job = () => ({ok:state !== 'failed',jobId,state,updatedAt:new Date().toISOString(),availableVersion:offeredVersion,
       ...(state === 'failed' ? {failureReason:'Test failure',restoration:'succeeded',manualInterventionRequired:false} : {})})
     await context.route('**/asr-api.php?*', async route => {
       const action = new URL(route.request().url()).searchParams.get('action')
       const send = (json,status=200) => route.fulfill({status,json})
       if(action === 'runtime-config') {
-        const response = await route.fetch()
-        return send({...await response.json(),versionLabel:installed})
+        return send({...runtimeFixture,versionLabel:installed})
       }
-      if(action === 'update-check') return send({ok:true,installedVersion:version,availableVersion:'next',updateAvailable:true,updateMode:'native'})
-      if(action === 'update-queue') { await queueGate; return send(job()) }
+      if(action === 'update-check') return send({ok:true,installedVersion:version,availableVersion:offeredVersion,updateAvailable:true,updateMode:'native',offer,releaseNotes})
+      if(action === 'update-queue') { assert.deepEqual(route.request().postDataJSON(),offer); await queueGate; return send(job()) }
       if(action === 'update-job-status') {
         polls++
         return unavailable ? send({ok:false,error:'ASR updater is unavailable.'},503) : send(job())
@@ -88,6 +93,7 @@ try {
       assert.equal(await refresh.count(),0,'rollback must not display stale refresh prompt')
     }
     assert.equal(await page.evaluate(() => localStorage.getItem('asrUpdateJobId.v1')),null)
+    await context.unrouteAll({behavior:'wait'})
     await context.close()
     console.log(outcome + ': PASS queue, install, restore, close, reconnect/reload, health and terminal state')
   }

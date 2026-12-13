@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs'
 
-const source = readFileSync(
-  new URL('../src/components/UpdateAsrDialog.tsx', import.meta.url),
-  'utf8',
-)
-const jobSource = readFileSync(new URL('../src/lib/browserUpdateJob.ts', import.meta.url), 'utf8')
-const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-const liveSource = readFileSync(new URL('../src/lib/allscanLive.ts', import.meta.url), 'utf8')
-const whatsNewSource = readFileSync(new URL('../src/config/whatsNew.ts', import.meta.url), 'utf8')
+// Source assertions describe logical lines, independent of checkout EOL style.
+const readSource = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const source = readSource('../src/components/UpdateAsrDialog.tsx')
+const jobSource = readSource('../src/lib/browserUpdateJob.ts')
+const appSource = readSource('../src/App.tsx')
+const liveSource = readSource('../src/lib/allscanLive.ts')
+const whatsNewSource = readSource('../src/config/whatsNew.ts')
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const check = (condition, message) => { if (!condition) throw new Error(message) }
 
@@ -78,7 +77,7 @@ check(
   appSource.includes("const UPDATE_NOTICE_DISMISS_KEY = 'asrUpdateNoticeDismissedVersion.v1'")
     && appSource.includes('releaseStatus.availableVersion !== dismissedUpdateVersion')
     && appSource.includes('writeDismissedUpdateVersion(releaseStatus.availableVersion)')
-    && appSource.includes('Remind me with the next version'),
+    && source.includes('Remind me with the next version') && appSource.includes('onRemind='),
   'Update notice cannot be dismissed for only the currently offered version.',
 )
 check(
@@ -90,7 +89,7 @@ check(
 check(
   source.includes("initialView = 'update'")
     && source.includes('>What’s New</button>')
-    && source.includes('ASR_WHATS_NEW.categories.map'),
+    && source.includes('notes.categories.map') && source.includes('resolveOfferedNotes(available)'),
   'Update ASR does not contain a reusable What’s New option.',
 )
 check(
@@ -109,7 +108,7 @@ check(
 )
 check(
   source.includes('tabIndex={0}')
-    && source.includes('ASR_WHATS_NEW.categories.reduce')
+    && source.includes('notes.categories.reduce')
     && source.includes('asr-update-dialog--whats-new'),
   'Release notes need a keyboard-scrollable region that announces the complete list.',
 )
@@ -118,3 +117,5 @@ await import('./asr-update-refresh-browser-self-test.mjs')
 console.log('ASR update dialog self-test passed')
 
 await import('./asr-update-notice-browser-self-test.mjs')
+await import('./asr-release-notes-self-test.mjs')
+await import('./asr-release-notes-browser-self-test.mjs')

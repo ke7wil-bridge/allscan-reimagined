@@ -578,6 +578,16 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-update-versions dt { opacity: .82; }
 .asr-update-versions dd { margin: 2px 0 0; font-weight: 700; overflow-wrap: anywhere; }
 .asr-update-actions { display: flex; flex-wrap: wrap; gap: 9px; margin: 14px 0; }
+.asr-release-details { margin-top: 14px; padding: 12px; border: 1px solid #456783; border-radius: 8px; }
+.asr-release-details h3 { font-size: 1rem; font-weight: 700; }
+.asr-release-version-transition { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; }
+.asr-release-package { margin: 10px 0; overflow-wrap: anywhere; }
+.asr-release-package summary { cursor: pointer; }
+.asr-release-package code { overflow-wrap: anywhere; }
+.asr-release-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.asr-release-detail-actions > a { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 6px 12px; border: 1px solid #77b5ed; border-radius: 6px; background: #214b70; color: #fff; text-align: center; text-decoration: none; }
+.asr-release-detail-actions > a:hover { background: #3276ad; }
+
 .asr-update-preflight, .asr-update-job, .asr-update-confirm { margin: 14px 0; }
 .asr-update-error { color: #ffcccc; font-weight: 700; overflow-wrap: anywhere; }
 .asr-update-dialog footer { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 20px; font-size: .92rem; }
@@ -945,3 +955,7 @@ html[data-asr-mode="light"] .asr-zello-moderation-status[data-status="banned"] {
     height: 24px;
   }
 }
+
+/* #480: exact packaged Markdown is available as text, not interpreted HTML. */
+.asr-whats-new-full-document > summary { cursor: pointer; font-weight: 700; }
+.asr-whats-new-full-document > pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }

@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdirSync, readFileSync } from 'node:fs'
+const asrBuildVersion=readFileSync('src/lib/allscanLive.ts','utf8').match(/ASR_BUILD_VERSION_LABEL = '([^']+)'/)[1] // match the build so no version-refresh banner covers controls
 const listener = createServer()
 await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
 const port=listener.address().port
@@ -33,7 +34,7 @@ try {
       if(action==='runtime-config'){
         const response=await route.fetch()
         const data=await response.json()
-        data.versionLabel='v1.0.0 Beta 8.7.2'
+        data.versionLabel=asrBuildVersion
         return route.fulfill({response,json:data})
       }
       if(readOnly&&action==='auth-status')
@@ -68,7 +69,7 @@ try {
       const commands=page.getByRole('form',{name:'Connection commands'})
       assert.equal(await commands.getByLabel('Connection action').textContent(),'Connect')
       await commands.getByLabel('Connection action').click()
-      assert.deepEqual(await commands.getByRole('menuitemradio').allTextContents(),['Connect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
+      assert.deepEqual(await commands.getByRole('menuitemradio').allTextContents(),['Connect','Disconnect','Monitor','Local Mon','Send DTMF','Add Fav','Delete Fav'])
       await commands.getByRole('menuitemradio').first().press('Escape')
       const clipped=await commands.evaluate(form=>{const r=form.getBoundingClientRect();return [...form.querySelectorAll('input,select,button,label')].some(el=>{const b=el.getBoundingClientRect();return b.left<r.left-1||b.right>r.right+1})})
       assert.equal(clipped,false,'command toolbar clipping')

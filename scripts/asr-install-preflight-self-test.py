@@ -79,6 +79,10 @@ assert not module.supported_os('ID=fedora\nID_LIKE="rhel"\n')
 assert not module.supported_os('ID=unknown\n')
 # Execute the real read-only preflight entry point against a temporary payload,
 # injecting a disk-full error and then a healthy host. No host paths are written.
+# Python 3.11 (Debian 12, ASL3) implements Path.lstat through Path.stat, so the
+# faked stat below would make absent ASRPlus installs look present. Keep lstat
+# real, as it is on Python 3.12+.
+real_lstat = lambda self: module.os.lstat(self)
 with tempfile.TemporaryDirectory() as root:
     from contextlib import redirect_stdout, redirect_stderr
     from io import StringIO
@@ -89,6 +93,7 @@ with tempfile.TemporaryDirectory() as root:
     fake_stat = SimpleNamespace(st_dev=1, st_size=4, st_mode=0o040755)
     with patch.dict(module.os.environ, {'ASR_STAGE_DIR': str(p)}), patch.object(module.sys, 'argv', argv), \
          patch.object(module.Path, 'stat', return_value=fake_stat), \
+         patch.object(module.Path, 'lstat', real_lstat), \
          patch.object(module, 'package_health', return_value=[]), \
          patch.object(module, 'supported_os', return_value=True), \
          patch.object(module, 'temporary_mount_problems', return_value=[]), \
@@ -100,6 +105,7 @@ with tempfile.TemporaryDirectory() as root:
     # alternate filesystem and entirely remove /var/tmp from the space budget.
     with patch.dict(module.os.environ, {'TMPDIR': str(p)}, clear=True), patch.object(module.sys, 'argv', argv), \
          patch.object(module.Path, 'stat', return_value=fake_stat), \
+         patch.object(module.Path, 'lstat', real_lstat), \
          patch.object(module, 'package_health', return_value=[]), \
          patch.object(module, 'supported_os', return_value=True), \
          patch.object(module, 'temporary_mount_problems', return_value=[]), \
@@ -125,9 +131,143 @@ if not (root / 'bootstrap.sh').is_file():
     root = root.parent
 bootstrap = (root / 'bootstrap.sh').read_text()
 installer = (root / 'install.sh').read_text()
+assert 'Installation resource preflight failed; free disk space/inodes and retry' not in installer
+assert 'Installation preflight failed; correct the reported errors and retry' in installer
 selection = '${ASR_STAGE_DIR:-${TMPDIR:-/var/tmp}}'
 assert selection in bootstrap and selection in installer
 assert 'export ASR_STAGE_DIR TMPDIR' in bootstrap
 assert installer.index('export ASR_STAGE_DIR TMPDIR') < installer.index('asr-install-preflight.py')
 assert '${ASR_STAGE_DIR:-/var/tmp}/allscan-official-installer' in installer
 print('ASR installer resource preflight self-test: PASS')
+
+# Reviewed projection compatibility is read-only, preserves exact runtime
+# guard, and refuses an unrecognized or stale guard before API replacement.
+import hashlib
+with tempfile.TemporaryDirectory() as directory:
+    p = Path(directory)
+    native = p / 'api.php'
+    projection = p / 'projection.php'
+    native.write_bytes(b'<?php // reviewed native')
+    digest = hashlib.sha256(native.read_bytes()).hexdigest()
+    orig_lstat = Path.lstat
+    # Simulate root-owned fixture files; the temporary /tmp ancestor is not
+    # a production trust boundary and is mocked only for this fixture.
+    def root_stat(path, *args, **kwargs):
+        st = orig_lstat(path, *args, **kwargs)
+        return SimpleNamespace(st_mode=st.st_mode & ~0o022 if path in p.parents else st.st_mode,
+                               st_uid=0, st_size=st.st_size, st_dev=st.st_dev, st_ino=st.st_ino)
+    def guard(deny, spacing):
+        return f"<?php\nif (!hash_equals('{digest}', (string) @hash_file('sha256',{spacing}'/var/www/html/asr/asr-api.php'))) {deny}(503);\n"
+    with patch.object(Path, 'lstat', root_stat):
+        assert module.isolated_native_api_problems(native, [(projection, 'personalPasskeyDeny')]) == []
+        for deny,spacing in [('personalPasskeyDeny',' '),('netoholicsPasskeyDeny','')]:
+            projection.write_text(guard(deny,spacing))
+            projection.chmod(0o644)
+            assert module.isolated_native_api_problems(native, [(projection,deny)]) == []
+            native.write_bytes(b'changed')
+            assert module.isolated_native_api_problems(native, [(projection,deny)])
+            native.write_bytes(b'<?php // reviewed native')
+            projection.write_text(guard(deny,spacing)*2)
+            assert module.isolated_native_api_problems(native, [(projection,deny)])
+            projection.write_text(guard(deny,spacing))
+            projection.chmod(0o666)
+            assert module.isolated_native_api_problems(native, [(projection,deny)])
+        projection.unlink()
+        projection.symlink_to(native)
+        assert module.isolated_native_api_problems(native, [(projection,'personalPasskeyDeny')])
+print('ASRPlus isolated native API compatibility preflight: PASS')
+
+# Durable review registry: both exact old/new projections must be present;
+# exercise update, restart-style reconciliation, rollback, drift and partial
+# write failure without privileged operations or production paths.
+import json
+import os
+with tempfile.TemporaryDirectory() as directory:
+    p=Path(directory)
+    native=p/'api.php'
+    old=b'<?php // old reviewed API\n'
+    new=b'<?php // new reviewed API\n'
+    native.write_bytes(old)
+    h_old,h_new=map(module.sha256,(old,new))
+    registry=p/'registry'
+    registry.mkdir(mode=0o700)
+    pairs=[]
+    artifacts={}
+    for deny,variant in module.VARIANTS.items():
+        live=p/variant
+        live.mkdir(mode=0o700)
+        projection=live/'native-api.php'
+        folder=registry/variant
+        folder.mkdir(mode=0o700)
+        entries={}
+        for digest in (h_old,h_new):
+            content=(f"<?php\nif (!hash_equals('{digest}', (string) @hash_file('sha256', '/var/www/html/asr/asr-api.php'))) {deny}(503);\n").encode()
+            artifact=folder/('projection-'+digest+'.php')
+            artifact.write_bytes(content)
+            artifact.chmod(0o600)
+            entries[digest]=module.sha256(content)
+            artifacts[(projection,digest)]=content
+        (folder/'manifest.json').write_text(json.dumps({'schema':1,'projections':entries}))
+        (folder/'manifest.json').chmod(0o600)
+        projection.write_bytes(artifacts[(projection,h_old)])
+        projection.chmod(0o644)
+        pairs.append((projection,deny))
+    orig_lstat=Path.lstat
+    def root_stat(path,*args,**kwargs):
+        s=orig_lstat(path,*args,**kwargs)
+        return SimpleNamespace(st_mode=s.st_mode & ~0o022 if path in p.parents else s.st_mode,
+            st_uid=0,st_gid=s.st_gid,st_size=s.st_size,st_dev=s.st_dev,st_ino=s.st_ino)
+    candidate=p/'target.php'
+    candidate.write_bytes(new)
+    def contents(digest):
+        return all(path.read_bytes()==artifacts[(path,digest)] for path,_ in pairs)
+    def rejects(action):
+        try: action()
+        except (ValueError,OSError): return
+        raise AssertionError('unsafe projection accepted')
+    with patch.object(Path,'lstat',root_stat),patch.object(module.os,'geteuid',return_value=0),patch.object(module.os,'chown'):
+        assert module.isolated_native_api_problems(candidate,pairs,registry)==[]
+        assert contents(h_old)
+        native.write_bytes(new)
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)
+        assert module.reconcile_projections(native,pairs,registry)==2
+        assert contents(h_new)
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)==[]
+        assert module.reconcile_projections(native,pairs,registry)==0
+        native.write_bytes(old)
+        assert module.reconcile_projections(native,pairs,registry)==2 and contents(h_old)
+        native.write_bytes(new)
+        # Simulate process death after the first of two independently atomic writes.
+        first=pairs[0][0]
+        first.write_bytes(artifacts[(first,h_new)])
+        assert module.reconcile_projections(native,pairs,registry)==1 and contents(h_new)
+        native.write_bytes(old)
+        atomic=module.atomic_projection
+        second=pairs[1][0]
+        def fail_second(path,data):
+            if path==second and data==artifacts[(second,h_old)]:
+                raise OSError('simulated replace failure')
+            return atomic(path,data)
+        with patch.object(module,'atomic_projection',side_effect=fail_second):
+            rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert contents(h_new)
+        assert module.reconcile_projections(native,pairs,registry)==2
+        # Registry is a review record, not an automatic hash-learning scheme.
+        native.write_bytes(b'<?php // unreviewed')
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert contents(h_old)
+        native.write_bytes(new)
+        first.write_bytes(artifacts[(first,h_old)]+b'// drift')
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert first.read_bytes().endswith(b'// drift')
+        first.write_bytes(artifacts[(first,h_old)])
+        folder=registry/module.VARIANTS[pairs[0][1]]
+        (folder/('projection-'+h_new+'.php')).write_bytes(b'<?php // tampered')
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert contents(h_old)
+# The installer rollback must use the verified new payload when an older
+# reapply manager cannot reconcile the isolated projection itself.
+rollback_body = installer[installer.index('rollback_on_error()'):installer.index("trap 'rollback_on_error")]
+assert 'scripts/asr-install-preflight.py" --isolated-api-reconcile' in rollback_body
+assert rollback_body.index('bash "$CURRENT_LINK_PREVIOUS/scripts/asr-reapply.sh"') < rollback_body.index('scripts/asr-install-preflight.py" --isolated-api-reconcile')
+print('ASRPlus reviewed projection update, interruption, rollback and drift fixtures: PASS')
