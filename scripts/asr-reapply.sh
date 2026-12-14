@@ -376,6 +376,13 @@ install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-favorites-permissions.sh
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-patch-connected-clients.py" /usr/local/sbin/allscan-reimagined-patch-connected-clients
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-migrate-tgif-environment.py" /usr/local/sbin/allscan-reimagined-migrate-tgif-environment
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-tgif-user-session.py" /usr/local/sbin/allscan-reimagined-tgif-user-session
+# Record the DMR network profile on DMR bridges made before #123. Config
+# fields only; existing TGIF runtimes are not touched. Exit 3 = current.
+if [ -f "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" ] && [ -f "$CONFIG_DIR/config.json" ]; then
+  dmr_network_status=0
+  python3 "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" --config "$CONFIG_DIR/config.json" || dmr_network_status=$?
+  [ "$dmr_network_status" -eq 0 ] || [ "$dmr_network_status" -eq 3 ] || echo "WARNING: DMR network profile migration failed; DMR bridges keep working as TGIF" >&2
+fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-apache-listeners.py" /usr/local/sbin/allscan-reimagined-apache-listeners
 [ -f "$MASTER_DIR/scripts/asr-standard-bridge-repair.py" ] && \
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-standard-bridge-repair.py" /usr/local/sbin/allscan-reimagined-standard-bridge-repair

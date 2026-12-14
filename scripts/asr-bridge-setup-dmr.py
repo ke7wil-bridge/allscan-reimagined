@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Read-only provisioning plans for ASR-managed direct DMR bridges.
 
-A Standard bridge relays one fixed TGIF talkgroup on its own private node.
+A Standard bridge relays one fixed talkgroup on its own private node.
 A Net bridge shares node 1999 with the other Net Bridge modes and follows
-the talkgroup selected through the managed Net DMR controller.
+the talkgroup selected through the managed Net DMR controller (TGIF only).
+
+Each Standard bridge names a DMR network profile (#123).  Several bridges,
+on the same or different networks, run side by side: each owns its node,
+port block, services, credential and policy files.
 """
 from __future__ import annotations
 
@@ -47,9 +51,71 @@ class DmrSettings:
     dmr_to_asl_gain_db: float = 0.0
     asl_to_dmr_gain_db: float = 0.0
     bridge_role: str = "standard"
+    options: str = ""
 
 
 NET_NODE = 1999
+NETWORK_SCHEMA = 1
+
+# Provider profiles (#123). Every listed network speaks the MMDVM
+# Homebrew protocol (RPTL/RPTK/RPTC, optional RPTO options), which
+# MMDVM_Bridge and the transparent ASR proxy already implement.  Profiles
+# differ in defaults, ESSID handling, options support and in which client
+# administration the network itself can enforce.  "native" means the
+# provider's own API acts; "local" means only this node's gateway enforces;
+# "unsupported" is shown as unavailable rather than claimed.
+LOCAL_ONLY = {"kick": "local", "ban": "local", "roster": "local",
+              "staticTalkgroups": "unsupported", "netBridge": "unsupported"}
+NETWORKS: dict[str, dict[str, Any]] = {
+    "tgif": {"label": "TGIF", "host": "tgif.network", "port": 62031,
+             "defaultPassword": None, "options": False, "defaultEssid": 1,
+             "roles": ("standard", "net"),
+             "capabilities": {"kick": "native", "ban": "native", "roster": "native",
+                              "staticTalkgroups": "native", "netBridge": "supported"}},
+    "brandmeister": {"label": "BrandMeister", "host": None, "port": 62031,
+                     "defaultPassword": None, "options": False, "defaultEssid": None,
+                     "roles": ("standard",), "capabilities": LOCAL_ONLY},
+    "freedmr": {"label": "FreeDMR", "host": None, "port": 62031,
+                "defaultPassword": "passw0rd", "options": True, "defaultEssid": None,
+                "roles": ("standard",), "capabilities": LOCAL_ONLY},
+    "dmrplus": {"label": "DMR+ / IPSC2", "host": None, "port": 55555,
+                "defaultPassword": "PASSWORD", "options": True, "defaultEssid": None,
+                "roles": ("standard",), "capabilities": LOCAL_ONLY},
+    "systemx": {"label": "System X (FreeSTAR)", "host": None, "port": 62031,
+                "defaultPassword": None, "options": True, "defaultEssid": None,
+                "roles": ("standard",), "capabilities": LOCAL_ONLY},
+    "amcomm": {"label": "AmComm", "host": None, "port": 62031,
+               "defaultPassword": None, "options": True, "defaultEssid": None,
+               "roles": ("standard",), "capabilities": LOCAL_ONLY},
+    "vkdmr": {"label": "VKDMR", "host": None, "port": 62031,
+              "defaultPassword": None, "options": True, "defaultEssid": None,
+              "roles": ("standard",), "capabilities": LOCAL_ONLY},
+    "custom": {"label": "Custom DMR Network", "host": None, "port": 62031,
+               "defaultPassword": None, "options": True, "defaultEssid": None,
+               "roles": ("standard",), "capabilities": LOCAL_ONLY},
+}
+OPTIONS_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}"
+                        r"(?:;[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}){0,15};?")
+
+
+def network_profile(network: str) -> dict[str, Any]:
+    """Return the profile for a DMR network key; legacy blank means TGIF."""
+    key = str(network or "tgif").strip().lower()
+    if key not in NETWORKS:
+        raise PlanError(f"unsupported DMR network: {key[:24]}")
+    return {"key": key, **NETWORKS[key]}
+
+
+def network_label(network: str) -> str:
+    return network_profile(network)["label"]
+
+
+def network_capabilities(network: str) -> dict[str, str]:
+    return dict(network_profile(network)["capabilities"])
+
+
+def default_password(network: str) -> str:
+    return network_profile(network)["defaultPassword"] or ""
 NET_CARD_TYPES = {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"}
 
 
@@ -79,12 +145,18 @@ def safe_regular(root: Path, logical: str) -> Path:
     return path
 
 
-def network_id(dmr_id: int, essid: int | None) -> int:
+def network_id(dmr_id: int, essid: int | None, network: str = "tgif") -> int:
     if dmr_id <= 999_999:
         if essid is not None:
             raise PlanError("six-digit repeater DMR IDs must not use a TGIF hotspot ESSID")
         return dmr_id
-    return dmr_id * 100 + (essid if essid is not None else 1)
+    if essid is None:
+        # TGIF has always used ESSID 01 for a seven-digit ID; other
+        # networks accept the bare subscriber ID unless one is entered.
+        essid = network_profile(network)["defaultEssid"]
+        if essid is None:
+            return dmr_id
+    return dmr_id * 100 + essid
 
 
 def gain_factor(db: float) -> float:
@@ -101,17 +173,25 @@ def validate(value: DmrSettings) -> DmrSettings:
         raise PlanError("invalid bridge ID")
     if not re.fullmatch(r"[A-Z0-9]{3,10}", callsign) or not re.search(r"[A-Z]", callsign) or not re.search(r"[0-9]", callsign):
         raise PlanError("invalid station callsign")
-    if network != "tgif":
-        raise PlanError("only direct TGIF DMR is currently supported")
+    profile = network_profile(network)
+    if value.bridge_role in {"standard", "net"} and value.bridge_role not in profile["roles"]:
+        raise PlanError(f"the DMR Net Bridge is available only on TGIF, not {profile['label']}")
+    options = str(value.options or "").strip()
+    if options and not profile["options"]:
+        raise PlanError(f"{profile['label']} does not accept MMDVM options; manage talkgroups on the network")
+    if options and (len(options) > 300 or not OPTIONS_RE.fullmatch(options)):
+        raise PlanError("DMR options must be KEY=VALUE pairs separated by ';' (300 characters or fewer)")
     if not isinstance(value.dmr_id, int) or not 1 <= value.dmr_id <= 9_999_999:
         raise PlanError("enter a valid 1-7 digit DMR ID")
     if type(value.talkgroup) is not int or (not (value.bridge_role == "net" and value.talkgroup == 0) and (not 1 <= value.talkgroup <= 16_777_215 or value.talkgroup == 4000)):
         raise PlanError("enter a valid fixed DMR talkgroup")
     if value.tgif_essid is not None and (not isinstance(value.tgif_essid, int) or not 1 <= value.tgif_essid <= 99):
         raise PlanError("TGIF hotspot ESSID must be 1-99")
-    network_id(value.dmr_id, value.tgif_essid)
+    network_id(value.dmr_id, value.tgif_essid, network)
     if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", host):
         raise PlanError("invalid DMR master hostname")
+    if profile["key"] != "tgif" and host.endswith("tgif.network"):
+        raise PlanError(f"enter the {profile['label']} master hostname; tgif.network is the TGIF master")
     if not isinstance(value.master_port, int) or not 1 <= value.master_port <= 65535:
         raise PlanError("invalid DMR master port")
     if value.timeslot not in (1, 2):
@@ -133,7 +213,36 @@ def validate(value: DmrSettings) -> DmrSettings:
                        host, value.master_port, title, value.bridge_node,
                        value.tgif_essid, value.timeslot, value.color_code,
                        float(value.dmr_to_asl_gain_db), float(value.asl_to_dmr_gain_db),
-                       value.bridge_role)
+                       value.bridge_role, options)
+
+
+def bridge_network(bridge: dict[str, Any]) -> str:
+    """Network key of a configured DMR bridge; entries before #123 are TGIF."""
+    return str(bridge.get("dmrNetwork") or "tgif").strip().lower()
+
+
+def check_identity_collision(config: dict[str, Any], settings: DmrSettings) -> None:
+    """Refuse a second session with the same DMR ID/ESSID on one master.
+
+    A master keeps one session per repeater ID, so two ASR bridges logging in
+    with the same ID would keep displacing each other.  Different networks,
+    or different ESSIDs on one network, are independent.
+    """
+    wanted = str(network_id(settings.dmr_id, settings.tgif_essid, settings.network))
+    host, port = settings.master_host, int(settings.master_port)
+    for item in config.get("bridges", []):
+        if not isinstance(item, dict) or item.get("id") == settings.bridge_id:
+            continue
+        if str(item.get("mode") or "").lower() != "dmr" or item.get("architecture") != "direct-dvswitch":
+            continue
+        try:
+            other_port = int(item.get("dmrMasterPort") or NETWORKS.get(bridge_network(item), {}).get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        other_host = str(item.get("dmrMasterHost") or "").strip().lower()
+        if other_host == host and other_port == port and str(item.get("dmrNetworkId") or "") == wanted:
+            raise PlanError(f"DMR ID/ESSID {wanted} is already used by bridge {item.get('id')} on this "
+                            "network master; choose a different hotspot ESSID")
 
 
 def port_block(bridge_id: str) -> dict[str, int]:
@@ -203,6 +312,7 @@ def plan(root: Path, settings: DmrSettings) -> dict[str, Any]:
                       and item.get("cardType", "standard") == "standard"
                       for item in config.get("bridges", [])):
         raise PlanError("node 1999 is occupied by a Standard Bridge; migrate it before installing Net Bridge")
+    check_identity_collision(config, settings)
     ports = port_block(settings.bridge_id)
     if net:
         ports["usrp_rx"], ports["usrp_tx"] = core.unified_net_usrp_ports()
@@ -226,7 +336,9 @@ def plan(root: Path, settings: DmrSettings) -> dict[str, Any]:
         "iaxBindPort": iax_port,
         "schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
         "settings": asdict(settings), "mainNode": main_node, "bridgeNode": node,
-        "dmrNetworkId": network_id(settings.dmr_id, settings.tgif_essid),
+        "dmrNetworkId": network_id(settings.dmr_id, settings.tgif_essid, settings.network),
+        "network": {"key": settings.network, "label": network_label(settings.network),
+                    "capabilities": network_capabilities(settings.network)},
         "ports": ports, "gains": {"dmrToAsl": gain_factor(settings.dmr_to_asl_gain_db),
                                      "aslToDmr": gain_factor(settings.asl_to_dmr_gain_db)},
         "role": settings.bridge_role,
