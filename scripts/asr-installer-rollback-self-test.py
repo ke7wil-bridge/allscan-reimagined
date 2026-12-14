@@ -1155,6 +1155,9 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
             assert f'"{current}"' in common.read_text()
             assert not list(web.glob(".allscan-official-recovery.*"))
     assert text.index("if ! restore_official_stock_upgrade; then") < text.index("  restore_shared_backup", text.index("rollback_on_error() {"))
+    recovery = text[text.index("rollback_on_error() {"):text.index("trap 'rollback_on_error $?' ERR")]
+    assert recovery.index("refresh-zello-stock-mount") > recovery.index("restore_shared_backup")
+    assert text.rindex("refresh-zello-stock-mount") < text.rindex("trap - ERR INT TERM")
     assert 'if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then\n  capture_official_shared_baseline' in text
     print("Official stock upgrade backup and recovery: PASS")
 

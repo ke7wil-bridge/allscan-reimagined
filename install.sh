@@ -648,6 +648,10 @@ rollback_on_error() {
       echo "Removed orphaned ASR persistence wiring; no valid previous ASR installation was found." >&2
     fi
   fi
+  if [ "$CHANGES_STARTED" -eq 1 ] && [ -d "$STOCK_ALLSCAN_DIR" ]; then
+    python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" refresh-zello-stock-mount "$STOCK_ALLSCAN_DIR" \
+      || echo "ERROR: Managed Zello mount recovery requires administrator attention." >&2
+  fi
   systemctl reload apache2 2>/dev/null || true
   asr_diagnostic rollback-finished
   exit "$status"
@@ -1834,6 +1838,11 @@ if ! validate_loopback_after_upgrade \
 fi
 validate_command "enable/start reapply path and timer" \
   systemctl enable --now allscan-reimagined-reapply.path allscan-reimagined-reapply.timer
+
+if [ "$current_version" != "$latest_version" ] || [ "$STOCK_OVERLAY_DETECTED" -eq 1 ]; then
+  validate_command "managed Zello stock mount recovery" \
+    python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" refresh-zello-stock-mount "$STOCK_ALLSCAN_DIR"
+fi
 
 trap - ERR INT TERM
 rm -rf "$RELEASE_PREVIOUS"

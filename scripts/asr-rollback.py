@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import Any
 
 
@@ -1405,6 +1406,66 @@ def ensure_manager_wiring() -> None:
     os.replace(temporary, sudoers)
 
 
+def refresh_zello_stock_mount(stock: Path) -> None:
+    """Rebind only the running ASR-managed Zello container after a stock swap."""
+    if os.geteuid() != 0:
+        raise RollbackError("Zello mount recovery requires root")
+    docker = shutil.which("docker")
+    if not docker:
+        return
+    def command(*args: str, timeout: int = 10):
+        return subprocess.run([docker, *args], capture_output=True, text=True, timeout=timeout)
+
+    result = command("inspect", "--format",
+                     '{{.Id}}|{{.State.Running}}|{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{json .Mounts}}',
+                     "asr-zello-bridge")
+    if result.returncode:
+        # A missing container is normal for installations without Zello.
+        if "No such object" in result.stderr or "No such container" in result.stderr:
+            return
+        if not Path("/etc/systemd/system/allscan-reimagined-zello.service").exists():
+            return
+        raise RollbackError("Could not inspect managed Zello container")
+    fields = result.stdout.strip().split("|", 5)
+    if len(fields) != 6:
+        raise RollbackError("Invalid managed Zello container metadata")
+    cid, running, image, service, working_dir, mounts = fields
+    if running != "true":
+        return
+    if (not re.fullmatch(r"[a-f0-9]{64}", cid) or
+            image != "allscan-reimagined/zello:managed" or service != "zello" or
+            working_dir != "/opt/allscan-reimagined-bridges/zello"):
+        return  # Never restart a container based on its name alone.
+    try:
+        matching = [m for m in json.loads(mounts)
+                    if m.get("Destination") == "/var/www/html/allscan"]
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RollbackError("Invalid managed Zello mount metadata") from exc
+    if len(matching) != 1 or matching[0].get("Type") != "bind" or Path(matching[0].get("Source", "")).resolve() != stock.resolve():
+        return
+    def bound() -> bool:
+        st = stock.stat()
+        check = command("exec", cid, "stat", "-c", "%d:%i", "/var/www/html/allscan")
+        return check.returncode == 0 and check.stdout.strip() == f"{st.st_dev}:{st.st_ino}"
+    if bound():
+        return
+    started = int(time.time())
+    if command("restart", cid, timeout=45).returncode:
+        raise RollbackError("Managed Zello mount restart failed")
+    for _ in range(40):
+        if bound():
+            fresh = command("exec", cid, "python3", "-c",
+                            'import json,sys,time; d=json.load(open("/run/zello/status.json")); '
+                            'assert d["state"]=="online" and d.get("channelReady") is True '
+                            'and float(sys.argv[1]) < int(d["epoch"]) <= time.time()',
+                            str(started))
+            if fresh.returncode == 0:
+                print("Managed Zello stock mount and fresh channel readiness verified.")
+                return
+        time.sleep(1)
+    raise RollbackError("Managed Zello mount or channel readiness did not recover")
+
+
 def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[str, Any]:
     if os.geteuid() != 0:
         raise RollbackError("Rollback must run as root")
@@ -1667,6 +1728,8 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
             if shutil.which("apache2ctl"):
                 run_checked(["apache2ctl", "configtest"])
             run_checked(["systemctl", "reload", "apache2"])
+            if stock_swapped or schema == 1:
+                refresh_zello_stock_mount(active_stock)
             shutil.rmtree(old_web, ignore_errors=True)
             if stock_swapped:
                 shutil.rmtree(old_stock, ignore_errors=True)
@@ -1740,6 +1803,11 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            if stock_moved or (schema == 1 and active_moved):
+                try:
+                    refresh_zello_stock_mount(active_stock)
+                except (RollbackError, OSError, subprocess.SubprocessError) as exc:
+                    print(f"ERROR: Zello recovery after failed rollback: {exc}", file=sys.stderr)
             prune_backups()
             raise
         finally:
@@ -1766,7 +1834,54 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 signal.signal(signum, handler)
 
 
+def test_zello_stock_mount_recovery() -> None:
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    with tempfile.TemporaryDirectory(prefix="asr-zello-mount-test.") as temporary:
+        stock = Path(temporary) / "allscan"
+        stock.mkdir()
+        stale = stock.stat()
+        stock.rename(stock.with_name("old"))
+        stock.mkdir()
+        live = stock.stat()
+        cid = "a" * 64
+        assert live.st_ino != stale.st_ino
+        mount = [{"Type": "bind", "Source": str(stock), "Destination": "/var/www/html/allscan"}]
+        for scenario in ("stale", "current", "stopped", "foreign", "missing", "wrong-mount", "restart-failed", "not-ready"):
+            calls = []
+            def fake_run(argv, **kwargs):
+                args = argv[1:]
+                calls.append(args)
+                def result(code=0, out="", err=""):
+                    return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+                if args[0] == "inspect":
+                    if scenario == "missing":
+                        return result(1, err="Error: No such object")
+                    image = "foreign" if scenario == "foreign" else "allscan-reimagined/zello:managed"
+                    running = "false" if scenario == "stopped" else "true"
+                    mounts = [] if scenario == "wrong-mount" else mount
+                    return result(out=f"{cid}|{running}|{image}|zello|/opt/allscan-reimagined-bridges/zello|{json.dumps(mounts)}")
+                if args[0] == "restart":
+                    assert args[1] == cid
+                    return result(1 if scenario == "restart-failed" else 0)
+                if args[2] == "stat":
+                    st = live if scenario == "current" or any(c[0] == "restart" for c in calls) else stale
+                    return result(out=f"{st.st_dev}:{st.st_ino}")
+                assert args[2] == "python3"
+                return result(1 if scenario == "not-ready" else 0)
+            with patch.object(os, "geteuid", return_value=0), patch.object(shutil, "which", return_value="/usr/bin/docker"), patch.object(subprocess, "run", side_effect=fake_run), patch.object(time, "sleep"):
+                failed = False
+                try:
+                    refresh_zello_stock_mount(stock)
+                except RollbackError:
+                    failed = True
+                assert failed == (scenario in {"restart-failed", "not-ready"}), scenario
+            assert sum(c[0] == "restart" for c in calls) == (scenario in {"stale", "restart-failed", "not-ready"}), scenario
+    print("Managed Zello stock mount recovery: 8 cases PASS")
+
+
 def self_test() -> None:
+    test_zello_stock_mount_recovery()
     def expect_rollback_error(action: Any, message: str) -> None:
         try:
             action()
@@ -2537,10 +2652,15 @@ def main() -> int:
     )
     restore_links_parser.add_argument("archive")
     restore_links_parser.add_argument("destination")
+    refresh_parser = subparsers.add_parser("refresh-zello-stock-mount", help=argparse.SUPPRESS)
+    refresh_parser.add_argument("stock")
     subparsers.add_parser("self-test", help="Run non-mutating internal tests")
     args = parser.parse_args()
 
     try:
+        if args.command == "refresh-zello-stock-mount":
+            refresh_zello_stock_mount(Path(args.stock))
+            return 0
         if args.command == "self-test":
             self_test()
             return 0
