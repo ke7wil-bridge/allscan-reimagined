@@ -2439,7 +2439,7 @@ function App({ config }: { config: RuntimeConfig }) {
         if (entered === null) return
         const call = entered.trim().toUpperCase()
         if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(call)) { setBanAdminStatus('A confirmed radio callsign is required. Use Zello-only Ban if unknown.'); return }
-        void changeGlobalBan('ban', call, value.slice(7) as GlobalBanDuration, false, false, identity)
+        void changeGlobalBan('ban', call, value.slice(7) as GlobalBanDuration, false, identity)
       } else if (value) void changeExactZelloBan('ban', identity, value as GlobalBanDuration)
     }}>
       <option value="" disabled>Ban</option>
@@ -2472,7 +2472,7 @@ function App({ config }: { config: RuntimeConfig }) {
     if (banned) return null
     return <select value="" aria-label={`Ban ${callsign}`} disabled={banAdminBusy} onChange={(event) => {
       const duration = event.target.value as GlobalBanDuration
-      if (duration) void changeGlobalBan('ban', callsign, duration, exactZello, beacon)
+      if (duration) void changeGlobalBan('ban', callsign, duration, beacon)
     }}>
       <option value="" disabled>Ban</option>
       {GLOBAL_BAN_DURATIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -3151,7 +3151,7 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function changeGlobalBan(verb: 'ban' | 'unban', rule: string, duration: GlobalBanDuration = 'permanent', _exactZello = false, beacon = false, zelloName = '') {
+  async function changeGlobalBan(verb: 'ban' | 'unban', rule: string, duration: GlobalBanDuration = 'permanent', beacon = false, zelloName = '') {
     if (!authStatus.isAdmin || banAdminBusy) return
     const normalized = rule.trim().toUpperCase()
     if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(normalized)) { setBanAdminStatus('Enter a valid identity. Every ASR ban is global.'); return }
