@@ -1,5 +1,25 @@
-.asr-system-health { order: 90; min-width: 0; margin: .5rem 0; padding: .65rem; border: 1px solid #777; border-radius: .4rem; }
-.asr-system-health h2 { font-size: 1rem; font-weight: 700; margin: 0 0 .4rem; }
+.asr-system-health {
+  position: fixed; inset: 0; margin: auto; box-sizing: border-box;
+  width: min(760px, calc(100% - 24px)); max-width: none;
+  max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+  padding: 12px; overflow: auto; overscroll-behavior: contain;
+  background: var(--theme-panel-solid, #151515); color: var(--theme-text, #eaf4f8);
+  border: 1px solid var(--theme-border-strong, #777); border-radius: 8px;
+  box-shadow: 0 12px 36px rgba(0,0,0,.45);
+}
+.asr-system-health::backdrop { background: rgba(0,0,0,.62); }
+.asr-health-header {
+  position: sticky; top: -12px; z-index: 1; display: flex; align-items: center;
+  justify-content: space-between; gap: 12px; margin: -12px -12px 12px;
+  padding: 12px; background: var(--theme-panel-solid, #151515);
+}
+.asr-system-health h2 { font-size: 1.1rem; font-weight: 700; margin: 0; }
+.asr-health-header button {
+  flex: none; width: 36px; height: 36px; font-size: 24px; line-height: 1;
+  border: 1px solid var(--theme-border-strong, #777); border-radius: 5px;
+  color: inherit; cursor: pointer;
+}
+.asr-system-health :focus-visible { outline: 2px solid var(--theme-accent, #54b7ed); outline-offset: 2px; }
 .asr-health-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 18rem),1fr)); gap: .5rem; }
 .asr-health-report { min-width: 0; border: 1px solid #777; border-radius: .25rem; padding: .5rem; overflow-wrap: anywhere; }
 .asr-health-report summary { cursor: pointer; }

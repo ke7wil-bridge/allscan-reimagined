@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { asrPath } from '../lib/allscanLive'
 import './SystemHealthPanel.css'
 
@@ -14,7 +14,18 @@ function reportStatus(report: Report | null): string {
   if (report.checks.some(c => c.warning)) return 'Warning'
   return 'Healthy'
 }
-export default function SystemHealthPanel() {
+export default function SystemHealthPanel({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    dialog.showModal()
+    return () => {
+      if (dialog.open) dialog.close()
+      const buttons = document.querySelectorAll<HTMLButtonElement>('.allscan-lcars-access-admin, .allscan-menu-button')
+      Array.from(buttons).find(button => button.getClientRects().length > 0)?.focus()
+    }
+  }, [])
   const [reports, setReports] = useState<(Report | null)[]>([null, null])
   const [loading, setLoading] = useState(true)
   useEffect(() => {
@@ -40,8 +51,12 @@ export default function SystemHealthPanel() {
     const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 60000)
     return () => { active = false; controller.abort(); window.clearInterval(timer) }
   }, [])
-  return <section className="asr-system-health" aria-label="System health and integrity">
-    <h2>System health &amp; integrity</h2>
+  return <dialog ref={dialogRef} className="asr-system-health" aria-labelledby="asr-system-health-title"
+    onCancel={event => { event.preventDefault(); onClose() }}>
+    <header className="asr-health-header">
+      <h2 id="asr-system-health-title">System Health &amp; Integrity</h2>
+      <button type="button" autoFocus aria-label="Close System Health &amp; Integrity" onClick={onClose}>×</button>
+    </header>
     <div className="asr-health-grid">{reports.map((report, index) => {
       const status = loading ? 'Checking…' : reportStatus(report)
       return <details key={endpoints[index]} className="asr-health-report">
@@ -57,5 +72,5 @@ export default function SystemHealthPanel() {
         </li>)}</ul> : null}
       </details>
     })}</div>
-  </section>
+  </dialog>
 }

@@ -764,6 +764,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const releaseStatus = authChecked && authStatus.isAdmin && releaseResult?.username === authStatus.username ? releaseResult.status : null
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
+  const [systemHealthOpen, setSystemHealthOpen] = useState(false)
   const [updateDialogView, setUpdateDialogView] = useState<'update' | 'whats-new'>('update')
   const [supportFeedbackOpen, setSupportFeedbackOpen] = useState(false)
   const [donateAsrOpen, setDonateAsrOpen] = useState(false)
@@ -1549,7 +1550,7 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.canWrite === next.canWrite && current.isAdmin === next.isAdmin
               ? current : next
           ))
-          if (!next.isAdmin) setReleaseResult(null)
+          if (!next.isAdmin) { setReleaseResult(null); setSystemHealthOpen(false) }
           setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
@@ -1559,6 +1560,7 @@ function App({ config }: { config: RuntimeConfig }) {
         if (!cancelled) {
           // Fail closed on uncertain authentication, but recover automatically.
           setAuthStatus(loggedOutAuth)
+          setSystemHealthOpen(false)
           setReleaseResult(null)
           setStickyHeader(true)
           setAuthChecked(false)
@@ -3885,6 +3887,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=appearance')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
+                  {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity</button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
                   <a role="menuitem" href={`http://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
@@ -4691,7 +4694,6 @@ function App({ config }: { config: RuntimeConfig }) {
             </div>
           </section> : null}
 
-          {authStatus.isAdmin ? <SystemHealthPanel /> : null}
           <footer className="allscan-footer">
             <div className="allscan-footer-copy">
               <img className="allscan-footer-micro-logo" src={config.footerLogo} alt="Footer logo" />
@@ -4766,6 +4768,8 @@ function App({ config }: { config: RuntimeConfig }) {
           </div>
         </div>
       ) : null}
+
+      {systemHealthOpen && authStatus.isAdmin ? <SystemHealthPanel onClose={() => setSystemHealthOpen(false)} /> : null}
 
       {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onRemind={() => {
         if (!releaseStatus?.updateAvailable) return
