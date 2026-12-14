@@ -323,9 +323,10 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
         phone = Browser()
         status, result, assertion = login(phone, alice_key)
         check('passkey sign-in succeeds', status == 200 and result['username'] == 'alice', result)
+        login_set_cookie = list(phone.last_set_cookie)
         check('passkey session recognised', phone.whoami() == {'name': 'alice', 'permission': 10})
         check('passkey token issued', phone.cookies['cpass'].startswith('asrk1.'))
-        cookie = next(h for h in phone.last_set_cookie if h.startswith('cpass='))
+        cookie = next(h for h in login_set_cookie if h.startswith('cpass='))
         check('session cookie is Secure, HttpOnly, SameSite=Lax, scoped to /asr/',
               all(part in cookie for part in ('secure', 'HttpOnly', 'SameSite=Lax', 'path=/asr/', 'expires=')), cookie)
         expires = int(phone.cookies['lexp'])
