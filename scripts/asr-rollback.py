@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import Any
 
 
@@ -377,10 +378,38 @@ def current_version() -> str:
     return detect_version(CURRENT_LINK / "server/asr-api.php")
 
 
-def list_backups(backup_root: Path = BACKUP_ROOT, current: str | None = None) -> list[dict[str, str]]:
-    current = current if current is not None else current_version()
+def archived_stock_backend(backup_dir: Path) -> str:
+    """Read bounded stock version metadata; full checksums/validation still run before restore."""
+    try:
+        with tarfile.open(backup_dir / "stock-allscan.tar.gz", "r:gz") as archive:
+            matches = [m for m in archive if m.name.removeprefix("./") == "allscan/include/common.php"]
+            if len(matches) != 1 or not matches[0].isfile() or not 0 < matches[0].size <= 1024 * 1024:
+                return "unknown"
+            handle = archive.extractfile(matches[0])
+            if handle is None:
+                return "unknown"
+            with handle:
+                source = handle.read(1024 * 1024 + 1).decode("utf-8", errors="replace")
+            match = re.search(r'^\$AllScanVersion\s*=\s*"([^"]+)"\s*;', source, re.MULTILINE)
+            value = match.group(1) if match else "unknown"
+            return value if re.fullmatch(r"v[0-9]+\.[0-9]+", value) else "unknown"
+    except (tarfile.TarError, OSError, EOFError):
+        return "unknown"
+
+
+def list_backups(
+    backup_root: Path = BACKUP_ROOT, current: str | None = None,
+    current_backend: str | None = None,
+) -> list[dict[str, str]]:
+    if current is None:
+        current = current_version()
+        if current_backend is None:
+            try:
+                current_backend = detect_backend(find_webroot() / "allscan/include/common.php")
+            except RollbackError:
+                current_backend = "unknown"
     results: list[dict[str, str]] = []
-    versions: set[str] = set()
+    versions: set[tuple[str, str]] = set()
     if not backup_root.is_dir():
         return results
     for backup_dir in sorted(backup_root.iterdir(), key=lambda item: item.name, reverse=True):
@@ -393,18 +422,31 @@ def list_backups(backup_root: Path = BACKUP_ROOT, current: str | None = None) ->
         except RollbackError:
             continue
         version = str(manifest["pre_update_version"])
-        if version == current or version in versions:
+        backend = ""
+        label = str(manifest.get("pre_update_label") or version_label(version))
+        if version == current:
+            # A complete stock-changing backup is a distinct rollback target,
+            # even when the ASR release label did not change.
+            if manifest["schema"] != 3 or not current_backend or current_backend == "unknown":
+                continue
+            backend = archived_stock_backend(backup_dir)
+            if backend in {"unknown", current_backend}:
+                continue
+            label += f" — AllScan {backend}"
+        key = (version, backend)
+        if key in versions:
             continue
-        versions.add(version)
-        results.append(
-            {
-                "id": backup_dir.name,
-                "version": version,
-                "label": str(manifest.get("pre_update_label") or version_label(version)),
-                "createdAt": str(manifest.get("created_at") or ""),
-                "path": str(backup_dir),
-            }
-        )
+        versions.add(key)
+        row = {
+            "id": backup_dir.name,
+            "version": version,
+            "label": label,
+            "createdAt": str(manifest.get("created_at") or ""),
+            "path": str(backup_dir),
+        }
+        if backend:
+            row["backendVersion"] = backend
+        results.append(row)
         if len(results) == 5:
             break
     return results
@@ -472,7 +514,7 @@ def queue_rollback(backup_id: str) -> dict[str, Any]:
         raise RollbackError("Rollback ID must exactly match YYYYMMDD-HHMMSS")
     allowed = {item["id"] for item in list_backups()}
     if backup_id not in allowed:
-        raise RollbackError("Requested backup is not one of the five available previous versions")
+        raise RollbackError("Requested backup is not one of the five available rollback targets")
     backup_dir = BACKUP_ROOT / backup_id
     if int(load_valid_manifest(backup_dir, verify_checksums=False, verify_archives=False)["schema"]) == 1:
         raise RollbackError(
@@ -1079,6 +1121,71 @@ def reconcile_fixed_bridge_recovery_wiring(
     )
 
 
+def supports_echolink_session_sampler(release_root: Path) -> bool:
+    return (
+        (release_root / "ops/talker-authority/allscan-reimagined-echolink-session.service").is_file()
+        and (release_root / "scripts/asr-echolink-session-identity.py").is_file()
+    )
+
+
+def disarm_unsupported_talker_authority(
+    release_root: Path,
+    backend_version: str,
+    *,
+    config_dir: Path = Path("/etc/asr-talker-authority"),
+) -> None:
+    """Quarantine EchoLink activation and unsupported other flags before replacing live code.
+
+    Keep the previous marker as evidence, but never automatically re-arm it,
+    including after an interrupted or failed rollback. The operator must
+    qualify the producer and explicitly opt in again.
+    """
+    try:
+        directory = config_dir.lstat()
+    except FileNotFoundError:
+        return
+    if (
+        not stat.S_ISDIR(directory.st_mode)
+        or directory.st_uid != os.geteuid()
+        or directory.st_mode & 0o022
+    ):
+        raise RollbackError("Untrusted ASR talker authority configuration directory")
+    astapi = release_root / "compat" / f"allscan-{backend_version}" / "astapi"
+
+    def has_flag(source: Path, flag: str) -> bool:
+        try:
+            return f"/etc/asr-talker-authority/{flag}" in source.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+
+    echo = "echolink-session-authority-enabled"
+    local = "m17-ingress-authority-enabled"
+    external = "m17-external-authority-enabled"
+    support = {
+        # EchoLink requires a fresh explicit qualification after every rollback.
+        echo: False,
+        "echolink-session-since": False,
+        local: has_flag(astapi / "server.php", local),
+        external: has_flag(astapi / "server.php", external),
+    }
+    for name, supported in support.items():
+        if supported:
+            continue
+        flag = config_dir / name
+        try:
+            info = flag.lstat()
+        except FileNotFoundError:
+            continue
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise RollbackError(f"Invalid talker authority marker: {name}")
+        # The directory is root-owned and not writable by other users.
+        # Rename without following symlinks; retain the original marker.
+        retired = config_dir / f"{name}.retired-{secrets.token_hex(8)}"
+        if os.path.lexists(retired):
+            raise RollbackError("Talker authority retirement name already exists")
+        flag.rename(retired)
+
+
 def reconcile_post_reboot_health_wiring(
     release_root: Path,
     *,
@@ -1340,6 +1447,116 @@ def ensure_manager_wiring() -> None:
     os.replace(temporary, sudoers)
 
 
+def isolated_zello_profile(config: Path = Path("/etc/allscan-reimagined/config.json")) -> bool:
+    try:
+        payload = json.loads(config.read_text(encoding="utf-8"))
+        bridges = payload.get("bridges") if isinstance(payload, dict) else None
+        matches = [row for row in bridges if isinstance(row, dict)
+                   and row.get("id") == "zello" and row.get("mode") == "zello"]
+    except (OSError, ValueError, TypeError):
+        return False
+    return (len(matches) == 1
+            and matches[0].get("zelloRuntimeProfile") == "external-isolated-v1")
+
+
+def verify_isolated_zello_readiness(started: float, *,
+        snapshot: Path = Path("/opt/allscan-reimagined-bridges/zello/dashboard/external-dashboard.json"),
+        runner=subprocess.run, sleeper=time.sleep) -> None:
+    """Require fresh ASR-proxy evidence; never infer readiness from a process."""
+    for _ in range(40):
+        active = runner(["/usr/bin/systemctl", "is-active", "--quiet",
+                         "allscan-reimagined-zello-isolated.service"],
+                        capture_output=True, text=True, timeout=10)
+        try:
+            fd = os.open(snapshot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_mode & 0o027 or info.st_size > 2 * 1024 * 1024):
+                    raise ValueError("unsafe isolated Zello readiness snapshot")
+                value = json.loads(handle.read(2 * 1024 * 1024 + 1))
+            now = time.time()
+            sample = value.get("sampleEpoch") if isinstance(value, dict) else None
+            status = value.get("status") if isinstance(value, dict) else None
+            ready = (active.returncode == 0 and value.get("schema") == 1
+                     and isinstance(status, dict)
+                     and status.get("state") == "online"
+                     and status.get("channelReady") is True
+                     and type(sample) in (int, float)
+                     and started < sample <= now and now - sample < 1)
+            if ready:
+                print("ASR-owned Zello proxy fresh channel readiness verified.")
+                return
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        sleeper(1)
+    raise RollbackError("ASR-owned Zello channel readiness did not recover")
+
+
+def refresh_zello_stock_mount(stock: Path) -> None:
+    """Rebind only the running ASR-managed Zello container after a stock swap."""
+    if os.geteuid() != 0:
+        raise RollbackError("Zello mount recovery requires root")
+    started = time.time()
+    if isolated_zello_profile():
+        verify_isolated_zello_readiness(started)
+        return
+    docker = shutil.which("docker")
+    if not docker:
+        return
+    def command(*args: str, timeout: int = 10):
+        return subprocess.run([docker, *args], capture_output=True, text=True, timeout=timeout)
+
+    result = command("inspect", "--format",
+                     '{{.Id}}|{{.State.Running}}|{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{json .Mounts}}',
+                     "asr-zello-bridge")
+    if result.returncode:
+        # A missing container is normal for installations without Zello.
+        if "No such object" in result.stderr or "No such container" in result.stderr:
+            return
+        if not Path("/etc/systemd/system/allscan-reimagined-zello.service").exists():
+            return
+        raise RollbackError("Could not inspect managed Zello container")
+    fields = result.stdout.strip().split("|", 5)
+    if len(fields) != 6:
+        raise RollbackError("Invalid managed Zello container metadata")
+    cid, running, image, service, working_dir, mounts = fields
+    if running != "true":
+        return
+    if (not re.fullmatch(r"[a-f0-9]{64}", cid) or
+            image != "allscan-reimagined/zello:managed" or service != "zello" or
+            working_dir != "/opt/allscan-reimagined-bridges/zello"):
+        return  # Never restart a container based on its name alone.
+    try:
+        matching = [m for m in json.loads(mounts)
+                    if m.get("Destination") == "/var/www/html/allscan"]
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise RollbackError("Invalid managed Zello mount metadata") from exc
+    if len(matching) != 1 or matching[0].get("Type") != "bind" or Path(matching[0].get("Source", "")).resolve() != stock.resolve():
+        return
+    def bound() -> bool:
+        st = stock.stat()
+        check = command("exec", cid, "stat", "-c", "%d:%i", "/var/www/html/allscan")
+        return check.returncode == 0 and check.stdout.strip() == f"{st.st_dev}:{st.st_ino}"
+    if bound():
+        return
+    started = int(started)
+    if command("restart", cid, timeout=45).returncode:
+        raise RollbackError("Managed Zello mount restart failed")
+    for _ in range(40):
+        if bound():
+            fresh = command("exec", cid, "python3", "-c",
+                            'import json,sys,time; d=json.load(open("/run/zello/status.json")); '
+                            'assert d["state"]=="online" and d.get("channelReady") is True '
+                            'and float(sys.argv[1]) < int(d["epoch"]) <= time.time()',
+                            str(started))
+            if fresh.returncode == 0:
+                print("Managed Zello stock mount and fresh channel readiness verified.")
+                return
+        time.sleep(1)
+    raise RollbackError("Managed Zello mount or channel readiness did not recover")
+
+
 def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[str, Any]:
     if os.geteuid() != 0:
         raise RollbackError("Rollback must run as root")
@@ -1357,7 +1574,7 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
         )
     allowed = {item["id"] for item in list_backups()}
     if backup_id not in allowed:
-        raise RollbackError("Requested backup is not one of the five available previous versions")
+        raise RollbackError("Requested backup is not one of the five available rollback targets")
 
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOCK_PATH.open("w", encoding="utf-8") as lock_handle:
@@ -1503,6 +1720,11 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 run_checked(["python3", str(stable_isolation_helper), "--isolated-api-check", str(candidate_api)])
             if release_target.exists():
                 raise RollbackError("Rollback release target already exists")
+            # Fail closed before any target code is exposed to active flags.
+            disarm_unsupported_talker_authority(release_extract, backend_version)
+            session_unit = Path("/etc/systemd/system/allscan-reimagined-echolink-session.service")
+            if os.path.lexists(session_unit):
+                run_checked(["systemctl", "stop", session_unit.name])
             os.replace(release_extract, release_target)
             release_installed = True
 
@@ -1583,6 +1805,13 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 collector_unit.unlink()
                 run_checked(["systemctl", "daemon-reload"])
 
+            # Retire the opt-in sampler if the selected release lacks it.
+            session_unit = Path("/etc/systemd/system/allscan-reimagined-echolink-session.service")
+            if session_unit.exists() and not supports_echolink_session_sampler(release_target):
+                run_checked(["systemctl", "stop", session_unit.name])
+                session_unit.unlink()
+                Path("/usr/local/sbin/allscan-reimagined-echolink-session").unlink(missing_ok=True)
+                run_checked(["systemctl", "daemon-reload"])
             ensure_manager_wiring()
             if detect_version(active_web / "asr-api.php") != version:
                 raise RollbackError("Served ASR version did not match after rollback")
@@ -1590,6 +1819,8 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
             if shutil.which("apache2ctl"):
                 run_checked(["apache2ctl", "configtest"])
             run_checked(["systemctl", "reload", "apache2"])
+            if stock_swapped or schema == 1:
+                refresh_zello_stock_mount(active_stock)
             shutil.rmtree(old_web, ignore_errors=True)
             if stock_swapped:
                 shutil.rmtree(old_stock, ignore_errors=True)
@@ -1663,6 +1894,11 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            if stock_moved or (schema == 1 and active_moved):
+                try:
+                    refresh_zello_stock_mount(active_stock)
+                except (RollbackError, OSError, subprocess.SubprocessError) as exc:
+                    print(f"ERROR: Zello recovery after failed rollback: {exc}", file=sys.stderr)
             prune_backups()
             raise
         finally:
@@ -1689,7 +1925,104 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                 signal.signal(signum, handler)
 
 
+def test_zello_stock_mount_recovery() -> None:
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    with tempfile.TemporaryDirectory(prefix="asr-zello-mount-test.") as temporary:
+        stock = Path(temporary) / "allscan"
+        stock.mkdir()
+        stale = stock.stat()
+        stock.rename(stock.with_name("old"))
+        stock.mkdir()
+        live = stock.stat()
+        cid = "a" * 64
+        assert live.st_ino != stale.st_ino
+        mount = [{"Type": "bind", "Source": str(stock), "Destination": "/var/www/html/allscan"}]
+        for scenario in ("stale", "current", "stopped", "foreign", "missing", "wrong-mount", "restart-failed", "not-ready"):
+            calls = []
+            def fake_run(argv, **kwargs):
+                args = argv[1:]
+                calls.append(args)
+                def result(code=0, out="", err=""):
+                    return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+                if args[0] == "inspect":
+                    if scenario == "missing":
+                        return result(1, err="Error: No such object")
+                    image = "foreign" if scenario == "foreign" else "allscan-reimagined/zello:managed"
+                    running = "false" if scenario == "stopped" else "true"
+                    mounts = [] if scenario == "wrong-mount" else mount
+                    return result(out=f"{cid}|{running}|{image}|zello|/opt/allscan-reimagined-bridges/zello|{json.dumps(mounts)}")
+                if args[0] == "restart":
+                    assert args[1] == cid
+                    return result(1 if scenario == "restart-failed" else 0)
+                if args[2] == "stat":
+                    st = live if scenario == "current" or any(c[0] == "restart" for c in calls) else stale
+                    return result(out=f"{st.st_dev}:{st.st_ino}")
+                assert args[2] == "python3"
+                return result(1 if scenario == "not-ready" else 0)
+            # Legacy-container fixtures must not inspect the installed host's
+            # actual isolated profile (the installer runs this test on-node).
+            with patch.dict(globals(), {"isolated_zello_profile": lambda: False}), patch.object(os, "geteuid", return_value=0), patch.object(shutil, "which", return_value="/usr/bin/docker"), patch.object(subprocess, "run", side_effect=fake_run), patch.object(time, "sleep"):
+                failed = False
+                try:
+                    refresh_zello_stock_mount(stock)
+                except RollbackError:
+                    failed = True
+                assert failed == (scenario in {"restart-failed", "not-ready"}), scenario
+            assert sum(c[0] == "restart" for c in calls) == (scenario in {"stale", "restart-failed", "not-ready"}), scenario
+        config = Path(temporary) / "config.json"
+        config.write_text(json.dumps({"bridges": [{"id": "zello", "mode": "zello",
+            "zelloRuntimeProfile": "external-isolated-v1"}]}))
+        assert isolated_zello_profile(config)
+        # Prove the isolated dispatch invokes only its readiness contract,
+        # never the legacy Docker inspection/restart or live host services.
+        dispatch = []
+        fixture_profile = isolated_zello_profile(config)
+        with patch.dict(globals(), {
+                "isolated_zello_profile": lambda: fixture_profile,
+                "verify_isolated_zello_readiness": lambda started: dispatch.append(started)}), patch.object(os, "geteuid", return_value=0), patch.object(shutil, "which", side_effect=AssertionError("isolated profile reached legacy Docker")), patch.object(subprocess, "run", side_effect=AssertionError("fixture reached live subprocess")), patch.object(time, "time", return_value=100):
+            refresh_zello_stock_mount(stock)
+        assert dispatch == [100]
+        config.write_text(json.dumps({"bridges": [{"id": "zello", "mode": "zello"}]}))
+        assert not isolated_zello_profile(config)
+
+        snapshot = Path(temporary) / "external-dashboard.json"
+        def publish(ready=True, sample=101.0):
+            snapshot.write_text(json.dumps({"schema": 1, "sampleEpoch": sample,
+                "status": {"state": "online" if ready else "unknown",
+                           "channelReady": ready}}))
+            snapshot.chmod(0o640)
+        active = lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
+        inactive = lambda *args, **kwargs: SimpleNamespace(returncode=3, stdout="", stderr="")
+        with patch.object(time, "time", return_value=101.5):
+            publish()
+            verify_isolated_zello_readiness(100, snapshot=snapshot, runner=active,
+                                            sleeper=lambda _: None)
+            for label, prepare, runner in (
+                    ("stale", lambda: publish(sample=90), active),
+                    ("authentication/channel loss", lambda: publish(False), active),
+                    ("service disconnect", lambda: publish(), inactive)):
+                prepare()
+                try:
+                    verify_isolated_zello_readiness(100, snapshot=snapshot, runner=runner,
+                                                    sleeper=lambda _: None)
+                except RollbackError:
+                    pass
+                else:
+                    raise AssertionError(label + " readiness accepted")
+            publish(False)
+            attempts = [0]
+            def reconnect(_):
+                attempts[0] += 1
+                publish(True)
+            verify_isolated_zello_readiness(100, snapshot=snapshot, runner=active,
+                                            sleeper=reconnect)
+            assert attempts[0] == 1
+    print("Managed and ASR-owned Zello rollback readiness contracts: PASS")
+
+
 def self_test() -> None:
+    test_zello_stock_mount_recovery()
     def expect_rollback_error(action: Any, message: str) -> None:
         try:
             action()
@@ -1786,6 +2119,74 @@ def self_test() -> None:
             runner=record_reconciliation,
         )
         assert reconciliation_commands == []
+
+        # Unsupported authority must remain disarmed after reinstall and
+        # after a repeated/interrupted rollback. Preserve supported flags
+        # and non-activation configuration without touching the live host.
+        authority = root / "authority"
+        authority.mkdir(mode=0o755)
+        flags = (
+            "echolink-session-authority-enabled",
+            "m17-ingress-authority-enabled",
+            "m17-external-authority-enabled",
+        )
+        for name in flags:
+            (authority / name).write_bytes(b"1\n")
+        (authority / "session.conf").write_bytes(b"ASR_NODE=1999\n")
+        target = root / "authority-target"
+        astapi = target / "compat/allscan-v1.06/astapi"
+        astapi.mkdir(parents=True)
+        (astapi / "server.php").write_text(
+            "/etc/asr-talker-authority/" + flags[1], encoding="utf-8"
+        )
+        # A partial EchoLink layer lacking the packaged sampler is unsupported.
+        (astapi / "asrEchoLink.php").write_text(
+            "/etc/asr-talker-authority/" + flags[0], encoding="utf-8"
+        )
+        disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
+        assert (authority / flags[1]).read_bytes() == b"1\n"
+        for name in (flags[0], flags[2]):
+            assert not (authority / name).exists()
+            retired = list(authority.glob(name + ".retired-*"))
+            assert len(retired) == 1 and retired[0].read_bytes() == b"1\n"
+        assert (authority / "session.conf").read_bytes() == b"ASR_NODE=1999\n"
+        disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
+        assert all(not (authority / name).exists() for name in flags)
+        evidence = sorted(authority.iterdir())
+        disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
+        assert sorted(authority.iterdir()) == evidence
+        (target / "ops/talker-authority").mkdir(parents=True)
+        (target / "ops/talker-authority/allscan-reimagined-echolink-session.service").touch()
+        (target / "scripts").mkdir()
+        (target / "scripts/asr-echolink-session-identity.py").touch()
+        (astapi / "server.php").write_text(
+            "\n".join("/etc/asr-talker-authority/" + name for name in flags[1:]),
+            encoding="utf-8",
+        )
+        for name in flags:
+            (authority / name).write_bytes(b"1\n")
+        disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
+        assert not (authority / flags[0]).exists()
+        assert all((authority / name).read_bytes() == b"1\n" for name in flags[1:])
+        # Even a supported target must not re-arm EchoLink after rollback.
+        (authority / flags[0]).write_bytes(b"1\n")
+        (authority / "echolink-session-since").write_bytes(b"1234\n")
+        disarm_unsupported_talker_authority(target, "v1.06", config_dir=authority)
+        assert not (authority / flags[0]).exists()
+        assert not (authority / "echolink-session-since").exists()
+        assert len(list(authority.glob("echolink-session-since.retired-*"))) == 1
+        authority.chmod(0o777)
+        expect_rollback_error(
+            lambda: disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority),
+            "Writable authority directory accepted",
+        )
+        authority.chmod(0o755)
+        # A symlink marker is quarantined as a link, not dereferenced.
+        (authority / flags[0]).unlink(missing_ok=True)
+        (authority / flags[0]).symlink_to(authority / "session.conf")
+        disarm_unsupported_talker_authority(legacy_release, "v1.06", config_dir=authority)
+        assert not os.path.lexists(authority / flags[0])
+        assert (authority / "session.conf").read_bytes() == b"ASR_NODE=1999\n"
 
         health_systemd = root / "health-systemd"
         health_sbin = root / "health-sbin"
@@ -2039,6 +2440,20 @@ def self_test() -> None:
         schema3_manifest = write_manifest(schema3, "1.0.0-beta.6.0")
         assert schema3_manifest["schema"] == 3
         assert "stock" in load_valid_manifest(schema3)["artifacts"]
+
+        # Same-ASR stock upgrades must expose the immediate complete backup.
+        assert list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="v1.05") == []
+        assert list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="unknown") == []
+        same = list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="v1.09")
+        assert len(same) == 1 and same[0]["id"] == schema3.name
+        assert same[0]["backendVersion"] == "v1.05" and "AllScan v1.05" in same[0]["label"]
+        assert list_backups(backups, current="1.0.0-beta.6.0", current_backend="v1.09") == listed
+        duplicate = schema3.parent / "20260725-120000"
+        shutil.copytree(schema3, duplicate)
+        write_manifest(duplicate, "1.0.0-beta.6.0")
+        same = list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="v1.09")
+        assert [row["id"] for row in same] == [duplicate.name]
+        assert load_valid_manifest(duplicate)["schema"] == 3
 
         # Fast listing deliberately avoids hashing large archives, but the
         # mutating rollback preflight must reject same-size tampering.
@@ -2392,10 +2807,15 @@ def main() -> int:
     )
     restore_links_parser.add_argument("archive")
     restore_links_parser.add_argument("destination")
+    refresh_parser = subparsers.add_parser("refresh-zello-stock-mount", help=argparse.SUPPRESS)
+    refresh_parser.add_argument("stock")
     subparsers.add_parser("self-test", help="Run non-mutating internal tests")
     args = parser.parse_args()
 
     try:
+        if args.command == "refresh-zello-stock-mount":
+            refresh_zello_stock_mount(Path(args.stock))
+            return 0
         if args.command == "self-test":
             self_test()
             return 0

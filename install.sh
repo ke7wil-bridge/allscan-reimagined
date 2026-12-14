@@ -252,7 +252,7 @@ reconcile_scheduler_crontab() {
 
 stock_has_native_scheduler() {
   case "$1" in
-    v1.06|v1.07) return 0 ;;
+    v1.06|v1.07|v1.08|v1.09) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -379,6 +379,10 @@ remove_asr_managed_wiring() {
     allscan-reimagined-startup-bridge-summary.service \
     allscan-reimagined-net-bridge-recovery.service \
     allscan-reimagined-release-check.timer \
+    allscan-reimagined-beacon-update-check.timer \
+    allscan-reimagined-beacon-update-check.service \
+    allscan-reimagined-beacon-runtime-update.timer \
+    allscan-reimagined-beacon-runtime-update.service \
     allscan-reimagined-standard-bridge-status.service \
     allscan-reimagined-bridge-audio-telemetry.service \
     allscan-reimagined-dmr-net-live.service \
@@ -644,6 +648,10 @@ rollback_on_error() {
       echo "Removed orphaned ASR persistence wiring; no valid previous ASR installation was found." >&2
     fi
   fi
+  if [ "$CHANGES_STARTED" -eq 1 ] && [ -d "$STOCK_ALLSCAN_DIR" ]; then
+    python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" refresh-zello-stock-mount "$STOCK_ALLSCAN_DIR" \
+      || echo "ERROR: Managed Zello mount recovery requires administrator attention." >&2
+  fi
   systemctl reload apache2 2>/dev/null || true
   asr_diagnostic rollback-finished
   exit "$status"
@@ -796,16 +804,17 @@ ensure_tgif_python_runtime() {
   local -a missing=()
   python3 -c 'import socketio' >/dev/null 2>&1 || missing+=(python3-socketio)
   python3 -c 'import websocket' >/dev/null 2>&1 || missing+=(python3-websocket)
+  python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.kdf.scrypt import Scrypt' >/dev/null 2>&1 || missing+=(python3-cryptography)
   [ "${#missing[@]}" -eq 0 ] && return 0
   command -v apt-get >/dev/null 2>&1 \
-    || fail "TGIF authentication requires ${missing[*]}, but apt-get is unavailable"
-  echo "Installing TGIF authentication dependencies: ${missing[*]}"
+    || fail "ASR Python runtime requires ${missing[*]}, but apt-get is unavailable"
+  echo "Installing ASR Python runtime dependencies: ${missing[*]}"
   DEBIAN_FRONTEND=noninteractive apt-get update \
-    || fail "Could not refresh package metadata for TGIF authentication"
+    || fail "Could not refresh package metadata for ASR Python runtime"
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}" \
-    || fail "Could not install TGIF authentication dependencies: ${missing[*]}"
-  python3 -c 'import socketio, websocket' >/dev/null 2>&1 \
-    || fail "TGIF authentication Python dependencies are still unavailable after installation"
+    || fail "Could not install ASR Python runtime dependencies: ${missing[*]}"
+  python3 -c 'import socketio, websocket; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.kdf.scrypt import Scrypt' >/dev/null 2>&1 \
+    || fail "ASR Python runtime dependencies are still unavailable after installation"
 }
 
 ensure_scheduler_cron() {
@@ -1020,6 +1029,35 @@ for protected in config.json secrets.json station-map-cache.json; do
     : > "$BACKUP_DIR/runtime/protected/$protected.absent"
   fi
 done
+# This transport key is not an archive encryption key. Keep it outside
+# the writable configuration directory, independent of software rollback.
+BACKUP_TRANSPORT_DIR=/etc/allscan-reimagined-backup-transport
+BACKUP_TRANSPORT_KEY="$BACKUP_TRANSPORT_DIR/key.pem"
+command -v openssl >/dev/null 2>&1 || fail "Browser HTTP backup protection requires openssl"
+if [ -e "$BACKUP_TRANSPORT_DIR" ] || [ -L "$BACKUP_TRANSPORT_DIR" ]; then
+  [ -d "$BACKUP_TRANSPORT_DIR" ] && [ ! -L "$BACKUP_TRANSPORT_DIR" ] \
+    && [ "$(stat -c '%u:%a' "$BACKUP_TRANSPORT_DIR")" = "0:750" ] \
+    || fail "Refusing unsafe browser backup transport directory"
+else
+  install -d -o root -g "$WEB_GROUP" -m 750 "$BACKUP_TRANSPORT_DIR"
+fi
+if [ -L "$BACKUP_TRANSPORT_KEY" ] || { [ -e "$BACKUP_TRANSPORT_KEY" ] && [ ! -f "$BACKUP_TRANSPORT_KEY" ]; }; then
+  fail "Refusing unsafe browser backup transport key path"
+fi
+if [ -f "$BACKUP_TRANSPORT_KEY" ]; then
+  [ "$(stat -c '%u:%a:%h' "$BACKUP_TRANSPORT_KEY")" = "0:640:1" ] || fail "Refusing unsafe browser backup transport key metadata"
+else
+  (
+    umask 077
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$BACKUP_TRANSPORT_KEY" >/dev/null 2>&1
+  ) || fail "Could not create the browser backup transport key"
+fi
+chown "root:$WEB_GROUP" "$BACKUP_TRANSPORT_KEY"
+chmod 640 "$BACKUP_TRANSPORT_KEY"
+openssl pkey -in "$BACKUP_TRANSPORT_KEY" -check -noout >/dev/null 2>&1 \
+  || fail "The browser backup transport key is invalid"
+php -r 'exit(extension_loaded("openssl") ? 0 : 1);' \
+  || fail "Browser HTTP backup protection requires the PHP OpenSSL extension"
 if [ -f /etc/allscan/favorites.ini ]; then
   cp -p /etc/allscan/favorites.ini "$BACKUP_DIR/runtime/etc-favorites.ini"
 else
@@ -1829,6 +1867,11 @@ if ! validate_loopback_after_upgrade \
 fi
 validate_command "enable/start reapply path and timer" \
   systemctl enable --now allscan-reimagined-reapply.path allscan-reimagined-reapply.timer
+
+if [ "$current_version" != "$latest_version" ] || [ "$STOCK_OVERLAY_DETECTED" -eq 1 ]; then
+  validate_command "managed Zello stock mount recovery" \
+    python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" refresh-zello-stock-mount "$STOCK_ALLSCAN_DIR"
+fi
 
 trap - ERR INT TERM
 rm -rf "$RELEASE_PREVIOUS"

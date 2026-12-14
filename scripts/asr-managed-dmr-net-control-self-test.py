@@ -140,6 +140,18 @@ def main() -> None:
                 assert timeout == 12
                 return Response(next(replies))
             control.STATIC_OPENER.open = fake_urlopen
+            control.verify_static_access(bridge, token)
+            assert [request.get_method() for request in requests] == ["GET"]
+            assert requests[0].data is None
+            requests.clear()
+            replies = iter([
+                {"ok": True, "device": 322493904, "enabled": True,
+                 "supports_ts2": True, "memberships": []},
+                {"ok": True, "device": 322493904, "changed": True,
+                 "memberships": [{"slot": 2, "talkgroup": 67498}]},
+                {"ok": True, "device": 322493904, "enabled": True,
+                 "supports_ts2": True, "memberships": [{"slot": 2, "talkgroup": 67498}]},
+            ])
             original_set(bridge, token, 67498)
             assert [request.get_method() for request in requests] == ["GET", "POST", "GET"]
             assert all(request.get_header("Authorization") == "Bearer test-static-token-123456789"
@@ -175,6 +187,11 @@ def main() -> None:
             assert status["staticControlConfigured"] is True
             assert status["staticMembershipConfirmed"] is False
 
+            # Initial status fixture contains an unconfirmed target. Do not
+            # silently adopt it, even when the requested talkgroup is the same.
+            rejected(control.connect, loaded, bridge, target, 67498, runner)
+            assert not memberships and control.read_target(target) == 67498
+            target.unlink()
             connected = control.connect(loaded, bridge, target, 67498, runner)
             assert connected["linked"] is True and runner.linked is True
             assert connected["staticMembershipConfirmed"] is True
@@ -188,9 +205,107 @@ def main() -> None:
             assert not target.exists()
             assert any("ilink 11 1999" in command[-1] for command in runner.commands)
 
+            # Retirement uses a read-only device-scoped membership check.
+            requests.clear()
+            replies = iter([{"ok":True,"device":322493904,"memberships":[]}])
+            control.STATIC_OPENER.open = fake_urlopen
+            control.verify_retirement_ready(loaded, bridge, target, runner)
+            assert [request.get_method() for request in requests] == ["GET"]
+            replies = iter([{"ok":True,"device":322493904,"memberships":[{"slot":2,"talkgroup":67498}]}])
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            replies = iter([{"ok":True,"device":322493904}])
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, FakeRunner(linked=True))
             control.write_target(target, 12345)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            target.unlink()
+            control.write_confirmation(control.confirmation_path(target), bridge, 12345)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            control.confirmation_path(target).unlink()
+            control.STATIC_OPENER.open = original_open
+            queue = Path(temporary) / "queue"
+            queue.mkdir()
+            intent = queue / "dmr_tgif_net.json"
+            control.require_no_pending_retirement("dmr_tgif_net", queue)
+            intent.write_text(json.dumps({"bridgeId":"dmr_tgif_net","state":"authorized","expiresAt":int(control.time.time())+600}))
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            intent.write_text(json.dumps({"bridgeId":"dmr_tgif_net","state":"incomplete","expiresAt":0}))
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            intent.write_text(json.dumps({"bridgeId":"dmr_tgif_net","state":"authorized","expiresAt":0}))
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            intent.write_text("malformed")
+            rejected(control.require_no_pending_retirement,"dmr_tgif_net",queue)
+            # Missing live target must not erase a known remote membership.
+            control.connect(loaded, bridge, target, 67498, runner)
+            target.unlink()
+            assert control.status_payload(loaded, bridge, target, runner)["remoteDisconnectPending"]
+            rejected(control.connect, loaded, bridge, target, 12345, runner)
+            def failed_remove(*args):
+                raise control.ControlError("simulated TGIF failure")
+            working_remove = control.remove_static_membership
+            control.remove_static_membership = failed_remove
+            rejected(control.disconnect, loaded, bridge, target, runner)
+            assert not runner.linked and not target.exists()
+            assert control.confirmation_path(target).exists() and memberships == {67498}
+            control.remove_static_membership = working_remove
+            assert not control.disconnect(loaded, bridge, target, runner)["remoteDisconnectPending"]
+            assert not memberships and not control.confirmation_path(target).exists()
+
+            # Mismatched identities cannot select or delete a remote membership.
+            mismatch = dict(bridge, tgifEssid="98")
+            rejected(control.verified_dmr_network_id, mismatch)
+            assert control.verified_dmr_network_id(dict(bridge, tgifEssid="04")) == 322493904
+            rejected(control.connect, loaded, mismatch, target, 67498, runner)
+            assert not memberships and not target.exists()
+            assert not control.status_payload(loaded, mismatch, target, runner)["ready"]
+
+            # Unconfirmed local state cannot be used to delete unrelated remote TGs.
+            control.write_target(target, 22222)
+            memberships.add(22222)
+            rejected(control.disconnect, loaded, bridge, target, runner)
+            assert not target.exists() and memberships == {22222}
+            assert control.status_payload(loaded, bridge, target, runner)["remoteDisconnectPending"]
+            rejected(control.disconnect, loaded, bridge, target, runner)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            control.review_path(target).unlink()  # simulated operator review in fixture only
+            memberships.clear()
+
+            # Retuning cannot remove or adopt an unconfirmed remote membership.
+            control.write_target(target, 22222)
+            memberships.add(22222)
+            calls = []
+            control.set_static_membership = lambda *args: calls.append(("set", args[-1]))
+            control.remove_static_membership = lambda *args: calls.append(("remove", args[-1]))
+            for requested in (22222, 67498):
+                rejected(control.connect, loaded, bridge, target, requested, runner)
+                assert not calls and memberships == {22222}
+                assert control.read_target(target) == 22222
+            # A receipt for the wrong target does not confer ownership.
+            control.write_confirmation(control.confirmation_path(target), bridge, 12345)
+            rejected(control.connect, loaded, bridge, target, 67498, runner)
+            assert not calls and memberships == {22222}
+            control.confirmation_path(target).unlink()
+            target.unlink()
+            memberships.clear()
+            control.set_static_membership = lambda bridge, token, tg: memberships.add(tg)
+            control.remove_static_membership = lambda bridge, token, tg: memberships.discard(tg)
+
+            # Confirmed retune and actual link failure rollback remain supported.
+            control.connect(loaded, bridge, target, 67498, runner)
+            control.connect(loaded, bridge, target, 12345, runner)
+            assert memberships == {12345}
+            assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
             rejected(control.connect, loaded, bridge, target, 67498, FakeRunner(fail_link=True))
             assert control.read_target(target) == 12345
+            assert memberships == {12345}
+            assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
+            # Reconnecting to the confirmed current TG must not remove that
+            # membership when the local AllStar link attempt fails.
+            rejected(control.connect, loaded, bridge, target, 12345, FakeRunner(fail_link=True))
+            assert memberships == {12345}, "Same-target rollback removed the confirmed membership"
+            assert control.read_target(target) == 12345
+            assert control.read_confirmation(control.confirmation_path(target), bridge, 12345)
+
 
             wrong_mode = dict(loaded, netBridgeMode="m17")
             rejected(control.connect, wrong_mode, bridge, target, 67498, FakeRunner())

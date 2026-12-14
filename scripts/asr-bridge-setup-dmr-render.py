@@ -26,7 +26,7 @@ ambeMode=DMR
 minTxTimeMS=2500
 gatewayDmrId={s['dmr_id']}
 repeaterID={plan['dmrNetworkId']}
-txTg={s['talkgroup']}
+txTg={s['talkgroup'] or 1}
 txTs={s['timeslot']}
 colorCode={s['color_code']}
 
@@ -52,7 +52,7 @@ address=127.0.0.1
 txPort={p['analog_rx']}
 rxPort={p['analog_tx']}
 slot={s['timeslot']}
-exportTG={s['talkgroup']}
+exportTG={s['talkgroup'] or 1}
 hangTimerInFrames=0
 talkerAlias=%callsign %location %description
 """

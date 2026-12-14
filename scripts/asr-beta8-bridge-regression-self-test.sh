@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  command -v php >/dev/null 2>&1 || { echo "CI requires PHP." >&2; exit 1; }
+  . "$ROOT/scripts/asr-ci-timing.sh"
+fi
 cd "$ROOT"
 python3 scripts/asr-net-bridge-plumbing-acceptance.py --self-test
 python3 scripts/asr-net-bridge-mode-control-self-test.py
@@ -37,6 +41,7 @@ python3 scripts/asr-zello-client-management-self-test.py
 # by breaking the fix and watching the test fail; do not weaken these tests.
 python3 scripts/asr-m17-relay-loopback-self-test.py
 python3 scripts/asr-ysf-own-callsign-self-test.py
+python3 scripts/asr-talker-sequence-edge-self-test.py
 python3 scripts/asr-radioid-refresh-self-test.py
 python3 scripts/asr-dmr-radio-id-callsign-self-test.py
 python3 scripts/asr-dmr-kick-tgif-self-test.py
@@ -53,11 +58,13 @@ python3 scripts/asr-deployment-source-consistency-self-test.py
 if command -v php >/dev/null 2>&1; then
   php scripts/asr-talker-identity-self-test.php
   php scripts/asr-astdb-reload-self-test.php
+  php scripts/asr-talker-history-persistence-self-test.php
   php scripts/asr-friendly-names.php --self-test
 elif command -v docker >/dev/null 2>&1 && docker inspect allscan-reimagined-layered-allscan-1 >/dev/null 2>&1; then
   image=$(docker inspect -f '{{.Config.Image}}' allscan-reimagined-layered-allscan-1)
   docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-talker-identity-self-test.php
   docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-astdb-reload-self-test.php
+  docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-talker-history-persistence-self-test.php
   docker run --rm --entrypoint php -v "$ROOT:/src:ro" -w /src "$image" scripts/asr-friendly-names.php --self-test
 else
   echo 'FAIL: PHP unavailable for Talker identity regression test' >&2

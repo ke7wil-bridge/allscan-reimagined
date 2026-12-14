@@ -36,8 +36,10 @@ class Lifecycle:
         self.events.append("radio")
     def restore_firewall(self):
         self.events.append("firewall")
+    def restore_legacy(self):
+        self.events.append("legacy")
 
-def exercise(fail_after=None, fault=None):
+def exercise(fail_after=None, fault=None, migration=False):
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         originals={}
@@ -57,9 +59,19 @@ def exercise(fail_after=None, fault=None):
         outputs = {p:(data,mode,os.getuid() if uid is not None else None,
                       os.getgid() if gid is not None else None)
                    for p,(data,mode,uid,gid) in outputs.items()}
-        plan={"digest":"test","bridgeNode":1889,"ports":{"usrp_rx":34001,"usrp_tx":32001}}
+        plan={"digest":"test","bridgeNode":1889,"ports":{"usrp_rx":34001,"usrp_tx":32001},
+              "legacyMigration":migration}
         dirs={p:(mode,os.getuid(),os.getgid())
               for p,(mode,_,_) in m["directory_spec"](1234,1234,33).items()}
+        prior_record=b'{"schema":1,"service":"allscan-reimagined-zello.service"}\n'
+        if migration:
+            base=root/m["BASE"].lstrip("/")
+            base.mkdir(parents=True)
+            base.chmod(dirs[m["BASE"]][0])
+            record=root/m["RECORD"].lstrip("/")
+            record.parent.mkdir(parents=True,exist_ok=True)
+            record.write_bytes(prior_record)
+            record.chmod(0o600)
         lifecycle=Lifecycle(fault)
         try:
             result=m["transact"](root,plan,outputs,dirs,legacy,planner,lifecycle,
@@ -68,10 +80,12 @@ def exercise(fail_after=None, fault=None):
             assert fail_after or fault
             assert all((root/p.lstrip("/")).read_bytes()==data for p,data in originals.items())
             assert all(not (root/p.lstrip("/")).exists() for p in outputs if p not in originals)
-            assert not (root/m["RECORD"].lstrip("/")).exists()
-            assert all(not (root/p.lstrip("/")).exists() for p in dirs)
+            record=root/m["RECORD"].lstrip("/")
+            assert (record.read_bytes()==prior_record) if migration else not record.exists()
+            assert all((p==m["BASE"] and migration) or not (root/p.lstrip("/")).exists() for p in dirs)
             if "start" in lifecycle.events:
-                assert lifecycle.events[-3:]==["stop","radio","firewall"]
+                expected=["stop","radio","firewall"]+(["legacy"] if migration else [])
+                assert lifecycle.events[-len(expected):]==expected
         else:
             assert not fail_after and not fault
             assert result["provisioningVerified"] and not result["liveAudioVerified"]
@@ -91,4 +105,6 @@ for n in range(1,10):
 for fault in ("preflight","start","verify"):
     exercise(fault=fault)
 exercise()
-print("Zello isolated transaction: nine file fault points, preflight/start/verify rollback, success, existing install refusal PASS")
+exercise(fault="verify",migration=True)
+exercise(migration=True)
+print("Zello isolated transaction: nine file fault points, migration restore, preflight/start/verify rollback, success, existing install refusal PASS")

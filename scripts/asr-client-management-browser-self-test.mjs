@@ -54,6 +54,8 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     const linkRequests = []
     let exactBans = []
     const exactRequests = []
+    const linkedRequests = []
+    let linkedRules = {}
     let rejectLink = false
     await page.route('**/asr-api.php?*', async route => {
       const request = route.request()
@@ -77,8 +79,15 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
         }
         return route.fulfill({json:{ok:true,scope:'zello-only',verified:false,bans:exactBans}})
       }
+      if (action === 'global-ban-control' && new URLSearchParams(request.postData() || '').get('zelloName')) {
+        const form = new URLSearchParams(request.postData() || '')
+        const rule = form.get('rule'), zelloName = form.get('zelloName')
+        linkedRequests.push({rule,zelloName,duration:form.get('duration'),verb:form.get('verb')})
+        linkedRules = {[zelloName]:rule}
+        return route.fulfill({json:{ok:true,verified:false,standalone:{skipped:['beacon']},rules:[rule],zelloAliases:linkedRules,bans:[],audit:[]}})
+      }
       if (action === 'global-ban-saved-rules') {
-        return route.fulfill({json:{ok:true,rules:['TESTBANNED']}})
+        return route.fulfill({json:{ok:true,rules:['TESTBANNED',...Object.keys(linkedRules)]}})
       }
       if (action === 'bridge-status') {
         const response = await route.fetch()
@@ -93,7 +102,8 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
         payload.bridge.zello.recent_users = [
           {name:'K6ZELLO',last_tx_epoch:now-10},
           {name:'TESTBANNED',last_tx_epoch:now-20},
-          {name:'Taurus 78',last_tx_epoch:now-30}
+          {name:'Taurus 78',last_tx_epoch:now-30},
+          {name:'Josh_N0QA',last_tx_epoch:now-40}
         ]
 
         for (const id of ['dmr','ysf','p25','nxdn','m17','zello']) {
@@ -152,7 +162,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     const zelloRoster = standardCard('Zello').locator('.asr-bridge-roster')
     await zelloRoster.locator('[data-status="banned"]').waitFor()
     const zelloRow = name => zelloRoster.locator('.allscan-bridge-client').filter({hasText:name})
-    assert(await zelloRow('K6ZELLO').getByRole('button',{name:'Kick',exact:true}).isEnabled(), 'Valid Zello station lost Kick')
+    assert(await zelloRow('K6ZELLO').getByRole('button',{name:'Mute',exact:true}).isEnabled(), 'Valid Zello station lost local mute')
     assert(await zelloRow('K6ZELLO').locator('select').count()===1, 'Valid Zello station lost Ban')
     assert(await zelloRow('TESTBANNED').locator('[data-status="banned"]').count()===1 && await zelloRow('TESTBANNED').locator('select').count()===0, 'Banned Zello station status missing')
     const scopedBan = zelloRow('Taurus 78').getByLabel('Ban TAURUS 78 (Zello only)')
@@ -164,6 +174,19 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     await zelloRow('Taurus 78').locator('[data-status="banned"]').waitFor()
     assert(exactRequests.length===1 && exactRequests[0].identity==='TAURUS 78' && exactRequests[0].verb==='ban' && exactRequests[0].method==='POST' && exactRequests[0].header==='zello-exact-ban-control','Wrong exact-name mutation')
     assert((await zelloRow('Taurus 78').innerText()).includes('Ban saved'), 'Saved-only status missing')
+    const linkedBan = zelloRow('Josh_N0QA').locator('select')
+    await linkedBan.waitFor()
+    let suggested = ''
+    page.once('dialog', async d => { suggested = d.defaultValue(); await d.dismiss() })
+    await linkedBan.selectOption('linked:15m')
+    await delay(150)
+    assert(suggested==='N0QA' && linkedRequests.length===0,'Canceled link must never create a ban')
+    page.once('dialog', async d => { await d.accept('N0QA') })
+    await linkedBan.selectOption('linked:15m')
+    await zelloRow('Josh_N0QA').locator('[data-status="banned"]').waitFor()
+    assert(linkedRequests.length===1 && linkedRequests[0].rule==='N0QA' && linkedRequests[0].zelloName==='JOSH_N0QA' && linkedRequests[0].duration==='15m','Linked ban must submit confirmed canonical callsign and exact username')
+    console.log('PASS: linked Zello confirmation, cancellation and canonical request')
+    if (process.env.ASR_LINKED_ZELLO_FOCUSED === '1') return
 
     assert(!/Last TX|No recent TX/.test(await zelloRoster.innerText()), 'Redundant Zello TX timestamp remains')
     // #307: check the actual control geometry under each supported theme.
@@ -185,7 +208,9 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
         assert(grid.contained, '#320 bridge grid overflow')
         if (width >= 1440 && grid.gridWidth >= 1350) assert(grid.count===6, '#320 expected six desktop cards: '+JSON.stringify(grid))
         console.log('GRID WIDTH', netMode,theme,mode,width,JSON.stringify(grid))
-        const banGeometry = await page.locator('.asr-bridge-roster .allscan-bridge-inline-client-actions > select').evaluateAll(selects => selects.map(el => ({
+        // Query and measure in the same browser task: polling can replace a row
+        // between resolving locator handles and evaluating detached elements.
+        const banGeometry = await page.evaluate(() => [...document.querySelectorAll('.asr-bridge-roster .allscan-bridge-inline-client-actions > select')].map(el => ({
           appearance:getComputedStyle(el).appearance,
           background:getComputedStyle(el).backgroundImage,
           width:el.getBoundingClientRect().width,
@@ -288,7 +313,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
           .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode + ' Bridge');
         result[mode] = card ? {
           clients: card.querySelectorAll('.allscan-bridge-client:not(.is-empty)').length,
-          kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === 'Kick').length,
+          kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === (mode === 'Zello' ? 'Mute' : 'Kick')).length,
           bans: card.querySelectorAll('.allscan-bridge-inline-client-actions select').length,
         } : null;
       }
@@ -296,7 +321,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     })()`)
     for (const mode of ['DMR', 'YSF', 'P25', 'NXDN', 'M17', 'Zello']) {
       assert(coverage[mode]?.clients >= 1, `${mode} connected/recent client identification was not rendered`)
-      assert(coverage[mode]?.kicks >= 1, `${mode} Kick was not available in the browser`)
+      assert(coverage[mode]?.kicks >= 1, `${mode} moderation control was not available in the browser`)
       assert(coverage[mode]?.bans >= 1, `${mode} Ban was not available in the browser`)
     }
 
@@ -441,7 +466,9 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
 }
 
 await runBrowser(false)
-await runBrowser(false,'ysf',true)
-await delay(250)
-await runBrowser(true)
+if (process.env.ASR_LINKED_ZELLO_FOCUSED !== '1') {
+  await runBrowser(false,'ysf',true)
+  await delay(250)
+  await runBrowser(true)
+}
 console.log('Connected Clients/Kick/Ban browser self-test: ok')

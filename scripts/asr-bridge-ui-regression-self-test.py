@@ -52,7 +52,7 @@ else:
     row_start = app.rfind("const canManageRow =", 0, node_cell)
     row_definition = app[row_start:node_cell] if row_start >= 0 else ""
     ban_start = row_definition.find("const banButton = canManageRow ?")
-    disconnect_start = row_definition.find("const disconnectButton = canManageRow ?")
+    disconnect_start = row_definition.find("const disconnectButton = authStatus.isAdmin && !statusUnknown && canDisconnectConnection(row) ?")
     ban = row_definition[ban_start:disconnect_start] if 0 <= ban_start < disconnect_start else ""
     disconnect = row_definition[disconnect_start:] if disconnect_start >= 0 else ""
     if ("authStatus.isAdmin" not in row_definition
@@ -60,13 +60,42 @@ else:
             or "!isProtectedBanConnection(row)" not in row_definition
             or "!row.bridgeId" not in row_definition
             or "!config.bridges.some((bridge) => bridge.node === row.node)" not in row_definition
-            or "{canManageRow ?" not in actions
+            or "{(banButton || disconnectButton) ?" not in actions
             or "compactConnections ? [banButton, disconnectButton] : [disconnectButton, banButton]" not in actions
             or "openParticipantBan(row)" not in ban
             or "runCommandForNode('disconnect', row.node)" not in disconnect
             or "dropNamedConnection(row)" not in disconnect
             or "disabled={busy || !authStatus.canModify}" not in disconnect):
         errors.append("Connection Status actions lost permission gating or original handlers")
+    # Independent Disconnect eligibility must preserve admin permission and
+    # explicitly reject stale, local, protected, and configured service rows.
+    gate_start = app.find("function canDisconnectConnection(row: LiveConnectionRow)")
+    gate_end = app.find("async function dropNamedConnection(", gate_start)
+    gate = app[gate_start:gate_end] if 0 <= gate_start < gate_end else ""
+    if not all(token in gate for token in (
+            "row.state === 'message'", "row.state === 'unknown'",
+            "row.node === config.node", "row.bridgeId || row.configuredTransport",
+            "config.bridges.some(bridge => bridge.node === row.node)",
+            "isProtectedDisconnectConnection(row)) return false",
+            "return Boolean(namedDisconnectIdentity(row))")):
+        errors.append("Independent Disconnect eligibility lost protected/live-row safeguards")
+    policy_start = app.find("function isProtectedBanConnection(")
+    policy_end = app.find("// A display-only name", policy_start)
+    policy = app[policy_start:policy_end]
+    if ("matchesProtectedConnection(row, config.protectedBanIdentities)" not in policy
+            or "config.protectedDisconnectIdentities ?? config.protectedBanIdentities" not in policy
+            or "isProtectedBanConnection(row)" in gate):
+        errors.append("Disconnect must distinguish explicit service protection from owner Ban protection")
+    drop_start = app.find("async function dropNamedConnection(")
+    drop_end = app.find("async function runCommandForNode(", drop_start)
+    drop = app[drop_start:drop_end] if 0 <= drop_start < drop_end else ""
+    if not all(token in drop for token in (
+            "!authStatus.isAdmin || !authStatus.canModify",
+            "!canDisconnectConnection(row)", "currentBefore.length !== 1",
+            "namedDisconnectMatches(row, clients)", "matches.length !== 1",
+            "current.length !== 1", "!canDisconnectConnection(current[0])",
+            "candidate.state === 'unknown'", "dropClientChannel(matches[0].channel)")):
+        errors.append("Named Disconnect lost exact session, authorization or fresh-row checks")
     if "onClick=" in app[node_cell:app.find("</td>", node_cell)]:
         errors.append("Connection Status management action can propagate to Node cell")
 
@@ -97,7 +126,12 @@ if "transportNode !== '1001' && transportNode !== '1999'" not in talker_enrichme
     errors.append("Talker Cards no longer guard both private transport nodes 1001 and 1999")
 if "bridgeTalkerFeed(bridgeState.cards)" not in talker_composition or "bridgeTalkers.currentTalker" not in talker_composition:
     errors.append("bridge-only digital callers are not promoted into the main Talkers cards")
-if "String(entry.description || '').trim() || parts.description" not in live or "String(entry.location || '').trim() || parts.location" not in live:
+# The shared wire projector selects a protocol-specific fallback before
+# applying persisted metadata. Both fields must retain native priority.
+projection = live[live.find("export function projectWireTalker("):live.find("export function hasNativeTalkerAuthority(")]
+if ("String(entry.description || '').trim() || fallback.description" not in projection
+        or "String(entry.location || '').trim() || fallback.location" not in projection
+        or "const fallback = m17Authority ? { description: 'M17 Bridge', location: '' } : parts" not in projection):
     errors.append("persisted Talker Card description/location metadata is discarded")
 if "if (!isCurrentTalker) return null" not in talker_enrichment or "info: 'Identifying…'" not in talker_enrichment:
     errors.append("generic transport identity can masquerade as the caller")

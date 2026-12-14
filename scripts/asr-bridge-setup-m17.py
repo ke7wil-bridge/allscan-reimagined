@@ -471,7 +471,11 @@ def plan(root: Path, settings: M17Settings) -> dict[str, Any]:
     new_config = update_config(config, entry)
     rpt_text = rpt_path.read_text(encoding="utf-8")
     active_mode = str(new_config.get("netBridgeMode") or "m17").lower()
-    if settings.card_type == "m17_net" and "netBridgeMode" not in new_config:
+    has_net = any(isinstance(row, dict) and row.get("cardType") in
+                  {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"}
+                  for row in config.get("bridges", []))
+    if settings.card_type == "m17_net" and (not has_net or "netBridgeMode" not in new_config):
+        active_mode = "m17" if not has_net else active_mode
         new_config["netBridgeMode"] = active_mode
     if settings.card_type != "m17_net" or active_mode == "m17":
         if settings.card_type == "m17_net":
@@ -622,18 +626,17 @@ def service_apply(service: str, node: int, asterisk_changed: bool) -> None:
         raise InstallError("unqualified M17 connector did not remain stopped")
 
 
-def commit_installation(root: Path, install_plan: dict[str, Any]) -> Path:
-    destination = rooted(
-        root, f"{STATE_PATH}/installations/{install_plan['settings']['bridge_id']}.json"
-    )
-    record = {
+def installation_record(install_plan: dict[str, Any]) -> dict:
+    return {
         "schema": 1, "bridgeType": "m17",
         "bridgeId": install_plan["settings"]["bridge_id"],
         "bridgeNode": install_plan["bridgeNode"], "ports": install_plan["ports"],
         "service": install_plan["service"],
         "qualificationRequired": True, "committedAt": int(time.time()),
     }
-    atomic_write(destination, json.dumps(record, indent=2) + "\n", 0o600)
+def commit_installation(root: Path, install_plan: dict[str, Any]) -> Path:
+    destination = rooted(root, f"{STATE_PATH}/installations/{install_plan['settings']['bridge_id']}.json")
+    atomic_write(destination, json.dumps(installation_record(install_plan), indent=2) + "\n", 0o600)
     return destination
 
 
@@ -649,18 +652,36 @@ def reload_after_rollback(service: str, asterisk_changed: bool) -> None:
 
 def install(root: Path, settings: M17Settings, *, manage_services: bool = False,
             fail_after: int | None = None,
-            expected_digest: str | None = None) -> dict[str, Any]:
+            expected_digest: str | None = None, durable: bool = False) -> dict[str, Any]:
     install_plan = plan(root, settings)
     if expected_digest is not None and install_plan["digest"] != expected_digest:
         raise InstallError("installation plan changed; preview the bridge again")
     backup_dir = backup(root, install_plan)
+    journal = None
+    record_path = f"{STATE_PATH}/installations/{settings.bridge_id}.json"
+    record_bytes = (json.dumps(installation_record(install_plan),indent=2)+"\n").encode()
+    if durable:
+        module = load_module("native_m17_journal", "asr-native-install-journal.py")
+        expected = {}
+        for logical,data in {**{p:content.encode() for p,content in install_plan["files"].items()},record_path:record_bytes}.items():
+            path = rooted(root,logical)
+            info = path.stat() if path.exists() else None
+            mode = 0o600 if logical == record_path else (info.st_mode & 0o777 if info else 0o640)
+            expected[logical]=(data,mode,info.st_uid if info else os.geteuid(),info.st_gid if info else os.getegid())
+        journal = module.Journal.prepare(root,"m17",settings.bridge_id,expected,
+            (install_plan["service"],) if manage_services else (),
+            systemd=module.Systemd() if manage_services else None,
+            net=manage_services and settings.card_type=="m17_net")
     changed = 0
     asterisk_changed = False
     try:
         for logical in install_plan["changed"]:
             path = rooted(root, logical)
-            atomic_write(path, install_plan["files"][logical],
-                         path.stat().st_mode & 0o777 if path.exists() else 0o640)
+            if journal:
+                journal.write(logical,install_plan["files"][logical].encode())
+            else:
+                atomic_write(path, install_plan["files"][logical],
+                             path.stat().st_mode & 0o777 if path.exists() else 0o640)
             changed += 1
             if logical in (RPT_PATH, MODULES_PATH):
                 asterisk_changed = True
@@ -670,12 +691,22 @@ def install(root: Path, settings: M17Settings, *, manage_services: bool = False,
         if manage_services:
             if root != Path("/"):
                 raise InstallError("service management is only valid for the real root")
+            if journal:
+                journal.touch((install_plan["service"],),radio=asterisk_changed,reload=True)
             service_apply(install_plan["service"], install_plan["bridgeNode"],
                           asterisk_changed)
-        committed = commit_installation(root, install_plan)
+        if journal:
+            journal.write(record_path,record_bytes)
+            journal.commit()
+            committed = rooted(root,record_path)
+        else:
+            committed = commit_installation(root, install_plan)
         return {**install_plan, "ok": True, "backup": str(backup_dir),
                 "committed": str(committed), "qualificationRequired": True}
     except Exception:
+        if journal:
+            journal.recover()
+            raise
         restore(root, backup_dir)
         if manage_services and root == Path("/"):
             reload_after_rollback(install_plan["service"], asterisk_changed)

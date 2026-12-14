@@ -2,33 +2,43 @@
 // Real-Chrome interaction regression for Issue #207. Uses only Vite synthetic data.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { chromium } from 'playwright'
 import { join } from 'node:path'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
-const chromePort = 9395, vitePort = 4195
+const listener = createServer()
+await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve) })
+const vitePort = listener.address().port
+await new Promise(resolve => listener.close(resolve))
+const url = `http://127.0.0.1:${vitePort}/asr/`
 // Mark the current release's What's New as seen so its dialog does not block the chart link.
 const asrVersion = JSON.parse(readFileSync('package.json', 'utf8')).version
 const vite = spawn('./node_modules/.bin/vite', ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'], { env: { ...process.env, ASR_MOCK: '1' }, stdio: 'ignore' })
-const profile = await mkdtemp(join(tmpdir(), 'asr-207-bubble-'))
-const chrome = spawn(process.env.CHROME_BIN || (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : '/usr/bin/chromium'), [
-  '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--remote-debugging-port=${chromePort}`, `--user-data-dir=${profile}`, 'about:blank',
-], { stdio: 'ignore' })
-let ws
-let nextId = 1
-const pending = new Map()
-const send = (method, params = {}) => new Promise((resolve, reject) => {
-  const id = nextId++; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params }))
-})
+let browser, page, cdp
+const send = async (method, params = {}) => {
+  let timer
+  try {
+    return await Promise.race([
+      cdp.send(method, params),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Chrome CDP command timed out: ${method}`)), 20000) }),
+    ])
+  } finally { clearTimeout(timer) }
+}
 const evaluate = async expression => {
   const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
   if (response.exceptionDetails) throw new Error(String(response.exceptionDetails.exception?.description || JSON.stringify(response.exceptionDetails)))
   return response.result?.value
 }
 const until = async (fn, message, attempts = 120) => {
-  for (let i = 0; i < attempts; i += 1) { try { if (await fn()) return } catch {} await delay(100) }
+  for (let i = 0; i < attempts; i += 1) {
+    try { if (await fn()) return } catch (error) {
+      if (error.message?.startsWith('Chrome CDP')) throw error
+    }
+    await delay(100)
+  }
   throw new Error(message)
 }
 const center = async elementExpression => {
@@ -85,21 +95,14 @@ const openChart = async () => {
 }
 
 try {
-  let target
-  await until(async () => {
-    try { const response = await fetch(`http://127.0.0.1:${chromePort}/json/list`); if (!response.ok) return false; target = (await response.json()).find(item => item.type === 'page'); return Boolean(target?.webSocketDebuggerUrl) } catch { return false }
-  }, 'Chrome debugging endpoint unavailable')
-  ws = new WebSocket(target.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }) })
-  ws.addEventListener('message', ({ data }) => {
-    const response = JSON.parse(data); if (!response.id) return
-    const call = pending.get(response.id); if (!call) return
-    pending.delete(response.id); response.error ? call.reject(new Error(response.error.message)) : call.resolve(response.result)
-  })
+  await until(async () => (await fetch(url, { signal: AbortSignal.timeout(1000) })).ok, 'Vite fixture server unavailable', 300)
+  browser = await chromium.launch({ headless: true, timeout: 30000, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) })
+  page = await browser.newPage()
+  cdp = await page.context().newCDPSession(page)
   await send('Page.enable'); await send('Runtime.enable')
   await send('Emulation.setDeviceMetricsOverride', { width: 1365, height: 900, deviceScaleFactor: 1, mobile: false })
   await send('Page.addScriptToEvaluateOnNewDocument', { source: "localStorage.setItem('asrFavoritesOpen.v1','1');localStorage.setItem('asrWhatsNewSeenVersion.v1'," + JSON.stringify(asrVersion) + ")" })
-  await send('Page.navigate', { url: `http://127.0.0.1:${vitePort}/asr/` })
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 })
   await until(() => evaluate(`${chartLink} && document.querySelectorAll('.allscan-favorites-table tbody tr').length>=3`), 'Dashboard fixtures did not load')
 
   // Reproduce the #207 live incident without requiring a fixed public pair
@@ -196,7 +199,7 @@ try {
   assert.ok(await evaluate("document.querySelectorAll('.allscan-favorites-table tbody tr').length>=3"), 'Favorites disappeared after chart interactions')
 
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
-  await send('Page.navigate', { url: `http://127.0.0.1:${vitePort}/asr/` })
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 })
   await until(() => evaluate(`Boolean(${chartLink})`), 'Mobile dashboard chart link did not load')
   await openChart()
   await click(nodeGroup('234567'))
@@ -207,7 +210,5 @@ try {
   await saveScreenshot('bubble-mobile-matrix.png')
   console.log('PASS #207: desktop/mobile layout, fixed upper-right details, click, double-click, drag, zoom, Fill, two-axis scroll, theme, repeat open/close, and ASR-safe navigation')
 } finally {
-  ws?.close(); chrome.kill('SIGTERM'); vite.kill('SIGTERM')
-  await delay(250)
-  await rm(profile, { recursive: true, force: true })
+  try { await browser?.close() } finally { vite.kill('SIGTERM') }
 }

@@ -41,8 +41,8 @@ const ASR_STANDARD_BRIDGE_REPAIR_HELPER = '/usr/local/sbin/allscan-reimagined-st
 const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
-const ASR_VERSION = '1.0.0-beta.8.8.3';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.8.3';
+const ASR_VERSION = '1.0.0-beta.8.9';
+const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
@@ -488,10 +488,10 @@ function asr_bridge_admin_capabilities(array $bridge): array {
     ];
 }
 
-function asr_protected_ban_identities(): array {
+// Service identities are protected from both row actions. The local owner's
+// callsign is protected from Ban only, not from a temporary link disconnect.
+function asr_protected_disconnect_identities(): array {
     $protected = [];
-    $localCallsign = strtoupper(trim((string) (asr_raw_runtime_config()['callsign'] ?? '')));
-    if (preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $localCallsign)) $protected[$localCallsign] = true;
     foreach (glob('/etc/asterisk/extensions.d/*broadcast*.conf') ?: [] as $path) {
         if (!is_file($path) || !is_readable($path) || filesize($path) > 65536) continue;
         $raw = (string) file_get_contents($path);
@@ -499,6 +499,13 @@ function asr_protected_ban_identities(): array {
         foreach ($matches[1] as $identity) $protected[strtoupper(trim((string) $identity))] = true;
     }
     return array_keys($protected);
+}
+
+function asr_protected_ban_identities(): array {
+    $protected = asr_protected_disconnect_identities();
+    $localCallsign = strtoupper(trim((string) (asr_raw_runtime_config()['callsign'] ?? '')));
+    if (preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $localCallsign)) $protected[] = $localCallsign;
+    return array_values(array_unique($protected));
 }
 
 function asr_runtime_config(): array {
@@ -640,6 +647,7 @@ function asr_runtime_config(): array {
         'lowPowerMode' => !empty($stored['lowPowerMode']),
         'tgifSessionRequired' => $tgifSessionRequired,
         'protectedBanIdentities' => asr_protected_ban_identities(),
+        'protectedDisconnectIdentities' => asr_protected_disconnect_identities(),
         'bridges' => $bridges,
     ];
 }
@@ -1281,13 +1289,17 @@ function asr_next_mode_disconnect(string $bridgeId): array {
         : asr_next_mode_helper($mode, $bridgeId, ['disconnect', $bridgeId], strtoupper($mode) . ' Net Bridge disconnect failed.');
 }
 
-function asr_global_ban_command(string $verb, string $rule = '', string $duration = ''): array {
+function asr_global_ban_command(string $verb, string $rule = '', string $duration = '', string $zelloName = ''): array {
     global $user;
     if (!in_array($verb, ['list', 'ban', 'unban'], true)) asr_error('Invalid Global Ban action.');
     if (!is_executable(ASR_GLOBAL_BAN_HELPER)) asr_error('Global Ban helper is unavailable.', 503);
     $command = 'sudo -n ' . escapeshellarg(ASR_GLOBAL_BAN_HELPER) . ' ' . escapeshellarg($verb);
     if ($rule !== '') $command .= ' ' . escapeshellarg($rule);
     if ($duration !== '') $command .= ' ' . escapeshellarg($duration);
+    if ($zelloName !== '') {
+        if ($verb !== 'ban' || !preg_match('/^[A-Z0-9 @._#\/+:-]{1,48}$/D', $zelloName) || !preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $rule)) asr_error('Invalid confirmed Zello identity linkage.');
+        $command .= ' --zello-name ' . escapeshellarg('ZELLO_EXACT_HEX_' . strtoupper(bin2hex($zelloName)));
+    }
     $actor = substr(preg_replace('/[^A-Za-z0-9_.@+-]/', '_', (string) ($user->name ?? 'unknown')), 0, 80);
     $command .= ' --actor ' . escapeshellarg($actor ?: 'unknown');
     $lines = []; $status = 1; exec($command . ' 2>&1', $lines, $status);
@@ -4602,7 +4614,14 @@ if ($action === 'global-ban-saved-rules') {
         if ($expires > 0 && $expires <= time()) continue;
         $rules[] = $rule;
     }
-    asr_json(['ok' => true, 'rules' => array_values(array_unique($rules))]);
+    // Alias comments are scoped to their active canonical radio ban.
+    $aliases = [];
+    foreach (preg_split('/\R/', $raw) as $line) {
+        if (!preg_match('/^# ASR-ZELLO-ALIAS ([A-F0-9]{2,96}) ([A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7})$/D', $line, $m) || strlen($m[1]) % 2) continue;
+        $name = hex2bin($m[1]);
+        if (is_string($name) && preg_match('/^[A-Z0-9 @._#\/+:-]{1,48}$/D', $name) && in_array($m[2], $rules, true)) $aliases[] = $name;
+    }
+    asr_json(['ok' => true, 'rules' => array_values(array_unique(array_merge($rules, $aliases)))]);
 }
 if ($action === 'global-ban-list') {
     asr_require_admin();
@@ -4618,7 +4637,8 @@ if ($action === 'global-ban-control') {
     $duration = strtolower(trim((string) ($_POST['duration'] ?? 'permanent')));
     if (!in_array($verb, ['ban', 'unban'], true)) asr_error('Invalid Global Ban action.');
     if ($verb === 'ban' && !in_array($duration, ['15m', '1h', '1w', '30d', 'permanent'], true)) asr_error('Invalid Global Ban duration.');
-    asr_json(asr_global_ban_command($verb, $rule, $verb === 'ban' ? $duration : ''));
+    $zelloName = strtoupper(trim((string) ($_POST['zelloName'] ?? '')));
+    asr_json(asr_global_ban_command($verb, $rule, $verb === 'ban' ? $duration : '', $zelloName));
 }
 // #319: exact-name policy is explicitly scoped to Zello. No global
 // callsign rule is manufactured from an unverified display identity.
@@ -4636,7 +4656,7 @@ if ($action === 'zello-exact-ban-list' || $action === 'zello-exact-ban-control')
         $name = strtoupper(trim((string) ($_POST['identity'] ?? '')));
         $duration = strtolower(trim((string) ($_POST['duration'] ?? 'permanent')));
         if (!in_array($verb, ['ban', 'unban'], true)) asr_error('Invalid Zello policy action.');
-        if (!preg_match('/^[A-Z0-9 @._#\/+:-]{1,48}$/D', $name) || preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $name)) asr_error('Invalid exact Zello identity.');
+        if (!preg_match('/^[A-Z0-9 @._#\/+:-]{1,48}$/D', $name) || preg_match('/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/D', $name)) asr_error('Invalid exact Zello identity.');
         if ($verb === 'ban' && !in_array($duration, ['15m', '1h', '1w', '30d', 'permanent'], true)) asr_error('Invalid ban duration.');
         $command .= ' zello-' . $verb . ' ' . escapeshellarg('ZELLO_EXACT_HEX_' . strtoupper(bin2hex($name)));
         if ($verb === 'ban') $command .= ' ' . escapeshellarg($duration);

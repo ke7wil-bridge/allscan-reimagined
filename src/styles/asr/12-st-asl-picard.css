@@ -220,6 +220,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
 
 /* Update/What's New dialog: retain scrolling and safety indicators. */
 html[data-asr-theme="lcars-frame"] .asr-update-dialog {
+  --asr-update-accent: var(--picard-coral);
   background: var(--picard-black);
   border-color: var(--picard-rail);
   color: var(--picard-text);
@@ -232,7 +233,7 @@ html[data-asr-theme="lcars-frame"] .asr-update-view-tabs button[aria-selected="t
   background: var(--picard-cyan);
   border-color: var(--picard-cyan);
   color: #000;
-  box-shadow: inset 0 -3px 0 var(--picard-coral);
+  box-shadow: inset 0 -3px 0 var(--asr-update-accent);
 }
 html[data-asr-theme="lcars-frame"] :is(.asr-whats-new,.asr-update-versions div,.asr-update-preflight,.asr-update-job,.asr-update-confirm) {
   background: var(--picard-surface);
@@ -759,9 +760,6 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
 }
 @media (max-width: 850px) {
   html[data-asr-theme="lcars-frame"] .allscan-header { border-bottom: 5px solid var(--picard-rail); }
-}
-
-@media (max-width: 850px) {
   html[data-asr-theme="lcars-frame"] .allscan-controls-section { min-width: 0 !important; }
   html[data-asr-theme="lcars-frame"] .allscan-controls-shell { max-width: 100%; }
 }

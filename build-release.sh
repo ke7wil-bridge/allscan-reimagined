@@ -11,9 +11,44 @@ PACKAGE="$OUT/allscan-reimagined-$VERSION.tar.gz"
 RELEASE_NOTES="$ROOT/release-notes/v${VERSION}.md"
 TERMINAL_UPDATE_COMMAND='curl -fsSLo /tmp/asr-bootstrap.sh https://raw.githubusercontent.com/ke7wil-bridge/allscan-reimagined/main/bootstrap.sh && sudo bash /tmp/asr-bootstrap.sh'
 
+MODE=full
+GROUP=
+if [ "$#" -ne 0 ]; then
+  # Only the reviewed GitHub workflow can select partial execution. Ordinary
+  # invocations always run the complete source and package gates.
+  [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_SHA:-}" ] &&
+    [ "$(git -C "$ROOT" rev-parse HEAD)" = "$GITHUB_SHA" ] || {
+      echo "CI release modes require the exact GitHub checkout." >&2; exit 2;
+    }
+  case "$1:$#" in
+    --ci-group:2)
+      [ "${GITHUB_JOB:-}" = regression ] || exit 2
+      MODE=ci-group
+      GROUP=$2 ;;
+    --ci-package:1)
+      [ "${GITHUB_JOB:-}" = build-and-test ] &&
+        [ "${ASR_CI_APPROVAL_RESULT:-}" = success ] &&
+        [ "${ASR_CI_REGRESSION_RESULT:-}" = success ] || {
+          echo "Required approval and all regression jobs must pass before packaging." >&2; exit 2;
+        }
+      MODE=ci-package ;;
+    *) echo "Unsupported release gate mode." >&2; exit 2 ;;
+  esac
+  # CI must exercise full scenarios, not optional developer smoke modes.
+  unset ASR_SORT_SMOKE ASR_TOUCH_TEST
+fi
+
 command -v pnpm >/dev/null 2>&1 || { echo "pnpm is required." >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required." >&2; exit 1; }
 command -v node >/dev/null 2>&1 || { echo "node is required." >&2; exit 1; }
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  command -v php >/dev/null 2>&1 || { echo "CI requires PHP." >&2; exit 1; }
+fi
+# Diagnostics preserve stdout and exit status, including nested shell gates.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  . "$ROOT/scripts/asr-ci-timing.sh"
+fi
+
 [ -n "$VERSION" ] || { echo "package.json version is missing." >&2; exit 1; }
 [ -f "$RELEASE_NOTES" ] || { echo "Release notes are missing: $RELEASE_NOTES" >&2; exit 1; }
 grep -Fqx "$TERMINAL_UPDATE_COMMAND" "$RELEASE_NOTES" || {
@@ -21,7 +56,7 @@ grep -Fqx "$TERMINAL_UPDATE_COMMAND" "$RELEASE_NOTES" || {
   exit 1
 }
 
-COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07"
+COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09"
 COMPAT_FILES=$(cat <<'EOF'
 LICENSE
 asr-instructions/index.php
@@ -59,11 +94,11 @@ COMPAT_MANIFEST=$(
     while IFS= read -r compat_file; do
       printf 'allscan-%s/%s\n' "$compat_version" "$compat_file"
     done <<< "$COMPAT_FILES"
-    if [ "$compat_version" = "v1.05" ] || [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ]; then
+    if [ "$compat_version" = "v1.05" ] || [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ]; then
       printf 'allscan-%s/lookup/network-graph.php\n' "$compat_version"
       printf 'allscan-%s/lookup/node-info.php\n' "$compat_version"
     fi
-    if [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ]; then
+    if [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ]; then
       printf 'allscan-%s/_tools/runSchedule.php\n' "$compat_version"
       printf 'allscan-%s/include/scheduleUtils.php\n' "$compat_version"
     fi
@@ -86,7 +121,9 @@ for file in asr-api.php src/lib/allscanLive.ts \
   compat/allscan-v1.04/include/common.php \
   compat/allscan-v1.05/include/common.php \
   compat/allscan-v1.06/include/common.php \
-  compat/allscan-v1.07/include/common.php; do
+  compat/allscan-v1.07/include/common.php \
+  compat/allscan-v1.08/include/common.php \
+  compat/allscan-v1.09/include/common.php; do
   if ! grep -Fq "$VERSION_LABEL" "$ROOT/$file"; then
     echo "$file does not contain expected version label: $VERSION_LABEL" >&2
     exit 1
@@ -119,7 +156,9 @@ for compat_version in $COMPAT_VERSIONS; do
     exit 1
   }
 done
+run_core() (
 pnpm lint
+python3 "$ROOT/scripts/asr-ci-shards-self-test.py"
 python3 "$ROOT/scripts/asr-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asr-updater-self-test.py"
 python3 "$ROOT/scripts/asr-updater-api-self-test.py"
@@ -137,6 +176,13 @@ python3 "$ROOT/scripts/asr-net-bridge-plumbing-acceptance.py" --self-test
 python3 "$ROOT/scripts/asr-bridge-setup-helper-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-setup-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-install-self-test.py"
+python3 "$ROOT/scripts/asr-native-install-journal-self-test.py"
+python3 "$ROOT/scripts/asr-native-install-process-self-test.py"
+python3 "$ROOT/scripts/asr-native-runtime-cache-self-test.py"
+python3 "$ROOT/scripts/asr-beacon-update-check-self-test.py"
+python3 "$ROOT/scripts/asr-beacon-runtime-update-self-test.py"
+python3 "$ROOT/scripts/asr-beacon-automatic-update-self-test.py"
+python3 "$ROOT/scripts/asr-beacon-update-notify-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-status-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-control-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-self-test.py"
@@ -146,7 +192,7 @@ python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
 # Exercise both Beacon activation paths on every supported Settings controller.
-for compat in 1.02 1.03 1.04 1.05 1.06 1.07; do
+for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09; do
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --compat="$compat"
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --auto-activate --compat="$compat"
 done
@@ -188,8 +234,14 @@ python3 "$ROOT/scripts/asr-asterisk-backlog-self-test.py"
 python3 "$ROOT/scripts/asr-alert-state-self-test.py"
 python3 "$ROOT/scripts/asr-broadcastify-health-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-module-health-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-session-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-docker-transport-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-docker-feed-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-docker-service-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-docker-service-install-self-test.py"
 python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
+node "$ROOT/scripts/asr-config-backup-browser-self-test.mjs"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
 python3 "$ROOT/scripts/asr-standard-bridge-repair.py" --self-test
 python3 "$ROOT/scripts/asr-patch-html-nullability.py" --self-test
@@ -203,6 +255,10 @@ bash -n "$ROOT/bootstrap.sh"
 bash -n "$ROOT/install.sh"
 sh -n "$ROOT/scripts/asr-asterisk-read.sh"
 sh "$ROOT/scripts/asr-asterisk-read.sh" --self-test
+
+)
+
+run_dashboard() (
 node "$ROOT/scripts/asr-bridge-dashboard-self-test.mjs"
 node "$ROOT/scripts/asr-325-flicker-browser-self-test.mjs"
 node "$ROOT/scripts/asr-client-management-browser-self-test.mjs"
@@ -211,6 +267,7 @@ python3 "$ROOT/scripts/beta86-talker-parity-self-test.py"
 node "$ROOT/scripts/asr-bridge-recent-activity-self-test.mjs"
 node "$ROOT/scripts/asr-mobile-layout-browser-self-test.mjs"
 node "$ROOT/scripts/asr-sticky-header-browser-self-test.mjs"
+node "$ROOT/scripts/asr-system-health-browser-self-test.mjs"
 python3 "$ROOT/scripts/asr-sticky-header-account-self-test.py" "$ROOT/asr-api.php"
 python3 "$ROOT/scripts/asr-bridge-ui-regression-self-test.py"
 python3 "$ROOT/scripts/asr-dashboard-auth-gate-self-test.py"
@@ -226,6 +283,10 @@ python3 "$ROOT/scripts/asr-standalone-admin-self-test.py"
 python3 "$ROOT/scripts/asr-ysf-client-management-self-test.py"
 python3 "$ROOT/scripts/asr-zello-client-management-self-test.py"
 python3 "$ROOT/scripts/asr-dmr-roster-stability-self-test.py"
+
+)
+
+run_favorites() (
 node "$ROOT/scripts/asr-favorites-placement-self-test.mjs"
 node --experimental-strip-types "$ROOT/scripts/asr-favorite-connection-names-self-test.mjs"
 node --experimental-strip-types "$ROOT/scripts/asr-dashboard-interaction-self-test.mjs"
@@ -259,10 +320,18 @@ node "$ROOT/scripts/asr-update-dialog-self-test.mjs"
 node "$ROOT/scripts/asr-custom-command-buttons-self-test.mjs"
 node "$ROOT/scripts/asr-maintenance-regression-self-test.mjs"
 python3 "$ROOT/scripts/asr-deployment-source-consistency-self-test.py"
+
+)
+
+run_bridge() (
 # Unified bridge gate: includes Thomas's protocol, roster, Kick/Ban,
 # relay identity, Recent Activity and real-dashboard behavioral blockers.
 sh "$ROOT/scripts/asr-beta8-bridge-regression-self-test.sh"
 sh "$ROOT/scripts/asrplus-security-regression-self-test.sh"
+
+)
+
+run_misc() (
 # Regression tests that had fallen out of the gate (Dec 2026 coverage audit).
 # asr-test-inventory-self-test.py keeps every test file wired in from now on.
 python3 "$ROOT/scripts/asr-test-inventory-self-test.py"
@@ -295,9 +364,25 @@ node "$ROOT/scripts/asr-favorites-legacy-recovery-browser-self-test.mjs"
 node "$ROOT/scripts/asr-six-talkers-browser-self-test.mjs"
 node "$ROOT/scripts/asr-johnny2-navigation-favorites-browser-self-test.mjs"
 node "$ROOT/scripts/asr-st-asl-parity-browser-self-test.mjs"
+
+)
+
+run_commands() (
 node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
 node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
-node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs"
+
+)
+
+run_responsive() (
+if [ "$#" -eq 0 ]; then
+  node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs"
+else
+  node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs" --ci-theme "$1"
+fi
+
+)
+
+run_php() (
 if command -v php >/dev/null 2>&1; then
 	for compat_version in $COMPAT_VERSIONS; do
 		for compat_file in AMI.php asrAmiGuard.php cmd.php server.php asrEchoLink.php asrTalkerIdentity.php; do
@@ -309,9 +394,15 @@ if command -v php >/dev/null 2>&1; then
 	done
 	php "$ROOT/scripts/asr-bridge-clients.php" --self-test
   php "$ROOT/scripts/asr-settings-bridge-self-test.php"
+  for compat_version in $COMPAT_VERSIONS; do
+    php "$ROOT/scripts/asr-user-delete-self-test.php" "$ROOT/compat/allscan-$compat_version/include/UserModel.php" json
+    php "$ROOT/scripts/asr-user-delete-self-test.php" "$ROOT/compat/allscan-$compat_version/include/UserModel.php" legacy
+  done
   php "$ROOT/scripts/asr-bridge-status-privacy-self-test.php"
   php "$ROOT/scripts/asr-echolink-self-test.php"
+  php "$ROOT/scripts/asr-echolink-session-self-test.php"
   php "$ROOT/scripts/asr-talker-identity-self-test.php"
+  php "$ROOT/scripts/asr-talker-history-persistence-self-test.php"
   php "$ROOT/scripts/asr-favorites-discovery-self-test.php"
   php "$ROOT/scripts/asr-runtime-source-self-test.php"
   php "$ROOT/scripts/asr-zello-connection-count-self-test.php"
@@ -321,6 +412,41 @@ if command -v php >/dev/null 2>&1; then
 else
   echo "PHP is not available locally; packaged PHP tests must pass on the target node."
 fi
+
+)
+
+# Source groups retain original order for ordinary local builds. GitHub runs
+# these in separate hosted jobs; shared fixtures stay sequential within each.
+run_all_source_tests() {
+  run_core
+  run_dashboard
+  run_favorites
+  run_bridge
+  run_misc
+  run_commands
+  run_responsive
+  run_php
+}
+
+case "$MODE" in
+  full) run_all_source_tests ;;
+  ci-group)
+    case "$GROUP" in
+      core) run_core ;;
+      dashboard) run_dashboard ;;
+      favorites) run_favorites ;;
+      bridge) run_bridge ;;
+      misc) run_misc ;;
+      commands) run_commands ;;
+      responsive-0|responsive-1|responsive-2|responsive-3|responsive-4)
+        run_responsive "${GROUP#responsive-}" ;;
+      php) run_php ;;
+      *) echo "Unknown release regression group: $GROUP" >&2; exit 2 ;;
+    esac
+    echo "ASR regression group $GROUP passed"
+    exit 0 ;;
+  ci-package) ;; # Workflow dependency gate already verified every source group.
+esac
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/payload/web" "$STAGE/payload/server" "$STAGE/payload/bin" "$STAGE/payload/scripts"
@@ -368,6 +494,9 @@ install -m 755 scripts/asr-apache-listeners.py "$STAGE/payload/scripts/asr-apach
 install -m 755 scripts/asr-standard-bridge-repair.py "$STAGE/payload/scripts/asr-standard-bridge-repair.py"
 install -m 755 scripts/asr-global-ban.py "$STAGE/payload/scripts/asr-global-ban.py"
 install -m 755 scripts/asr-native-udp-admin.py "$STAGE/payload/scripts/asr-native-udp-admin.py"
+mkdir -p "$STAGE/payload/ops/talker-authority"
+install -m 644 ops/talker-authority/allscan-reimagined-echolink-session.service "$STAGE/payload/ops/talker-authority/"
+install -m 644 ops/talker-authority/allscan-reimagined-echolink-docker-641890.service "$STAGE/payload/ops/talker-authority/"
 mkdir -p "$STAGE/payload/ops/native-udp-admin"
 install -m 644 ops/native-udp-admin/allscan-reimagined-native-admin@.service "$STAGE/payload/ops/native-udp-admin/allscan-reimagined-native-admin@.service"
 # RadioID refresh is operator opt-in. Package tooling only; never install or enable it here.
@@ -394,7 +523,7 @@ install -m 755 scripts/asr-installer-rollback-self-test.py "$STAGE/payload/scrip
 install -m 755 scripts/asr-reapply-apache-self-test.py "$STAGE/payload/scripts/asr-reapply-apache-self-test.py"
 install -m 755 scripts/asr-bridge-control.py "$STAGE/payload/scripts/asr-bridge-control.py"
 install -m 755 scripts/asr-managed-dmr-net-control.py "$STAGE/payload/scripts/asr-managed-dmr-net-control.py"
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-beacon-control.py asr-beacon-global-ban.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-beacon-control.py asr-beacon-global-ban.py; do
   install -m 755 "scripts/$setup_script" "$STAGE/payload/scripts/$setup_script"
 done
 # ASR-owned isolated runtime support only; no third-party images or source.
@@ -402,6 +531,12 @@ for zello_script in asr-zello-service-manager.py asr-zello-service-peer.py asr-z
   install -m 755 "scripts/$zello_script" "$STAGE/payload/scripts/$zello_script"
 done
 install -D -m 644 scripts/systemd/allscan-reimagined-zello-isolated.service "$STAGE/payload/scripts/systemd/allscan-reimagined-zello-isolated.service"
+for beacon_script in asr-beacon-update-check.py asr-beacon-update-check-self-test.py asr-beacon-runtime-update.py asr-beacon-runtime-update-self-test.py asr-beacon-automatic-update.py asr-beacon-automatic-update-self-test.py asr-beacon-update-notify.py asr-beacon-update-notify-self-test.py; do
+  install -m 755 "scripts/$beacon_script" "$STAGE/payload/scripts/$beacon_script"
+done
+for beacon_unit in allscan-reimagined-beacon-update-check.service allscan-reimagined-beacon-update-check.timer allscan-reimagined-beacon-runtime-update.service allscan-reimagined-beacon-runtime-update.timer allscan-reimagined-beacon-update-notify.service asr-beacon-update-check.sysusers.conf; do
+  install -D -m 644 "scripts/systemd/$beacon_unit" "$STAGE/payload/scripts/systemd/$beacon_unit"
+done
 for container_script in asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
   install -m 755 "scripts/$container_script" "$STAGE/payload/scripts/$container_script"
 done
@@ -428,7 +563,11 @@ install -m 755 scripts/asr-startup-bridge-summary.py "$STAGE/payload/scripts/asr
 install -m 755 scripts/asr-settings-bridge-self-test.php "$STAGE/payload/scripts/asr-settings-bridge-self-test.php"
 install -m 755 scripts/asr-bridge-status-privacy-self-test.php "$STAGE/payload/scripts/asr-bridge-status-privacy-self-test.php"
 install -m 755 scripts/asr-echolink-self-test.php "$STAGE/payload/scripts/asr-echolink-self-test.php"
+for session_script in asr-echolink-session-identity.py asr-echolink-session-self-test.py asr-echolink-session-self-test.php asr-echolink-docker-transport.py asr-echolink-docker-feed-writer.py asr-echolink-docker-transport-self-test.py asr-echolink-docker-feed-self-test.py asr-echolink-docker-service.py asr-echolink-docker-service-self-test.py asr-echolink-docker-service-install.py asr-echolink-docker-service-install-self-test.py; do
+  install -m 755 "scripts/$session_script" "$STAGE/payload/scripts/$session_script"
+done
 install -m 755 scripts/asr-talker-identity-self-test.php "$STAGE/payload/scripts/asr-talker-identity-self-test.php"
+install -m 755 scripts/asr-talker-history-persistence-self-test.php "$STAGE/payload/scripts/asr-talker-history-persistence-self-test.php"
 install -m 755 scripts/asr-ami-guard-self-test.php "$STAGE/payload/scripts/asr-ami-guard-self-test.php"
 install -m 755 scripts/asr-side-by-side-self-test.sh "$STAGE/payload/scripts/asr-side-by-side-self-test.sh"
 install -m 755 scripts/asr-favorites-update.py "$STAGE/payload/scripts/asr-favorites-update.py"
@@ -450,6 +589,7 @@ install -m 755 scripts/asr-instructions-self-test.py "$STAGE/payload/scripts/asr
 install -m 755 scripts/asr-stock-count-helper.py "$STAGE/payload/scripts/asr-stock-count-helper.py"
 install -m 755 scripts/asr-lookup-map-self-test.php "$STAGE/payload/scripts/asr-lookup-map-self-test.php"
 install -m 755 scripts/asr-lookup-map-browser-self-test.mjs "$STAGE/payload/scripts/asr-lookup-map-browser-self-test.mjs"
+install -m 644 scripts/asr-config-backup-browser-self-test.mjs "$STAGE/payload/scripts/asr-config-backup-browser-self-test.mjs"
 install -m 755 scripts/asr-access-policy-self-test.php "$STAGE/payload/scripts/asr-access-policy-self-test.php"
 install -m 755 scripts/asr-runtime-source-self-test.php "$STAGE/payload/scripts/asr-runtime-source-self-test.php"
 install -m 644 scripts/asr-cpu-temperature-consumers-self-test.mjs "$STAGE/payload/scripts/asr-cpu-temperature-consumers-self-test.mjs"
@@ -459,6 +599,7 @@ while IFS= read -r compat_file; do
 done <<< "$COMPAT_MANIFEST"
 for compat_version in $COMPAT_VERSIONS; do
   install -m 644 public/js/asr-settings-modern.js "$STAGE/payload/compat/allscan-$compat_version/js/asr-settings-modern.js"
+  install -m 644 public/js/asr-backup-transport.js "$STAGE/payload/compat/allscan-$compat_version/js/asr-backup-transport.js"
 done
 install -m 755 install.sh "$STAGE/install.sh"
 install -m 755 bootstrap.sh "$STAGE/bootstrap.sh"
@@ -471,6 +612,7 @@ install -m 755 scripts/bridge-relays/asr-tgif-standalone-relay.py "$STAGE/payloa
 install -m 755 scripts/asr-updater.py "$STAGE/payload/scripts/asr-updater.py"
 install -m 755 scripts/asr-node-db-link.sh "$STAGE/payload/scripts/asr-node-db-link.sh"
 install -m 644 public/js/asr-settings-modern.js "$STAGE/payload/public/js/asr-settings-modern.js"
+install -m 644 public/js/asr-backup-transport.js "$STAGE/payload/public/js/asr-backup-transport.js"
 install -m 644 personalization/config.seed.json "$STAGE/payload/personalization/config.seed.json"
 install -m 644 docker/Dockerfile.release "$STAGE/container/Dockerfile.layered"
 install -m 755 docker/layered-entrypoint.sh "$STAGE/container/layered-entrypoint.sh"
@@ -546,13 +688,21 @@ if command -v php >/dev/null 2>&1; then
   php -l "$STAGE/payload/compat/allscan-v1.06/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.06/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/asr-settings/settings-controller.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.08/asr-settings/settings-controller.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.09/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/include/scheduleUtils.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.08/include/scheduleUtils.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.09/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/_tools/runSchedule.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.08/_tools/runSchedule.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.09/_tools/runSchedule.php" >/dev/null
   php "$STAGE/payload/scripts/asr-schedule-integration-self-test.php"
   php "$STAGE/payload/scripts/asr-bridge-status-privacy-self-test.php"
   php "$STAGE/payload/scripts/asr-settings-bridge-self-test.php"
   php "$STAGE/payload/scripts/asr-echolink-self-test.php"
+  php "$STAGE/payload/scripts/asr-echolink-session-self-test.php"
   php "$STAGE/payload/scripts/asr-talker-identity-self-test.php"
+  php "$STAGE/payload/scripts/asr-talker-history-persistence-self-test.php"
   php "$STAGE/payload/scripts/asr-ami-guard-self-test.php"
 fi
 sh -n "$STAGE/payload/scripts/asr-asterisk-read.sh"
@@ -568,12 +718,21 @@ python3 "$STAGE/payload/scripts/asr-host-bridge-clients.py" --self-test
 python3 "$STAGE/payload/scripts/asr-host-bridge-clients-self-test.py"
 python3 "$STAGE/payload/scripts/asr-broadcastify-health-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-module-health-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-session-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-docker-transport-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-docker-feed-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-docker-service-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-docker-service-install-self-test.py"
 python3 "$STAGE/payload/scripts/asr-post-reboot-health-self-test.py"
 python3 "$STAGE/payload/scripts/asr-version-drift-self-test.py"
 python3 "$STAGE/payload/scripts/asr-config-export-self-test.py"
 python3 "$STAGE/payload/scripts/asr-systemd-timers-self-test.py"
 python3 "$STAGE/payload/scripts/asr-timer-control-self-test.py"
 python3 "$STAGE/payload/scripts/asr-schedule-safety-self-test.py"
+python3 "$STAGE/payload/scripts/asr-beacon-update-check-self-test.py"
+python3 "$STAGE/payload/scripts/asr-beacon-runtime-update-self-test.py"
+python3 "$STAGE/payload/scripts/asr-beacon-automatic-update-self-test.py"
+python3 "$STAGE/payload/scripts/asr-beacon-update-notify-self-test.py"
 
 find "$STAGE" \( -name '._*' -o -name '.DS_Store' \) -delete
 find "$STAGE" -type d -name '__pycache__' -prune -exec rm -rf -- {} +

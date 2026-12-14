@@ -437,10 +437,13 @@ if ! getent passwd asr-bridge >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin asr-bridge
   fi
 fi
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-lifecycle.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-beacon-control.py asr-beacon-global-ban.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-lifecycle.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-net-bridge-mode-control.py asr-ysf-bridge-control.py asr-beacon-control.py asr-beacon-global-ban.py; do
   [ -f "$MASTER_DIR/scripts/$setup_script" ] && \
     install -o root -g root -m 755 "$MASTER_DIR/scripts/$setup_script" "/usr/local/libexec/allscan-reimagined/$setup_script"
 done
+# Native backup-driven Net YSF provisioning imports the validated catalog
+# renderer and its status helper before any runtime mutation.
+install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_bridge_status.py" /usr/local/libexec/allscan-reimagined/asr_bridge_status.py
 # Zello setup imports its session patch from the helper's own directory (#372).
 # Keep the existing sbin entry point and install the matching sibling too.
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-zello-session-patch.py" \
@@ -520,6 +523,13 @@ install -d -o root -g "$WEB_GROUP" -m 2750 /run/allscan-reimagined-nxdn-bridge-c
 install -d -o root -g root -m 755 /run/allscan-reimagined-standard-bridge-status
 install -d -o root -g root -m 755 /run/allscan-reimagined-bridge-audio
 install -d -o root -g root -m 755 /var/lib/allscan-reimagined/ysf-hosts
+# Keep completed TX history across host or container reboot.
+HISTORY_DIR=/var/lib/allscan-reimagined/talker-history
+if [ -L "$HISTORY_DIR" ] || [ -L /var/lib/allscan-reimagined ]; then
+  echo "Unsafe ASR talker history directory" >&2; exit 1
+fi
+install -d -o root -g "$WEB_GROUP" -m 2770 "$HISTORY_DIR"
+
 install -d -o root -g root -m 750 /var/log/allscan-reimagined
 install -d -o root -g root -m 700 /var/lib/allscan-reimagined/bridge-ownership
 install -d -o root -g root -m 700 /var/lib/allscan-reimagined/bridge-tombstones
@@ -562,6 +572,20 @@ systemd-tmpfiles --create /etc/tmpfiles.d/allscan-reimagined.conf
 chmod 1775 /run/allscan-reimagined
 install -d -o root -g "$WEB_GROUP" -m 750 /run/allscan-reimagined/release-check
 install -d -o root -g root -m 700 /run/allscan-reimagined/rollback-jobs
+# Stage the experimental identity sampler without starting it. Its root
+# activation flag and legacy sampler handoff require separate qualification.
+if [ ! -e /.dockerenv ] && [ -f "$MASTER_DIR/scripts/asr-echolink-session-identity.py" ] \
+  && [ -f "$MASTER_DIR/ops/talker-authority/allscan-reimagined-echolink-session.service" ]; then
+  if [ ! -e /etc/asr-talker-authority ] && [ ! -L /etc/asr-talker-authority ]; then
+    install -d -o root -g root -m 755 /etc/asr-talker-authority
+  fi
+  [ ! -L /etc/asr-talker-authority ] && [ "$(stat -c '%u:%a' /etc/asr-talker-authority)" = "0:755" ] || {
+    echo "Untrusted ASR talker authority configuration directory." >&2; exit 1;
+  }
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-echolink-session-identity.py" /usr/local/sbin/allscan-reimagined-echolink-session
+  install -o root -g root -m 644 "$MASTER_DIR/ops/talker-authority/allscan-reimagined-echolink-session.service" /etc/systemd/system/allscan-reimagined-echolink-session.service
+  sed -i "s/Group=www-data/Group=$WEB_GROUP/; s/--group www-data/--group $WEB_GROUP/" /etc/systemd/system/allscan-reimagined-echolink-session.service
+fi
 # The headless ASTAPI service shares the browser collector lock.
 if [ ! -e /.dockerenv ]; then
   cat > /etc/systemd/system/allscan-reimagined-astapi.service <<EOF
@@ -1126,6 +1150,53 @@ else
   rm -f /etc/systemd/system/allscan-reimagined-release-check.timer
   systemctl daemon-reload
 fi
+# Beacon daily discovery and guarded update evaluation default to enabled.
+# A durable administrator marker is the only supported opt-out; this lets an
+# upgrade distinguish an explicit choice from an older disabled-by-default unit.
+# Netoholics owns its coordinated schedule, even when its timer is disabled.
+beacon_check=allscan-reimagined-beacon-update-check
+beacon_update=allscan-reimagined-beacon-runtime-update
+beacon_notify=allscan-reimagined-beacon-update-notify
+beacon_units="$MASTER_DIR/scripts/systemd"
+beacon_optout=/etc/allscan-reimagined/beacon-automatic-updates.disabled
+if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
+   && [ -f "$beacon_units/$beacon_check.service" ] \
+   && [ -f "$beacon_units/$beacon_check.timer" ] \
+   && [ -f "$beacon_units/$beacon_update.service" ] \
+   && [ -f "$beacon_units/$beacon_update.timer" ] \
+   && [ -f "$beacon_units/$beacon_notify.service" ] \
+   && [ -f "$beacon_units/asr-beacon-update-check.sysusers.conf" ] \
+   && [ -x /usr/local/bin/beacon-link ] \
+   && [ "$(systemctl show -p LoadState --value netoholics-beacon-update-check.timer 2>/dev/null)" = not-found ] \
+   && [ "$(systemctl show -p LoadState --value netoholics-beacon-runtime-update.timer 2>/dev/null)" = not-found ]; then
+  install -d -o root -g root -m 755 /etc/sysusers.d
+  install -o root -g root -m 644 "$beacon_units/asr-beacon-update-check.sysusers.conf" /etc/sysusers.d/asr-beacon-update-check.conf
+  systemd-sysusers /etc/sysusers.d/asr-beacon-update-check.conf
+  for unit in "$beacon_check.service" "$beacon_check.timer" "$beacon_update.service" "$beacon_update.timer" "$beacon_notify.service"; do
+    # A mask remains a fail-closed local override and is never overwritten.
+    [ ! -L "/etc/systemd/system/$unit" ] || continue
+    install -o root -g root -m 644 "$beacon_units/$unit" "/etc/systemd/system/$unit"
+  done
+  systemctl daemon-reload
+  if [ "$ROLLBACK_MODE" != "1" ]; then
+    [ -L "/etc/systemd/system/$beacon_check.timer" ] \
+      || systemctl enable --now "$beacon_check.timer" >/dev/null
+    if [ -f "$beacon_optout" ] || [ -L "$beacon_optout" ]; then
+      systemctl disable --now "$beacon_update.timer" >/dev/null 2>&1 || true
+    elif [ ! -L "/etc/systemd/system/$beacon_update.timer" ]; then
+      systemctl enable --now "$beacon_update.timer" >/dev/null
+    fi
+  fi
+else
+  if [ -f "/etc/systemd/system/$beacon_check.timer" ] || [ -f "/etc/systemd/system/$beacon_update.timer" ]; then
+    systemctl disable --now "$beacon_check.timer" "$beacon_update.timer" >/dev/null 2>&1 || true
+    systemctl stop "$beacon_check.service" "$beacon_update.service" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/$beacon_check.service" "/etc/systemd/system/$beacon_check.timer" \
+      "/etc/systemd/system/$beacon_update.service" "/etc/systemd/system/$beacon_update.timer" \
+      "/etc/systemd/system/$beacon_notify.service"
+    systemctl daemon-reload
+  fi
+fi
 cat > /etc/systemd/system/allscan-reimagined-rollback@.service <<'EOF'
 [Unit]
 Description=Run a queued AllScan Reimagined rollback
@@ -1352,6 +1423,7 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-friendly-name
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-clients
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban list --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban ban [A-Za-z0-9_./*-]* [A-Za-z0-9]* --actor [A-Za-z0-9_.@+-]*
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban ban [A-Z0-9]* [A-Za-z0-9]* --zello-name ZELLO_EXACT_HEX_[A-F0-9]* --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban unban [A-Za-z0-9_./*-]* --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban kick [A-Z0-9_./-]* ZELLO --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban zello-ban-list --actor [A-Za-z0-9_.@+-]*
@@ -1600,8 +1672,7 @@ EOF
 [Unit]
 Description=Expire timed ASR Global Bans every minute
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=1min
+OnCalendar=minutely
 AccuracySec=5s
 Persistent=true
 [Install]
@@ -1611,7 +1682,10 @@ EOF
   systemctl enable --now allscan-reimagined-node-diagnostics.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-post-reboot-health.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-version-drift.timer >/dev/null 2>&1 || true
-  systemctl enable --now allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
+  systemctl enable allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
+  # Reapply can replace this unit while an older timer remains active but
+  # elapsed. Enabling it again does not schedule a new monotonic deadline.
+  systemctl restart allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
 fi
 
 if command -v apache2ctl >/dev/null 2>&1; then

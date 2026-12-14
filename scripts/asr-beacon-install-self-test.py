@@ -2,6 +2,7 @@
 """Offline transaction tests. No real credentials, downloads or service changes."""
 import importlib.util
 import json
+import os
 import tempfile
 import subprocess
 from pathlib import Path
@@ -137,6 +138,30 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("missing ownership accepted")
 print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach, stale removal and missing ownership PASS")
 
+# Native adoption fixture: no vendor files or radio configuration are managed.
+os.umask(0o022)
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    originals=init(root)
+    reject(lambda:m.install(root,request(root),runtime_source=fake,durable=True))
+    m.install(root,request(root),runtime_source=fake)
+    config=root/p.CONFIG.lstrip("/")
+    config.write_bytes(originals[p.CONFIG])
+    (root/m.STATE.lstrip("/")).unlink()
+    preserved={logical:(root/logical.lstrip("/")).read_bytes()
+               for logical in (*m.VENDOR_PATHS,p.RPT,p.MODULES)}
+    request_adopt={"planDigest":p.plan(root,{})["digest"]}
+    result=m.install(root,request_adopt,durable=True)
+    assert result["ok"] and result["adoptExisting"]
+    assert all((root/logical.lstrip("/")).read_bytes()==data for logical,data in preserved.items())
+    assert not json.loads((root/m.STATE.lstrip("/")).read_text())["vendorRuntimeOwned"]
+    journal_base=root/"var/lib/allscan-reimagined/bridge-setup/native-install-journal"
+    assert not (journal_base/"pending").exists()
+    receipts=list(journal_base.glob("committed-*/manifest.json"))
+    assert len(receipts)==1
+    assert set(json.loads(receipts[0].read_text())["files"])=={p.CONFIG,m.STATE}
+print("Native Beacon adoption: no fresh dispatch, ASR-only committed journal, vendor ownership preserved PASS")
+
 # Exercise the real command construction without invoking curl, sh or a vendor
 # executable. The upstream script bytes must be passed unchanged every time.
 key = "QL1-123456-synthetic-test-only"
@@ -225,9 +250,18 @@ with tempfile.TemporaryDirectory() as tmp:
     record = root / m.STATE.lstrip("/")
     ownership = json.loads(record.read_text())
     ownership["vendorRuntimeOwned"] = False
+    selected={"usrp_rx":35111,"usrp_tx":35112}
+    ownership["ports"]=selected
     record.write_text(json.dumps(ownership))
     config = root / p.VENDOR_CONFIG.lstrip("/")
-    config.write_text(config.read_text() + "usrp-listen=32001\nusrp-peer=34001\n")
+    config.write_text(config.read_text().replace("127.0.0.1:34001","127.0.0.1:35111")
+                      .replace("127.0.0.1:32001","127.0.0.1:35112"))
+    rpt=p.path(root,p.RPT)
+    rpt.write_text(rpt.read_text().replace(p.block(1006,4574),p.block(1006,4574,selected)))
+    asr_config=p.path(root,p.CONFIG)
+    cards=json.loads(asr_config.read_text())
+    cards["bridges"][0]["setupPorts"]=selected
+    asr_config.write_text(json.dumps(cards))
     status = root / "run/beacon-link/status.json"
     status.parent.mkdir(parents=True)
     def ready(version):
@@ -260,16 +294,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(calls) == 2 and not m.lifecycle_plan(root)["uninstallAvailable"]
     def drift(received, node):
         update_vendor(received, node)
-        config.write_text(config.read_text().replace("usrp-peer=34001", "usrp-peer=34002"))
-    reject(lambda: apply(update_request(), vendor=drift))
+        config.write_text(config.read_text().replace("usrp-peer=127.0.0.1:35112", "usrp-peer=127.0.0.1:35113"))
+    drift_request=update_request()
+    reject(lambda: apply(drift_request, vendor=drift))
     assert marker.exists() and key.encode() not in marker.read_bytes()
     assert marker.stat().st_mode & 0o777 == 0o600
     count = len(calls)
-    reject(lambda: apply(update_request()))
+    reject(lambda: apply(drift_request))
     assert len(calls) == count
     # Only fixture cleanup: there is intentionally no unqualified live clear action.
     marker.unlink()
-    config.write_text(config.read_text().replace("usrp-peer=34002", "usrp-peer=34001"))
+    config.write_text(config.read_text().replace("usrp-peer=127.0.0.1:35113", "usrp-peer=127.0.0.1:35112"))
     reject(lambda: apply(update_request(), verifier=lambda plan: False))
     assert marker.exists()
     marker.unlink()
@@ -295,7 +330,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert node=="123456"
     def simulated_vendor(received,node):
         assert received==req["linkKey"] and node=="123456"
-        for logical,data in ((p.RUNTIME,b"fixture"),(p.VENDOR_CONFIG,b"panel=asr\n"),(p.UNIT,b"fixture")):
+        for logical,data in ((p.RUNTIME,b"fixture"),(p.VENDOR_CONFIG,b"private=1006\nusrp-listen=127.0.0.1:35111\nusrp-peer=127.0.0.1:35112\npanel=asr\n"),(p.UNIT,b"fixture")):
             path=p.path(root,logical)
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(data)
@@ -320,6 +355,108 @@ with tempfile.TemporaryDirectory() as tmp:
     for logical,data in originals.items():
         assert p.path(root,logical).read_bytes()==data
 print("Beacon first-stage QA guard, isolation, consent, nonroot config rejection and pending marker PASS")
+
+# Exercise the durable activation enrollment against a real disposable file
+# tree and journal, but entirely mocked vendor and systemd operations.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    originals=init(root)
+    for logical,data,mode in (
+            (p.RUNTIME,b"fixture executable",0o755),
+            (p.VENDOR_CONFIG,b"private=1977\nusrp-listen=127.0.0.1:34001\nusrp-peer=127.0.0.1:32001\npanel=asr\n",0o600),
+            (p.UNIT,b"fixture unit",0o644),
+            (m.FRESH_PENDING,b'{"schema":1,"operation":"install","state":"vendor-installed"}',0o600)):
+        path=p.path(root,logical)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(mode)
+    real_plan=p.plan
+    real_load=p.load
+    journal_module=p.load("beacon_stage_journal_test","asr-native-install-journal.py")
+    requested={"bridgeNode":1977,"title":"Beacon"}
+    def staged_plan(root,request):
+        plan=real_plan(root,request)
+        if not plan["adoptExisting"]:
+            plan["vendorActivationPending"]=True
+            plan["digest"]=p.digest({k:v for k,v in plan.items() if k!="digest"})
+        return plan
+    def fixture_loader(name,filename):
+        return journal_module if filename=="asr-native-install-journal.py" else real_load(name,filename)
+    class FixtureServices:
+        def state(self,name,**kwargs):
+            return ["loaded","active","enabled"]
+    before=staged_plan(root,requested)
+    block=p.block(1977,before["iaxPort"])
+    def vendor_command(*args):
+        if args==(p.RUNTIME,"asterisk"):
+            return block
+        if args==(p.RUNTIME,"asterisk","-apply"):
+            rpt=p.path(root,p.RPT,required=True)
+            rpt.write_text(rpt.read_text().rstrip()+"\n\n"+block+"\n")
+            return ""
+        if args in (("systemctl","restart","asterisk.service"),
+                    ("systemctl","enable","--now",m.COLLECTOR)):
+            return ""
+        raise AssertionError("Unexpected fixture command")
+    saved_marker=[]
+    original_clear=m.clear_activation_marker
+    def capture_marker(marker):
+        saved_marker.append(json.loads(marker.read_text()))
+        original_clear(marker)
+    with patch.object(m,"clear_activation_marker",side_effect=capture_marker), \
+            patch.object(m,"qa_enabled",return_value=True), patch.object(m,"assert_no_direct_links"), \
+            patch.object(m,"runtime_readiness",return_value={k:True for k in ("versionSupported","connected","panelAsr","configPrivate")}), \
+            patch.object(m,"verify"), patch.object(m,"run",side_effect=vendor_command), \
+            patch.object(m,"is_service",return_value=True), patch.object(p,"plan",side_effect=staged_plan), \
+            patch.object(p,"fresh_pending_state",return_value="vendor-installed"), \
+            patch.object(p,"load",side_effect=fixture_loader), patch.object(journal_module,"Systemd",return_value=FixtureServices()):
+        reject(lambda:m.qa_activate(root,before,{"allowRestart":False},durable=True))
+        reject(lambda:m.qa_activate(root,before,{"allowRestart":True,"linkKey":"fixture"},durable=True))
+        result=m.qa_activate(root,before,{"allowRestart":True},durable=True)
+    assert result["ok"] and result["provisioningVerified"] and result["bridgeNode"]==1977
+    receipt=Path(result["backup"])
+    assert receipt.name.startswith("committed-")
+    assert set(json.loads((receipt/"manifest.json").read_text())["files"])=={p.CONFIG,m.STATE}
+    assert not p.path(root,m.FRESH_PENDING).exists()
+    assert json.loads(p.path(root,m.STATE).read_text())["vendorRuntimeOwned"]
+    assert json.loads(p.path(root,p.CONFIG).read_text())["bridges"][0]["node"]=="1977"
+    record=saved_marker[0]
+    assert record["state"]=="transport-verified"
+    assert set(record["radioState"])=={p.RPT,p.IAX,p.MODULES}
+    before_vendor={logical:p.path(root,logical).read_bytes() for logical in (*m.VENDOR_PATHS,p.RPT,p.MODULES)}
+    marker=p.path(root,m.FRESH_PENDING)
+    marker.write_text(json.dumps(record));marker.chmod(0o600)
+    # A retained verified receipt must reconcile without any vendor or radio command.
+    link_table=("NODE PEER RECONNECTS DIRECTION CONNECT TIME CONNECT STATE\n"
+                "---- ---- ---------- --------- ------------ -------------\n"
+                "1977 127.0.0.1 0 OUT 00:01:00:123 ESTABLISHED\n")
+    def recovery_command(*args):
+        if args==("/usr/sbin/asterisk","-rx","rpt lstats 123456"):
+            return link_table
+        if args==("systemctl","enable","--now",m.COLLECTOR):
+            return ""
+        raise AssertionError("Recovery attempted a vendor or radio mutation")
+    with patch.object(p,"fresh_pending_record",return_value=record), patch.object(m,"qa_enabled",return_value=True), \
+            patch.object(m,"runtime_readiness",return_value={k:True for k in ("versionSupported","connected","panelAsr","configPrivate")}), \
+            patch.object(m,"verify"), patch.object(m,"run",side_effect=recovery_command), \
+            patch.object(m,"is_service",return_value=True), patch.object(p,"load",side_effect=fixture_loader), \
+            patch.object(journal_module,"Systemd",return_value=FixtureServices()):
+        assert m.reconcile_native_enrollment(root)["recovery"]=="verified-forward-completion"
+        assert not marker.exists()
+        # Model an exact pre-enrollment fixture after verified ASR rollback.
+        p.path(root,p.CONFIG).write_bytes(originals[p.CONFIG])
+        p.path(root,m.STATE).unlink()
+        marker.write_text(json.dumps(record));marker.chmod(0o600)
+        p.path(root,p.RPT).write_bytes(before_vendor[p.RPT]+b"\n; foreign change\n")
+        reject(lambda:m.reconcile_native_enrollment(root))
+        assert marker.exists() and not p.path(root,m.STATE).exists()
+        p.path(root,p.RPT).write_bytes(before_vendor[p.RPT])
+        recovered=m.reconcile_native_enrollment(root)
+        assert recovered["recovery"]=="verified-forward-completion" and recovered["backup"]
+        assert not marker.exists()
+    assert all(p.path(root,logical).read_bytes()==data for logical,data in before_vendor.items())
+    assert not journal_module.pending(root)
+print("Beacon staged activation: separate consent, ASR-only receipt, verified forward reconciliation, drift refusal PASS (fixture)")
 
 # Real ASL3 link-table shape observed on 641893, with synthetic identifiers.
 link_plan = {"mainNode":"123456","bridgeNode":1977}

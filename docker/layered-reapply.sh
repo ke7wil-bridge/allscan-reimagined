@@ -164,6 +164,13 @@ fi
 install -d -o root -g root -m 755 /run/asr-standalone-admin
 install -d -o root -g root -m 750 /var/log/allscan-reimagined
 install -d -o root -g root -m 755 /var/lib/allscan-reimagined
+# Keep completed TX history across host or container reboot.
+HISTORY_DIR=/var/lib/allscan-reimagined/talker-history
+if [ -L "$HISTORY_DIR" ] || [ -L /var/lib/allscan-reimagined ]; then
+  echo "Unsafe ASR talker history directory" >&2; exit 1
+fi
+install -d -o root -g "$WEB_GROUP" -m 2770 "$HISTORY_DIR"
+
 install -d -o root -g root -m 700 /var/lib/allscan-reimagined/bridge-ownership /var/lib/allscan-reimagined/bridge-tombstones /var/lib/allscan-reimagined/bridge-deletion-queue /var/lib/allscan-reimagined/bridge-creation-intents
 
 chown "root:$WEB_GROUP" "$CONFIG_DIR" "$CONFIG_FILE"
@@ -228,6 +235,7 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asl-ban ban *
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asl-ban unban *
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban list --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban ban [A-Za-z0-9_./*-]* [A-Za-z0-9]* --actor [A-Za-z0-9_.@+-]*
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban ban [A-Z0-9]* [A-Za-z0-9]* --zello-name ZELLO_EXACT_HEX_[A-F0-9]* --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban unban [A-Za-z0-9_./*-]* --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban kick [A-Z0-9_./-]* ZELLO --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban zello-ban-list --actor [A-Za-z0-9_.@+-]*
