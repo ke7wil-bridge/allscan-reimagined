@@ -87,6 +87,16 @@ def static_checks() -> None:
         '$AllScanVersion = "v1.07";', '$AllScanVersion = "v1.06";', 1
     ) != (v106 / "include/common.php").read_text():
         raise RuntimeError("AllScan v1.07 common.php differs beyond version")
+    for version in ("v1.08", "v1.09"):
+        compat = ROOT / f"compat/allscan-{version}"
+        if {p.relative_to(compat) for p in compat.rglob("*") if p.is_file()} != v107_files:
+            raise RuntimeError(f"AllScan {version} overlay file set differs from v1.07")
+        for relative in v107_files - {Path("include/common.php")}:
+            require_equal(v107 / relative, compat / relative)
+        common = (compat / "include/common.php").read_text()
+        prefix, helper = common.split("\nfunction secsToTimeUnits(", 1)
+        if prefix.replace(f'$AllScanVersion = "{version}";', '$AllScanVersion = "v1.07";', 1) != (v107 / "include/common.php").read_text() or "return $secs . 's';" not in helper:
+            raise RuntimeError(f"AllScan {version} overlay lost ASR common or upstream Keyed helper")
     for relative in CRITICAL_COMPAT:
         for version in ("v1.03", "v1.04", "v1.05"):
             require_equal(ROOT / "compat/allscan-v1.02" / relative,
@@ -106,7 +116,7 @@ def static_checks() -> None:
             raise RuntimeError(f"layered recreation can delete persistent runtime state: {runtime_name}")
     if 'compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"' not in reapply:
         raise RuntimeError("native reapply does not select an exact detected compatibility version")
-    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07"):
+    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07", "v1.08", "v1.09"):
         source = ROOT / f"compat/allscan-{version}/astapi/server.php"
         text = source.read_text()
         if "asrSanitizeTalkerFeed($payload['current']" not in text:
