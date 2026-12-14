@@ -392,6 +392,10 @@ if command -v php >/dev/null 2>&1; then
 	done
 	php "$ROOT/scripts/asr-bridge-clients.php" --self-test
   php "$ROOT/scripts/asr-settings-bridge-self-test.php"
+  for compat_version in $COMPAT_VERSIONS; do
+    php "$ROOT/scripts/asr-user-delete-self-test.php" "$ROOT/compat/allscan-$compat_version/include/UserModel.php" json
+    php "$ROOT/scripts/asr-user-delete-self-test.php" "$ROOT/compat/allscan-$compat_version/include/UserModel.php" legacy
+  done
   php "$ROOT/scripts/asr-bridge-status-privacy-self-test.php"
   php "$ROOT/scripts/asr-echolink-self-test.php"
   php "$ROOT/scripts/asr-echolink-session-self-test.php"
