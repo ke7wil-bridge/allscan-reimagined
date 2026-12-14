@@ -3,6 +3,8 @@ Description=Apply an explicitly reviewed Beacon binary update under maintenance 
 After=network-online.target beacon-link.service allscan-reimagined-beacon-update-check.service
 Wants=network-online.target allscan-reimagined-beacon-update-check.service
 ConditionFileIsExecutable=/usr/local/bin/beacon-link
+OnSuccess=allscan-reimagined-beacon-update-notify.service
+OnFailure=allscan-reimagined-beacon-update-notify.service
 
 [Service]
 Type=oneshot

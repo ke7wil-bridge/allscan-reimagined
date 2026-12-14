@@ -135,6 +135,7 @@ class Tests(unittest.TestCase):
                     if scenario=="masked":
                         (units/(stem+".timer")).symlink_to("/dev/null")
                 (master/"scripts/systemd/asr-beacon-update-check.sysusers.conf").touch()
+                (master/"scripts/systemd/allscan-reimagined-beacon-update-notify.service").write_text("fixture")
                 binary=root/"beacon-link";binary.touch();binary.chmod(0o755)
                 log=root/"calls"
                 if scenario=="neto-disabled":

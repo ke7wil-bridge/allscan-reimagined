@@ -1156,6 +1156,7 @@ fi
 # Netoholics owns its coordinated schedule, even when its timer is disabled.
 beacon_check=allscan-reimagined-beacon-update-check
 beacon_update=allscan-reimagined-beacon-runtime-update
+beacon_notify=allscan-reimagined-beacon-update-notify
 beacon_units="$MASTER_DIR/scripts/systemd"
 beacon_optout=/etc/allscan-reimagined/beacon-automatic-updates.disabled
 if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
@@ -1163,6 +1164,7 @@ if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
    && [ -f "$beacon_units/$beacon_check.timer" ] \
    && [ -f "$beacon_units/$beacon_update.service" ] \
    && [ -f "$beacon_units/$beacon_update.timer" ] \
+   && [ -f "$beacon_units/$beacon_notify.service" ] \
    && [ -f "$beacon_units/asr-beacon-update-check.sysusers.conf" ] \
    && [ -x /usr/local/bin/beacon-link ] \
    && [ "$(systemctl show -p LoadState --value netoholics-beacon-update-check.timer 2>/dev/null)" = not-found ] \
@@ -1170,7 +1172,7 @@ if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
   install -d -o root -g root -m 755 /etc/sysusers.d
   install -o root -g root -m 644 "$beacon_units/asr-beacon-update-check.sysusers.conf" /etc/sysusers.d/asr-beacon-update-check.conf
   systemd-sysusers /etc/sysusers.d/asr-beacon-update-check.conf
-  for unit in "$beacon_check.service" "$beacon_check.timer" "$beacon_update.service" "$beacon_update.timer"; do
+  for unit in "$beacon_check.service" "$beacon_check.timer" "$beacon_update.service" "$beacon_update.timer" "$beacon_notify.service"; do
     # A mask remains a fail-closed local override and is never overwritten.
     [ ! -L "/etc/systemd/system/$unit" ] || continue
     install -o root -g root -m 644 "$beacon_units/$unit" "/etc/systemd/system/$unit"
@@ -1190,7 +1192,8 @@ else
     systemctl disable --now "$beacon_check.timer" "$beacon_update.timer" >/dev/null 2>&1 || true
     systemctl stop "$beacon_check.service" "$beacon_update.service" >/dev/null 2>&1 || true
     rm -f "/etc/systemd/system/$beacon_check.service" "/etc/systemd/system/$beacon_check.timer" \
-      "/etc/systemd/system/$beacon_update.service" "/etc/systemd/system/$beacon_update.timer"
+      "/etc/systemd/system/$beacon_update.service" "/etc/systemd/system/$beacon_update.timer" \
+      "/etc/systemd/system/$beacon_notify.service"
     systemctl daemon-reload
   fi
 fi

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime,timezone,timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("notify", Path(__file__).with_name("asr-beacon-update-notify.py"))
+n = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(n)
+
+
+class Relay:
+    sent = []
+    def __init__(self, host, port, timeout): self.address = (host, port, timeout)
+    def __enter__(self): return self
+    def __exit__(self, *_): return False
+    def send_message(self, message): self.sent.append(message); return {}
+
+
+class Tests(unittest.TestCase):
+    def setUp(self): Relay.sent.clear()
+
+    def test_outcome_mapping_and_sanitized_mail(self):
+        now=datetime.now(timezone.utc)
+        for status in n.EVENTS:
+            self.assertEqual(n.notify({"schema":1,"status":status,"sha256":"a"*64,
+                                       "checked_at":now.isoformat()},
+                                      "operator@example.org", Relay,now), "accepted")
+        self.assertEqual(len(Relay.sent), len(n.EVENTS))
+        self.assertTrue(all("a"*64 not in message.get_content() for message in Relay.sent))
+        self.assertEqual(n.notify({"schema":1,"status":"current","checked_at":now.isoformat()}, "operator@example.org", Relay,now),
+                         "no-notification")
+
+    def test_missing_stale_or_incomplete_input_refused(self):
+        now=datetime.now(timezone.utc)
+        for row in ({}, {"schema":1}, {"schema":1,"status":"updated","sha256":"bad","checked_at":now.isoformat()},
+                    {"schema":2,"status":"updated","checked_at":now.isoformat()},
+                    {"schema":1,"status":"updated","checked_at":(now-timedelta(hours=1)).isoformat()}):
+            self.assertIsNone(n.event(row,now))
+        for recipient in ("", "not-an-address", "a@example.org\nBcc:x@example.org"):
+            with self.assertRaises(ValueError):
+                n.notify({"schema":1,"status":"updated","checked_at":now.isoformat()}, recipient, Relay,now)
+
+    def test_secure_file_contract_and_main(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); result=root/"result"; recipient=root/"recipient"
+            result.write_text(json.dumps({"schema":1,"status":"updated","checked_at":datetime.now(timezone.utc).isoformat()}));result.chmod(0o600)
+            recipient.write_text("operator@example.org\n");recipient.chmod(0o600)
+            with patch.object(n,"RESULT",result),patch.object(n,"RECIPIENT",recipient), \
+                 patch.object(n,"secure_text",side_effect=[result.read_text(),recipient.read_text().strip()]), \
+                 patch.object(n,"notify",return_value="accepted"):
+                self.assertEqual(n.main(),0)
+            self.assertIn('"updated"',n.secure_text(result,owner=os.getuid()))
+            result.chmod(0o644)
+            with self.assertRaises(ValueError): n.secure_text(result,owner=os.getuid())
+
+
+if __name__ == "__main__": unittest.main()
