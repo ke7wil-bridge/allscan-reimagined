@@ -1960,7 +1960,9 @@ def test_zello_stock_mount_recovery() -> None:
                     return result(out=f"{st.st_dev}:{st.st_ino}")
                 assert args[2] == "python3"
                 return result(1 if scenario == "not-ready" else 0)
-            with patch.object(os, "geteuid", return_value=0), patch.object(shutil, "which", return_value="/usr/bin/docker"), patch.object(subprocess, "run", side_effect=fake_run), patch.object(time, "sleep"):
+            # Legacy-container fixtures must not inspect the installed host's
+            # actual isolated profile (the installer runs this test on-node).
+            with patch.dict(globals(), {"isolated_zello_profile": lambda: False}), patch.object(os, "geteuid", return_value=0), patch.object(shutil, "which", return_value="/usr/bin/docker"), patch.object(subprocess, "run", side_effect=fake_run), patch.object(time, "sleep"):
                 failed = False
                 try:
                     refresh_zello_stock_mount(stock)
@@ -1972,6 +1974,15 @@ def test_zello_stock_mount_recovery() -> None:
         config.write_text(json.dumps({"bridges": [{"id": "zello", "mode": "zello",
             "zelloRuntimeProfile": "external-isolated-v1"}]}))
         assert isolated_zello_profile(config)
+        # Prove the isolated dispatch invokes only its readiness contract,
+        # never the legacy Docker inspection/restart or live host services.
+        dispatch = []
+        fixture_profile = isolated_zello_profile(config)
+        with patch.dict(globals(), {
+                "isolated_zello_profile": lambda: fixture_profile,
+                "verify_isolated_zello_readiness": lambda started: dispatch.append(started)}), patch.object(os, "geteuid", return_value=0), patch.object(shutil, "which", side_effect=AssertionError("isolated profile reached legacy Docker")), patch.object(subprocess, "run", side_effect=AssertionError("fixture reached live subprocess")), patch.object(time, "time", return_value=100):
+            refresh_zello_stock_mount(stock)
+        assert dispatch == [100]
         config.write_text(json.dumps({"bridges": [{"id": "zello", "mode": "zello"}]}))
         assert not isolated_zello_profile(config)
 
