@@ -195,10 +195,16 @@ class ZelloController:
     def __init__(self):
         self._talk_user = "JOSH_QA"
         self._talk_start = None
-        self._zello_ptt = SimpleNamespace(clear=lambda: None)
+        self._zello_ptt = SimpleNamespace(clear=lambda: setattr(self, "ptt_cleared", True))
         self._stream_out = self
+        self._shutdown = False
+        self._asr_rx_stream_id = 73
+        self._asr_blocked_stream_id = None
+        self._logger = SimpleNamespace(info=lambda message: None)
+        self.ptt_cleared = False
+        self.clear_count = 0
     async def clear(self):
-        pass
+        self.clear_count += 1
     async def write(self, pcm):
         pass
     def _reset_connection_state(self):
@@ -228,7 +234,7 @@ assert patch.patch_text(patched_activity) == patched_activity
 assert "_ke7wil_write_zello_talker(True, user)" not in patched_activity
 assert "_ke7wil_write_zello_talker(False, user, dur)" not in patched_activity
 events = []
-ns = {"events": events, "SimpleNamespace": SimpleNamespace}
+ns = {"events": events, "SimpleNamespace": SimpleNamespace, "asyncio": asyncio}
 exec(compile(patched_activity, "accepted-activity-fixture", "exec"), ns)
 clock = [100.0]
 ns["time"] = SimpleNamespace(monotonic=lambda: clock[0])
@@ -266,6 +272,80 @@ async def check_activity():
     await controller.admitted(b"orphan")
     assert len(events) == 4
 
+    # A policy written during a keyed stream must end the local bridge leg
+    # without waiting for another Zello audio packet.
+    controller._talk_user = "JOSH_QA"
+    controller._talk_start = 1
+    controller._asr_accepted_activity = ("JOSH_QA", clock[0])
+    clear_before = controller.clear_count
+    controller.ptt_cleared = False
+    ns["_ke7wil_zello_is_banned"] = lambda user: user == "JOSH_QA"
+    watcher = asyncio.create_task(ns["_ke7wil_zello_moderation_watchdog"](controller))
+    await asyncio.sleep(0.08)
+    controller._shutdown = True
+    await watcher
+    assert controller.ptt_cleared and controller.clear_count == clear_before + 1
+    assert controller._talk_user is None and controller._talk_start is None
+    assert controller._asr_blocked_stream_id == 73
+    assert events[-1][0] is False
+
 asyncio.run(check_activity())
+
+# The production layout is guarded structurally: stream-start policy precedes
+# talker/PTT state, and binary rejection precedes Opus decode and buffering.
+layout = '''class ZelloController:
+    def __init__(self):
+        self._talk_user = None
+        self._talk_start = None
+
+        self._usrp_tx_start = None
+    def _reset_connection_state(self):
+        self._talk_user = None
+        self._talk_start = None
+        self._usrp_tx_start = None
+    async def run(self):
+        self._tasks = [
+                asyncio.create_task(self.run_rx()),
+                asyncio.create_task(self.monitor()),
+                asyncio.create_task(self.run_tx())
+            ]
+    async def receive(self, msg, data, decoder):
+        while True:
+            if data['command'] == 'on_stream_start':
+                                            user = data.get('from') or data.get('user') or data.get(
+                                                'username') or data.get('display_name')
+                                            if user:
+                                                self._talk_user = str(user)
+                                            self._talk_user = user
+                                            if _ke7wil_zello_is_banned(user) or _ke7wil_zello_is_kicked(user) or _ke7wil_zello_is_exact_banned(user):
+                                                self._zello_ptt.clear()
+                                                await self._stream_out.clear()
+                                                self._logger.info(f'Suppressed:{user or "Unknown"}')
+                                            else:
+                                                self._zello_ptt.set()
+                                        elif data['command'] == 'on_stream_stop':
+                                            _ke7wil_write_zello_stream_debug(data)  # on_stream_stop
+            else:
+                                        if _ke7wil_zello_is_banned(self._talk_user) or _ke7wil_zello_is_kicked(self._talk_user) or _ke7wil_zello_is_exact_banned(self._talk_user):
+                                            _ke7wil_finish_zello_pcm(self)
+                                            self._zello_ptt.clear()
+                                            await self._stream_out.clear()
+                                            continue
+                                        self._zello_ptt.set()
+                                        data = msg.data[9:]
+                                        pcm = decoder.decode(bytearray(data))
+                                        await self._stream_out.write(pcm)
+'''
+guarded = patch.patch_predecode_moderation(layout)
+check(guarded.index("if _ke7wil_zello_blocked(user)") < guarded.index("self._talk_user = str(user)"),
+      "blocked stream keyed before the policy gate")
+check(guarded.index("stream_id == self._asr_blocked_stream_id") < guarded.index("decoder.decode"),
+      "blocked binary stream reached the decoder")
+check("asyncio.create_task(_ke7wil_zello_moderation_watchdog(self))" in guarded,
+      "active-stream moderation watchdog missing")
+check("await _ke7wil_reject_zello_stream(self, self._talk_user, stream_id)" in guarded,
+      "mid-stream block does not terminate the bridge leg")
+check(patch.patch_predecode_moderation(guarded) == guarded,
+      "pre-decode moderation patch is not idempotent")
 print("Zello accepted-activity moderation self-test: ok")
 print("Zello Kick one-minute mute self-test: ok")
