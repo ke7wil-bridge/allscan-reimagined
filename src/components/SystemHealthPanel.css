@@ -24,11 +24,17 @@
 .asr-health-report { min-width: 0; border: 1px solid #777; border-radius: .25rem; padding: .5rem; overflow-wrap: anywhere; }
 .asr-health-report summary { cursor: pointer; }
 .asr-health-report summary span { margin-left: .6rem; font-weight: 600; }
-.asr-health-report [data-status="Healthy"] { color: #80d99a; }
-.asr-health-report [data-status="Needs attention"] { color: #ff9a9a; }
+.asr-health-report :is([data-status="Healthy"], [data-status="Pass"]) { color: #80d99a; }
+.asr-health-report :is([data-status="Needs attention"], [data-status="Fail"]) { color: #ff9a9a; }
 .asr-health-report p { margin: .5rem 0; }
 .asr-health-report ul { list-style: none; padding: 0; }
 .asr-health-report li { border-top: 1px solid #777; padding: .35rem 0; display: grid; gap: .15rem; }
 
-html[data-asr-mode="light"] .asr-health-report [data-status="Healthy"] { color: #176b35; }
-html[data-asr-mode="light"] .asr-health-report [data-status="Needs attention"] { color: #9d2222; }
+html[data-asr-mode="light"] .asr-health-report :is([data-status="Healthy"], [data-status="Pass"]) { color: #176b35; }
+html[data-asr-mode="light"] .asr-health-report :is([data-status="Needs attention"], [data-status="Fail"]) { color: #9d2222; }
+
+.asr-health-check-status { font-weight: 600; }
+.asr-health-report :is([data-status="Warning"], [data-status="Not fully verified"]) { color: #f3cf72; }
+.asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #b6bdc5; }
+html[data-asr-mode="light"] .asr-health-report :is([data-status="Warning"], [data-status="Not fully verified"]) { color: #805700; }
+html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #565e66; }

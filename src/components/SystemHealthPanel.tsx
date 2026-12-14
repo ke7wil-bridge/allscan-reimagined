@@ -67,7 +67,7 @@ export default function SystemHealthPanel({ onClose }: { onClose: () => void }) 
         {!report?.available && <p>Health report unavailable. Check the corresponding ASR reporting timer.</p>}
         {report?.checks.length ? <ul>{report.checks.map((check, i) => <li key={i}>
           <strong>{check.name || check.unit || [check.mode?.toUpperCase(), check.node].filter(Boolean).join(' ') || check.kind || 'Check'}</strong>
-          <span>{check.state === 'manual-disconnect' ? 'Intentionally disconnected' : check.state === 'configured-not-connectivity-verified' ? 'Connectivity not verified' : check.warning ? 'Warning' : check.ok === true ? 'Pass' : 'Fail'}{check.state ? ` · ${check.state}` : ''}</span>
+          <span className="asr-health-check-status" data-status={report.stale !== false ? 'Stale' : check.ok !== true ? 'Fail' : check.state === 'configured-not-connectivity-verified' ? 'Not fully verified' : check.warning ? 'Warning' : 'Pass'}>{check.ok !== true ? 'Fail' : check.state === 'manual-disconnect' ? 'Intentionally disconnected' : check.state === 'configured-not-connectivity-verified' ? 'Connectivity not verified' : check.warning ? 'Warning' : 'Pass'}{check.state ? ` · ${check.state}` : ''}</span>
           {check.detail && <span>{check.detail}</span>}{check.action && <span>{check.action}</span>}
         </li>)}</ul> : null}
       </details>

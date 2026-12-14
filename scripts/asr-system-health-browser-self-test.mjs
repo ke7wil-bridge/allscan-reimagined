@@ -29,6 +29,25 @@ try {
     const item=page.getByRole('menuitem',{name:'System Health & Integrity',exact:true});
     if(['guest','nonadmin'].includes(fixture)){assert.equal(await item.count(),0);assert.equal(await panel.count(),0);assert.equal(requests,0)}else{
       await item.click();await panel.waitFor();assert(await panel.evaluate(el=>el.open && el.matches(':modal') && !el.closest('main')));const expected={healthy:'Healthy',failure:'Needs attention',stale:'Stale',unavailable:'Unavailable',unverified:'Not fully verified',warning:'Warning','integrity-failure':'Healthy'}[fixture];const runtime=panel.locator('details').first();await runtime.getByText(expected,{exact:true}).waitFor();await runtime.locator('summary').click();const integrity=panel.locator('details').nth(1);const integrityExpected=fixture==='integrity-failure'?'Needs attention':fixture==='stale'?'Stale':fixture==='unavailable'?'Unavailable':'Healthy';await integrity.getByText(integrityExpected,{exact:true}).waitFor();await integrity.locator('summary').click();if(fixture==='integrity-failure')await integrity.getByText('Review deployment version').waitFor();if(fixture==='healthy')await integrity.getByText('version matches',{exact:true}).waitFor();if(fixture==='failure')await runtime.getByText('Review bridge').waitFor();if(fixture==='healthy')await runtime.getByText(/Intentionally disconnected/).waitFor();if(fixture==='stale')await runtime.getByText(/historical, not current/).waitFor();assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+2));assert(requests >= 2 && requests <= 4);
+      const palette = {
+        dark: {'Healthy':'rgb(128, 217, 154)','Pass':'rgb(128, 217, 154)','Needs attention':'rgb(255, 154, 154)','Fail':'rgb(255, 154, 154)','Warning':'rgb(243, 207, 114)','Not fully verified':'rgb(243, 207, 114)','Stale':'rgb(182, 189, 197)','Unavailable':'rgb(182, 189, 197)'},
+        light: {'Healthy':'rgb(23, 107, 53)','Pass':'rgb(23, 107, 53)','Needs attention':'rgb(157, 34, 34)','Fail':'rgb(157, 34, 34)','Warning':'rgb(128, 87, 0)','Not fully verified':'rgb(128, 87, 0)','Stale':'rgb(86, 94, 102)','Unavailable':'rgb(86, 94, 102)'}
+      }
+      if(fixture!=='unavailable'){
+        const rowStatus={failure:'Fail',stale:'Stale',unverified:'Not fully verified',warning:'Warning'}[fixture]||'Pass'
+        assert.equal(await runtime.locator('.asr-health-check-status').getAttribute('data-status'),rowStatus)
+        assert.equal(await integrity.locator('.asr-health-check-status').getAttribute('data-status'),fixture==='integrity-failure'?'Fail':fixture==='stale'?'Stale':'Pass')
+      }
+      for(const mode of ['dark','light']){
+        const statuses=await panel.evaluate((el,mode)=>{
+          const root=document.documentElement,previous=root.getAttribute('data-asr-mode')
+          root.setAttribute('data-asr-mode',mode)
+          const results=Array.from(el.querySelectorAll('[data-status]'),node=>({status:node.dataset.status,color:getComputedStyle(node).color}))
+          if(previous===null)root.removeAttribute('data-asr-mode');else root.setAttribute('data-asr-mode',previous)
+          return results
+        },mode)
+        for(const {status,color} of statuses)assert.equal(color,palette[mode][status],mode+' '+status)
+      }
       assert(await panel.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1}));
       if(fixture==='healthy') await page.keyboard.press('Escape');else await panel.getByRole('button',{name:'Close System Health & Integrity'}).click();
       await panel.waitFor({state:'detached'});assert.equal(await page.locator('.allscan-dashboard .asr-system-health').count(),0);
