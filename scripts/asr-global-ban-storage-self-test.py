@@ -77,7 +77,9 @@ assert "/usr/local/sbin/allscan-reimagined-global-ban" in reapply
 assert "allscan-reimagined-urf-admin " not in reapply
 # Timed bans expire on a schedule, not only when the dashboard polls (#179).
 assert "ExecStart=/usr/local/sbin/allscan-reimagined-global-ban expire --actor system" in reapply
-assert "systemctl enable --now allscan-reimagined-global-ban-expire.timer" in reapply
+assert "Description=Expire timed ASR Global Bans every minute\n[Timer]\nOnCalendar=minutely" in reapply
+assert "systemctl enable allscan-reimagined-global-ban-expire.timer" in reapply
+assert "systemctl restart allscan-reimagined-global-ban-expire.timer" in reapply
 # An upgraded DMR admin adapter is restarted so its new manifest takes effect.
 assert "*asr-dmr-standalone-admin-adapter.py*" in reapply and 'systemctl try-restart "$unit"' in reapply
 

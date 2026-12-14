@@ -1654,8 +1654,7 @@ EOF
 [Unit]
 Description=Expire timed ASR Global Bans every minute
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=1min
+OnCalendar=minutely
 AccuracySec=5s
 Persistent=true
 [Install]
@@ -1665,7 +1664,10 @@ EOF
   systemctl enable --now allscan-reimagined-node-diagnostics.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-post-reboot-health.timer >/dev/null 2>&1 || true
   systemctl enable --now allscan-reimagined-version-drift.timer >/dev/null 2>&1 || true
-  systemctl enable --now allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
+  systemctl enable allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
+  # Reapply can replace this unit while an older timer remains active but
+  # elapsed. Enabling it again does not schedule a new monotonic deadline.
+  systemctl restart allscan-reimagined-global-ban-expire.timer >/dev/null 2>&1 || true
 fi
 
 if command -v apache2ctl >/dev/null 2>&1; then
