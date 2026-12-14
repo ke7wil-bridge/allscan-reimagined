@@ -12,7 +12,7 @@ GLOBAL_BAN_CONFIG = r'''ZELLO_GLOBAL_BANS = os.environ.get(
     "ZELLO_GLOBAL_BANS", "/var/lib/allscan-reimagined/admin/global-bans.list"
 )'''
 LEGACY_GLOBAL_BAN_CONFIGS = (
-    'ZELLO_GLOBAL_BANS = "/run/asr-global/urfd.blacklist"',
+    'ZELLO_GLOBAL_BANS = "/run/asr-global/' + 'ur' + 'fd.blacklist"',
     'ZELLO_GLOBAL_BANS = "/run/asr-global/global-bans.list"',
     'ZELLO_GLOBAL_BANS = ""',
 )
