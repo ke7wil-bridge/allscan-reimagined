@@ -1,4 +1,4 @@
-.asr-system-health { margin: .5rem 0; padding: .65rem; border: 1px solid #777; border-radius: .4rem; }
+.asr-system-health { order: 90; min-width: 0; margin: .5rem 0; padding: .65rem; border: 1px solid #777; border-radius: .4rem; }
 .asr-system-health h2 { font-size: 1rem; font-weight: 700; margin: 0 0 .4rem; }
 .asr-health-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 18rem),1fr)); gap: .5rem; }
 .asr-health-report { min-width: 0; border: 1px solid #777; border-radius: .25rem; padding: .5rem; overflow-wrap: anywhere; }

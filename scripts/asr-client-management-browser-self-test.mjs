@@ -208,7 +208,9 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
         assert(grid.contained, '#320 bridge grid overflow')
         if (width >= 1440 && grid.gridWidth >= 1350) assert(grid.count===6, '#320 expected six desktop cards: '+JSON.stringify(grid))
         console.log('GRID WIDTH', netMode,theme,mode,width,JSON.stringify(grid))
-        const banGeometry = await page.locator('.asr-bridge-roster .allscan-bridge-inline-client-actions > select').evaluateAll(selects => selects.map(el => ({
+        // Query and measure in the same browser task: polling can replace a row
+        // between resolving locator handles and evaluating detached elements.
+        const banGeometry = await page.evaluate(() => [...document.querySelectorAll('.asr-bridge-roster .allscan-bridge-inline-client-actions > select')].map(el => ({
           appearance:getComputedStyle(el).appearance,
           background:getComputedStyle(el).backgroundImage,
           width:el.getBoundingClientRect().width,
