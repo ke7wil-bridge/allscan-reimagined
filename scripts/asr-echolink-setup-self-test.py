@@ -104,7 +104,7 @@ class Env:
         self.state = root / "ast-state.json"
         self.fake = root / "asterisk"
         self.el.write_text(STOCK_ECHOLINK)
-        os.chmod(self.el, 0o640)
+        os.chmod(self.el, 0o644)  # stock ASL3 ships it world-readable
         self.modules.write_text(STOCK_MODULES)
         self.rpt.write_text(STOCK_RPT)
         self.binary.touch()
@@ -169,6 +169,20 @@ with tempfile.TemporaryDirectory() as tmp:
     env = Env(Path(tmp))
     secret_seen: list[str] = []
 
+    # --- module discovery follows astmoddir (ASL3 Debian uses the multiarch dir)
+    saved = mod.MODULE_PATH
+    mod.MODULE_PATH = None
+    moddir = env.root / "lib" / "x86_64-linux-gnu" / "asterisk" / "modules"
+    moddir.mkdir(parents=True)
+    (moddir / "chan_echolink.so").touch()
+    mod.ASTERISK_CONF = env.root / "asterisk.conf"
+    mod.ASTERISK_CONF.write_text(f"[directories](!)\nastmoddir => {moddir}\n")
+    ok(mod.module_path() == moddir / "chan_echolink.so" and mod.module_installed(), "astmoddir module found")
+    mod.ASTERISK_CONF.write_text("[directories](!)\n")
+    mod.MODULE_DIR_CANDIDATES = (str(env.root / "none"), str(moddir))
+    ok(mod.module_installed(), "multiarch candidate found without astmoddir")
+    mod.MODULE_PATH = saved
+
     # --- config editor: preserves comments, unrelated keys and includes
     edited = mod.set_keys(STOCK_ECHOLINK, "el0", {"call": "N0CALL-L", "port": "5198"})
     ok("call = N0CALL-L\t\t\t\t\t\t; Change this!" in edited, "inline comment kept on replaced key")
@@ -204,7 +218,7 @@ with tempfile.TemporaryDirectory() as tmp:
     conf = env.el.read_text()
     ok(f"pwd = {SECRET}" in conf and "call = N0CALL-L" in conf and "astnode = 1999" in conf, "values written")
     ok("server1 = nasouth.echolink.org" in conf and '#tryinclude "custom/echolink.conf"' in conf, "unrelated lines kept")
-    ok(stat.S_IMODE(env.el.stat().st_mode) == 0o640, "echolink.conf mode preserved")
+    ok(stat.S_IMODE(env.el.stat().st_mode) == 0o640, "echolink.conf no longer world-readable once it holds the password")
     ok(mod.modules_state(env.modules.read_text()) == "enabled", "modules.conf now loads EchoLink (restart persistence)")
     ok("noload = chan_sip.so" in env.modules.read_text(), "other modules.conf entries kept")
     ok(res["config"]["passwordSet"] and "pwd" not in res["config"]["fields"], "status reports passwordSet only")

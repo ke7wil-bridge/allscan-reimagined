@@ -40,7 +40,12 @@ ECHOLINK_CONF = Path("/etc/asterisk/echolink.conf")
 CUSTOM_ECHOLINK_CONF = Path("/etc/asterisk/custom/echolink.conf")
 MODULES_CONF = Path("/etc/asterisk/modules.conf")
 RPT_CONF = Path("/etc/asterisk/rpt.conf")
-MODULE_PATH = Path("/usr/lib/asterisk/modules/chan_echolink.so")
+ASTERISK_CONF = Path("/etc/asterisk/asterisk.conf")
+# None = discover from astmoddir. ASL3 on Debian uses the multiarch directory
+# (/usr/lib/x86_64-linux-gnu/asterisk/modules), not /usr/lib/asterisk/modules.
+MODULE_PATH: Path | None = None
+MODULE_DIR_CANDIDATES = ("/usr/lib/x86_64-linux-gnu/asterisk/modules", "/usr/lib/aarch64-linux-gnu/asterisk/modules",
+                         "/usr/lib/arm-linux-gnueabihf/asterisk/modules", "/usr/lib/asterisk/modules")
 BACKUP_ROOT = Path("/var/lib/allscan-reimagined/echolink-backups")
 AUDIT_LOG = Path("/var/log/allscan-reimagined/echolink-audit.jsonl")
 LOCK_PATH = Path("/run/lock/allscan-reimagined-echolink.lock")
@@ -364,6 +369,23 @@ def asterisk(command: str, timeout: int = 10) -> tuple[bool, str]:
     return proc.returncode == 0, proc.stdout
 
 
+def module_path() -> Path:
+    if MODULE_PATH is not None:
+        return MODULE_PATH
+    text = read_text(ASTERISK_CONF) or ""
+    match = re.search(r"(?m)^\s*astmoddir\s*=>?\s*(/[^\s;]+)", text)
+    dirs = ([match.group(1)] if match else []) + list(MODULE_DIR_CANDIDATES)
+    for directory in dirs:
+        candidate = Path(directory) / MODULE
+        if candidate.is_file():
+            return candidate
+    return Path(dirs[0]) / MODULE
+
+
+def module_installed() -> bool:
+    return module_path().is_file()
+
+
 def module_loaded() -> bool:
     ok, out = asterisk(f"module show like {MODULE}")
     return ok and bool(re.search(r"(?im)^chan_echolink\.so\s+.*\bRunning\b", out))
@@ -374,7 +396,8 @@ def asterisk_running() -> bool:
     return ok and "Asterisk" in out
 
 
-def atomic_write(path: Path, text: str) -> None:
+def atomic_write(path: Path, text: str, private: bool = False) -> None:
+    """private=True drops world access (the file holds the EchoLink password)."""
     info = path.stat() if path.exists() else None
     tmp = path.with_name(f".{path.name}.asr-{os.getpid()}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -384,7 +407,7 @@ def atomic_write(path: Path, text: str) -> None:
     finally:
         os.close(fd)
     if info is not None:
-        os.chmod(tmp, stat.S_IMODE(info.st_mode))
+        os.chmod(tmp, stat.S_IMODE(info.st_mode) & (0o770 if private else 0o7777))
         try:
             os.chown(tmp, info.st_uid, info.st_gid)
         except PermissionError:
@@ -533,7 +556,7 @@ def status() -> dict[str, Any]:
     custom_keys = sorted(set(read_section(custom)[1]) & set(FIELDS)) if custom else []
     running = asterisk_running()
     loaded = running and module_loaded()
-    installed = MODULE_PATH.is_file()
+    installed = module_installed()
     config_state = modules_state(modules_text) if modules_text is not None else "unknown"
     gains = {}
     astnode = config["fields"].get("astnode") if config["fields"].get("astnode") in nodes else (nodes[0] if nodes else None)
@@ -667,7 +690,7 @@ def do_apply(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         if key not in updates:
             validate_field(key, merged.get(key, ""), nodes)
     enable = payload.get("enable", True) is True
-    if not MODULE_PATH.is_file() and enable:
+    if not module_installed() and enable:
         raise SetupError("The ASL3 EchoLink driver (chan_echolink.so) is not installed. Update the asl3-asterisk package.")
     loaded = module_loaded()
     require_confirm(payload, loaded)
@@ -681,8 +704,8 @@ def do_apply(payload: dict[str, Any], actor: str) -> dict[str, Any]:
                 section = "el0"
             else:
                 new_text = set_keys(base, section, updates)
-            if new_text != base:
-                atomic_write(ECHOLINK_CONF, new_text)
+            if new_text != base or (ECHOLINK_CONF.exists() and ECHOLINK_CONF.stat().st_mode & 0o007):
+                atomic_write(ECHOLINK_CONF, new_text, private=True)
             modules_text = read_text(MODULES_CONF) or ""
             if enable and modules_state(modules_text) != "enabled":
                 atomic_write(MODULES_CONF, set_module_state(modules_text, True))
@@ -761,7 +784,7 @@ def do_enable(payload: dict[str, Any], actor: str, enable: bool) -> dict[str, An
         raise SetupError("Request contains unsupported fields.")
     loaded = module_loaded()
     if enable:
-        if not MODULE_PATH.is_file():
+        if not module_installed():
             raise SetupError("The ASL3 EchoLink driver (chan_echolink.so) is not installed. Update the asl3-asterisk package.")
         if not config_view(read_text(ECHOLINK_CONF), local_nodes(read_text(RPT_CONF) or ""))["configured"]:
             raise SetupError("Finish EchoLink setup before enabling it.")
