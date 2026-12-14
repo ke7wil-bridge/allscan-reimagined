@@ -3800,7 +3800,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<?php endif; ?>
 <?php endif; ?>
 <?php if($modernSettingsSection === 'scheduling'): ?>
-<details open class="asr-schedule-panel" aria-label="Scheduled Connections"><summary>Scheduled Connections</summary>
+<details open class="asr-schedule-panel" aria-label="Scheduled Connections"><summary>Scheduled Connections <span class="asr-schedule-badge is-off">BETA</span></summary>
+<p class="asr-schedule-muted">Beta feature — testers wanted. Please report scheduling or timer issues, including the node timezone, intended schedule and actual result.</p>
 <p class="asr-schedule-muted">Schedule AllStar connections or disconnections. Times use the node’s system timezone.</p>
 <?php
 $asrScheduleRows = schedLoad();
@@ -3852,7 +3853,7 @@ $asrScheduleFavorites = asrSettingsScheduleFavorites();
 </tbody></table></div>
 <details><summary>Recent scheduler execution history</summary><div class="asr-settings-table-scroll" role="region" aria-label="Scheduler history" tabindex="0"><table><thead><tr><th>Time</th><th>Event</th><th>Action</th><th>Node</th><th>Result</th></tr></thead><tbody><?php foreach($asrScheduleHistory as $row): ?><tr><td><?php echo asrSettingsH($row['timestamp'] ?? ''); ?></td><td><?php echo asrSettingsH($row['event'] ?? ''); ?></td><td><?php echo asrSettingsH($row['action'] ?? ''); ?></td><td><?php echo asrSettingsH($row['node'] ?? ''); ?></td><td><?php echo !empty($row['ok']) ? 'OK' : 'Error'; ?> <?php echo asrSettingsH($row['detail'] ?? ''); ?></td></tr><?php endforeach; ?></tbody></table></div></details>
 </details>
-<details class="asr-schedule-panel" aria-label="Systemd Timers"<?php echo isset($_GET['timer']) || isset($_POST['asrTimerOperation']) ? ' open' : ''; ?>><summary>System Timers</summary>
+<details class="asr-schedule-panel" aria-label="Systemd Timers"<?php echo isset($_GET['timer']) || isset($_POST['asrTimerOperation']) ? ' open' : ''; ?>><summary>System Timers <span class="asr-schedule-badge is-off">BETA</span></summary>
 <p class="asr-schedule-muted">Advanced maintenance timers. Protected timers cannot be modified. Vendor timer changes use a managed override, not a replacement.</p>
 <?php
 $asrTimerInventory = asrSettingsRunTimerControl(['list','--scope','all','--actor',asrSettingsCleanText($user->name ?? 'administrator', 80)], $asrTimerListError);
