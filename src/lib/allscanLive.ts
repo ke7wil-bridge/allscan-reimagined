@@ -60,6 +60,7 @@ export type RuntimeConfig = {
   lowPowerMode: boolean
   tgifSessionRequired: boolean
   protectedBanIdentities: string[]
+  protectedDisconnectIdentities?: string[]
   bridges: RuntimeBridgeConfig[]
 }
 

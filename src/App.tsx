@@ -2404,11 +2404,23 @@ function App({ config }: { config: RuntimeConfig }) {
     setConnectionSort((current) => nextSort(current, key))
   }
 
-  function isProtectedBanConnection(row: LiveConnectionRow) {
-    const protectedIdentities = new Set(config.protectedBanIdentities.map((value) => value.toUpperCase()))
+  function matchesProtectedConnection(row: LiveConnectionRow, identities: string[]) {
+    const protectedIdentities = new Set(identities.map((value) => value.toUpperCase()))
     const rowNode = row.node.trim().toUpperCase()
     const infoTokens = row.info.toUpperCase().split(/[^A-Z0-9_./-]+/).filter(Boolean)
-    return protectedIdentities.has(rowNode) || infoTokens.some((value) => protectedIdentities.has(value))
+    const named = namedDisconnectIdentity(row)
+    return [rowNode, ...infoTokens, named, named.replace(/-(?:L|R)$/, ''),
+      identityFromConnection(row).callsign || ''].some(value => value && protectedIdentities.has(value))
+  }
+
+  function isProtectedBanConnection(row: LiveConnectionRow) {
+    return matchesProtectedConnection(row, config.protectedBanIdentities)
+  }
+
+  function isProtectedDisconnectConnection(row: LiveConnectionRow) {
+    // Older API projections omit the new field: retain their conservative
+    // protection instead of guessing which identities represent services.
+    return matchesProtectedConnection(row, config.protectedDisconnectIdentities ?? config.protectedBanIdentities)
   }
 
   // A display-only name has no verified cross-protocol identity mapping.
@@ -2646,10 +2658,9 @@ function App({ config }: { config: RuntimeConfig }) {
     if (row.state === 'message' || row.state === 'unknown' || row.node === config.node
       || row.bridgeId || row.configuredTransport
       || config.bridges.some(bridge => bridge.node === row.node)
-      || isProtectedBanConnection(row)) return false
+      || isProtectedDisconnectConnection(row)) return false
     if (/^[0-9]{3,10}$/.test(row.node)) return true
-    const identity = namedDisconnectIdentity(row)
-    return Boolean(identity && !config.protectedBanIdentities.some(value => [identity, identity.replace(/-(?:L|R)$/, '')].includes(value.toUpperCase())))
+    return Boolean(namedDisconnectIdentity(row))
   }
 
   async function dropNamedConnection(row: LiveConnectionRow) {

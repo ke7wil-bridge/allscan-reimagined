@@ -76,10 +76,16 @@ else:
             "row.state === 'message'", "row.state === 'unknown'",
             "row.node === config.node", "row.bridgeId || row.configuredTransport",
             "config.bridges.some(bridge => bridge.node === row.node)",
-            "isProtectedBanConnection(row)) return false",
-            "namedDisconnectIdentity(row)", "config.protectedBanIdentities.some",
-            "return Boolean(identity")):
+            "isProtectedDisconnectConnection(row)) return false",
+            "return Boolean(namedDisconnectIdentity(row))")):
         errors.append("Independent Disconnect eligibility lost protected/live-row safeguards")
+    policy_start = app.find("function isProtectedBanConnection(")
+    policy_end = app.find("// A display-only name", policy_start)
+    policy = app[policy_start:policy_end]
+    if ("matchesProtectedConnection(row, config.protectedBanIdentities)" not in policy
+            or "config.protectedDisconnectIdentities ?? config.protectedBanIdentities" not in policy
+            or "isProtectedBanConnection(row)" in gate):
+        errors.append("Disconnect must distinguish explicit service protection from owner Ban protection")
     drop_start = app.find("async function dropNamedConnection(")
     drop_end = app.find("async function runCommandForNode(", drop_start)
     drop = app[drop_start:drop_end] if 0 <= drop_start < drop_end else ""

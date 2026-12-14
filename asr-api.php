@@ -488,10 +488,10 @@ function asr_bridge_admin_capabilities(array $bridge): array {
     ];
 }
 
-function asr_protected_ban_identities(): array {
+// Service identities are protected from both row actions. The local owner's
+// callsign is protected from Ban only, not from a temporary link disconnect.
+function asr_protected_disconnect_identities(): array {
     $protected = [];
-    $localCallsign = strtoupper(trim((string) (asr_raw_runtime_config()['callsign'] ?? '')));
-    if (preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $localCallsign)) $protected[$localCallsign] = true;
     foreach (glob('/etc/asterisk/extensions.d/*broadcast*.conf') ?: [] as $path) {
         if (!is_file($path) || !is_readable($path) || filesize($path) > 65536) continue;
         $raw = (string) file_get_contents($path);
@@ -499,6 +499,13 @@ function asr_protected_ban_identities(): array {
         foreach ($matches[1] as $identity) $protected[strtoupper(trim((string) $identity))] = true;
     }
     return array_keys($protected);
+}
+
+function asr_protected_ban_identities(): array {
+    $protected = asr_protected_disconnect_identities();
+    $localCallsign = strtoupper(trim((string) (asr_raw_runtime_config()['callsign'] ?? '')));
+    if (preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $localCallsign)) $protected[] = $localCallsign;
+    return array_values(array_unique($protected));
 }
 
 function asr_runtime_config(): array {
@@ -640,6 +647,7 @@ function asr_runtime_config(): array {
         'lowPowerMode' => !empty($stored['lowPowerMode']),
         'tgifSessionRequired' => $tgifSessionRequired,
         'protectedBanIdentities' => asr_protected_ban_identities(),
+        'protectedDisconnectIdentities' => asr_protected_disconnect_identities(),
         'bridges' => $bridges,
     ];
 }
