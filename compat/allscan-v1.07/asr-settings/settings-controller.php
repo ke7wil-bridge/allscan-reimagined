@@ -3156,7 +3156,17 @@ if($modernSettings && $modernSettingsSection === 'scheduling') {
                     $asrInput = [];
                     foreach(['action', 'node', 'time', 'days', 'perm', 'autodisc', 'duration'] as $field)
                         $asrInput[$field] = is_string($_POST[$field] ?? null) ? trim($_POST[$field]) : '';
-                    $asrEntry = schedValidate($asrInput, $asrScheduleError);
+                    // Retain scalar days for older clients; reject an empty or malformed weekday selection.
+                    if(isset($_POST['scheduleDaysPresent'])) {
+                        $asrDays = $_POST['scheduleDays'] ?? null;
+                        if($_POST['scheduleDaysPresent'] !== '1' || !is_array($asrDays) || !$asrDays || count($asrDays) > 7
+                            || count(array_filter($asrDays, static fn($day) => is_string($day) && preg_match('/^[0-6]$/D', $day))) !== count($asrDays)) {
+                            $asrScheduleError = 'Select at least one valid weekday.';
+                        } else {
+                            $asrInput['days'] = implode(',', array_values($asrDays));
+                        }
+                    }
+                    $asrEntry = $asrScheduleError === '' ? schedValidate($asrInput, $asrScheduleError) : false;
                     if($asrEntry !== false) {
                         // ASR deliberately disallows upstream's disconnect-all shortcuts.
                         if($asrEntry['node'] === '0' || !empty($asrEntry['autodisc'])) $asrScheduleError = 'Disconnect-all and disconnect-first are unsafe and unavailable in ASR.';
@@ -3790,9 +3800,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<?php endif; ?>
 <?php endif; ?>
 <?php if($modernSettingsSection === 'scheduling'): ?>
-<section class="asr-settings-section" aria-label="Scheduled Connections">
-<h3>Scheduled Connections</h3>
-<p>AllScan v1.06 provides the native schedule store, AMI execution and single minute runner. ASR adds duration, history, DST duplicate protection, and deterministic conflict handling without creating another scheduler.</p>
+<details open class="asr-schedule-panel" aria-label="Scheduled Connections"><summary>Scheduled Connections</summary>
+<p class="asr-schedule-muted">Schedule AllStar connections or disconnections. Times use the node’s system timezone.</p>
 <?php
 $asrScheduleRows = schedLoad();
 $asrScheduleEnabled = schedEnabled();
@@ -3803,43 +3812,48 @@ $asrScheduleFavorites = asrSettingsScheduleFavorites();
 <?php if($asrScheduleError): ?><p role="alert"><?php echo asrSettingsH($asrScheduleError); ?></p><?php endif; ?>
 <?php if($asrScheduleFeedback): ?><p role="status"><?php echo asrSettingsH($asrScheduleFeedback); ?></p><?php endif; ?>
 <?php if($asrScheduleDryRun): ?><pre><?php echo asrSettingsH($asrScheduleDryRun); ?></pre><?php endif; ?>
-<p>Stored entries: <strong><?php echo count($asrScheduleRows); ?></strong>. Scheduler: <strong><?php echo $asrScheduleEnabled ? 'Enabled' : 'Disabled'; ?></strong>. Runner heartbeat: <strong><?php echo $asrScheduleHeartbeat ? 'Healthy' : 'Not reporting'; ?></strong>. System timezone: <strong><?php echo asrSettingsH(date_default_timezone_get()); ?></strong>. On the fall DST transition, each local wall-clock minute runs once; a nonexistent spring-transition minute is skipped.</p>
+<div class="asr-schedule-metrics">
+<div class="asr-schedule-metric"><small>Scheduled entries</small><strong><?php echo count($asrScheduleRows); ?></strong></div>
+<div class="asr-schedule-metric"><small>Scheduler</small><strong><span class="asr-schedule-badge <?php echo $asrScheduleEnabled ? 'is-on' : 'is-off'; ?>"><?php echo $asrScheduleEnabled ? 'Enabled' : 'Disabled'; ?></span></strong></div>
+<div class="asr-schedule-metric"><small>Runner heartbeat</small><strong><span class="asr-schedule-badge <?php echo $asrScheduleHeartbeat ? 'is-on' : 'is-off'; ?>"><?php echo $asrScheduleHeartbeat ? 'Healthy' : 'Not reporting'; ?></span></strong></div>
+<div class="asr-schedule-metric"><small>System timezone</small><strong><?php echo asrSettingsH(date_default_timezone_get()); ?></strong></div>
+</div><p class="asr-schedule-muted">Repeated fall DST minutes run once; skipped spring DST minutes do not run.</p>
 <form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><?php if($asrScheduleEnabled): ?><button name="asrScheduleOperation" value="scheduler-disable" type="submit" onclick="return confirm('Disable the scheduler? Schedules are kept but will not run.')">Disable Scheduler</button><?php else: ?><button name="asrScheduleOperation" value="scheduler-enable" type="submit" onclick="return confirm('Enable the scheduler? Enabled schedules will start running at their set times.')">Enable Scheduler</button><?php endif; ?> <button name="asrScheduleOperation" value="dry-run" type="submit">Dry Run Current Minute</button></form>
-<form method="post" action="?section=scheduling">
+<details<?php echo ($_POST['asrScheduleOperation'] ?? '') === 'add' && $asrScheduleError ? ' open' : ''; ?>><summary>Add a scheduled connection</summary><form class="asr-schedule-editor" method="post" action="?section=scheduling">
 <input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>">
 <input type="hidden" name="asrScheduleOperation" value="add">
 <label>Action <select name="action"><option value="connect">Connect</option><option value="monitor">Monitor</option><option value="localmonitor">Local Monitor</option><option value="disconnect">Disconnect</option></select></label>
 <label>Node or favorite <input name="node" list="asrScheduleFavorites" required pattern="[0-9]{1,7}" maxlength="7" placeholder="Node number"></label>
 <datalist id="asrScheduleFavorites"><?php foreach($asrScheduleFavorites as $node => $label): ?><option value="<?php echo asrSettingsH($node); ?>"><?php echo asrSettingsH($label); ?></option><?php endforeach; ?></datalist>
 <label>Time <input name="time" type="time" required></label>
-<label>Days (0=Sun through 6=Sat, blank=daily) <input name="days" placeholder="0,1,2,3,4,5,6"></label>
+<fieldset class="asr-schedule-days"><legend>Repeat on (select all for daily)</legend><input type="hidden" name="scheduleDaysPresent" value="1"><div class="asr-schedule-day-options"><?php foreach(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] as $dayIndex => $dayName): ?><label><input type="checkbox" name="scheduleDays[]" value="<?php echo $dayIndex; ?>" checked><?php echo $dayName; ?></label><?php endforeach; ?></div></fieldset>
 <label>Automatic disconnect after minutes <input name="duration" type="number" min="1" max="1440" placeholder="Optional"></label>
 <label><input type="checkbox" name="perm" value="true"> Permanent link</label>
-<button type="submit">Add Schedule</button>
-</form>
+<button class="asr-primary-action" type="submit">Add Schedule</button>
+</form></details>
 <p>Disconnect-all and disconnect-first are intentionally unavailable. If schedules for one node collide in the same minute, Disconnect wins; otherwise the lowest stable schedule ID wins and the skipped entry is recorded.</p>
 <div class="asr-settings-table-scroll" role="region" aria-label="Scheduled connections" tabindex="0"><table><thead><tr><th>Action</th><th>Node</th><th>Time</th><th>Days</th><th>Duration</th><th>Enabled</th><th>Manage</th></tr></thead><tbody>
+<?php if(!$asrScheduleRows): ?><tr><td colspan="7" class="asr-schedule-empty">No scheduled connections. Use Add a scheduled connection to create one.</td></tr><?php endif; ?>
 <?php foreach($asrScheduleRows as $entry): if(!is_array($entry)) continue; ?>
-<tr><td><?php echo asrSettingsH($entry['action'] ?? ''); ?></td><td><?php echo asrSettingsH($entry['node'] ?? ''); ?></td><td><?php echo asrSettingsH($entry['time'] ?? ''); ?></td><td><?php echo asrSettingsH(implode(',', (array)($entry['days'] ?? []))); ?></td><td><?php echo !empty($entry['duration']) ? (int)$entry['duration'] . ' min' : '—'; ?></td><td><?php echo !empty($entry['enabled']) ? 'Yes' : 'No'; ?></td><td>
-<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>"><button name="asrScheduleOperation" value="toggle" type="submit"><?php echo !empty($entry['enabled']) ? 'Disable' : 'Enable'; ?></button><button name="asrScheduleOperation" value="delete" type="submit" onclick="return confirm('Delete this schedule?')">Delete</button></form>
+<tr><td><?php echo asrSettingsH($entry['action'] ?? ''); ?></td><td><?php echo asrSettingsH($entry['node'] ?? ''); ?></td><td><?php echo asrSettingsH($entry['time'] ?? ''); ?></td><td><?php $displayDays = (array)($entry['days'] ?? []); echo !$displayDays || count($displayDays) === 7 ? 'Daily' : asrSettingsH(implode(', ', array_map(static fn($d) => ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][(int)$d] ?? '?', $displayDays))); ?></td><td><?php echo !empty($entry['duration']) ? (int)$entry['duration'] . ' min' : '—'; ?></td><td><span class="asr-schedule-badge <?php echo !empty($entry['enabled']) ? 'is-on' : 'is-off'; ?>"><?php echo !empty($entry['enabled']) ? 'Enabled' : 'Disabled'; ?></span></td><td>
+<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>"><button name="asrScheduleOperation" value="toggle" type="submit"><?php echo !empty($entry['enabled']) ? 'Disable' : 'Enable'; ?></button><button class="asr-destructive-action" name="asrScheduleOperation" value="delete" type="submit" onclick="return confirm('Delete this schedule?')">Delete</button></form>
 </td></tr>
 <tr><td colspan="7"><details><summary>Edit this schedule</summary>
-<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>">
+<form class="asr-schedule-editor" method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>">
 <label>Action <select name="action"><?php foreach(['connect','monitor','localmonitor','disconnect'] as $choice): ?><option value="<?php echo $choice; ?>"<?php echo ($entry['action'] ?? '') === $choice ? ' selected' : ''; ?>><?php echo $choice; ?></option><?php endforeach; ?></select></label>
 <label>Node <input name="node" list="asrScheduleFavorites" pattern="[0-9]{1,7}" required value="<?php echo asrSettingsH($entry['node'] ?? ''); ?>"></label>
 <label>Time <input name="time" type="time" required value="<?php echo asrSettingsH($entry['time'] ?? ''); ?>"></label>
-<label>Days <input name="days" value="<?php echo asrSettingsH(implode(',', (array)($entry['days'] ?? []))); ?>"></label>
+<fieldset class="asr-schedule-days"><legend>Repeat on (select all for daily)</legend><input type="hidden" name="scheduleDaysPresent" value="1"><div class="asr-schedule-day-options"><?php foreach(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] as $dayIndex => $dayName): ?><label><input type="checkbox" name="scheduleDays[]" value="<?php echo $dayIndex; ?>" <?php echo empty($entry['days']) || in_array($dayIndex, array_map('intval', (array)$entry['days']), true) ? 'checked' : ''; ?>><?php echo $dayName; ?></label><?php endforeach; ?></div></fieldset>
 <label>Automatic disconnect after minutes <input name="duration" type="number" min="1" max="1440" value="<?php echo !empty($entry['duration']) ? (int)$entry['duration'] : ''; ?>"></label>
 <label><input type="checkbox" name="perm" value="true"<?php echo !empty($entry['perm']) ? ' checked' : ''; ?>> Permanent</label>
-<button name="asrScheduleOperation" value="edit" type="submit">Save Schedule</button></form>
+<button class="asr-primary-action" name="asrScheduleOperation" value="edit" type="submit">Save Schedule</button></form>
 </details></td></tr>
 <?php endforeach; ?>
 </tbody></table></div>
-<details><summary>Recent scheduler execution history</summary><table><thead><tr><th>Time</th><th>Event</th><th>Action</th><th>Node</th><th>Result</th></tr></thead><tbody><?php foreach($asrScheduleHistory as $row): ?><tr><td><?php echo asrSettingsH($row['timestamp'] ?? ''); ?></td><td><?php echo asrSettingsH($row['event'] ?? ''); ?></td><td><?php echo asrSettingsH($row['action'] ?? ''); ?></td><td><?php echo asrSettingsH($row['node'] ?? ''); ?></td><td><?php echo !empty($row['ok']) ? 'OK' : 'Error'; ?> <?php echo asrSettingsH($row['detail'] ?? ''); ?></td></tr><?php endforeach; ?></tbody></table></details>
-</section>
-<section class="asr-settings-section" aria-label="Systemd Timers">
-<h3>Systemd Timers</h3>
-<p>All system and current web-account user timers are inventoried. Noncritical existing timers can be enabled, disabled, started, stopped, restarted, or safely triggered. Vendor schedules are edited only through an ASR-owned drop-in; vendor unit files are never replaced or deleted. Critical, dependency-linked, generated, and transient timers remain protected.</p>
+<details><summary>Recent scheduler execution history</summary><div class="asr-settings-table-scroll" role="region" aria-label="Scheduler history" tabindex="0"><table><thead><tr><th>Time</th><th>Event</th><th>Action</th><th>Node</th><th>Result</th></tr></thead><tbody><?php foreach($asrScheduleHistory as $row): ?><tr><td><?php echo asrSettingsH($row['timestamp'] ?? ''); ?></td><td><?php echo asrSettingsH($row['event'] ?? ''); ?></td><td><?php echo asrSettingsH($row['action'] ?? ''); ?></td><td><?php echo asrSettingsH($row['node'] ?? ''); ?></td><td><?php echo !empty($row['ok']) ? 'OK' : 'Error'; ?> <?php echo asrSettingsH($row['detail'] ?? ''); ?></td></tr><?php endforeach; ?></tbody></table></div></details>
+</details>
+<details class="asr-schedule-panel" aria-label="Systemd Timers"<?php echo isset($_GET['timer']) || isset($_POST['asrTimerOperation']) ? ' open' : ''; ?>><summary>System Timers</summary>
+<p class="asr-schedule-muted">Advanced maintenance timers. Protected timers cannot be modified. Vendor timer changes use a managed override, not a replacement.</p>
 <?php
 $asrTimerInventory = asrSettingsRunTimerControl(['list','--scope','all','--actor',asrSettingsCleanText($user->name ?? 'administrator', 80)], $asrTimerListError);
 if($asrTimerError === '' && $asrTimerListError !== '') $asrTimerError = $asrTimerListError;
@@ -3884,7 +3898,7 @@ if($asrTimerSelected !== '') {
 <?php if($asrTimerError): ?><p role="alert"><?php echo asrSettingsH($asrTimerError); ?></p><?php endif; ?>
 <?php if($asrTimerFeedback): ?><pre role="status"><?php echo asrSettingsH($asrTimerFeedback); ?></pre><?php endif; ?>
 <?php if($asrTimerDetails): ?><details open><summary>Timer details: <?php echo asrSettingsH($asrTimerSelected); ?></summary><dl><?php foreach((array)($asrTimerDetails['properties'] ?? []) as $key => $value): ?><dt><?php echo asrSettingsH($key); ?></dt><dd><?php echo asrSettingsH($value); ?></dd><?php endforeach; ?></dl><?php if(!empty($asrTimerDetails['serviceProperties'])): ?><h4>Associated service status</h4><dl><?php foreach($asrTimerDetails['serviceProperties'] as $key => $value): ?><dt><?php echo asrSettingsH($key); ?></dt><dd><?php echo asrSettingsH($value); ?></dd><?php endforeach; ?></dl><?php endif; ?><h4>Unit definition</h4><pre><?php echo asrSettingsH($asrTimerDetails['definition'] ?? 'Unavailable'); ?></pre><h4>Recent timer and service execution history</h4><pre><?php echo asrSettingsH($asrTimerDetails['history'] ?? 'Unavailable'); ?></pre></details><?php endif; ?>
-<details><summary>Create or edit a supported ASR timer</summary><form method="post" action="?section=scheduling">
+<details><summary>Create or edit a supported ASR timer</summary><form class="asr-schedule-editor" method="post" action="?section=scheduling">
 <input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>">
 <label>Scope <select name="timerScope"><option value="system"<?php echo $asrTimerScope === 'system' ? ' selected' : ''; ?>>System</option><option value="user"<?php echo $asrTimerScope === 'user' ? ' selected' : ''; ?>>Invoking user</option></select></label>
 <label>Timer unit <input name="timerUnit" required pattern="allscan-reimagined-admin-[A-Za-z0-9_.@:\-]+\.timer" placeholder="allscan-reimagined-admin-example.timer" value="<?php echo !empty($asrTimerDetails['managed']) ? asrSettingsH($asrTimerSelected) : ''; ?>"></label>
@@ -3896,7 +3910,7 @@ if($asrTimerSelected !== '') {
 <label>Confirmation for Apply <input name="timerConfirmation" placeholder="APPLY allscan-reimagined-admin-example.timer"></label>
 <button name="asrTimerOperation" value="preview" type="submit">Preview &amp; Validate</button><button name="asrTimerOperation" value="apply" type="submit">Apply Confirmed Change</button>
 </form></details>
-<?php if($asrTimerDetails && !empty($asrTimerDetails['editable']) && empty($asrTimerDetails['managed'])): ?><details><summary>Edit selected timer schedule with a managed override</summary><form method="post" action="?section=scheduling">
+<?php if($asrTimerDetails && !empty($asrTimerDetails['editable']) && empty($asrTimerDetails['managed'])): ?><details><summary>Edit selected timer schedule with a managed override</summary><form class="asr-schedule-editor" method="post" action="?section=scheduling">
 <input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="timerScope" value="<?php echo asrSettingsH($asrTimerScope); ?>"><input type="hidden" name="timerUnit" value="<?php echo asrSettingsH($asrTimerSelected); ?>">
 <label>Schedule type <select name="timerScheduleType"><?php foreach(['calendar'=>'Calendar','boot'=>'After boot','startup'=>'After user manager starts','active'=>'After timer activation','unit-active'=>'After service activation','unit-inactive'=>'After service becomes inactive'] as $value=>$label): ?><option value="<?php echo $value; ?>"><?php echo $label; ?></option><?php endforeach; ?></select></label>
 <label>Schedule expression <input name="timerSchedule" required maxlength="160" placeholder="daily or 15 min"></label><label><input type="checkbox" name="timerPersistent" value="1"> Catch up missed calendar runs</label>
@@ -3909,10 +3923,10 @@ if($asrTimerSelected !== '') {
 </details><?php endif; ?>
 <div class="asr-settings-table-scroll asr-settings-table-scroll--timers" role="region" aria-label="Systemd timer inventory" tabindex="0"><table><thead><tr><th>Scope</th><th>Timer</th><th>Enabled</th><th>Active</th><th>Next</th><th>Previous</th><th>Service</th><th>Result</th></tr></thead><tbody>
 <?php foreach($asrTimerJson as $timer): if(!is_array($timer)) continue; ?>
-<tr><td><?php echo asrSettingsH($timer['scope'] ?? ''); ?></td><td><a href="?section=scheduling&amp;scope=<?php echo rawurlencode((string)($timer['scope'] ?? 'system')); ?>&amp;timer=<?php echo rawurlencode((string)($timer['name'] ?? '')); ?>"><?php echo asrSettingsH($timer['name'] ?? ''); ?></a><?php echo !empty($timer['protected']) ? ' 🔒' : ''; ?></td><td><?php echo asrSettingsH($timer['unitFileState'] ?? ''); ?></td><td><?php echo asrSettingsH(($timer['activeState'] ?? '') . '/' . ($timer['subState'] ?? '')); ?></td><td><?php echo asrSettingsH($timer['next'] ?? ''); ?></td><td><?php echo asrSettingsH($timer['previous'] ?? ''); ?></td><td><?php echo asrSettingsH(($timer['service'] ?? '') . ' ' . ($timer['serviceState'] ?? '')); ?></td><td><?php echo !empty($timer['failure']) ? '⚠ ' : ''; ?><?php echo asrSettingsH(($timer['serviceResult'] ?? $timer['result'] ?? '') . (($timer['serviceExecStatus'] ?? '') !== '' ? ' (exit ' . $timer['serviceExecStatus'] . ')' : '')); ?></td></tr>
+<tr><td><?php echo asrSettingsH($timer['scope'] ?? ''); ?></td><td><a href="?section=scheduling&amp;scope=<?php echo rawurlencode((string)($timer['scope'] ?? 'system')); ?>&amp;timer=<?php echo rawurlencode((string)($timer['name'] ?? '')); ?>"><?php echo asrSettingsH($timer['name'] ?? ''); ?></a><?php echo !empty($timer['protected']) ? ' 🔒' : ''; ?></td><td><span class="asr-schedule-badge <?php echo ($timer['unitFileState'] ?? '') === 'enabled' ? 'is-on' : ''; ?>"><?php echo asrSettingsH($timer['unitFileState'] ?? ''); ?></span></td><td><span class="asr-schedule-badge <?php echo ($timer['activeState'] ?? '') === 'active' ? 'is-on' : ''; ?>"><?php echo asrSettingsH(($timer['activeState'] ?? '') . '/' . ($timer['subState'] ?? '')); ?></span></td><td><?php echo asrSettingsH($timer['next'] ?? ''); ?></td><td><?php echo asrSettingsH($timer['previous'] ?? ''); ?></td><td><?php echo asrSettingsH(($timer['service'] ?? '') . ' ' . ($timer['serviceState'] ?? '')); ?></td><td><?php echo !empty($timer['failure']) ? '⚠ ' : ''; ?><?php echo asrSettingsH(($timer['serviceResult'] ?? $timer['result'] ?? '') . (($timer['serviceExecStatus'] ?? '') !== '' ? ' (exit ' . $timer['serviceExecStatus'] . ')' : '')); ?></td></tr>
 <?php endforeach; ?>
 </tbody></table></div>
-</section>
+</details>
 <?php endif; ?>
 <div id="asrRollbackProgress" class="asr-rollback-progress" data-state="queued" role="status" aria-live="polite" aria-atomic="true"<?php echo empty($rollbackQueuedJobId) ? ' hidden' : ''; ?>>
 	<strong id="asrRollbackProgressTitle">ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE</strong>
