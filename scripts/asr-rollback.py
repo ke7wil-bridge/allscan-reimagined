@@ -378,10 +378,38 @@ def current_version() -> str:
     return detect_version(CURRENT_LINK / "server/asr-api.php")
 
 
-def list_backups(backup_root: Path = BACKUP_ROOT, current: str | None = None) -> list[dict[str, str]]:
-    current = current if current is not None else current_version()
+def archived_stock_backend(backup_dir: Path) -> str:
+    """Read bounded stock version metadata; full checksums/validation still run before restore."""
+    try:
+        with tarfile.open(backup_dir / "stock-allscan.tar.gz", "r:gz") as archive:
+            matches = [m for m in archive if m.name.removeprefix("./") == "allscan/include/common.php"]
+            if len(matches) != 1 or not matches[0].isfile() or not 0 < matches[0].size <= 1024 * 1024:
+                return "unknown"
+            handle = archive.extractfile(matches[0])
+            if handle is None:
+                return "unknown"
+            with handle:
+                source = handle.read(1024 * 1024 + 1).decode("utf-8", errors="replace")
+            match = re.search(r'^\$AllScanVersion\s*=\s*"([^"]+)"\s*;', source, re.MULTILINE)
+            value = match.group(1) if match else "unknown"
+            return value if re.fullmatch(r"v[0-9]+\.[0-9]+", value) else "unknown"
+    except (tarfile.TarError, OSError, EOFError):
+        return "unknown"
+
+
+def list_backups(
+    backup_root: Path = BACKUP_ROOT, current: str | None = None,
+    current_backend: str | None = None,
+) -> list[dict[str, str]]:
+    if current is None:
+        current = current_version()
+        if current_backend is None:
+            try:
+                current_backend = detect_backend(find_webroot() / "allscan/include/common.php")
+            except RollbackError:
+                current_backend = "unknown"
     results: list[dict[str, str]] = []
-    versions: set[str] = set()
+    versions: set[tuple[str, str]] = set()
     if not backup_root.is_dir():
         return results
     for backup_dir in sorted(backup_root.iterdir(), key=lambda item: item.name, reverse=True):
@@ -394,18 +422,31 @@ def list_backups(backup_root: Path = BACKUP_ROOT, current: str | None = None) ->
         except RollbackError:
             continue
         version = str(manifest["pre_update_version"])
-        if version == current or version in versions:
+        backend = ""
+        label = str(manifest.get("pre_update_label") or version_label(version))
+        if version == current:
+            # A complete stock-changing backup is a distinct rollback target,
+            # even when the ASR release label did not change.
+            if manifest["schema"] != 3 or not current_backend or current_backend == "unknown":
+                continue
+            backend = archived_stock_backend(backup_dir)
+            if backend in {"unknown", current_backend}:
+                continue
+            label += f" — AllScan {backend}"
+        key = (version, backend)
+        if key in versions:
             continue
-        versions.add(version)
-        results.append(
-            {
-                "id": backup_dir.name,
-                "version": version,
-                "label": str(manifest.get("pre_update_label") or version_label(version)),
-                "createdAt": str(manifest.get("created_at") or ""),
-                "path": str(backup_dir),
-            }
-        )
+        versions.add(key)
+        row = {
+            "id": backup_dir.name,
+            "version": version,
+            "label": label,
+            "createdAt": str(manifest.get("created_at") or ""),
+            "path": str(backup_dir),
+        }
+        if backend:
+            row["backendVersion"] = backend
+        results.append(row)
         if len(results) == 5:
             break
     return results
@@ -473,7 +514,7 @@ def queue_rollback(backup_id: str) -> dict[str, Any]:
         raise RollbackError("Rollback ID must exactly match YYYYMMDD-HHMMSS")
     allowed = {item["id"] for item in list_backups()}
     if backup_id not in allowed:
-        raise RollbackError("Requested backup is not one of the five available previous versions")
+        raise RollbackError("Requested backup is not one of the five available rollback targets")
     backup_dir = BACKUP_ROOT / backup_id
     if int(load_valid_manifest(backup_dir, verify_checksums=False, verify_archives=False)["schema"]) == 1:
         raise RollbackError(
@@ -1483,7 +1524,7 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
         )
     allowed = {item["id"] for item in list_backups()}
     if backup_id not in allowed:
-        raise RollbackError("Requested backup is not one of the five available previous versions")
+        raise RollbackError("Requested backup is not one of the five available rollback targets")
 
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOCK_PATH.open("w", encoding="utf-8") as lock_handle:
@@ -2299,6 +2340,20 @@ def self_test() -> None:
         schema3_manifest = write_manifest(schema3, "1.0.0-beta.6.0")
         assert schema3_manifest["schema"] == 3
         assert "stock" in load_valid_manifest(schema3)["artifacts"]
+
+        # Same-ASR stock upgrades must expose the immediate complete backup.
+        assert list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="v1.05") == []
+        assert list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="unknown") == []
+        same = list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="v1.09")
+        assert len(same) == 1 and same[0]["id"] == schema3.name
+        assert same[0]["backendVersion"] == "v1.05" and "AllScan v1.05" in same[0]["label"]
+        assert list_backups(backups, current="1.0.0-beta.6.0", current_backend="v1.09") == listed
+        duplicate = schema3.parent / "20260725-120000"
+        shutil.copytree(schema3, duplicate)
+        write_manifest(duplicate, "1.0.0-beta.6.0")
+        same = list_backups(schema3.parent, current="1.0.0-beta.6.0", current_backend="v1.09")
+        assert [row["id"] for row in same] == [duplicate.name]
+        assert load_valid_manifest(duplicate)["schema"] == 3
 
         # Fast listing deliberately avoids hashing large archives, but the
         # mutating rollback preflight must reject same-size tampering.

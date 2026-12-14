@@ -2164,13 +2164,16 @@ function asrSettingsRollbackCandidates($currentVersion, &$error) {
 	$data = asrSettingsRunRollbackHelper('list', '', $error);
 	if(!$data)
 		return [];
+	return asrSettingsFilterRollbackCandidates($data, $currentVersion);
+}
 
+function asrSettingsFilterRollbackCandidates($data, $currentVersion) {
 	$rows = isset($data['backups']) && is_array($data['backups']) ? $data['backups'] : [];
 	usort($rows, function ($a, $b) {
 		return strcmp((string) ($b['id'] ?? ''), (string) ($a['id'] ?? ''));
 	});
 
-	$currentKey = strtolower(trim((string) $currentVersion));
+	$currentKey = strtolower(trim((string) ($data['current_version'] ?? $currentVersion)));
 	$seenVersions = [];
 	$candidates = [];
 	foreach($rows as $row) {
@@ -2186,7 +2189,14 @@ function asrSettingsRollbackCandidates($currentVersion, &$error) {
 			continue;
 
 		$versionKey = strtolower($version);
-		if($versionKey === $currentKey || isset($seenVersions[$versionKey]))
+		$backend = (string) ($row['backendVersion'] ?? '');
+		if($versionKey === $currentKey) {
+			// Only the privileged helper may identify a distinct stock rollback target.
+			if(!preg_match('/^v[0-9]+\.[0-9]+$/D', $backend))
+				continue;
+			$versionKey .= ':' . $backend;
+		}
+		if(isset($seenVersions[$versionKey]))
 			continue;
 		$seenVersions[$versionKey] = true;
 
@@ -3218,12 +3228,12 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 			$rollbackError = $helperError;
 		} else {
 			$rollbackQueuedJobId = (string) ($result['jobId'] ?? '');
-			$rollbackQueuedVersion = $target['version'];
+			$rollbackQueuedVersion = $target['label'];
 			if(!preg_match('/^\d{8}-\d{6}-[a-f0-9]{8}$/D', $rollbackQueuedJobId)) {
 				$rollbackQueuedJobId = '';
 				$rollbackError = 'The rollback service returned an invalid job number.';
 			} else {
-				$rollbackOk = 'Rollback to ' . $target['version'] . ' has started. Keep this page open without reloading or navigating away. Wait for the Rollback Completed confirmation, then select OK to return to the main dashboard.';
+				$rollbackOk = 'Rollback to ' . $target['label'] . ' has started. Keep this page open without reloading or navigating away. Wait for the Rollback Completed confirmation, then select OK to return to the main dashboard.';
 			}
 		}
 	}
@@ -3799,7 +3809,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 
 	<section class="asr-settings-section asr-rollback-section is-collapsed" data-settings-section="rollback"<?php echo asrSettingsModernHidden('system', $modernSettingsSection); ?>>
 		<div class="asr-settings-section-heading"><button class="asr-settings-section-toggle" type="button" aria-expanded="false">Roll Back ASR Version <span class="asr-settings-toggle-icon" aria-hidden="true">+</span></button></div>
-		<p class="asr-settings-help">Restore one of the five newest valid previous versions. Users, Favorites, the database, Settings, bridge configuration, map cache, and protected secrets are preserved.</p>
+		<p class="asr-settings-help">Restore one of the five newest valid rollback targets, including a different AllScan backend within the same ASR version. Users, Favorites, the database, Settings, bridge configuration, map cache, and protected secrets are preserved.</p>
 		<div class="asr-rollback-current">
 			<span>Currently installed</span>
 			<strong><?php echo asrSettingsH($currentAsrVersion); ?></strong>
@@ -3810,7 +3820,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				<select id="asrRollbackSelect"<?php echo empty($rollbackCandidates) ? ' disabled' : ''; ?>>
 					<option value="">Select a previous version</option>
 					<?php foreach($rollbackCandidates as $candidate): ?>
-						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['version']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
+						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['label']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
 					<?php endforeach; ?>
 				</select>
 			</label>

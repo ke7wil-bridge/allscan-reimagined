@@ -26,6 +26,18 @@ function check(bool $condition, string $message): void {
 	if(!$condition) throw new RuntimeException($message);
 }
 
+// Same-ASR rollback must retain the helper's distinct stock target, not ordinary duplicates.
+$rollbackRows = [
+    ['id'=>'20261214-134833','version'=>'1.0.0-beta.8.9','label'=>'Beta 8.9 — AllScan v1.07','backendVersion'=>'v1.07'],
+    ['id'=>'20261214-134832','version'=>'1.0.0-beta.8.9','label'=>'Duplicate','backendVersion'=>'v1.07'],
+    ['id'=>'20261214-134831','version'=>'1.0.0-beta.8.9','label'=>'No stock change'],
+    ['id'=>'20261214-134830','version'=>'1.0.0-beta.8.9','label'=>'Invalid stock','backendVersion'=>'bad'],
+    ['id'=>'20261214-134829','version'=>'1.0.0-beta.8.8.3','label'=>'Beta 8.8.3'],
+];
+$filtered = asrSettingsFilterRollbackCandidates(['current_version'=>'1.0.0-beta.8.9','backups'=>$rollbackRows], 'v1.0.0 Beta 8.9');
+check(array_column($filtered, 'id') === ['20261214-134833','20261214-134829'], 'Settings hides the same-version stock rollback or allows duplicates.');
+check(str_contains($filtered[0]['label'], 'AllScan v1.07'), 'Settings loses the stock rollback label.');
+
 foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09'] as $compatVersion) {
 	$controllerSource = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
