@@ -14,7 +14,9 @@ RESULT = Path("/run/allscan-reimagined-beacon-runtime-update/status.json")
 RECIPIENT = Path("/etc/allscan-reimagined/beacon-update-alert-recipient")
 MAX_BYTES = 4096
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}")
+UNIT = "allscan-reimagined-beacon-runtime-update.service"
 EVENTS = {
+    "invocation_failed": ("failed", "The Beacon update service failed without a verified outcome for this run. Check the local recovery state before retrying."),
     "updated": ("completed", "The reviewed Beacon binary update completed and runtime recovery was verified."),
     "rolled_back": ("rolled back", "The Beacon candidate failed verification. The previous binary was restored and runtime recovery was verified."),
     "recovered_old": ("recovered", "An interrupted Beacon update was recovered to the previous verified binary."),
@@ -44,7 +46,7 @@ def event(record, now=None):
     if not isinstance(record, dict) or record.get("schema") != 1:
         return None
     status = record.get("status")
-    if status not in EVENTS:
+    if not isinstance(status, str) or status not in EVENTS:
         return None
     try:
         checked=datetime.fromisoformat(str(record["checked_at"]).replace("Z","+00:00"))
@@ -77,9 +79,37 @@ def notify(record, recipient, smtp_factory=smtplib.SMTP, now=None):
     return "accepted"
 
 
+def invocation_record(record, env, now=None):
+    """Never report an earlier successful result as the latest unit outcome."""
+    invocation = env.get("MONITOR_INVOCATION_ID", "")
+    result = env.get("MONITOR_SERVICE_RESULT", "")
+    if (env.get("MONITOR_UNIT") != UNIT
+            or not re.fullmatch(r"[a-f0-9]{32}", invocation)
+            or not result):
+        raise ValueError("missing service invocation evidence")
+    now = datetime.now(timezone.utc) if now is None else now
+    matches = isinstance(record, dict) and record.get("invocation_id") == invocation
+    selected = event(record, now) if matches else None
+    successful_outcomes = ("updated", "rolled_back", "recovered_old")
+    if result != "success":
+        if selected is not None and selected[0] not in successful_outcomes:
+            return record
+        return {"schema": 1, "status": "invocation_failed", "checked_at": now.isoformat()}
+    if not matches:
+        raise ValueError("no matching successful invocation record")
+    if selected is not None and selected[0] not in successful_outcomes:
+        raise ValueError("inconsistent successful invocation result")
+    # A routine no-change or maintenance-blocked result stays quiet.
+    return record
+
+
 def main():
     try:
-        record = json.loads(secure_text(RESULT, owner=0, allowed_modes=(0o600, 0o644)))
+        try:
+            record = json.loads(secure_text(RESULT, owner=0, allowed_modes=(0o600, 0o644)))
+        except (OSError, ValueError):
+            record = None
+        record = invocation_record(record, os.environ)
         recipient = secure_text(RECIPIENT, owner=0, max_bytes=320)
         outcome = notify(record, recipient)
         print("Beacon update notification:", outcome)

@@ -51,6 +51,7 @@ class Tests(unittest.TestCase):
             recipient.write_text("operator@example.org\n");recipient.chmod(0o600)
             with patch.object(n,"RESULT",result),patch.object(n,"RECIPIENT",recipient), \
                  patch.object(n,"secure_text",side_effect=[result.read_text(),recipient.read_text().strip()]), \
+                 patch.object(n,"invocation_record",side_effect=lambda record,env:record), \
                  patch.object(n,"notify",return_value="accepted"):
                 self.assertEqual(n.main(),0)
             self.assertIn('"updated"',n.secure_text(result,owner=os.getuid()))
@@ -60,6 +61,25 @@ class Tests(unittest.TestCase):
             for mode in (0o666,0o640,0o444):
                 result.chmod(mode)
                 with self.assertRaises(ValueError): n.secure_text(result,owner=os.getuid(),allowed_modes=(0o600,0o644))
+
+    def test_invocation_binding(self):
+        now=datetime.now(timezone.utc)
+        invocation="a"*32
+        env={"MONITOR_UNIT":n.UNIT,"MONITOR_INVOCATION_ID":invocation,
+             "MONITOR_SERVICE_RESULT":"success"}
+        record={"schema":1,"status":"updated","checked_at":now.isoformat(),
+                "invocation_id":invocation}
+        self.assertEqual(n.invocation_record(record,env,now),record)
+        old=dict(record,invocation_id="b"*32)
+        with self.assertRaises(ValueError):n.invocation_record(old,env,now)
+        failed=dict(env,MONITOR_SERVICE_RESULT="timeout")
+        for row in (old,record,None):
+            self.assertEqual(n.invocation_record(row,failed,now)["status"],"invocation_failed")
+        refusal=dict(record,status="checksum_failed")
+        self.assertEqual(n.invocation_record(refusal,failed,now),refusal)
+        with self.assertRaises(ValueError):n.invocation_record(refusal,env,now)
+        self.assertIsNone(n.event(dict(record,status=[]),now))
+        with self.assertRaises(ValueError):n.invocation_record(record,{},now)
 
 
 if __name__ == "__main__": unittest.main()

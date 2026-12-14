@@ -113,7 +113,10 @@ class Tests(unittest.TestCase):
             with patch.object(a, "STATE", root), patch.object(a.UPDATER,"read_pending",return_value={"new_sha256":digest}), patch.object(a,"lifecycle_execute",return_value=("recovered_old",None,None)), patch.object(a,"write_result") as result:
                 self.assertEqual(a.main([]),0)
                 result.assert_called_once_with("recovered_old",offer=None,version=None,sha256=digest)
-            row=a.write_result("recovered_old",root/"result.json",sha256=digest)
+            with patch.dict(os.environ,{"INVOCATION_ID":"b"*32}):
+                row=a.write_result("recovered_old",root/"result.json",sha256=digest)
+            self.assertEqual(row["invocation_id"],"b"*32)
+            self.assertEqual(json.loads((root/"result.json").read_text())["invocation_id"],"b"*32)
             self.assertEqual(row["sha256"],digest)
             self.assertNotIn("sha256",a.write_result("recovery_required",root/"result.json",sha256="invalid"))
 

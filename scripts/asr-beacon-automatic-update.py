@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import pwd
+import re
 import stat
 import subprocess
 import sys
@@ -133,6 +134,9 @@ def admission(digest, command=ADMISSION, now=None):
 def write_result(status, path=RESULT, *, offer=None, version=None, sha256=None):
     row = {"schema": 1, "checked_at": datetime.now(timezone.utc).isoformat(),
            "status": status}
+    invocation = os.environ.get("INVOCATION_ID", "")
+    if re.fullmatch(r"[a-f0-9]{32}", invocation):
+        row["invocation_id"] = invocation
     if offer:
         row.update({"arch": offer["arch"], "sha256": offer["sha256"]})
     elif isinstance(sha256,str) and UPDATER.HEX.fullmatch(sha256):
