@@ -67,6 +67,18 @@ for unit in ("allscan-reimagined-beacon-runtime-update.timer",
             ctl.assert_called_once_with(action, "--now", unit, user=False)
             optout.assert_called_once_with(action == "disable")
 
+with tempfile.TemporaryDirectory(prefix="asr-beacon-optout-test-") as directory:
+    parent = Path(directory) / "config"
+    parent.mkdir(mode=0o700)
+    marker = parent / "beacon-automatic-updates.disabled"
+    with patch.object(mod, "BEACON_AUTO_UPDATE_OPTOUT", marker):
+        mod.set_beacon_auto_update_optout(True)
+        assert marker.read_text().startswith("Automatic Beacon")
+        assert marker.stat().st_mode & 0o777 == 0o600
+        assert parent.stat().st_mode & 0o777 == 0o700
+        mod.set_beacon_auto_update_optout(False)
+        assert not marker.exists()
+
 for action, unit, confirm in (
     ('stop', 'apt-daily.timer', 'STOP apt-daily.timer'),
     ('start', 'logrotate.timer', ''),

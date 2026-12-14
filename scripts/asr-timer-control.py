@@ -608,10 +608,27 @@ def atomic_write(path: Path, content: str, *, uid: int, gid: int, verify: bool) 
 def set_beacon_auto_update_optout(disabled: bool) -> None:
     """Persist an unambiguous administrator choice across upgrades."""
     path = BEACON_AUTO_UPDATE_OPTOUT
-    secure_directory(path.parent, 0o755)
+    if path.parent.is_symlink():
+        raise ControlError("Unsafe Beacon automatic-update configuration directory")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    parent = path.parent.stat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022
+            or (os.geteuid() == 0 and parent.st_uid != 0)):
+        raise ControlError("Unsafe Beacon automatic-update configuration directory")
     if disabled:
-        atomic_write(path, "Automatic Beacon binary updates disabled by administrator.\n",
-                     uid=0, gid=0, verify=False)
+        if path.is_symlink():
+            raise ControlError("Unsafe Beacon automatic-update opt-out marker")
+        fd, temporary = tempfile.mkstemp(prefix=".beacon-automatic-updates.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write("Automatic Beacon binary updates disabled by administrator.\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
         return
     if path.is_symlink():
         raise ControlError("Unsafe Beacon automatic-update opt-out marker")
@@ -619,7 +636,7 @@ def set_beacon_auto_update_optout(disabled: bool) -> None:
         info = path.stat()
     except FileNotFoundError:
         return
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
         raise ControlError("Unsafe Beacon automatic-update opt-out marker")
     path.unlink()
 
