@@ -3935,17 +3935,17 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
         <label class="asr-settings-check"><input form="asrBackupInspectForm" type="checkbox" name="backupDisplayConfirmed" value="1"><span>Replace the displayed preferences only. Keep all bridge and access settings.</span></label>
         <p><button form="asrBackupInspectForm" type="submit" name="asrAction" value="restore-display-backup">Restore Display Preferences</button></p>
         <?php elseif(is_array($backupDisplayPlan)): ?>
-        <p role="status">The supported display preferences already match.</p>
+        <p role="status" class="asr-backup-feedback asr-backup-feedback--success">The supported display preferences already match.</p>
         <?php endif; ?>
         <?php else: ?>
         <p class="asr-settings-inline-note">Browser backup operations require the installed backup utility and, over HTTP, its local passphrase-protection key. Use HTTPS or the local utility if unavailable.</p>
         <?php endif; ?>
         <?php if($backupInspectionError !== ''): ?>
-        <p role="alert" class="asr-rollback-status"><?php echo asrSettingsH($backupInspectionError); ?></p>
+        <p role="alert" class="asr-backup-feedback asr-backup-feedback--error"><?php echo asrSettingsH($backupInspectionError); ?></p>
         <?php elseif($backupRestoreSuccess !== ''): ?>
-        <p role="status"><?php echo asrSettingsH($backupRestoreSuccess); ?></p>
+        <p role="status" class="asr-backup-feedback asr-backup-feedback--success"><?php echo asrSettingsH($backupRestoreSuccess); ?></p>
         <?php elseif(is_array($backupInspection)): ?>
-        <div role="status" class="asr-system-version-card">
+        <div role="status" class="asr-system-version-card asr-backup-feedback asr-backup-feedback--success">
             <strong>Encrypted backup validated</strong>
             <span>ASR version: <?php echo asrSettingsH($backupInspection['asrVersion'] ?? ''); ?></span>
             <span>Created: <?php echo asrSettingsH($backupInspection['createdUtc'] ?? ''); ?></span>

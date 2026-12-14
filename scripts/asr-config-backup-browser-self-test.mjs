@@ -58,7 +58,7 @@ try {
   }
 } finally { rmSync(fixture,{recursive:true,force:true}) }
 console.log('ASR PHP backup transport fixture: PASS (8 compatibility versions)')
-const render = (version, enabled, preview) => {
+const render = (version, enabled, preview, feedback) => {
   const source = read('compat/allscan-' + version + '/asr-settings/settings-controller.php')
   const start = source.indexOf('<section class="asr-settings-section" data-settings-section="configuration-backup"')
   const end = source.indexOf('</section>', start) + '</section>'.length
@@ -68,8 +68,8 @@ const render = (version, enabled, preview) => {
   const php = '<?php function asrSettingsH($v) { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, "UTF-8"); }'
     + 'function asrSettingsModernHidden($a,$b) { return ""; }'
     + 'function asrSettingsBackupFavoriteNames() { return ["favorites.ini","favorites[2].ini"]; }'
-    + '$modernSettingsSection="system"; $saveCsrfToken="fixture-only"; $backupInspection=null;'
-    + '$backupInspectionError=""; $backupRestoreSuccess=""; $backupInspectionAvailable=' + (enabled ? 'true' : 'false') + ';'
+    + '$modernSettingsSection="system"; $saveCsrfToken="fixture-only"; $backupInspection=' + (feedback === 'success' ? '["asrVersion"=>"fixture","bridgeCount"=>3]' : 'null') + ';'
+    + '$backupInspectionError=' + (feedback === 'error' ? '"Backup could not be validated."' : '""') + '; $backupRestoreSuccess=""; $backupInspectionAvailable=' + (enabled ? 'true' : 'false') + ';'
     + '$backupRequestIsHttps=false; $backupTransportPublicKey=["modulus"=>"' + modulus + '","exponent"=>"' + transportJwk.e + '"];'
     + '$backupDisplayPlan=' + (preview ? '["changedFields"=>["headerTitle","lowPowerMode"],"confirmation"=>str_repeat("a",64)]' : 'null') + '; ?>'
     + '<form id="asrReimaginedSettingsForm" class="asr-reimagined-settings-form"><input name="ordinary" type="hidden" value="unchanged">'
@@ -88,10 +88,10 @@ try {
   for (const version of versions) {
     for (const viewport of [{width:1440,height:900},{width:390,height:844},{width:844,height:390}]) {
       const page = await browser.newPage({viewport})
-      for (const scenario of [{enabled:true,preview:false},{enabled:true,preview:true},{enabled:false,preview:false}]) {
-        await page.setContent(render(version, scenario.enabled, scenario.preview))
+      for (const scenario of [{enabled:true,preview:false},{enabled:true,preview:true},{enabled:false,preview:false},{enabled:true,preview:false,feedback:"error"},{enabled:true,preview:false,feedback:"success"}]) {
+        await page.setContent(render(version, scenario.enabled, scenario.preview, scenario.feedback))
         await page.addScriptTag({content:read('public/js/asr-backup-transport.js')})
-        const result = await page.evaluate(({enabled,preview}) => {
+        const result = await page.evaluate(({enabled,preview,feedback}) => {
           const section = document.querySelector('[data-settings-section="configuration-backup"]')
           const ordinary = document.getElementById('asrReimaginedSettingsForm')
           const create = document.getElementById('asrBackupCreateForm')
@@ -111,11 +111,17 @@ try {
             if (preview && inspect.elements.namedItem('backupDisplayConfirmed').checked) errors.push('preconfirmed restore')
             if (create.elements.namedItem('backupCreateCsrf')?.value !== 'fixture-only' || inspect.elements.namedItem('backupInspectCsrf')?.value !== 'fixture-only') errors.push('CSRF form ownership')
           }
+          if (feedback) {
+            const result = section.querySelector('.asr-backup-feedback--' + feedback)
+            const style = result && getComputedStyle(result)
+            const expected = feedback === 'error' ? ['rgb(255, 180, 183)', 'rgb(53, 25, 29)', 'alert'] : ['rgb(167, 243, 193)', 'rgb(20, 45, 35)', 'status']
+            if (!result || style.color !== expected[0] || style.backgroundColor !== expected[1] || result.getAttribute('role') !== expected[2] || parseFloat(style.borderLeftWidth) < 4 || Number(style.fontWeight) < 700) errors.push('backup feedback prominence')
+          }
           if (document.documentElement.scrollWidth > innerWidth + 1) errors.push('horizontal viewport overflow')
           return errors
         }, scenario)
         assert.deepEqual(result, [], version + ' ' + viewport.width + ' ' + JSON.stringify(scenario))
-        if (scenario.enabled && !scenario.preview) {
+        if (scenario.enabled && !scenario.preview && !scenario.feedback) {
           const transport = await page.evaluate(() => {
             const form = document.getElementById('asrBackupCreateForm')
             const first = document.querySelector('[data-backup-secret="backupCreatePassphrase"]')

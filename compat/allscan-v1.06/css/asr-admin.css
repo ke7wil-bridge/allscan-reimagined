@@ -4908,3 +4908,33 @@ body.asr-admin-page-settings-modern .asr-schedule-panel{box-sizing:border-box;mi
 @media(max-width:760px){body.asr-admin-page-settings-modern .asr-schedule-panel{padding:12px}.asr-schedule-panel form.asr-schedule-editor{padding:10px}.asr-schedule-panel th,.asr-schedule-panel td{padding:8px 7px}}
 
 .asr-settings-page-intro h2 .asr-scheduling-title-beta{display:inline-block;margin-left:.35em;color:#ffca72;font-size:1em;font-weight:900;letter-spacing:.05em;vertical-align:baseline}
+
+
+/* Configuration backup results: prominent, readable success and failure. */
+.asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback {
+    box-sizing:border-box;
+    max-width:100%;
+    margin:12px 0 0;
+    padding:12px 16px;
+    border:1px solid currentColor;
+    border-left-width:4px;
+    border-radius:8px;
+    font-size:14px;
+    font-weight:700;
+    line-height:1.5;
+    overflow-wrap:anywhere;
+    text-align:left;
+}
+.asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--error {
+    background:#35191d;
+    color:#ffb4b7;
+}
+.asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success {
+    background:#142d23;
+    color:#a7f3c1;
+}
+.asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success strong,
+.asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success span,
+.asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success small {
+    color:inherit;
+}
