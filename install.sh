@@ -1029,6 +1029,35 @@ for protected in config.json secrets.json station-map-cache.json; do
     : > "$BACKUP_DIR/runtime/protected/$protected.absent"
   fi
 done
+# This transport key is not an archive encryption key. Keep it outside
+# the writable configuration directory, independent of software rollback.
+BACKUP_TRANSPORT_DIR=/etc/allscan-reimagined-backup-transport
+BACKUP_TRANSPORT_KEY="$BACKUP_TRANSPORT_DIR/key.pem"
+command -v openssl >/dev/null 2>&1 || fail "Browser HTTP backup protection requires openssl"
+if [ -e "$BACKUP_TRANSPORT_DIR" ] || [ -L "$BACKUP_TRANSPORT_DIR" ]; then
+  [ -d "$BACKUP_TRANSPORT_DIR" ] && [ ! -L "$BACKUP_TRANSPORT_DIR" ] \
+    && [ "$(stat -c '%u:%a' "$BACKUP_TRANSPORT_DIR")" = "0:750" ] \
+    || fail "Refusing unsafe browser backup transport directory"
+else
+  install -d -o root -g "$WEB_GROUP" -m 750 "$BACKUP_TRANSPORT_DIR"
+fi
+if [ -L "$BACKUP_TRANSPORT_KEY" ] || { [ -e "$BACKUP_TRANSPORT_KEY" ] && [ ! -f "$BACKUP_TRANSPORT_KEY" ]; }; then
+  fail "Refusing unsafe browser backup transport key path"
+fi
+if [ -f "$BACKUP_TRANSPORT_KEY" ]; then
+  [ "$(stat -c '%u:%a:%h' "$BACKUP_TRANSPORT_KEY")" = "0:640:1" ] || fail "Refusing unsafe browser backup transport key metadata"
+else
+  (
+    umask 077
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$BACKUP_TRANSPORT_KEY" >/dev/null 2>&1
+  ) || fail "Could not create the browser backup transport key"
+fi
+chown "root:$WEB_GROUP" "$BACKUP_TRANSPORT_KEY"
+chmod 640 "$BACKUP_TRANSPORT_KEY"
+openssl pkey -in "$BACKUP_TRANSPORT_KEY" -check -noout >/dev/null 2>&1 \
+  || fail "The browser backup transport key is invalid"
+php -r 'exit(extension_loaded("openssl") ? 0 : 1);' \
+  || fail "Browser HTTP backup protection requires the PHP OpenSSL extension"
 if [ -f /etc/allscan/favorites.ini ]; then
   cp -p /etc/allscan/favorites.ini "$BACKUP_DIR/runtime/etc-favorites.ini"
 else

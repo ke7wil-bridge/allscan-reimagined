@@ -29,6 +29,7 @@ pageInit();
 		<a href="#client-management">Clients, Kicks &amp; Bans</a>
 		<a href="#lookup-map">Lookup &amp; Map</a>
 		<a href="#updates">Update Notices</a>
+		<a href="#configuration-backup">Configuration Backup</a>
 		<a href="#rollback">Rollback</a>
 		<a href="#diagnostics">Diagnostics &amp; Help</a>
 	</nav>
@@ -198,6 +199,13 @@ pageInit();
 			<li>If GitHub is offline, rate-limited, or the release is incomplete, ASR quietly keeps the previous valid result instead of displaying an unverified package.</li>
 			<li>For a first installation or terminal recovery, use the published ASR bootstrap command, which selects and verifies the release package and checksum before launching the supported installer. Follow the interactive prompts. For a manual package installation, use the exact release archive and checksum, package lint and self-tests.</li>
 		</ul>
+	</section>
+
+	<section id="configuration-backup" class="asr-instructions-section">
+		<h2>Configuration Backup &amp; Recovery</h2>
+		<p>Open <strong>Settings → System &amp; Recovery</strong>. Choose a unique backup passphrase, keep it separately, and select <strong>Download Encrypted Backup</strong>. Existing <code>.asrb</code> files can be validated or previewed without displaying credentials. An incorrect passphrase is rejected.</p>
+		<p>HTTP installations encrypt the backup passphrase and administrator password confirmation in the browser before submission; the archive remains AES-256-GCM encrypted. This prevents passive network capture of those secrets, but HTTP cannot stop an active attacker from replacing the page or its public key. Prefer HTTPS on shared or untrusted networks and verify the node address before entering passwords.</p>
+		<p>The terminal backup utility remains available for offline use but is not required for browser downloads or validation. Keep archives out of web directories, email, diagnostics, and issue attachments. There is no passphrase recovery.</p>
 	</section>
 
 	<section id="rollback" class="asr-instructions-section">

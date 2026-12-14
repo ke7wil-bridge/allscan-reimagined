@@ -599,6 +599,7 @@ while IFS= read -r compat_file; do
 done <<< "$COMPAT_MANIFEST"
 for compat_version in $COMPAT_VERSIONS; do
   install -m 644 public/js/asr-settings-modern.js "$STAGE/payload/compat/allscan-$compat_version/js/asr-settings-modern.js"
+  install -m 644 public/js/asr-backup-transport.js "$STAGE/payload/compat/allscan-$compat_version/js/asr-backup-transport.js"
 done
 install -m 755 install.sh "$STAGE/install.sh"
 install -m 755 bootstrap.sh "$STAGE/bootstrap.sh"
@@ -611,6 +612,7 @@ install -m 755 scripts/bridge-relays/asr-tgif-standalone-relay.py "$STAGE/payloa
 install -m 755 scripts/asr-updater.py "$STAGE/payload/scripts/asr-updater.py"
 install -m 755 scripts/asr-node-db-link.sh "$STAGE/payload/scripts/asr-node-db-link.sh"
 install -m 644 public/js/asr-settings-modern.js "$STAGE/payload/public/js/asr-settings-modern.js"
+install -m 644 public/js/asr-backup-transport.js "$STAGE/payload/public/js/asr-backup-transport.js"
 install -m 644 personalization/config.seed.json "$STAGE/payload/personalization/config.seed.json"
 install -m 644 docker/Dockerfile.release "$STAGE/container/Dockerfile.layered"
 install -m 755 docker/layered-entrypoint.sh "$STAGE/container/layered-entrypoint.sh"

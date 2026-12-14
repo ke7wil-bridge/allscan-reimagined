@@ -131,6 +131,7 @@ rsync -a "$COMPAT_DIR/" "$ASR_DIR/"
 cp /opt/asr-source/asr-api.php "$ASR_DIR/asr-api.php"
 install -d -o root -g root -m 755 "$ASR_DIR/js"
 install -o root -g root -m 644 /opt/asr-source/public/js/asr-settings-modern.js "$ASR_DIR/js/asr-settings-modern.js"
+install -o root -g root -m 644 /opt/asr-source/public/js/asr-backup-transport.js "$ASR_DIR/js/asr-backup-transport.js"
 
 install -d -o www-data -g www-data -m 775 "$ASR_DIR/asr-user-content"
 if [ ! -f "$ASR_DIR/asr-user-content/header-logo.png" ] \
@@ -278,6 +279,31 @@ EOF
 find /etc/allscan -name 'favorites*.ini.asr-backup-*' -prune -o -exec chown -h www-data:www-data {} +
 chown -R www-data:www-data /etc/allscan-reimagined "$ASR_DIR" "$STOCK_DIR"
 chmod 664 /etc/allscan/favorites.ini /etc/allscan/allscan.db /etc/allscan-reimagined/config.json || true
+# Do not place a root-managed key in the web-owned persistent Settings tree.
+BACKUP_TRANSPORT_DIR=/etc/allscan-reimagined-backup-transport
+BACKUP_TRANSPORT_KEY="$BACKUP_TRANSPORT_DIR/key.pem"
+if [ -e "$BACKUP_TRANSPORT_DIR" ] || [ -L "$BACKUP_TRANSPORT_DIR" ]; then
+  [ -d "$BACKUP_TRANSPORT_DIR" ] && [ ! -L "$BACKUP_TRANSPORT_DIR" ] \
+    && [ "$(stat -c '%u:%a' "$BACKUP_TRANSPORT_DIR")" = "0:750" ] \
+    || { echo "Unsafe browser backup transport directory." >&2; exit 1; }
+else
+  install -d -o root -g www-data -m 750 "$BACKUP_TRANSPORT_DIR"
+fi
+if [ -L "$BACKUP_TRANSPORT_KEY" ] || { [ -e "$BACKUP_TRANSPORT_KEY" ] && [ ! -f "$BACKUP_TRANSPORT_KEY" ]; }; then
+  echo "Unsafe browser backup transport key path." >&2
+  exit 1
+fi
+if [ -f "$BACKUP_TRANSPORT_KEY" ]; then
+  [ "$(stat -c '%u:%a:%h' "$BACKUP_TRANSPORT_KEY")" = "0:640:1" ] \
+    || { echo "Unsafe browser backup transport key metadata." >&2; exit 1; }
+else
+  (umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$BACKUP_TRANSPORT_KEY" >/dev/null 2>&1) \
+    || { echo "Could not create browser backup transport key." >&2; exit 1; }
+fi
+chown root:www-data "$BACKUP_TRANSPORT_KEY"
+chmod 640 "$BACKUP_TRANSPORT_KEY"
+openssl pkey -in "$BACKUP_TRANSPORT_KEY" -check -noout >/dev/null 2>&1 \
+  || { echo "Invalid browser backup transport key." >&2; exit 1; }
 
 # All web entry points use the database maintained by the ASL3 updater. The
 # directory bind mount (not a single-file bind) follows the updater's atomic

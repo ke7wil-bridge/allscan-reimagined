@@ -76,13 +76,13 @@ a single lock across all independent ASR and Favorites writers.
 
 ## Settings integration
 
-System & Recovery provides Configuration Backup & Recovery in all five
-AllScan compatibility versions. An authenticated administrator on verified
-HTTPS can download an encrypted configuration archive, select canonical
-Favorites, validate an existing .asrb archive, preview display restoration,
-and explicitly confirm the three supported display preferences. Browser
-actions require independent forms, same-origin checks and session-bound CSRF
-tokens. They never submit ordinary unsaved Settings values.
+System & Recovery provides Configuration Backup & Recovery in AllScan
+v1.02-v1.09. An authenticated administrator on HTTP or HTTPS can download an
+encrypted configuration archive, select canonical Favorites, validate an
+existing .asrb archive, preview display restoration, and explicitly confirm
+the three supported display preferences. Browser actions require independent
+forms, same-origin checks and session-bound CSRF tokens. They never submit
+ordinary unsaved Settings values.
 
 Backup creation uses the installed release version and fixed configuration
 paths. The unprivileged helper returns only encrypted archive bytes; no
@@ -92,8 +92,30 @@ never command arguments, URLs, or validation output. Normal PHP upload
 temporary-file handling applies; review server request logging before use.
 Both browser download and inspection are limited to 8 MB, subject to PHP
 upload limits. A shared lock and command timeout bound concurrent operations.
-Missing dependencies or unverified HTTPS fail closed. Native installation and
-both container build paths include the distribution crypto package.
+
+On HTTP, passphrases and the required administrator password confirmation are
+combined in one randomized browser-side RSA-2048 OAEP (SHA-1/MGF1) transaction.
+SHA-1 is used only by OAEP for compatibility with the supported PHP OpenSSL
+API, not for signatures or archive integrity; the archive retains AES-GCM
+authentication. Only
+ciphertext is submitted; the root-owned, web-group-readable private key stays
+on the node. Chunk transaction IDs prevent captured administrator-password
+blocks from being combined with an attacker-selected archive passphrase. The
+archive itself remains AES-256-GCM encrypted and sensitive configuration is
+never returned as plaintext. Incorrect passwords, malformed ciphertext,
+missing keys and missing dependencies fail closed. HTTPS remains compatible;
+it provides authenticated transport and may use the same envelope.
+
+This HTTP mechanism protects against passive capture of backup and account
+passwords. It cannot authenticate JavaScript or the public key delivered over
+HTTP, so an active network attacker can replace the page, steal entered
+secrets or alter requests. Use HTTPS on shared or untrusted networks, verify
+the node address, and do not ignore browser/network warnings. The terminal
+utility remains an offline alternative, not a prerequisite. Native installation keeps its local RSA transport key in a separate root-owned
+directory across updates and rollback. Container replacement may generate a
+new transport key; reload Settings before submitting a protected request.
+Neither transport key is needed to decrypt existing archives. Both container
+build paths include the distribution archive-crypto package.
 
 Display restore requires reselecting the encrypted archive and entering its
 passphrase again after preview. A fresh preview digest, explicit confirmation,

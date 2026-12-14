@@ -1477,6 +1477,113 @@ function asrSettingsBackupInspectorPath() {
     return '';
 }
 
+function asrSettingsBackupTransportKeyPath() {
+    // Keep the transport identity outside the web-writable Settings directory.
+    $directory = '/etc/allscan-reimagined-backup-transport';
+    $parent = @lstat($directory);
+    if(!is_array($parent) || ($parent['mode'] & 0170000) !== 0040000 || $parent['uid'] !== 0
+        || ($parent['mode'] & 0027) !== 0) return '';
+    $path = $directory . '/key.pem';
+    $info = @lstat($path);
+    if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000 || $info['uid'] !== 0
+        || $info['nlink'] !== 1 || ($info['mode'] & 0027) !== 0 || $info['size'] < 1600 || $info['size'] > 8192
+        || !is_readable($path)) return '';
+    return $path;
+}
+
+function asrSettingsBackupTransportPublicKey() {
+    $path = asrSettingsBackupTransportKeyPath();
+    if($path === '' || !function_exists('openssl_pkey_get_private')) return null;
+    $private = @openssl_pkey_get_private('file://' . $path);
+    if($private === false) return null;
+    $details = @openssl_pkey_get_details($private);
+    if(!is_array($details) || ($details['bits'] ?? 0) < 2048 || !is_array($details['rsa'] ?? null)
+        || !is_string($details['rsa']['n'] ?? null) || !is_string($details['rsa']['e'] ?? null)) return null;
+    $encode = static fn($bytes) => rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+    return ['modulus'=>$encode($details['rsa']['n']), 'exponent'=>$encode($details['rsa']['e'])];
+}
+
+// HTTP forms submit only RSA ciphertext. This prevents passive disclosure of
+// passphrases, but unauthenticated HTTP cannot resist active page/key replacement.
+function asrSettingsBackupDecryptEnvelope($encoded, &$error) {
+    $error = '';
+    if(!is_string($encoded) || strlen($encoded) < 300 || strlen($encoded) > 16384
+        || !preg_match('/^[A-Za-z0-9_\-.,]+$/D', $encoded)) {
+        $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+        return null;
+    }
+    $blocks = explode('.', $encoded);
+    if(count($blocks) < 1 || count($blocks) > 26) {
+        $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+        return null;
+    }
+    $path = asrSettingsBackupTransportKeyPath();
+    $private = $path !== '' && function_exists('openssl_private_decrypt')
+        ? @openssl_pkey_get_private('file://' . $path) : false;
+    if($private === false) {
+        $error = 'Browser passphrase protection is unavailable. Use HTTPS or the local backup utility.';
+        return null;
+    }
+    $payload = '';
+    $transaction = null;
+    $total = count($blocks);
+    foreach($blocks as $index=>$block) {
+        $raw = base64_decode(strtr($block, '-_', '+/'), true);
+        $plain = '';
+        if(!is_string($raw) || !@openssl_private_decrypt($raw, $plain, $private, OPENSSL_PKCS1_OAEP_PADDING)) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+        if(!preg_match('/^ASR1\|([A-Za-z0-9_-]{22})\|([0-9]{1,2})\|([0-9]{1,2})\|/D', $plain, $match)
+            || (int)$match[2] !== $index + 1 || (int)$match[3] !== $total
+            || ($transaction !== null && !hash_equals($transaction, $match[1]))) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+        $transaction = $match[1];
+        $payload .= substr($plain, strlen($match[0]));
+        if(strlen($payload) > 4096) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+    }
+    $secrets = json_decode($payload, true);
+    return is_array($secrets) ? $secrets : null;
+}
+
+function asrSettingsBackupPostedSecrets($plain, $envelope, $https, $action, $user, &$error) {
+    $secrets = is_string($envelope) && $envelope !== ''
+        ? asrSettingsBackupDecryptEnvelope($envelope, $error) : ($https ? $plain : null);
+    if(!is_array($secrets) || !hash_equals($action, (string)($secrets['asrAction'] ?? ''))) {
+        if($error === '') $error = 'HTTP backup requests require browser passphrase protection. Reload Settings and try again.';
+        return null;
+    }
+    $required = $action === 'create-encrypted-backup'
+        ? ['asrAction','backupCreatePassphrase','backupCreateRepeat']
+        : ['asrAction','backupInspectPassphrase'];
+    $allowed = array_merge($required, ['adminPassword']);
+    foreach($required as $name) {
+        if(!array_key_exists($name, $secrets) || !is_string($secrets[$name])) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+    }
+    foreach($secrets as $name=>$value) {
+        if(!in_array($name, $allowed, true)
+            || !is_string($value) || strlen($value) > 1024) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+    }
+    if(!$https && (!isset($secrets['adminPassword']) || !isset($user->hash)
+        || !password_verify($secrets['adminPassword'], (string)$user->hash))) {
+        $error = 'Administrator password confirmation failed.';
+        return null;
+    }
+    unset($secrets['adminPassword']);
+    return $secrets;
+}
+
 function asrSettingsInspectBackupUpload($upload, $password, &$error, $displayPreview = false) {
     $error = '';
     if(!is_array($upload) || ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
@@ -3067,21 +3174,31 @@ $backupInspection = null;
 $backupInspectionError = '';
 $backupDisplayPlan = null;
 $backupRestoreSuccess = '';
-$backupInspectionAvailable = asrSettingsRequestScheme($_SERVER) === 'https'
-    && asrSettingsBackupInspectorPath() !== '' && function_exists('proc_open');
+$backupRequestIsHttps = asrSettingsRequestScheme($_SERVER) === 'https';
+$backupTransportPublicKey = asrSettingsBackupTransportPublicKey();
+$backupInspectionAvailable = asrSettingsBackupInspectorPath() !== '' && function_exists('proc_open')
+    && ($backupRequestIsHttps || is_array($backupTransportPublicKey));
 
 if($asrAction === 'create-encrypted-backup') {
     header('Cache-Control: no-store');
     $token = is_string($_POST['backupCreateCsrf'] ?? null) ? $_POST['backupCreateCsrf'] : '';
-    $password = $_POST['backupCreatePassphrase'] ?? null;
-    $confirmation = $_POST['backupCreateRepeat'] ?? null;
-    unset($_POST['backupCreatePassphrase'], $_POST['backupCreateRepeat']);
+    $plainSecrets = ['asrAction'=>(string)$asrAction,
+        'backupCreatePassphrase'=>$_POST['backupCreatePassphrase'] ?? null,
+        'backupCreateRepeat'=>$_POST['backupCreateRepeat'] ?? null];
+    $secretEnvelope = $_POST['backupSecretEnvelope'] ?? null;
+    unset($_POST['backupCreatePassphrase'], $_POST['backupCreateRepeat'],
+        $_POST['backupSecretEnvelope'], $_POST['adminPassword']);
     if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$backupInspectionAvailable
         || !asrSettingsRollbackPostIsSameOrigin(true) || $saveCsrfToken === ''
         || !hash_equals($saveCsrfToken, $token)) {
-        $backupInspectionError = 'Backup creation requires a verified HTTPS administrator request. Reload Settings and try again.';
+        $backupInspectionError = 'Backup creation requires an authorized same-origin administrator request. Reload Settings and try again.';
     } else {
-        $download = asrSettingsBackupDownload($password, $confirmation, $_POST['backupFavorites'] ?? [], $backupInspectionError);
+        $secrets = asrSettingsBackupPostedSecrets($plainSecrets, $secretEnvelope,
+            $backupRequestIsHttps, (string)$asrAction, $user, $backupInspectionError);
+        $password = $secrets['backupCreatePassphrase'] ?? null;
+        $confirmation = $secrets['backupCreateRepeat'] ?? null;
+        $download = is_string($password) && is_string($confirmation)
+            ? asrSettingsBackupDownload($password, $confirmation, $_POST['backupFavorites'] ?? [], $backupInspectionError) : null;
         if(is_string($download)) {
             if(headers_sent()) {
                 $backupInspectionError = 'Download response could not be started. No backup was saved on the server.';
@@ -3096,7 +3213,7 @@ if($asrAction === 'create-encrypted-backup') {
         }
         unset($download);
     }
-    unset($password, $confirmation);
+    unset($plainSecrets, $secretEnvelope, $secrets, $password, $confirmation);
     $settingsSaveRequested = false;
     $ysfImportBridgeId = '';
 }
@@ -3105,16 +3222,21 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'preview-display-backup', '
     // This dedicated action never falls through to ordinary Settings writes.
     header('Cache-Control: no-store');
     $token = is_string($_POST['backupInspectCsrf'] ?? null) ? $_POST['backupInspectCsrf'] : '';
-    $password = $_POST['backupInspectPassphrase'] ?? null;
-    unset($_POST['backupInspectPassphrase']);
+    $plainSecrets = ['asrAction'=>(string)$asrAction,
+        'backupInspectPassphrase'=>$_POST['backupInspectPassphrase'] ?? null];
+    $secretEnvelope = $_POST['backupSecretEnvelope'] ?? null;
+    unset($_POST['backupInspectPassphrase'], $_POST['backupSecretEnvelope'], $_POST['adminPassword']);
     if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$backupInspectionAvailable
         || !asrSettingsRollbackPostIsSameOrigin(true) || $saveCsrfToken === ''
         || !hash_equals($saveCsrfToken, $token)) {
-        $backupInspectionError = 'Backup inspection requires a verified HTTPS administrator request. Reload Settings and try again.';
+        $backupInspectionError = 'Backup inspection requires an authorized same-origin administrator request. Reload Settings and try again.';
     } else {
-        if($asrAction === 'inspect-encrypted-backup') {
+        $secrets = asrSettingsBackupPostedSecrets($plainSecrets, $secretEnvelope,
+            $backupRequestIsHttps, (string)$asrAction, $user, $backupInspectionError);
+        $password = $secrets['backupInspectPassphrase'] ?? null;
+        if($password !== null && $asrAction === 'inspect-encrypted-backup') {
             $backupInspection = asrSettingsInspectBackupUpload($_FILES['backupInspectArchive'] ?? null, $password, $backupInspectionError);
-        } else {
+        } elseif($password !== null) {
             $backupDisplayPlan = asrSettingsInspectBackupUpload($_FILES['backupInspectArchive'] ?? null, $password, $backupInspectionError, true);
             if(is_array($backupDisplayPlan) && $asrAction === 'restore-display-backup') {
                 if(($_POST['backupDisplayConfirmed'] ?? '') !== '1') {
@@ -3128,7 +3250,7 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'preview-display-backup', '
             }
         }
     }
-    unset($password);
+    unset($plainSecrets, $secretEnvelope, $secrets, $password);
     $settingsSaveRequested = false;
     $ysfImportBridgeId = '';
 }
@@ -3790,9 +3912,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
         <p class="asr-settings-help">Encrypted ASR configuration backups are separate from software rollback and full-system backups. Download an encrypted backup or validate an existing archive. Use the local utility for offline recovery. Full live restoration and migration are not yet supported.</p>
         <?php if($backupInspectionAvailable): ?>
         <h3>Create encrypted backup</h3>
-        <p class="asr-settings-inline-note">Choose a strong unique passphrase and keep it separately. Backups may contain credentials. There is no passphrase recovery.</p>
-        <label><span>New backup passphrase</span><input form="asrBackupCreateForm" name="backupCreatePassphrase" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required></label>
-        <label><span>Repeat passphrase</span><input form="asrBackupCreateForm" name="backupCreateRepeat" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required></label>
+        <p class="asr-settings-inline-note">Choose a strong unique passphrase and keep it separately. Backups may contain credentials. There is no passphrase recovery. On HTTP, ASR encrypts passphrases in the browser before submission; use HTTPS on networks where an active attacker could replace this page.</p>
+        <label><span>New backup passphrase</span><input form="asrBackupCreateForm" data-backup-secret="backupCreatePassphrase" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required></label>
+        <label><span>Repeat passphrase</span><input form="asrBackupCreateForm" data-backup-secret="backupCreateRepeat" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required></label>
+        <?php if(!$backupRequestIsHttps): ?><label><span>Administrator account password</span><input form="asrBackupCreateForm" data-backup-secret="adminPassword" type="password" autocomplete="current-password" minlength="6" maxlength="16" required><small>Required over HTTP because the login cookie alone is not transport-protected.</small></label><?php endif; ?>
         <?php foreach(asrSettingsBackupFavoriteNames() as $name): ?>
         <label class="asr-settings-check"><input form="asrBackupCreateForm" type="checkbox" name="backupFavorites[]" value="<?php echo asrSettingsH($name); ?>" checked><span><?php echo asrSettingsH($name); ?></span></label>
         <?php endforeach; ?>
@@ -3800,7 +3923,9 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
         <h3>Validate existing backup</h3>
 
         <label><span>Encrypted backup (.asrb)</span><input form="asrBackupInspectForm" name="backupInspectArchive" type="file" accept=".asrb" required></label>
-        <label><span>Backup passphrase</span><input form="asrBackupInspectForm" name="backupInspectPassphrase" type="password" autocomplete="off" maxlength="1024" required></label>
+        <label><span>Backup passphrase</span><input form="asrBackupInspectForm" data-backup-secret="backupInspectPassphrase" type="password" autocomplete="off" maxlength="1024" required></label>
+        <?php if(!$backupRequestIsHttps): ?><label><span>Administrator account password</span><input form="asrBackupInspectForm" data-backup-secret="adminPassword" type="password" autocomplete="current-password" minlength="6" maxlength="16" required></label><?php endif; ?>
+        <p data-backup-transport-status role="status" class="asr-settings-inline-note"></p>
         <p class="asr-settings-inline-note">Maximum archive size: 8 MB, subject to server limits. Inspection verifies the archive without restoring settings or displaying credentials.</p>
         <p><button form="asrBackupInspectForm" type="submit" name="asrAction" value="inspect-encrypted-backup">Validate Encrypted Backup</button>
         <button form="asrBackupInspectForm" type="submit" name="asrAction" value="preview-display-backup">Preview Display Restore</button></p>
@@ -3813,7 +3938,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
         <p role="status">The supported display preferences already match.</p>
         <?php endif; ?>
         <?php else: ?>
-        <p class="asr-settings-inline-note">Browser backup operations require verified HTTPS and an installed backup utility. Use the local utility if unavailable.</p>
+        <p class="asr-settings-inline-note">Browser backup operations require the installed backup utility and, over HTTP, its local passphrase-protection key. Use HTTPS or the local utility if unavailable.</p>
         <?php endif; ?>
         <?php if($backupInspectionError !== ''): ?>
         <p role="alert" class="asr-rollback-status"><?php echo asrSettingsH($backupInspectionError); ?></p>
@@ -3885,11 +4010,11 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 <?php endif; ?>
 
 
-<form id="asrBackupCreateForm" method="post" action="">
+<form id="asrBackupCreateForm" method="post" action=""<?php if(is_array($backupTransportPublicKey)): ?> data-backup-transport-modulus="<?php echo asrSettingsH($backupTransportPublicKey['modulus']); ?>" data-backup-transport-exponent="<?php echo asrSettingsH($backupTransportPublicKey['exponent']); ?>"<?php endif; ?>>
     <input type="hidden" name="asrAction" value="create-encrypted-backup">
     <input type="hidden" name="backupCreateCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
 </form>
-<form id="asrBackupInspectForm" method="post" action="" enctype="multipart/form-data">
+<form id="asrBackupInspectForm" method="post" action="" enctype="multipart/form-data"<?php if(is_array($backupTransportPublicKey)): ?> data-backup-transport-modulus="<?php echo asrSettingsH($backupTransportPublicKey['modulus']); ?>" data-backup-transport-exponent="<?php echo asrSettingsH($backupTransportPublicKey['exponent']); ?>"<?php endif; ?>>
     <?php if(is_array($backupDisplayPlan)): ?><input type="hidden" name="backupDisplayDigest" value="<?php echo asrSettingsH($backupDisplayPlan['confirmation'] ?? ''); ?>"><?php endif; ?>
     <input type="hidden" name="backupInspectCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
 </form>
@@ -5279,6 +5404,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 </script>
 <?php if($modernSettings): ?>
 <script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
+<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-backup-transport.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-http-passphrase'); ?>"></script>
 <?php endif; ?>
 <?php
 asExit();

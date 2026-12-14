@@ -49,16 +49,20 @@ with TemporaryDirectory() as tmp:
     root_dir = Path(module.__file__).resolve().parents[1]
     for settings in sorted(root_dir.glob("compat/allscan-*/asr-settings/settings-controller.php")):
         text = settings.read_text()
-        assert "if(!adminUser())" in text and "asrSettingsRequestScheme($_SERVER) === 'https'" in text
+        assert "if(!adminUser())" in text and "$backupRequestIsHttps = asrSettingsRequestScheme($_SERVER) === 'https';" in text
         assert text.index("if(!adminUser())") < text.index("$backupInspection = null;")
         assert "is_uploaded_file($upload['tmp_name'])" in text
         assert "hash_equals($saveCsrfToken, $token)" in text
-        assert "unset($_POST['backupInspectPassphrase']);" in text
+        assert "unset($_POST['backupInspectPassphrase'], $_POST['backupSecretEnvelope'], $_POST['adminPassword']);" in text
         assert "form=\"asrBackupInspectForm\"" in text
         assert "if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 'preview-display-backup', 'restore-display-backup'], true)) {\n    // Dedicated backup operation result is rendered below." in text
-        assert 'name="backupCreatePassphrase" type="password"' in text
+        assert 'data-backup-secret="backupCreatePassphrase" type="password"' in text
         assert "hash_equals($password, $confirmation)" in text
         assert "'--export-download'" in text
+        assert "asrSettingsBackupDecryptEnvelope" in text
+        assert "OPENSSL_PKCS1_OAEP_PADDING" in text
+        assert "password_verify($secrets['adminPassword'], (string)$user->hash)" in text
+        assert "HTTP backup requests require browser passphrase protection" in text
     downloaded = root / "browser-download.asrb"
     downloaded.write_bytes(module.browser_backup(source, root, "1.0.0-beta.8.4", (), password))
     assert module.inspect_backup(downloaded, password)["encrypted"]

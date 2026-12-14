@@ -1,13 +1,63 @@
 // Render the actual Settings backup section from every compatibility version.
 // This is a browser markup/behavior fixture, not installed-server auth acceptance.
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { constants, generateKeyPairSync, privateDecrypt, publicEncrypt, randomBytes } from 'node:crypto'
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 
-const versions = ['v1.02','v1.03','v1.04','v1.05','v1.06']
+const versions = ['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09']
 const root = new URL('../', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
+const transportKeys = generateKeyPairSync('rsa', {modulusLength:2048})
+const transportJwk = transportKeys.publicKey.export({format:'jwk'})
+const modulus = transportJwk.n
+
+// Exercise the real PHP envelope decoder and password/action checks using
+// an ephemeral synthetic key; the installed key metadata is checked separately.
+const fixture = mkdtempSync(join(tmpdir(), 'asr-backup-transport-'))
+try {
+  const keyPath = join(fixture, 'key.pem')
+  writeFileSync(keyPath, transportKeys.privateKey.export({type:'pkcs8',format:'pem'}), {mode:0o600})
+  const wrap = bundle => {
+    const raw = Buffer.from(JSON.stringify(bundle))
+    const transaction = randomBytes(16).toString('base64url')
+    const count = Math.ceil(raw.length / 160)
+    return Array.from({length:count}, (_, i) => publicEncrypt({
+      key:transportKeys.publicKey, padding:constants.RSA_PKCS1_OAEP_PADDING, oaepHash:'sha1'
+    }, Buffer.concat([Buffer.from('ASR1|' + transaction + '|' + (i + 1) + '|' + count + '|'), raw.subarray(i * 160,(i + 1) * 160)])).toString('base64url')).join('.')
+  }
+  const valid = {asrAction:'create-encrypted-backup',backupCreatePassphrase:'synthetic fixture passphrase',backupCreateRepeat:'synthetic fixture passphrase',adminPassword:'Fixture-123'}
+  const wrong = {...valid,adminPassword:'Incorrect-123'}
+  const inspect = {asrAction:'inspect-encrypted-backup',backupInspectPassphrase:valid.backupCreatePassphrase,adminPassword:valid.adminPassword}
+  const tests = [
+    ['valid', wrap(valid), false, valid.asrAction, {}, true],
+    ['wrong admin', wrap(wrong), false, valid.asrAction, {}, false],
+    ['wrong action', wrap(valid), false, inspect.asrAction, {}, false],
+    ['inspect', wrap(inspect), false, inspect.asrAction, {}, true],
+    ['tampered', wrap(valid).slice(0,-12), false, valid.asrAction, {}, false],
+    ['plain HTTP', '', false, valid.asrAction, valid, false],
+    ['plain HTTPS', '', true, valid.asrAction, valid, true],
+    ['wrapped HTTPS', wrap(valid), true, valid.asrAction, {}, true],
+    ['large UTF-8 request', wrap({...valid,backupCreatePassphrase:'x'.repeat(1024),backupCreateRepeat:'x'.repeat(1024)}), false, valid.asrAction, {}, true],
+  ]
+  for (const version of versions) {
+    const source = read('compat/allscan-' + version + '/asr-settings/settings-controller.php')
+    const start = source.indexOf('function asrSettingsBackupDecryptEnvelope(')
+    const end = source.indexOf('function asrSettingsInspectBackupUpload(', start)
+    assert.ok(start >= 0 && end > start)
+    const php = '<?php function asrSettingsBackupTransportKeyPath() { return ' + JSON.stringify(keyPath) + '; }\n'
+      + source.slice(start,end)
+      + '$tests=json_decode(stream_get_contents(STDIN),true); $user=(object)["hash"=>password_hash("Fixture-123", PASSWORD_BCRYPT)]; $out=[];'
+      + 'foreach($tests as $test){[$label,$envelope,$https,$action,$plain,$expected]=$test;$error="";$result=asrSettingsBackupPostedSecrets($plain,$envelope,$https,$action,$user,$error);$out[]=[$label,is_array($result),is_array($result)&&isset($result["adminPassword"])];} echo json_encode($out);'
+    const decoded = spawnSync('php', ['-r',php.slice(6)], {input:JSON.stringify(tests),encoding:'utf8'})
+    assert.equal(decoded.status,0,decoded.stderr)
+    assert.deepEqual(JSON.parse(decoded.stdout),tests.map(t=>[t[0],t[5],false]),version)
+  }
+} finally { rmSync(fixture,{recursive:true,force:true}) }
+console.log('ASR PHP backup transport fixture: PASS (8 compatibility versions)')
 const render = (version, enabled, preview) => {
   const source = read('compat/allscan-' + version + '/asr-settings/settings-controller.php')
   const start = source.indexOf('<section class="asr-settings-section" data-settings-section="configuration-backup"')
@@ -20,6 +70,7 @@ const render = (version, enabled, preview) => {
     + 'function asrSettingsBackupFavoriteNames() { return ["favorites.ini","favorites[2].ini"]; }'
     + '$modernSettingsSection="system"; $saveCsrfToken="fixture-only"; $backupInspection=null;'
     + '$backupInspectionError=""; $backupRestoreSuccess=""; $backupInspectionAvailable=' + (enabled ? 'true' : 'false') + ';'
+    + '$backupRequestIsHttps=false; $backupTransportPublicKey=["modulus"=>"' + modulus + '","exponent"=>"' + transportJwk.e + '"];'
     + '$backupDisplayPlan=' + (preview ? '["changedFields"=>["headerTitle","lowPowerMode"],"confirmation"=>str_repeat("a",64)]' : 'null') + '; ?>'
     + '<form id="asrReimaginedSettingsForm" class="asr-reimagined-settings-form"><input name="ordinary" type="hidden" value="unchanged">'
     + source.slice(start,end) + '</form>' + source.slice(formStart,formEnd)
@@ -39,6 +90,7 @@ try {
       const page = await browser.newPage({viewport})
       for (const scenario of [{enabled:true,preview:false},{enabled:true,preview:true},{enabled:false,preview:false}]) {
         await page.setContent(render(version, scenario.enabled, scenario.preview))
+        await page.addScriptTag({content:read('public/js/asr-backup-transport.js')})
         const result = await page.evaluate(({enabled,preview}) => {
           const section = document.querySelector('[data-settings-section="configuration-backup"]')
           const ordinary = document.getElementById('asrReimaginedSettingsForm')
@@ -49,11 +101,11 @@ try {
           const errors = []
           if (!section || !create || !inspect) errors.push('missing section or forms')
           if ([...ordinary.elements].some(e => e.name && e.name.startsWith('backup'))) errors.push('ordinary Settings includes backup input')
-          if (passwords.length !== (enabled ? 3 : 0)) errors.push('password visibility')
+          if (passwords.length !== (enabled ? 5 : 0)) errors.push('password visibility')
           if (passwords.some(e => e.hasAttribute('value') || e.value)) errors.push('prefilled password')
           if (buttons.length !== (enabled ? (preview ? 4 : 3) : 0)) errors.push('action visibility')
           if (enabled) {
-            if (create.elements.namedItem('backupCreatePassphrase')?.form !== create) errors.push('create form ownership')
+            if (section.querySelector('[data-backup-secret="backupCreatePassphrase"]')?.form !== create) errors.push('create form ownership')
             if (inspect.elements.namedItem('backupInspectArchive')?.form !== inspect || inspect.enctype !== 'multipart/form-data') errors.push('upload form ownership')
             if (inspect.elements.namedItem('backupDisplayDigest')?.value !== (preview ? 'a'.repeat(64) : undefined)) errors.push('preview confirmation')
             if (preview && inspect.elements.namedItem('backupDisplayConfirmed').checked) errors.push('preconfirmed restore')
@@ -63,6 +115,39 @@ try {
           return errors
         }, scenario)
         assert.deepEqual(result, [], version + ' ' + viewport.width + ' ' + JSON.stringify(scenario))
+        if (scenario.enabled && !scenario.preview) {
+          const transport = await page.evaluate(() => {
+            const form = document.getElementById('asrBackupCreateForm')
+            const first = document.querySelector('[data-backup-secret="backupCreatePassphrase"]')
+            const second = document.querySelector('[data-backup-secret="backupCreateRepeat"]')
+            first.value = second.value = 'synthetic browser passphrase'
+            document.querySelector('[form="asrBackupCreateForm"][data-backup-secret="adminPassword"]').value = 'Test-1'
+            form.addEventListener('submit', event => event.preventDefault())
+            form.requestSubmit()
+            const envelopes = [...form.querySelectorAll('[data-backup-transport="1"]')]
+            return {names:[first.name, second.name], values:[first.value, second.value],
+              fields:envelopes.map(input => input.name), ciphertext:envelopes.map(input => input.value)}
+          })
+          assert.deepEqual(transport.names, ['', ''])
+          assert.deepEqual(transport.values, ['', ''])
+          assert.deepEqual(transport.fields, ['backupSecretEnvelope'])
+          assert.equal(transport.ciphertext.length, 1)
+          assert.ok(transport.ciphertext.every(value => value.length > 300 && !value.includes('synthetic')))
+          let transaction = null
+          const payload = transport.ciphertext[0].split('.').map((block, index, blocks) => {
+            const plain = privateDecrypt({key:transportKeys.privateKey, padding:constants.RSA_PKCS1_OAEP_PADDING, oaepHash:'sha1'}, Buffer.from(block, 'base64url')).toString()
+            const match = plain.match(/^ASR1\|([A-Za-z0-9_-]{22})\|(\d+)\|(\d+)\|/)
+            assert.ok(match)
+            assert.equal(Number(match[2]), index + 1)
+            assert.equal(Number(match[3]), blocks.length)
+            transaction ??= match[1]
+            assert.equal(match[1], transaction)
+            return plain.slice(match[0].length)
+          }).join('')
+          assert.deepEqual(JSON.parse(payload), {asrAction:'create-encrypted-backup',
+            backupCreatePassphrase:'synthetic browser passphrase',
+            backupCreateRepeat:'synthetic browser passphrase', adminPassword:'Test-1'})
+        }
         cases++
       }
       await page.close()
