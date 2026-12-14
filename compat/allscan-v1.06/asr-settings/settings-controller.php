@@ -2429,8 +2429,8 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
                     $beaconAutomaticStatus = $beaconAutomaticLabels[$beaconAutomaticCode] . '.';
             ?>
             <p class="asr-bridge-section-note" data-beacon-scheduled-update-status><strong>Scheduled update check:</strong> <?php echo asrSettingsH($beaconUpdateStatus); ?> This check never installs updates.</p>
-            <p class="asr-bridge-section-note" data-beacon-automatic-update-status><strong>Guarded automatic update:</strong> <?php echo asrSettingsH($beaconAutomaticStatus); ?> Exact release review and fresh maintenance admission are always required.</p>
-            <a class="asr-action-button" data-beacon-automatic-update-control href="?section=scheduling&amp;scope=system&amp;timer=allscan-reimagined-beacon-runtime-update.timer">Manage guarded Beacon update schedule</a>
+            <p class="asr-bridge-section-note" data-beacon-automatic-update-status><strong>Guarded automatic update:</strong> <?php echo asrSettingsH($beaconAutomaticStatus); ?> Automatic evaluation defaults to enabled on new installations; disable the timer in Scheduling to opt out immediately. Exact release review and fresh maintenance admission are always required.</p>
+            <a class="asr-action-button" data-beacon-automatic-update-control href="?section=scheduling&amp;scope=system&amp;timer=<?php echo is_file('/etc/systemd/system/netoholics-beacon-runtime-update.timer') ? 'netoholics-beacon-runtime-update.timer' : 'allscan-reimagined-beacon-runtime-update.timer'; ?>">Manage guarded Beacon update schedule</a>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="check">Check Beacon Status</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>

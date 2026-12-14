@@ -14,9 +14,10 @@ installer. Do not read or copy enrollment configuration. Releases requiring
 additional actions must not use the binary-only path.
 
 ASR packages the check units and installs them on reapply when Beacon is
-present and the Netoholics pilot is not active or enabled. The timer is
-disabled by default; opt in using the ASR Admin timer manager or
-`systemctl enable --now allscan-reimagined-beacon-update-check.timer`.
+present and Netoholics does not own the schedule. New ASR-owned timers
+are enabled by default. Existing timer settings, including disabled and
+masked timers, are preserved during reapply. Use the Admin timer manager
+to disable and stop a timer, or enable and start it again.
 The default schedule is 03:35 local time. On MasterHub
 use an explicit America/Phoenix override, within its 03:00–03:45 slot.
 Do not enable a persistent catch-up timer for a future disruptive update.
@@ -35,7 +36,7 @@ Netoholics pilot (#197): use the Netoholics-owned unit names, dedicated
 helper and explicit Arizona calendar. Do not run both the Netoholics
 pilot and ASR unit on one host.
 
-The release also installs a second, disabled-by-default guarded update timer.
+The release also installs a second, default-enabled (on new installations) guarded update timer.
 ASR Settings → Scheduling exposes its audited enable/disable controls as
 allscan-reimagined-beacon-runtime-update.timer. Enabling the timer is not an
 approval to install a release: every run still requires all gates below.
@@ -70,8 +71,9 @@ continuous quiet, complete scheduled-net clearance, backup clearance and no
 other maintenance. Missing, stale, partial or negative evidence fails closed.
 Sites integrate that helper with their trusted maintenance controller; ASR
 does not infer quiet from sampled inactivity. Netoholics additionally needs a
-Beacon-specific coordinator reservation; the current controller cannot issue
-one. Keep automatic installation disabled until that capability is qualified.
+Beacon-specific coordinator reservation; PR #199 supplies the reservation and receipt controller. Automatic evaluation
+without a complete qualified admission provider cannot install an update.
+A site with no verified admission provider remains discovery/review-only.
 
 The current systemd checker stays read-only; site notification remains
 enabled. A pending marker is recovered only through the same fresh guard. The

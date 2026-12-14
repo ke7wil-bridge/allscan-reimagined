@@ -760,7 +760,16 @@ def action(args: argparse.Namespace) -> dict[str, Any]:
             raise ControlError("Associated service is protected")
         systemctl("start", service, user=user)
         return {"unit": unit, "action": args.action, "service": service}
-    systemctl(args.action, unit, user=user)
+    # Disabling Beacon updates must stop future timer firings immediately;
+    # stopping the timer does not interrupt an already admitted transaction.
+    beacon_timers = {"allscan-reimagined-beacon-update-check.timer",
+                     "allscan-reimagined-beacon-runtime-update.timer",
+                     "netoholics-beacon-update-check.timer",
+                     "netoholics-beacon-runtime-update.timer"}
+    if not user and unit in beacon_timers and args.action in ("enable", "disable"):
+        systemctl(args.action, "--now", unit, user=False)
+    else:
+        systemctl(args.action, unit, user=user)
     return {"unit": unit, "action": args.action}
 
 

@@ -57,6 +57,14 @@ with patch.object(mod, 'inspect_timer', return_value=safe_details), patch.object
     assert result['action'] == 'restart'
     assert any(call.args[:2] == ('restart', 'logrotate.timer') for call in ctl.call_args_list)
 
+for unit in ("allscan-reimagined-beacon-runtime-update.timer",
+             "netoholics-beacon-runtime-update.timer"):
+    for action in ("enable", "disable"):
+        with patch.object(mod, "inspect_timer", return_value=safe_details), patch.object(mod, "systemctl") as ctl:
+            mod.action(argparse.Namespace(action=action, unit=unit, scope="system",
+                                          confirm=action.upper()+" "+unit))
+            ctl.assert_called_once_with(action, "--now", unit, user=False)
+
 for action, unit, confirm in (
     ('stop', 'apt-daily.timer', 'STOP apt-daily.timer'),
     ('start', 'logrotate.timer', ''),

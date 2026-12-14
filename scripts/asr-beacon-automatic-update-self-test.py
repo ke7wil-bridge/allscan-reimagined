@@ -3,6 +3,8 @@ import fcntl
 import importlib.util
 import json
 import stat
+import subprocess
+import os
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -103,6 +105,66 @@ class Tests(unittest.TestCase):
                 result=a.execute({}, {}, binary, state, Runtime(binary), lambda:False)
                 self.assertEqual(result[0],"recovered_old")
                 recovery.assert_called_once()
+
+    def test_recovery_receipt_digest(self):
+        digest="a"*64
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            with patch.object(a, "STATE", root), patch.object(a.UPDATER,"read_pending",return_value={"new_sha256":digest}), patch.object(a,"lifecycle_execute",return_value=("recovered_old",None,None)), patch.object(a,"write_result") as result:
+                self.assertEqual(a.main([]),0)
+                result.assert_called_once_with("recovered_old",offer=None,version=None,sha256=digest)
+            row=a.write_result("recovered_old",root/"result.json",sha256=digest)
+            self.assertEqual(row["sha256"],digest)
+            self.assertNotIn("sha256",a.write_result("recovery_required",root/"result.json",sha256="invalid"))
+
+    def test_default_timer_policy(self):
+        # Exercise the actual reapply block with a disposable filesystem and
+        # fake systemd. Never create host units or call real systemctl.
+        source=(Path(__file__).resolve().parent/"asr-reapply.sh").read_text()
+        block=source[source.index("# Beacon daily discovery and guarded update"):source.index("cat > /etc/systemd/system/allscan-reimagined-rollback@.service")]
+        for scenario in ("fresh","existing-disabled","masked","neto-disabled","rollback"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); units=root/"units"; units.mkdir()
+                master=root/"master"; (master/"scripts/systemd").mkdir(parents=True)
+                (master/"scripts/asr-beacon-update-check.py").touch()
+                for stem in ("allscan-reimagined-beacon-update-check","allscan-reimagined-beacon-runtime-update"):
+                    for suffix in (".service",".timer"):
+                        (master/"scripts/systemd"/(stem+suffix)).write_text("fixture")
+                    if scenario=="existing-disabled":
+                        (units/(stem+".timer")).touch()
+                    if scenario=="masked":
+                        (units/(stem+".timer")).symlink_to("/dev/null")
+                (master/"scripts/systemd/asr-beacon-update-check.sysusers.conf").touch()
+                binary=root/"beacon-link";binary.touch();binary.chmod(0o755)
+                log=root/"calls"
+                if scenario=="neto-disabled":
+                    (units/"netoholics-beacon-runtime-update.timer").touch()
+                shell=block.replace("/etc/systemd/system",str(units)).replace("/etc/sysusers.d",str(root/"sysusers")).replace("/usr/local/bin/beacon-link",str(binary))
+                preamble="""
+systemctl() {
+  printf '%s\n' "$*" >> "$LOG"
+  if [ "$1" = show ]; then
+    local name="${@: -1}"
+    if [ -L "$UNITS/$name" ]; then echo masked
+    elif [ -e "$UNITS/$name" ]; then echo loaded
+    else echo not-found; return 1
+    fi
+  fi
+}
+install() {
+  if [ "$1" = -d ]; then mkdir -p "${@: -1}"
+  else local source="${@: -2:1}"; cp "$source" "${@: -1}"
+  fi
+}
+systemd-sysusers() { :; }
+"""
+                subprocess.run(["bash","-euc",preamble+shell],check=True,env={**os.environ,"MASTER_DIR":str(master),"ROLLBACK_MODE":"1" if scenario=="rollback" else "0","LOG":str(log),"UNITS":str(units)})
+                enabled=[line for line in log.read_text().splitlines() if line.startswith("enable --now ")]
+                self.assertEqual(len(enabled),2 if scenario=="fresh" else 0)
+                if scenario=="masked":
+                    self.assertTrue(all(p.is_symlink() for p in units.glob("*.timer")))
+                if scenario=="neto-disabled":
+                    self.assertFalse(list(units.glob("allscan-reimagined-*.timer")))
 
     def test_admission_contract(self):
         now=datetime.now(timezone.utc)
