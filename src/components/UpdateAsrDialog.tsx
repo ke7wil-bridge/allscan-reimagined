@@ -17,6 +17,13 @@ const LABELS: Record<string, string> = {
   failed: 'Update needs attention',
 }
 
+// Release entries use a topic followed by an em dash and its explanation.
+// Keep the original text intact and render it as React text, not HTML.
+function ReleaseNoteItem({ item }: { item: string }) {
+  const separator = item.indexOf(' — ')
+  return <li>{separator > 0 ? <><strong className="asr-whats-new-topic">{item.slice(0, separator)}</strong>{item.slice(separator)}</> : item}</li>
+}
+
 type UpdateDialogView = 'update' | 'whats-new'
 
 export default function UpdateAsrDialog({
@@ -100,7 +107,7 @@ export default function UpdateAsrDialog({
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
             <p>{notes.summary}</p>
-            {notes.categories.map((category) => <div key={category.title} className="asr-whats-new-category"><h4>{category.title}</h4><ul>{category.items.map((item, index) => <li key={index}>{item}</li>)}</ul></div>)}
+            {notes.categories.map((category) => <div key={category.title} className="asr-whats-new-category"><h4>{category.title}</h4><ul>{category.items.map((item, index) => <ReleaseNoteItem key={index} item={item} />)}</ul></div>)}
             {notes.upgradeNotes.length > 0 && <div className="asr-whats-new-category asr-whats-new-advisories"><h4>Upgrade Notes</h4><ul>{notes.upgradeNotes.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
             {notes === targetNotes && targetNotes && <details className="asr-whats-new-category asr-whats-new-full-document"><summary>Complete release document (including installation instructions)</summary><pre>{targetNotes.markdown}</pre></details>}
             </> : <><h3>{available?.updateAvailable ? `What’s New in ASR ${available.availableVersion}` : 'What’s New'}</h3><p role="status">{busy ? 'Checking the offered release…' : 'Verified notes for the offered package are unavailable. Check for Update again; installed release notes will not be substituted.'}</p></>}
