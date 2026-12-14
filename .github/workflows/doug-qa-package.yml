@@ -17,15 +17,15 @@ jobs:
 
     steps:
       - name: Check out the QA branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 10
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: pnpm
@@ -43,7 +43,7 @@ jobs:
         run: cd release && sha256sum --check *.tar.gz.sha256
 
       - name: Upload Doug's QA package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: doug-qa-${{ github.sha }}
           path: |
