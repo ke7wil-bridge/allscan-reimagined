@@ -30,7 +30,7 @@ check("urfd.blacklist" not in INSTALLER and "/var/lib/allscan-reimagined/global-
 check("Recent Zello Talkers" in APP and "managedConnectedCards" in APP,
       "Zello Manage Clients presentation missing")
 check("Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user" in APP
-      and "Mute 1m" in APP
+      and "Mute</button>" in APP and "isZello ? 'Mute' : 'Kick'" in APP
       and "The user remains connected to the Zello channel." in APP
       and "const zelloMute = mode.toUpperCase() === 'ZELLO'" in APP
       and "zelloMute\n        ? await kickZelloClient(callsign)" in APP,

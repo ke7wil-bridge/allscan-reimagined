@@ -39,6 +39,7 @@ class Policy:
     def __init__(self, directory: Path, clock=time.time):
         self.directory, self.clock = directory, clock
         self.rules = ()
+        self.aliases = {}
         self.exact = {}
         self.kicks = {}
         self.valid = False
@@ -80,8 +81,18 @@ class Policy:
     def refresh(self):
         try:
             rules = []
+            aliases = {}
             for line in self.read("global-bans.list").splitlines():
                 line = line.strip()
+                if line.startswith("# ASR-ZELLO-ALIAS "):
+                    match = re.fullmatch(r"# ASR-ZELLO-ALIAS ([A-F0-9]{2,96}) ([A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7})", line)
+                    if not match:
+                        raise ValueError("invalid linked identity policy")
+                    name = bytes.fromhex(match[1]).decode("ascii")
+                    if not EXACT.fullmatch(name) or name != name.strip() or name in aliases:
+                        raise ValueError("invalid linked identity policy")
+                    aliases[name] = match[2]
+                    continue
                 if not line or line.startswith("#"):
                     continue
                 if not RULE.fullmatch(line):
@@ -92,7 +103,7 @@ class Policy:
         except (OSError, ValueError, UnicodeError):
             self.valid = False
             return
-        self.rules, self.exact, self.kicks = tuple(rules), exact, kicks
+        self.rules, self.exact, self.kicks, self.aliases = tuple(rules), exact, kicks, aliases
         self.valid = True
 
     def blocked(self, username):
@@ -100,7 +111,7 @@ class Policy:
             return True
         name = username.strip().upper()
         now = self.clock()
-        if any(name == r or (r.endswith("*") and name.startswith(r[:-1]))
+        if self.aliases.get(name) in self.rules or any(name == r or (r.endswith("*") and name.startswith(r[:-1]))
                for r in self.rules):
             return True
         record = self.exact.get(name)

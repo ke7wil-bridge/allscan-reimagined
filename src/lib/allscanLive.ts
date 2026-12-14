@@ -307,14 +307,15 @@ export async function exactZelloBanPolicy(verb: 'list' | 'ban' | 'unban' = 'list
 }
 
 export type GlobalBanAuditEvent = { timestamp: number; action: 'kick' | 'ban' | 'unban' | 'expire'; actor: string; rule?: string; callsign?: string; protocol?: string; duration?: string; expiresAt?: number; removed?: number }
-export type GlobalBanList = { rules: string[]; bans: GlobalBan[]; audit: GlobalBanAuditEvent[]; serverEpoch: number; verified: boolean; skippedBridges: string[]; asl?: { status?: string; error?: string; applied?: { externalAst?: string[]; externalEcho?: string[]; unmappedGlobalRules?: string[] } } }
+export type GlobalBanList = { rules: string[]; zelloAliases?: Record<string, string>; bans: GlobalBan[]; audit: GlobalBanAuditEvent[]; serverEpoch: number; verified: boolean; skippedBridges: string[]; asl?: { status?: string; error?: string; applied?: { externalAst?: string[]; externalEcho?: string[]; unmappedGlobalRules?: string[] } } }
 
 export async function fetchGlobalBans(): Promise<GlobalBanList> {
   const response = await fetch(`${ASR_API}?action=global-ban-list`, { credentials: 'same-origin', cache: 'no-store' })
-  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; standalone?: { skipped?: unknown }; asl?: GlobalBanList['asl'] }
+  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; zelloAliases?: Record<string, string>; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; standalone?: { skipped?: unknown }; asl?: GlobalBanList['asl'] }
   if (!response.ok || !payload.ok) throw new Error(payload.error || 'Global Ban list could not be loaded.')
   return {
     rules: Array.isArray(payload.rules) ? payload.rules : [],
+    zelloAliases: payload.zelloAliases && typeof payload.zelloAliases === 'object' ? payload.zelloAliases : {},
     bans: Array.isArray(payload.bans) ? payload.bans : [],
     audit: Array.isArray(payload.audit) ? payload.audit : [],
     serverEpoch: Math.max(0, Number(payload.serverEpoch || 0)),
@@ -340,17 +341,18 @@ export function globalBanScope(result: Pick<GlobalBanList, 'verified' | 'skipped
   return 'Enforcement verified on supported backends'
 }
 
-export async function updateGlobalBan(verb: 'ban' | 'unban', rule: string, duration = 'permanent'): Promise<GlobalBanMutation> {
-  const body = new URLSearchParams({ verb, rule, duration })
+export async function updateGlobalBan(verb: 'ban' | 'unban', rule: string, duration = 'permanent', zelloName = ''): Promise<GlobalBanMutation> {
+  const body = new URLSearchParams({ verb, rule, duration, zelloName })
   const response = await fetch(`${ASR_API}?action=global-ban-control`, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-ASR-Requested-With': 'global-ban-control' },
     body: body.toString(),
   })
-  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; enforcement?: string; reloadSeconds?: number; removed?: number; expiresAt?: number; asl?: GlobalBanList['asl']; tgif?: TgifBanSync; standalone?: { skipped?: unknown } }
+  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; zelloAliases?: Record<string, string>; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; enforcement?: string; reloadSeconds?: number; removed?: number; expiresAt?: number; asl?: GlobalBanList['asl']; tgif?: TgifBanSync; standalone?: { skipped?: unknown } }
   if (!response.ok || !payload.ok) throw new Error(payload.error || 'Global Ban update failed.')
   return {
     rules: Array.isArray(payload.rules) ? payload.rules : [],
+    zelloAliases: payload.zelloAliases && typeof payload.zelloAliases === 'object' ? payload.zelloAliases : {},
     bans: Array.isArray(payload.bans) ? payload.bans : [],
     audit: Array.isArray(payload.audit) ? payload.audit : [],
     serverEpoch: Math.max(0, Number(payload.serverEpoch || 0)),

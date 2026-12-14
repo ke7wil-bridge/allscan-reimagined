@@ -748,7 +748,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [authChecked, setAuthChecked] = useState(false)
   const [tgifUserStatus, setTgifUserStatus] = useState<TgifUserStatus | null>(null)
   const [banAdminOpen, setBanAdminOpen] = useState(false)
-  const [globalBanEnforcement, setGlobalBanEnforcement] = useState<Pick<GlobalBanList, 'verified' | 'skippedBridges' | 'asl'> | null>(null)
+  const [globalBanEnforcement, setGlobalBanEnforcement] = useState<Pick<GlobalBanList, 'verified' | 'skippedBridges' | 'asl' | 'zelloAliases'> | null>(null)
   const [globalBanRules, setGlobalBanRules] = useState<string[]>([])
   const [zelloSavedBanRules, setZelloSavedBanRules] = useState<string[] | null>(null)
   const [exactZelloBans, setExactZelloBans] = useState<ExactZelloBan[] | null>(null)
@@ -1908,6 +1908,7 @@ function App({ config }: { config: RuntimeConfig }) {
         const result = await fetchGlobalBans()
         setGlobalBanEnforcement(result)
         setGlobalBanRules(result.rules)
+        setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
         setGlobalBans(result.bans)
         setGlobalBanAudit(result.audit)
       } catch { setGlobalBanEnforcement(null) /* Keep rules, but do not claim stale enforcement. */ }
@@ -2423,19 +2424,27 @@ function App({ config }: { config: RuntimeConfig }) {
     return matchesProtectedConnection(row, config.protectedDisconnectIdentities ?? config.protectedBanIdentities)
   }
 
-  // A display-only name has no verified cross-protocol identity mapping.
-  // Offer only explicitly scoped, saved policy, never a claimed global ban.
+  // Names are not verified callsigns. A linked global policy requires an
+  // administrator to explicitly confirm the radio identity.
   function exactZelloBanSelect(identity: string) {
     if (exactZelloBans === null || !/^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity)) return null
     if (exactZelloBans.some(ban => ban.rule === identity && (!ban.expiresAt || ban.expiresAt > clock.getTime() / 1000))) {
       return <span className="asr-zello-moderation-status" data-status="banned" title="Zello-only policy saved; live enforcement unverified; no linked radio callsign">Ban saved</span>
     }
-    return <select value="" aria-label={`Ban ${identity} (Zello only)`} title="Zello-only saved policy; no linked radio callsign" disabled={banAdminBusy} onChange={(event) => {
-      const duration = event.target.value as GlobalBanDuration
-      if (duration) void changeExactZelloBan('ban', identity, duration)
+    return <select value="" aria-label={`Ban ${identity} (Zello only)`} title="Zello-only policy, or confirm a radio callsign for a linked Global Ban" disabled={banAdminBusy} onChange={(event) => {
+      const value = event.target.value
+      if (value.startsWith('linked:')) {
+        const candidates = [...new Set(identity.split(/[^A-Z0-9]+/).filter(part => /^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(part)))]
+        const entered = window.prompt(`Confirm the radio callsign for Zello user ${identity}. Only enter a callsign you know belongs to this user. Cancel if unknown.`, candidates.length === 1 ? candidates[0] : '')
+        if (entered === null) return
+        const call = entered.trim().toUpperCase()
+        if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(call)) { setBanAdminStatus('A confirmed radio callsign is required. Use Zello-only Ban if unknown.'); return }
+        void changeGlobalBan('ban', call, value.slice(7) as GlobalBanDuration, false, false, identity)
+      } else if (value) void changeExactZelloBan('ban', identity, value as GlobalBanDuration)
     }}>
       <option value="" disabled>Ban</option>
       {GLOBAL_BAN_DURATIONS.map(option => <option key={option.value} value={option.value}>{option.label} (Zello only)</option>)}
+      {GLOBAL_BAN_DURATIONS.map(option => <option key={`linked:${option.value}`} value={`linked:${option.value}`}>{option.label} (Global — confirm callsign)</option>)}
     </select>
   }
 
@@ -2451,13 +2460,14 @@ function App({ config }: { config: RuntimeConfig }) {
   }
 
   function globalBanDurationSelect(identity: string, exactZello = false, beacon = false) {
-    // A Global Ban rule is any ASR identity (callsign, M17 base call, Zello
-    // username up to 15 characters). M17/YSF suffixes such as KE7WIL-02 or
+    // Global bans use the radio callsign. Unmapped Zello usernames use
+    // explicit scoped or confirmed linked policy. M17/YSF suffixes such as KE7WIL-02 or
     // KE7WIL/P ban the base callsign, which the reflector proxies match.
     const shown = (exactZello ? identity : identity.replace(/\s+[A-Z]$/i, '')).trim().toUpperCase()
     const suffixed = /^([A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7})[-/][A-Z0-9]{1,4}$/.exec(shown)
     const callsign = !exactZello && suffixed ? suffixed[1] : shown
-    if (!/^[A-Z0-9][A-Z0-9_./-]{0,14}$/.test(callsign)) return exactZello ? exactZelloBanSelect(callsign) : null
+    if (exactZello && !/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(callsign)) return exactZelloBanSelect(callsign)
+    if (!/^[A-Z0-9][A-Z0-9_./-]{0,14}$/.test(callsign)) return null
     const banned = globalBanRules.some((rule) => rule.endsWith('*') ? callsign.startsWith(rule.slice(0, -1)) : callsign === rule)
     if (banned) return null
     return <select value="" aria-label={`Ban ${callsign}`} disabled={banAdminBusy} onChange={(event) => {
@@ -2499,7 +2509,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const [result, native] = await Promise.all([fetchGlobalBans(), fetchAslBans()])
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules(result.rules)
+      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setAslBans(native.bans)
@@ -2555,7 +2565,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const result = await updateGlobalBan('ban', value, banDuration)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules(result.rules)
+      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setAslEnforcementStatus(result.asl?.status === 'applied' ? 'AllStar / EchoLink policy applied' : `AllStar / EchoLink policy pending: ${result.asl?.error || 'Adapter unavailable'}`)
@@ -2598,7 +2608,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const result = await updateGlobalBan('unban', rule)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules(result.rules)
+      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setBanStatus(result.verified ? `Removed global ban for ${rule}.` : `Global Ban removal is pending full enforcement: ${globalBanPendingReason(result, 'Retrying.')}`)
@@ -3141,16 +3151,16 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function changeGlobalBan(verb: 'ban' | 'unban', rule: string, duration: GlobalBanDuration = 'permanent', exactZello = false, beacon = false) {
+  async function changeGlobalBan(verb: 'ban' | 'unban', rule: string, duration: GlobalBanDuration = 'permanent', _exactZello = false, beacon = false, zelloName = '') {
     if (!authStatus.isAdmin || banAdminBusy) return
     const normalized = rule.trim().toUpperCase()
-    if (!(exactZello ? /^[A-Z0-9][A-Z0-9_./-]{0,14}$/ : /^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/).test(normalized)) { setBanAdminStatus('Enter a valid identity. Every ASR ban is global.'); return }
+    if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(normalized)) { setBanAdminStatus('Enter a valid identity. Every ASR ban is global.'); return }
     try {
       setBanAdminBusy(true)
-      const result = await updateGlobalBan(verb, normalized, duration)
+      const result = await updateGlobalBan(verb, normalized, duration, zelloName)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules(result.rules)
+      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setGlobalBanRule('')
@@ -4255,14 +4265,14 @@ function App({ config }: { config: RuntimeConfig }) {
                   <button type="button" className="allscan-action-button" disabled={busy || !authStatus.canModify} onClick={() => { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() }}>Named Client Channels</button>
                   <div className="allscan-ban-admin-clients"><b>AllStar / EchoLink connections</b>{sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row) && row.node !== config.node && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node) && (!banClientFilter.trim() || `${row.node} ${row.info} ${row.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase()))).map((row, index) => <span key={`${row.node}-${row.mode}-${index}`}><code>{row.node}</code><small>{row.info} · {row.mode}</small><span className="allscan-bridge-client-admin-actions"><button type="button" onClick={() => { if (/^[0-9]{3,10}$/.test(row.node)) void runCommandForNode('disconnect', row.node); else { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() } }}>{/^[0-9]{3,10}$/.test(row.node) ? 'Disconnect' : 'Drop Client…'}</button>{isBannableConnection(row) && !isProtectedBanConnection(row) ? <button type="button" onClick={() => { setBanAdminOpen(false); openParticipantBan(row) }}>Ban…</button> : null}</span></span>)}</div>
                   <div className="allscan-ban-admin-clients"><b>Digital bridge clients</b>{managedConnectedCards.filter((managedCard) => managedCard.mode.toUpperCase() !== 'ZELLO').flatMap((managedCard) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === managedCard.id); const clientAdmin = bridgeConfig?.adminCapabilities?.clientAdmin || []; const canKick = clientAdmin.includes('kickClient'); const canBan = clientAdmin.includes('banClient'); return managedCard.detailRows.filter((detail) => !detail.empty).map((detail) => ({ ...detail, mode: managedCard.mode, bridgeId: managedCard.id, canKick, canBan })) }).filter((detail) => !banClientFilter.trim() || `${detail.label} ${detail.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase())).map((detail) => { const callsign = detail.label.replace(/\s+[A-Z]$/i, '').trim().toUpperCase(); const banned = globalBanRules.some((rule) => rule.endsWith('*') ? callsign.startsWith(rule.slice(0, -1)) : callsign === rule); return <span key={`${detail.mode}-${detail.key}`}><code>{detail.label}</code><small>{detail.mode.toUpperCase()}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{detail.canKick ? <button type="button" disabled={banAdminBusy} onClick={() => void kickBridgeConnectedClient(callsign, detail.bridgeId, detail.mode, detail.clientId)}>Kick</button> : null}{detail.canBan && !banned ? globalBanDurationSelect(callsign) : null}</span></span> })}</div>
-                  {zelloTalkers.length ? <div className="allscan-ban-admin-clients"><b>Recent Zello Talkers</b>{zelloTalkers.filter(({ identity }) => !banClientFilter.trim() || `${identity} ZELLO`.includes(banClientFilter.trim().toUpperCase())).map(({ card, identity, active }) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id); const canKick = bridgeConfig?.adminCapabilities?.clientAdmin.includes('kickClient') === true; const banned = globalBanRules.some((rule) => rule.endsWith('*') ? identity.startsWith(rule.slice(0, -1)) : identity === rule); return <span key={`zello-${card.id}-${identity}`}><code>{identity}</code><small>ZELLO · {active ? 'CURRENT TRANSMISSION' : 'RECENT TALKER'}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{canKick ? <button type="button" title="Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user" disabled={banAdminBusy || !/^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity)} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode)}>Mute 1m</button> : null}{banned ? null : globalBanDurationSelect(identity, true)}</span></span> })}</div> : null}
+                  {zelloTalkers.length ? <div className="allscan-ban-admin-clients"><b>Recent Zello Talkers</b>{zelloTalkers.filter(({ identity }) => !banClientFilter.trim() || `${identity} ZELLO`.includes(banClientFilter.trim().toUpperCase())).map(({ card, identity, active }) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id); const canKick = bridgeConfig?.adminCapabilities?.clientAdmin.includes('kickClient') === true; const banned = (zelloSavedBanRules ?? globalBanRules).some((rule) => rule.endsWith('*') ? identity.startsWith(rule.slice(0, -1)) : identity === rule); return <span key={`zello-${card.id}-${identity}`}><code>{identity}</code><small>ZELLO · {active ? 'CURRENT TRANSMISSION' : 'RECENT TALKER'}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{canKick ? <button type="button" title="Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user" disabled={banAdminBusy || !/^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity)} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode)}>Mute</button> : null}{banned ? null : globalBanDurationSelect(identity, true)}</span></span> })}</div> : null}
                   </> : <div className="allscan-management-bans">
                     <button type="button" className="allscan-action-button" onClick={() => { setBanAdminOpen(false); openParticipantBan() }}>Add ban…</button>
                     {aslEnforcementStatus ? <p role="status">{aslEnforcementStatus}</p> : null}
             <div className="allscan-connection-ban-list">
               <strong>Global callsigns</strong>
               {globalBans.length ? globalBans.map((ban) => <div key={`global-${ban.rule}`}>
-                <strong>{ban.rule}</strong><span>{globalBanScope(globalBanEnforcement)} · {formatGlobalBanRemaining(ban.expiresAt, clock)} · {formatGlobalBanExpiration(ban.expiresAt)}</span>
+                <strong>{ban.rule}{Object.entries(globalBanEnforcement?.zelloAliases || {}).filter(([, call]) => call === ban.rule).map(([name]) => ` · Zello: ${name}`).join('')}</strong><span>{globalBanScope(globalBanEnforcement)} · {formatGlobalBanRemaining(ban.expiresAt, clock)} · {formatGlobalBanExpiration(ban.expiresAt)}</span>
                 <button type="button" disabled={banBusy} onClick={() => void removeGlobalBan(ban.rule)}>Unban</button>
               </div>) : <p>No global bans.</p>}
               {exactZelloBans !== null ? <>
@@ -4624,7 +4634,7 @@ function App({ config }: { config: RuntimeConfig }) {
                           const isZello = card.mode.toUpperCase() === 'ZELLO'
                           // Zello display names can contain characters the moderation API cannot accept.
                           // Never present an actionable control for an unsupported identity.
-                          const zelloBanSupported = !isZello || /^[A-Z0-9][A-Z0-9_./-]{0,14}$/.test(identity)
+                          const zelloBanSupported = !isZello || /^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(identity)
                           const kickAvailable = supportsKick && (!isZello || /^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity))
                           const banned = (isZello ? zelloSavedBanRules ?? globalBanRules : globalBanRules).some((rule) => rule.endsWith('*') ? identity.startsWith(rule.slice(0, -1)) : identity === rule)
                           return <div key={detail.key} className={`allscan-bridge-client${detail.empty ? ' is-empty' : ''}`}>
@@ -4634,7 +4644,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy) || !/^[A-Z0-9][A-Z0-9/.-]{1,31}$/.test(identity)} title="Kick from QSO One room; requires room moderation permission" onClick={() => void handleBeaconControl('kick',{callsign:identity})}>Kick</button>
                               {card.beaconControlReady && !bridgeControlBusy ? globalBanDurationSelect(identity, false, true) : null}
                             </div> : null}
-                            {!detail.empty && authStatus.isAdmin && card.mode !== 'beacon' && (supportsKick || supportsBan) ? <div className="allscan-bridge-inline-client-actions">{supportsKick ? <button type="button" title={card.mode.toUpperCase() === 'DMR' ? 'Disconnect this station from TGIF and mute it on this bridge for one minute' : (isZello ? 'Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user' : 'Disconnect this station and refuse it for one minute')} disabled={banAdminBusy || !kickAvailable} aria-label={isZello && !kickAvailable ? 'Mute unavailable for this Zello name' : undefined} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode, detail.clientId)}>{isZello ? 'Mute 1m' : 'Kick'}</button> : null}{supportsBan ? (isZello && banned ? <span className="asr-zello-moderation-status" data-status="banned" title="Saved Global Ban policy; live enforcement is not verified by this read-only status">Ban saved</span> : isZello && !zelloBanSupported ? (exactZelloBanSelect(identity) ?? <span className="asr-zello-moderation-status" data-status="unavailable" title="Exact-name policy unavailable; no linked radio callsign">N/A</span>) : !banned ? globalBanDurationSelect(identity, isZello) : null) : null}</div> : null}
+                            {!detail.empty && authStatus.isAdmin && card.mode !== 'beacon' && (supportsKick || supportsBan) ? <div className="allscan-bridge-inline-client-actions">{supportsKick ? <button type="button" title={card.mode.toUpperCase() === 'DMR' ? 'Disconnect this station from TGIF and mute it on this bridge for one minute' : (isZello ? 'Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user' : 'Disconnect this station and refuse it for one minute')} disabled={banAdminBusy || !kickAvailable} aria-label={isZello && !kickAvailable ? 'Mute unavailable for this Zello name' : undefined} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode, detail.clientId)}>{isZello ? 'Mute' : 'Kick'}</button> : null}{supportsBan ? (isZello && banned ? <span className="asr-zello-moderation-status" data-status="banned" title="Saved Global Ban policy; live enforcement is not verified by this read-only status">Ban saved</span> : isZello && !zelloBanSupported ? (exactZelloBanSelect(identity) ?? <span className="asr-zello-moderation-status" data-status="unavailable" title="Exact-name policy unavailable; no linked radio callsign">N/A</span>) : !banned ? globalBanDurationSelect(identity, isZello) : null) : null}</div> : null}
                           </div>
                         })}
                       </div> : null}

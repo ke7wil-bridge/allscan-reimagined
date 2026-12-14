@@ -59,6 +59,42 @@ with tempfile.TemporaryDirectory() as temporary:
                 pass
         for rule in ("N0ASRT", "674983", "2*"):
             ban.assert_ban_allowed(rule)
+        # Linked ban uses one canonical radio policy, never an inferred call.
+        proxy = load("asr_linked_zello_proxy", "scripts/asr-zello-channel-proxy.py")
+        beacon = load("asr_linked_beacon", "scripts/asr-beacon-global-ban.py")
+        ban.write_rules([])
+        token = ban.ZELLO_KICK_TOKEN_PREFIX + b"JOSH_N0QA".hex().upper()
+        linked = ban.confirmed_zello_alias({}, token, "N0QA")
+        ban.write_rules(["N0QA"], linked)
+        assert ban.read_rules() == ["N0QA"] and ban.read_zello_aliases() == {"JOSH_N0QA": "N0QA"}
+        p = proxy.Policy(Path(temporary))
+        p.refresh()
+        assert p.valid and p.blocked("Josh_N0QA") and p.blocked("N0QA") and not p.blocked("OTHER_N0QA")
+        actual = {"N0EXT"}
+        def vendor(args):
+            if args[0] == "ban": actual.add(args[1])
+            if args[0] == "unban": actual.discard(args[1])
+            return {"ok": True, "banned": sorted(actual)}
+        def sync():
+            return beacon.reconcile(Path(temporary)/"beacon-owned.json", "fixture-room", ban.read_rules(), set(), vendor, lambda:None)
+        assert sync()["verified"] and actual == {"N0QA", "N0EXT"}
+        for bad in ("KN4EWT", "NOT_A_CALL", "N0OTHER"):
+            try: ban.confirmed_zello_alias(linked, token, bad)
+            except ValueError: pass
+            else: raise AssertionError("unsafe/conflicting link accepted")
+        ban.write_rules(["N0QA", "N0OTHER"])
+        assert ban.read_zello_aliases() == linked
+        ban.write_rules(["N0OTHER"])
+        p.refresh()
+        assert not p.blocked("JOSH_N0QA") and not p.blocked("N0QA") and p.blocked("N0OTHER")
+        assert ban.read_zello_aliases() == {} and sync()["verified"] and actual == {"N0EXT", "N0OTHER"}
+        ban.AUDIT_LOG = str(Path(temporary)/"audit.jsonl")
+        ban.write_rules(["N0QA"], linked)
+        rules, timed, expired = ban.expire_timed_bans(["N0QA"], {"N0QA":{"createdAt":1,"expiresAt":2}})
+        p.refresh()
+        assert rules == [] and expired == ["N0QA"] and not p.blocked("JOSH_N0QA") and ban.read_zello_aliases() == {}
+        assert sync()["verified"] and actual == {"N0EXT"}
+        print("Confirmed Zello alias / Beacon canonical ban, unban and expiry PASS")
     finally:
         os.environ.pop("ASR_GLOBAL_BAN_ROOT", None)
 
