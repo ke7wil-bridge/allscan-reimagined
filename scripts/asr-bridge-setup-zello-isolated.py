@@ -82,7 +82,8 @@ def inspect_images(metadata):
             raise ValueError(f"declared {key} is unavailable; supply the exact locally authorized image ID")
 
 
-def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
+def preview(root, settings, planner, *, owner=0, image_check=inspect_images,
+            migration=False):
     metadata = read_manifest(root / MANIFEST.lstrip("/"), owner=owner)
     if any(os.path.lexists(root / p.lstrip("/")) for p in (PENDING,RETIRE_PENDING)):
         raise ValueError("unfinished isolated Zello lifecycle; recover before retry")
@@ -95,17 +96,20 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
     # First activation is fresh-only. Existing managed/legacy installation
     # migration must have a separate, verified stop-and-restore transaction.
     cfg = json.loads((root / planner.CONFIG.lstrip("/")).read_text())
-    if any(isinstance(b, dict) and str(b.get("mode", "")).lower() == "zello"
-           for b in cfg.get("bridges", [])):
+    existing = [b for b in cfg.get("bridges", []) if isinstance(b, dict)
+                and str(b.get("mode", "")).lower() == "zello"]
+    if existing and not migration:
         raise ValueError("existing Zello bridge migration is not yet supported by isolated installer")
+    if migration and (len(existing) != 1 or existing[0].get("id") != "zello"):
+        raise ValueError("legacy Zello migration requires one managed Zello bridge")
     # The legacy renderer can upsert an existing marked doorway. The
     # independent profile is fresh-only, so do not adopt stale blocks or
     # existing node mappings even if the Settings card was deleted.
     rpt = (root / planner.RPT.lstrip("/")).read_text(encoding="utf-8")
     node = plan["bridgeNode"]
-    if (re.search(r"(?m)^[ 	]*; ASR BRIDGE SETUP (?:BEGIN|END) zello[ 	]*$", rpt)
+    if (not migration and (re.search(r"(?m)^[ 	]*; ASR BRIDGE SETUP (?:BEGIN|END) zello[ 	]*$", rpt)
             or re.search(rf"(?m)^[ 	]*\[{node}\](?:[ 	]*\([^\n]*\))?[ 	]*(?:;[^\n]*)?$", rpt)
-            or re.search(rf"(?m)^[ 	]*{node}[ 	]*=", rpt)):
+            or re.search(rf"(?m)^[ 	]*{node}[ 	]*=", rpt))):
         raise ValueError("existing Zello doorway or node mapping; fresh installation refused")
     plan["resources"] = {
         "root": BASE,
@@ -119,6 +123,7 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images):
     }
     plan["runtime"] = {**metadata,"dependencies":["Docker Engine","systemd","nftables","chan_usrp"]}
     plan["image"] = metadata["runtimeImage"]
+    plan["legacyMigration"] = bool(migration)
     plan["digest"] = hashlib.sha256(json.dumps({k:v for k,v in plan.items() if k != "digest"},
                                                sort_keys=True,separators=(",",":")).encode()).hexdigest()
     return plan
@@ -238,9 +243,10 @@ def read_pending(root, legacy, planner):
             raise ValueError("unsafe installer recovery journal")
         data=json.loads(stream.read(16*1024*1024+1))
     allowed=fixed_paths(planner)
-    if (not isinstance(data,dict) or set(data)!={"schema","prior","expected","written","dirs","phase","radio","serviceUid"}
+    if (not isinstance(data,dict) or set(data)!={"schema","prior","expected","written","dirs","phase","radio","serviceUid","migration"}
             or data["schema"]!=1 or data["phase"] not in ("files","starting","stopped")
             or type(data["radio"]) is not bool
+            or type(data["migration"]) is not bool
             or type(data["serviceUid"]) is not int or data["serviceUid"]<0
             or not isinstance(data["prior"],dict) or not isinstance(data["expected"],dict)
             or set(data["prior"])!=allowed or set(data["expected"])!=allowed
@@ -250,7 +256,10 @@ def read_pending(root, legacy, planner):
         raise ValueError("invalid installer recovery journal")
     for logical in allowed:
         prior=decode_prior(data["prior"][logical])
-        if (prior is None)!=(logical not in {planner.CONFIG,planner.RPT,planner.MODULES}):
+        prior_allowed={planner.CONFIG,planner.RPT,planner.MODULES}
+        if data["migration"]:
+            prior_allowed.add(RECORD)
+        if (prior is None)!=(logical not in prior_allowed):
             raise ValueError("invalid installer backup path")
         if not isinstance(data["expected"][logical],str) or not re.fullmatch(r"[a-f0-9]{64}",data["expected"][logical]):
             raise ValueError("invalid installer expected digest")
@@ -302,6 +311,8 @@ def recover(root, legacy, planner, lifecycle, *, ownership=os.chown):
     if journal["phase"]=="stopped":
         lifecycle.restore_radio(journal["radio"])
         lifecycle.restore_firewall()
+        if journal["migration"]:
+            lifecycle.restore_legacy()
     generated={BASE+"/dashboard",STATE+"/history",STATE+"/generations"}
     for logical in reversed(journal["dirs"]):
         path=legacy.rooted(root,logical)
@@ -315,7 +326,7 @@ def recover(root, legacy, planner, lifecycle, *, ownership=os.chown):
     clear_pending(root,legacy)
 
 
-def retirement_evidence(root, plan, outputs, legacy, planner, uid):
+def retirement_evidence(root, plan, outputs, legacy, planner, uid, *, existing=False):
     """Bind retirement to exact new files and exact newly allocated doorway."""
     node=plan["bridgeNode"]
     ports=plan["ports"]
@@ -329,8 +340,13 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid):
     pattern=rf"(?m)^{re.escape(begin)}\n[\s\S]*?^{re.escape(end)}(?:\n|$)"
     blocks=re.findall(pattern,rendered)
     maps=re.findall(rf"(?m)^[ 	]*{node}[ 	]*=[^\n]*\n",rendered)
-    if (begin in prior or end in prior or re.search(rf"(?m)^[ 	]*{node}[ 	]*=",prior)
-            or len(blocks)!=1 or len(maps)!=1
+    prior_blocks=re.findall(pattern,prior)
+    prior_maps=re.findall(rf"(?m)^[ 	]*{node}[ 	]*=[^\n]*\n",prior)
+    ownership_ok=(len(prior_blocks)==1 and len(prior_maps)==1
+                  and prior_blocks==blocks and prior_maps==maps) if existing else (
+                  begin not in prior and end not in prior
+                  and not re.search(rf"(?m)^[ 	]*{node}[ 	]*=",prior))
+    if (not ownership_ok or len(blocks)!=1 or len(maps)!=1
             or f"[{node}] ; Zello Bridge (zello)\n" not in blocks[0]
             or f"rxchannel = USRP/127.0.0.1:{ports['usrp_rx']}:{ports['usrp_tx']}\n" not in blocks[0]
             or not re.fullmatch(rf"{node} = radio@127\.0\.0\.1:{iax_port}/{node},NONE\n",maps[0])):
@@ -653,13 +669,16 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
 
     Caller holds the setup lock. CLI and browser share this transaction.
     """
+    migration=plan.get("legacyMigration") is True
     existing_files={planner.CONFIG,planner.RPT,planner.MODULES}
+    if migration:
+        existing_files.add(RECORD)
     if set(outputs)|{RECORD}!=fixed_paths(planner):
         raise ValueError("unexpected isolated installation file set")
     if any(os.path.lexists(legacy.rooted(root,p)) for p in (PENDING,RETIRE_PENDING)):
         raise ValueError("unfinished isolated Zello lifecycle; recover before retry")
     record_path=legacy.rooted(root,RECORD)
-    if os.path.lexists(record_path):
+    if os.path.lexists(record_path) and not migration:
         raise ValueError("existing isolated installation record")
     record={"schema":1,"bridgeType":"zello","bridgeId":"zello",
             "runtimeProfile":PROFILE,"bridgeNode":plan["bridgeNode"],
@@ -684,13 +703,13 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
                 raise ValueError("missing ASL integration file")
             before[logical]=None
     for logical in directories:
-        if os.path.lexists(legacy.rooted(root,logical)):
+        if os.path.lexists(legacy.rooted(root,logical)) and not (migration and logical==BASE):
             raise ValueError("existing isolated service directory: "+logical)
     lifecycle.preflight()
     journal={"schema":1,"prior":{p:encode_prior(v) for p,v in before.items()},
              "expected":{p:digest_bytes(v[0]) for p,v in outputs.items()},
              "written":[],"dirs":[],"phase":"files","radio":False,
-             "serviceUid":directories[BASE+"/dashboard"][1]}
+             "serviceUid":directories[BASE+"/dashboard"][1],"migration":migration}
     def persist():
         save_pending(root,legacy,journal)
     persist()
@@ -731,6 +750,12 @@ def transact(root, plan, outputs, directories, legacy, planner, lifecycle,
     try:
         for logical,(mode,uid,gid) in directories.items():
             target=legacy.rooted(root,logical)
+            if migration and logical==BASE:
+                info=target.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=uid
+                        or info.st_mode&0o022 or stat.S_IMODE(info.st_mode)!=mode):
+                    raise ValueError("unsafe legacy Zello service root")
+                continue
             mkdirs(target.parent)
             mkdir(target,0o700)
             ownership(target,uid,gid)
@@ -776,7 +801,7 @@ class HostLifecycle:
     LABEL = "org.allscan-reimagined.zello.generation"
     LIB = Path("/usr/local/libexec/allscan-reimagined/zello-isolated")
 
-    def __init__(self, uid, *, runner=subprocess.run, egress=None,
+    def __init__(self, uid, *, runner=subprocess.run, egress=None, migration=False,
                  wall=None, sleep=None, snapshot=None, report=None):
         import time
         import runpy
@@ -786,6 +811,7 @@ class HostLifecycle:
         self.wall = wall or time.time
         self.sleep = sleep or time.sleep
         self.snapshot = snapshot or self.read_snapshot
+        self.migration = migration
         self.started_at = None
         self.report = report or (lambda message: print(message, flush=True))
 
@@ -809,20 +835,30 @@ class HostLifecycle:
         return ids
 
     def preflight(self):
-        for service in (self.SERVICE,self.LEGACY):
-            if self.property(service,"LoadState") != "not-found":
-                raise RuntimeError("existing Zello service is not eligible for fresh install")
+        if self.property(self.SERVICE,"LoadState") != "not-found":
+            raise RuntimeError("existing isolated Zello service")
+        legacy_load = self.property(self.LEGACY,"LoadState")
+        if ((self.migration and (legacy_load == "not-found"
+                                 or self.property(self.LEGACY,"ActiveState") != "active"))
+                or (not self.migration and legacy_load != "not-found")):
+            raise RuntimeError("legacy Zello service state is not eligible")
         if self.property("asterisk.service","ActiveState") != "active":
             raise RuntimeError("Asterisk must be active before installation")
         if self.containers():
             raise RuntimeError("existing isolated Zello containers")
         names, _ = self.command("/usr/bin/docker","ps","-a","--format","{{.Names}}")
-        if "asr-zello-bridge" in names.splitlines():
+        if ("asr-zello-bridge" in names.splitlines()) != self.migration:
             raise RuntimeError("existing legacy Zello container")
         if self.egress["installed"]():
             raise RuntimeError("existing Zello firewall table; fresh install refused")
 
     def start(self, changed):
+        if self.migration:
+            self.command("/usr/bin/systemctl","disable","--now",self.LEGACY,timeout=120)
+            if (self.property(self.LEGACY,"ActiveState") != "inactive"
+                    or "asr-zello-bridge" in self.command(
+                        "/usr/bin/docker","ps","-a","--format","{{.Names}}")[0].splitlines()):
+                raise RuntimeError("legacy Zello service did not stop cleanly")
         self.command("/usr/bin/systemctl","daemon-reload")
         if changed:
             self.command("/usr/bin/systemctl","restart","asterisk.service",timeout=60)
@@ -938,6 +974,16 @@ class HostLifecycle:
             raise RuntimeError("refusing firewall removal while containers remain")
         self.egress["remove_owned"](self.uid)
 
+    def restore_legacy(self):
+        if not self.migration:
+            return
+        self.command("/usr/bin/systemctl","daemon-reload")
+        self.command("/usr/bin/systemctl","enable","--now",self.LEGACY,timeout=120)
+        if (self.property(self.LEGACY,"ActiveState") != "active"
+                or "asr-zello-bridge" not in self.command(
+                    "/usr/bin/docker","ps","--format","{{.Names}}")[0].splitlines()):
+            raise RuntimeError("legacy Zello restoration failed")
+
 
 ACCOUNT = "asr-zello-isolated"
 
@@ -990,13 +1036,53 @@ def provision_account():
     return validate_account()
 
 
-def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None):
+def legacy_migration_input(planner,legacy):
+    """Read the installed legacy contract without exposing credential values."""
+    def private(path, maximum):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            info=os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1
+                    or info.st_mode&0o077 or info.st_size>maximum):
+                raise ValueError("unsafe legacy Zello migration input")
+            return stream.read(maximum+1)
+    record=json.loads(private(RECORD,16384))
+    expected={"/etc/systemd/system/allscan-reimagined-zello.service",
+              BASE+"/compose.yml",BASE+"/secrets/zello.json",BASE+"/secrets/zello.key"}
+    if (not isinstance(record,dict) or record.get("schema")!=1
+            or record.get("bridgeId")!="zello" or record.get("bridgeType")!="zello"
+            or record.get("service")!="allscan-reimagined-zello.service"
+            or set(record.get("ownedFiles",[]))!=expected):
+        raise ValueError("legacy Zello ownership record is not migration eligible")
+    credentials=json.loads(private(BASE+"/secrets/zello.json",16384))
+    if (not isinstance(credentials,dict)
+            or set(credentials)!={"username","password","channel","issuer","wsEndpoint"}):
+        raise ValueError("legacy Zello credential contract changed")
+    config=json.loads(Path(planner.CONFIG).read_text(encoding="utf-8"))
+    matches=[row for row in config.get("bridges",[]) if isinstance(row,dict)
+             and row.get("id")=="zello" and row.get("mode")=="zello"]
+    if len(matches)!=1 or matches[0].get("setupPorts")!=record.get("ports"):
+        raise ValueError("legacy Zello configuration ownership is ambiguous")
+    row=matches[0]
+    settings=planner.ZelloSettings(
+        bridge_id="zello",username=credentials["username"],channel=credentials["channel"],
+        issuer=credentials["issuer"],ws_endpoint=credentials["wsEndpoint"],
+        title=str(row.get("title") or "Zello Bridge"),bridge_node=int(row["node"]),
+        zello_to_asl_gain_db=float(row.get("zelloToAslGainDb",0)),
+        asl_to_zello_gain_db=float(row.get("aslToZelloGainDb",0)))
+    secrets={"password":credentials["password"],
+             "privateKey":private(BASE+"/secrets/zello.key",16384).decode("utf-8")}
+    return settings,secrets
+
+
+def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None,
+                 migration=False):
     """Fresh native host transaction; caller holds the setup lock."""
     import grp
     if os.geteuid()!=0:
         raise ValueError("isolated installation requires root")
     root=Path("/")
-    plan=preview(root,settings,planner)
+    plan=preview(root,settings,planner,migration=migration)
     if plan["digest"]!=expected_digest:
         raise ValueError("isolated Zello preview is stale; preview again")
     web_gid=grp.getgrnam("www-data").gr_gid
@@ -1013,16 +1099,18 @@ def install_host(settings,secrets,expected_digest,planner,legacy,*,report=None):
     render(root,plan,secrets,planner,legacy,uid=1,gid=1,unit=unit)
     for logical in (set(directory_spec(1,1,web_gid)) |
                     (fixed_paths(planner)-{planner.CONFIG,planner.RPT,planner.MODULES})):
-        if os.path.lexists(legacy.rooted(root,logical)):
+        if os.path.lexists(legacy.rooted(root,logical)) and not (
+                migration and logical in {BASE,RECORD}):
             raise ValueError("unexpected existing isolated installation path")
-    HostLifecycle(1).preflight()
+    HostLifecycle(1,migration=migration).preflight()
     uid,gid=provision_account()
     if web_gid==gid:
         raise ValueError("service and web groups must be distinct")
     outputs=render(root,plan,secrets,planner,legacy,uid=uid,gid=gid,unit=unit)
-    evidence=retirement_evidence(root,plan,outputs,legacy,planner,uid)
+    evidence=retirement_evidence(root,plan,outputs,legacy,planner,uid,
+                                 existing=migration)
     return transact(root,plan,outputs,directory_spec(uid,gid,web_gid),
-                    legacy,planner,HostLifecycle(uid,report=report),
+                    legacy,planner,HostLifecycle(uid,report=report,migration=migration),
                     retirement=evidence)
 
 
@@ -1052,7 +1140,7 @@ def retirement_host(planner,legacy,*,expected_digest=None,recover_pending=False)
         os.close(config_fd)
 
 
-def host_entry(*, apply=False, retire_plan=False, retire_digest=None, retire_recover=False):
+def host_entry(*, apply=False, migrate=False, retire_plan=False, retire_digest=None, retire_recover=False):
     """Administrator-only qualification or explicit recovery under setup lock."""
     import fcntl
     import pwd
@@ -1073,6 +1161,11 @@ def host_entry(*, apply=False, retire_plan=False, retire_digest=None, retire_rec
         if retire_plan or retire_digest is not None or retire_recover:
             return retirement_host(legacy.planner,legacy,expected_digest=retire_digest,
                                    recover_pending=retire_recover)
+        if migrate:
+            settings,secrets=legacy_migration_input(legacy.planner,legacy)
+            plan=preview(root,settings,legacy.planner,migration=True)
+            return install_host(settings,secrets,plan["digest"],legacy.planner,legacy,
+                                migration=True)
         if apply:
             import sys
             raw=sys.stdin.buffer.read(65537)
@@ -1108,6 +1201,8 @@ if __name__=="__main__":
                          help="Recover an unfinished isolated installation under the setup lock")
     actions.add_argument("--qualify-install",action="store_true",
                          help="Disposable ASL3 qualification only; JSON request on stdin")
+    actions.add_argument("--migrate-legacy",action="store_true",
+                         help="Migrate an owned legacy Zello bridge to the isolated ASR adapter")
     actions.add_argument("--retire-plan",action="store_true",
                          help="Root-only exact owned-resource retirement preview")
     actions.add_argument("--retire",metavar="DIGEST",
@@ -1116,7 +1211,7 @@ if __name__=="__main__":
                          help="Root-only forward recovery of unfinished retirement")
     args=parser.parse_args()
     try:
-        result=host_entry(apply=args.qualify_install,retire_plan=args.retire_plan,
+        result=host_entry(apply=args.qualify_install,migrate=args.migrate_legacy,retire_plan=args.retire_plan,
                           retire_digest=args.retire,retire_recover=args.recover_retirement)
         print(json.dumps(result) if result is not None else
               "ASR isolated Zello installation recovery: PASS")

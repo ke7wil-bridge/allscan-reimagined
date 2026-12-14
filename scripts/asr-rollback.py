@@ -1447,10 +1447,60 @@ def ensure_manager_wiring() -> None:
     os.replace(temporary, sudoers)
 
 
+def isolated_zello_profile(config: Path = Path("/etc/allscan-reimagined/config.json")) -> bool:
+    try:
+        payload = json.loads(config.read_text(encoding="utf-8"))
+        bridges = payload.get("bridges") if isinstance(payload, dict) else None
+        matches = [row for row in bridges if isinstance(row, dict)
+                   and row.get("id") == "zello" and row.get("mode") == "zello"]
+    except (OSError, ValueError, TypeError):
+        return False
+    return (len(matches) == 1
+            and matches[0].get("zelloRuntimeProfile") == "external-isolated-v1")
+
+
+def verify_isolated_zello_readiness(started: float, *,
+        snapshot: Path = Path("/opt/allscan-reimagined-bridges/zello/dashboard/external-dashboard.json"),
+        runner=subprocess.run, sleeper=time.sleep) -> None:
+    """Require fresh ASR-proxy evidence; never infer readiness from a process."""
+    for _ in range(40):
+        active = runner(["/usr/bin/systemctl", "is-active", "--quiet",
+                         "allscan-reimagined-zello-isolated.service"],
+                        capture_output=True, text=True, timeout=10)
+        try:
+            fd = os.open(snapshot, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_mode & 0o027 or info.st_size > 2 * 1024 * 1024):
+                    raise ValueError("unsafe isolated Zello readiness snapshot")
+                value = json.loads(handle.read(2 * 1024 * 1024 + 1))
+            now = time.time()
+            sample = value.get("sampleEpoch") if isinstance(value, dict) else None
+            status = value.get("status") if isinstance(value, dict) else None
+            ready = (active.returncode == 0 and value.get("schema") == 1
+                     and isinstance(status, dict)
+                     and status.get("state") == "online"
+                     and status.get("channelReady") is True
+                     and type(sample) in (int, float)
+                     and started < sample <= now and now - sample < 1)
+            if ready:
+                print("ASR-owned Zello proxy fresh channel readiness verified.")
+                return
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        sleeper(1)
+    raise RollbackError("ASR-owned Zello channel readiness did not recover")
+
+
 def refresh_zello_stock_mount(stock: Path) -> None:
     """Rebind only the running ASR-managed Zello container after a stock swap."""
     if os.geteuid() != 0:
         raise RollbackError("Zello mount recovery requires root")
+    started = time.time()
+    if isolated_zello_profile():
+        verify_isolated_zello_readiness(started)
+        return
     docker = shutil.which("docker")
     if not docker:
         return
@@ -1490,7 +1540,7 @@ def refresh_zello_stock_mount(stock: Path) -> None:
         return check.returncode == 0 and check.stdout.strip() == f"{st.st_dev}:{st.st_ino}"
     if bound():
         return
-    started = int(time.time())
+    started = int(started)
     if command("restart", cid, timeout=45).returncode:
         raise RollbackError("Managed Zello mount restart failed")
     for _ in range(40):
@@ -1918,7 +1968,46 @@ def test_zello_stock_mount_recovery() -> None:
                     failed = True
                 assert failed == (scenario in {"restart-failed", "not-ready"}), scenario
             assert sum(c[0] == "restart" for c in calls) == (scenario in {"stale", "restart-failed", "not-ready"}), scenario
-    print("Managed Zello stock mount recovery: 8 cases PASS")
+        config = Path(temporary) / "config.json"
+        config.write_text(json.dumps({"bridges": [{"id": "zello", "mode": "zello",
+            "zelloRuntimeProfile": "external-isolated-v1"}]}))
+        assert isolated_zello_profile(config)
+        config.write_text(json.dumps({"bridges": [{"id": "zello", "mode": "zello"}]}))
+        assert not isolated_zello_profile(config)
+
+        snapshot = Path(temporary) / "external-dashboard.json"
+        def publish(ready=True, sample=101.0):
+            snapshot.write_text(json.dumps({"schema": 1, "sampleEpoch": sample,
+                "status": {"state": "online" if ready else "unknown",
+                           "channelReady": ready}}))
+            snapshot.chmod(0o640)
+        active = lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="")
+        inactive = lambda *args, **kwargs: SimpleNamespace(returncode=3, stdout="", stderr="")
+        with patch.object(time, "time", return_value=101.5):
+            publish()
+            verify_isolated_zello_readiness(100, snapshot=snapshot, runner=active,
+                                            sleeper=lambda _: None)
+            for label, prepare, runner in (
+                    ("stale", lambda: publish(sample=90), active),
+                    ("authentication/channel loss", lambda: publish(False), active),
+                    ("service disconnect", lambda: publish(), inactive)):
+                prepare()
+                try:
+                    verify_isolated_zello_readiness(100, snapshot=snapshot, runner=runner,
+                                                    sleeper=lambda _: None)
+                except RollbackError:
+                    pass
+                else:
+                    raise AssertionError(label + " readiness accepted")
+            publish(False)
+            attempts = [0]
+            def reconnect(_):
+                attempts[0] += 1
+                publish(True)
+            verify_isolated_zello_readiness(100, snapshot=snapshot, runner=active,
+                                            sleeper=reconnect)
+            assert attempts[0] == 1
+    print("Managed and ASR-owned Zello rollback readiness contracts: PASS")
 
 
 def self_test() -> None:
