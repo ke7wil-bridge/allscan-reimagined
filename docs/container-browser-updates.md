@@ -98,6 +98,8 @@ Handled update failures roll back automatically. Keep the job ID shown by the br
 
 The supported restart policies are `no` and `unless-stopped` (a manually stopped container must remain stopped during an interrupted host migration). The worker rejects `always` and other policies before downtime. An installed recovery service can be invoked by an administrator with `sudo systemctl start allscan-reimagined-container-update-recovery.service`. Review the original job status and journal if the recovery service fails; do not clear the state simply to enable another update.
 
+For an authorized isolated host with no network path, the root-only host installer accepts `--m17-catalog-file` together with `--m17-catalog-sha256`. The file must be an absolute, root-owned, mode-0600 regular file with one link; its exact raw SHA-256 and the ordinary official M17 schema validator must both pass. Omitting these options retains the authenticated HTTPS download path. Never substitute a generated catalog, relax ownership, or omit the digest.
+
 If automatic rollback reports manual intervention, stop the ASR web service and restore only through the installed host updater or a reviewed recovery procedure using that exact manifest. Never unpack a backup over a running container, never restore one node's backup to another node, and do not alter the Asterisk or bridge host configuration as part of web-container recovery.
 
 For planned rollback testing, use a disposable candidate/version pair or an approved non-critical node. Confirm afterward:

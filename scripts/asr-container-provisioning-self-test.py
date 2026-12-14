@@ -1495,6 +1495,8 @@ def main() -> int:
     assert "ProtectHome=read-only\nProtectSystem=strict\nBindReadOnlyPaths={profile.asterisk_config}" in installer_source
     assert 'm17_audit_directory = Path("/var/log/allscan-reimagined/m17")' in installer_source
     assert '"asr-m17-hosts-update.py"' in installer_source
+    assert '--m17-catalog-file' in installer_source
+    assert '"--offline-catalog"' in installer_source
     assert "ReadWritePaths=/run/allscan-reimagined-m17 /var/log/allscan-reimagined /var/lib/allscan-reimagined/m17" in installer_source
     assert 'watch_prefix = "+"' in installer_source
     assert "ExecStart={watch_prefix}{watch_command}" in installer_source
