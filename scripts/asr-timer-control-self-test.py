@@ -60,10 +60,12 @@ with patch.object(mod, 'inspect_timer', return_value=safe_details), patch.object
 for unit in ("allscan-reimagined-beacon-runtime-update.timer",
              "netoholics-beacon-runtime-update.timer"):
     for action in ("enable", "disable"):
-        with patch.object(mod, "inspect_timer", return_value=safe_details), patch.object(mod, "systemctl") as ctl:
+        with patch.object(mod, "inspect_timer", return_value=safe_details), patch.object(mod, "systemctl") as ctl, \
+             patch.object(mod, "set_beacon_auto_update_optout") as optout:
             mod.action(argparse.Namespace(action=action, unit=unit, scope="system",
                                           confirm=action.upper()+" "+unit))
             ctl.assert_called_once_with(action, "--now", unit, user=False)
+            optout.assert_called_once_with(action == "disable")
 
 for action, unit, confirm in (
     ('stop', 'apt-daily.timer', 'STOP apt-daily.timer'),

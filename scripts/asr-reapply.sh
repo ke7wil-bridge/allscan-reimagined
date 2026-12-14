@@ -1150,12 +1150,14 @@ else
   rm -f /etc/systemd/system/allscan-reimagined-release-check.timer
   systemctl daemon-reload
 fi
-# Beacon daily discovery and guarded update evaluation default to enabled for
-# newly installed timers. Preserve existing operator enable/disable state.
+# Beacon daily discovery and guarded update evaluation default to enabled.
+# A durable administrator marker is the only supported opt-out; this lets an
+# upgrade distinguish an explicit choice from an older disabled-by-default unit.
 # Netoholics owns its coordinated schedule, even when its timer is disabled.
 beacon_check=allscan-reimagined-beacon-update-check
 beacon_update=allscan-reimagined-beacon-runtime-update
 beacon_units="$MASTER_DIR/scripts/systemd"
+beacon_optout=/etc/allscan-reimagined/beacon-automatic-updates.disabled
 if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
    && [ -f "$beacon_units/$beacon_check.service" ] \
    && [ -f "$beacon_units/$beacon_check.timer" ] \
@@ -1168,24 +1170,20 @@ if [ -f "$MASTER_DIR/scripts/asr-beacon-update-check.py" ] \
   install -d -o root -g root -m 755 /etc/sysusers.d
   install -o root -g root -m 644 "$beacon_units/asr-beacon-update-check.sysusers.conf" /etc/sysusers.d/asr-beacon-update-check.conf
   systemd-sysusers /etc/sysusers.d/asr-beacon-update-check.conf
-  new_beacon_timers=()
-  for timer in "$beacon_check.timer" "$beacon_update.timer"; do
-    # A preexisting disabled or masked timer is not consent to re-enable it.
-    if [ ! -e "/etc/systemd/system/$timer" ] && [ ! -L "/etc/systemd/system/$timer" ] \
-       && [ "$(systemctl show -p LoadState --value "$timer" 2>/dev/null)" = not-found ]; then
-      new_beacon_timers+=("$timer")
-    fi
-  done
   for unit in "$beacon_check.service" "$beacon_check.timer" "$beacon_update.service" "$beacon_update.timer"; do
-    # Respect masks, including explicit operator opt-out.
+    # A mask remains a fail-closed local override and is never overwritten.
     [ ! -L "/etc/systemd/system/$unit" ] || continue
     install -o root -g root -m 644 "$beacon_units/$unit" "/etc/systemd/system/$unit"
   done
   systemctl daemon-reload
   if [ "$ROLLBACK_MODE" != "1" ]; then
-    for timer in "${new_beacon_timers[@]}"; do
-      systemctl enable --now "$timer" >/dev/null
-    done
+    [ -L "/etc/systemd/system/$beacon_check.timer" ] \
+      || systemctl enable --now "$beacon_check.timer" >/dev/null
+    if [ -f "$beacon_optout" ] || [ -L "$beacon_optout" ]; then
+      systemctl disable --now "$beacon_update.timer" >/dev/null 2>&1 || true
+    elif [ ! -L "/etc/systemd/system/$beacon_update.timer" ]; then
+      systemctl enable --now "$beacon_update.timer" >/dev/null
+    fi
   fi
 else
   if [ -f "/etc/systemd/system/$beacon_check.timer" ] || [ -f "/etc/systemd/system/$beacon_update.timer" ]; then

@@ -30,6 +30,7 @@ UNIT_DIR = Path("/etc/systemd/system")
 BACKUP_DIR = Path("/var/lib/allscan-reimagined/timer-backups")
 AUDIT_LOG = Path("/var/log/allscan-reimagined/timer-audit.jsonl")
 LOCK_FILE = Path("/run/lock/allscan-reimagined-timer-control.lock")
+BEACON_AUTO_UPDATE_OPTOUT = Path("/etc/allscan-reimagined/beacon-automatic-updates.disabled")
 
 UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:-]{1,240}\.timer$")
 SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@:-]{1,240}\.service$")
@@ -604,6 +605,25 @@ def atomic_write(path: Path, content: str, *, uid: int, gid: int, verify: bool) 
             os.unlink(temporary)
 
 
+def set_beacon_auto_update_optout(disabled: bool) -> None:
+    """Persist an unambiguous administrator choice across upgrades."""
+    path = BEACON_AUTO_UPDATE_OPTOUT
+    secure_directory(path.parent, 0o755)
+    if disabled:
+        atomic_write(path, "Automatic Beacon binary updates disabled by administrator.\n",
+                     uid=0, gid=0, verify=False)
+        return
+    if path.is_symlink():
+        raise ControlError("Unsafe Beacon automatic-update opt-out marker")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:
+        raise ControlError("Unsafe Beacon automatic-update opt-out marker")
+    path.unlink()
+
+
 def restore_backup(payload: dict[str, Any], *, reload: bool = True) -> None:
     user = payload.get("scope") == "user"
     mode = payload.get("mode", "")
@@ -766,8 +786,12 @@ def action(args: argparse.Namespace) -> dict[str, Any]:
                      "allscan-reimagined-beacon-runtime-update.timer",
                      "netoholics-beacon-update-check.timer",
                      "netoholics-beacon-runtime-update.timer"}
+    beacon_runtime_timers = {"allscan-reimagined-beacon-runtime-update.timer",
+                             "netoholics-beacon-runtime-update.timer"}
     if not user and unit in beacon_timers and args.action in ("enable", "disable"):
         systemctl(args.action, "--now", unit, user=False)
+        if unit in beacon_runtime_timers:
+            set_beacon_auto_update_optout(args.action == "disable")
     else:
         systemctl(args.action, unit, user=user)
     return {"unit": unit, "action": args.action}

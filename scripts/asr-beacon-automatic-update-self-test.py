@@ -122,7 +122,7 @@ class Tests(unittest.TestCase):
         # fake systemd. Never create host units or call real systemctl.
         source=(Path(__file__).resolve().parent/"asr-reapply.sh").read_text()
         block=source[source.index("# Beacon daily discovery and guarded update"):source.index("cat > /etc/systemd/system/allscan-reimagined-rollback@.service")]
-        for scenario in ("fresh","existing-disabled","masked","neto-disabled","rollback"):
+        for scenario in ("fresh","existing-disabled","explicit-optout","masked","neto-disabled","rollback"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory); units=root/"units"; units.mkdir()
                 master=root/"master"; (master/"scripts/systemd").mkdir(parents=True)
@@ -139,7 +139,9 @@ class Tests(unittest.TestCase):
                 log=root/"calls"
                 if scenario=="neto-disabled":
                     (units/"netoholics-beacon-runtime-update.timer").touch()
-                shell=block.replace("/etc/systemd/system",str(units)).replace("/etc/sysusers.d",str(root/"sysusers")).replace("/usr/local/bin/beacon-link",str(binary))
+                optout=root/"beacon-automatic-updates.disabled"
+                if scenario=="explicit-optout": optout.touch()
+                shell=block.replace("/etc/systemd/system",str(units)).replace("/etc/sysusers.d",str(root/"sysusers")).replace("/etc/allscan-reimagined/beacon-automatic-updates.disabled",str(optout)).replace("/usr/local/bin/beacon-link",str(binary))
                 preamble="""
 systemctl() {
   printf '%s\n' "$*" >> "$LOG"
@@ -160,7 +162,7 @@ systemd-sysusers() { :; }
 """
                 subprocess.run(["bash","-euc",preamble+shell],check=True,env={**os.environ,"MASTER_DIR":str(master),"ROLLBACK_MODE":"1" if scenario=="rollback" else "0","LOG":str(log),"UNITS":str(units)})
                 enabled=[line for line in log.read_text().splitlines() if line.startswith("enable --now ")]
-                self.assertEqual(len(enabled),2 if scenario=="fresh" else 0)
+                self.assertEqual(len(enabled),2 if scenario in ("fresh","existing-disabled") else (1 if scenario=="explicit-optout" else 0))
                 if scenario=="masked":
                     self.assertTrue(all(p.is_symlink() for p in units.glob("*.timer")))
                 if scenario=="neto-disabled":
