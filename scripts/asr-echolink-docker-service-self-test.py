@@ -60,6 +60,17 @@ class Service(unittest.TestCase):
                 with self.assertRaises((RuntimeError,PermissionError)):m.main()
                 disarm.assert_called_once()
                 clear.assert_called_once()
+    def test_graceful_stop_preserves_inflight_docker_probe(self):
+        # SIGTERM must reach the Python signal handler, not its active Docker
+        # child. Timeout escalation must still cover the whole control group.
+        unit=Path(__file__).resolve().parent.parent/'ops/talker-authority/allscan-reimagined-echolink-docker-641890.service'
+        settings=dict(line.split('=',1) for line in unit.read_text().splitlines()
+                      if '=' in line and not line.startswith('#'))
+        self.assertEqual(settings['KillMode'],'mixed')
+        self.assertEqual(settings['TimeoutStopSec'],'25s')
+        self.assertEqual(settings.get('SendSIGKILL','yes'),'yes')
+        self.assertEqual(settings['Restart'],'no')
+        self.assertIn('--cleanup-failed-service',unit.read_text())
     def test_failure_alert_hook(self):
         import subprocess, shlex
         unit=Path(__file__).resolve().parent.parent/'ops/talker-authority/allscan-reimagined-echolink-docker-641890.service'

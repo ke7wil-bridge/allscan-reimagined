@@ -29,6 +29,9 @@ PrivateTmp=true
 UMask=0077
 MemoryMax=128M
 TasksMax=32
+# Signal the producer first; let its bounded Docker/CLI probes and cleanup finish.
+# On timeout systemd still kills the entire control group and failure hooks disarm.
+KillMode=mixed
 TimeoutStopSec=25s
 Restart=no
 
