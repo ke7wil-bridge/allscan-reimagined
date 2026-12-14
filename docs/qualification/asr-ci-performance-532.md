@@ -30,3 +30,11 @@ PASS: source and package parity; workflow YAML and matrix wiring; 188 gated/8 ma
 ## Remaining acceptance
 
 Actual optimized GitHub run at the owner-approved exact PR head; individual timings, slowest groups, workflow elapsed/runner minutes and artifact checksum; compare to #531 on the same hosted-runner class. Deliberate real GitHub regression-failure qualification must demonstrate the required final check fails and no release artifact is uploaded. Local guard/failure probes are not a substitute for that end-to-end evidence. Do not claim under five minutes until measured. Coordinate integration into Beta 8.9 #529 after #531 compatibility and #532 qualification; no merges or public release without owner approval.
+
+## First hosted attempt and #207 harness follow-up (December 14)
+
+Run 49289090162 (f76fe74) passed approval and 11 of 12 regression groups. The misc group failed before the #207 UI assertions: the raw Chrome CDP endpoint did not become available. The required build-and-test job rejected the failed matrix and the Actions artifact list was empty. This is real fail-closed evidence for a regression job failure, not a deliberately injected hosted assertion failure.
+
+On the existing Linux development machine, a bounded run of the original raw CDP harness with the installed Playwright headless shell timed out at 75 seconds. An intermediate diagnostic harness with an isolated Chrome port connected successfully but reproduced a 20-second Page.navigate CDP stall. The exact hosted startup failure's underlying cause remains unproven. The replacement harness uses the already pinned Playwright Chromium and its managed CDP session (retains explicit CHROME_BIN override), a per-test loopback Vite port, bounded launch/navigation/CDP calls, and cleanup in finally. All original assertion lines, mouse/keyboard interactions, topology, desktop/mobile widths, theme, repeat-open/close and screenshot checks are retained. The actual full #207 browser test passed locally in 32.91 seconds. No runtime or product source changes, new VM or release.
+
+Requalify the complete hosted matrix and archive at the new exact head before claiming success or timing improvement.
