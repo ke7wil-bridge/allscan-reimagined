@@ -8,6 +8,30 @@ import tempfile
 from pathlib import Path
 
 
+GLOBAL_BAN_CONFIG = r'''ZELLO_GLOBAL_BANS = os.environ.get(
+    "ZELLO_GLOBAL_BANS", "/var/lib/allscan-reimagined/admin/global-bans.list"
+)'''
+LEGACY_GLOBAL_BAN_CONFIGS = (
+    'ZELLO_GLOBAL_BANS = "/run/asr-global/urfd.blacklist"',
+    'ZELLO_GLOBAL_BANS = "/run/asr-global/global-bans.list"',
+    'ZELLO_GLOBAL_BANS = ""',
+)
+
+
+def _patch_global_ban_path(text: str) -> str:
+    """Honor the managed policy mount instead of a vendored legacy path."""
+    if GLOBAL_BAN_CONFIG in text:
+        return text
+    matches = [value for value in LEGACY_GLOBAL_BAN_CONFIGS if value in text]
+    if len(matches) != 1:
+        # Minimal fixtures and older sources can provide the predicate without
+        # its storage constant; leave those layouts to their owning test.
+        if not matches and "ZELLO_GLOBAL_BANS =" not in text:
+            return text
+        raise RuntimeError("unsupported Zello source: Global Ban path changed")
+    return text.replace(matches[0], GLOBAL_BAN_CONFIG, 1)
+
+
 HELPERS = r'''
 ZELLO_SESSION_KICKS = os.environ.get(
     "ZELLO_SESSION_KICKS", "/var/lib/allscan-reimagined/admin/asr-zello-kicks.json"
@@ -407,6 +431,7 @@ def patch_accepted_activity(text: str) -> str:
 
 
 def patch_text(text: str) -> str:
+    text = _patch_global_ban_path(text)
     text = _patch_kick_text(text)
     if "def _ke7wil_zello_is_exact_banned(user):" in text:
         return patch_accepted_activity(text)

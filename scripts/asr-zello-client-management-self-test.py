@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -74,7 +75,7 @@ import time
 def _ke7wil_clean_talker_name(value):
     return str(value or "").strip()
 
-ZELLO_GLOBAL_BANS = ""
+ZELLO_GLOBAL_BANS = "/run/asr-global/urfd.blacklist"
 def _ke7wil_zello_is_banned(user):
     name = _ke7wil_clean_talker_name(user).upper()
     try:
@@ -129,11 +130,22 @@ with tempfile.TemporaryDirectory(prefix="asr-zello-enforcement-self-test-") as r
     tmp = Path(raw_tmp)
     patched = session_patch.patch_text(RUNTIME_FIXTURE)
     check(session_patch.patch_text(patched) == patched, "Zello enforcement patch is not idempotent")
-    namespace = {"PttFixture": PttFixture}
-    exec(compile(patched, str(ZELLO_PATCH_PATH), "exec"), namespace)
+    check(session_patch.GLOBAL_BAN_CONFIG in patched and "urfd.blacklist" not in patched,
+          "Zello runtime did not replace the obsolete Global Ban path")
     bans = tmp / "global-bans.list"
     kicks = tmp / "asr-zello-kicks.json"
-    namespace["ZELLO_GLOBAL_BANS"] = str(bans)
+    namespace = {"PttFixture": PttFixture}
+    previous_global_bans = os.environ.get("ZELLO_GLOBAL_BANS")
+    os.environ["ZELLO_GLOBAL_BANS"] = str(bans)
+    try:
+        exec(compile(patched, str(ZELLO_PATCH_PATH), "exec"), namespace)
+    finally:
+        if previous_global_bans is None:
+            os.environ.pop("ZELLO_GLOBAL_BANS", None)
+        else:
+            os.environ["ZELLO_GLOBAL_BANS"] = previous_global_bans
+    check(namespace["ZELLO_GLOBAL_BANS"] == str(bans),
+          "Zello runtime ignored the managed Global Ban environment path")
     namespace["ZELLO_SESSION_KICKS"] = str(kicks)
     bans.write_text("N0CALL*\nAD7TG\n", encoding="utf-8")
 
