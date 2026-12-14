@@ -166,7 +166,8 @@ function delete($u) {
 	if(!validDbID($u->user_id))
 		return null;
 	$retval = $this->db->deleteRows(self::TABLENAME, "user_id=$u->user_id");
-	if($retval)
+	// The JSON API returns its own success payload; do not render stock HTML.
+	if($retval && !(defined('ASR_JSON_API') && ASR_JSON_API))
 		okMsg("Deleted user OK");
 	$this->checkDbError(__METHOD__);
 	return $retval;
