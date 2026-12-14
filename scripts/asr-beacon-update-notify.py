@@ -27,12 +27,12 @@ EVENTS = {
 }
 
 
-def secure_text(path, *, owner=0, max_bytes=MAX_BYTES):
+def secure_text(path, *, owner=0, max_bytes=MAX_BYTES, allowed_modes=(0o600,)):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) & 0o077):
+                or stat.S_IMODE(info.st_mode) not in allowed_modes):
             raise ValueError("unsafe notification input")
         raw = handle.read(max_bytes + 1)
     if not raw or len(raw) > max_bytes:
@@ -79,7 +79,7 @@ def notify(record, recipient, smtp_factory=smtplib.SMTP, now=None):
 
 def main():
     try:
-        record = json.loads(secure_text(RESULT, owner=0))
+        record = json.loads(secure_text(RESULT, owner=0, allowed_modes=(0o600, 0o644)))
         recipient = secure_text(RECIPIENT, owner=0, max_bytes=320)
         outcome = notify(record, recipient)
         print("Beacon update notification:", outcome)

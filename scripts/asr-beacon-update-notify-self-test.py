@@ -56,6 +56,10 @@ class Tests(unittest.TestCase):
             self.assertIn('"updated"',n.secure_text(result,owner=os.getuid()))
             result.chmod(0o644)
             with self.assertRaises(ValueError): n.secure_text(result,owner=os.getuid())
+            self.assertIn('"updated"',n.secure_text(result,owner=os.getuid(),allowed_modes=(0o600,0o644)))
+            for mode in (0o666,0o640,0o444):
+                result.chmod(mode)
+                with self.assertRaises(ValueError): n.secure_text(result,owner=os.getuid(),allowed_modes=(0o600,0o644))
 
 
 if __name__ == "__main__": unittest.main()
