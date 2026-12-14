@@ -129,6 +129,48 @@ def preview(root, settings, planner, *, owner=0, image_check=inspect_images,
     return plan
 
 
+def migration_doorway(prior, rendered, node):
+    """Separate legacy shared defaults from the exact owned node stanza.
+
+    Some older ASR layouts inserted defaults immediately after the marker,
+    before the private node header. Keep their bytes and ordering intact;
+    moving the comment marker alone keeps them outside future retirement.
+    Refuse unknown directives, extra sections, altered doorways or mappings.
+    """
+    begin = "; ASR BRIDGE SETUP BEGIN zello\n"
+    end = "; ASR BRIDGE SETUP END zello"
+    pattern = rf"(?m)^{re.escape(begin)}[\s\S]*?^{re.escape(end)}(?:\n|$)"
+    old = list(re.finditer(pattern, prior))
+    new = list(re.finditer(pattern, rendered))
+    if (len(old) != 1 or len(new) != 1 or prior.count(begin) != 1
+            or prior.count(end) != 1):
+        raise ValueError("ambiguous legacy Zello doorway")
+    header = f"[{node}] ; Zello Bridge (zello)\n"
+    body = old[0].group()[len(begin):]
+    if body.count(header) != 1:
+        raise ValueError("invalid legacy Zello node header")
+    prefix, stanza = body.split(header, 1)
+    if begin + header + stanza != new[0].group():
+        raise ValueError("legacy Zello node stanza changed")
+    allowed = {"hangtime", "althangtime", "totime", "nounkeyct", "linkunkeyct",
+               "holdofftelem", "telemdefault", "telemdynamic", "echolinkdefault",
+               "echolinkdynamic", "phonelinkdefault", "phonelinkdynamic",
+               "guilinkdefault", "guilinkdynamic", "link_functions",
+               "phone_functions", "dphone_functions", "wait_times"}
+    seen = set()
+    for line in prefix.splitlines():
+        if not line.strip() or line.lstrip().startswith(";"):
+            continue
+        match = re.fullmatch(r"[ \t]*([a-z_]+)[ \t]*=[ \t]*[^\r\n]+", line)
+        if not match or match[1] not in allowed or match[1] in seen:
+            raise ValueError("unrecognized legacy Zello shared default")
+        seen.add(match[1])
+    expected = prior[:old[0].start()] + new[0].group() + prior[old[0].end():]
+    if expected != rendered:
+        raise ValueError("migration would change unrelated Asterisk configuration")
+    return prior[:old[0].start()] + prefix + new[0].group() + prior[old[0].end():]
+
+
 def render(root, plan, secrets, planner, legacy, *, uid, gid, unit):
     if plan["runtime"]["contract"] != PROFILE:
         raise ValueError("incorrect isolated Zello runtime profile")
@@ -147,6 +189,11 @@ def render(root, plan, secrets, planner, legacy, *, uid, gid, unit):
     def encode(value):
         return (json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode()
     outputs = planner.integration_files(root, plan)
+    if plan.get("legacyMigration") is True:
+        prior = (root / planner.RPT.lstrip("/")).read_bytes().decode("utf-8")
+        data, mode = outputs[planner.RPT]
+        outputs[planner.RPT] = (migration_doorway(prior, data.decode("utf-8"),
+                                                 plan["bridgeNode"]).encode(), mode)
     config, mode = outputs[planner.CONFIG]
     config = json.loads(config)
     entry = next(b for b in config["bridges"] if b["id"] == settings["bridge_id"])
@@ -342,8 +389,14 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid, *, existing=F
     maps=re.findall(rf"(?m)^[ 	]*{node}[ 	]*=[^\n]*\n",rendered)
     prior_blocks=re.findall(pattern,prior)
     prior_maps=re.findall(rf"(?m)^[ 	]*{node}[ 	]*=[^\n]*\n",prior)
-    ownership_ok=(len(prior_blocks)==1 and len(prior_maps)==1
-                  and prior_blocks==blocks and prior_maps==maps) if existing else (
+    if existing and len(prior_blocks)==1 and len(blocks)==1:
+        # Independently prove that the only change was moving the marker
+        # past the preserved shared prefix; never adopt a modified stanza.
+        canonical = prior.replace(prior_blocks[0], blocks[0], 1)
+        ownership_ok = (migration_doorway(prior, canonical, node)==rendered
+                        and len(prior_maps)==1 and prior_maps==maps)
+    else:
+        ownership_ok = not existing and (
                   begin not in prior and end not in prior
                   and not re.search(rf"(?m)^[ 	]*{node}[ 	]*=",prior))
     if (not ownership_ok or len(blocks)!=1 or len(maps)!=1
