@@ -1,0 +1,90 @@
+/* Optional passkey sign-in and management (issue #434). */
+.asr-passkey-card h2 {
+  margin: 0;
+  font-size: 1.4rem;
+  line-height: 1.2;
+}
+
+.asr-passkey-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.asr-passkey-choices a,
+.asr-passkey-choices button,
+.asr-passkey-list button {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border: 1px solid var(--theme-border);
+  border-radius: 7px;
+  background: var(--theme-panel-2);
+  color: var(--theme-text);
+  font: inherit;
+  font-weight: 750;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.asr-passkey-choices .is-primary {
+  border-color: var(--theme-border-strong, var(--theme-border));
+  background: color-mix(in srgb, var(--theme-accent) 22%, var(--theme-panel-2));
+}
+
+.asr-passkey-choices a:focus-visible,
+.asr-passkey-choices button:focus-visible,
+.asr-passkey-list button:focus-visible,
+.asr-passkey-field input:focus-visible {
+  outline: 3px solid var(--theme-accent);
+  outline-offset: 2px;
+}
+
+.asr-passkey-choices button:disabled,
+.asr-passkey-list button:disabled {
+  cursor: progress;
+  opacity: .7;
+}
+
+.asr-passkey-message:empty {
+  display: none;
+}
+
+.asr-passkey-list {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.asr-passkey-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--theme-border);
+}
+
+.asr-passkey-list small {
+  display: block;
+  opacity: .8;
+}
+
+.asr-passkey-field {
+  display: grid;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.asr-passkey-field input {
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--theme-border);
+  border-radius: 7px;
+  background: var(--theme-panel-2);
+  color: var(--theme-text);
+  font: inherit;
+}

@@ -77,6 +77,7 @@ include/asrBridgeStatus.php
 include/asrCpuTemperature.php
 include/asrFavorites.php
 include/asrLinkState.php
+include/asrPasskeys.php
 include/asrPerformanceContract.php
 include/asrRuntime.php
 include/common.php
@@ -383,6 +384,7 @@ node "$ROOT/scripts/asr-st-asl-parity-browser-self-test.mjs"
 run_commands() (
 node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
 node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
+node "$ROOT/scripts/asr-passkeys-browser-self-test.mjs"
 
 )
 
@@ -405,6 +407,13 @@ if command -v php >/dev/null 2>&1; then
 	for compat_version in $COMPAT_VERSIONS; do
 		php -d zend.assertions=1 -d assert.exception=1 "$ROOT/scripts/asr-link-state-self-test.php" "$ROOT/compat/allscan-$compat_version/include/asrLinkState.php"
 	done
+	# Optional passkey sign-in (issue #434): one shared module in every layer.
+	for compat_version in $COMPAT_VERSIONS; do
+		cmp -s "$ROOT/compat/allscan-v1.07/include/asrPasskeys.php" "$ROOT/compat/allscan-$compat_version/include/asrPasskeys.php" \
+			|| { echo "asrPasskeys.php differs in allscan-$compat_version." >&2; exit 1; }
+		php -l "$ROOT/compat/allscan-$compat_version/include/asrPasskeys.php" >/dev/null
+	done
+	python3 "$ROOT/scripts/asr-passkeys-self-test.py" "$ROOT/compat/allscan-v1.07/include"
 	php "$ROOT/scripts/asr-bridge-clients.php" --self-test
   php "$ROOT/scripts/asr-settings-bridge-self-test.php"
   for compat_version in $COMPAT_VERSIONS; do
@@ -697,7 +706,7 @@ if command -v php >/dev/null 2>&1; then
       astapi/AMI.php astapi/asrAmiGuard.php astapi/cmd.php astapi/server.php \
       astapi/asrEchoLink.php astapi/asrTalkerIdentity.php \
       include/asrBridgeStatus.php include/asrCpuTemperature.php \
-      include/asrLinkState.php include/asrPerformanceContract.php; do
+      include/asrLinkState.php include/asrPasskeys.php include/asrPerformanceContract.php; do
       php -l "$STAGE/payload/compat/allscan-$compat_version/$compat_file" >/dev/null
     done
   done

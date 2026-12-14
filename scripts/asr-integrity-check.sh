@@ -225,6 +225,7 @@ if [ "$needs_reapply" -eq 0 ]; then
     include/UserModel.php \
     include/asrBridgeStatus.php \
     include/asrCpuTemperature.php \
+    include/asrPasskeys.php \
     user/settings/index.php \
     asr-settings/index.php \
     asr-settings/rollback-status.php \
