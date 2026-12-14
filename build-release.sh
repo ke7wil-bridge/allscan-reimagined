@@ -188,6 +188,8 @@ python3 "$ROOT/scripts/asr-asterisk-backlog-self-test.py"
 python3 "$ROOT/scripts/asr-alert-state-self-test.py"
 python3 "$ROOT/scripts/asr-broadcastify-health-self-test.py"
 python3 "$ROOT/scripts/asr-echolink-module-health-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-setup-self-test.py"
+python3 "$ROOT/scripts/asr-echolink-ui-api-self-test.py"
 python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
@@ -378,6 +380,8 @@ for radioid_file in README.md asr-radioid-refresh.service asr-radioid-refresh.ti
   install -m 644 "ops/radioid/$radioid_file" "$STAGE/payload/ops/radioid/$radioid_file"
 done
 install -m 755 scripts/asr-asl-ban.py "$STAGE/payload/scripts/asr-asl-ban.py"
+install -m 755 scripts/asr-echolink-setup.py "$STAGE/payload/scripts/asr-echolink-setup.py"
+install -m 755 scripts/asr-echolink-setup-self-test.py "$STAGE/payload/scripts/asr-echolink-setup-self-test.py"
 install -m 755 scripts/asr-zello-session-patch.py "$STAGE/payload/scripts/asr-zello-session-patch.py"
 install -m 755 scripts/asr-standalone-admin.py "$STAGE/payload/scripts/asr-standalone-admin.py"
 install -m 755 scripts/asr-manager-perms.sh "$STAGE/payload/scripts/asr-manager-perms.sh"
@@ -500,6 +504,8 @@ import sys
 scripts = Path(sys.argv[1])
 if not (scripts / "asr-asl-ban.py").is_file():
     raise SystemExit("Native Global Ban helper is missing from the release archive")
+if not (scripts / "asr-echolink-setup.py").is_file():
+    raise SystemExit("EchoLink setup helper is missing from the release archive")
 # Prevent a release that builds successfully but fails the DMR installer
 # self-test on the target machine due to missing nested relay sources.
 for required in (
@@ -568,6 +574,7 @@ python3 "$STAGE/payload/scripts/asr-host-bridge-clients.py" --self-test
 python3 "$STAGE/payload/scripts/asr-host-bridge-clients-self-test.py"
 python3 "$STAGE/payload/scripts/asr-broadcastify-health-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-module-health-self-test.py"
+python3 "$STAGE/payload/scripts/asr-echolink-setup-self-test.py"
 python3 "$STAGE/payload/scripts/asr-post-reboot-health-self-test.py"
 python3 "$STAGE/payload/scripts/asr-version-drift-self-test.py"
 python3 "$STAGE/payload/scripts/asr-config-export-self-test.py"
