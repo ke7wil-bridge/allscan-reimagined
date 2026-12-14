@@ -15,8 +15,13 @@ define('PERMISSION_FULL', 6);
 define('PERMISSION_ADMIN', 10);
 define('PERMISSION_SUPERUSER', 14);
 
-// Optional passkey sessions (issue #434). Inert unless explicitly enabled.
-require_once(__DIR__ . '/asrPasskeys.php');
+// Optional passkey sessions (issue #434). Inert unless explicitly enabled,
+// and absent when this model is used without the ASR include directory.
+if(is_file(__DIR__ . '/asrPasskeys.php'))
+	require_once(__DIR__ . '/asrPasskeys.php');
+function asrPasskeyCookieToken() {
+	return function_exists('asrPasskeyToken') ? asrPasskeyToken($_COOKIE['cpass'] ?? null) : null;
+}
 
 $cookieUseRootPath = false;
 $cookieSameSiteOpt = 'Lax'; // None/Lax/Strict
@@ -191,7 +196,7 @@ function validate() {
 		return $this->validatePrivateLogin();
 	// A passkey session token is only ever checked against its server-side
 	// record; it never falls through to the password cookie comparison.
-	if(asrPasskeyToken($_COOKIE['cpass'] ?? null) !== null)
+	if(asrPasskeyCookieToken() !== null)
 		return $this->validatePasskeySession();
 	$u = arrayToObj($_COOKIE, ['name', 'cpass', 'lexp']);
 	if(!isset($u->name) || !isset($u->cpass) || !$u->name || !$u->cpass)
@@ -502,7 +507,7 @@ function setLoginCookies($name, $cpass, $remember) {
 }
 
 function logout() {
-	if(asrPasskeyToken($_COOKIE['cpass'] ?? null) !== null) {
+	if(asrPasskeyCookieToken() !== null) {
 		asrPasskeyEndSession($_COOKIE['cpass']);
 		return;
 	}

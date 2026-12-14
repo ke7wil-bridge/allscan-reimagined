@@ -163,8 +163,8 @@ function asr_auth_payload(): array {
         'isAdmin' => $loggedIn && adminUser(),
         // Optional passkeys (issue #434): the dashboard offers passkey sign-in
         // only when enabled; password login is always available.
-        'passkeysEnabled' => asrPasskeyConfig() !== null,
-        'authMethod' => $loggedIn ? (asrPasskeyToken($_COOKIE['cpass'] ?? null) !== null ? 'passkey' : 'password') : '',
+        'passkeysEnabled' => function_exists('asrPasskeyConfig') && asrPasskeyConfig() !== null,
+        'authMethod' => $loggedIn ? (asrPasskeyCookieToken() !== null ? 'passkey' : 'password') : '',
     ];
 }
 
@@ -4525,7 +4525,7 @@ if ($action === 'sticky-header') {
     asr_json($payload,$status);
 }
 if ($action === 'auth-status') { header('Cache-Control: no-store'); asr_json(asr_auth_payload()); }
-if (in_array($action, ['passkey-status', 'passkey-login-options', 'passkey-login', 'passkey-register-options', 'passkey-register', 'passkey-revoke'], true)) {
+if (function_exists('asrPasskeyHandle') && in_array($action, ['passkey-status', 'passkey-login-options', 'passkey-login', 'passkey-register-options', 'passkey-register', 'passkey-revoke'], true)) {
     header('Cache-Control: no-store');
     [$passkeyPayload, $passkeyStatus] = asrPasskeyHandle($action, $userModel, $user);
     asr_json($passkeyPayload, $passkeyStatus);
