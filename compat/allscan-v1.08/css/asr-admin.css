@@ -4866,3 +4866,43 @@ body.asr-admin-page-settings-modern .asr-reimagined-settings-form .asr-settings-
 .asr-settings-table-scroll--timers > table {
 	min-width: 720px;
 }
+
+
+/* Beta 8.9 scheduling panels */
+body.asr-admin-page-settings-modern .asr-schedule-panel{box-sizing:border-box;min-width:0;margin:0 0 16px;padding:16px 20px 20px;border:1px solid rgba(148,190,212,.24);border-radius:11px;background:rgba(9,9,11,.72);text-align:left}
+.asr-schedule-panel>summary{font-size:1.13rem;font-weight:800;color:#55c7ff;cursor:pointer;padding:4px 0}
+.asr-schedule-panel p{line-height:1.5;margin:10px 0 16px}
+.asr-schedule-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin:12px 0}
+.asr-schedule-metric{display:grid;gap:4px;padding:11px 13px;border:1px solid rgba(148,190,212,.22);border-radius:8px;background:rgba(148,190,212,.06);overflow-wrap:anywhere}
+.asr-schedule-metric small{color:#b9c8d2;font-size:.78rem}
+.asr-schedule-badge{display:inline-block;font-size:.78rem;font-weight:700;border:1px solid rgba(148,190,212,.25);border-radius:999px;padding:3px 9px;color:#cbd7dd;white-space:nowrap}
+.asr-schedule-badge.is-on{color:#a3e4bd;background:rgba(46,145,89,.16);border-color:rgba(96,205,137,.4)}
+.asr-schedule-badge.is-off{color:#e2c18d;background:rgba(190,136,51,.1);border-color:rgba(218,172,89,.36)}
+.asr-schedule-panel form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:12px 0;max-width:100%}
+.asr-schedule-panel form.asr-schedule-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));align-items:end;padding:14px;border:1px solid rgba(148,190,212,.18);border-radius:9px;background:rgba(148,190,212,.035)}
+.asr-schedule-panel form>label{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;max-width:100%;font-size:.86rem;font-weight:650}
+.asr-schedule-panel form>label:has(input[type=checkbox]){flex-direction:row;align-items:center;align-self:center}
+.asr-schedule-panel input:not([type=checkbox]):not([type=hidden]),.asr-schedule-panel select{box-sizing:border-box;min-width:0;max-width:100%;width:100%;min-height:36px}
+.asr-schedule-panel button{min-height:34px;max-width:100%;white-space:normal}
+.asr-schedule-days{grid-column:1/-1;min-width:0;border:0;padding:0;margin:4px 0}
+.asr-schedule-days legend{font-size:.86rem;font-weight:650;margin-bottom:6px}
+.asr-schedule-day-options{display:flex;gap:6px;flex-wrap:wrap}
+.asr-schedule-day-options label{display:inline-flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid rgba(148,190,212,.26);border-radius:7px;cursor:pointer}
+.asr-schedule-day-options label:has(input:checked){background:rgba(85,199,255,.13);border-color:#55c7ff}
+.asr-schedule-day-options input{margin:0;accent-color:#55c7ff}
+.asr-schedule-panel details{margin:12px 0;padding:10px 12px;border:1px solid rgba(148,190,212,.2);border-radius:8px;min-width:0}
+.asr-schedule-panel details>summary{cursor:pointer;font-weight:700;color:#b6dff4}
+.asr-schedule-panel .asr-settings-table-scroll{border:1px solid rgba(148,190,212,.22);border-radius:8px;margin:12px 0}
+.asr-schedule-panel table{width:100%;border-collapse:collapse;font-size:.88rem;text-align:left}
+.asr-schedule-panel th,.asr-schedule-panel td{padding:10px 9px;text-align:left;vertical-align:top;border-bottom:1px solid rgba(148,190,212,.16)}
+.asr-schedule-panel th{background:#1b303d;color:#d5e6ef;white-space:nowrap}
+.asr-schedule-panel tr:nth-child(even) td{background:rgba(148,190,212,.035)}
+.asr-schedule-panel td form{margin:0;gap:5px}
+.asr-schedule-panel td details{margin:0}
+.asr-schedule-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto;text-align:left}
+.asr-schedule-panel dl{display:grid;grid-template-columns:minmax(90px,1fr) minmax(0,2fr);gap:5px 12px;text-align:left}
+.asr-schedule-panel dt{font-weight:650;overflow-wrap:anywhere}.asr-schedule-panel dd{margin:0;overflow-wrap:anywhere}
+.asr-schedule-panel .asr-schedule-empty{text-align:center;color:#b9c8d2;padding:18px}
+.asr-schedule-panel .asr-schedule-muted{color:#b9c8d2;font-size:.82rem}
+.asr-schedule-panel .asr-settings-table-scroll--timers td:nth-child(2),.asr-schedule-panel .asr-settings-table-scroll--timers td:nth-child(7){overflow-wrap:anywhere;min-width:120px}
+@media(max-width:760px){body.asr-admin-page-settings-modern .asr-schedule-panel{padding:12px}.asr-schedule-panel form.asr-schedule-editor{padding:10px}.asr-schedule-panel th,.asr-schedule-panel td{padding:8px 7px}}
