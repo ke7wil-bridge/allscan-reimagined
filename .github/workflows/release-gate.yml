@@ -9,14 +9,107 @@ permissions:
   pull-requests: read
 
 jobs:
-  build-and-test:
+  approval:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
+    timeout-minutes: 5
     steps:
+      - name: Require main for manual release qualification
+        if: github.event_name == 'workflow_dispatch'
+        run: test "$GITHUB_REF" = refs/heads/main
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Verify owner approval for changes to locked criteria
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Read the approval policy from the trusted base, not PR code.
+          git fetch --no-tags origin "$BASE_SHA"
+          if git cat-file -e "$BASE_SHA:docs/qualification/asr-regression-design-lock.md" 2>/dev/null; then
+            git show "$BASE_SHA:scripts/asr-design-lock-approval.py" > "$RUNNER_TEMP/asr-design-lock-approval.py"
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --slurp > "$RUNNER_TEMP/asr-lock-files.json"
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate --slurp > "$RUNNER_TEMP/asr-lock-comments.json"
+            python3 "$RUNNER_TEMP/asr-design-lock-approval.py" "$RUNNER_TEMP/asr-lock-files.json" "$RUNNER_TEMP/asr-lock-comments.json" "$REPO_OWNER" "$PR_HEAD"
+          fi
 
+  regression:
+    needs: approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - core
+          - dashboard
+          - favorites
+          - bridge
+          - misc
+          - commands
+          - responsive-0
+          - responsive-1
+          - responsive-2
+          - responsive-3
+          - responsive-4
+          - php
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Linux test dependencies
+        run: sudo apt-get update && sudo apt-get install -y php-cli php-sqlite3
+
+      - name: Install JavaScript dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium and Linux dependencies
+        if: matrix.group != 'php'
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+
+      - name: Verify private login session lifecycle
+        if: matrix.group == 'core'
+        run: |
+          for model in compat/allscan-*/include/UserModel.php; do
+            php scripts/asr-private-login-self-test.php "$model" || exit 1
+          done
+
+      - name: Run required regression group
+        env:
+          ASR_CI_GROUP: ${{ matrix.group }}
+        run: ./build-release.sh --ci-group "$ASR_CI_GROUP"
+
+  # Preserve the existing required check name. Do not let a skipped dependency
+  # appear as a passing required check; always evaluate every result explicitly.
+  build-and-test:
+    needs: [approval, regression]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require approval and every regression job
+        env:
+          ASR_CI_APPROVAL_RESULT: ${{ needs.approval.result }}
+          ASR_CI_REGRESSION_RESULT: ${{ needs.regression.result }}
+        run: |
+          test "$ASR_CI_APPROVAL_RESULT" = success
+          test "$ASR_CI_REGRESSION_RESULT" = success
+
+      - name: Check out exact source
+        uses: actions/checkout@v4
       - name: Verify owner approval for changes to locked criteria
         if: github.event_name == 'pull_request'
         env:
@@ -49,20 +142,14 @@ jobs:
       - name: Install Linux test dependencies
         run: sudo apt-get update && sudo apt-get install -y php-cli php-sqlite3
 
-      - name: Verify private login session lifecycle
-        run: |
-          for model in compat/allscan-*/include/UserModel.php; do
-            php scripts/asr-private-login-self-test.php "$model" || exit 1
-          done
-
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install Playwright Chromium and Linux dependencies
-        run: pnpm exec playwright install --with-deps chromium --only-shell
-
-      - name: Run release gate and build archive
-        run: ./build-release.sh
+      - name: Run packaging and all staged/extracted release tests
+        env:
+          ASR_CI_APPROVAL_RESULT: ${{ needs.approval.result }}
+          ASR_CI_REGRESSION_RESULT: ${{ needs.regression.result }}
+        run: ./build-release.sh --ci-package
 
       - name: Verify generated checksum
         run: cd release && sha256sum --check *.tar.gz.sha256

@@ -11,9 +11,44 @@ PACKAGE="$OUT/allscan-reimagined-$VERSION.tar.gz"
 RELEASE_NOTES="$ROOT/release-notes/v${VERSION}.md"
 TERMINAL_UPDATE_COMMAND='curl -fsSLo /tmp/asr-bootstrap.sh https://raw.githubusercontent.com/ke7wil-bridge/allscan-reimagined/main/bootstrap.sh && sudo bash /tmp/asr-bootstrap.sh'
 
+MODE=full
+GROUP=
+if [ "$#" -ne 0 ]; then
+  # Only the reviewed GitHub workflow can select partial execution. Ordinary
+  # invocations always run the complete source and package gates.
+  [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_SHA:-}" ] &&
+    [ "$(git -C "$ROOT" rev-parse HEAD)" = "$GITHUB_SHA" ] || {
+      echo "CI release modes require the exact GitHub checkout." >&2; exit 2;
+    }
+  case "$1:$#" in
+    --ci-group:2)
+      [ "${GITHUB_JOB:-}" = regression ] || exit 2
+      MODE=ci-group
+      GROUP=$2 ;;
+    --ci-package:1)
+      [ "${GITHUB_JOB:-}" = build-and-test ] &&
+        [ "${ASR_CI_APPROVAL_RESULT:-}" = success ] &&
+        [ "${ASR_CI_REGRESSION_RESULT:-}" = success ] || {
+          echo "Required approval and all regression jobs must pass before packaging." >&2; exit 2;
+        }
+      MODE=ci-package ;;
+    *) echo "Unsupported release gate mode." >&2; exit 2 ;;
+  esac
+  # CI must exercise full scenarios, not optional developer smoke modes.
+  unset ASR_SORT_SMOKE ASR_TOUCH_TEST
+fi
+
 command -v pnpm >/dev/null 2>&1 || { echo "pnpm is required." >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required." >&2; exit 1; }
 command -v node >/dev/null 2>&1 || { echo "node is required." >&2; exit 1; }
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  command -v php >/dev/null 2>&1 || { echo "CI requires PHP." >&2; exit 1; }
+fi
+# Diagnostics preserve stdout and exit status, including nested shell gates.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  . "$ROOT/scripts/asr-ci-timing.sh"
+fi
+
 [ -n "$VERSION" ] || { echo "package.json version is missing." >&2; exit 1; }
 [ -f "$RELEASE_NOTES" ] || { echo "Release notes are missing: $RELEASE_NOTES" >&2; exit 1; }
 grep -Fqx "$TERMINAL_UPDATE_COMMAND" "$RELEASE_NOTES" || {
@@ -121,7 +156,9 @@ for compat_version in $COMPAT_VERSIONS; do
     exit 1
   }
 done
+run_core() (
 pnpm lint
+python3 "$ROOT/scripts/asr-ci-shards-self-test.py"
 python3 "$ROOT/scripts/asr-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asr-updater-self-test.py"
 python3 "$ROOT/scripts/asr-updater-api-self-test.py"
@@ -148,7 +185,7 @@ python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
 # Exercise both Beacon activation paths on every supported Settings controller.
-for compat in 1.02 1.03 1.04 1.05 1.06 1.07; do
+for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09; do
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --compat="$compat"
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --auto-activate --compat="$compat"
 done
@@ -205,6 +242,10 @@ bash -n "$ROOT/bootstrap.sh"
 bash -n "$ROOT/install.sh"
 sh -n "$ROOT/scripts/asr-asterisk-read.sh"
 sh "$ROOT/scripts/asr-asterisk-read.sh" --self-test
+
+)
+
+run_dashboard() (
 node "$ROOT/scripts/asr-bridge-dashboard-self-test.mjs"
 node "$ROOT/scripts/asr-325-flicker-browser-self-test.mjs"
 node "$ROOT/scripts/asr-client-management-browser-self-test.mjs"
@@ -228,6 +269,10 @@ python3 "$ROOT/scripts/asr-standalone-admin-self-test.py"
 python3 "$ROOT/scripts/asr-ysf-client-management-self-test.py"
 python3 "$ROOT/scripts/asr-zello-client-management-self-test.py"
 python3 "$ROOT/scripts/asr-dmr-roster-stability-self-test.py"
+
+)
+
+run_favorites() (
 node "$ROOT/scripts/asr-favorites-placement-self-test.mjs"
 node --experimental-strip-types "$ROOT/scripts/asr-favorite-connection-names-self-test.mjs"
 node --experimental-strip-types "$ROOT/scripts/asr-dashboard-interaction-self-test.mjs"
@@ -261,10 +306,18 @@ node "$ROOT/scripts/asr-update-dialog-self-test.mjs"
 node "$ROOT/scripts/asr-custom-command-buttons-self-test.mjs"
 node "$ROOT/scripts/asr-maintenance-regression-self-test.mjs"
 python3 "$ROOT/scripts/asr-deployment-source-consistency-self-test.py"
+
+)
+
+run_bridge() (
 # Unified bridge gate: includes Thomas's protocol, roster, Kick/Ban,
 # relay identity, Recent Activity and real-dashboard behavioral blockers.
 sh "$ROOT/scripts/asr-beta8-bridge-regression-self-test.sh"
 sh "$ROOT/scripts/asrplus-security-regression-self-test.sh"
+
+)
+
+run_misc() (
 # Regression tests that had fallen out of the gate (Dec 2026 coverage audit).
 # asr-test-inventory-self-test.py keeps every test file wired in from now on.
 python3 "$ROOT/scripts/asr-test-inventory-self-test.py"
@@ -297,9 +350,25 @@ node "$ROOT/scripts/asr-favorites-legacy-recovery-browser-self-test.mjs"
 node "$ROOT/scripts/asr-six-talkers-browser-self-test.mjs"
 node "$ROOT/scripts/asr-johnny2-navigation-favorites-browser-self-test.mjs"
 node "$ROOT/scripts/asr-st-asl-parity-browser-self-test.mjs"
+
+)
+
+run_commands() (
 node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
 node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
-node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs"
+
+)
+
+run_responsive() (
+if [ "$#" -eq 0 ]; then
+  node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs"
+else
+  node "$ROOT/scripts/asr-384-responsive-connections-browser-self-test.mjs" --ci-theme "$1"
+fi
+
+)
+
+run_php() (
 if command -v php >/dev/null 2>&1; then
 	for compat_version in $COMPAT_VERSIONS; do
 		for compat_file in AMI.php asrAmiGuard.php cmd.php server.php asrEchoLink.php asrTalkerIdentity.php; do
@@ -323,6 +392,41 @@ if command -v php >/dev/null 2>&1; then
 else
   echo "PHP is not available locally; packaged PHP tests must pass on the target node."
 fi
+
+)
+
+# Source groups retain original order for ordinary local builds. GitHub runs
+# these in separate hosted jobs; shared fixtures stay sequential within each.
+run_all_source_tests() {
+  run_core
+  run_dashboard
+  run_favorites
+  run_bridge
+  run_misc
+  run_commands
+  run_responsive
+  run_php
+}
+
+case "$MODE" in
+  full) run_all_source_tests ;;
+  ci-group)
+    case "$GROUP" in
+      core) run_core ;;
+      dashboard) run_dashboard ;;
+      favorites) run_favorites ;;
+      bridge) run_bridge ;;
+      misc) run_misc ;;
+      commands) run_commands ;;
+      responsive-0|responsive-1|responsive-2|responsive-3|responsive-4)
+        run_responsive "${GROUP#responsive-}" ;;
+      php) run_php ;;
+      *) echo "Unknown release regression group: $GROUP" >&2; exit 2 ;;
+    esac
+    echo "ASR regression group $GROUP passed"
+    exit 0 ;;
+  ci-package) ;; # Workflow dependency gate already verified every source group.
+esac
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/payload/web" "$STAGE/payload/server" "$STAGE/payload/bin" "$STAGE/payload/scripts"
