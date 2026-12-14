@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  command -v php >/dev/null 2>&1 || { echo "CI requires PHP." >&2; exit 1; }
+  . "$ROOT/scripts/asr-ci-timing.sh"
+fi
 cd "$ROOT"
 python3 scripts/asr-net-bridge-plumbing-acceptance.py --self-test
 python3 scripts/asr-net-bridge-mode-control-self-test.py
