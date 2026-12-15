@@ -15,14 +15,25 @@ These checks do not initiate external traffic, reconnects, or restarts.
 
 ## Opt-in alerts
 
-Create a root-owned, mode 0600 file
-`/etc/allscan-reimagined/health-alert-recipient` containing one reviewed email
-address. The existing health timer submits through the local SMTP relay on
-127.0.0.1:25 after two consecutive failed checks; it sends one recovery
-notice when the incident clears. SMTP rejection is retried. Notification
-state is private and persistent. Mail relay acceptance is not inbox delivery;
-a crash between relay acceptance and state persistence can duplicate mail.
-No recipient is inferred or configured by installation.
+In the ASR Admin menu, open System Health & Integrity and enable
+System Health Email Alerts, enter one recipient and save. Only authenticated
+administrators and superusers can view or change these settings; server-side
+same-origin and administrator checks protect both endpoints. Alerts default
+to disabled. Native installations require a working local SMTP relay on
+127.0.0.1:25; enabling alerts does not provision a relay. Unsupported Docker
+installations show settings unavailable.
+
+The recipient is stored in a root-owned private mode 0600 file under
+`/var/lib/allscan-reimagined-health`. A legacy root-owned recipient file
+`/etc/allscan-reimagined/health-alert-recipient` remains readable until
+settings are saved, when it is retired. Disabling clears the recipient;
+changing recipients or disabling resets the incident state. The timer and
+settings writes share a private lock. No email address is exposed in the
+public health report. The existing five-minute timer submits an alert after
+two consecutive failed checks and one recovery notice when the incident
+clears. SMTP rejection is retried. Mail relay acceptance is not inbox
+delivery; a crash between relay acceptance and state persistence can duplicate
+mail. Installation never infers a recipient.
 
 ## Review configuration drift
 

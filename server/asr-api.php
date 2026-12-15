@@ -697,6 +697,35 @@ function asr_version_drift_payload(): array {
         + $payload + ['ok' => false, 'checks' => []];
 }
 
+function asr_health_alert_settings(bool $save): array {
+    if (is_file('/.dockerenv')) asr_error('Health email settings require a native ASR installation.', 503);
+    $request = [];
+    if ($save) {
+        $enabled = $_POST['enabled'] ?? null;
+        $recipient = $_POST['recipient'] ?? '';
+        if (!in_array($enabled, ['0','1'], true) || !is_string($recipient) || strlen($recipient) > 254
+            || ($enabled === '1' && !filter_var(trim($recipient), FILTER_VALIDATE_EMAIL))) {
+            asr_error('Enter a valid recipient email address.', 400);
+        }
+        $request = ['enabled'=>$enabled === '1', 'recipient'=>$enabled === '1' ? trim($recipient) : ''];
+    }
+    $verb = $save ? '--alert-settings-save' : '--alert-settings-status';
+    $process = @proc_open(['sudo','-n','/usr/local/sbin/allscan-reimagined-post-reboot-health',$verb],
+        [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']], $pipes);
+    if (!is_resource($process)) asr_error('Health email settings unavailable.', 503);
+    if ($save) fwrite($pipes[0], json_encode($request));
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1], 4096);
+    fclose($pipes[1]);
+    $exit = proc_close($process);
+    $reply = json_decode($out, true);
+    if ($exit !== 0 || !is_array($reply) || ($reply['ok'] ?? null) !== true
+        || !is_bool($reply['enabled'] ?? null) || !is_string($reply['recipient'] ?? null)) {
+        asr_error('Health email settings unavailable or invalid.', 503);
+    }
+    return ['ok'=>true,'enabled'=>$reply['enabled'],'recipient'=>$reply['recipient']];
+}
+
 function asr_release_status_payload(bool $includeNotes = false): array {
     $pending = [
         'ok' => true,
@@ -4495,6 +4524,14 @@ if ($action === 'post-reboot-health') {
 if ($action === 'version-drift') {
     asr_require_read();
     asr_json(asr_version_drift_payload());
+}
+if (in_array($action, ['health-alert-settings', 'health-alert-save'], true)) {
+    header('Cache-Control: no-store');
+    asr_require_settings_admin_request();
+    $save = $action === 'health-alert-save';
+    if ($save) asr_require_post();
+    elseif (strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'GET') asr_error('GET required.', 405);
+    asr_json(asr_health_alert_settings($save));
 }
 if ($action === 'release-status') {
     header('Cache-Control: no-store');

@@ -262,3 +262,81 @@ with TemporaryDirectory() as tmp:
         path.write_bytes(content)
         assert rows()[0]['ok']
 print('PASS read-only ASRPlus health reporting: absent, unenrolled, reviewed, tampered, stale native and missing enrolled projection')
+
+# Root-private settings, legacy migration and disable must not send or
+# inherit the previous recipient's pending notification.
+with TemporaryDirectory() as tmp:
+    p=Path(tmp); directory=p/'health'; legacy=p/'legacy'
+    uid=os.getuid()
+    with h.alert_lock(directory,uid):
+        assert h.alert_settings(directory,legacy,uid)[0]=={'enabled':False,'recipient':''}
+        legacy.write_text('legacy@example.invalid\n'); legacy.chmod(0o600)
+        assert h.alert_settings(directory,legacy,uid)[0]['recipient']=='legacy@example.invalid'
+        state=directory/'notification.json'
+        state.write_text('{"failures":2,"alerted":true}');state.chmod(0o600)
+        assert h.save_alert_settings({'enabled':True,'recipient':'new@example.invalid'},directory,legacy,uid)['enabled']
+        assert not legacy.exists() and not state.exists()
+        assert (directory/'recipient').stat().st_mode & 0o777==0o600
+        assert h.alert_settings(directory,legacy,uid)[0]['recipient']=='new@example.invalid'
+        state.write_text('{"failures":2,"alerted":true}');state.chmod(0o600)
+        h.save_alert_settings({'enabled':True,'recipient':'new@example.invalid'},directory,legacy,uid)
+        assert state.exists()
+        for bad in ({'enabled':1,'recipient':'new@example.invalid'},{'enabled':True,'recipient':'bad\nBCC:other@example.invalid'},{'enabled':True,'recipient':'a@b'},{'enabled':True,'recipient':'new@example.invalid','other':1}):
+            try: h.save_alert_settings(bad,directory,legacy,uid)
+            except ValueError: pass
+            else: raise AssertionError('invalid settings accepted')
+        assert h.alert_settings(directory,legacy,uid)[0]['recipient']=='new@example.invalid'
+        assert state.exists()
+        h.save_alert_settings({'enabled':False,'recipient':'new@example.invalid'},directory,legacy,uid)
+        assert not state.exists() and h.alert_settings(directory,legacy,uid)[0]=={'enabled':False,'recipient':''}
+        legacy.write_text('old@example.invalid');legacy.chmod(0o600)
+        assert not h.alert_settings(directory,legacy,uid)[0]['enabled']
+        try:
+            with h.alert_lock(directory,uid): pass
+        except BlockingIOError: pass
+        else: raise AssertionError('concurrent settings lock accepted')
+    (directory/'recipient').chmod(0o644)
+    try: h.alert_settings(directory,legacy,uid)
+    except ValueError: pass
+    else: raise AssertionError('unsafe private recipient accepted')
+print('PASS health alert defaults, legacy migration, save/disable, recipient reset, strict input and concurrent lock')
+
+repo=Path(__file__).resolve().parents[1]
+api_path=repo/'server/asr-api.php'
+if api_path.exists():
+    api=api_path.read_text()
+    start=api.index("if (in_array($action, ['health-alert-settings', 'health-alert-save'], true))")
+    end=api.index("\nif (",start+1)
+    block=api[start:end]
+    assert block.index('asr_require_settings_admin_request();')<block.index('asr_health_alert_settings($save)')
+    assert 'asr_require_post();' in block and "Cache-Control: no-store" in block
+    start=api.index('function asr_require_settings_admin_request()')
+    end=api.index('\nfunction ',start+1)
+    gate=api[start:end]
+    start=api.index('function asr_require_admin()')
+    end=api.index('\nfunction ',start+1)
+    admin=api[start:end]
+    start=api.index('function asr_require_post()')
+    end=api.index('\nfunction ',start+1)
+    post=api[start:end]
+    # Execute the actual route and role/origin/method gates using a stub
+    # for the privileged helper. No session, account or live host mutation.
+    harness="""<?php
+    function asr_error($s,$status=400){ echo json_encode(['status'=>$status]); exit; }
+    function asr_json($r){ echo json_encode($r); exit; }
+    function asr_logged_in(){return $GLOBALS['role']!=='guest';}
+    function adminUser(){return in_array($GLOBALS['role'],['admin','superuser'],true);}
+    function asr_require_same_origin(){if(!$GLOBALS['origin'])asr_error('cross-site',403);}
+    function asr_health_alert_settings($save){return ['status'=>200,'save'=>$save];}
+    $v=json_decode($argv[1],true);$role=$v['role'];$origin=$v['origin'];$action=$v['action'];
+    $_SERVER['REQUEST_METHOD']=$v['method'];$_SERVER['HTTP_X_ASR_REQUESTED_WITH']=$v['header'];
+    """+gate+admin+post+block
+    with TemporaryDirectory() as tmp:
+        f=Path(tmp)/'permission.php';f.write_text(harness)
+        for role in ('guest','read','modify','write','admin','superuser'):
+            for action,method in (('health-alert-settings','GET'),('health-alert-save','POST')):
+                args={'role':role,'origin':True,'action':action,'method':method,'header':'settings-admin'}
+                for changes,expected in (({},200 if role in ('admin','superuser') else 403),({'origin':False},403),({'header':''},403),({'method':'PUT'},405 if role in ('admin','superuser') else 403)):
+                    result=subprocess.run(['php',str(f),json.dumps({**args,**changes})],capture_output=True,text=True,check=True)
+                    assert json.loads(result.stdout)['status']==expected,(args,changes,result.stdout)
+    print('PASS actual PHP route: admin/superuser only, cross-origin/header/method rejection')

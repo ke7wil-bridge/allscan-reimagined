@@ -51,6 +51,57 @@ export default function SystemHealthPanel({ onClose }: { onClose: () => void }) 
     const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 60000)
     return () => { active = false; controller.abort(); window.clearInterval(timer) }
   }, [])
+  const [alertAvailable, setAlertAvailable] = useState(false)
+  const [alertEnabled, setAlertEnabled] = useState(false)
+  const [alertRecipient, setAlertRecipient] = useState('')
+  const [alertBusy, setAlertBusy] = useState(true)
+  const [alertMessage, setAlertMessage] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    async function loadAlerts() {
+      try {
+        const response = await fetch(`${asrPath('asr-api.php')}?action=health-alert-settings`, {
+          credentials: 'same-origin', cache: 'no-store',
+          headers: { 'X-ASR-Requested-With': 'settings-admin' },
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+        })
+        const data = await response.json()
+        if (!response.ok || data.ok !== true || typeof data.enabled !== 'boolean' || typeof data.recipient !== 'string') throw new Error()
+        if (!controller.signal.aborted) {
+          setAlertEnabled(data.enabled)
+          setAlertRecipient(data.recipient)
+          setAlertAvailable(true)
+        }
+      } catch {
+        if (!controller.signal.aborted) setAlertMessage('Email settings unavailable on this installation.')
+      } finally {
+        if (!controller.signal.aborted) setAlertBusy(false)
+      }
+    }
+    void loadAlerts()
+    return () => controller.abort()
+  }, [])
+  async function saveAlerts() {
+    setAlertBusy(true)
+    setAlertMessage('')
+    try {
+      const response = await fetch(`${asrPath('asr-api.php')}?action=health-alert-save`, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'X-ASR-Requested-With': 'settings-admin' },
+        body: new URLSearchParams({ enabled: alertEnabled ? '1' : '0', recipient: alertEnabled ? alertRecipient.trim() : '' }),
+        signal: AbortSignal.timeout(15000)
+      })
+      const data = await response.json()
+      if (!response.ok || data.ok !== true || typeof data.enabled !== 'boolean' || typeof data.recipient !== 'string') {
+        throw new Error(typeof data.error === 'string' ? data.error : 'Unable to save email settings.')
+      }
+      setAlertEnabled(data.enabled)
+      setAlertRecipient(data.recipient)
+      setAlertMessage('Email alert settings saved.')
+    } catch (error) {
+      setAlertMessage(error instanceof Error ? error.message : 'Unable to save email settings.')
+    } finally { setAlertBusy(false) }
+  }
   return <dialog ref={dialogRef} className="asr-system-health" aria-labelledby="asr-system-health-title"
     onCancel={event => { event.preventDefault(); onClose() }}>
     <header className="asr-health-header">
@@ -72,5 +123,20 @@ export default function SystemHealthPanel({ onClose }: { onClose: () => void }) 
         </li>)}</ul> : null}
       </details>
     })}</div>
+    <section className="asr-health-alerts" aria-labelledby="asr-health-alerts-title">
+      <h3 id="asr-health-alerts-title">System Health Email Alerts</h3>
+      <p>Optional alerts for this node after two failed health checks, followed by a recovery notice. A working local SMTP relay is required.</p>
+      <form onSubmit={event => { event.preventDefault(); void saveAlerts() }}>
+        <label className="asr-health-toggle"><input type="checkbox" checked={alertEnabled}
+          disabled={alertBusy || !alertAvailable} onChange={event => setAlertEnabled(event.target.checked)} />
+          Enable System Health Email Alerts</label>
+        <label htmlFor="asr-health-recipient">Recipient email</label>
+        <input id="asr-health-recipient" type="email" autoComplete="email" maxLength={254} required={alertEnabled}
+          value={alertRecipient} disabled={alertBusy || !alertAvailable || !alertEnabled}
+          onChange={event => setAlertRecipient(event.target.value)} />
+        <button type="submit" disabled={alertBusy || !alertAvailable}>Save email settings</button>
+      </form>
+      <p role="status" aria-live="polite">{alertMessage || (alertBusy ? 'Loading email settings…' : '')}</p>
+    </section>
   </dialog>
 }
