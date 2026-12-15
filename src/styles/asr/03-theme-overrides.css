@@ -23,10 +23,7 @@ html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-wordmark-silver 
 }
 
 html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-byline,
-html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-brand-version {
-  color: #3f4a50;
-}
-
+html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-brand-version,
 html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-footer-byline,
 html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-footer-credit {
   color: #3f4a50;
@@ -674,12 +671,7 @@ html[data-asr-theme="lcars-frame"] .allscan-status-shell td {
     text-transform: uppercase;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-ban-admin-scope {
-    background: #09080a;
-    color: #f5eadc;
-    border-color: rgba(255,255,255,.16);
-  }
-
+  html[data-asr-theme="lcars-frame"] .allscan-ban-admin-scope,
   html[data-asr-theme="lcars-frame"] .allscan-ban-admin-tools input,
   html[data-asr-theme="lcars-frame"] .allscan-ban-admin-clients > span {
     background: #09080a;
@@ -782,10 +774,7 @@ html[data-asr-theme] .allscan-bridge-client {
   border-color: var(--theme-border) !important;
 }
 
-html[data-asr-theme] .allscan-bridge-head {
-  border-bottom-color: var(--theme-border) !important;
-}
-
+html[data-asr-theme] .allscan-bridge-head,
 html[data-asr-theme] .allscan-status-shell thead tr,
 html[data-asr-theme] .allscan-status-shell tbody tr,
 html[data-asr-theme] .allscan-connection-row,
@@ -930,13 +919,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
 }
 
 .allscan-node-messages,
-.allscan-node-messages[open] {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-}
-
+.allscan-node-messages[open],
 .allscan-node-messages-summary,
 .allscan-node-messages-body {
   box-sizing: border-box;
@@ -1074,12 +1057,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
   }
 
   .allscan-favorites-table th:nth-child(6),
-  .allscan-favorites-table td:nth-child(6) {
-    width: 6%;
-    padding-right: 0;
-    padding-left: 0;
-  }
-
+  .allscan-favorites-table td:nth-child(6),
   .allscan-favorites-table th:nth-child(7),
   .allscan-favorites-table td:nth-child(7) {
     width: 6%;

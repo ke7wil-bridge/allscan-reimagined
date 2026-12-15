@@ -39,7 +39,7 @@
 .allscan-favorite-color-popover,
 .allscan-favorite-color-popover * { -webkit-user-drag: none; }
 .allscan-favorite-color-field { touch-action: none; user-select: none; -webkit-user-select: none; }
-.allscan-favorites-table tbody tr { -webkit-user-drag: none; }
+.allscan-favorites-table tbody tr,
 .allscan-favorites-table tbody tr button:not(.allscan-favorite-drag),
 .allscan-favorites-table tbody tr input,
 .allscan-favorites-table tbody tr a,
