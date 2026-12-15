@@ -541,6 +541,7 @@ install -m 755 scripts/asr-patch-allscan-index.py "$STAGE/payload/scripts/asr-pa
 install -m 755 scripts/asr-patch-html-nullability.py "$STAGE/payload/scripts/asr-patch-html-nullability.py"
 install -m 755 scripts/asr-release-check.py "$STAGE/payload/scripts/asr-release-check.py"
 install -m 755 scripts/asr-rollback.py "$STAGE/payload/scripts/asr-rollback.py"
+install -m 755 scripts/asr-passkeys.py "$STAGE/payload/scripts/asr-passkeys.py"
 install -m 755 scripts/asr-performance-contract-self-test.php "$STAGE/payload/scripts/asr-performance-contract-self-test.php"
 install -m 755 scripts/asr-cpu-temperature-self-test.php "$STAGE/payload/scripts/asr-cpu-temperature-self-test.php"
 install -m 755 scripts/asr-installer-rollback-self-test.py "$STAGE/payload/scripts/asr-installer-rollback-self-test.py"
@@ -648,6 +649,7 @@ install -m 644 ATTRIBUTION.md "$STAGE/ATTRIBUTION.md"
 install -m 644 docs/lookup-map.md "$STAGE/docs/lookup-map.md"
 install -m 644 docs/issue-200-admin-scheduling.md "$STAGE/docs/issue-200-admin-scheduling.md"
 install -m 644 docs/private-asrplus-login.md "$STAGE/docs/private-asrplus-login.md"
+install -m 644 docs/passkeys.md "$STAGE/docs/passkeys.md"
 python3 - "$STAGE" "$ROOT/install.sh" <<'PY'
 from pathlib import Path
 import re
