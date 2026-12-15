@@ -531,6 +531,61 @@ def parse_local_nodes(text: str) -> set[int]:
     return set(nodes)
 
 
+def native_special_runtime_audit(identity, row, primary, root, unit_state):
+    """Use each native installer's exact ownership proof; never claim generic ownership."""
+    if identity != row["mode"] or row["role"] != "standard":
+        return {"ownership-identity-mismatch"}
+    try:
+        if identity == "beacon":
+            helper = load_local_helper("_asr_recovery_beacon", "asr-bridge-setup-beacon-install.py")
+            journal = load_local_helper("_asr_recovery_beacon_record", "asr-native-install-journal.py")
+            record_path = helper.planner.path(root, helper.STATE, required=True)
+            raw, metadata = journal.read_regular(record_path, maximum=16384, private=True)
+            record = strict_object(raw)
+            if (metadata["mode"] != 0o600 or record.get("provisioningVerified") is not True
+                    or type(record.get("vendorRuntimeOwned")) is not bool
+                    or record.get("service") != helper.SERVICE):
+                return {"ownership-not-proven"}
+            pending_paths = (helper.FRESH_PENDING, helper.UPDATE_PENDING, helper.REMOVE_PENDING,
+                             "/var/lib/allscan-reimagined-beacon-runtime-update/pending.json")
+            if any(os.path.lexists(root / path.lstrip("/")) for path in pending_paths):
+                return {"pending-bridge-lifecycle-operation"}
+            plan = helper.lifecycle_plan(root)
+            if (node_number(plan.get("mainNode")) != primary
+                    or node_number(plan.get("bridgeNode")) != row["node"]
+                    or not plan.get("adoptExisting") or not plan.get("runtimePresent")):
+                return {"ownership-identity-mismatch"}
+            readiness = plan["runtimeReadiness"]
+            if not all(readiness.get(k) is True for k in
+                       ("versionSupported", "statusFresh", "configPrivate", "panelAsr")):
+                return {"owned-service-not-ready"}
+            # A deliberately disconnected room is legitimate for label restore.
+            # This does not qualify connection, audio, or vendor provisioning.
+            if unit_state(helper.SERVICE, helper.planner.UNIT) != "active":
+                return {"owned-service-not-ready"}
+        elif identity == "zello":
+            helper = load_local_helper("_asr_recovery_zello_isolated", "asr-bridge-setup-zello-isolated.py")
+            legacy = load_local_helper("_asr_recovery_zello_legacy", "asr-bridge-setup-zello-install.py")
+            plan, _ = helper.retirement_preview(root, legacy, legacy.planner)
+            if node_number(plan.get("bridgeNode")) != row["node"]:
+                return {"ownership-identity-mismatch"}
+            # The account check is meaningful only on the actual native host.
+            if root != Path("/"):
+                return {"ownership-not-proven"}
+            uid, _ = helper.validate_account()
+            if plan.get("serviceUid") != uid:
+                return {"ownership-not-proven"}
+            if unit_state(helper.HostLifecycle.SERVICE, helper.UNIT) != "active":
+                return {"owned-service-not-ready"}
+        else:
+            return {"ownership-not-proven"}
+    except Exception:
+        # Helper exceptions may include private paths or values. Never expose
+        # those details to a backup preview or weaken the ownership gate.
+        return {"owned-resource-verification-failed"}
+    return set()
+
+
 def native_runtime_audit(config: dict, *, lifecycle=None, root=Path("/"), runner=None) -> dict:
     """Read-only evidence from the destination; no archive paths are used.
     Injected root and runner exist for synthetic tests only, not CLI inputs.
@@ -597,7 +652,12 @@ def native_runtime_audit(config: dict, *, lifecycle=None, root=Path("/"), runner
         if row["node"] not in observed:
             reasons.add("target-bridge-node-not-loaded")
         manifest = manifests.get(identity)
-        if manifest is None:
+        if row["mode"] in {"beacon", "zello"}:
+            if manifest is not None:
+                reasons.add("ownership-identity-mismatch")
+            else:
+                reasons.update(native_special_runtime_audit(identity, row, primary, root, unit_state))
+        elif manifest is None:
             reasons.add("ownership-not-proven")
         else:
             _, owned = manifest

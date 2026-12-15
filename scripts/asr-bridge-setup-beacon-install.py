@@ -420,7 +420,7 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
                 raise InstallError("Existing Beacon runtime must be qualified before backup-driven adoption.")
             verify(plan)
     if manage_services and plan.get("vendorActivationPending"):
-        return qa_activate(root, plan, request)
+        return qa_activate(root, plan, request, durable=True)
     if manage_services and any(planner.path(root, p).exists() for p in (FRESH_PENDING, UPDATE_PENDING, REMOVE_PENDING)):
         raise InstallError("Beacon operation is pending review; do not retry through the legacy path.")
     fresh = not plan["runtimePresent"]
@@ -506,7 +506,10 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
     service_touched = False
     asterisk_touched = False
     journal = None
-    if durable:
+    # The native journal also protects ordinary adoption/keying upgrades.
+    # Fresh vendor installation is handled separately; fixture-only fresh
+    # installation never puts vendor-managed files in this journal.
+    if durable or not fresh:
         module = planner.load("asr_native_beacon_journal", "asr-native-install-journal.py")
         expected = {}
         for logical, data in outputs.items():
@@ -514,8 +517,9 @@ def install(root: Path, request: dict[str, Any], *, manage_services: bool = Fals
             mode = modes.get(logical, original[1] if original else 0o640)
             uid, gid = original[2] if original else (os.geteuid(), os.getegid())
             expected[logical] = (data, mode, uid, gid)
+        services = (COLLECTOR,) if durable else (SERVICE, COLLECTOR, recovery_timer)
         journal = module.Journal.prepare(root, "beacon", "beacon", expected,
-            (COLLECTOR,) if manage_services else (),
+            services if manage_services else (),
             systemd=module.Systemd() if manage_services else None)
     changed = []
     try:

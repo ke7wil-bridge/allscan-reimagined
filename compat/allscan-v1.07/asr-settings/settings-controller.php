@@ -2960,11 +2960,20 @@ function asrSettingsBeaconLinkKey($input, &$error) {
     return '';
 }
 
+function asrSettingsBeaconDefaultTitle(array $config) {
+    foreach((array)($config['bridges'] ?? []) as $bridge) {
+        if(!is_array($bridge) || ($bridge['id'] ?? '') !== 'beacon' || ($bridge['mode'] ?? '') !== 'beacon') continue;
+        $title = asrSettingsCleanText($bridge['title'] ?? '', 80);
+        if($title !== '') return $title;
+    }
+    return 'Beacon Bridge';
+}
+
 function asrSettingsBeaconSetupPayload($install, &$error) {
 	$error = '';
 	$node = trim((string)($_POST['setupBridgeNode'] ?? ''));
 	$title = asrSettingsCleanText($_POST['setupTitle'] ?? '', 80);
-	$payload = ['bridgeNode' => $node === '' ? '1977' : $node, 'title' => $title === '' ? 'Beacon Bridge' : $title];
+	$payload = ['bridgeNode' => $node === '' ? '1977' : $node, 'title' => $title === '' ? asrSettingsBeaconDefaultTitle(asrSettingsReadConfig()) : $title];
 	if(!preg_match('/^[0-9]{4}$/D', $payload['bridgeNode']) || (int)$payload['bridgeNode'] < 1001 || (int)$payload['bridgeNode'] > 1998)
 		$error = 'Choose a private node from 1001 to 1998.';
 	if($install) {
@@ -5213,7 +5222,7 @@ if($asrTimerSelected !== '') {
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR' : (mode === 'beacon' ? 'Beacon' : mode.toUpperCase())) + ' Bridge';		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : mode.toUpperCase() + ' Bridge'));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
 			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
