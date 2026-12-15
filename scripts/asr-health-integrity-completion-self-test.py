@@ -238,10 +238,16 @@ print('PASS read-only ASRPlus health reporting: absent, unenrolled, reviewed, ta
 # Removed unpublished SMTP feature: no mail helper, write routes or sudo rights.
 assert not hasattr(h, 'notify_health') and not hasattr(h, 'alert_settings_command')
 repo=Path(__file__).resolve().parents[1]
-if (repo/'server/asr-api.php').exists():
-    for api in (repo/'server/asr-api.php',repo/'asr-api.php'):
-        assert 'health-alert-settings' not in api.read_text()
-        assert 'health-alert-save' not in api.read_text()
-    wiring=(repo/'scripts/asr-reapply.sh').read_text()
-    assert '--alert-settings-' not in wiring and '--notify --runtime-probes' not in wiring
+# The release payload has only server/asr-api.php; the source tree
+# includes both copies. Check the packaged copy unconditionally and
+# require the additional root copy when running from source.
+apis = [repo/'server/asr-api.php']
+if (repo/'package.json').is_file():
+    apis.append(repo/'asr-api.php')
+for api in apis:
+    content = api.read_text()
+    assert 'health-alert-settings' not in content
+    assert 'health-alert-save' not in content
+wiring=(repo/'scripts/asr-reapply.sh').read_text()
+assert '--alert-settings-' not in wiring and '--notify --runtime-probes' not in wiring
 print('PASS retired SMTP helper, API routes and sudo grants')
