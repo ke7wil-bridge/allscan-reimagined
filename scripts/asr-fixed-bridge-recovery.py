@@ -642,7 +642,7 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
                 "unavailable": [], "autopatchCleared": [], "backingOff": []}
     main_node = str(plan["mainNode"])
     required_nodes = {str(target["node"]) for target in required_links}
-    required_nodes.update(str(t["node"]) for t in fallback if t.get("managedBeacon"))
+    required_nodes.update(str(t["node"]) for t in fallback)
     for stale_node in set(retry_state) - required_nodes:
         retry_state.pop(stale_node, None)
     local_nodes = listed_local_nodes(runner(["rpt", "localnodes"]))
@@ -686,13 +686,18 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
         if node not in established and not m17_transport_ready(target, now):
             backing_off.append(node)
             continue
+        if node not in established and not retry_due(retry_state, node, now):
+            backing_off.append(node)
+            continue
         if clear_bridge_autopatch(node, runner):
             autopatch_cleared.append(node)
         if node in established:
+            retry_state.pop(node, None)
             continue
         runner(["rpt", "cmd", main_node, "ilink", "3", node])
         if wait_for_link(main_node, node, runner, sleeper):
             reconnected.append(node)
+            retry_state.pop(node, None)
             continue
         # Some local app_rpt doorway nodes accept the main-node command but do
         # not originate its IAX call. The equivalent doorway-side command is a
@@ -701,8 +706,10 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
         if wait_for_link(main_node, node, runner, sleeper):
             reconnected.append(node)
             reverse_fallback.append(node)
+            retry_state.pop(node, None)
         else:
             failed.append(node)
+            record_retry(retry_state, node, now)
     for target in required_links:
         node = str(target["node"])
         if node in established:
