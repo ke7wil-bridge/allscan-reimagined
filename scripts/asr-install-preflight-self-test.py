@@ -234,6 +234,21 @@ with tempfile.TemporaryDirectory() as directory:
         assert contents(h_new)
         assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)==[]
         assert module.reconcile_projections(native,pairs,registry)==0
+        # A guard matching the native hash is not enough once a review
+        # registry is enrolled: altered executable projection bytes must fail.
+        first=pairs[0][0]
+        first.write_bytes(artifacts[(first,h_new)]+b'// same-guard drift')
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)
+        rejects(lambda:module.reconcile_projections(native,pairs,registry))
+        assert first.read_bytes().endswith(b'// same-guard drift')
+        first.write_bytes(artifacts[(first,h_new)])
+        folder=registry/module.VARIANTS[pairs[0][1]]
+        manifest=folder/'manifest.json'
+        original_manifest=manifest.read_bytes()
+        manifest.write_text('{}')
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)
+        manifest.write_bytes(original_manifest)
+        assert module.isolated_native_api_problems(native,pairs,registry,require_live=True)==[]
         native.write_bytes(old)
         assert module.reconcile_projections(native,pairs,registry)==2 and contents(h_old)
         native.write_bytes(new)

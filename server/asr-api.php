@@ -41,6 +41,7 @@ const ASR_STANDARD_BRIDGE_REPAIR_HELPER = '/usr/local/sbin/allscan-reimagined-st
 const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
+const ASR_ECHOLINK_SETUP_HELPER = '/usr/local/sbin/allscan-reimagined-echolink-setup';
 const ASR_VERSION = '1.0.0-beta.8.9.2';
 const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.2';
 
@@ -1344,7 +1345,58 @@ function asr_asl_ban_command(string $verb, string $kind = '', string $value = ''
 }
 
 
+// #160: EchoLink setup. The helper owns every file and Asterisk change; this
+// endpoint only relays. Request bodies (which can hold the EchoLink password)
+// go to the helper on stdin, never argv, and are never logged or echoed.
+function asr_echolink_setup_command(string $verb, array $request = []): array {
+    global $user;
+    $verbs = ['status', 'diagnose', 'apply', 'gain', 'enable', 'disable', 'rollback'];
+    if (!in_array($verb, $verbs, true)) asr_error('Invalid EchoLink setup action.');
+    if (is_file('/.dockerenv')) asr_error('EchoLink setup requires a native ASL3 installation.', 503);
+    if (!is_executable(ASR_ECHOLINK_SETUP_HELPER)) asr_error('EchoLink setup helper is unavailable. Run the ASR updater to install it.', 503);
+    $argv = ['sudo', '-n', ASR_ECHOLINK_SETUP_HELPER, $verb];
+    if (!in_array($verb, ['status', 'diagnose'], true)) {
+        $actor = substr(preg_replace('/[^A-Za-z0-9_.@+-]/', '_', (string) ($user->name ?? 'unknown')), 0, 80);
+        $argv[] = '--actor';
+        $argv[] = $actor ?: 'unknown';
+    }
+    $process = @proc_open($argv, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) asr_error('EchoLink setup is unavailable.', 503);
+    fwrite($pipes[0], $request ? json_encode($request) : '');
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1], 262144); fclose($pipes[1]);
+    stream_get_contents($pipes[2], 16384); fclose($pipes[2]);
+    $exit = proc_close($process);
+    $reply = json_decode((string) $out, true);
+    if (!is_array($reply)) asr_error('EchoLink setup did not return a result.', 502);
+    if ($exit !== 0 || ($reply['ok'] ?? false) !== true) {
+        asr_error(substr((string) ($reply['error'] ?? 'EchoLink setup failed.'), 0, 300), 409);
+    }
+    unset($reply['pwd']);
+    return $reply;
+}
 
+function asr_echolink_setup_request(string $verb): array {
+    $raw = file_get_contents('php://input', false, null, 0, 16385);
+    if (!is_string($raw) || strlen($raw) > 16384) asr_error('Request is too large.');
+    $body = json_decode($raw, true);
+    if (!is_array($body)) asr_error('Invalid EchoLink setup request.');
+    $allowed = [
+        'apply' => ['call', 'pwd', 'name', 'qth', 'email', 'node', 'astnode', 'maxstns', 'lat', 'lon', 'freq', 'tone', 'power', 'height', 'gain', 'dir', 'enable', 'confirmDisrupt'],
+        'gain' => ['node', 'rx', 'tx'],
+        'enable' => [],
+        'disable' => ['confirmDisrupt'],
+        'rollback' => ['backupId', 'confirmDisrupt'],
+    ][$verb] ?? [];
+    $request = [];
+    foreach ($allowed as $key) {
+        if (!array_key_exists($key, $body)) continue;
+        $value = $body[$key];
+        if (!is_scalar($value) && $value !== null) asr_error('Invalid EchoLink setup request.');
+        $request[$key] = $value;
+    }
+    return $request;
+}
 
 
 function asr_zello_kick_command(string $callsign): array {
@@ -4596,6 +4648,21 @@ if ($action === 'asl-ban-control') {
         strtolower(trim((string) ($_POST['duration'] ?? 'permanent'))),
         (string) ($_POST['reason'] ?? '')
     ));
+}
+if ($action === 'echolink-setup') {
+    asr_require_admin();
+    $verb = (string) ($_GET['verb'] ?? 'status');
+    if (!in_array($verb, ['status', 'diagnose'], true)) asr_error('Invalid EchoLink setup action.');
+    asr_json(asr_echolink_setup_command($verb));
+}
+if ($action === 'echolink-control') {
+    asr_require_post();
+    asr_require_same_origin();
+    asr_require_admin();
+    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'echolink-control') asr_error('Invalid EchoLink request.', 403);
+    $verb = (string) ($_GET['verb'] ?? '');
+    if (!in_array($verb, ['apply', 'gain', 'enable', 'disable', 'rollback'], true)) asr_error('Invalid EchoLink setup action.');
+    asr_json(asr_echolink_setup_command($verb, asr_echolink_setup_request($verb)));
 }
 // #317: read-only saved policy indicator; never run reconciliation here.
 if ($action === 'global-ban-saved-rules') {

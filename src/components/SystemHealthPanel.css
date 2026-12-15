@@ -38,3 +38,16 @@ html[data-asr-mode="light"] .asr-health-report :is([data-status="Needs attention
 .asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #b6bdc5; }
 html[data-asr-mode="light"] .asr-health-report :is([data-status="Warning"], [data-status="Not fully verified"]) { color: #805700; }
 html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #565e66; }
+
+
+.asr-health-check-detail { display: grid; gap: .15rem; }
+.asr-health-check-detail + .asr-health-check-detail { margin-top: .4rem; }
+.asr-health-check-label { font-size: .9em; font-weight: 600; }
+
+.asr-health-menu-dot {
+  display: inline-block; flex: 0 0 10px; width: 10px; height: 10px;
+  border-radius: 50%; margin-inline-start: 6px;
+  border: 1px solid #202020; box-sizing: border-box;
+}
+.asr-health-menu-dot[data-attention="yellow"] { background: #ffcf35; }
+.asr-health-menu-dot[data-attention="red"] { background: #ff3535; }

@@ -1,0 +1,217 @@
+/* #160 EchoLink Setup dialog. Builds on the shared .asr-support-* dialog shell. */
+.asr-echolink-dialog {
+  width: min(100%, 720px);
+}
+
+.asr-echolink-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+
+.asr-echolink-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--theme-border);
+  border-left-width: 5px;
+  border-radius: 8px;
+  background: var(--theme-panel-2);
+}
+
+.asr-echolink-status[data-state='running'] { border-left-color: #2fa86b; }
+.asr-echolink-status[data-state='needs-setup'],
+.asr-echolink-status[data-state='disabled'] { border-left-color: #d9a420; }
+.asr-echolink-status[data-state='missing'],
+.asr-echolink-status[data-state='not-loaded'],
+.asr-echolink-status[data-state='asterisk-down'] { border-left-color: #d6453d; }
+
+.asr-echolink-notice {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--theme-border);
+}
+
+.asr-echolink-notice.is-ok { border-color: #2fa86b; }
+.asr-echolink-notice.is-error { border-color: #d6453d; }
+.asr-echolink-notice.is-warn { border-color: #d9a420; }
+
+.asr-echolink-section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--theme-border);
+}
+
+.asr-echolink-dialog p.asr-echolink-help {
+  margin: 4px 0 10px;
+  font-size: .88rem;
+  opacity: .85;
+}
+
+.asr-echolink-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.asr-echolink-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.asr-echolink-field > span {
+  font-size: .85rem;
+  font-weight: 700;
+}
+
+.asr-echolink-field input,
+.asr-echolink-field select,
+.asr-echolink-gain input[type='number'] {
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border: 1px solid var(--theme-border);
+  border-radius: 6px;
+  background: var(--theme-panel-solid);
+  color: var(--theme-text);
+  font: inherit;
+}
+
+.asr-echolink-field input[aria-invalid='true'] { border-color: #d6453d; }
+
+.asr-echolink-field small,
+.asr-echolink-gain small {
+  font-size: .78rem;
+  opacity: .85;
+}
+
+.asr-echolink-dialog .asr-echolink-error {
+  color: #e0675f;
+  opacity: 1;
+}
+
+.asr-echolink-advanced {
+  margin-top: 12px;
+}
+
+.asr-echolink-advanced summary,
+.asr-echolink-section details summary {
+  cursor: pointer;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.asr-echolink-gain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.asr-echolink-gain label span {
+  opacity: .85;
+}
+
+.asr-echolink-gain-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px 72px;
+  align-items: center;
+  gap: 10px;
+}
+
+.asr-echolink-gain-controls input[type='range'] {
+  width: 100%;
+  min-height: 32px;
+  accent-color: var(--theme-accent);
+}
+
+.asr-echolink-db {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  text-align: right;
+}
+
+.asr-echolink-dialog .asr-support-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.asr-echolink-dialog .asr-support-actions button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.asr-echolink-dialog .asr-support-actions .is-primary {
+  border-color: var(--theme-border-strong, var(--theme-border));
+  background: color-mix(in srgb, var(--theme-accent) 22%, var(--theme-panel-2));
+}
+
+.asr-echolink-confirm {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 2px solid #d9a420;
+  border-radius: 8px;
+}
+
+.asr-echolink-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.asr-echolink-checks li {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.asr-echolink-checks li small {
+  display: block;
+  opacity: .85;
+}
+
+.asr-echolink-checks li[data-ok='true'] > span:first-child { color: #2fa86b; }
+.asr-echolink-checks li[data-ok='false'] > span:first-child { color: #d6453d; }
+
+.asr-echolink-checks .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.asr-echolink-log {
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--theme-panel-2);
+  font-size: .75rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .asr-echolink-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .asr-echolink-gain-controls {
+    grid-template-columns: minmax(0, 1fr) 76px;
+  }
+
+  .asr-echolink-db {
+    display: none;
+  }
+
+  .asr-echolink-dialog .asr-support-actions button {
+    width: 100%;
+  }
+}
