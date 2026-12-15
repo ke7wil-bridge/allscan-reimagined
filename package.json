@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "test:support": "node scripts/asr-support-self-test.mjs",
     "test:support:browser": "node scripts/asr-support-browser-self-test.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:appauth:identity": "node scripts/asr-appauth-identity-self-test.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.21.0",
