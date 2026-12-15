@@ -204,9 +204,20 @@ def isolated_plan(candidate, installations=None, review_root=None):
         if target is None:
             target=target_digest(candidate)
         current=guard_digest(installed,deny)
-        if current!=target:
+        # Legacy matching projections without an enrolled registry retain
+        # compatibility. Once a review registry exists for this variant, even
+        # an unchanged native hash must match its reviewed projection bytes.
+        # A dangling symlink or malformed registry is not an absent registry.
+        folder=review_root/VARIANTS[deny]
+        try:
+            folder.lstat()
+            enrolled=True
+        except FileNotFoundError:
+            enrolled=False
+        if current!=target or enrolled:
             replacement=reviewed_pair(review_root,deny,current,target,installed)
-            plan.append((path,installed,replacement))
+            if current!=target:
+                plan.append((path,installed,replacement))
     return target,plan
 
 def isolated_native_api_problems(candidate, installations=None, review_root=None, *, require_live=False):

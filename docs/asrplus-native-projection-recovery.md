@@ -43,3 +43,9 @@ is involved. Installed update/rollback/reboot and signed-in route
 qualification on both dashboard variants are mandatory before production
 enablement. Older installers without this feature are not retroactively
 protected.
+
+Once a variant has an enrolled review registry, a matching native guard alone
+is insufficient: preflight also compares the installed projection bytes with
+the reviewed artifact even when the native API digest is unchanged. Legacy
+matching projections without an enrolled registry retain compatibility;
+that legacy case is not evidence of independent projection review.
