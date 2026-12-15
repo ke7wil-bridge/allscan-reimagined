@@ -49,3 +49,7 @@ html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-
 .asr-health-alerts input[type="email"] { box-sizing: border-box; min-width: 0; width: 100%; padding: .5rem; color: inherit; background: var(--theme-panel-solid, #151515); border: 1px solid #777; border-radius: .25rem; }
 .asr-health-alerts button { justify-self: start; max-width: 100%; padding: .5rem .75rem; border: 1px solid #777; border-radius: .25rem; color: inherit; cursor: pointer; }
 .asr-health-alerts :disabled { opacity: .65; cursor: default; }
+
+.asr-health-check-detail { display: grid; gap: .15rem; }
+.asr-health-check-detail + .asr-health-check-detail { margin-top: .4rem; }
+.asr-health-check-label { font-size: .9em; font-weight: 600; }

@@ -14,6 +14,29 @@ function reportStatus(report: Report | null): string {
   if (report.checks.some(c => c.warning)) return 'Warning'
   return 'Healthy'
 }
+const bridgeCheckLabels: Record<string, string> = {
+  'bridge-config': 'Configuration',
+  'bridge-link': 'Local AllStar link',
+  'bridge-transport': 'Network transport',
+}
+function groupedChecks(checks: Check[]) {
+  const groups: { title: string; bridge: boolean; checks: Check[] }[] = []
+  const bridges = new Map<string, (typeof groups)[number]>()
+  for (const check of checks) {
+    const bridge = !!(check.kind && Object.hasOwn(bridgeCheckLabels, check.kind) && check.mode && check.node)
+    const title = check.name || check.unit || [check.mode?.toUpperCase(), check.node].filter(Boolean).join(' ') || check.kind || 'Check'
+    if (bridge) {
+      const key = JSON.stringify([check.mode!.toLowerCase(), check.node])
+      const existing = bridges.get(key)
+      if (existing) { existing.checks.push(check); continue }
+      const group = { title: `${check.mode!.toUpperCase()} ${check.node}`, bridge, checks: [check] }
+      bridges.set(key, group)
+      groups.push(group)
+    } else groups.push({ title, bridge, checks: [check] })
+  }
+  return groups
+}
+
 export default function SystemHealthPanel({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -116,10 +139,13 @@ export default function SystemHealthPanel({ onClose }: { onClose: () => void }) 
         {report?.stale && <p>Report is stale; listed results are historical, not current health.</p>}
         {report?.error && <p>{report.error}</p>}
         {!report?.available && <p>Health report unavailable. Check the corresponding ASR reporting timer.</p>}
-        {report?.checks.length ? <ul>{report.checks.map((check, i) => <li key={i}>
-          <strong>{check.name || check.unit || [check.mode?.toUpperCase(), check.node].filter(Boolean).join(' ') || check.kind || 'Check'}</strong>
+        {report?.checks.length ? <ul>{groupedChecks(report.checks).map((group, i) => <li key={i}>
+          <strong>{group.title}</strong>
+          {group.checks.map((check, j) => <div className="asr-health-check-detail" key={j}>
+          {group.bridge && <span className="asr-health-check-label">{bridgeCheckLabels[check.kind!]}</span>}
           <span className="asr-health-check-status" data-status={report.stale !== false ? 'Stale' : check.ok !== true ? 'Fail' : check.state === 'configured-not-connectivity-verified' ? 'Not fully verified' : check.warning ? 'Warning' : 'Pass'}>{check.ok !== true ? 'Fail' : check.state === 'manual-disconnect' ? 'Intentionally disconnected' : check.state === 'configured-not-connectivity-verified' ? 'Connectivity not verified' : check.warning ? 'Warning' : 'Pass'}{check.state ? ` · ${check.state}` : ''}</span>
           {check.detail && <span>{check.detail}</span>}{check.action && <span>{check.action}</span>}
+          </div>)}
         </li>)}</ul> : null}
       </details>
     })}</div>
