@@ -589,6 +589,13 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-release-detail-actions > a:hover { background: #3276ad; }
 
 .asr-update-preflight, .asr-update-job, .asr-update-confirm { margin: 14px 0; }
+.asr-update-warning, .asr-update-success {
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.asr-update-warning { color: #ff9292; }
+.asr-update-success { color: #86efac; }
 .asr-update-error { color: #ffcccc; font-weight: 700; overflow-wrap: anywhere; }
 .asr-update-dialog footer { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 20px; font-size: .92rem; }
 .asr-update-dialog footer a { color: #a4d7ff; }

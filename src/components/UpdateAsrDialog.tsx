@@ -17,6 +17,26 @@ const LABELS: Record<string, string> = {
   failed: 'Update needs attention',
 }
 
+const STAGE_DETAILS: Record<string, string> = {
+  queued: 'The update is waiting to start.',
+  preflight: 'ASR is checking whether this update can be installed safely.',
+  downloading: 'ASR is retrieving the release files.',
+  verifying: 'ASR is checking the integrity of the downloaded files.',
+  staging: 'ASR is preparing the verified files for installation.',
+  backup: 'ASR is saving a backup so the previous installation can be restored if needed.',
+  building: 'ASR is preparing the replacement container image.',
+  installing: 'ASR is installing the update. Services may briefly become unavailable.',
+  restoring: 'ASR is restoring configuration as part of the update or recovery process.',
+  health: 'ASR is checking that the installation and required services are working.',
+}
+
+function ActiveUpdateNotice() {
+  return <>
+    <p className="asr-update-warning">Please do not close this window while the update is in progress.</p>
+    <p>This may take several minutes. Avoid refreshing the page or restarting the node. ASR may briefly lose its connection while services restart; it will keep checking for status. A success or failure message will appear when the outcome is confirmed.</p>
+  </>
+}
+
 // Release entries use a topic followed by an em dash and its explanation.
 // Keep the original text intact and render it as React text, not HTML.
 function ReleaseNoteItem({ item }: { item: string }) {
@@ -45,13 +65,20 @@ export default function UpdateAsrDialog({
   const { job, jobId, running, connectionMessage, start, clearFinished } = useBrowserUpdateJob()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
-  const close = () => { clearFinished(); onClose() }
+  const activeView = running ? 'update' : view
 
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { clearFinished(); onClose() } }
+    // A job started in another tab must not return to release notes at completion.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (running) setView('update')
+  }, [running])
+  const close = () => { if (!running) { clearFinished(); onClose() } }
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !running) { clearFinished(); onClose() } }
     document.addEventListener('keydown', closeOnEscape)
     return () => document.removeEventListener('keydown', closeOnEscape)
-  }, [onClose, clearFinished])
+  }, [onClose, clearFinished, running])
 
   useEffect(() => {
     if (jobId) return
@@ -93,16 +120,16 @@ export default function UpdateAsrDialog({
     <div className="asr-update-overlay" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) close()
     }}>
-      <section className={`asr-update-dialog${view === 'whats-new' ? ' asr-update-dialog--whats-new' : ''}`} role="dialog" aria-modal="true" aria-labelledby="asr-update-title">
+      <section className={`asr-update-dialog${activeView === 'whats-new' ? ' asr-update-dialog--whats-new' : ''}`} role="dialog" aria-modal="true" aria-labelledby="asr-update-title">
         <header className="asr-update-head">
           <h2 id="asr-update-title">Update ASR</h2>
-          <button type="button" aria-label="Close Update ASR" onClick={close}>×</button>
+          {!running && <button type="button" aria-label="Close Update ASR" onClick={close}>×</button>}
         </header>
         <div className="asr-update-view-tabs" role="tablist" aria-label="Update ASR options">
-          <button type="button" role="tab" aria-selected={view === 'update'} onClick={() => setView('update')}>Update</button>
-          <button type="button" role="tab" aria-selected={view === 'whats-new'} onClick={() => { if (available?.updateAvailable || initialView !== 'whats-new') setInstalledNotes(false); setView('whats-new') }}>What’s New</button>
+          <button type="button" role="tab" aria-selected={activeView === 'update'} onClick={() => setView('update')}>Update</button>
+          <button type="button" role="tab" disabled={running} aria-selected={activeView === 'whats-new'} onClick={() => { if (available?.updateAvailable || initialView !== 'whats-new') setInstalledNotes(false); setView('whats-new') }}>What’s New</button>
         </div>
-        {view === 'whats-new' ? (
+        {activeView === 'whats-new' ? (
           <section className="asr-whats-new" role="tabpanel" tabIndex={0} aria-label={notes ? `All ${notes.categories.reduce((total, category) => total + category.items.length, 0)} changes in ${notes.label}; scroll for the full list` : "Release notes status"}>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
@@ -127,14 +154,16 @@ export default function UpdateAsrDialog({
             ? 'Check for supported AllScan and ASR updates, then install them here. The authenticated host broker verifies the release, backs up persistent volumes, replaces the container, and runs health checks.'
             : 'Check for supported AllScan and ASR updates, then install them here in the browser. ASR verifies pinned release files and creates a rollback backup automatically.'}</p>
         {job ? <div className="asr-update-job" role="status" aria-live="polite">
-          <strong>{LABELS[job.state] || 'Checking update status…'}</strong>
-          {job.message && job.state !== 'complete' && job.state !== 'failed' ? <p>{job.message}</p> : null}
-          {running ? <p>Please do not close this window while the update is in progress.</p> : null}
+          <strong className={job.state === 'complete' && !running ? 'asr-update-success' : undefined}>{job.state === 'complete' && !running ? 'Update Successful' : running && (connectionMessage || job.state === 'complete' || job.state === 'failed') ? 'Checking update status…' : LABELS[job.state] || 'Checking update status…'}</strong>
+          {running && <p>{connectionMessage ? 'Waiting to reconnect and confirm the latest update status.' : STAGE_DETAILS[job.state] || 'Waiting for confirmed update status.'}</p>}
+          {!connectionMessage && job.message && job.state !== 'complete' && job.state !== 'failed' ? <p>{job.message}</p> : null}
+          {running ? <ActiveUpdateNotice /> : null}
           {job.state === 'complete' && !running ? <>
-            <p><strong>ASR {job.availableVersion || 'update'} is installed successfully.</strong></p>
+            <p>{job.availableVersion ? `ASR ${job.availableVersion} was installed successfully.` : 'ASR reported a successful installation.'}</p>
+            <p>It is safe to close this window. Select Reload ASR to load the updated interface.</p>
             <button type="button" onClick={() => window.location.reload()}>Reload ASR</button>
           </> : null}
-          {job.state === 'failed' ? <>
+          {job.state === 'failed' && !running ? <>
             <p><strong>Update not installed.</strong></p>
             <p><strong>Failure:</strong> {job.failureReason || 'The safety checks or installation did not complete.'}</p>
             <p><strong>Restoration:</strong> {job.restoration === 'succeeded'
@@ -145,11 +174,12 @@ export default function UpdateAsrDialog({
             <p>{job.manualInterventionRequired
               ? 'Manual intervention is required. Open System & Recovery before retrying.'
               : 'Manual intervention is not required.'}</p>
+            <p>The update attempt has ended. You may close this window. Review the error log and System &amp; Recovery before retrying.</p>
             <button type="button" onClick={() => { window.location.href = updateJobReportUrl(job.jobId) }}>Download Error Log</button>
           </> : null}
           {connectionMessage ? <p>{connectionMessage}</p> : null}
         </div> : null}
-        {!job && running ? <div role="status" className="asr-update-job"><strong>Checking update status…</strong><p>Please do not close this window while the update is in progress.</p></div> : null}
+        {!job && running ? <div role="status" className="asr-update-job"><strong>Checking update status…</strong><p>Waiting for ASR to confirm the update status.</p><ActiveUpdateNotice /></div> : null}
         {!job && !running ? <>
           <dl className="asr-update-versions">
             <div><dt>Current</dt><dd>{available?.installedVersion || initialUpdate?.installedVersion || 'Checking…'}</dd></div>
@@ -180,7 +210,7 @@ export default function UpdateAsrDialog({
         {!job && connectionMessage ? <p role="status">{connectionMessage}</p> : null}
         {error ? <p className="asr-update-error" role="alert">{error}</p> : null}
         </>}
-        <footer><a href={asrPath('asr-settings/?section=system')}>System &amp; Recovery</a><span>Safety checks and rollback protection run automatically.</span></footer>
+        <footer><a href={asrPath('asr-settings/?section=system')} target={running ? '_blank' : undefined} rel={running ? 'noopener noreferrer' : undefined}>System &amp; Recovery{running ? ' (new tab)' : ''}</a><span>Safety checks and rollback protection run automatically.</span></footer>
       </section>
     </div>
   )
