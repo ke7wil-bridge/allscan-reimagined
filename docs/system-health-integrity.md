@@ -38,6 +38,12 @@ timer also compares configured managed nodes with actual app_rpt local
 nodes using the existing node-layout validator (including shared Net
 Bridge 1999), without demanding local nodes for display-only cards.
 
+The runtime drift audit also checks optional ASRPlus isolated projections against
+the active native API using the existing reviewed projection preflight. A stale,
+tampered, missing enrolled, or unenrolled legacy projection is reported for
+administrator review; a matching legacy guard is not proof of reviewed bytes.
+No registry or projection is changed by this audit.
+
 ## Confirmed repair and rollback
 
 Do not automatically overwrite an administrator's configuration. For a

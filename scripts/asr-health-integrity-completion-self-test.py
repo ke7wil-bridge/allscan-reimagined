@@ -225,3 +225,40 @@ with TemporaryDirectory() as tmp:
         assert any(c['kind']=='bridge-link' and c['ok'] for c in result['checks'])
         assert any(c['kind']=='bridge-transport' and not c['ok'] for c in result['checks'])
 print('PASS Beacon and Zello transport readiness, stale/wrong target refusal, manual/vendor holds and protected status reads')
+
+# Reuse actual preflight digest/manifest validation, not a parallel acceptance
+# implementation. The trust reader is substituted only for temp fixture paths
+# because source tests execute without root-owned fixture ancestors.
+preflight=load('asr-install-preflight')
+with TemporaryDirectory() as tmp:
+    p=Path(tmp)
+    native=p/'native.php'
+    native.write_bytes(b'<?php // reviewed native\n')
+    digest=hashlib.sha256(native.read_bytes()).hexdigest()
+    root=p/'registry'; root.mkdir()
+    path=p/'projection.php'; deny='personalPasskeyDeny'
+    installations=[(path,deny)]
+    content=(f"<?php\nif (!hash_equals('{digest}', (string) @hash_file('sha256','/var/www/html/asr/asr-api.php'))) {deny}(503);\n").encode()
+    def rows():
+        return d.projection_checks(native,preflight,installations,root)
+    assert rows()==[]
+    path.write_bytes(content)
+    with patch.object(preflight,'trusted_bytes',side_effect=lambda path,limit=2*1024*1024:path.read_bytes()):
+        assert not rows()[0]['ok'] and 'not enrolled' in rows()[0]['detail']
+        folder=root/'personal'; folder.mkdir()
+        artifact=folder/('projection-'+digest+'.php')
+        artifact.write_bytes(content)
+        (folder/'manifest.json').write_text(json.dumps({'schema':1,'projections':{digest:hashlib.sha256(content).hexdigest()}}))
+        assert rows()[0]['ok']
+        path.write_bytes(content+b'// tampered\n')
+        assert not rows()[0]['ok']
+        assert path.read_bytes()==content+b'// tampered\n'
+        path.write_bytes(content)
+        native.write_bytes(b'<?php // unreviewed native\n')
+        assert not rows()[0]['ok']
+        native.write_bytes(b'<?php // reviewed native\n')
+        path.unlink()
+        assert not rows()[0]['ok'] and 'missing' in rows()[0]['detail']
+        path.write_bytes(content)
+        assert rows()[0]['ok']
+print('PASS read-only ASRPlus health reporting: absent, unenrolled, reviewed, tampered, stale native and missing enrolled projection')

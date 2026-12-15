@@ -152,6 +152,57 @@ def saved_runtime_checks(config: Path, helper: Path, runner=subprocess.run, cont
         return [row(False, "saved/active node evidence unavailable", "Review Asterisk and release helper availability.")]
 
 
+def projection_checks(native: Path, preflight, installations=None, review_root=None) -> list:
+    """Report optional ASRPlus integrity using the existing fail-closed preflight.
+    Never enroll a digest, reconcile a projection, or expose private paths/hashes.
+    Legacy compatible but unenrolled projections are not called reviewed.
+    """
+    installations = preflight.ISOLATED_APIS if installations is None else installations
+    review_root = preflight.REVIEW_ROOT if review_root is None else review_root
+    rows = []
+    def present(path):
+        try:
+            path.lstat()
+            return True
+        except FileNotFoundError:
+            return False
+    for path, deny in installations:
+        variant = preflight.VARIANTS[deny]
+        action = "Review the approved downstream projection before using supported reapply; do not bypass the native hash guard."
+        try:
+            installed = present(path)
+            enrolled = present(review_root / variant)
+            if not installed and not enrolled:
+                continue
+            if not installed:
+                ok, detail = False, "reviewed projection missing"
+            elif preflight.isolated_native_api_problems(native, [(path, deny)], review_root, require_live=True):
+                ok, detail = False, "projection stale, incompatible or not trusted"
+            elif not enrolled:
+                ok, detail = False, "legacy guard matches; reviewed projection not enrolled"
+            else:
+                ok, detail = True, "reviewed projection matches active native API"
+        except (OSError, ValueError, KeyError, TypeError):
+            ok, detail = False, "projection evidence unavailable"
+        rows.append({"name": "asrplus-projection", "ok": ok,
+                     "detail": f"{variant}: {detail}", "action": "" if ok else action})
+    return rows
+
+
+def installed_projection_checks(native: Path, helper: Path) -> list:
+    try:
+        spec = importlib.util.spec_from_file_location("asr_drift_projection_preflight", helper)
+        if spec is None or spec.loader is None:
+            raise ValueError("preflight unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return projection_checks(native, module)
+    except (OSError, ValueError, ImportError, AttributeError):
+        return [{"name": "asrplus-projection", "ok": False,
+                 "detail": "projection preflight unavailable",
+                 "action": "Review installed release integrity; do not bypass projection safeguards."}]
+
+
 def audit(master: Path, web: Path, runner=None, config=None, baseline=None, runtime=False, container="") -> dict:
     checks = []
     def add(name: str, ok: bool, detail: str, action: str) -> None:
@@ -209,6 +260,8 @@ def audit(master: Path, web: Path, runner=None, config=None, baseline=None, runt
     if runtime and config is not None:
         checks.extend(saved_runtime_checks(config, master / "scripts/asr-config-export.py",
                                           runner or subprocess.run, container))
+    if runtime:
+        checks.extend(installed_projection_checks(web / "asr-api.php", master / "scripts/asr-install-preflight.py"))
     if runner is not None:
         checks.extend(timer_checks(runner))
     return {"schema": 1, "checkedUtc": datetime.now(timezone.utc).isoformat(),
