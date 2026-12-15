@@ -121,7 +121,7 @@ html[data-asr-theme] .allscan-favorite-drag-ghost > td.allscan-fav-cell-source {
   border-radius:8px; background:var(--theme-panel-solid); color:var(--theme-text); font-size:12px; line-height:1.2; text-align:left; box-shadow:none;
 }
 .allscan-talker-card-title { font:inherit; }
-.allscan-talker-callsign { color:var(--theme-bridge-text,var(--theme-text)); font:inherit; }
+.allscan-talker-callsign,
 .allscan-talker-source { color:var(--theme-bridge-text,var(--theme-text)); font:inherit; }
 .allscan-talker-location { font:inherit; }
 .allscan-talker-duration { display:flex; justify-content:flex-start; gap:4px; color:var(--theme-text); font:inherit; text-align:left; }
