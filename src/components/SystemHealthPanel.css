@@ -40,16 +40,14 @@ html[data-asr-mode="light"] .asr-health-report :is([data-status="Warning"], [dat
 html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #565e66; }
 
 
-.asr-health-alerts { margin-top: .75rem; padding: .75rem; border: 1px solid #777; border-radius: .25rem; }
-.asr-health-alerts h3 { margin: 0 0 .5rem; font-size: 1rem; }
-.asr-health-alerts p { margin: .5rem 0; overflow-wrap: anywhere; }
-.asr-health-alerts form { display: grid; gap: .5rem; }
-.asr-health-toggle { display: flex; gap: .5rem; align-items: center; }
-.asr-health-toggle input { flex: none; width: 1.15rem; height: 1.15rem; }
-.asr-health-alerts input[type="email"] { box-sizing: border-box; min-width: 0; width: 100%; padding: .5rem; color: inherit; background: var(--theme-panel-solid, #151515); border: 1px solid #777; border-radius: .25rem; }
-.asr-health-alerts button { justify-self: start; max-width: 100%; padding: .5rem .75rem; border: 1px solid #777; border-radius: .25rem; color: inherit; cursor: pointer; }
-.asr-health-alerts :disabled { opacity: .65; cursor: default; }
-
 .asr-health-check-detail { display: grid; gap: .15rem; }
 .asr-health-check-detail + .asr-health-check-detail { margin-top: .4rem; }
 .asr-health-check-label { font-size: .9em; font-weight: 600; }
+
+.asr-health-menu-dot {
+  display: inline-block; flex: 0 0 10px; width: 10px; height: 10px;
+  border-radius: 50%; margin-inline-start: 6px;
+  border: 1px solid #202020; box-sizing: border-box;
+}
+.asr-health-menu-dot[data-attention="yellow"] { background: #ffcf35; }
+.asr-health-menu-dot[data-attention="red"] { background: #ff3535; }

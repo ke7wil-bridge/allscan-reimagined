@@ -13,27 +13,15 @@ reported as full health if the vendor transport is disconnected, stale,
 or unverified. Manual disconnects and explicit vendor holds are honored.
 These checks do not initiate external traffic, reconnects, or restarts.
 
-## Opt-in alerts
+## Menu health alerts
 
-In the ASR Admin menu, open System Health & Integrity and enable
-System Health Email Alerts, enter one recipient and save. Only authenticated
-administrators and superusers can view or change these settings; server-side
-same-origin and administrator checks protect both endpoints. Alerts default
-to disabled. Native installations require a working local SMTP relay on
-127.0.0.1:25; enabling alerts does not provision a relay. Unsupported Docker
-installations show settings unavailable.
-
-The recipient is stored in a root-owned private mode 0600 file under
-`/var/lib/allscan-reimagined-health`. A legacy root-owned recipient file
-`/etc/allscan-reimagined/health-alert-recipient` remains readable until
-settings are saved, when it is retired. Disabling clears the recipient;
-changing recipients or disabling resets the incident state. The timer and
-settings writes share a private lock. No email address is exposed in the
-public health report. The existing five-minute timer submits an alert after
-two consecutive failed checks and one recovery notice when the incident
-clears. SMTP rejection is retried. Mail relay acceptance is not inbox
-delivery; a crash between relay acceptance and state persistence can duplicate
-mail. Installation never infers a recipient.
+The Admin > System Health & Integrity path displays the same yellow or red
+dot at every menu level when attention is needed. Red takes priority over
+yellow; warnings, unavailable, stale and explicitly unverified reports are
+yellow. Healthy reports show no dot. Only administrators see the indicators.
+A single shared dashboard reader uses existing cached reports once per minute
+while visible; opening the panel does not start another poll. No new server
+probe, SMTP relay or email setting is required.
 
 ## Review configuration drift
 
@@ -69,15 +57,13 @@ recovery has narrower supported scope and requires actual runtime evidence;
 do not treat an offline prepared-tree result as a live installation pass.
 
 The new focused regression covers Zello link omission, bounded link
-retry, notification lifecycle via a fake SMTP relay, exact native API
+retry, menu alert state, exact native API
 content, reviewed config drift and confirmed offline backup/repair/rollback.
 On the isolated Dev3 environment, a transient systemd test service recovered
 from a real forced failure; an independent control service remained
-unchanged. Real loopback SMTP received one failure and one recovery
-message in a private network namespace. The saved/active comparison
+unchanged. The saved/active comparison
 identified an actual mismatch in the existing isolated Docker fixture;
-its config was not changed. Installed native recovery, external mail
-receipt, live configuration repair, remote protocol checks, and coordinated
+its config was not changed. Installed native recovery, live configuration repair, remote protocol checks, and coordinated
 isolated projection interruption/route acceptance remain separate gates.
 
 Rollback restores the selected release’s two managed health service and timer

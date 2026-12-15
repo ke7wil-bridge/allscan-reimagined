@@ -2,16 +2,11 @@
 """Read-only post-boot ASR dependency check; never restarts services (#131)."""
 from __future__ import annotations
 import argparse
-from contextlib import contextmanager
-import fcntl
 from datetime import datetime
 import importlib.util
 import json
 import os
 import stat
-import smtplib
-import sys
-from email.message import EmailMessage
 import re
 import subprocess
 import tempfile
@@ -303,208 +298,13 @@ def bridge_link_check(mode: str, node: str, manual: bool, linked: bool, error: s
     return item
 
 
-def notification_transition(previous: dict, healthy: bool, send) -> dict:
-    """Two consecutive failed samples; one alert per incident; retry relay failures."""
-    count = min(2, int(previous.get("failures", 0)) + 1) if not healthy else 0
-    alerted = previous.get("alerted") is True
-    if not healthy and count == 2 and not alerted:
-        if send("failure"):
-            alerted = True
-    elif healthy and alerted:
-        if send("recovery"):
-            alerted = False
-    return {"failures": count, "alerted": alerted}
-
-
-ALERT_DIRECTORY = Path("/var/lib/allscan-reimagined-health")
-LEGACY_RECIPIENT = Path("/etc/allscan-reimagined/health-alert-recipient")
-
-
-def secure_alert_read(path, limit, expected_uid=0):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_uid != expected_uid or stat.S_IMODE(info.st_mode) != 0o600):
-            raise ValueError("unsafe notification input")
-        raw = handle.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("oversized notification input")
-        return raw
-
-
-def valid_alert_address(address):
-    return (isinstance(address, str) and len(address) <= 254
-            and re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", address) is not None)
-
-
-@contextmanager
-def alert_lock(directory=ALERT_DIRECTORY, expected_uid=0):
-    directory.mkdir(mode=0o700, exist_ok=True)
-    parent = directory.lstat()
-    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != expected_uid
-            or stat.S_IMODE(parent.st_mode) != 0o700):
-        raise ValueError("unsafe notification state directory")
-    fd = os.open(directory / "settings.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
-                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
-            raise ValueError("unsafe notification lock")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-    finally:
-        os.close(fd)
-
-
-def alert_settings(directory=ALERT_DIRECTORY, legacy=LEGACY_RECIPIENT, expected_uid=0):
-    path = directory / "recipient"
-    try:
-        raw = secure_alert_read(path, 320, expected_uid)
-    except FileNotFoundError:
-        path = legacy
-        try:
-            raw = secure_alert_read(path, 320, expected_uid)
-        except FileNotFoundError:
-            return {"enabled": False, "recipient": ""}, None
-    address = raw.decode("ascii").strip()
-    if not address and path == directory / "recipient":
-        return {"enabled": False, "recipient": ""}, None
-    if not valid_alert_address(address):
-        raise ValueError("invalid recipient")
-    return {"enabled": True, "recipient": address}, path
-
-
-def save_alert_settings(request, directory=ALERT_DIRECTORY, legacy=LEGACY_RECIPIENT, expected_uid=0):
-    if (not isinstance(request, dict) or set(request) != {"enabled", "recipient"}
-            or type(request["enabled"]) is not bool or not isinstance(request["recipient"], str)):
-        raise ValueError("invalid notification settings")
-    address = request["recipient"].strip()
-    if request["enabled"] and not valid_alert_address(address):
-        raise ValueError("invalid recipient")
-    if not request["enabled"]:
-        address = ""
-    new = {"enabled": request["enabled"], "recipient": address}
-    old, _ = alert_settings(directory, legacy, expected_uid)
-    # Never deliver a previous recipient's outstanding recovery to a new one.
-    if old != new:
-        state = directory / "notification.json"
-        try:
-            secure_alert_read(state, 1024, expected_uid)
-            state.unlink()
-        except FileNotFoundError:
-            pass
-    fd, tmp = tempfile.mkstemp(prefix=".recipient.", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="ascii") as handle:
-            handle.write(address + "\n" if address else "")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, directory / "recipient")
-        # Retire the old setting if present, so rolling back cannot resurrect
-        # an old recipient. A disabled private file masks legacy discovery.
-        try:
-            secure_alert_read(legacy, 320, expected_uid)
-            legacy.unlink()
-        except FileNotFoundError:
-            pass
-        dirfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    return new
-
-
-def alert_settings_command(verb):
-    if os.geteuid() != 0:
-        return 1
-    try:
-        with alert_lock():
-            if verb == "--alert-settings-status":
-                settings, _ = alert_settings()
-            else:
-                raw = sys.stdin.buffer.read(1025)
-                if len(raw) > 1024:
-                    raise ValueError("oversized notification settings")
-                settings = save_alert_settings(json.loads(raw))
-        print(json.dumps({"ok": True, **settings}))
-        return 0
-    except (OSError, ValueError, TypeError, UnicodeError):
-        print(json.dumps({"ok": False, "error": "Health email settings unavailable or invalid."}))
-        return 1
-
-
-def notify_health(result, recipient_path, state_path, smtp_factory=smtplib.SMTP, expected_uid=0):
-    """Use only a root-approved local recipient and private persistent state."""
-    def secure_read(path, limit):
-        return secure_alert_read(path, limit, expected_uid)
-    try:
-        address = secure_read(recipient_path, 320).decode("ascii").strip()
-    except FileNotFoundError:
-        return "disabled"
-    if not valid_alert_address(address):
-        raise ValueError("invalid recipient")
-    parent = state_path.parent.lstat()
-    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != expected_uid
-            or stat.S_IMODE(parent.st_mode) != 0o700):
-        raise ValueError("unsafe notification state directory")
-    try:
-        previous = json.loads(secure_read(state_path, 1024))
-        if (not isinstance(previous, dict) or type(previous.get("failures")) is not int
-                or not 0 <= previous["failures"] <= 2 or type(previous.get("alerted")) is not bool):
-            raise ValueError("invalid notification state")
-    except FileNotFoundError:
-        previous = {}
-    def send(event):
-        message = EmailMessage()
-        message["From"] = "ASR System Health <asr-health@localhost>"
-        message["To"] = address
-        message["Subject"] = "ASR system health " + event
-        message.set_content("System health " + event + ". Review the local ASR System Health dashboard and service journal.")
-        try:
-            with smtp_factory("127.0.0.1", 25, timeout=3) as relay:
-                return not relay.send_message(message)
-        except Exception as exc:
-            print("ASR health notification relay unavailable: " + type(exc).__name__, file=sys.stderr)
-            return False
-    state = notification_transition(previous, result.get("ok") is True, send)
-    # StateDirectory is root-owned and private. Atomic replacement is mode 0600.
-    fd, tmp = tempfile.mkstemp(prefix=".health-alert.", dir=state_path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, state_path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    return "processed"
-
-
 def main() -> int:
-    if sys.argv[1:] in (["--alert-settings-status"], ["--alert-settings-save"]):
-        return alert_settings_command(sys.argv[1])
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, default=Path('/etc/allscan-reimagined/config.json'))
     parser.add_argument('--write', type=Path, help='also publish the JSON result to this path')
-    parser.add_argument('--notify', action='store_true', help='opt-in local health transition email')
     parser.add_argument('--runtime-probes', action='store_true', help='check native local API and protocol readiness')
     parser.add_argument('--helper-dir', type=Path, default=Path('/opt/allscan-reimagined/current/scripts'))
     args = parser.parse_args()
-    def maybe_notify(result):
-        if args.notify:
-            try:
-                with alert_lock():
-                    settings, recipient = alert_settings()
-                    if settings["enabled"]:
-                        notify_health(result, recipient, ALERT_DIRECTORY / "notification.json")
-            except (OSError, ValueError, TypeError) as exc:
-                print('ASR health notification unavailable: ' + type(exc).__name__, file=sys.stderr)
-
     try:
         config = json.loads(args.config.read_text())
         if not isinstance(config, dict):
@@ -517,7 +317,6 @@ def main() -> int:
                 write_report(failure, args.write)
             except OSError:
                 pass
-        maybe_notify(failure)
         print(json.dumps(failure, sort_keys=True))
         return 1
     result = inspect(config, runtime_probes=args.runtime_probes, helper_dir=args.helper_dir)
@@ -529,7 +328,6 @@ def main() -> int:
         except OSError:
             print(json.dumps({'ok': False, 'error': 'could not write health report'}))
             return 1
-    maybe_notify(result)
     print(json.dumps(result, sort_keys=True))
     return 0 if result['ok'] else 1
 

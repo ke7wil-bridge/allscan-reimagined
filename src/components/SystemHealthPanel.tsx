@@ -3,16 +3,60 @@ import { asrPath } from '../lib/allscanLive'
 import './SystemHealthPanel.css'
 
 type Check = { name?: string; unit?: string; kind?: string; mode?: string; node?: string; ok?: boolean; state?: string; detail?: string; action?: string; warning?: boolean }
-type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string }
+export type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string }
 const endpoints = ['post-reboot-health', 'version-drift'] as const
 const labels = ['Runtime health', 'Installation integrity']
+function unverified(check: Check) {
+  return ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled'].includes(check.state || '')
+}
 function reportStatus(report: Report | null): string {
   if (!report?.available) return 'Unavailable'
   if (report.stale !== false) return 'Stale'
-  if (report.ok !== true || report.checks.some(c => c.ok !== true)) return 'Needs attention'
-  if (!report.checks.length || report.checks.some(c => c.state === 'configured-not-connectivity-verified')) return 'Not fully verified'
+  if (report.checks.some(c => c.ok !== true && !unverified(c))) return 'Needs attention'
+  if (!report.checks.length || report.checks.some(unverified)) return 'Not fully verified'
+  if (report.ok !== true) return 'Needs attention'
   if (report.checks.some(c => c.warning)) return 'Warning'
   return 'Healthy'
+}
+export function healthAttention(reports: (Report | null)[], loading: boolean): 'red' | 'yellow' | null {
+  if (loading) return null
+  const statuses = reports.map(reportStatus)
+  return statuses.includes('Needs attention') ? 'red' : statuses.some(s => s !== 'Healthy') ? 'yellow' : null
+}
+export function HealthMenuDot({ attention }: { attention: 'red' | 'yellow' | null }) {
+  if (!attention) return null
+  const label = attention === 'red' ? 'System health failure' : 'System health warning'
+  return <span className="asr-health-menu-dot" data-attention={attention} role="img" aria-label={label} title={label} />
+}
+export function useSystemHealth(admin: boolean, username: string) {
+  const [snapshot, setSnapshot] = useState<{ username: string; reports: (Report | null)[] } | null>(null)
+  useEffect(() => {
+    if (!admin) { setSnapshot(null); return }
+    let active = true
+    let pending = false
+    const controller = new AbortController()
+    async function refresh() {
+      if (pending || document.hidden) return
+      pending = true
+      const reports = await Promise.all(endpoints.map(async action => {
+        try {
+          const response = await fetch(`${asrPath('asr-api.php')}?action=${action}`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) })
+          if (!response.ok) return null
+          const data = await response.json()
+          if (!data || typeof data !== 'object' || !Array.isArray(data.checks) || data.checks.some((c: unknown) => !c || typeof c !== 'object')) return null
+          return data as Report
+        } catch { return null }
+      }))
+      pending = false
+      if (active) setSnapshot({ username, reports })
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 60000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => { active = false; controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh) }
+  }, [admin, username])
+  const current = admin && snapshot?.username === username ? snapshot : null
+  return { reports: current?.reports ?? [null, null], loading: !current }
 }
 const bridgeCheckLabels: Record<string, string> = {
   'bridge-config': 'Configuration',
@@ -37,7 +81,7 @@ function groupedChecks(checks: Check[]) {
   return groups
 }
 
-export default function SystemHealthPanel({ onClose }: { onClose: () => void }) {
+export default function SystemHealthPanel({ onClose, reports, loading }: { onClose: () => void; reports: (Report | null)[]; loading: boolean }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const dialog = dialogRef.current
@@ -49,82 +93,6 @@ export default function SystemHealthPanel({ onClose }: { onClose: () => void }) 
       Array.from(buttons).find(button => button.getClientRects().length > 0)?.focus()
     }
   }, [])
-  const [reports, setReports] = useState<(Report | null)[]>([null, null])
-  const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    let active = true
-    let pending = false
-    const controller = new AbortController()
-    async function refresh() {
-      if (pending) return
-      pending = true
-      const results = await Promise.all(endpoints.map(async action => {
-        try {
-          const response = await fetch(`${asrPath('asr-api.php')}?action=${action}`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) })
-          if (!response.ok) return null
-          const data = await response.json()
-          if (!data || typeof data !== 'object' || !Array.isArray(data.checks) || data.checks.some((c: unknown) => !c || typeof c !== 'object')) return null
-          return data as Report
-        } catch { return null }
-      }))
-      pending = false
-      if (active) { setReports(results); setLoading(false) }
-    }
-    void refresh()
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 60000)
-    return () => { active = false; controller.abort(); window.clearInterval(timer) }
-  }, [])
-  const [alertAvailable, setAlertAvailable] = useState(false)
-  const [alertEnabled, setAlertEnabled] = useState(false)
-  const [alertRecipient, setAlertRecipient] = useState('')
-  const [alertBusy, setAlertBusy] = useState(true)
-  const [alertMessage, setAlertMessage] = useState('')
-  useEffect(() => {
-    const controller = new AbortController()
-    async function loadAlerts() {
-      try {
-        const response = await fetch(`${asrPath('asr-api.php')}?action=health-alert-settings`, {
-          credentials: 'same-origin', cache: 'no-store',
-          headers: { 'X-ASR-Requested-With': 'settings-admin' },
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
-        })
-        const data = await response.json()
-        if (!response.ok || data.ok !== true || typeof data.enabled !== 'boolean' || typeof data.recipient !== 'string') throw new Error()
-        if (!controller.signal.aborted) {
-          setAlertEnabled(data.enabled)
-          setAlertRecipient(data.recipient)
-          setAlertAvailable(true)
-        }
-      } catch {
-        if (!controller.signal.aborted) setAlertMessage('Email settings unavailable on this installation.')
-      } finally {
-        if (!controller.signal.aborted) setAlertBusy(false)
-      }
-    }
-    void loadAlerts()
-    return () => controller.abort()
-  }, [])
-  async function saveAlerts() {
-    setAlertBusy(true)
-    setAlertMessage('')
-    try {
-      const response = await fetch(`${asrPath('asr-api.php')}?action=health-alert-save`, {
-        method: 'POST', credentials: 'same-origin', cache: 'no-store',
-        headers: { 'X-ASR-Requested-With': 'settings-admin' },
-        body: new URLSearchParams({ enabled: alertEnabled ? '1' : '0', recipient: alertEnabled ? alertRecipient.trim() : '' }),
-        signal: AbortSignal.timeout(15000)
-      })
-      const data = await response.json()
-      if (!response.ok || data.ok !== true || typeof data.enabled !== 'boolean' || typeof data.recipient !== 'string') {
-        throw new Error(typeof data.error === 'string' ? data.error : 'Unable to save email settings.')
-      }
-      setAlertEnabled(data.enabled)
-      setAlertRecipient(data.recipient)
-      setAlertMessage('Email alert settings saved.')
-    } catch (error) {
-      setAlertMessage(error instanceof Error ? error.message : 'Unable to save email settings.')
-    } finally { setAlertBusy(false) }
-  }
   return <dialog ref={dialogRef} className="asr-system-health" aria-labelledby="asr-system-health-title"
     onCancel={event => { event.preventDefault(); onClose() }}>
     <header className="asr-health-header">
@@ -143,26 +111,11 @@ export default function SystemHealthPanel({ onClose }: { onClose: () => void }) 
           <strong>{group.title}</strong>
           {group.checks.map((check, j) => <div className="asr-health-check-detail" key={j}>
           {group.bridge && <span className="asr-health-check-label">{bridgeCheckLabels[check.kind!]}</span>}
-          <span className="asr-health-check-status" data-status={report.stale !== false ? 'Stale' : check.ok !== true ? 'Fail' : check.state === 'configured-not-connectivity-verified' ? 'Not fully verified' : check.warning ? 'Warning' : 'Pass'}>{check.ok !== true ? 'Fail' : check.state === 'manual-disconnect' ? 'Intentionally disconnected' : check.state === 'configured-not-connectivity-verified' ? 'Connectivity not verified' : check.warning ? 'Warning' : 'Pass'}{check.state ? ` · ${check.state}` : ''}</span>
+          <span className="asr-health-check-status" data-status={report.stale !== false ? 'Stale' : unverified(check) ? 'Not fully verified' : check.ok !== true ? 'Fail' : check.warning ? 'Warning' : 'Pass'}>{unverified(check) ? 'Not fully verified' : check.ok !== true ? 'Fail' : check.state === 'manual-disconnect' ? 'Intentionally disconnected' : check.warning ? 'Warning' : 'Pass'}{check.state ? ` · ${check.state}` : ''}</span>
           {check.detail && <span>{check.detail}</span>}{check.action && <span>{check.action}</span>}
           </div>)}
         </li>)}</ul> : null}
       </details>
     })}</div>
-    <section className="asr-health-alerts" aria-labelledby="asr-health-alerts-title">
-      <h3 id="asr-health-alerts-title">System Health Email Alerts</h3>
-      <p>Optional alerts for this node after two failed health checks, followed by a recovery notice. A working local SMTP relay is required.</p>
-      <form onSubmit={event => { event.preventDefault(); void saveAlerts() }}>
-        <label className="asr-health-toggle"><input type="checkbox" checked={alertEnabled}
-          disabled={alertBusy || !alertAvailable} onChange={event => setAlertEnabled(event.target.checked)} />
-          Enable System Health Email Alerts</label>
-        <label htmlFor="asr-health-recipient">Recipient email</label>
-        <input id="asr-health-recipient" type="email" autoComplete="email" maxLength={254} required={alertEnabled}
-          value={alertRecipient} disabled={alertBusy || !alertAvailable || !alertEnabled}
-          onChange={event => setAlertRecipient(event.target.value)} />
-        <button type="submit" disabled={alertBusy || !alertAvailable}>Save email settings</button>
-      </form>
-      <p role="status" aria-live="polite">{alertMessage || (alertBusy ? 'Loading email settings…' : '')}</p>
-    </section>
   </dialog>
 }

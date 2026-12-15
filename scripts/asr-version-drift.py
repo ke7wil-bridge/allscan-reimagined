@@ -97,8 +97,8 @@ def config_baseline_checks(config: Path, baseline: Path, expected_uid=0) -> list
         if not re.fullmatch(r"[a-f0-9]{64}", expected):
             raise ValueError("invalid baseline")
     except FileNotFoundError:
-        return [row(False, "reviewed configuration baseline not enrolled",
-                    "Administrator: review configuration and enroll its SHA-256; no automatic enrollment.")]
+        return [{**row(False, "reviewed configuration baseline not enrolled",
+                    "Administrator: review configuration and enroll its SHA-256; no automatic enrollment."), "state": "not-enrolled"}]
     except (OSError, ValueError):
         return [row(False, "configuration baseline unavailable or invalid", "Review private baseline metadata.")]
     ok = hashlib.sha256(raw).hexdigest() == expected
@@ -185,7 +185,8 @@ def projection_checks(native: Path, preflight, installations=None, review_root=N
         except (OSError, ValueError, KeyError, TypeError):
             ok, detail = False, "projection evidence unavailable"
         rows.append({"name": "asrplus-projection", "ok": ok,
-                     "detail": f"{variant}: {detail}", "action": "" if ok else action})
+                     "detail": f"{variant}: {detail}", "action": "" if ok else action,
+                     **({"state": "not-enrolled"} if detail == "legacy guard matches; reviewed projection not enrolled" else {})})
     return rows
 
 
