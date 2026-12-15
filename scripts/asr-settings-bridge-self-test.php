@@ -38,7 +38,7 @@ $filtered = asrSettingsFilterRollbackCandidates(['current_version'=>'1.0.0-beta.
 check(array_column($filtered, 'id') === ['20261214-134833','20261214-134829'], 'Settings hides the same-version stock rollback or allows duplicates.');
 check(str_contains($filtered[0]['label'], 'AllScan v1.07'), 'Settings loses the stock rollback label.');
 
-foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09'] as $compatVersion) {
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10'] as $compatVersion) {
 	$controllerSource = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
 	// Unified Net setup uses attribute-based input styling; implicit text inputs
@@ -115,7 +115,7 @@ foreach([['node'=>'1003'], ['mode'=>'dmr'], ['cardType'=>'ysf_net'], ['id'=>'oth
     check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($changed, $held)['bridges'][0]), 'Manual hold moved to a different bridge identity.');
 }
 check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($held, ['bridges'=>[]])['bridges'][0]), 'Deleted bridge hold was resurrected.');
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09'] as $compatVersion) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $compatVersion) {
     $controller = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
     check(str_contains($controller, 'asrSettingsPreserveManualHolds($config, $current)') && str_contains($controller, 'flock($lock, LOCK_EX | LOCK_NB)'), "$compatVersion missing synchronized Settings hold preservation.");
 }
@@ -137,7 +137,7 @@ foreach(['m17Callsign'=>'N1TEST','m17UsrpRxPort'=>50001,'m17Module'=>'B','digita
     $result = asrSettingsPreserveM17Qualification($changed,$current)['bridges'][0];
     check($result['m17AudioQualified'] === false && $result['m17QualificationState'] === 'not_qualified' && !isset($result['m17QualificationEvidence']), "M17 qualification survived changed $key.");
 }
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09'] as $version) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $version) {
     $source = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
     check(str_contains($source, '$config = asrSettingsPreserveM17Qualification($config, $current);'), "$version missing locked M17 qualification preservation.");
 }
@@ -649,7 +649,7 @@ $_COOKIE = ['cpass'=>'different-fixture-session'];
 check(!asrSettingsAccountPostValid($account), 'Stale account session token accepted.');
 $_COOKIE = [];
 check(!asrSettingsAccountPostValid($account), 'Missing account session accepted.');
-foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09'] as $version) {
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10'] as $version) {
     $accountSource = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
     check(substr_count($accountSource, 'name="asrAccountCsrf"') === 2
         && str_contains($accountSource, '&& !asrSettingsAccountPostValid($user)')
@@ -845,7 +845,7 @@ check(!str_contains($markup,'class="asr-bridge-delete"')
     && str_contains($markup,'data-zello-retire-preview')
     && str_contains($markup,'data-zello-retire-apply hidden disabled'),
     'Isolated Zello Settings did not expose separate guarded retirement controls.');
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09'] as $version) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $version) {
     $source=file_get_contents($root.'/compat/allscan-'.$version.'/asr-settings/settings-controller.php');
     check(str_contains($source,'function asrSettingsProtectIsolatedZello(')
         && str_contains($source,"asrSettingsProtectIsolatedZello(\$current['bridges']")

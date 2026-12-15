@@ -25,7 +25,7 @@ endpoint = load("asr_authority_endpoint", "asrplus-remote-endpoint.py")
 status = load("asr_authority_status", "asrplus-status.py")
 now = int(time.time())
 
-for version in ("1.02", "1.03", "1.04", "1.05", "1.06", "1.07", "1.08", "1.09"):
+for version in ("1.02", "1.03", "1.04", "1.05", "1.06", "1.07", "1.08", "1.09", "1.10"):
     server = (ROOT / f"compat/allscan-v{version}/astapi/server.php").read_text()
     for required in (
         "--asr-collector",
