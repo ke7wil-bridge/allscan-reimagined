@@ -1404,11 +1404,6 @@ body.asr-admin-page-users h3 + ul.left.w600 li + li {
 	font-size:14px;
 }
 
-.asr-bridge-settings-table {
-	display:grid;
-	gap:14px;
-}
-
 .asr-bridge-settings-row {
 	display:grid;
 	gap:12px;

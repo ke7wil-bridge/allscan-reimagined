@@ -195,11 +195,7 @@
   overflow: hidden;
 }
 
-.allscan-node-messages-label {
-  color: rgb(234, 244, 248);
-  font-weight: 800;
-}
-
+.allscan-node-messages-label,
 .allscan-node-messages-text {
   color: rgb(234, 244, 248);
   font-weight: 800;
@@ -510,10 +506,7 @@
     font-size: 12px;
   }
 
-  .allscan-cpu {
-    margin-top: 0;
-  }
-
+  .allscan-cpu,
   .allscan-clockline,
   .allscan-status-row {
     margin-top: 0;

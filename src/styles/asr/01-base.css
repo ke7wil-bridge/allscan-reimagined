@@ -415,10 +415,7 @@ html[data-asr-mode="light"] .allscan-update-notice { color: #815000; }
   content: "";
 }
 
-.allscan-menu-direct-row .allscan-menu-row-icon {
-  display: none;
-}
-
+.allscan-menu-direct-row .allscan-menu-row-icon,
 .allscan-menu-panel .allscan-menu-direct-row {
   display: none;
 }

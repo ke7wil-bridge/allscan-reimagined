@@ -613,11 +613,8 @@ html[data-asr-theme="matrix"] .allscan-favorites-table thead th {
     color: #170b04 !important;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-status-shell th {
-    border-color: rgba(255, 255, 255, 0.16) !important;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-status-shell td {
+  html[data-asr-theme="lcars-frame"] .allscan-status-shell th,
+html[data-asr-theme="lcars-frame"] .allscan-status-shell td {
     border-color: rgba(255, 255, 255, 0.16) !important;
   }
 

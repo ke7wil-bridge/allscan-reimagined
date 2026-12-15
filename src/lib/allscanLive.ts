@@ -76,7 +76,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.1'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.2'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -752,10 +752,13 @@ type BridgeControlResponse = Record<string, {
 
 const parser = new DOMParser()
 
-function htmlToText(html: string) {
+function parseHtmlBodyText(html: string) {
   const doc = parser.parseFromString(html, 'text/html')
-  return (doc.body.textContent || '')
-    .replace(/\u00a0/g, ' ')
+  return (doc.body.textContent || '').replace(/\u00a0/g, ' ')
+}
+
+function htmlToText(html: string) {
+  return parseHtmlBodyText(html)
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -867,9 +870,7 @@ function htmlToMessageText(html: string) {
   const withBreaks = html
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(div|p|li)>/gi, '\n')
-  const doc = parser.parseFromString(withBreaks, 'text/html')
-  return (doc.body.textContent || '')
-    .replace(/\u00a0/g, ' ')
+  return parseHtmlBodyText(withBreaks)
     .split(/\n+/)
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean)

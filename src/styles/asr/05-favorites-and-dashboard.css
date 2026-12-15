@@ -710,11 +710,7 @@
   border: 0;
   background: transparent;
 }
-.allscan-favorites-table tbody {
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
-}
+.allscan-favorites-table tbody,
 .allscan-favorites-table tbody tr {
   width: 100%;
   max-width: 100%;
