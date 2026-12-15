@@ -656,7 +656,8 @@ def verify_retirement_ready(config: dict, bridge: dict, path: Path, runner: Runn
     verify_owner(config, bridge, runner)
     if (path.exists() or path.is_symlink() or confirmation_path(path).exists()
             or confirmation_path(path).is_symlink() or review_path(path).exists()
-            or review_path(path).is_symlink() or direct_linked(str(config["node"]), runner)):
+            or review_path(path).is_symlink() or dynamic_pending_path(path).exists()
+            or dynamic_pending_path(path).is_symlink() or direct_linked(str(config["node"]), runner)):
         raise ControlError("Disconnect Net DMR before removing its managed resources")
     state = tgif_static_request(bridge, static_token_path(bridge))
     if state.get("memberships") != []:
@@ -693,7 +694,7 @@ def status_payload(config: dict, bridge: dict, path: Path, runner: Runner = run)
     remote_disconnect_pending = (
         (talkgroup is None and confirmation.exists())
         or review_path(path).exists()
-        or dynamic_pending_path(path).exists()
+        or dynamic_pending_path(path).exists() or dynamic_pending_path(path).is_symlink()
     )
     if remote_disconnect_pending:
         owner_error = owner_error or "TGIF disconnect is not confirmed; retry Disconnect"
@@ -725,6 +726,7 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
     verified_dmr_network_id(bridge)
     old_talkgroup = read_target(path)
     if (review_path(path).exists() or dynamic_pending_path(path).exists()
+            or dynamic_pending_path(path).is_symlink()
             or (old_talkgroup is None and confirmation_path(path).exists())):
         raise ControlError("Previous TGIF disconnect is not confirmed; retry Disconnect before connecting")
     old_confirmed = read_confirmation(confirmation_path(path), bridge, old_talkgroup)
@@ -838,7 +840,8 @@ def native_static_token_maintenance(bridge_id: str, token: str | None) -> dict |
         target = target_path(bridge)
         token_path = static_token_path(bridge)
         if token is None and (read_target(target) is not None or confirmation_path(target).exists()
-                              or review_path(target).exists()):
+                              or review_path(target).exists() or dynamic_pending_path(target).exists()
+                              or dynamic_pending_path(target).is_symlink()):
             raise ControlError("disconnect the DMR Net Bridge before removing its Static TG token")
         value = "" if token is None else token.strip()
         if token is not None and (not 16 <= len(value) <= 4096 or any(ord(ch) < 33 or ord(ch) > 126 for ch in value)):
@@ -922,7 +925,8 @@ def main() -> int:
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
             elif args.clear_static_token:
                 if (read_target(path) is not None or confirmation_path(path).exists()
-                        or review_path(path).exists() or dynamic_pending_path(path).exists()):
+                        or review_path(path).exists() or dynamic_pending_path(path).exists()
+                        or dynamic_pending_path(path).is_symlink()):
                     raise ControlError("confirm DMR Net Bridge disconnect before removing its Static TG token")
                 token_path.unlink(missing_ok=True)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": False}

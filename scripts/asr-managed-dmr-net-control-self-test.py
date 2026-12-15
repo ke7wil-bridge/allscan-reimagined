@@ -294,6 +294,16 @@ def main() -> None:
             control.STATIC_OPENER.open = fake_urlopen
             control.verify_retirement_ready(loaded, bridge, target, runner)
             assert [request.get_method() for request in requests] == ["GET"]
+            # An unresolved dynamic disconnect must prevent retirement even
+            # when the static membership list is empty.
+            pending = control.dynamic_pending_path(target)
+            control.write_dynamic_pending(pending)
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            pending.unlink()
+            pending.symlink_to(pending.with_name("missing-pending-marker"))
+            rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
+            pending.unlink()
+            assert len(requests) == 1  # veto before any remote query
             replies = iter([{"ok":True,"device":322493904,"memberships":[{"slot":2,"talkgroup":67498}]}])
             rejected(control.verify_retirement_ready, loaded, bridge, target, runner)
             replies = iter([{"ok":True,"device":322493904}])
