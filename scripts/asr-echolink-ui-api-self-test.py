@@ -4,6 +4,8 @@ sudoers scope, packaging and the admin-only UI entry point."""
 from __future__ import annotations
 
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +54,37 @@ rules = re.findall(r"^\$WEB_GROUP ALL=\(root\) NOPASSWD: /usr/local/sbin/allscan
 assert sorted(rules) == sorted(["status", "diagnose"] + [f"{v} --actor [A-Za-z0-9_.@+-]*" for v in
                                                       ("apply", "gain", "enable", "disable", "rollback")]), rules
 assert not any("*" in r.split("--actor")[0] for r in rules), "no wildcard verbs in sudoers"
+
+# Execute the actual capability-selection and sudoers generation fragments
+# against synthetic release trees. Stub only host filesystem operations.
+selection = reapply[reapply.index('echolink_setup_supported=0'):reapply.index('[ -f "$MASTER_DIR/scripts/asr-zello-session-patch.py" ]')]
+grants = reapply[reapply.index('echolink_setup_sudoers=""'):reapply.index('cat > /etc/sudoers.d/allscan-reimagined <<EOF')]
+with tempfile.TemporaryDirectory(prefix="asr-echolink-rollback-") as directory:
+    root = Path(directory)
+    (root / "scripts").mkdir()
+    (root / "server").mkdir()
+    api_fixture = root / "server/asr-api.php"
+    helper_fixture = root / "scripts/asr-echolink-setup.py"
+    for has_helper, needs_helper, rollback, expected in (
+        (True, True, False, "install"),
+        (True, True, True, "install"),
+        (False, False, True, "retire"),
+        (False, True, True, "fail"),
+        (False, False, False, "fail"),
+    ):
+        api_fixture.write_text("ASR_ECHOLINK_SETUP_HELPER" if needs_helper else "legacy API")
+        if has_helper:
+            helper_fixture.write_text("fixture")
+        else:
+            helper_fixture.unlink(missing_ok=True)
+        shell = 'set -Eeuo pipefail\nMASTER_DIR="$1"; ROLLBACK_MODE="$2"; WEB_GROUP=www-data\ninstall(){ echo install; }\nrm(){ echo retire; }\n' + selection + grants + '\nprintf "%s\\n" "$echolink_setup_sudoers"\n'
+        result = subprocess.run(["bash", "-c", shell, "fixture", str(root), str(int(rollback))], capture_output=True, text=True, timeout=5)
+        if expected == "fail":
+            assert result.returncode != 0 and not result.stdout, result
+        else:
+            assert result.returncode == 0 and result.stdout.splitlines()[0] == expected, result
+            assert result.stdout.count("NOPASSWD:") == (7 if expected == "install" else 0), result
+assert reapply.count('$echolink_setup_sudoers\n') == 1
 
 integrity = read("scripts/asr-integrity-check.sh")
 assert "allscan-reimagined-echolink-setup status" in integrity
