@@ -307,6 +307,9 @@ function postedBridge(array $values, array $existing = [], string $mainNode = '1
 	return $rows[0];
 }
 
+// Existing Beacon setup must default to the saved label, not reset it.
+check(asrSettingsBeaconDefaultTitle(['bridges'=>[['id'=>'beacon','mode'=>'beacon','title'=>'Custom Beacon']]]) === 'Custom Beacon', 'Beacon default loses saved title.');
+check(asrSettingsBeaconDefaultTitle(['bridges'=>[]]) === 'Beacon Bridge', 'Fresh Beacon default changed.');
 // Beacon credentials must never leave the browser during preview.
 $_POST = ['setupBeaconLinkKey' => 'synthetic-preview-secret', 'setupTitle' => 'Beacon Bridge'];
 $preview = asrSettingsBeaconSetupPayload(false, $error);
