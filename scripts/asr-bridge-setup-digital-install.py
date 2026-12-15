@@ -185,7 +185,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             # a full external YSFHosts catalog cannot remove the startup target.
             "ysfCustomReflectors": [{
                 "id": f"{int(plan['settings']['destination']):05d}",
-                "name": str(plan["settings"].get("reflector_name") or "").upper(),
+                "name": str(plan["settings"].get("reflector_name") or f"{plan['settings']['callsign']}-YSF").upper(),
                 "description": "ASR Bridge",
                 "host": str(plan["settings"]["reflector_host"]),
                 "port": int(plan["settings"]["reflector_port"]),
@@ -228,7 +228,8 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
     # managed rpt.conf section. Provisioning an inactive backend must not
     # disturb the live transport; the mode controller performs later swaps.
     active_mode = str(current.get("netBridgeMode") or mode).lower()
-    if role == "net" and "netBridgeMode" not in current:
+    if role == "net" and (not prior_net_ids or "netBridgeMode" not in current):
+        active_mode = mode if not prior_net_ids else active_mode
         current["netBridgeMode"] = active_mode
         outputs[planner.CONFIG] = (json.dumps(current, sort_keys=True, indent=2).encode() + b"\n", config_path.stat().st_mode & 0o777)
     rpt_path = rooted(root, planner.RPT)
@@ -364,9 +365,34 @@ def restore_services(plan: dict, existed: bool, restart_asterisk: bool) -> None:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def add_native_net_ysf_catalog(root,plan,outputs):
+    """Render only the new Net YSF catalog inside the install transaction."""
+    identity=plan["settings"]["bridge_id"]
+    config=json.loads(outputs[planner.CONFIG][0])
+    card=next(r for r in config["bridges"] if r.get("id")==identity)
+    # The standard renderer supplies a one-row source file. Normalize its
+    # name to the exact managed custom entry, then use the same merge policy
+    # as the supported YSF controller.
+    control=load("native_net_ysf_catalog","asr-ysf-bridge-control.py")
+    customs=control.validate_custom_reflectors(card["ysfCustomReflectors"])
+    source=card["ysfHostsPath"]
+    custom=customs[0]
+    data=(";".join((custom["id"],custom["name"],custom["description"],custom["host"],str(custom["port"]),"000",""))+"\n").encode()
+    outputs[source]=(data,0o644)
+    effective=str(control.custom_hosts_path(identity))
+    with tempfile.TemporaryDirectory() as tmp:
+        staged=Path(tmp)/"hosts.txt"
+        staged.write_bytes(data)
+        merged=control.merged_hosts_content(staged,customs).encode()
+    outputs[effective]=(merged,0o644)
+    gateway=plan["resources"]["gateway"]
+    text,mode=outputs[gateway]
+    outputs[gateway]=(renderer.set_ini(text.decode(),"YSF Network",{"Hosts":effective}).encode(),mode)
+
+
 def install(root: Path, settings, stage: Path, credentials: dict | None = None,
             expected_digest: str | None = None, fail_after: int | None = None,
-            manage_services: bool = False) -> dict:
+            manage_services: bool = False, durable: bool = False) -> dict:
     if manage_services and root != Path("/"):
         raise InstallError("service management is only valid for the real host")
     plan = planner.plan(root, settings)
@@ -375,6 +401,8 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
     sources.verify(stage, plan["bridgeType"])
     outputs = file_spec(plan, stage, credentials)
     integration_files(root, plan, outputs, credentials)
+    if durable and settings.mode=="ysf" and settings.bridge_role=="net":
+        add_native_net_ysf_catalog(root,plan,outputs)
     identity = settings.bridge_id
     record = f"{planner.STATE}/{identity}.json"
     # Preflight every path and reject any unowned existing runtime asset.
@@ -420,21 +448,50 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
     for index, (path, item) in enumerate(before.items()):
         if item is not None:
             atomic(backup_dir / f"{index:04d}.bak", item[0], 0o600)
+    net_inactive = (str(plan["settings"].get("bridge_role") or "standard") == "net"
+                    and json.loads(outputs[planner.CONFIG][0]).get("netBridgeMode") != plan["bridgeType"])
+    record_data = {
+        "schema": 1, "bridgeType": settings.mode, "bridgeId": identity,
+        "bridgeNode": plan["bridgeNode"], "ports": plan["ports"],
+        "services": plan["services"], "provisioningVerified": manage_services and not net_inactive,
+        "liveAudioVerified": False,
+        "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time()),
+        "ownedFiles": sorted(path for path in outputs if path not in (planner.CONFIG, planner.RPT, planner.MODULES, MQTT_SECRETS)),
+    }
+    record_bytes = (json.dumps(record_data, sort_keys=True, indent=2) + "\n").encode()
+    journal = None
+    if durable:
+        module = load("native_digital_journal", "asr-native-install-journal.py")
+        expected = {}
+        for logical, (data, mode) in {**outputs, record:(record_bytes,0o600)}.items():
+            uid,gid = before_owner[logical] or (os.geteuid(),os.getegid())
+            if root == Path("/") and logical.startswith("/etc/mosquitto/asr-"):
+                uid = pwd.getpwnam("mosquitto").pw_uid if logical.endswith((".passwords",".acl")) else 0
+                gid = grp.getgrnam("mosquitto").gr_gid
+            expected[logical]=(data,mode,uid,gid)
+        journal = module.Journal.prepare(root,settings.mode,identity,expected,
+            service_order(plan) if manage_services else (),
+            systemd=module.Systemd() if manage_services else None,
+            net=manage_services and settings.bridge_role=="net")
     changed = 0
     asterisk_changed = False
     try:
         for logical, (data, mode) in outputs.items():
             target = rooted(root, logical)
-            if before[logical] == (data, mode):
-                continue
-            atomic(target, data, mode)
+            if journal:
+                if not journal.write(logical,data):
+                    continue
+            else:
+                if before[logical] == (data, mode):
+                    continue
+                atomic(target, data, mode)
             changed += 1
             if logical in (planner.RPT, planner.MODULES):
                 asterisk_changed = True
             if fail_after is not None and changed >= fail_after:
                 raise InstallError("injected apply failure")
         broker_files = [path for path in outputs if path.startswith("/etc/mosquitto/asr-")]
-        if root == Path("/") and broker_files:
+        if root == Path("/") and broker_files and not journal:
             for logical in broker_files:
                 owner = "mosquitto" if logical.endswith((".passwords", ".acl")) else "root"
                 shutil.chown(rooted(root, logical), user=owner, group="mosquitto")
@@ -460,19 +517,17 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
         net_inactive = (str(plan["settings"].get("bridge_role") or "standard") == "net"
                         and json.loads(rooted(root, planner.CONFIG).read_text()).get("netBridgeMode") != plan["bridgeType"])
         if manage_services:
+            if journal:
+                journal.touch(service_order(plan),radio=asterisk_changed and not net_inactive,reload=True)
             if net_inactive:
                 stop_services(plan)
             else:
                 apply_services(plan, asterisk_changed)
-        record_data = {
-            "schema": 1, "bridgeType": settings.mode, "bridgeId": identity,
-            "bridgeNode": plan["bridgeNode"], "ports": plan["ports"],
-            "services": plan["services"], "provisioningVerified": manage_services and not net_inactive,
-            "liveAudioVerified": False,
-            "committedAt": old_record.get("committedAt", int(time.time())) if old_record else int(time.time()),
-            "ownedFiles": sorted(path for path in outputs if path not in (planner.CONFIG, planner.RPT, planner.MODULES, MQTT_SECRETS)),
-        }
-        atomic(existing, (json.dumps(record_data, sort_keys=True, indent=2) + "\n").encode(), 0o600)
+        if journal:
+            journal.write(record,record_bytes)
+            journal.commit()
+        else:
+            atomic(existing, record_bytes, 0o600)
         return {
             "ok": True, "digest": plan["digest"], "bridgeId": identity,
             "bridgeNode": plan["bridgeNode"], "services": plan["services"],
@@ -481,6 +536,9 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
             "liveAudioVerified": False,
         }
     except Exception:
+        if journal:
+            journal.recover()
+            raise
         rollback_error = None
         try:
             for logical, original in reversed(list(before.items())):

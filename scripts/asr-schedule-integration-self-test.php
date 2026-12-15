@@ -38,4 +38,30 @@ $favorites = schedFavoritesFromLines([
 must(array_keys($favorites) === [45479, 623122], 'favorite nodes not taken from commands: ' . json_encode(array_keys($favorites)));
 must($favorites[45479] === 'N0ECT HUB/Server, Glenwood Springs, Colorado 45479', 'favorite label lost');
 
+
+// Exercise the actual controller's weekday picker normalization in each
+// supported scheduler overlay without writing any live schedules.
+foreach(['1.06','1.07','1.08','1.09','1.10'] as $version) {
+    $controller = file_get_contents(__DIR__ . '/../compat/allscan-v'.$version.'/asr-settings/settings-controller.php');
+    $begin = strpos($controller, '// Retain scalar days for older clients');
+    $end = strpos($controller, 'if($asrEntry !== false)', $begin);
+    must($begin !== false && $end !== false, 'Missing weekday picker validation '.$version);
+    $fragment = substr($controller, $begin, $end-$begin);
+    foreach([
+        [['scheduleDaysPresent'=>'1','scheduleDays'=>['1','3','5']], [1,3,5]],
+        [['scheduleDaysPresent'=>'1','scheduleDays'=>['0','1','2','3','4','5','6']], [0,1,2,3,4,5,6]],
+        [[], [2,4]],
+        [['scheduleDaysPresent'=>'1'], false],
+        [['scheduleDaysPresent'=>'1','scheduleDays'=>['7']], false],
+        [['scheduleDaysPresent'=>'1','scheduleDays'=>[['1']]], false],
+        [['scheduleDaysPresent'=>'1','scheduleDays'=>'1'], false],
+    ] as [$posted,$expected]) {
+        $_POST = $posted;
+        $asrInput = ['action'=>'connect','node'=>'12345','time'=>'08:30','days'=>'2,4'];
+        $asrScheduleError = '';
+        eval($fragment);
+        must($expected === false ? $asrEntry === false && $asrScheduleError !== '' : $asrEntry['days'] === $expected, 'weekday picker validation failed '.$version);
+    }
+}
+
 echo "ASR schedule integration self-test: ok\n";

@@ -2,8 +2,11 @@
 """Read-only post-boot ASR dependency check; never restarts services (#131)."""
 from __future__ import annotations
 import argparse
+from datetime import datetime
+import importlib.util
 import json
 import os
+import stat
 import re
 import subprocess
 import tempfile
@@ -12,13 +15,15 @@ from pathlib import Path
 
 CORE = ('asterisk.service', 'apache2.service')
 TIMERS = ('allscan-reimagined-node-diagnostics.timer', 'allscan-reimagined-release-check.timer')
-BRIDGE_MODES = {'m17', 'p25', 'nxdn', 'ysf', 'dmr', 'beacon'}
+BRIDGE_MODES = {'m17', 'p25', 'nxdn', 'ysf', 'dmr', 'beacon', 'zello'}
 
 
-def inspect(config: dict, runner=subprocess.run) -> dict:
+def inspect(config: dict, runner=subprocess.run, runtime_probes=False, helper_dir=None) -> dict:
     checks = []
     container = asterisk_container()
     core = tuple(u for u in CORE if not (container and u == 'asterisk.service'))
+    if runtime_probes:
+        core += ('allscan-reimagined-astapi.service',)
     units = [(unit, 'service') for unit in core] + [(unit, 'timer') for unit in TIMERS]
     for unit, kind in units:
         try:
@@ -56,12 +61,178 @@ def inspect(config: dict, runner=subprocess.run) -> dict:
         if established is None or not node.isdigit():
             # No hub node or link list: report inventory only, never invent state.
             checks.append({'kind': 'bridge-config', 'mode': mode, 'node': node,
-                           'ok': True, 'state': 'configured-not-connectivity-verified'})
+                           'ok': bridge.get('manualDisconnect') is True, 'state': 'configured-not-connectivity-verified'})
             continue
         checks.append(bridge_link_check(mode, node, bridge.get('manualDisconnect') is True,
                                         node in established, link_error))
+    if runtime_probes:
+        checks.extend(local_runtime_checks(runner, helper_dir))
+        # An established local Asterisk link does not prove the vendor
+        # transport is connected. Consume existing status files, never poll
+        # external networks or start/reconnect services from the health timer.
+        for bridge in managed:
+            if str(bridge.get('mode', '')).lower() in ('beacon', 'zello'):
+                checks.append(vendor_transport_check(bridge, hub_node))
     warnings = [item for item in checks if item.get('warning')]
     return {'ok': all(item['ok'] for item in checks), 'checks': checks, 'warnings': warnings}
+
+
+def vendor_status(path: Path, *, require_root: bool = False) -> dict:
+    """Bounded, non-following read of a fixed, protected producer file."""
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        parent = os.fstat(directory)
+        if parent.st_mode & 0o022 or (require_root and parent.st_uid != 0):
+            raise ValueError("unsafe vendor directory")
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != parent.st_uid
+                    or info.st_nlink != 1 or info.st_mode & 0o022
+                    or info.st_size > 2 * 1024 * 1024):
+                raise ValueError("unsafe vendor status")
+            raw = handle.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024:
+                raise ValueError("oversized vendor status")
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("invalid vendor status")
+            return payload
+    finally:
+        os.close(directory)
+
+
+def vendor_transport_check(bridge: dict, hub_node: str, reader=vendor_status,
+                           clock=time.time) -> dict:
+    """Separate protocol readiness from local app_rpt link establishment."""
+    mode = str(bridge.get("mode", "")).lower()
+    item = {"kind": "bridge-transport", "mode": mode, "node": str(bridge.get("node", "")),
+            "ok": False, "state": "transport-unverified"}
+    if bridge.get("manualDisconnect") is True:
+        item.update(ok=True, state="manual-disconnect")
+        return item
+    try:
+        if mode == "beacon":
+            data = reader(Path("/run/beacon-link/status.json"), require_root=True)
+            stamp = datetime.fromisoformat(data["heartbeat"].replace("Z", "+00:00")).timestamp()
+            runtime, link = data["runtime"], data["bridge"]
+            if (type(data["schema"]) is not int or data["schema"] != 1
+                    or not -2 <= clock() - stamp <= 5
+                    or runtime["name"] != "beacon-link" or runtime["running"] is not True
+                    or link["kind"] != "allstar" or not hub_node.isdigit()
+                    or str(link["target"]) != hub_node):
+                return item
+            if link.get("held") is True or link.get("paused") is True:
+                item.update(ok=True, state="vendor-hold", warning=True)
+                return item
+            if (type(link.get("connected")) is not bool or link.get("held") is not False
+                    or link.get("paused") is not False):
+                return item
+            ready = link["connected"]
+        elif mode == "zello":
+            base = Path("/opt/allscan-reimagined-bridges/zello")
+            profile = bridge.get("zelloRuntimeProfile")
+            if profile == "external-isolated-v1":
+                data = reader(base / "dashboard/external-dashboard.json")
+                epoch = data["sampleEpoch"]
+                if (type(data["schema"]) is not int or data["schema"] != 1
+                        or type(epoch) not in (int, float) or not 0 <= clock() - epoch < 1):
+                    return item
+                status = data["status"]
+                if type(status.get("channelReady")) is not bool:
+                    return item
+                ready = status["channelReady"] and status.get("state") == "online"
+            elif profile in (None, ""):
+                status = reader(base / "runtime/status.json")
+                epoch = status["epoch"]
+                if type(epoch) not in (int, float) or not -10 <= clock() - epoch <= 120:
+                    return item
+                if not isinstance(status.get("state"), str):
+                    return item
+                ready = status["state"].strip().lower() == "online"
+                if "channelReady" in status:
+                    ready = ready and status["channelReady"] is True
+            else:
+                return item
+        else:
+            return item
+        item.update(ok=ready, state="transport-connected" if ready else "transport-disconnected")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        pass
+    return item
+
+
+def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk")) -> list:
+    """Bounded local probes, not proof of remote registration or streaming."""
+    results = []
+    def add(kind, ok, state, warning=False, **fields):
+        item = {"kind": kind, "ok": ok, "state": state}
+        if warning:
+            item["warning"] = True
+        item.update(fields)
+        results.append(item)
+    try:
+        response = runner(asterisk_cmd("core show uptime"), capture_output=True, text=True, timeout=5, check=False)
+        ready = response.returncode == 0 and "System uptime:" in response.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        ready = False
+    add("asterisk-cli", ready, "responsive" if ready else "unavailable")
+    # A local anonymous auth-status request checks PHP/API availability without
+    # using credentials, following redirects, or weakening session requirements.
+    try:
+        response = runner(["/usr/bin/curl", "--noproxy", "*", "--max-time", "4", "--fail", "--silent",
+                           "http://127.0.0.1/asr/asr-api.php?action=auth-status"],
+                          capture_output=True, text=True, timeout=5, check=False)
+        payload = json.loads(response.stdout) if response.returncode == 0 else {}
+        ready = isinstance(payload, dict) and payload.get("ok") is True and type(payload.get("loggedIn")) is bool
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        ready = False
+    add("dashboard-api", ready, "responsive" if ready else "local-api-unverified")
+    if asterisk_container():
+        # Host filesystem is not the Asterisk container's config. Do not
+        # guess which host files represent its configured streaming services.
+        return results
+    def helper(name):
+        spec = importlib.util.spec_from_file_location(name, helper_dir / (name + ".py"))
+        if spec is None or spec.loader is None:
+            raise ValueError("helper unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    el_path = asterisk_config / "echolink.conf"
+    if el_path.is_file():
+        try:
+            el = helper("asr-echolink-module-health").check(
+                asterisk_config / "modules.conf", asterisk_conf=asterisk_config / "asterisk.conf",
+                echolink_conf=el_path)
+            if el["configState"] != "disabled":
+                add("echolink-module", el["operational"],
+                    "module-running" if el["operational"] else "module-unavailable",
+                    name="EchoLink local module")
+                if el["operational"]:
+                    registration = el.get("registration")
+                    add("echolink-registration", registration != "missing",
+                        "remote-registration-confirmed" if registration == "verified"
+                        else "remote-registration-missing" if registration == "missing"
+                        else "remote-status-stale" if registration == "stale"
+                        else "remote-registration-unavailable",
+                        registration != "verified", name="EchoLink directory registration")
+        except (OSError, ValueError, ImportError, AttributeError, KeyError):
+            add("echolink-module", False, "probe-unavailable")
+    try:
+        bc = helper("asr-broadcastify-health").snapshot(asterisk_config / "broadcastify", Path("/var/lib/asterisk"))
+        for stream in bc["streams"]:
+            add("broadcastify-local", stream["healthy"],
+                "local-stream-ready" if stream["healthy"] else "local-stream-unavailable",
+                name=f"Broadcastify {stream['id']} local stream")
+            remote = stream.get("remote", {})
+            state = remote.get("state", "remote-status-unavailable")
+            add("broadcastify-remote", state != "remote-ingest-offline", state,
+                state in {"remote-ingest-unverified", "remote-status-stale", "remote-status-unavailable"},
+                name=f"Broadcastify {stream['id']} remote ingest")
+    except (OSError, ValueError, ImportError, AttributeError, KeyError):
+        add("broadcastify-local", False, "probe-unavailable")
+    return results
 
 
 def asterisk_container() -> str:
@@ -145,6 +316,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, default=Path('/etc/allscan-reimagined/config.json'))
     parser.add_argument('--write', type=Path, help='also publish the JSON result to this path')
+    parser.add_argument('--runtime-probes', action='store_true', help='check native local API and protocol readiness')
+    parser.add_argument('--helper-dir', type=Path, default=Path('/opt/allscan-reimagined/current/scripts'))
     args = parser.parse_args()
     try:
         config = json.loads(args.config.read_text())
@@ -160,7 +333,7 @@ def main() -> int:
                 pass
         print(json.dumps(failure, sort_keys=True))
         return 1
-    result = inspect(config)
+    result = inspect(config, runtime_probes=args.runtime_probes, helper_dir=args.helper_dir)
     result['schema'] = 1
     result['checkedEpoch'] = int(time.time())
     if args.write:

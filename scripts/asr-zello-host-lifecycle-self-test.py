@@ -10,7 +10,7 @@ Host = m["HostLifecycle"]
 
 
 class Fixture:
-    def __init__(self):
+    def __init__(self, migration=False):
         self.loaded = False
         self.active = False
         self.enabled = False
@@ -21,10 +21,12 @@ class Fixture:
         self.sample = {"schema":1,"sampleEpoch":100.25,"status":{"channelReady":True}}
         self.cleanup_allowed = True
         self.stop_allowed = True
-        self.legacy = False
+        self.legacy = migration
+        self.legacy_active = migration
+        self.legacy_container = migration
         self.node = True
         self.egress = {"installed":lambda:self.firewall,"remove_owned":self.remove}
-        self.host = Host(1234,runner=self.run,egress=self.egress,
+        self.host = Host(1234,runner=self.run,egress=self.egress,migration=migration,
                          wall=lambda:100.5,sleep=lambda _:None,snapshot=lambda:self.sample)
 
     def remove(self,uid):
@@ -44,7 +46,8 @@ class Fixture:
                 if service=="asterisk.service":
                     out="active" if self.radio else "failed"
                 elif service==Host.LEGACY:
-                    out="loaded" if self.legacy else "not-found"
+                    out={"LoadState":"loaded" if self.legacy else "not-found",
+                         "ActiveState":"active" if self.legacy_active else "inactive"}[prop]
                 else:
                     out={"LoadState":"loaded" if self.loaded else "not-found",
                          "ActiveState":"active" if self.active else "inactive",
@@ -62,14 +65,24 @@ class Fixture:
                     rc=1
             elif action=="enable":
                 self.enabled=True
+                if service==Host.LEGACY and "--now" in args:
+                    self.legacy=True
+                    self.legacy_active=True
+                    self.legacy_container=True
             elif action=="disable":
                 self.enabled=False
+                if service==Host.LEGACY and "--now" in args:
+                    self.legacy_active=False
+                    self.legacy_container=False
             elif action=="restart":
                 self.radio=True
             elif action!="daemon-reload":
                 raise AssertionError(args)
         elif name=="docker":
-            out="\n".join(self.ids) if "--filter" in args else ""
+            if "--filter" in args:
+                out="\n".join(self.ids)
+            elif self.legacy_container:
+                out="asr-zello-bridge"
         elif name=="python3":
             assert args[-1]=="--cleanup"
             if self.cleanup_allowed:
@@ -104,6 +117,19 @@ for field in ("loaded","legacy","firewall"):
     setattr(f,field,True)
     reject(f.host.preflight)
     assert not any("start" in c for c in f.commands)
+f=Fixture(migration=True)
+f.host.preflight()
+f.host.start(True)
+assert not f.legacy_active and not f.legacy_container
+f.host.stop()
+f.host.restore_radio(True)
+f.host.restore_firewall()
+f.host.restore_legacy()
+assert f.legacy_active and f.legacy_container
+for field in ("legacy_active","legacy_container"):
+    f=Fixture(migration=True)
+    setattr(f,field,False)
+    reject(f.host.preflight)
 f=Fixture()
 f.host.start(True)
 messages = []
@@ -131,4 +157,4 @@ f.stop_allowed=True
 f.cleanup_allowed=False
 reject(f.host.stop)
 assert f.ids and f.firewall
-print("Zello host lifecycle: fresh-only checks, authenticated startup, ASL registration, stop/cleanup and firewall rollback guards PASS")
+print("Zello host lifecycle: fresh/migration checks, authenticated startup, ASL registration, stop/cleanup and legacy/firewall rollback guards PASS")

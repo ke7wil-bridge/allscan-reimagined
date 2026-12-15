@@ -34,7 +34,9 @@ DOCKER_BUILDX = Path("/var/cache/allscan-reimagined/buildx")
 GATE = Path("/run/lock/allscan-reimagined-container-updater.lock")
 JOB_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}")
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*")
-ACTIVE = {"queued", "preflight", "downloading", "verifying", "staging", "building", "backup", "installing", "health", "restoring"}
+ACTIVE = {"queued", "preflight", "downloading", "verifying", "staging", "building",
+          "authority-stopping", "backup", "installing", "health",
+          "authority-restoring", "restoring"}
 TERMINAL = {"complete", "failed"}
 PERSISTENT_DESTINATIONS = {
     "/var/www/html", "/etc/allscan", "/etc/allscan-reimagined", "/var/lib/allscan-reimagined",
@@ -42,7 +44,7 @@ PERSISTENT_DESTINATIONS = {
 EPHEMERAL_WRITABLE_DESTINATIONS = {"/run/asr-standalone-admin"}
 # A change in the host worker/unit/tmpfiles contract requires an explicit,
 # qualified migration, rather than silently copying an incompatible installer.
-HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1
+HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2
 RECOVERY_UNIT = "allscan-reimagined-container-update-recovery.service"
 RECOVERY_UNIT_TEXT = """[Unit]
 Description=Recover an interrupted ASR container update
@@ -306,9 +308,322 @@ def validate_restart_policy(container: dict, meta: dict) -> None:
         raise UpdateError("Approved Compose restart policy differs from running container")
 
 
-def preflight(include_release: bool = False) -> dict[str, Any]:
+# The manual EchoLink service is not managed by the generic updater. A
+# dedicated install must be removed while disarmed before replacing its web
+# container. The installer holds GATE, so no installation can begin after
+# run_job's preflight or before its Docker stop.
+ECHOLINK_DOCKER_SERVICE_PATHS = (
+    Path('/usr/local/libexec/asr-echolink-docker-641890'),
+    Path('/etc/systemd/system/allscan-reimagined-echolink-docker-641890.service'),
+    Path('/etc/systemd/system/multi-user.target.wants/allscan-reimagined-echolink-docker-641890.service'),
+    Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled'),
+    Path('/etc/asr-talker-authority/echolink-docker-service-641890-manage-logging'),
+)
+ECHOLINK_DOCKER_UNIT = 'allscan-reimagined-echolink-docker-641890.service'
+ECHOLINK_DOCKER_DEST = Path('/usr/local/libexec/asr-echolink-docker-641890')
+ECHOLINK_DOCKER_UNIT_PATH = Path('/etc/systemd/system') / ECHOLINK_DOCKER_UNIT
+ECHOLINK_DOCKER_FILES = (
+    'asr-echolink-session-identity.py',
+    'asr-echolink-docker-transport.py',
+    'asr-echolink-docker-feed-writer.py',
+    'asr-echolink-docker-service.py',
+)
+ECHOLINK_HOST_MARKERS = (
+    Path('/etc/asr-talker-authority/echolink-docker-service-641890-enabled'),
+    Path('/etc/asr-talker-authority/echolink-docker-service-641890-manage-logging'),
+)
+
+
+def require_echolink_service_removed(web_container: str) -> None:
+    if web_container != 'allscan-reimagined-layered-allscan-1':
+        return
+    if any(os.path.lexists(path) for path in ECHOLINK_DOCKER_SERVICE_PATHS):
+        raise UpdateError('Disarm and remove the manual 641890 EchoLink host service before updating')
+    # The dedicated consumer directory may outlive service removal, but
+    # residual authorization, unexpected files, or an unsafe directory must
+    # never be carried through a public update.
+    source = ECHOLINK_CONSUMER_SOURCE
+    if os.path.lexists(source):
+        try:
+            info = source.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                    or info.st_mode & 0o022 or any(source.iterdir())):
+                raise UpdateError('Residual EchoLink consumer authorization requires administrator review')
+        except OSError as exc:
+            raise UpdateError('EchoLink consumer directory cannot be verified disarmed') from exc
+
+
+def systemd_properties(unit: str) -> dict[str, str]:
+    result = run(["/usr/bin/systemctl", "show", unit,
+                  "--property=ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result",
+                  "--no-pager"], timeout=15)
+    if result.returncode:
+        raise UpdateError("EchoLink authority service status is unavailable")
+    return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+
+def trusted_marker(path: Path) -> str:
+    try:
+        info = path.lstat()
+        content = path.read_bytes()
+    except OSError as exc:
+        raise UpdateError("EchoLink authority marker is unavailable") from exc
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or info.st_mode & 0o022 or content != b"1\n"):
+        raise UpdateError("EchoLink authority marker is untrusted")
+    return hashlib.sha256(content).hexdigest()
+
+
+ECHOLINK_CONSUMER_MARKER = "/etc/asr-talker-authority/echolink-session-authority-enabled"
+ECHOLINK_CONSUMER_DIRECTORY = str(Path(ECHOLINK_CONSUMER_MARKER).parent)
+ECHOLINK_CONSUMER_SOURCE = Path("/etc/asr-talker-authority-641890-consumer")
+M17_CONSUMER_MARKER = "/etc/asr-talker-authority/m17-ingress-authority-enabled"
+PRIVATE_CONSUMER_MARKERS = {
+    Path(ECHOLINK_CONSUMER_MARKER).name,
+    Path(M17_CONSUMER_MARKER).name,
+}
+
+
+def consumer_marker_snapshot() -> dict[str, str]:
+    path = ECHOLINK_CONSUMER_SOURCE
+    for parent in (path, *path.parents):
+        try:
+            info = parent.lstat()
+        except OSError as exc:
+            raise UpdateError("EchoLink consumer authorization path unavailable") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise UpdateError("EchoLink consumer authorization path is untrusted")
+    names = {entry.name for entry in path.iterdir()}
+    required = Path(ECHOLINK_CONSUMER_MARKER).name
+    if required not in names or not names <= PRIVATE_CONSUMER_MARKERS:
+        raise UpdateError("Unexpected or missing dedicated consumer authorization")
+    return {name: trusted_marker(path / name) for name in sorted(names)}
+
+
+def require_persistent_echolink_consumer(
+    container: dict,
+    meta: dict,
+    expected_markers: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Require an isolated, revocable directory bind; never grant authority.
+
+    A single-file bind pins an inode and does not observe host-side unlink.
+    The host authority directory itself must never be exposed. A dedicated
+    directory can contain only the EchoLink consumer opt-in and the separately
+    authorized M17 ingress consumer opt-in, never producer or external flags.
+    The reviewed administrator migration is separate from this updater.
+    """
+    target = ECHOLINK_CONSUMER_DIRECTORY
+    live = [m for m in container.get("Mounts", []) if m.get("Destination") == target]
+    model = meta.get("approvedModel", {}).get("services", {}).get(meta.get("service"), {})
+    approved = [m for m in model.get("volumes", [])
+                if isinstance(m, dict) and m.get("target") == target]
+    if len(live) != 1 or len(approved) != 1:
+        raise UpdateError("EchoLink consumer authorization is not persistent; reviewed migration required")
+    mount, declared = live[0], approved[0]
+    source = mount.get("Source")
+    if (mount.get("Type") != "bind" or mount.get("RW") is not False
+            or declared.get("type") != "bind" or declared.get("read_only") is not True
+            or source != str(ECHOLINK_CONSUMER_SOURCE) or declared.get("source") != source):
+        raise UpdateError("EchoLink consumer directory is not approved and read-only")
+    # A nested mount must not override the dedicated directory or marker.
+    for item in container.get("Mounts", []):
+        dest = item.get("Destination", "")
+        if isinstance(dest, str) and dest.startswith(target + "/"):
+            raise UpdateError("EchoLink consumer directory has an overriding mount")
+    for item in model.get("volumes", []):
+        dest = item.get("target", "") if isinstance(item, dict) else ""
+        if isinstance(dest, str) and dest.startswith(target + "/"):
+            raise UpdateError("Approved EchoLink consumer directory has an overriding mount")
+    markers = consumer_marker_snapshot()
+    if expected_markers is not None and markers != expected_markers:
+        raise UpdateError("Dedicated consumer authorization changed during private installation")
+    return markers
+
+
+def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
+    """Reject stale, future-dated, malformed or wrong-node identity evidence."""
+    if len(raw) > 2097152:
+        return False
+    try:
+        value = json.loads(raw)
+        stamp = value.get("generated")
+        return (type(value.get("schema")) is int and value["schema"] == 1
+                and value.get("authority") == "asr_echolink_session"
+                and value.get("node") == "641890" and type(stamp) is int
+                and stamp >= not_before and 0 <= now - stamp <= 5
+                and isinstance(value.get("current"), dict)
+                and isinstance(value.get("sessions"), dict))
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def echolink_candidate_snapshot(
+    staged: Path,
+    *,
+    require_active: bool,
+    consumer_markers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Prove that the live manual producer is exactly the candidate package."""
+    payload = staged / "payload" if (staged / "payload").is_dir() else staged
+    sources = {name: payload / "scripts" / name for name in ECHOLINK_DOCKER_FILES}
+    sources[ECHOLINK_DOCKER_UNIT] = payload / "ops/talker-authority" / ECHOLINK_DOCKER_UNIT
+    installed = {name: ECHOLINK_DOCKER_DEST / name for name in ECHOLINK_DOCKER_FILES}
+    installed[ECHOLINK_DOCKER_UNIT] = ECHOLINK_DOCKER_UNIT_PATH
+    hashes: dict[str, str] = {}
+    for name, source in sources.items():
+        target = installed[name]
+        if (not source.is_file() or source.is_symlink() or not host_existing(target)
+                or source.read_bytes() != target.read_bytes()):
+            raise UpdateError("Installed EchoLink authority does not match the private candidate")
+        hashes[name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    marker_hashes = {path.name: trusted_marker(path) for path in ECHOLINK_HOST_MARKERS}
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if state.get("UnitFileState") not in {"disabled", "static"}:
+        raise UpdateError("EchoLink authority boot activation must remain disabled")
+    if os.path.lexists(ECHOLINK_DOCKER_SERVICE_PATHS[2]):
+        raise UpdateError("EchoLink authority boot activation link is present")
+    active = state.get("ActiveState") == "active" and state.get("SubState") == "running"
+    if require_active and not active:
+        raise UpdateError("EchoLink authority service must be active before private installation")
+    snapshot = {"schema": 1, "unit": ECHOLINK_DOCKER_UNIT, "wasActive": active,
+                "files": hashes, "markers": marker_hashes}
+    if consumer_markers is not None:
+        snapshot["consumerMarkers"] = consumer_markers
+    return snapshot
+
+
+def validate_echolink_snapshot_record(snapshot: dict[str, Any]) -> None:
+    consumer_markers = snapshot.get("consumerMarkers") if isinstance(snapshot, dict) else None
+    if (not isinstance(snapshot, dict) or snapshot.get("schema") != 1
+            or snapshot.get("unit") != ECHOLINK_DOCKER_UNIT
+            or snapshot.get("wasActive") is not True
+            or not isinstance(snapshot.get("files"), dict)
+            or not isinstance(snapshot.get("markers"), dict)
+            or set(snapshot["files"]) != set((*ECHOLINK_DOCKER_FILES, ECHOLINK_DOCKER_UNIT))
+            or set(snapshot["markers"]) != {path.name for path in ECHOLINK_HOST_MARKERS}
+            or any(not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                   for digest in (*snapshot["files"].values(), *snapshot["markers"].values()))):
+        raise UpdateError("Private candidate EchoLink transaction is invalid")
+    if consumer_markers is not None:
+        required = Path(ECHOLINK_CONSUMER_MARKER).name
+        if (not isinstance(consumer_markers, dict) or required not in consumer_markers
+                or not set(consumer_markers) <= PRIVATE_CONSUMER_MARKERS
+                or any(not isinstance(digest, str)
+                       or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                       for digest in consumer_markers.values())):
+            raise UpdateError("Private candidate consumer authorization is invalid")
+
+
+def verify_echolink_snapshot(snapshot: dict[str, Any]) -> None:
+    validate_echolink_snapshot_record(snapshot)
+    for name, digest in snapshot["files"].items():
+        path = ECHOLINK_DOCKER_UNIT_PATH if name == ECHOLINK_DOCKER_UNIT else ECHOLINK_DOCKER_DEST / name
+        if not host_existing(path) or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise UpdateError("EchoLink authority changed during private installation")
+    for path in ECHOLINK_HOST_MARKERS:
+        if trusted_marker(path) != snapshot["markers"][path.name]:
+            raise UpdateError("EchoLink authority marker changed during private installation")
+    if ("consumerMarkers" in snapshot
+            and consumer_marker_snapshot() != snapshot["consumerMarkers"]):
+        raise UpdateError("Consumer authorization changed during private installation")
+
+
+def stop_echolink_authority(snapshot: dict[str, Any]) -> None:
+    verify_echolink_snapshot(snapshot)
+    run(["/usr/bin/systemctl", "stop", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if state.get("ActiveState") != "inactive":
+        raise UpdateError("EchoLink authority service did not stop cleanly")
+    verify_echolink_snapshot(snapshot)
+
+
+def quiesce_echolink_before_rollback(snapshot: dict[str, Any]) -> bool:
+    """Do not recreate a web container under a running identity producer.
+
+    If the service has already failed and disarmed, rollback of the web
+    container remains possible, but automatic authority reactivation is not.
+    """
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if state.get("ActiveState") == "active":
+        stop_echolink_authority(snapshot)
+        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") not in {"inactive", "failed"}
+            or state.get("MainPID") != "0"):
+        raise UpdateError("EchoLink authority not verified stopped; rollback requires review")
+    return state.get("ActiveState") == "inactive" and state.get("Result") == "success"
+
+
+def restore_echolink_authority(snapshot: dict[str, Any], web_container: str) -> None:
+    verify_echolink_snapshot(snapshot)
+    boundary = int(time.time())
+    run(["/usr/bin/systemctl", "start", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+    # The producer has its own 60-second readiness deadline.
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
+        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+        if state.get("ActiveState") == "failed":
+            raise UpdateError("EchoLink authority failed; administrator review required")
+        feed = run(["/usr/bin/docker", "exec", web_container, "/usr/bin/head", "-c",
+                    "2097153", "/run/asr-echolink-identity/sessions.json"], timeout=10)
+        if (state.get("ActiveState") == "active" and state.get("SubState") == "running"
+                and state.get("UnitFileState") == "disabled" and state.get("NRestarts") == "0"
+                and state.get("Result") == "success" and feed.returncode == 0
+                and fresh_echolink_feed(feed.stdout, now=time.time(), not_before=boundary)):
+            verify_echolink_snapshot(snapshot)
+            return
+        time.sleep(1)
+    raise UpdateError("EchoLink authority did not publish a fresh identity feed")
+
+
+def image_identity(tag: str) -> str:
+    if re.fullmatch(r"allscan-reimagined:[a-zA-Z0-9_.-]{1,120}", tag) is None:
+        raise UpdateError("Invalid private candidate image tag")
+    result = run(["/usr/bin/docker", "image", "inspect", tag, "--format", "{{.Id}}"], timeout=30)
+    identity = result.stdout.strip()
+    if result.returncode or re.fullmatch(r"sha256:[a-f0-9]{64}", identity) is None:
+        raise UpdateError("Private candidate image is unavailable")
+    return identity
+
+
+def validate_private_candidate(record: dict[str, Any]) -> dict[str, Any]:
+    try:
+        archive = Path(record["archive"])
+        digest = record["sha256"]
+        version = record["version"]
+        image = record["image"]
+        image_id = record["imageId"]
+        workflow_sha = record["workflowSha256"]
+    except (KeyError, TypeError) as exc:
+        raise UpdateError("Invalid private candidate authorization") from exc
+    expected = {"archive", "sha256", "version", "image", "imageId", "workflowSha256"}
+    if (set(record) != expected or not archive.is_absolute()
+            or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+            or VERSION_RE.fullmatch(version) is None
+            or re.fullmatch(r"allscan-reimagined:[a-zA-Z0-9_.-]{1,120}", image) is None
+            or re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) is None
+            or re.fullmatch(r"[a-f0-9]{64}", workflow_sha) is None):
+        raise UpdateError("Invalid private candidate authorization")
+    if (not host_existing(archive) or archive.parent != WORK / "private-candidates"
+            or hashlib.sha256(archive.read_bytes()).hexdigest() != digest):
+        raise UpdateError("Private candidate archive identity changed")
+    if image_identity(image) != image_id:
+        raise UpdateError("Private candidate image identity changed")
+    current_workflow = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if current_workflow != workflow_sha:
+        raise UpdateError("Private candidate workflow identity changed")
+    return record
+
+
+def preflight(include_release: bool = False, *, private: dict[str, Any] | None = None,
+              staged: Path | None = None) -> dict[str, Any]:
     selected = profile()
     backend().validate_active_profile(selected)
+    private_record = validate_private_candidate(private) if private is not None else None
+    if private_record is None:
+        require_echolink_service_removed(selected.web_container)
+    elif staged is None:
+        raise UpdateError("Private candidate staging is unavailable")
     container = inspect(selected.web_container)
     meta = compose_metadata(container)
     meta = approved_compose(meta)
@@ -320,9 +635,19 @@ def preflight(include_release: bool = False) -> dict[str, Any]:
     if run(["/usr/bin/systemctl", "is-enabled", "--quiet", RECOVERY_UNIT], timeout=15).returncode:
         raise UpdateError("Host updater recovery service is not enabled; administrator migration required")
     mounts = persistent_mounts(container)
-    check = release_check(selected.web_container)
-    if not check["updateAvailable"]:
-        raise UpdateError("ASR is up to date")
+    if private_record is None:
+        check = release_check(selected.web_container)
+        if not check["updateAvailable"]:
+            raise UpdateError("ASR is up to date")
+        authority = None
+    else:
+        check = {"installedVersion": installed_version(selected.web_container),
+                 "availableVersion": private_record["version"], "updateAvailable": True,
+                 "release": {"version": private_record["version"],
+                             "sha256": private_record["sha256"], "url": "private-candidate"}}
+        consumer_markers = require_persistent_echolink_consumer(container, meta)
+        authority = echolink_candidate_snapshot(
+            staged, require_active=True, consumer_markers=consumer_markers)
     if run(["/usr/bin/docker", "compose", "version"]).returncode:
         raise UpdateError("Docker Compose is unavailable")
     if shutil.disk_usage(BACKUPS).free < 2 * 1024 ** 3 or shutil.disk_usage(WORK).free < 2 * 1024 ** 3:
@@ -334,6 +659,8 @@ def preflight(include_release: bool = False) -> dict[str, Any]:
               "updateMode": "container"}
     if include_release:
         result.update({"release": check["release"], "compose": meta, "mounts": mounts})
+        if private_record is not None:
+            result.update({"privateCandidate": private_record, "echoLinkAuthority": authority})
     return result
 
 
@@ -436,6 +763,58 @@ def queue(offer=None) -> dict[str, Any]:
                    restoration="not_needed", manualInterventionRequired=False)
             raise UpdateError("Update job could not start")
         return read_status(job)
+
+
+def queue_private_candidate(archive: Path, digest: str, version: str, image: str,
+                            image_id: str, authorization: str) -> dict[str, Any]:
+    if os.geteuid() != 0:
+        raise UpdateError("Private candidate installation requires an administrator")
+    if authorization != digest or re.fullmatch(r"[a-f0-9]{64}", digest) is None:
+        raise UpdateError("Private candidate authorization does not match the archive")
+    if VERSION_RE.fullmatch(version) is None or image_identity(image) != image_id:
+        raise UpdateError("Private candidate image authorization is invalid")
+    if archive.is_symlink() or not archive.is_file():
+        raise UpdateError("Private candidate archive is unsafe")
+    verifier = native_updater()
+    size = archive.stat().st_size
+    if size <= 0 or size > verifier.MAX_ARCHIVE:
+        raise UpdateError("Private candidate archive size is invalid")
+    payload = archive.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise UpdateError("Private candidate archive checksum mismatch")
+    with guard():
+        if active_jobs():
+            raise UpdateError("Another maintenance operation is running")
+        private_dir = WORK / "private-candidates"
+        private_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        info = private_dir.stat()
+        if (private_dir.is_symlink() or info.st_uid != 0 or info.st_mode & 0o077):
+            raise UpdateError("Private candidate cache is unsafe")
+        cached = private_dir / f"{digest}.tar.gz"
+        atomic_host_file(cached, payload, 0o600)
+        temporary = Path(tempfile.mkdtemp(prefix="asr-private-validate-", dir=WORK))
+        try:
+            staged = verifier.stage_release(cached, temporary / "stage", version)
+            if not (staged / "container/Dockerfile.layered").is_file():
+                raise UpdateError("Private candidate lacks a container image definition")
+            release_inventory(staged)
+            echolink_candidate_snapshot(staged, require_active=True)
+            record = {"archive": str(cached), "sha256": digest, "version": version,
+                      "image": image, "imageId": image_id,
+                      "workflowSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+            validate_private_candidate(record)
+            job = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
+            status(job, "queued", privateCandidate=record)
+            result = run(["/usr/bin/systemctl", "start", "--no-block",
+                          f"allscan-reimagined-container-update@{job}.service"])
+            if result.returncode:
+                status(job, "failed", message="Private candidate installation could not start.",
+                       failureReason="The host update worker could not start.",
+                       restoration="not_needed", manualInterventionRequired=False)
+                raise UpdateError("Private candidate job could not start")
+            return read_status(job)
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
 
 
 def safe_archive_members(archive: tarfile.TarFile, destination: Path) -> None:
@@ -583,10 +962,29 @@ def backup_host_helpers(backup: Path, inventory=None) -> None:
     read_host_backup(backup)
 
 
+STANDARD_ACTIVITY_UNIT = Path("/etc/systemd/system/allscan-reimagined-standard-dmr-activity.service")
+
+
+def refresh_host_activity_publisher() -> None:
+    # The fixed publisher is a long-running Python process. Updating its file
+    # alone does not change the loaded code. Never start a disabled/stopped
+    # publisher or restart any radio service; legacy hosts may lack the unit.
+    if not os.path.lexists(STANDARD_ACTIVITY_UNIT):
+        return
+    if not host_existing(STANDARD_ACTIVITY_UNIT):
+        raise UpdateError("Unsafe Standard Bridge activity publisher unit")
+    result = run(["/usr/bin/systemctl", "try-restart", STANDARD_ACTIVITY_UNIT.name], timeout=30)
+    if result.returncode:
+        raise UpdateError("Standard Bridge activity publisher reload failed")
+
+
 def install_host_helpers(payload: dict[str, bytes], inventory=None) -> None:
     inventory = inventory or host_inventory()
     if set(payload) != set(inventory):
         raise UpdateError("Incomplete host helper payload")
+    publisher = inventory.get("asr_bridge_status.py")
+    refresh_publisher = publisher is not None and (
+        not host_existing(publisher[1]) or publisher[1].read_bytes() != payload["asr_bridge_status.py"])
     # Publish the broker last, after its dependencies are available.
     for name in sorted(inventory, key=lambda n: n == "asr-container-host-broker.py"):
         _, target, mode = inventory[name]
@@ -595,6 +993,8 @@ def install_host_helpers(payload: dict[str, bytes], inventory=None) -> None:
         if (not host_existing(target) or target.read_bytes() != payload[name]
                 or target.stat().st_mode & 0o777 != mode):
             raise UpdateError("Host helper verification failed: " + name)
+    if refresh_publisher:
+        refresh_host_activity_publisher()
 
 
 def read_host_backup(backup: Path):
@@ -634,6 +1034,9 @@ def restore_host_helpers(backup: Path) -> None:
     if data is None:
         return
     inventory, manifest, contents = data
+    publisher = inventory.get("asr_bridge_status.py")
+    # On interrupted rollback the disk may already contain the old bytes while
+    # the process still has newer code; refresh whenever restoring this helper.
     for name in sorted(inventory, key=lambda n: n == "asr-container-host-broker.py"):
         _, target, _ = inventory[name]
         if manifest[name] is None:
@@ -649,6 +1052,161 @@ def restore_host_helpers(backup: Path) -> None:
         elif (not host_existing(target) or target.read_bytes() != contents[name]
                 or target.stat().st_mode & 0o777 != manifest[name]["mode"]):
             raise UpdateError("Host rollback verification failed: " + name)
+    if publisher is not None and manifest["asr_bridge_status.py"] is not None:
+        refresh_host_activity_publisher()
+
+
+# Legacy Docker history lived in the old container's writable layer.  Read
+# only the exact node-scoped, finalized history file after the collector has
+# stopped, before backup/recreation.  Never extract a Docker archive as root.
+LEGACY_HISTORY_MAX = 2097152
+LEGACY_HISTORY_ARCHIVE_MAX = LEGACY_HISTORY_MAX + 65536
+
+
+def legacy_history_plan(selected, mounts):
+    container = inspect(selected.web_container)
+    values = [x.split("=", 1)[1] for x in container.get("Config", {}).get("Env", [])
+              if isinstance(x, str) and x.startswith("ASR_NODE_NUMBER=")]
+    if len(values) != 1 or re.fullmatch(r"[0-9]{3,7}", values[0]) is None:
+        raise UpdateError("Legacy talker history node is not explicitly configured")
+    node = values[0]
+    state = [Path(x["source"]) for x in mounts if x["destination"] == "/var/lib/allscan-reimagined"]
+    live_mounts = [x for x in container.get("Mounts", []) if x.get("Destination") == "/var/lib/allscan-reimagined"]
+    if (len(state) != 1 or len(live_mounts) != 1 or live_mounts[0].get("RW") is not True
+            or live_mounts[0].get("Source") != str(state[0])
+            or container.get("State", {}).get("Running") is not True):
+        raise UpdateError("Legacy talker history storage is unavailable or changed")
+    # A stopped container cannot provide tmpfs contents. Do not claim that
+    # missing data is an empty history if the runtime is mounted separately.
+    path = PurePosixPath("/run/allscan-reimagined")
+    destinations = [x.get("Destination", "") for x in container.get("Mounts", [])]
+    destinations += list(container.get("HostConfig", {}).get("Tmpfs") or {})
+    if any(PurePosixPath(d) == path or PurePosixPath(d) in path.parents
+           or path in PurePosixPath(d).parents for d in destinations if d):
+        raise UpdateError("Legacy talker history runtime mount requires administrator migration")
+    return (selected.web_container, container.get("Id"), node, state[0], selected.client_uid, selected.client_gid)
+
+
+def validate_legacy_history(raw: bytes) -> dict:
+    if not 0 < len(raw) <= LEGACY_HISTORY_MAX:
+        raise UpdateError("Legacy talker history size is invalid")
+    try:
+        def reject_constant(value):
+            raise ValueError(value)
+        record = json.loads(raw, parse_constant=reject_constant)
+        rows = record["last_talkers"]
+        if (not isinstance(record, dict) or set(record) != {"updated_epoch", "last_talkers"}
+                or type(record["updated_epoch"]) is not int or record["updated_epoch"] <= 0
+                or not isinstance(rows, list) or len(rows) > 12
+                or any(not isinstance(row, dict) or not isinstance(row.get("node"), str)
+                       or re.fullmatch(r"[0-9]{3,10}", row["node"]) is None for row in rows)):
+            raise ValueError("shape")
+        json.dumps(record, allow_nan=False)
+        return record
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise UpdateError("Legacy talker history is invalid") from exc
+
+
+def read_stopped_legacy_history(web: str, node: str, uid: int, gid: int):
+    path = f"/run/allscan-reimagined/talkers-{node}.json"
+    # Bound the Docker archive on disk, not just the extracted JSON. The
+    # subprocess never receives a writable host path or an extraction root.
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(["/usr/bin/prlimit", f"--fsize={LEGACY_HISTORY_ARCHIVE_MAX}", "--",
+                                 "/usr/bin/docker", "cp", f"{web}:{path}", "-"],
+                                stdout=output, stderr=subprocess.PIPE, timeout=20, env=docker_environment())
+        if result.returncode:
+            if result.stderr.decode("utf-8", "replace").strip() == f"Error response from daemon: Could not find the file {path} in container {web}":
+                return None
+            raise UpdateError("Stopped container legacy history could not be read")
+        output.seek(0)
+        try:
+            with tarfile.open(fileobj=output, mode="r:") as archive:
+                members = archive.getmembers()
+                if len(members) != 1:
+                    raise UpdateError("Unexpected legacy history archive inventory")
+                member = members[0]
+                if (member.name != f"talkers-{node}.json" or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                        or member.uid != uid or member.gid != gid or member.mode & 0o022
+                        or not 0 < member.size <= LEGACY_HISTORY_MAX):
+                    raise UpdateError("Unsafe legacy talker history archive member")
+                source = archive.extractfile(member)
+                if source is None:
+                    raise UpdateError("Legacy talker history archive is unreadable")
+                raw = source.read(LEGACY_HISTORY_MAX + 1)
+                validate_legacy_history(raw)
+                return raw
+        except (tarfile.TarError, OSError) as exc:
+            raise UpdateError("Legacy talker history archive is invalid") from exc
+
+
+def publish_legacy_history(state: Path, node: str, uid: int, gid: int, raw: bytes):
+    incoming = validate_legacy_history(raw)
+    with ExitStack() as stack:
+        parent = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, parent)
+        info = os.fstat(parent)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise UpdateError("Unsafe ASR state volume root")
+        try:
+            os.mkdir("talker-history", 0o700, dir_fd=parent)
+            created = True
+        except FileExistsError:
+            created = False
+        directory = os.open("talker-history", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, directory)
+        if created:
+            os.fchown(directory, os.geteuid(), gid)
+            os.fchmod(directory, 0o2770)
+            os.fsync(parent)
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or info.st_gid != gid or stat.S_IMODE(info.st_mode) != 0o2770:
+            raise UpdateError("Unsafe durable talker history directory")
+        name = f"talkers-{node}.json"
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as existing:
+                info = os.fstat(existing.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid
+                        or info.st_gid != gid or info.st_mode & 0o022):
+                    raise UpdateError("Unsafe existing durable talker history")
+                previous = validate_legacy_history(existing.read(LEGACY_HISTORY_MAX + 1))
+            if previous["last_talkers"] != incoming["last_talkers"]:
+                raise UpdateError("Conflicting legacy and durable talker history; administrator review required")
+            return False
+        temporary = ".migration-" + secrets.token_hex(16)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as target:
+                target.write(raw)
+                target.flush()
+                os.fchown(target.fileno(), uid, gid)
+                os.fchmod(target.fileno(), 0o640)
+                os.fsync(target.fileno())
+            # Never replace even a concurrently created durable record.
+            os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            os.unlink(temporary, dir_fd=directory)
+            os.fsync(directory)
+            return True
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+
+
+def migrate_stopped_legacy_history(plan):
+    web, identity, node, state, uid, gid = plan
+    current = inspect(web)
+    if not identity or current.get("Id") != identity or current.get("State", {}).get("Running") is not False:
+        raise UpdateError("Legacy history requires the original stopped container")
+    raw = read_stopped_legacy_history(web, node, uid, gid)
+    if raw is not None:
+        return publish_legacy_history(state, node, uid, gid, raw)
+    return False
 
 
 def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) -> Path:
@@ -805,12 +1363,17 @@ def transaction_path(job: str) -> Path:
     return STATE / f".{job}.transaction.json"
 
 
-def write_transaction(job: str, meta: dict, previous_version: str, phase: str) -> None:
+def write_transaction(job: str, meta: dict, previous_version: str, phase: str,
+                      echo_link_authority: dict[str, Any] | None = None) -> None:
     if (phase not in {"prepared", "backup_ready"} or VERSION_RE.fullmatch(previous_version) is None
             or re.fullmatch(r"sha256:[a-f0-9]{64}", meta["imageId"]) is None):
         raise UpdateError("Invalid update transaction")
+    if echo_link_authority is not None:
+        verify_echolink_snapshot(echo_link_authority)
     record = {"schema": 1, "jobId": job, "phase": phase, "compose": meta,
               "previousVersion": previous_version}
+    if echo_link_authority is not None:
+        record["echoLinkAuthority"] = echo_link_authority
     atomic_host_file(transaction_path(job), json.dumps(record, sort_keys=True).encode(), 0o600)
 
 
@@ -826,6 +1389,11 @@ def read_transaction(job: str) -> dict:
                 or re.fullmatch(r"sha256:[a-f0-9]{64}", record["compose"]["imageId"]) is None
                 or record["compose"]["webContainer"] != profile().web_container):
             raise UpdateError("Interrupted update transaction is invalid")
+        if "echoLinkAuthority" in record:
+            # A valid root-owned journal must permit recovery of the web
+            # image even after the producer has failed closed. Recheck live
+            # marker and service hashes before any authority activation.
+            validate_echolink_snapshot_record(record["echoLinkAuthority"])
         return record
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise UpdateError("Interrupted update transaction is invalid") from exc
@@ -833,7 +1401,8 @@ def read_transaction(job: str) -> dict:
 
 def run_job(job: str) -> int:
     with guard(wait_seconds=5):
-        if read_status(job)["state"] != "queued":
+        job_data = read_status(job)
+        if job_data["state"] != "queued":
             raise UpdateError("Job is not queued")
         temporary: Path | None = None
         backup: Path | None = None
@@ -841,55 +1410,91 @@ def run_job(job: str) -> int:
         previous_version = ""
         web_container = ""
         stop_attempted = False
+        echo_snapshot: dict[str, Any] | None = None
+        echo_stopped = False
         writers = ExitStack()
         try:
-            expected = read_status(job).get("offer")
+            expected = job_data.get("offer")
+            private_record = job_data.get("privateCandidate")
             status(job, "preflight")
-            checks = preflight(include_release=True)
+            temporary = Path(tempfile.mkdtemp(prefix="asr-container-update-", dir=WORK))
+            package = temporary / "release.tar.gz"
+            verifier = native_updater()
+            if private_record is not None:
+                private_record = validate_private_candidate(private_record)
+                payload = Path(private_record["archive"]).read_bytes()
+                package.write_bytes(payload)
+                status(job, "verifying", availableVersion=private_record["version"])
+                if hashlib.sha256(payload).hexdigest() != private_record["sha256"]:
+                    raise UpdateError("Private candidate archive checksum mismatch")
+                status(job, "staging", availableVersion=private_record["version"])
+                staged = verifier.stage_release(package, temporary / "stage", private_record["version"])
+                checks = preflight(include_release=True, private=private_record, staged=staged)
+            else:
+                checks = preflight(include_release=True)
             release = checks.pop("release")
             if expected is not None:
-                verifier = native_updater()
                 try:
                     verifier.check_expected_offer(expected, release)
                 except verifier.UpdateError as exc:
                     raise UpdateError(str(exc)) from exc
             meta = checks.pop("compose")
             mounts = checks.pop("mounts")
+            checks.pop("privateCandidate", None)
+            echo_snapshot = checks.pop("echoLinkAuthority", None)
             previous_image = meta["imageId"]
             previous_version = checks["installedVersion"]
-            temporary = Path(tempfile.mkdtemp(prefix="asr-container-update-", dir=WORK))
-            package = temporary / "release.tar.gz"
-            status(job, "downloading", currentVersion=previous_version,
-                   availableVersion=release["version"])
-            verifier = native_updater()
-            payload = verifier.fetch(release["url"], "application/octet-stream", verifier.MAX_ARCHIVE)
-            package.write_bytes(payload)
-            status(job, "verifying")
-            if hashlib.sha256(payload).hexdigest() != release["sha256"]:
-                raise UpdateError("Release checksum mismatch")
-            status(job, "staging")
-            staged = verifier.stage_release(package, temporary / "stage", release["version"])
+            if private_record is None:
+                status(job, "downloading", currentVersion=previous_version,
+                       availableVersion=release["version"])
+                payload = verifier.fetch(release["url"], "application/octet-stream", verifier.MAX_ARCHIVE)
+                package.write_bytes(payload)
+                status(job, "verifying")
+                if hashlib.sha256(payload).hexdigest() != release["sha256"]:
+                    raise UpdateError("Release checksum mismatch")
+                status(job, "staging")
+                staged = verifier.stage_release(package, temporary / "stage", release["version"])
             dockerfile = staged / "container/Dockerfile.layered"
             if not dockerfile.is_file():
                 raise UpdateError("Release has no verified container image definition")
             inventory = release_inventory(staged)
             host_files = host_payload(staged, inventory)
-            target_image = f"allscan-reimagined:{release['version']}"
-            status(job, "building")
-            build = run(["/usr/bin/docker", "build", "--pull=false", "--network=default",
-                         "-f", str(dockerfile), "-t", target_image, str(staged)], timeout=1800)
-            if build.returncode:
-                raise UpdateError("Container image build failed")
+            if private_record is None:
+                target_image = f"allscan-reimagined:{release['version']}"
+                status(job, "building")
+                build = run(["/usr/bin/docker", "build", "--pull=false", "--network=default",
+                             "-f", str(dockerfile), "-t", target_image, str(staged)], timeout=1800)
+                if build.returncode:
+                    raise UpdateError("Container image build failed")
+            else:
+                target_image = private_record["image"]
+                if image_identity(target_image) != private_record["imageId"]:
+                    raise UpdateError("Private candidate image identity changed")
+                # Keep the reviewed private-workflow recovery implementation
+                # installed while every other helper comes from the exact
+                # candidate archive.
+                host_files["asr-container-updater.py"] = Path(__file__).read_bytes()
             writers.enter_context(maintenance_writer_guard())
-            write_transaction(job, meta, previous_version, "prepared")
-            status(job, "backup")
             web_container = profile().web_container
+            if echo_snapshot is None:
+                require_echolink_service_removed(web_container)
+            history_plan = legacy_history_plan(profile(), mounts)
+            if echo_snapshot is not None:
+                require_persistent_echolink_consumer(
+                    inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
+            write_transaction(job, meta, previous_version, "prepared", echo_snapshot)
+            if echo_snapshot is not None:
+                status(job, "authority-stopping")
+                echo_stopped = True
+                stop_echolink_authority(echo_snapshot)
+            status(job, "backup")
             stop_attempted = True
             if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
                 raise UpdateError("ASR container could not stop for a consistent backup")
+            migrate_stopped_legacy_history(history_plan)
             candidate_backup = create_backup(job, meta, mounts)
             backup_host_helpers(candidate_backup, inventory)
-            write_transaction(job, meta, previous_version, "backup_ready")
+            write_transaction(job, meta, previous_version, "backup_ready", echo_snapshot)
             backup = candidate_backup
             status(job, "installing")
             install_host_helpers(host_files, inventory)
@@ -900,9 +1505,18 @@ def run_job(job: str) -> int:
             status(job, "health")
             if not healthy(profile().web_container, release["version"]):
                 raise UpdateError("Updated ASR container failed health checks")
+            if echo_snapshot is not None:
+                require_persistent_echolink_consumer(
+                    inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
+                status(job, "authority-restoring")
+                restore_echolink_authority(echo_snapshot, profile().web_container)
+                echo_stopped = False
             status(job, "complete", currentVersion=release["version"],
                    availableVersion=release["version"], message="Update complete.",
-                   backupId=job)
+                   backupId=job,
+                   **({"privateCandidateSha256": private_record["sha256"],
+                       "imageId": private_record["imageId"],
+                       "echoLinkAuthority": "restored"} if private_record is not None else {}))
             return 0
         except Exception as exc:
             reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The container update failed unexpectedly."
@@ -914,13 +1528,35 @@ def run_job(job: str) -> int:
                                      and healthy(web_container, previous_version))
                     except Exception:
                         recovered = False
+                if echo_snapshot is not None and echo_stopped and recovered:
+                    try:
+                        restore_echolink_authority(echo_snapshot, web_container)
+                        echo_stopped = False
+                    except Exception:
+                        recovered = False
                 status(job, "failed", message="Update could not start." if recovered else "Original container recovery needs attention.",
                        failureReason=reason,
                        restoration=("succeeded" if recovered else "failed") if stop_attempted else "not_needed",
                        manualInterventionRequired=not recovered)
             else:
                 status(job, "restoring")
-                restored = restore_backup(backup, previous_image, previous_version)
+                can_restore_authority = True
+                try:
+                    if echo_snapshot is not None:
+                        can_restore_authority = quiesce_echolink_before_rollback(echo_snapshot)
+                    restored = restore_backup(backup, previous_image, previous_version)
+                except Exception:
+                    restored = False
+                if restored and echo_snapshot is not None:
+                    try:
+                        if not can_restore_authority:
+                            raise UpdateError("Failed authority requires explicit administrator recovery")
+                        require_persistent_echolink_consumer(
+                            inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
+                        restore_echolink_authority(echo_snapshot, web_container)
+                        echo_stopped = False
+                    except Exception:
+                        restored = False
                 status(job, "failed", message=("Update failed; previous container, volumes and host helpers restored."
                        if restored else "Update failed; recovery needs attention."),
                        failureReason=reason, restoration="succeeded" if restored else "failed",
@@ -972,8 +1608,11 @@ def recover() -> dict[str, Any]:
 
 def recover_transaction(job: str, record: dict) -> dict[str, Any]:
     meta, version = record["compose"], record["previousVersion"]
+    echo_snapshot = record.get("echoLinkAuthority")
     status(job, "restoring")
     try:
+        can_restore_authority = (echo_snapshot is None
+                                 or quiesce_echolink_before_rollback(echo_snapshot))
         if record["phase"] == "prepared":
             # Only a stop/backup was possible before the durable ready record.
             current = inspect(meta["webContainer"])
@@ -990,6 +1629,12 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
                     or not isinstance(manifest.get("volumeHashes"), list)):
                 raise UpdateError("Interrupted update backup identity is invalid")
             restored = restore_backup(backup, meta["imageId"], version)
+        if restored and echo_snapshot is not None:
+            if not can_restore_authority:
+                raise UpdateError("Failed authority requires explicit administrator recovery")
+            require_persistent_echolink_consumer(
+                inspect(meta["webContainer"]), meta, echo_snapshot.get("consumerMarkers"))
+            restore_echolink_authority(echo_snapshot, meta["webContainer"])
     except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.TimeoutExpired):
         restored = False
     # Leave failed recovery retryable and block new updates until resolved.
@@ -1020,6 +1665,7 @@ def bootstrap_host(checkout: Path) -> dict:
             raise UpdateError("An update job is active")
         selected = profile()
         backend().validate_active_profile(selected)
+        require_echolink_service_removed(selected.web_container)
         inventory = release_inventory(checkout, local_checkout=True)
         payload = host_payload(checkout, inventory, local_checkout=True)
         dropin_dir = Path("/etc/systemd/system/allscan-reimagined-container-update@.service.d")
@@ -1075,10 +1721,49 @@ def bootstrap_host(checkout: Path) -> dict:
                 "hostHelpers": len(inventory), "standardLinkProbe": "passed"}
 
 
+def bootstrap_private_host(checkout: Path) -> dict[str, Any]:
+    """Install the reviewed local-candidate recovery worker without radio downtime."""
+    if os.geteuid() != 0:
+        raise UpdateError("Private workflow bootstrap requires an administrator")
+    with guard():
+        if active_jobs():
+            raise UpdateError("An update job is active")
+        selected = profile()
+        backend().validate_active_profile(selected)
+        if run(["/usr/bin/systemctl", "is-enabled", "--quiet", RECOVERY_UNIT], timeout=15).returncode:
+            raise UpdateError("Host updater recovery service is not enabled")
+        inventory = release_inventory(checkout, local_checkout=True)
+        payload = host_payload(checkout, inventory, local_checkout=True)
+        snapshot = echolink_candidate_snapshot(checkout, require_active=True)
+        backup = BACKUPS / ("private-workflow-bootstrap-"
+                            + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                            + "-" + secrets.token_hex(4))
+        backup.mkdir(mode=0o700)
+        backup_host_helpers(backup, inventory)
+        try:
+            install_host_helpers(payload, inventory)
+            verify_echolink_snapshot(snapshot)
+            installed = HOST_DEST / "asr-container-updater.py"
+            if installed.read_bytes() != payload["asr-container-updater.py"]:
+                raise UpdateError("Private workflow bootstrap verification failed")
+        except Exception:
+            restore_host_helpers(backup)
+            raise
+        return {"ok": True, "backup": str(backup), "webContainer": selected.web_container,
+                "hostHelpers": len(inventory),
+                "workflowSha256": hashlib.sha256(payload["asr-container-updater.py"]).hexdigest(),
+                "echoLinkAuthority": "unchanged-active"}
+
+
 
 def main(argv: list[str]) -> int:
     try:
-        if len(argv) == 2 and argv[0] == "bootstrap-host":
+        if len(argv) == 2 and argv[0] == "bootstrap-private-host":
+            result = bootstrap_private_host(Path(argv[1]).resolve())
+        elif len(argv) == 7 and argv[0] == "queue-private":
+            result = queue_private_candidate(Path(argv[1]).resolve(), argv[2], argv[3],
+                                             argv[4], argv[5], argv[6])
+        elif len(argv) == 2 and argv[0] == "bootstrap-host":
             result = bootstrap_host(Path(argv[1]).resolve())
         elif argv == ["approve-compose"]:
             result = approve_compose()

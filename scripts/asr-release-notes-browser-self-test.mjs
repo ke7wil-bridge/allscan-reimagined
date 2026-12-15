@@ -63,6 +63,15 @@ try {
       await evalJs("document.querySelector('.asr-update-view-tabs button:last-child').click()")
       assert.deepEqual(await page.locator('.asr-whats-new-category:not(.asr-whats-new-advisories) > h4').allTextContents(), categories.map(c => c.title), `${name}: category order changed`)
       assert.deepEqual(await page.locator('.asr-whats-new-advisories li').allTextContents(), advisories, `${name}: missing upgrade advice`)
+      const topicEntries = categories.flatMap(c => c.items).filter(item => item.includes(' — '));
+      assert.deepEqual(await page.locator('.asr-whats-new-topic').allTextContents(), topicEntries.map(item => item.split(' — ')[0]), `${name}: topic labels not emphasized`);
+      assert.deepEqual(await page.locator('.asr-whats-new-category:not(.asr-whats-new-advisories) li').allTextContents(), categories.flatMap(c => c.items), `${name}: release text changed`);
+      const emphasis = await page.locator('.asr-whats-new-topic').first().evaluate(el => ({weight: Number(getComputedStyle(el).fontWeight), bodyWeight: Number(getComputedStyle(el.parentElement).fontWeight)}));
+      assert.ok(emphasis.weight >= 700 && emphasis.weight > emphasis.bodyWeight, `${name}: topic not bold`);
+      const colors = await page.locator('.asr-whats-new').evaluate(el => ({heading: getComputedStyle(el.querySelector('h3')).color, category: getComputedStyle(el.querySelector('h4')).color, shadow: getComputedStyle(document.querySelector('.asr-update-view-tabs button[aria-selected="true"]')).boxShadow}));
+      assert.equal(colors.heading, colors.category, `${name}: inconsistent accent`);
+      assert.ok(colors.shadow.includes(colors.heading), `${name}: accent does not match tab`);
+      if (theme !== 'lcars-frame') assert.equal(colors.heading, 'rgb(245, 201, 77)');
       const result = await evalJs(`(() => {
         const dialog = document.querySelector('.asr-update-dialog--whats-new');
         const scroller = dialog.querySelector('.asr-whats-new');

@@ -60,6 +60,7 @@ export type RuntimeConfig = {
   lowPowerMode: boolean
   tgifSessionRequired: boolean
   protectedBanIdentities: string[]
+  protectedDisconnectIdentities?: string[]
   bridges: RuntimeBridgeConfig[]
 }
 
@@ -75,7 +76,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.8.3'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.2'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -113,6 +114,9 @@ export type LiveConnectionRow = {
 export type TalkerFeedEntry = {
   node: string
   networkNode?: string
+  identityAuthority?: string
+  originNode?: string
+  originBridge?: string
   info: string
   description: string
   location: string
@@ -303,14 +307,15 @@ export async function exactZelloBanPolicy(verb: 'list' | 'ban' | 'unban' = 'list
 }
 
 export type GlobalBanAuditEvent = { timestamp: number; action: 'kick' | 'ban' | 'unban' | 'expire'; actor: string; rule?: string; callsign?: string; protocol?: string; duration?: string; expiresAt?: number; removed?: number }
-export type GlobalBanList = { rules: string[]; bans: GlobalBan[]; audit: GlobalBanAuditEvent[]; serverEpoch: number; verified: boolean; skippedBridges: string[]; asl?: { status?: string; error?: string; applied?: { externalAst?: string[]; externalEcho?: string[]; unmappedGlobalRules?: string[] } } }
+export type GlobalBanList = { rules: string[]; zelloAliases?: Record<string, string>; bans: GlobalBan[]; audit: GlobalBanAuditEvent[]; serverEpoch: number; verified: boolean; skippedBridges: string[]; asl?: { status?: string; error?: string; applied?: { externalAst?: string[]; externalEcho?: string[]; unmappedGlobalRules?: string[] } } }
 
 export async function fetchGlobalBans(): Promise<GlobalBanList> {
   const response = await fetch(`${ASR_API}?action=global-ban-list`, { credentials: 'same-origin', cache: 'no-store' })
-  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; standalone?: { skipped?: unknown }; asl?: GlobalBanList['asl'] }
+  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; zelloAliases?: Record<string, string>; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; standalone?: { skipped?: unknown }; asl?: GlobalBanList['asl'] }
   if (!response.ok || !payload.ok) throw new Error(payload.error || 'Global Ban list could not be loaded.')
   return {
     rules: Array.isArray(payload.rules) ? payload.rules : [],
+    zelloAliases: payload.zelloAliases && typeof payload.zelloAliases === 'object' ? payload.zelloAliases : {},
     bans: Array.isArray(payload.bans) ? payload.bans : [],
     audit: Array.isArray(payload.audit) ? payload.audit : [],
     serverEpoch: Math.max(0, Number(payload.serverEpoch || 0)),
@@ -336,17 +341,18 @@ export function globalBanScope(result: Pick<GlobalBanList, 'verified' | 'skipped
   return 'Enforcement verified on supported backends'
 }
 
-export async function updateGlobalBan(verb: 'ban' | 'unban', rule: string, duration = 'permanent'): Promise<GlobalBanMutation> {
-  const body = new URLSearchParams({ verb, rule, duration })
+export async function updateGlobalBan(verb: 'ban' | 'unban', rule: string, duration = 'permanent', zelloName = ''): Promise<GlobalBanMutation> {
+  const body = new URLSearchParams({ verb, rule, duration, zelloName })
   const response = await fetch(`${ASR_API}?action=global-ban-control`, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-ASR-Requested-With': 'global-ban-control' },
     body: body.toString(),
   })
-  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; enforcement?: string; reloadSeconds?: number; removed?: number; expiresAt?: number; asl?: GlobalBanList['asl']; tgif?: TgifBanSync; standalone?: { skipped?: unknown } }
+  const payload = (await response.json()) as { ok?: boolean; error?: string; rules?: string[]; zelloAliases?: Record<string, string>; bans?: GlobalBan[]; audit?: GlobalBanAuditEvent[]; serverEpoch?: number; verified?: boolean; enforcement?: string; reloadSeconds?: number; removed?: number; expiresAt?: number; asl?: GlobalBanList['asl']; tgif?: TgifBanSync; standalone?: { skipped?: unknown } }
   if (!response.ok || !payload.ok) throw new Error(payload.error || 'Global Ban update failed.')
   return {
     rules: Array.isArray(payload.rules) ? payload.rules : [],
+    zelloAliases: payload.zelloAliases && typeof payload.zelloAliases === 'object' ? payload.zelloAliases : {},
     bans: Array.isArray(payload.bans) ? payload.bans : [],
     audit: Array.isArray(payload.audit) ? payload.audit : [],
     serverEpoch: Math.max(0, Number(payload.serverEpoch || 0)),
@@ -599,14 +605,31 @@ type FeedNode = {
   event_epoch?: number
 }
 
+type WireTalker = {
+  node?: string
+  network_node?: string
+  identity_provenance?: string
+  identity_authority?: string
+  callsign?: string
+  origin_node?: string
+  origin_bridge?: string
+  info?: string
+  description?: string
+  location?: string
+  source?: string
+  duration?: string | number
+  event_epoch?: number
+  started_epoch?: number
+}
+
 type FeedPayload = Record<
   string,
   {
     node: string
     info: string
     remote_nodes: FeedNode[]
-    current_talker?: { node?: string; network_node?: string; identity_provenance?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; started_epoch?: number } | null
-    last_talkers?: Array<{ node?: string; network_node?: string; identity_provenance?: string; info?: string; description?: string; location?: string; source?: string; duration?: string | number; event_epoch?: number; started_epoch?: number }>
+    current_talker?: WireTalker | null
+    last_talkers?: WireTalker[]
   }
 >
 
@@ -729,17 +752,22 @@ type BridgeControlResponse = Record<string, {
 
 const parser = new DOMParser()
 
-function htmlToText(html: string) {
+function parseHtmlBodyText(html: string) {
   const doc = parser.parseFromString(html, 'text/html')
-  return (doc.body.textContent || '')
-    .replace(/\u00a0/g, ' ')
+  return (doc.body.textContent || '').replace(/\u00a0/g, ' ')
+}
+
+function htmlToText(html: string) {
+  return parseHtmlBodyText(html)
     .replace(/\s+/g, ' ')
     .trim()
 }
 
-// serverVerifiedEchoLink: the ASR talker payload already verified this
-// EchoLink callsign (source EchoLink, identity_provenance echolink_label) and
-// stores it bare, without the "CALL [EchoLink N]" suffix (#308).
+const TALKER_DIRECTION_MARKERS = new Set(['OUTBOUND', 'INBOUND', 'UNKNOWN', 'RELAY'])
+const isTalkerDirectionMarker = (value: string) => TALKER_DIRECTION_MARKERS.has(value.toUpperCase())
+
+// serverVerifiedEchoLink accepts only a callsign already verified by ASR,
+// either by legacy label provenance or the explicit session authority.
 export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLink = false) {
   const doc = parser.parseFromString(html, 'text/html')
   const raw = (doc.body.textContent || '')
@@ -754,8 +782,8 @@ export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLi
   if (echoNumber && Number(echoNumber[1]) > 0) {
     const number = String(Number(echoNumber[1]))
     const label = identity.match(/^([A-Z0-9*][A-Z0-9*/-]{1,10})\s+\[EchoLink (\d+)\]$/i)
-    const verified = label && label[2] === number && /[A-Z*]/i.test(label[1])
-    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,10}$/i.test(identity) && /[A-Z*]/i.test(identity)
+    const verified = label && label[2] === number && /[A-Z*]/i.test(label[1]) && !isTalkerDirectionMarker(label[1])
+    const bare = serverVerifiedEchoLink && /^[A-Z0-9*][A-Z0-9*/-]{1,11}$/i.test(identity) && /[A-Z*]/i.test(identity) && !isTalkerDirectionMarker(identity)
     return { callsign: verified ? label[1].toUpperCase() : bare ? identity.toUpperCase() : 'Unknown EchoLink', description: 'EchoLink ' + number, location: '', sourceOverride: 'EchoLink' }
   }
   const parsedCallsign = identity.match(/^[A-Z0-9]{3,10}(?:\/[A-Z0-9]{1,6})?(?=\s|$)/i)?.[0] || ''
@@ -767,13 +795,82 @@ export function talkerInfoParts(html: string, node: string, serverVerifiedEchoLi
   return { callsign, description, location, sourceOverride: iaxClient ? 'VoIP App' : '' }
 }
 
+// Resolve the wire identity once, before the UI combines transport and bridge
+// activity. Authority is explicit even when the session has no verified call.
+export function projectWireTalker(entry: WireTalker, historical = false): TalkerFeedEntry {
+  const node = String(entry.node || '')
+  const sessionAuthority = entry.source === 'EchoLink' && entry.identity_authority === 'asr_echolink_session_v1'
+  const m17Ingress = entry.source === 'M17' && entry.identity_authority === 'asr_m17_ingress_v1'
+  const m17External = entry.source === 'M17' && entry.identity_authority === 'asr_m17_external_v1'
+    && node === '53430' && entry.origin_node === '641890' && entry.origin_bridge === '1005'
+  const m17Authority = m17Ingress || m17External
+  const echoLinkVerified = entry.source === 'EchoLink' && (sessionAuthority
+    ? ['asr_echolink_session', 'asr_echolink_session_final'].includes(entry.identity_provenance || '')
+    : entry.identity_provenance === 'echolink_label')
+  const parts = talkerInfoParts(sessionAuthority
+    ? (echoLinkVerified ? String(entry.callsign || '') : '')
+    : String(entry.info || entry.node || ''), node, echoLinkVerified)
+  // Zello's verified runtime identity is a username, not an amateur
+  // callsign or an ASTDB label. Preserve spaces and punctuation exactly.
+  const zelloRuntime = String(entry.source || '').toUpperCase() === 'ZELLO'
+    && entry.identity_provenance === 'bridge_runtime'
+  const zelloName = String(entry.info || '').trim().toUpperCase()
+  const validZelloName = /^[A-Z0-9 @._#/+:-]{1,48}$/.test(zelloName)
+    && zelloName !== node && !['-', '--', 'UNKNOWN', 'NONE', 'N/A', 'NULL'].includes(zelloName)
+    && !isTalkerDirectionMarker(zelloName)
+  const zelloIdentity = validZelloName ? zelloName : 'Unknown Zello'
+  const m17Callsign = String(entry.callsign || '').trim().toUpperCase()
+  // Explicit native metadata takes precedence; never inherit a relay's
+  // parsed description/location for an authoritative M17 transmission.
+  const fallback = m17Authority ? { description: 'M17 Bridge', location: '' } : parts
+  const zelloMetadata = { description: 'Zello Bridge', location: '' }
+  return {
+    node,
+    networkNode: String(entry.network_node || '').trim() || undefined,
+    identityAuthority: sessionAuthority || m17Authority ? entry.identity_authority : undefined,
+    originNode: m17External ? entry.origin_node : undefined,
+    originBridge: m17External ? entry.origin_bridge : undefined,
+    info: m17Authority
+      ? (/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(m17Callsign) ? m17Callsign : 'Unknown M17')
+      : zelloRuntime ? zelloIdentity : parts.callsign,
+    description: zelloRuntime ? String(entry.description || '').trim() || zelloMetadata.description : String(entry.description || '').trim() || fallback.description,
+    location: zelloRuntime ? String(entry.location || '').trim() || zelloMetadata.location : String(entry.location || '').trim() || fallback.location,
+    source: m17Authority ? 'M17' : zelloRuntime ? 'ZELLO' : parts.sourceOverride || String(entry.source || 'AllStar'),
+    duration: String(entry.duration ?? ''),
+    eventEpoch: historical ? Math.max(0, Number(entry.event_epoch || 0)) : 0,
+    startedEpoch: Math.max(0, Number(entry.started_epoch || 0)),
+  }
+}
+
+export function hasNativeTalkerAuthority(entry: TalkerFeedEntry) {
+  return entry.identityAuthority === 'asr_echolink_session_v1'
+    || entry.identityAuthority === 'asr_m17_ingress_v1'
+    || entry.identityAuthority === 'asr_m17_external_v1'
+}
+
+export function talkerDisplayNode(entry: TalkerFeedEntry) {
+  return entry.originNode && entry.originBridge
+    ? entry.originNode + '/' + entry.originBridge
+    : entry.networkNode || entry.node
+}
+
+/** Avoid rendering the EchoLink protocol/number a second time as metadata. */
+export function talkerCardDescription(entry: TalkerFeedEntry | null) {
+  if (!entry) return ''
+  const description = String(entry.description || '').trim()
+  if (entry.source.trim().toUpperCase() === 'ECHOLINK') {
+    const number = talkerDisplayNode(entry)
+    const normalized = description.replace(/\s+/g, ' ').toUpperCase()
+    if (/^\d+$/.test(number) && normalized === 'ECHOLINK ' + number) return ''
+  }
+  return description
+}
+
 function htmlToMessageText(html: string) {
   const withBreaks = html
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(div|p|li)>/gi, '\n')
-  const doc = parser.parseFromString(withBreaks, 'text/html')
-  return (doc.body.textContent || '')
-    .replace(/\u00a0/g, ' ')
+  return parseHtmlBodyText(withBreaks)
     .split(/\n+/)
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
@@ -941,28 +1038,12 @@ function buildSnapshot(
       startedEpoch: Math.max(0, Number(sourceRow?.keyed_started_epoch || 0)),
     }
   }
-  const payloadTalkerEntry = (entry: NonNullable<typeof serverCurrent>, historical = false): TalkerFeedEntry => {
-    const node = String(entry.node || '')
-    const echoLinkVerified = entry.source === 'EchoLink' && entry.identity_provenance === 'echolink_label'
-    const parts = talkerInfoParts(String(entry.info || entry.node || ''), node, echoLinkVerified)
-    return {
-    node,
-    networkNode: String(entry.network_node || '').trim() || undefined,
-    info: parts.callsign,
-    description: String(entry.description || '').trim() || parts.description,
-    location: String(entry.location || '').trim() || parts.location,
-    source: parts.sourceOverride || String(entry.source || 'AllStar'),
-    duration: String(entry.duration ?? ''),
-    eventEpoch: historical ? Math.max(0, Number((entry as { event_epoch?: number }).event_epoch || 0)) : 0,
-    startedEpoch: Math.max(0, Number(entry.started_epoch || 0)),
-    }
-  }
   const fallbackCurrent = talkerRows.find((row) => row.state === 'talking' || row.state === 'both') || null
-  const currentTalker = serverCurrent?.node ? payloadTalkerEntry(serverCurrent) : (fallbackCurrent ? rowTalkerEntry(fallbackCurrent) : null)
+  const currentTalker = serverCurrent?.node ? projectWireTalker(serverCurrent) : (fallbackCurrent ? rowTalkerEntry(fallbackCurrent) : null)
   const recentTalkers = serverHistory.length
     // Up to 12 server events: the Talkers panel filters relay echoes and
     // merges bridge events before showing the newest five (#168).
-    ? serverHistory.filter((entry) => entry?.node).map((entry) => payloadTalkerEntry(entry, true)).slice(0, 12)
+    ? serverHistory.filter((entry) => entry?.node).map((entry) => projectWireTalker(entry, true)).slice(0, 12)
     : talkerRows
       .filter((row) => row.received && row.received !== 'Never' && row.received !== 'N/A')
       .map(rowTalkerEntry)
@@ -1650,13 +1731,24 @@ function bridgeTalkerEntry(
 // (e.g. KN4EWT / ZELLO) and from live bridge activity (e.g. Kn4ewt / Zello).
 // Compare identity and source case-insensitively so it shows once (#308).
 export function sameTalkerTransmission(left: TalkerFeedEntry, right: TalkerFeedEntry) {
+  // For native-owned M17 events, correlate the actual ingress interval,
+  // not a guessed callsign or a three-second time bucket. Preserve re-keys.
+  if ((hasNativeTalkerAuthority(left) && left.source === 'M17')
+      || (hasNativeTalkerAuthority(right) && right.source === 'M17')) {
+    return left.source === 'M17' && right.source === 'M17'
+      && left.node === right.node && left.startedEpoch > 0
+      && left.startedEpoch === right.startedEpoch
+  }
   return String(left.info || '').trim().toUpperCase() === String(right.info || '').trim().toUpperCase()
     && String(left.source || '').trim().toUpperCase() === String(right.source || '').trim().toUpperCase()
     && Math.abs(left.eventEpoch - right.eventEpoch) <= 3
 }
 
 export function uniqueTalkerHistory(active: TalkerFeedEntry | null, history: TalkerFeedEntry[]) {
-  return history.filter((entry, index, entries) => {
+  const authoritative = history.filter(hasNativeTalkerAuthority)
+  const resolved = history.filter((entry) => hasNativeTalkerAuthority(entry)
+    || !authoritative.some((candidate) => sameTalkerTransmission(candidate, entry)))
+  return resolved.filter((entry, index, entries) => {
     if (active && sameTalkerTransmission(active, entry)) return false
     return entries.findIndex((candidate) => sameTalkerTransmission(candidate, entry)) === index
   })
@@ -1666,10 +1758,27 @@ export function uniqueTalkerHistory(active: TalkerFeedEntry | null, history: Tal
 export function selectCurrentTalker(allstar: TalkerFeedEntry | null, digital: TalkerFeedEntry | null) {
   if (!digital) return allstar
   if (!allstar) return digital
+  if (hasNativeTalkerAuthority(allstar)) return allstar
   const source = String(allstar.source || '').trim().toUpperCase()
   // The bridge feed contains only Source/TX, never outgoing relay rows.
   // Do not let a transport-side sample displace a verified digital caller.
-  if (source === 'ALLSTAR' || source === '' || source === String(digital.source || '').toUpperCase()) return digital
+  const digitalSource = String(digital.source || '').trim().toUpperCase()
+  // Both feeds can describe the same incoming over. Preserve ASR metadata
+  // instead of replacing the bridge description with its destination label.
+  // Scope strictly to the same caller, protocol, node and positive start;
+  // never borrow metadata from a relay, a different caller or a re-key.
+  if (source && source !== 'ALLSTAR' && source === digitalSource
+      && allstar.node === digital.node
+      && String(allstar.info || '').trim() !== ''
+      && String(allstar.info || '').trim().toUpperCase() === String(digital.info || '').trim().toUpperCase()
+      && allstar.startedEpoch > 0 && allstar.startedEpoch === digital.startedEpoch) {
+    return {
+      ...digital,
+      description: allstar.description || digital.description,
+      location: allstar.location || digital.location,
+    }
+  }
+  if (source === 'ALLSTAR' || source === '' || source === digitalSource) return digital
   return allstar
 }
 

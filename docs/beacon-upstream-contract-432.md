@@ -167,10 +167,22 @@ passed. No Asterisk or Beacon restart was required for that hotfix; only
 MasterHub's ASTAPI collector was restarted. This was not a deployment of
 the new Beacon installer on MasterHub.
 
-Remaining release gates: general vendor-selected endpoint qualification,
-installed/adopted update preservation and actual version upgrade (the live
-update was a same-version rerun), package inventory and leak checks,
-and PR #418 integration. The backup workflow must use a fresh authorized
+The integrated candidate now parses the vendor-selected loopback USRP
+endpoints from the protected vendor configuration after the official install,
+binds them into the activation digest, collision inventory, Asterisk block,
+ASR card and enrollment record, and refuses endpoint ownership drift. Offline
+regressions cover an externally owned adopted runtime on nondefault private
+node 1006 with vendor-selected ports 35111/35112, repeated official update,
+unchanged external ownership, collisions, invalid non-loopback endpoints and
+post-update drift. The pre-vendor stage no longer treats the historical
+34001/32001 pair as reserved because upstream explicitly selects unused ports;
+the separate activation preview checks the actual selection. This is fixture
+qualification, not a live nondefault-endpoint update.
+
+Remaining release gates: live vendor-selected/nondefault endpoint
+qualification, actual adopted version upgrade (the live update was a
+same-version rerun), package inventory and leak checks, and PR #418 integrated
+acceptance. The backup workflow must use a fresh authorized
 key, preserve only ASR-owned recovery data, and never snapshot vendor
 configuration or executables. An interrupted upstream operation that
 cannot be verified must stop for review rather than claim rollback.

@@ -60,8 +60,8 @@ check(
   'Terminal update jobs keep polling or do not render the safe failure message.',
 )
 const failedView = source.slice(
-  source.indexOf("{job.state === 'failed' ? <>"),
-  source.indexOf('{connectionMessage ?', source.indexOf("{job.state === 'failed' ? <>")),
+  source.indexOf("{job.state === 'failed' && !running ? <>"),
+  source.indexOf('{connectionMessage ?', source.indexOf("{job.state === 'failed' && !running ? <>")),
 )
 check(
   failedView.includes('job.failureReason')

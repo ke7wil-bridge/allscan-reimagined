@@ -29,7 +29,7 @@ SOCKET_TMPFILES = Path("/etc/tmpfiles.d/allscan-reimagined-container-provisionin
 
 # Bump only with a qualified migration for changes to the updater's host
 # infrastructure contract (worker sandbox, recovery service, tmpfiles).
-HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1
+HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2
 HOST_FILES = (
     "asr-provisioning-backend.py", "asr-container-host-broker.py",
     "asr-container-updater.py", "asr-updater.py",
@@ -386,7 +386,7 @@ def normalize_managed_m17_bind_address(profile) -> None:
 
 def standard_dmr_activity_unit(profile) -> str:
     return f"""[Unit]
-Description=Publish sanitized Standard DMR activity for ASR container
+Description=Publish sanitized Standard digital bridge activity for ASR container
 After=local-fs.target
 RequiresMountsFor={profile.asr_config} /var/log/mmdvm
 ConditionPathExists={profile.asr_config}/config.json
@@ -448,7 +448,8 @@ WantedBy=multi-user.target
 """
 
 
-def install(profile, *, preserve_bridge_runtime: bool = False) -> None:
+def install(profile, *, preserve_bridge_runtime: bool = False,
+            m17_catalog_file: Path | None = None, m17_catalog_sha256: str | None = None) -> None:
     if os.geteuid() != 0:
         raise RuntimeError("container host backend installation requires root")
     normalize_mqtt_secrets(profile)
@@ -529,7 +530,13 @@ def install(profile, *, preserve_bridge_runtime: bool = False) -> None:
         if not source.is_file() or source.is_symlink():
             raise RuntimeError(f"required host backend file is missing: {name}")
         atomic_bytes(DEST / name, source.read_bytes(), 0o755)
-    subprocess.run([str(DEST / "asr-m17-hosts-update.py")], check=True)
+    m17_command = [str(DEST / "asr-m17-hosts-update.py")]
+    if (m17_catalog_file is None) != (m17_catalog_sha256 is None):
+        raise RuntimeError("offline M17 catalog path and SHA-256 are required together")
+    if m17_catalog_file is not None:
+        m17_command.extend(("--offline-catalog", str(m17_catalog_file),
+                            "--offline-sha256", m17_catalog_sha256))
+    subprocess.run(m17_command, check=True)
     for name in CONTROL_FILES:
         source = HERE / name
         target = Path("/usr/local/sbin") / f"allscan-reimagined-{name.removeprefix('asr-').removesuffix('.py')}"
@@ -898,6 +905,10 @@ def main() -> int:
     parser.add_argument("--client-user", default="www-data")
     parser.add_argument("--preserve-bridge-runtime", action="store_true",
                         help="install host updater without restarting bridge services")
+    parser.add_argument("--m17-catalog-file", type=Path,
+                        help="absolute root-private official M17 catalog for an isolated install")
+    parser.add_argument("--m17-catalog-sha256",
+                        help="exact SHA-256 of --m17-catalog-file")
     parser.add_argument("--host-proc", type=Path, default=Path("/proc"))
     parser.add_argument("--runtime-host-root", type=Path,
                         default=Path("/opt/allscan-reimagined-bridges"))
@@ -909,7 +920,9 @@ def main() -> int:
                                      host_proc=args.host_proc,
                                      runtime_host_root=args.runtime_host_root)
         if args.command == "install":
-            install(profile, preserve_bridge_runtime=args.preserve_bridge_runtime)
+            install(profile, preserve_bridge_runtime=args.preserve_bridge_runtime,
+                    m17_catalog_file=args.m17_catalog_file,
+                    m17_catalog_sha256=args.m17_catalog_sha256)
         print(profile_json(profile), end="")
         return 0
     except (KeyError, OSError, RuntimeError, subprocess.SubprocessError) as exc:

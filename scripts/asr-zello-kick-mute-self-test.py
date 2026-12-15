@@ -153,4 +153,199 @@ with tempfile.TemporaryDirectory() as tmp:
     upgraded_exact = patch.patch_text(previous)
     check(upgraded_exact.count("def _ke7wil_zello_is_exact_banned(user):") == 1, "exact-ban upgrade failed")
     check(patch.patch_text(upgraded_exact) == upgraded_exact, "exact-ban upgrade not idempotent")
+# Simulate the actual managed read-only mount: open(O_RDWR|O_CREAT) fails,
+# but the atomically published snapshot remains readable. Never mutate it.
+from unittest.mock import patch as mock_patch
+import errno
+with tempfile.TemporaryDirectory() as tmp:
+    kicks = Path(tmp) / "asr-zello-kicks.json"
+    os.environ["ZELLO_SESSION_KICKS"] = str(kicks)
+    namespace = {}
+    exec(compile(fresh, "patched-zello-bridge", "exec"), namespace)
+    now = int(time.time())
+    def publish(created):
+        pending = kicks.with_suffix(".pending")
+        pending.write_text(json.dumps({"schema": 1, "sessions": {"JOSH_QA": {"createdAt": created}}}))
+        os.replace(pending, kicks)
+    publish(now)
+    original = kicks.read_bytes()
+    with mock_patch("os.open", side_effect=OSError(errno.EROFS, "read-only policy")):
+        assert namespace["on_start"]("Josh_QA") == "suppressed"
+        assert namespace["on_audio"](SimpleNamespace(_talk_user="Josh_QA")) == "suppressed"
+        namespace["_ke7wil_zello_clear_kick"]("Josh_QA")
+        assert namespace["on_start"]("Josh_QA") == "suppressed"
+        assert namespace["on_start"]("Josh_QA2") is None
+        assert kicks.read_bytes() == original
+        publish(now - 61)
+        expired = kicks.read_bytes()
+        assert namespace["on_start"]("Josh_QA") is None
+        namespace["_ke7wil_zello_clear_kick"]("Josh_QA")
+        assert kicks.read_bytes() == expired
+        publish(now)
+        assert namespace["on_start"]("Josh_QA") == "suppressed"
+    previous = fresh.replace(patch.READONLY_LOCK_NEW, patch.READONLY_LOCK_OLD, 1)
+    assert patch.patch_text(previous) == fresh
+# Accepted activity must be based on actual decoded PCM, never an attempted
+# stream start/stop. Exercise the production patch's event-site anchors and
+# the actual injected helper with an independent recorder and clock.
+import asyncio
+activity_source = fresh + "\ndef _ke7wil_write_zello_talker(active, user=None, duration=None):\n    events.append((active, user, duration))\n"
+activity_source += """
+class ZelloController:
+    def __init__(self):
+        self._talk_user = "JOSH_QA"
+        self._talk_start = None
+        self._zello_ptt = SimpleNamespace(clear=lambda: setattr(self, "ptt_cleared", True))
+        self._stream_out = self
+        self._shutdown = False
+        self._asr_rx_stream_id = 73
+        self._asr_blocked_stream_id = None
+        self._logger = SimpleNamespace(info=lambda message: None)
+        self.ptt_cleared = False
+        self.clear_count = 0
+    async def clear(self):
+        self.clear_count += 1
+    async def write(self, pcm):
+        pass
+    def _reset_connection_state(self):
+        self._talk_start = None
+    def start(self, user):
+        _ke7wil_write_zello_talker(True, user)
+        self._talk_user = user
+        self._talk_start = 1
+    def stop(self, user, dur):
+        _ke7wil_write_zello_talker(False, user, dur)
+        self._talk_start = None
+    async def receive(self, pcm, blocked):
+                                        while True:
+                                            if not blocked:
+                                                break
+                                            self._zello_ptt.clear()
+                                            await self._stream_out.clear()
+                                            continue
+    async def admitted(self, pcm):
+                                        await self._stream_out.write(pcm)
+"""
+# Make the blocked path terminate after one iteration, just as the actual
+# receive loop advances to the next websocket message.
+activity_source = activity_source.replace("while True:", "for _ in range(1):")
+patched_activity = patch.patch_text(activity_source)
+assert patch.patch_text(patched_activity) == patched_activity
+assert "_ke7wil_write_zello_talker(True, user)" not in patched_activity
+assert "_ke7wil_write_zello_talker(False, user, dur)" not in patched_activity
+events = []
+ns = {"events": events, "SimpleNamespace": SimpleNamespace, "asyncio": asyncio}
+exec(compile(patched_activity, "accepted-activity-fixture", "exec"), ns)
+clock = [100.0]
+ns["time"] = SimpleNamespace(monotonic=lambda: clock[0])
+controller = ns["ZelloController"]()
+
+async def check_activity():
+    # Kick/Ban blocks both entire streams and repeated attempts; no history.
+    for _ in range(2):
+        controller.start("JOSH_QA")
+        await controller.receive(b"blocked", True)
+        controller.stop("JOSH_QA", 1)
+    assert not events
+    controller.start("JOSH_QA")
+    await controller.admitted(b"")
+    assert not events
+    await controller.admitted(b"actual PCM")
+    clock[0] += 2
+    await controller.admitted(b"more PCM")
+    assert events == [(True, "JOSH_QA", None)]
+    # Applying a rule mid-stream closes only the accepted segment.
+    await controller.receive(b"blocked", True)
+    assert events[-1] == (False, "JOSH_QA", 2.0)
+    await controller.receive(b"blocked", True)
+    controller.stop("JOSH_QA", 20)
+    assert len(events) == 2
+    # Expiry/unban can admit fresh media, then reset closes exactly once.
+    controller.start("JOSH_QA")
+    await controller.admitted(b"recovered PCM")
+    clock[0] += 3
+    controller._reset_connection_state()
+    controller._reset_connection_state()
+    controller.stop("JOSH_QA", 99)
+    assert events[2:] == [(True, "JOSH_QA", None), (False, "JOSH_QA", 3.0)]
+    # An orphan frame must not manufacture a named talker.
+    await controller.admitted(b"orphan")
+    assert len(events) == 4
+
+    # A policy written during a keyed stream must end the local bridge leg
+    # without waiting for another Zello audio packet.
+    controller._talk_user = "JOSH_QA"
+    controller._talk_start = 1
+    controller._asr_accepted_activity = ("JOSH_QA", clock[0])
+    clear_before = controller.clear_count
+    controller.ptt_cleared = False
+    ns["_ke7wil_zello_is_banned"] = lambda user: user == "JOSH_QA"
+    watcher = asyncio.create_task(ns["_ke7wil_zello_moderation_watchdog"](controller))
+    await asyncio.sleep(0.08)
+    controller._shutdown = True
+    await watcher
+    assert controller.ptt_cleared and controller.clear_count == clear_before + 1
+    assert controller._talk_user is None and controller._talk_start is None
+    assert controller._asr_blocked_stream_id == 73
+    assert events[-1][0] is False
+
+asyncio.run(check_activity())
+
+# The production layout is guarded structurally: stream-start policy precedes
+# talker/PTT state, and binary rejection precedes Opus decode and buffering.
+layout = '''class ZelloController:
+    def __init__(self):
+        self._talk_user = None
+        self._talk_start = None
+
+        self._usrp_tx_start = None
+    def _reset_connection_state(self):
+        self._talk_user = None
+        self._talk_start = None
+        self._usrp_tx_start = None
+    async def run(self):
+        self._tasks = [
+                asyncio.create_task(self.run_rx()),
+                asyncio.create_task(self.monitor()),
+                asyncio.create_task(self.run_tx())
+            ]
+    async def receive(self, msg, data, decoder):
+        while True:
+            if data['command'] == 'on_stream_start':
+                                            user = data.get('from') or data.get('user') or data.get(
+                                                'username') or data.get('display_name')
+                                            if user:
+                                                self._talk_user = str(user)
+                                            self._talk_user = user
+                                            if _ke7wil_zello_is_banned(user) or _ke7wil_zello_is_kicked(user) or _ke7wil_zello_is_exact_banned(user):
+                                                self._zello_ptt.clear()
+                                                await self._stream_out.clear()
+                                                self._logger.info(f'Suppressed:{user or "Unknown"}')
+                                            else:
+                                                self._zello_ptt.set()
+                                        elif data['command'] == 'on_stream_stop':
+                                            _ke7wil_write_zello_stream_debug(data)  # on_stream_stop
+            else:
+                                        if _ke7wil_zello_is_banned(self._talk_user) or _ke7wil_zello_is_kicked(self._talk_user) or _ke7wil_zello_is_exact_banned(self._talk_user):
+                                            _ke7wil_finish_zello_pcm(self)
+                                            self._zello_ptt.clear()
+                                            await self._stream_out.clear()
+                                            continue
+                                        self._zello_ptt.set()
+                                        data = msg.data[9:]
+                                        pcm = decoder.decode(bytearray(data))
+                                        await self._stream_out.write(pcm)
+'''
+guarded = patch.patch_predecode_moderation(layout)
+check(guarded.index("if _ke7wil_zello_blocked(user)") < guarded.index("self._talk_user = str(user)"),
+      "blocked stream keyed before the policy gate")
+check(guarded.index("stream_id == self._asr_blocked_stream_id") < guarded.index("decoder.decode"),
+      "blocked binary stream reached the decoder")
+check("asyncio.create_task(_ke7wil_zello_moderation_watchdog(self))" in guarded,
+      "active-stream moderation watchdog missing")
+check("await _ke7wil_reject_zello_stream(self, self._talk_user, stream_id)" in guarded,
+      "mid-stream block does not terminate the bridge leg")
+check(patch.patch_predecode_moderation(guarded) == guarded,
+      "pre-decode moderation patch is not idempotent")
+print("Zello accepted-activity moderation self-test: ok")
 print("Zello Kick one-minute mute self-test: ok")

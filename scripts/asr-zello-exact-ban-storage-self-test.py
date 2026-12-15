@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory() as temp:
     policy.write_zello_exact_bans(rules)
     assert "TAURUS 79" not in policy.read_zello_exact_bans()
     assert radio_before == (Path(policy.BLACKLIST).read_bytes(), Path(policy.TIMED_BANS).read_bytes())
-    for target in ("TAURUS", "N0*", "", "A\nB", "A;B", "A" * 49):
+    assert "TAURUS" in policy.change_zello_exact_ban({}, "ban", "TAURUS", "15m", 1000)
+    for target in ("N0ABC", "N0*", "", "A\nB", "A;B", "A" * 49):
         try:
             policy.change_zello_exact_ban(rules, "ban", target)
         except ValueError:
