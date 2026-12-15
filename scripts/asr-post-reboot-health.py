@@ -4,6 +4,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
+import smtplib
+import sys
+from email.message import EmailMessage
 import re
 import subprocess
 import tempfile
@@ -12,7 +16,7 @@ from pathlib import Path
 
 CORE = ('asterisk.service', 'apache2.service')
 TIMERS = ('allscan-reimagined-node-diagnostics.timer', 'allscan-reimagined-release-check.timer')
-BRIDGE_MODES = {'m17', 'p25', 'nxdn', 'ysf', 'dmr', 'beacon'}
+BRIDGE_MODES = {'m17', 'p25', 'nxdn', 'ysf', 'dmr', 'beacon', 'zello'}
 
 
 def inspect(config: dict, runner=subprocess.run) -> dict:
@@ -56,7 +60,7 @@ def inspect(config: dict, runner=subprocess.run) -> dict:
         if established is None or not node.isdigit():
             # No hub node or link list: report inventory only, never invent state.
             checks.append({'kind': 'bridge-config', 'mode': mode, 'node': node,
-                           'ok': True, 'state': 'configured-not-connectivity-verified'})
+                           'ok': bridge.get('manualDisconnect') is True, 'state': 'configured-not-connectivity-verified'})
             continue
         checks.append(bridge_link_check(mode, node, bridge.get('manualDisconnect') is True,
                                         node in established, link_error))
@@ -141,11 +145,89 @@ def bridge_link_check(mode: str, node: str, manual: bool, linked: bool, error: s
     return item
 
 
+def notification_transition(previous: dict, healthy: bool, send) -> dict:
+    """Two consecutive failed samples; one alert per incident; retry relay failures."""
+    count = min(2, int(previous.get("failures", 0)) + 1) if not healthy else 0
+    alerted = previous.get("alerted") is True
+    if not healthy and count == 2 and not alerted:
+        if send("failure"):
+            alerted = True
+    elif healthy and alerted:
+        if send("recovery"):
+            alerted = False
+    return {"failures": count, "alerted": alerted}
+
+
+def notify_health(result, recipient_path, state_path, smtp_factory=smtplib.SMTP, expected_uid=0):
+    """Use only a root-approved local recipient and private persistent state."""
+    def secure_read(path, limit):
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                    info.st_uid != expected_uid or stat.S_IMODE(info.st_mode) != 0o600):
+                raise ValueError("unsafe notification input")
+            raw = handle.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("oversized notification input")
+            return raw
+    try:
+        address = secure_read(recipient_path, 320).decode("ascii").strip()
+    except FileNotFoundError:
+        return "disabled"
+    if not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}", address):
+        raise ValueError("invalid recipient")
+    parent = state_path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != expected_uid
+            or stat.S_IMODE(parent.st_mode) != 0o700):
+        raise ValueError("unsafe notification state directory")
+    try:
+        previous = json.loads(secure_read(state_path, 1024))
+        if (not isinstance(previous, dict) or type(previous.get("failures")) is not int
+                or not 0 <= previous["failures"] <= 2 or type(previous.get("alerted")) is not bool):
+            raise ValueError("invalid notification state")
+    except FileNotFoundError:
+        previous = {}
+    def send(event):
+        message = EmailMessage()
+        message["From"] = "ASR System Health <asr-health@localhost>"
+        message["To"] = address
+        message["Subject"] = "ASR system health " + event
+        message.set_content("System health " + event + ". Review the local ASR System Health dashboard and service journal.")
+        try:
+            with smtp_factory("127.0.0.1", 25, timeout=3) as relay:
+                return not relay.send_message(message)
+        except Exception as exc:
+            print("ASR health notification relay unavailable: " + type(exc).__name__, file=sys.stderr)
+            return False
+    state = notification_transition(previous, result.get("ok") is True, send)
+    # StateDirectory is root-owned and private. Atomic replacement is mode 0600.
+    fd, tmp = tempfile.mkstemp(prefix=".health-alert.", dir=state_path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, state_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return "processed"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', type=Path, default=Path('/etc/allscan-reimagined/config.json'))
     parser.add_argument('--write', type=Path, help='also publish the JSON result to this path')
+    parser.add_argument('--notify', action='store_true', help='opt-in local health transition email')
     args = parser.parse_args()
+    def maybe_notify(result):
+        if args.notify:
+            try:
+                notify_health(result, Path('/etc/allscan-reimagined/health-alert-recipient'),
+                              Path('/var/lib/allscan-reimagined-health/notification.json'))
+            except (OSError, ValueError, TypeError) as exc:
+                print('ASR health notification unavailable: ' + type(exc).__name__, file=sys.stderr)
+
     try:
         config = json.loads(args.config.read_text())
         if not isinstance(config, dict):
@@ -158,6 +240,7 @@ def main() -> int:
                 write_report(failure, args.write)
             except OSError:
                 pass
+        maybe_notify(failure)
         print(json.dumps(failure, sort_keys=True))
         return 1
     result = inspect(config)
@@ -169,6 +252,7 @@ def main() -> int:
         except OSError:
             print(json.dumps({'ok': False, 'error': 'could not write health report'}))
             return 1
+    maybe_notify(result)
     print(json.dumps(result, sort_keys=True))
     return 0 if result['ok'] else 1
 

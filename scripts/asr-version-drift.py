@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -70,7 +71,40 @@ def release_version(master: Path):
     return version if isinstance(version, str) and VERSION_RE.fullmatch(version) else None
 
 
-def audit(master: Path, web: Path, runner=None) -> dict:
+def config_baseline_checks(config: Path, baseline: Path, expected_uid=0) -> list:
+    """Compare a reviewed root-owned baseline; never enroll or rewrite automatically."""
+    def row(ok, detail, action=""):
+        return {"name": "managed-config", "ok": ok, "detail": detail, "action": action}
+    try:
+        with os.fdopen(os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            meta = os.fstat(handle.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+                raise ValueError("unsafe configuration")
+            raw = handle.read(4 * 1024 * 1024 + 1)
+        if len(raw) > 4 * 1024 * 1024 or not isinstance(json.loads(raw), dict):
+            raise ValueError("invalid configuration")
+    except (OSError, ValueError):
+        return [row(False, "configuration missing, unsafe or invalid", "Review configuration and use supported backup recovery.")]
+    try:
+        with os.fdopen(os.open(baseline, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            meta = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or
+                    meta.st_uid != expected_uid or stat.S_IMODE(meta.st_mode) != 0o600):
+                raise ValueError("unsafe baseline")
+            expected = handle.read(128).decode("ascii").strip()
+        if not re.fullmatch(r"[a-f0-9]{64}", expected):
+            raise ValueError("invalid baseline")
+    except FileNotFoundError:
+        return [row(False, "reviewed configuration baseline not enrolled",
+                    "Administrator: review configuration and enroll its SHA-256; no automatic enrollment.")]
+    except (OSError, ValueError):
+        return [row(False, "configuration baseline unavailable or invalid", "Review private baseline metadata.")]
+    ok = hashlib.sha256(raw).hexdigest() == expected
+    return [row(ok, "reviewed configuration matches" if ok else "configuration differs from reviewed baseline",
+                "" if ok else "Review intentional changes; use confirmed backup recovery if required. No automatic overwrite.")]
+
+
+def audit(master: Path, web: Path, runner=None, config=None, baseline=None) -> dict:
     checks = []
     def add(name: str, ok: bool, detail: str, action: str) -> None:
         checks.append({"name": name, "ok": ok, "detail": detail, "action": action if not ok else ""})
@@ -90,6 +124,17 @@ def audit(master: Path, web: Path, runner=None) -> dict:
         add(label, version is not None and actual == version,
             "version matches" if version is not None and actual == version else "missing or mismatched version",
             "Review deployment version and installation logs before any repair.")
+
+    # Native API is installed byte-for-byte by reapply. Isolated ASRPlus
+    # projections are separate paths with their own reviewed SHA guards.
+    try:
+        native_match = hashlib.sha256((master / "server/asr-api.php").read_bytes()).digest() == hashlib.sha256((web / "asr-api.php").read_bytes()).digest()
+    except OSError:
+        native_match = False
+    add("native-api-content", native_match, "native API matches release" if native_match else "native API differs from release",
+        "Review native API and isolated projection preflight before using supported reapply.")
+    if config is not None and baseline is not None:
+        checks.extend(config_baseline_checks(config, baseline))
 
     try:
         html = (web / "index.html").read_text(encoding="utf-8")
@@ -127,9 +172,11 @@ def main() -> int:
     parser.add_argument("--master", type=Path, default=Path("/opt/allscan-reimagined/current"))
     parser.add_argument("--web", type=Path, default=Path("/var/www/html/asr"))
     parser.add_argument("--write", type=Path, help="also publish the JSON result to this path")
+    parser.add_argument("--config", type=Path, default=Path("/etc/allscan-reimagined/config.json"))
+    parser.add_argument("--baseline", type=Path, default=Path("/etc/allscan-reimagined/health-config.sha256"))
     parser.add_argument("--no-timers", action="store_true", help="skip systemd timer checks")
     args = parser.parse_args()
-    result = audit(args.master, args.web, None if args.no_timers else subprocess.run)
+    result = audit(args.master, args.web, None if args.no_timers else subprocess.run, args.config, args.baseline)
     if args.write:
         try:
             write_report(result, args.write)

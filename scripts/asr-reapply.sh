@@ -1606,7 +1606,9 @@ Description=AllScan Reimagined post-reboot health check (read-only)
 After=network-online.target asterisk.service
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json
+StateDirectory=allscan-reimagined-health
+StateDirectoryMode=0700
+ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json --notify
 SuccessExitStatus=1
 TimeoutStartSec=60
 Nice=10

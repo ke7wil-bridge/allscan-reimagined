@@ -273,6 +273,7 @@ python3 "$ROOT/scripts/asr-sticky-header-account-self-test.py" "$ROOT/asr-api.ph
 python3 "$ROOT/scripts/asr-bridge-ui-regression-self-test.py"
 python3 "$ROOT/scripts/asr-dashboard-auth-gate-self-test.py"
 python3 "$ROOT/scripts/asr-post-reboot-health-self-test.py"
+python3 "$ROOT/scripts/asr-health-integrity-completion-self-test.py"
 python3 "$ROOT/qa/disposable-node/asr-qa-gate-self-test.py"
 python3 "$ROOT/qa/issue130/qualify.py" --self-test
 bash "$ROOT/scripts/asr-integrity-large-asset-self-test.sh"
@@ -480,7 +481,7 @@ for diagnostic_script in \
   asr-alert-state.py asr-alert-state-self-test.py \
   asr-broadcastify-health.py asr-broadcastify-health-self-test.py \
   asr-echolink-module-health.py asr-echolink-module-health-self-test.py \
-  asr-post-reboot-health.py asr-post-reboot-health-self-test.py \
+  asr-post-reboot-health.py asr-post-reboot-health-self-test.py asr-health-integrity-completion-self-test.py \
   asr-version-drift.py asr-version-drift-self-test.py \
   asr-config-export.py asr-config-export-self-test.py; do
   install -m 755 "scripts/$diagnostic_script" "$STAGE/payload/scripts/$diagnostic_script"
@@ -728,6 +729,7 @@ python3 "$STAGE/payload/scripts/asr-echolink-docker-feed-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-docker-service-self-test.py"
 python3 "$STAGE/payload/scripts/asr-echolink-docker-service-install-self-test.py"
 python3 "$STAGE/payload/scripts/asr-post-reboot-health-self-test.py"
+python3 "$STAGE/payload/scripts/asr-health-integrity-completion-self-test.py"
 python3 "$STAGE/payload/scripts/asr-version-drift-self-test.py"
 python3 "$STAGE/payload/scripts/asr-config-export-self-test.py"
 python3 "$STAGE/payload/scripts/asr-systemd-timers-self-test.py"
