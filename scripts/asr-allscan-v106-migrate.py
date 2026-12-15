@@ -116,6 +116,7 @@ def self_test() -> None:
         assert migrate(native, "v1.07") == "native-v1.06-preserved"
         assert migrate(native, "v1.08") == "native-v1.06-preserved"
         assert migrate(native, "v1.09") == "native-v1.06-preserved"
+        assert migrate(native, "v1.10") == "native-v1.06-preserved"
         assert native.read_bytes() == before
         assert values(native) == {14: "1"}
 
