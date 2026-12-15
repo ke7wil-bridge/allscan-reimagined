@@ -132,3 +132,38 @@ with TemporaryDirectory() as tmp:
     baseline.chmod(0o644)
     assert 'invalid' in d.config_baseline_checks(config,baseline,os.getuid())[0]['detail']
 print('PASS same-version native API drift, reviewed config baseline, encrypted pre-repair backup, confirmed offline repair and rollback')
+
+# Saved-versus-active uses the existing strict backup layout validator.
+with TemporaryDirectory() as temp:
+    path=Path(temp)/'config.json'
+    helper=Path(__file__).with_name('asr-config-export.py')
+    config={'node':'55551','bridges':[
+      {'id':'dmr','mode':'dmr','cardType':'dmr_net','node':'1999','backendMode':'managed'},
+      {'id':'ysf','mode':'ysf','cardType':'ysf_net','node':'1999','backendMode':'managed'},
+      {'id':'display','mode':'p25','node':'1004','backendMode':'display_only'}]}
+    path.write_text(json.dumps(config))
+    def actual(cmd, **kw):
+        assert cmd==['/usr/bin/docker','exec','test-container','asterisk','-rx','rpt localnodes']
+        return subprocess.CompletedProcess(cmd,0,'Node\n----\n55551\n1999\n','')
+    assert d.saved_runtime_checks(path,helper,actual,'test-container')[0]['ok']
+    config['bridges'][0]['node']='1001'
+    path.write_text(json.dumps(config))
+    assert not d.saved_runtime_checks(path,helper,actual,'test-container')[0]['ok']
+    config['bridges'][1]['node']='1001'
+    path.write_text(json.dumps(config))
+    assert 'conflicting' in d.saved_runtime_checks(path,helper,actual,'test-container')[0]['detail']
+print('PASS saved/active node comparison, display-only exemption, shared 1999, collision and missing active node')
+
+with TemporaryDirectory() as temp:
+    def probe_runtime(cmd, **kw):
+        if cmd[-1]=='core show uptime':
+            return subprocess.CompletedProcess(cmd,0,'System uptime: 1 minute','')
+        assert cmd[0]=='/usr/bin/curl' and '--noproxy' in cmd and cmd[-1].startswith('http://127.0.0.1/')
+        return subprocess.CompletedProcess(cmd,0,'{"ok":true,"loggedIn":false}','')
+    with patch.object(h,'asterisk_container',return_value='test-container'):
+        checks=h.local_runtime_checks(probe_runtime,Path(__file__).parent,Path(temp))
+        assert len(checks)==2 and all(c['ok'] for c in checks)
+        def unavailable(cmd, **kw):
+            return subprocess.CompletedProcess(cmd,1,'','')
+        assert not any(c['ok'] for c in h.local_runtime_checks(unavailable,Path(__file__).parent,Path(temp)))
+print('PASS bounded local Asterisk CLI and anonymous API readiness probes')

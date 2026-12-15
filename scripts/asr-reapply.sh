@@ -1608,7 +1608,7 @@ After=network-online.target asterisk.service
 Type=oneshot
 StateDirectory=allscan-reimagined-health
 StateDirectoryMode=0700
-ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json --notify
+ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json --notify --runtime-probes
 SuccessExitStatus=1
 TimeoutStartSec=60
 Nice=10
@@ -1636,12 +1636,15 @@ Description=AllScan Reimagined version and configuration drift audit (read-only)
 After=local-fs.target
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/allscan-reimagined-version-drift --write /run/allscan-reimagined/version-drift.json
+ExecStart=/usr/local/sbin/allscan-reimagined-version-drift --runtime --write /run/allscan-reimagined/version-drift.json
 SuccessExitStatus=1
 TimeoutStartSec=120
 Nice=10
 IOSchedulingClass=idle
 EOF
+  if command -v docker >/dev/null 2>&1 && docker container inspect allstarlink3 >/dev/null 2>&1; then
+    sed -i "/^ExecStart=\/usr\/local\/sbin\/allscan-reimagined-version-drift /a Environment=ASR_ASTERISK_LOG_CONTAINER=allstarlink3" /etc/systemd/system/allscan-reimagined-version-drift.service
+  fi
   cat > /etc/systemd/system/allscan-reimagined-version-drift.timer <<'EOF'
 [Unit]
 Description=Run the ASR drift audit after boot and every 30 minutes

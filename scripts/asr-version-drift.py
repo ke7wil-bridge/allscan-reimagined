@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -78,7 +79,8 @@ def config_baseline_checks(config: Path, baseline: Path, expected_uid=0) -> list
     try:
         with os.fdopen(os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
             meta = os.fstat(handle.fileno())
-            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1
+                    or meta.st_uid != expected_uid or meta.st_mode & 0o002):
                 raise ValueError("unsafe configuration")
             raw = handle.read(4 * 1024 * 1024 + 1)
         if len(raw) > 4 * 1024 * 1024 or not isinstance(json.loads(raw), dict):
@@ -104,7 +106,53 @@ def config_baseline_checks(config: Path, baseline: Path, expected_uid=0) -> list
                 "" if ok else "Review intentional changes; use confirmed backup recovery if required. No automatic overwrite.")]
 
 
-def audit(master: Path, web: Path, runner=None, config=None, baseline=None) -> dict:
+def saved_runtime_checks(config: Path, helper: Path, runner=subprocess.run, container="") -> list:
+    """Compare reviewed saved node layout with actual app_rpt local nodes.
+    Reuse the backup engine's strict node-layout and local-node parsers.
+    Never load or restart any component.
+    """
+    def row(ok, detail, action=""):
+        return {"name": "saved-runtime-nodes", "ok": ok, "detail": detail, "action": action}
+    try:
+        spec = importlib.util.spec_from_file_location("asr_drift_config_layout", helper)
+        if spec is None or spec.loader is None:
+            raise ValueError("layout helper unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with os.fdopen(os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o002:
+                raise ValueError("unsafe config")
+            data = handle.read(4 * 1024 * 1024 + 1)
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("oversized config")
+        saved = json.loads(data)
+        if not isinstance(saved, dict):
+            raise ValueError("invalid config")
+        primary, _, issues = module.node_layout(saved)
+        if issues:
+            return [row(False, "invalid or conflicting saved node assignments",
+                        "Review node assignments in Settings; shared Net Bridge 1999 is allowed.")]
+        expected = {primary}
+        for bridge in saved.get("bridges", []):
+            if bridge.get("backendMode") == "managed":
+                expected.add(module.node_number(bridge["node"]))
+        if container and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", container):
+            raise ValueError("invalid container name")
+        command = (["/usr/bin/docker", "exec", container] if container else []) + ["asterisk", "-rx", "rpt localnodes"]
+        result = runner(command, capture_output=True, text=True, timeout=8, check=False)
+        if result.returncode:
+            raise ValueError("local nodes unavailable")
+        actual = module.parse_local_nodes(result.stdout)
+        missing = expected - actual
+        return [row(not missing, "saved managed nodes match active local nodes" if not missing else
+                    f"{len(missing)} saved managed node(s) not loaded",
+                    "" if not missing else "Review bridge ownership and active runtime; do not restart automatically.")]
+    except (OSError, ValueError, TypeError, KeyError, ImportError, AttributeError, subprocess.TimeoutExpired):
+        return [row(False, "saved/active node evidence unavailable", "Review Asterisk and release helper availability.")]
+
+
+def audit(master: Path, web: Path, runner=None, config=None, baseline=None, runtime=False, container="") -> dict:
     checks = []
     def add(name: str, ok: bool, detail: str, action: str) -> None:
         checks.append({"name": name, "ok": ok, "detail": detail, "action": action if not ok else ""})
@@ -158,6 +206,9 @@ def audit(master: Path, web: Path, runner=None, config=None, baseline=None) -> d
             ok = False
         add("asset-content", ok, rel if ok else f"missing or mismatched: {rel}",
             "Compare release assets and installed files; back up before any repair.")
+    if runtime and config is not None:
+        checks.extend(saved_runtime_checks(config, master / "scripts/asr-config-export.py",
+                                          runner or subprocess.run, container))
     if runner is not None:
         checks.extend(timer_checks(runner))
     return {"schema": 1, "checkedUtc": datetime.now(timezone.utc).isoformat(),
@@ -175,8 +226,10 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=Path("/etc/allscan-reimagined/config.json"))
     parser.add_argument("--baseline", type=Path, default=Path("/etc/allscan-reimagined/health-config.sha256"))
     parser.add_argument("--no-timers", action="store_true", help="skip systemd timer checks")
+    parser.add_argument("--runtime", action="store_true", help="also compare configured and loaded node assignments")
     args = parser.parse_args()
-    result = audit(args.master, args.web, None if args.no_timers else subprocess.run, args.config, args.baseline)
+    result = audit(args.master, args.web, None if args.no_timers else subprocess.run, args.config, args.baseline, args.runtime,
+                   os.getenv("ASR_ASTERISK_LOG_CONTAINER", "").strip())
     if args.write:
         try:
             write_report(result, args.write)

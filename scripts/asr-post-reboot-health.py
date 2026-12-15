@@ -2,6 +2,7 @@
 """Read-only post-boot ASR dependency check; never restarts services (#131)."""
 from __future__ import annotations
 import argparse
+import importlib.util
 import json
 import os
 import stat
@@ -19,10 +20,12 @@ TIMERS = ('allscan-reimagined-node-diagnostics.timer', 'allscan-reimagined-relea
 BRIDGE_MODES = {'m17', 'p25', 'nxdn', 'ysf', 'dmr', 'beacon', 'zello'}
 
 
-def inspect(config: dict, runner=subprocess.run) -> dict:
+def inspect(config: dict, runner=subprocess.run, runtime_probes=False, helper_dir=None) -> dict:
     checks = []
     container = asterisk_container()
     core = tuple(u for u in CORE if not (container and u == 'asterisk.service'))
+    if runtime_probes:
+        core += ('allscan-reimagined-astapi.service',)
     units = [(unit, 'service') for unit in core] + [(unit, 'timer') for unit in TIMERS]
     for unit, kind in units:
         try:
@@ -64,8 +67,69 @@ def inspect(config: dict, runner=subprocess.run) -> dict:
             continue
         checks.append(bridge_link_check(mode, node, bridge.get('manualDisconnect') is True,
                                         node in established, link_error))
+    if runtime_probes:
+        checks.extend(local_runtime_checks(runner, helper_dir))
     warnings = [item for item in checks if item.get('warning')]
     return {'ok': all(item['ok'] for item in checks), 'checks': checks, 'warnings': warnings}
+
+
+def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk")) -> list:
+    """Bounded local probes, not proof of remote registration or streaming."""
+    results = []
+    def add(kind, ok, state, warning=False):
+        item = {"kind": kind, "ok": ok, "state": state}
+        if warning:
+            item["warning"] = True
+        results.append(item)
+    try:
+        response = runner(asterisk_cmd("core show uptime"), capture_output=True, text=True, timeout=5, check=False)
+        ready = response.returncode == 0 and "System uptime:" in response.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        ready = False
+    add("asterisk-cli", ready, "responsive" if ready else "unavailable")
+    # A local anonymous auth-status request checks PHP/API availability without
+    # using credentials, following redirects, or weakening session requirements.
+    try:
+        response = runner(["/usr/bin/curl", "--noproxy", "*", "--max-time", "4", "--fail", "--silent",
+                           "http://127.0.0.1/asr/asr-api.php?action=auth-status"],
+                          capture_output=True, text=True, timeout=5, check=False)
+        payload = json.loads(response.stdout) if response.returncode == 0 else {}
+        ready = isinstance(payload, dict) and payload.get("ok") is True and type(payload.get("loggedIn")) is bool
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        ready = False
+    add("dashboard-api", ready, "responsive" if ready else "local-api-unverified")
+    if asterisk_container():
+        # Host filesystem is not the Asterisk container's config. Do not
+        # guess which host files represent its configured streaming services.
+        return results
+    def helper(name):
+        spec = importlib.util.spec_from_file_location(name, helper_dir / (name + ".py"))
+        if spec is None or spec.loader is None:
+            raise ValueError("helper unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    el_path = asterisk_config / "echolink.conf"
+    # The existing EchoLink module probe explicitly does not prove registration.
+    if el_path.is_file():
+        try:
+            el = helper("asr-echolink-module-health").check(asterisk_config / "modules.conf",
+                     Path("/usr/lib/asterisk/modules/chan_echolink.so"))
+            if el["configState"] != "disabled":
+                add("echolink-module", el["operational"],
+                    "module-running-registration-unverified" if el["operational"] else "module-unavailable",
+                    el["operational"])
+        except (OSError, ValueError, ImportError, AttributeError, KeyError):
+            add("echolink-module", False, "probe-unavailable")
+    try:
+        bc = helper("asr-broadcastify-health").snapshot(asterisk_config / "broadcastify", Path("/var/lib/asterisk"))
+        for stream in bc["streams"]:
+            add("broadcastify-local", stream["healthy"],
+                "local-stream-ready-remote-ingest-unverified" if stream["healthy"] else "local-stream-unavailable",
+                stream["healthy"])
+    except (OSError, ValueError, ImportError, AttributeError, KeyError):
+        add("broadcastify-local", False, "probe-unavailable")
+    return results
 
 
 def asterisk_container() -> str:
@@ -219,6 +283,8 @@ def main() -> int:
     parser.add_argument('--config', type=Path, default=Path('/etc/allscan-reimagined/config.json'))
     parser.add_argument('--write', type=Path, help='also publish the JSON result to this path')
     parser.add_argument('--notify', action='store_true', help='opt-in local health transition email')
+    parser.add_argument('--runtime-probes', action='store_true', help='check native local API and protocol readiness')
+    parser.add_argument('--helper-dir', type=Path, default=Path('/opt/allscan-reimagined/current/scripts'))
     args = parser.parse_args()
     def maybe_notify(result):
         if args.notify:
@@ -243,7 +309,7 @@ def main() -> int:
         maybe_notify(failure)
         print(json.dumps(failure, sort_keys=True))
         return 1
-    result = inspect(config)
+    result = inspect(config, runtime_probes=args.runtime_probes, helper_dir=args.helper_dir)
     result['schema'] = 1
     result['checkedEpoch'] = int(time.time())
     if args.write:

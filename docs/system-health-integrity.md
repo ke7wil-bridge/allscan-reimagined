@@ -27,7 +27,10 @@ config.json and compares the bytes with the operator-reviewed SHA-256 in
 one 64-character lowercase digest). Missing baseline is explicitly reported
 as unqualified; it is never enrolled automatically. Review intentional
 administrator and runtime-intent changes before updating the baseline. No
-configuration contents or baseline digest are exposed in the report.
+configuration contents or baseline digest are exposed in the report. The
+timer also compares configured managed nodes with actual app_rpt local
+nodes using the existing node-layout validator (including shared Net
+Bridge 1999), without demanding local nodes for display-only cards.
 
 ## Confirmed repair and rollback
 
@@ -45,6 +48,11 @@ do not treat an offline prepared-tree result as a live installation pass.
 The new focused regression covers Zello link omission, bounded link
 retry, notification lifecycle via a fake SMTP relay, exact native API
 content, reviewed config drift and confirmed offline backup/repair/rollback.
-Installed service failure/recovery, actual SMTP receipt, saved-versus-active
-runtime reconciliation, live repair and coordinated isolated projection
-interruption/route acceptance require separate authorized qualification.
+On the isolated Dev3 environment, a transient systemd test service recovered
+from a real forced failure; an independent control service remained
+unchanged. Real loopback SMTP received one failure and one recovery
+message in a private network namespace. The saved/active comparison
+identified an actual mismatch in the existing isolated Docker fixture;
+its config was not changed. Installed native recovery, external mail
+receipt, live configuration repair, remote protocol checks, and coordinated
+isolated projection interruption/route acceptance remain separate gates.
