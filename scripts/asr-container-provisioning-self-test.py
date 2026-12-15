@@ -266,6 +266,100 @@ def test_active_profile(backend) -> None:
         rejected(backend.validate_active_profile, profile, missing)
 
 
+def test_read_profile_snapshot(backend, adapter) -> None:
+    """CI budget: two Docker inventory commands, one fresh module probe per read."""
+    import copy
+    with tempfile.TemporaryDirectory(prefix="asr-read-profile-") as temporary:
+        root = Path(temporary)
+        ast, asr, proc, runtime = root / "asterisk", root / "asr", root / "proc", root / "runtime"
+        ast.mkdir(); asr.mkdir(); runtime.mkdir(); (proc / "self").mkdir(parents=True)
+        (ast / "rpt.conf").write_text("[nodes]")
+        (ast / "modules.conf").write_text("[modules]")
+        (asr / "config.json").write_text('{"node":"641890","bridges":[]}')
+        (proc / "self/status").write_text("ok")
+        profile = backend.ContainerProfile.parse(profile_value(
+            ast, asr, proc, runtime, webContainer="web", asteriskContainer="asterisk"))
+        def row(name, ident, dest=None, source=None):
+            return {"Name": "/" + name, "Id": ident * 64, "State": {"Running": True},
+                    "Mounts": [{"Destination": dest, "Source": str(source), "RW": True, "Type": "bind"}] if dest else []}
+        baseline = [row("web", "a", "/etc/allscan-reimagined", asr),
+                    row("asterisk", "b", "/etc/asterisk", ast), row("other", "c")]
+        # Extra running containers must not increase the subprocess count.
+        baseline += [row("other" + str(i), format(i + 16, "02x") * 32)
+                     for i in range(20)]
+        for item in baseline[3:]:
+            item["Id"] = item["Id"][:64]
+        inventory = "".join(item["Id"] + " " + item["Name"][1:] + "\n" for item in baseline)
+        calls = []
+        def check(rows=None, listing=inventory, inspect_rc=0, probe_rc=0, ps_rc=0):
+            def runner(argv, **kwargs):
+                calls.append(argv)
+                if argv[1] == "ps":
+                    return subprocess.CompletedProcess(argv, ps_rc, listing, "")
+                if argv[1] == "inspect":
+                    assert argv[2:4] == ["--type", "container"]
+                    return subprocess.CompletedProcess(argv, inspect_rc, json.dumps(rows if rows is not None else baseline), "")
+                assert argv[1:3] == ["exec", "b" * 64]
+                return subprocess.CompletedProcess(argv, probe_rc, "", "")
+            return runner
+        assert backend.validate_read_profile(profile, check()) == "b" * 64
+        assert [c[1] for c in calls] == ["ps", "inspect", "exec"]
+        assert len(calls[1][4:]) == len(baseline)
+        calls.clear()
+        assert backend.validate_read_profile(profile, check(list(reversed(baseline)))) == "b" * 64
+        assert len(calls) == 3  # No cross-request cache.
+        for change in (
+            lambda rows: rows.pop(),
+            lambda rows: rows.append(copy.deepcopy(rows[0])),
+            lambda rows: rows[1].update(Id="d" * 64),
+            lambda rows: rows[1].update(Name="/replacement"),
+            lambda rows: rows[0]["State"].update(Running=False),
+            lambda rows: rows[0]["Mounts"][0].update(Source=str(ast)),
+            lambda rows: rows[1]["Mounts"].clear(),
+            lambda rows: rows[1]["Mounts"].append(copy.deepcopy(rows[1]["Mounts"][0])),
+            lambda rows: rows[2]["Mounts"].append(copy.deepcopy(rows[0]["Mounts"][0])),
+            lambda rows: rows[2].update(Mounts=None),
+        ):
+            rows = copy.deepcopy(baseline)
+            change(rows)
+            rejected(backend.validate_read_profile, profile, check(rows))
+        for runner in (check(inspect_rc=1), check(probe_rc=1), check(ps_rc=1),
+                       check(listing=""), check(listing=inventory + inventory),
+                       check(listing=inventory + "invalid\n")):
+            rejected(backend.validate_read_profile, profile, runner)
+        (ast / "modules.conf").unlink()
+        rejected(backend.validate_read_profile, profile, check())
+
+        # Verify routing, fresh authorization, and that only read-only commands
+        # use the pinned-ID fast path; mutation retains the original validator.
+        original = adapter.backend, adapter.authorize_command, adapter.subprocess.run
+        events = []
+        selected = SimpleNamespace(asterisk_container="asterisk")
+        def run(argv, **kwargs):
+            events.append(("exec", argv[2]))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        try:
+            adapter.backend = lambda: SimpleNamespace(
+                load_profile=lambda: selected,
+                validate_read_profile=lambda _: events.append("read") or "b" * 64,
+                validate_active_profile=lambda _: events.append("mutation"))
+            adapter.authorize_command = lambda *args, **kwargs: events.append("auth")
+            adapter.subprocess.run = run
+            adapter.run_host("rpt lstats 641890")
+            assert events == ["read", "auth", ("exec", "b" * 64)]
+            events.clear()
+            adapter.run_host("rpt cmd 641890 ilink 3 1999")
+            assert events == ["mutation", "auth", ("exec", "asterisk")]
+            events.clear()
+            def deny(*args, **kwargs):
+                raise RuntimeError("denied")
+            adapter.authorize_command = deny
+            rejected(adapter.run_host, "rpt stats 641890")
+            assert events == ["read"]
+        finally:
+            adapter.backend, adapter.authorize_command, adapter.subprocess.run = original
+
+
 def request(broker, value):
     return broker.read_request(io.BytesIO(json.dumps(value).encode()))
 
@@ -407,6 +501,57 @@ def test_broker(broker) -> None:
             rejected(broker.execute, setup, Path(temporary) / "profile")
         finally:
             broker.load_backend, broker.peer_uid, broker.HELPER = original_backend, original_peer, original_helper
+
+
+def test_host_broker_read_validation(broker) -> None:
+    events = []
+    class Rejected(RuntimeError):
+        pass
+    profile = SimpleNamespace(client_uid=33, asterisk_container="asterisk")
+    original = broker.load_backend, broker.peer_uid, broker.PROGRAMS, broker.subprocess.run
+    def launch(argv, **kwargs):
+        events.append("launch")
+        return subprocess.CompletedProcess(argv, 0, b"ok", b"")
+    backend = SimpleNamespace(
+        BackendError=Rejected, load_profile=lambda _: profile,
+        validate_active_profile=lambda _: events.append("mutation"),
+        validate_read_profile=lambda _: events.append("read"))
+    try:
+        broker.load_backend = lambda: backend
+        broker.peer_uid = lambda: 33
+        broker.PROGRAMS = {name: str(Path("/usr/bin/true").resolve()) for name in broker.PROGRAMS}
+        broker.subprocess.run = launch
+        reads = [
+            {"schema": 1, "program": "asterisk-read", "args": ["-rx", "rpt lstats 641890"]},
+            {"schema": 1, "program": "service-status", "args": [
+                "show", "p25gateway-qa_p25.service", "--no-pager",
+                "-p", "ActiveState", "-p", "NRestarts", "-p", "ActiveEnterTimestampMonotonic"]},
+        ]
+        for value in reads:
+            events.clear()
+            result = broker.execute(request(broker, value))
+            assert result["exitCode"] == 0
+            assert events == ["read", "launch"]
+        events.clear()
+        broker.execute(request(broker, {"schema": 1, "program": "standard-link",
+                                        "args": ["--manual-link", "disconnect", "qa_p25"]}))
+        assert events == ["mutation", "launch"]
+        events.clear()
+        invalid = dict(request(broker, reads[0]), args=["-rx", "core reload"])
+        rejected(broker.execute, invalid)
+        assert not events
+        broker.peer_uid = lambda: 34
+        rejected(broker.execute, request(broker, reads[0]))
+        assert not events
+        broker.peer_uid = lambda: 33
+        def reject_profile(_):
+            events.append("read")
+            raise Rejected("inventory incomplete")
+        backend.validate_read_profile = reject_profile
+        rejected(broker.execute, request(broker, reads[1]))
+        assert events == ["read"]
+    finally:
+        broker.load_backend, broker.peer_uid, broker.PROGRAMS, broker.subprocess.run = original
 
 
 def test_broker_response_transport() -> None:
@@ -1535,7 +1680,9 @@ def main() -> int:
     test_profile_and_mapping(backend)
     test_discovery(backend)
     test_active_profile(backend)
+    test_read_profile_snapshot(backend, asterisk)
     test_broker(broker)
+    test_host_broker_read_validation(broker)
     test_broker_response_transport()
     test_asterisk_adapter(asterisk)
     standard_link = load("asr_container_test_standard_link", "asr-container-standard-link.py")
