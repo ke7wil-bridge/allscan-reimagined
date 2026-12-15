@@ -191,14 +191,7 @@
     white-space: normal !important;
   }
 
-  .allscan-connection-table tbody tr.allscan-connection-row-local > td {
-    padding-top: 4px !important;
-    padding-bottom: 4px !important;
-    font-size: 13px !important;
-    line-height: 16px !important;
-    white-space: normal !important;
-  }
-
+  .allscan-connection-table tbody tr.allscan-connection-row-local > td,
   .allscan-connection-table tbody tr:not(.allscan-connection-row-local) > td {
     padding-top: 4px !important;
     padding-bottom: 4px !important;
@@ -283,8 +276,7 @@
   .allscan-bridge-card .allscan-bridge-detail-toggle { transform: translateX(-9px) !important; }
 
   .allscan-bridge-card .allscan-bridge-detail-toggle > b,
-  .allscan-bridge-card .allscan-bridge-detail-toggle > svg { transform: translateX(11px) !important; }
-
+  .allscan-bridge-card .allscan-bridge-detail-toggle > svg,
   .allscan-bridge-card .allscan-bridge-body .allscan-bridge-row.allscan-bridge-status-row > b:last-child {
     transform: translateX(11px) !important;
   }
@@ -764,7 +756,7 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
   }
 }
 @container asr-connection-controls (max-width: 379.98px) {
-  .allscan-connection-command-bar { gap: 2px; }
+  .allscan-connection-command-bar,
   .allscan-connection-command-entry, .allscan-connection-command-options { gap: 2px; }
   .allscan-connection-command-entry .allscan-node-input {
     width: clamp(55px, 18cqi, 67px) !important;
@@ -809,7 +801,7 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
    labels inside the shared row width without changing the desktop toolbar. */
 @media (pointer: coarse) {
   @container asr-connection-controls (max-width: 1139.98px) {
-    .allscan-connection-command-bar { gap: 3px; }
+    .allscan-connection-command-bar,
     .allscan-connection-command-entry,
     .allscan-connection-command-options { gap: 3px; }
     .allscan-connection-command-options label { gap: 3px; min-height: 25px; }
@@ -824,7 +816,7 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
   @container asr-connection-controls (max-width: 379.98px) {
     .allscan-connection-command-bar,
     .allscan-connection-command-entry,
-    .allscan-connection-command-options { gap: 2px; }
+    .allscan-connection-command-options,
     .allscan-connection-command-options label { gap: 2px; }
     .allscan-connection-command-entry > button[type="submit"] {
       min-width: 25px !important; padding-inline: 3px !important;
@@ -881,7 +873,7 @@ html[data-asr-theme] .allscan-connection-controls .allscan-connection-messages,
     padding: 3px 4px !important; font-size: 11px !important; line-height: 1.2 !important;
   }
   html[data-asr-theme] .allscan-connection-table-compact :is(th,td):last-child { border-right: 0 !important; }
-  html[data-asr-theme] .allscan-connection-table-compact tbody tr:last-child td { border-bottom: 0 !important; }
+  html[data-asr-theme] .allscan-connection-table-compact tbody tr:last-child td,
   html[data-asr-theme] .allscan-connection-table-compact tr { border-bottom: 0 !important; }
   html[data-asr-theme] .allscan-connection-table.allscan-connection-table-compact :is(th,td):nth-child(1),
   html[data-asr-theme] .allscan-connection-table.allscan-connection-table-compact :is(th,td):nth-child(3) { padding-inline: 2px !important; }

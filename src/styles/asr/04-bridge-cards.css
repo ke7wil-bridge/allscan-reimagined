@@ -69,7 +69,7 @@ html[data-asr-theme="lcars-frame"] .allscan-ban-admin-tools input,html[data-asr-
 .allscan-ban-admin-tools input { border-color:color-mix(in srgb, var(--theme-border) 80%, currentColor 20%); background:color-mix(in srgb, var(--theme-panel) 92%, black 8%); color:var(--theme-text); }
 .allscan-ban-admin-clients > span { border-color:var(--theme-border); background:var(--theme-panel); }
 html[data-asr-mode="light"] .allscan-ban-admin-tools input { background:color-mix(in srgb, var(--theme-panel) 94%, white 6%); }
-html[data-asr-theme="lcars-frame"] .allscan-ban-admin-tools input { background:#09080a !important; }
+html[data-asr-theme="lcars-frame"] .allscan-ban-admin-tools input,
 html[data-asr-theme="lcars-frame"] .allscan-ban-admin-clients > span { background:#09080a !important; }
 @media (max-width:600px) { .allscan-ban-admin-tools { grid-template-columns:1fr; } .allscan-ban-admin-tools button { width:100%; } .allscan-ban-admin-clients { grid-template-columns:1fr; } }
 @media (max-width:760px) { .allscan-bridge-head-actions { flex:0 0 auto; margin-left:auto; justify-content:flex-end; } }

@@ -246,9 +246,7 @@
 
 /* ST:ASL Connection/Bridge: the screenshot-visible gap is outside the content shells. */
 @media (min-width: 1200px) {
-  html[data-asr-theme="lcars-frame"] .allscan-connection-section > .allscan-section-title {
-    margin-bottom: 6px !important;
-  }
+  html[data-asr-theme="lcars-frame"] .allscan-connection-section > .allscan-section-title,
   html[data-asr-theme="lcars-frame"] .allscan-bridge-section > .allscan-section-title {
     margin-bottom: 6px !important;
   }
@@ -501,7 +499,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
     box-shadow: none;
     z-index: 80;
   }
-  html[data-asr-theme="lcars-frame"] .allscan-submenu-back { display: none !important; }
+  html[data-asr-theme="lcars-frame"] .allscan-submenu-back,
   html[data-asr-theme="lcars-frame"] .allscan-menu-proxy-list { display: none !important; }
   html[data-asr-theme="lcars-frame"] .allscan-menu-panel:not(.has-active-submenu) .allscan-menu-proxy-list {
     display: grid !important;
@@ -569,9 +567,7 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
 @media (min-width: 1200px) {
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button,
   html[data-asr-theme="lcars-frame"] .allscan-favs-button,
-  html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button {
-    box-shadow: none !important;
-  }
+  html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button,
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:hover,
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:focus-visible,
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button.is-active,

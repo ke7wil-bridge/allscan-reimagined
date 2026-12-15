@@ -131,6 +131,11 @@ const GLOBAL_BAN_DURATIONS = [
   { value: 'permanent', label: 'Permanent' },
 ] as const
 
+function zelloRulesWithAliases(result: Pick<GlobalBanList, 'rules' | 'zelloAliases'>): string[] {
+  const aliases = result.zelloAliases || {}
+  return [...result.rules, ...Object.keys(aliases).filter(name => result.rules.includes(aliases[name]))]
+}
+
 type GlobalBanDuration = (typeof GLOBAL_BAN_DURATIONS)[number]['value']
 
 function formatGlobalBanRemaining(expiresAt: number, now: Date) {
@@ -1916,7 +1921,7 @@ function App({ config }: { config: RuntimeConfig }) {
         const result = await fetchGlobalBans()
         setGlobalBanEnforcement(result)
         setGlobalBanRules(result.rules)
-        setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
+        setZelloSavedBanRules(zelloRulesWithAliases(result))
         setGlobalBans(result.bans)
         setGlobalBanAudit(result.audit)
       } catch { setGlobalBanEnforcement(null) /* Keep rules, but do not claim stale enforcement. */ }
@@ -2517,7 +2522,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const [result, native] = await Promise.all([fetchGlobalBans(), fetchAslBans()])
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
+      setZelloSavedBanRules(zelloRulesWithAliases(result))
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setAslBans(native.bans)
@@ -2573,7 +2578,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const result = await updateGlobalBan('ban', value, banDuration)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
+      setZelloSavedBanRules(zelloRulesWithAliases(result))
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setAslEnforcementStatus(result.asl?.status === 'applied' ? 'AllStar / EchoLink policy applied' : `AllStar / EchoLink policy pending: ${result.asl?.error || 'Adapter unavailable'}`)
@@ -2616,7 +2621,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const result = await updateGlobalBan('unban', rule)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
+      setZelloSavedBanRules(zelloRulesWithAliases(result))
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setBanStatus(result.verified ? `Removed global ban for ${rule}.` : `Global Ban removal is pending full enforcement: ${globalBanPendingReason(result, 'Retrying.')}`)
@@ -3168,7 +3173,7 @@ function App({ config }: { config: RuntimeConfig }) {
       const result = await updateGlobalBan(verb, normalized, duration, zelloName)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
-      setZelloSavedBanRules([...result.rules, ...Object.keys(result.zelloAliases || {}).filter(name => result.rules.includes(result.zelloAliases![name]))])
+      setZelloSavedBanRules(zelloRulesWithAliases(result))
       setGlobalBans(result.bans)
       setGlobalBanAudit(result.audit)
       setGlobalBanRule('')
