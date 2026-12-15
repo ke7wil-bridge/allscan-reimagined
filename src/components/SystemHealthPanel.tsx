@@ -1,62 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { asrPath } from '../lib/allscanLive'
+import { useEffect, useRef } from 'react'
+import { endpoints, reportStatus, unverified, type Check, type Report } from '../lib/systemHealth'
 import './SystemHealthPanel.css'
 
-type Check = { name?: string; unit?: string; kind?: string; mode?: string; node?: string; ok?: boolean; state?: string; detail?: string; action?: string; warning?: boolean }
-export type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string }
-const endpoints = ['post-reboot-health', 'version-drift'] as const
 const labels = ['Runtime health', 'Installation integrity']
-function unverified(check: Check) {
-  return ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled'].includes(check.state || '')
-}
-function reportStatus(report: Report | null): string {
-  if (!report?.available) return 'Unavailable'
-  if (report.stale !== false) return 'Stale'
-  if (report.checks.some(c => c.ok !== true && !unverified(c))) return 'Needs attention'
-  if (!report.checks.length || report.checks.some(unverified)) return 'Not fully verified'
-  if (report.ok !== true) return 'Needs attention'
-  if (report.checks.some(c => c.warning)) return 'Warning'
-  return 'Healthy'
-}
-export function healthAttention(reports: (Report | null)[], loading: boolean): 'red' | 'yellow' | null {
-  if (loading) return null
-  const statuses = reports.map(reportStatus)
-  return statuses.includes('Needs attention') ? 'red' : statuses.some(s => s !== 'Healthy') ? 'yellow' : null
-}
 export function HealthMenuDot({ attention }: { attention: 'red' | 'yellow' | null }) {
   if (!attention) return null
   const label = attention === 'red' ? 'System health failure' : 'System health warning'
   return <span className="asr-health-menu-dot" data-attention={attention} role="img" aria-label={label} title={label} />
-}
-export function useSystemHealth(admin: boolean, username: string) {
-  const [snapshot, setSnapshot] = useState<{ username: string; reports: (Report | null)[] } | null>(null)
-  useEffect(() => {
-    if (!admin) { setSnapshot(null); return }
-    let active = true
-    let pending = false
-    const controller = new AbortController()
-    async function refresh() {
-      if (pending || document.hidden) return
-      pending = true
-      const reports = await Promise.all(endpoints.map(async action => {
-        try {
-          const response = await fetch(`${asrPath('asr-api.php')}?action=${action}`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) })
-          if (!response.ok) return null
-          const data = await response.json()
-          if (!data || typeof data !== 'object' || !Array.isArray(data.checks) || data.checks.some((c: unknown) => !c || typeof c !== 'object')) return null
-          return data as Report
-        } catch { return null }
-      }))
-      pending = false
-      if (active) setSnapshot({ username, reports })
-    }
-    void refresh()
-    const timer = window.setInterval(refresh, 60000)
-    document.addEventListener('visibilitychange', refresh)
-    return () => { active = false; controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh) }
-  }, [admin, username])
-  const current = admin && snapshot?.username === username ? snapshot : null
-  return { reports: current?.reports ?? [null, null], loading: !current }
 }
 const bridgeCheckLabels: Record<string, string> = {
   'bridge-config': 'Configuration',
