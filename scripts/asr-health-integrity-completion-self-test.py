@@ -167,3 +167,61 @@ with TemporaryDirectory() as temp:
             return subprocess.CompletedProcess(cmd,1,'','')
         assert not any(c['ok'] for c in h.local_runtime_checks(unavailable,Path(__file__).parent,Path(temp)))
 print('PASS bounded local Asterisk CLI and anonymous API readiness probes')
+
+# Fresh vendor evidence is required in addition to the native local link.
+from datetime import datetime, timezone
+with TemporaryDirectory() as tmp:
+    p=Path(tmp)
+    vendor=p/'status.json'
+    stamp=datetime.fromtimestamp(1000,timezone.utc).isoformat()
+    beacon={'schema':1,'heartbeat':stamp,'runtime':{'name':'beacon-link','running':True},
+            'bridge':{'kind':'allstar','target':'600000','connected':False,'held':False,'paused':False}}
+    bcfg={'id':'beacon','mode':'beacon','node':'1977','backendMode':'managed'}
+    def check(data, bridge=bcfg, now=1000):
+        return h.vendor_transport_check(bridge,'600000',lambda *a,**kw:data,lambda:now)
+    assert check(beacon)['state']=='transport-disconnected'
+    beacon['bridge']['connected']=True
+    assert check(beacon)['ok']
+    assert check(beacon,now=1006)['state']=='transport-unverified'
+    beacon['bridge']['target']='999999'
+    assert not check(beacon)['ok']
+    beacon['bridge']['target']='600000'
+    beacon['bridge']['held']=True
+    assert check(beacon)['state']=='vendor-hold'
+    assert h.vendor_transport_check({**bcfg,'manualDisconnect':True},'600000',lambda *a,**kw:(_ for _ in ()).throw(AssertionError('manual hold probed')))['ok']
+    zcfg={'id':'zello','mode':'zello','node':'1010','backendMode':'managed'}
+    assert check({'epoch':999,'state':'online','channelReady':True},zcfg)['ok']
+    assert not check({'epoch':999,'state':'online','channelReady':False},zcfg)['ok']
+    assert not check({'epoch':800,'state':'online'},zcfg)['ok']
+    zcfg['zelloRuntimeProfile']='external-isolated-v1'
+    ext={'schema':1,'sampleEpoch':999.5,'status':{'channelReady':True,'state':'online'}}
+    assert check(ext,zcfg)['ok'] and not check(ext,zcfg,1001)['ok']
+    ext['status']['channelReady']=False
+    assert check(ext,zcfg)['state']=='transport-disconnected'
+    vendor.write_text(json.dumps(beacon)); vendor.chmod(0o600)
+    assert h.vendor_status(vendor)==beacon
+    vendor.chmod(0o666)
+    try: h.vendor_status(vendor)
+    except ValueError: pass
+    else: raise AssertionError('unsafe vendor file accepted')
+    vendor.chmod(0o600)
+    (p/'alias').symlink_to(vendor)
+    try: h.vendor_status(p/'alias')
+    except OSError: pass
+    else: raise AssertionError('vendor symlink accepted')
+    # A locally established link with an offline remote transport must
+    # make the full health result fail, without initiating a recovery.
+    beacon['bridge'].update(held=False, connected=False)
+    def linked_probe(cmd, **kwargs):
+        if cmd[:2] == ['asterisk','-rx']:
+            return subprocess.CompletedProcess(cmd,0,'NODE PEER STATE\n1977 127.0.0.1 ESTABLISHED\n','')
+        return probe(cmd, **kwargs)
+    original_transport=h.vendor_transport_check
+    with patch.object(h,'asterisk_container',return_value=''), \
+         patch.object(h,'local_runtime_checks',return_value=[]), \
+         patch.object(h,'vendor_transport_check',side_effect=lambda bridge,node:original_transport(bridge,node,lambda *a,**kw:beacon,lambda:1000)):
+        result=h.inspect({'node':'600000','bridges':[bcfg]},linked_probe,runtime_probes=True)
+        assert not result['ok']
+        assert any(c['kind']=='bridge-link' and c['ok'] for c in result['checks'])
+        assert any(c['kind']=='bridge-transport' and not c['ok'] for c in result['checks'])
+print('PASS Beacon and Zello transport readiness, stale/wrong target refusal, manual/vendor holds and protected status reads')

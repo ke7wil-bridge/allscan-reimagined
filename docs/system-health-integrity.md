@@ -7,6 +7,12 @@ manual holds, and backs off failed link attempts per target. These checks do
 not prove remote protocol registration, audio delivery or end-to-end API
 availability. Do not use a service restart as a substitute for that evidence.
 
+For managed Beacon and Zello cards, the health check also reads existing
+protected vendor status files. A connected local Asterisk link is not
+reported as full health if the vendor transport is disconnected, stale,
+or unverified. Manual disconnects and explicit vendor holds are honored.
+These checks do not initiate external traffic, reconnects, or restarts.
+
 ## Opt-in alerts
 
 Create a root-owned, mode 0600 file
