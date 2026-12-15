@@ -1,0 +1,9 @@
+# AllScan v1.10 compatibility — #539
+
+Upstream README labels the December 14, 2026 release "v1.1"; the actual PHP version is v1.10. The functional change is pinned to d9bf91214e34de0ded7a7ea9b982098926787a68. Later upstream commits through aad767c840d659507bc7fde2c70cbd7f1e69adc4 change documentation only.
+
+Compared with the previous v1.09 pin: upstream common.php adds versioned common.js before main.js; common.js centralizes shared JavaScript helpers including activity tracking, stats colors and HTTP calls; main.js and simple.js adopt those helpers; simple/index.php loads the shared script and versioned assets; css/simple.css adjusts badge dimensions for the TouchGUI Keyed cell. Stock assets remain sourced directly from the pinned upstream archive; the new ASR common.php overlay preserves ASR-specific behavior and mirrors the upstream shared-script order. All prior overlays remain intact. Scheduler ownership, native recovery and version-specific package manifest/test coverage include v1.10.
+
+Local checks on the development host: verified actual archive checksum/extraction; PHP lint of every new overlay PHP file and upstream TouchGUI index; JavaScript syntax of all three changed upstream JS files; shell syntax; stock updater and scheduler migration; schedule integration; AMI guard; bridge settings; authoritative talker feed; bridge meter labels; CPU consumers; source consistency; maintenance regressions; temp-only installer rollback (including v1.09 to v1.10 backup/recovery). PASS.
+
+Not yet qualified: full exact-head release and safety CI; actual native and Docker installation/update/rollback; authenticated stock main/TouchGUI functionality including Keyed badge and connection/stats controls; affected ASR live paths. No production deployment, new VM, or publication. Use existing isolated QA environment only; obtain exact-head approval for locked changes and release decision.

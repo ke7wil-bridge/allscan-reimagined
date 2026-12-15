@@ -41,7 +41,7 @@ must($favorites[45479] === 'N0ECT HUB/Server, Glenwood Springs, Colorado 45479',
 
 // Exercise the actual controller's weekday picker normalization in each
 // supported scheduler overlay without writing any live schedules.
-foreach(['1.06','1.07','1.08','1.09'] as $version) {
+foreach(['1.06','1.07','1.08','1.09','1.10'] as $version) {
     $controller = file_get_contents(__DIR__ . '/../compat/allscan-v'.$version.'/asr-settings/settings-controller.php');
     $begin = strpos($controller, '// Retain scalar days for older clients');
     $end = strpos($controller, 'if($asrEntry !== false)', $begin);
