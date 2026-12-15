@@ -503,6 +503,57 @@ def test_broker(broker) -> None:
             broker.load_backend, broker.peer_uid, broker.HELPER = original_backend, original_peer, original_helper
 
 
+def test_host_broker_read_validation(broker) -> None:
+    events = []
+    class Rejected(RuntimeError):
+        pass
+    profile = SimpleNamespace(client_uid=33, asterisk_container="asterisk")
+    original = broker.load_backend, broker.peer_uid, broker.PROGRAMS, broker.subprocess.run
+    def launch(argv, **kwargs):
+        events.append("launch")
+        return subprocess.CompletedProcess(argv, 0, b"ok", b"")
+    backend = SimpleNamespace(
+        BackendError=Rejected, load_profile=lambda _: profile,
+        validate_active_profile=lambda _: events.append("mutation"),
+        validate_read_profile=lambda _: events.append("read"))
+    try:
+        broker.load_backend = lambda: backend
+        broker.peer_uid = lambda: 33
+        broker.PROGRAMS = {name: str(Path("/usr/bin/true").resolve()) for name in broker.PROGRAMS}
+        broker.subprocess.run = launch
+        reads = [
+            {"schema": 1, "program": "asterisk-read", "args": ["-rx", "rpt lstats 641890"]},
+            {"schema": 1, "program": "service-status", "args": [
+                "show", "p25gateway-qa_p25.service", "--no-pager",
+                "-p", "ActiveState", "-p", "NRestarts", "-p", "ActiveEnterTimestampMonotonic"]},
+        ]
+        for value in reads:
+            events.clear()
+            result = broker.execute(request(broker, value))
+            assert result["exitCode"] == 0
+            assert events == ["read", "launch"]
+        events.clear()
+        broker.execute(request(broker, {"schema": 1, "program": "standard-link",
+                                        "args": ["--manual-link", "disconnect", "qa_p25"]}))
+        assert events == ["mutation", "launch"]
+        events.clear()
+        invalid = dict(request(broker, reads[0]), args=["-rx", "core reload"])
+        rejected(broker.execute, invalid)
+        assert not events
+        broker.peer_uid = lambda: 34
+        rejected(broker.execute, request(broker, reads[0]))
+        assert not events
+        broker.peer_uid = lambda: 33
+        def reject_profile(_):
+            events.append("read")
+            raise Rejected("inventory incomplete")
+        backend.validate_read_profile = reject_profile
+        rejected(broker.execute, request(broker, reads[1]))
+        assert events == ["read"]
+    finally:
+        broker.load_backend, broker.peer_uid, broker.PROGRAMS, broker.subprocess.run = original
+
+
 def test_broker_response_transport() -> None:
     """Exercise actual buffered Python stdout, socket EOF and process exit."""
     fixture = """
@@ -1631,6 +1682,7 @@ def main() -> int:
     test_active_profile(backend)
     test_read_profile_snapshot(backend, asterisk)
     test_broker(broker)
+    test_host_broker_read_validation(broker)
     test_broker_response_transport()
     test_asterisk_adapter(asterisk)
     standard_link = load("asr_container_test_standard_link", "asr-container-standard-link.py")
