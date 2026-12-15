@@ -27,6 +27,10 @@ EVIDENCE_FILE = os.environ.get(
     "DMR_EVIDENCE_FILE",
     os.path.join(os.path.dirname(CONTROL_FILE), "dmr-admin-enforcement.json") if CONTROL_FILE else "",
 )
+DYNAMIC_DISCONNECT_FILE = os.environ.get(
+    "DMR_DYNAMIC_DISCONNECT_FILE",
+    os.path.join(HEALTH_DIR, "dynamic-disconnect.json") if HEALTH_DIR else "",
+)
 ID_LOOKUP_FILE = os.environ.get("DMR_ID_LOOKUP_FILE", "")
 CALLSIGN = os.environ.get("CALLSIGN", "").strip().upper()
 id_lookup_cache = {"mtime": -1.0, "values": {}}
@@ -99,6 +103,35 @@ def clear_health(name):
         pass
     except OSError:
         pass
+
+
+def record_dynamic_disconnect(packet, now=None):
+    """Record only a TG 4000 frame actually sent on an authenticated session."""
+    if (not DYNAMIC_DISCONNECT_FILE or not packet.startswith(b"DMRD")
+            or destination_id(packet) != 4000):
+        return
+    payload = {
+        "schema": 1,
+        "device": DMR_NETWORK_ID,
+        "subscriber": DMR_ID,
+        "slot": 2,
+        "talkgroup": 4000,
+        "transmittedEpoch": int(time.time() if now is None else now),
+    }
+    directory = os.path.dirname(DYNAMIC_DISCONNECT_FILE)
+    os.makedirs(directory, mode=0o750, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".dynamic-disconnect.", dir=directory)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, separators=(",", ":"))
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, DYNAMIC_DISCONNECT_FILE)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def publish_dmr_client(source, now=None):
@@ -404,6 +437,8 @@ def active_tgif_tg():
                 return value
         except (OSError, ValueError):
             pass
+        # A managed Net Bridge has no media destination until explicitly tuned.
+        return None
     return TGIF_TG
 
 
@@ -411,8 +446,11 @@ def inbound_matches_active_tg(packet):
     """Relay the selected group or a private call addressed only to this subscriber."""
     if not packet.startswith(b"DMRD"):
         return True
+    target = active_tgif_tg()
+    if target is None:
+        return False
     destination = destination_id(packet)
-    return destination == active_tgif_tg() or (
+    return destination == target or (
         len(packet) > 15 and bool(packet[15] & 0x40) and destination == DMR_ID
     )
 
@@ -423,11 +461,16 @@ def rewrite_outbound_target(packet):
     Only a configured TGIF_TARGET_FILE (Net Bridge) retargets traffic; a
     fixed Standard bridge forwards MMDVM_Bridge's own talkgroup unchanged.
     Disconnect TG 4000 is never rewritten."""
-    if not TARGET_FILE or not packet.startswith(b"DMRD") or len(packet) < 11:
+    if not TARGET_FILE or not packet.startswith(b"DMRD"):
         return packet
+    if len(packet) < 11:
+        return None
+    target = active_tgif_tg()
+    if target is None:
+        return None
     if destination_id(packet) == 4000:
         return packet
-    return rewrite_dst(packet, active_tgif_tg())
+    return rewrite_dst(packet, target)
 
 
 def connect_tgif():
@@ -451,7 +494,7 @@ def validate_config():
         raise ValueError("DMR_ID must fit the DMR 24-bit source-ID field")
     if not 1 <= DMR_NETWORK_ID <= 0xFFFFFFFF:
         raise ValueError("DMR_NETWORK_ID must fit the MMDVM 32-bit repeater-ID field")
-    if not 1 <= TGIF_TG <= 0xFFFFFF or TGIF_TG == 4000:
+    if not (TARGET_FILE and TGIF_TG == 0) and (not 1 <= TGIF_TG <= 0xFFFFFF or TGIF_TG == 4000):
         raise ValueError("TGIF_TG must be 1-16777215 and cannot be disconnect TG 4000")
 
 
@@ -528,13 +571,20 @@ def main():
                         clear_health("tgif")
                     elif packet.startswith(b"RPTK"):
                         tgif_login_phase = "confirmation"
+                    elif packet.startswith(b"RPTC") and len(packet) == 302:
+                        if tgif_login_phase == "await-config":
+                            tgif_login_phase = "configuration"
                     # The adapter is a transparent control-plane proxy.  In
                     # particular, do not synthesize MSTPONG here: doing so masks
                     # an upstream session takeover from MMDVM_Bridge and prevents
                     # its normal timeout/re-authentication path from running.
                     if tgif is not None and admin_media_allowed(packet, "outbound"):
                         try:
-                            tgif.send(rewrite_outbound_target(packet))
+                            outbound = rewrite_outbound_target(packet)
+                            if outbound is not None:
+                                tgif.send(outbound)
+                                if tgif_authenticated:
+                                    record_dynamic_disconnect(outbound)
                         except OSError as error:
                             close_tgif(tgif, error)
                             tgif = None
@@ -552,14 +602,22 @@ def main():
                     tgif_login_phase = ""
                     continue
                 if packet.startswith(b"RPTACK") and tgif_login_phase == "confirmation":
+                    # A credential ACK is not admission. Sending our extra
+                    # RPTPING here races the client's RPTC on strict masters.
+                    tgif_login_phase = "await-config"
+                    print("TGIF DMR credentials accepted; awaiting configuration", flush=True)
+                elif packet.startswith(b"RPTACK") and tgif_login_phase == "configuration":
                     tgif_login_phase = ""
                     if not tgif_authenticated:
                         print("TGIF DMR session authenticated", flush=True)
                     tgif_authenticated = True
+                    last_tgif_ping = time.monotonic()
                     mark_health("tgif")
                 elif packet.startswith((b"MSTNAK", b"MSTCL")):
-                    if packet.startswith(b"MSTNAK") and tgif_login_phase == "confirmation":
+                    if tgif_login_phase == "confirmation":
                         print("TGIF authentication rejected by master", flush=True)
+                    elif tgif_login_phase in ("await-config", "configuration"):
+                        print("TGIF configuration rejected by master", flush=True)
                     if tgif_authenticated:
                         print("TGIF DMR session closed", flush=True)
                     tgif_authenticated = False
@@ -596,10 +654,12 @@ def self_test():
     old_target = globals().get("TARGET_FILE", "")
     old_control = globals().get("CONTROL_FILE", "")
     old_evidence = globals().get("EVIDENCE_FILE", "")
+    old_dynamic_disconnect = globals().get("DYNAMIC_DISCONNECT_FILE", "")
     try:
         with tempfile.TemporaryDirectory() as scratch:
             globals()["CONTROL_FILE"] = os.path.join(scratch, "dmr-admin.json")
             globals()["EVIDENCE_FILE"] = os.path.join(scratch, "dmr-admin-enforcement.json")
+            globals()["DYNAMIC_DISCONNECT_FILE"] = os.path.join(scratch, "dynamic-disconnect.json")
             with open(globals()["CONTROL_FILE"], "w", encoding="utf-8") as handle:
                 json.dump({"policy_digest": "a" * 64, "kick_tokens": {"1234567": "b" * 32},
                            "banned_ids": [1234567], "banned_callsigns": ["N7BAN"],
@@ -690,12 +750,40 @@ def self_test():
             assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
             with open(globals()["TARGET_FILE"], "w", encoding="ascii") as handle:
                 handle.write("4000\n")
-            assert active_tgif_tg() == TGIF_TG
+            # Disconnect, invalid and missing target all fail closed for media.
+            for idle_value in ("4000", "", "invalid", "0", "16777216", None):
+                target_path = globals()["TARGET_FILE"]
+                if idle_value is None:
+                    os.unlink(target_path)
+                else:
+                    with open(target_path, "w", encoding="ascii") as handle:
+                        handle.write(idle_value)
+                assert active_tgif_tg() is None
+                for destination in (TGIF_TG, 67498, DMR_ID):
+                    idle_packet = bytearray(packet)
+                    idle_packet[8:11] = destination.to_bytes(3, "big")
+                    idle_packet[15] = 0x40 if destination == DMR_ID else 0
+                    assert not inbound_matches_active_tg(bytes(idle_packet))
+                    assert rewrite_outbound_target(bytes(idle_packet)) is None
+                assert rewrite_outbound_target(bytes(outbound)) is None
+                assert rewrite_outbound_target(b"DMRD") is None
+                assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
+                assert inbound_matches_active_tg(b"MSTPONG")
+            disconnect_packet = bytearray(packet)
+            disconnect_packet[8:11] = (4000).to_bytes(3, "big")
+            record_dynamic_disconnect(bytes(disconnect_packet), 1234567890)
+            with open(globals()["DYNAMIC_DISCONNECT_FILE"], encoding="utf-8") as handle:
+                receipt = json.load(handle)
+            assert receipt == {
+                "schema": 1, "device": DMR_NETWORK_ID, "subscriber": DMR_ID,
+                "slot": 2, "talkgroup": 4000, "transmittedEpoch": 1234567890,
+            }
     finally:
         globals()["ROSTER_FILE"] = old_roster
         globals()["TARGET_FILE"] = old_target
         globals()["CONTROL_FILE"] = old_control
         globals()["EVIDENCE_FILE"] = old_evidence
+        globals()["DYNAMIC_DISCONNECT_FILE"] = old_dynamic_disconnect
     # Without a Net Bridge target file the fixed Standard talkgroup is untouched.
     assert rewrite_outbound_target(bytes(packet)) == bytes(packet)
     print("TGIF DMR proxy self-test: ok")

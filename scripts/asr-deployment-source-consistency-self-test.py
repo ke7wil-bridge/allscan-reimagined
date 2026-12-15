@@ -77,6 +77,44 @@ def static_checks() -> None:
         raise RuntimeError("AllScan v1.06 config IDs are not isolated")
     if "checkScheduleActivity();" not in v106_server or "scheduleUtils.php" not in v106_server:
         raise RuntimeError("AllScan v1.06 native scheduler SSE is not integrated")
+    v107 = ROOT / "compat/allscan-v1.07"
+    v107_files = {path.relative_to(v107) for path in v107.rglob("*") if path.is_file()}
+    if v107_files != v106_files:
+        raise RuntimeError("AllScan v1.07 overlay file set differs from v1.06")
+    for relative in v106_files - {Path("include/common.php")}:
+        require_equal(v106 / relative, v107 / relative)
+    if (v107 / "include/common.php").read_text().replace(
+        '$AllScanVersion = "v1.07";', '$AllScanVersion = "v1.06";', 1
+    ) != (v106 / "include/common.php").read_text():
+        raise RuntimeError("AllScan v1.07 common.php differs beyond version")
+    for version in ("v1.08", "v1.09"):
+        compat = ROOT / f"compat/allscan-{version}"
+        if {p.relative_to(compat) for p in compat.rglob("*") if p.is_file()} != v107_files:
+            raise RuntimeError(f"AllScan {version} overlay file set differs from v1.07")
+        for relative in v107_files - {Path("include/common.php")}:
+            require_equal(v107 / relative, compat / relative)
+        common = (compat / "include/common.php").read_text()
+        prefix, helper = common.split("\nfunction secsToTimeUnits(", 1)
+        if prefix.replace(f'$AllScanVersion = "{version}";', '$AllScanVersion = "v1.07";', 1) != (v107 / "include/common.php").read_text() or "return $secs . 's';" not in helper:
+            raise RuntimeError(f"AllScan {version} overlay lost ASR common or upstream Keyed helper")
+    v109 = ROOT / "compat/allscan-v1.09"
+    v110 = ROOT / "compat/allscan-v1.10"
+    if {p.relative_to(v110) for p in v110.rglob("*") if p.is_file()} != v107_files:
+        raise RuntimeError("AllScan v1.10 overlay file set differs from v1.09")
+    for relative in v107_files - {Path("include/common.php")}:
+        require_equal(v109 / relative, v110 / relative)
+    common109 = (v109 / "include/common.php").read_text()
+    common110 = (v110 / "include/common.php").read_text()
+    expected110 = common109.replace('$AllScanVersion = "v1.09";', '$AllScanVersion = "v1.10";', 1).replace(
+        'function htmlInit($title) {\n\tglobal $html, $urlbase;',
+        'function htmlInit($title) {\n\tglobal $html, $urlbase, $AllScanVersion;', 1
+    ).replace(
+        r'<script src=\"$urlbase/js/main.js\"></script>',
+        r'<script src=\"$urlbase/js/common.js?v=$AllScanVersion\"></script>" . NL' + '\n\t\t.\t"' +
+        r'<script src=\"$urlbase/js/main.js?v=$AllScanVersion\"></script>', 1
+    )
+    if common110 != expected110:
+        raise RuntimeError("AllScan v1.10 overlay lost ASR common or upstream shared script initialization")
     for relative in CRITICAL_COMPAT:
         for version in ("v1.03", "v1.04", "v1.05"):
             require_equal(ROOT / "compat/allscan-v1.02" / relative,
@@ -96,7 +134,7 @@ def static_checks() -> None:
             raise RuntimeError(f"layered recreation can delete persistent runtime state: {runtime_name}")
     if 'compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"' not in reapply:
         raise RuntimeError("native reapply does not select an exact detected compatibility version")
-    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06"):
+    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07", "v1.08", "v1.09", "v1.10"):
         source = ROOT / f"compat/allscan-{version}/astapi/server.php"
         text = source.read_text()
         if "asrSanitizeTalkerFeed($payload['current']" not in text:

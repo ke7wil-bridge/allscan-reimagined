@@ -10,7 +10,7 @@ const dirtyGuard = modern.match(/^  function dirtyState\(\) \{[\s\S]*?^  \}/m)?.
 if (!dirtyGuard) throw Error('Missing actual Settings dirty guard')
 const temp = await mkdtemp(join(tmpdir(), 'asr-zello-browser-'))
 try {
-  for (const version of ['1.02','1.03','1.04','1.05','1.06']) {
+  for (const version of ['1.02','1.03','1.04','1.05','1.06','1.07','1.08','1.09','1.10']) {
     const source = await readFile(join(root,'compat/allscan-v'+version,'asr-settings/settings-controller.php'),'utf8')
     if (!source.includes('data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"') ||
         !source.includes('Use the dedicated Zello bridge account admitted to this channel.'))

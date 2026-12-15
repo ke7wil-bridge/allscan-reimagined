@@ -26,7 +26,7 @@ ambeMode=DMR
 minTxTimeMS=2500
 gatewayDmrId={s['dmr_id']}
 repeaterID={plan['dmrNetworkId']}
-txTg={s['talkgroup']}
+txTg={s['talkgroup'] or 1}
 txTs={s['timeslot']}
 colorCode={s['color_code']}
 
@@ -52,7 +52,7 @@ address=127.0.0.1
 txPort={p['analog_rx']}
 rxPort={p['analog_tx']}
 slot={s['timeslot']}
-exportTG={s['talkgroup']}
+exportTG={s['talkgroup'] or 1}
 hangTimerInFrames=0
 talkerAlias=%callsign %location %description
 """
@@ -158,6 +158,7 @@ export CALLSIGN={s['callsign']} TGIF_HOST={s['master_host']} TGIF_PORT={s['maste
 export LOCAL_PORT={p['mmdvm_local']} MMDVM_PORT={p['mmdvm_remote']}
 {net_target}export HEALTH_DIR="$runtime" DMR_ROSTER_FILE="$runtime/dmr-clients.json" DMR_CONTROL_FILE="$runtime/dmr-admin.json"
 export DMR_EVIDENCE_FILE="$runtime/dmr-admin-enforcement.json"
+export DMR_DYNAMIC_DISCONNECT_FILE="$runtime/dynamic-disconnect.json"
 export DMR_ID_LOOKUP_FILE={root}/mmdvm/DMRIds.dat
 python3 {root}/mmdvm/asr-tgif-dmr-proxy.py &
 proxy_pid=$!

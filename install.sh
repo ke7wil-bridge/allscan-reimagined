@@ -75,6 +75,7 @@ ASR_WEB_WAS_PRESENT=0
 ASR_FRIENDLY_NAMES_DROPIN_WAS_PRESENT=0
 OFFICIAL_INSTALL_ATTEMPTED=0
 OFFICIAL_SHARED_BASELINE_CAPTURED=0
+STOCK_UPGRADE_BACKED_UP=0
 ASR_LOOPBACK_BASE_URL=""
 STOCK_PREVIOUS_ARMED=0
 STOCK_PREVIOUS_DIR=""
@@ -121,7 +122,8 @@ restore_shared_backup() {
   local restore_stock_shared=1 scheduler_tmp
   [ -d "$BACKUP_DIR/runtime" ] || return 0
   if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] \
-    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ]; then
+    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ] \
+    && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then
     restore_stock_shared=0
     echo "Preserving shared files from the incomplete official AllScan installation." >&2
   fi
@@ -248,6 +250,13 @@ reconcile_scheduler_crontab() {
   rm -f "$before" "$after"
 }
 
+stock_has_native_scheduler() {
+  case "$1" in
+    v1.06|v1.07|v1.08|v1.09|v1.10) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 capture_official_shared_baseline() {
   local stage="$BACKUP_DIR/.official-shared-baseline.new.$$"
   rm -rf "$stage"
@@ -257,9 +266,9 @@ capture_official_shared_baseline() {
   else
     : > "$stage/runtime/etc-favorites.ini.absent"
   fi
-  if [ "$latest_version" != "v1.06" ] && [ -f /etc/allscan/allscan.db ]; then
+  if ! stock_has_native_scheduler "$latest_version" && [ -f /etc/allscan/allscan.db ]; then
     install -m 600 /etc/allscan/allscan.db "$stage/allscan.db"
-  elif [ "$latest_version" != "v1.06" ]; then
+  elif ! stock_has_native_scheduler "$latest_version"; then
     : > "$stage/allscan.db.absent"
   fi
 
@@ -269,7 +278,7 @@ capture_official_shared_baseline() {
   rm -f \
     "$BACKUP_DIR/runtime/etc-favorites.ini" \
     "$BACKUP_DIR/runtime/etc-favorites.ini.absent"
-  if [ "$latest_version" != "v1.06" ]; then
+  if ! stock_has_native_scheduler "$latest_version"; then
     rm -f "$BACKUP_DIR/allscan.db" "$BACKUP_DIR/allscan.db.absent"
   fi
   cp -a "$stage/runtime/." "$BACKUP_DIR/runtime/"
@@ -370,6 +379,10 @@ remove_asr_managed_wiring() {
     allscan-reimagined-startup-bridge-summary.service \
     allscan-reimagined-net-bridge-recovery.service \
     allscan-reimagined-release-check.timer \
+    allscan-reimagined-beacon-update-check.timer \
+    allscan-reimagined-beacon-update-check.service \
+    allscan-reimagined-beacon-runtime-update.timer \
+    allscan-reimagined-beacon-runtime-update.service \
     allscan-reimagined-standard-bridge-status.service \
     allscan-reimagined-bridge-audio-telemetry.service \
     allscan-reimagined-dmr-net-live.service \
@@ -438,13 +451,59 @@ restore_reapply_unit_states() {
   fi
 }
 
+# Restore the validated pre-upgrade stock tree before reapplying the previous
+# ASR overlay. Stage beside the active tree so both renames stay on one filesystem.
+restore_official_stock_upgrade() {
+  local stage
+  stage=$(mktemp -d "$WEB_ROOT/.allscan-official-recovery.XXXXXX") || return 1
+  if ! python3 - "$PAYLOAD_DIR/scripts/asr-rollback.py" "$BACKUP_DIR/stock-allscan.tar.gz" "$stage/extracted" <<'PYRESTORE'
+import json
+import runpy
+import sys
+from pathlib import Path
+
+helper = runpy.run_path(sys.argv[1])
+archive = Path(sys.argv[2])
+manifest = json.loads((archive.parent / "manifest.json").read_text())
+if manifest["artifacts"]["stock"] != helper["artifact_record"](archive.parent, archive.name, "stock"):
+    raise ValueError("Stock recovery archive does not match its manifest")
+helper["extract_archive"](archive, Path(sys.argv[3]), "stock")
+PYRESTORE
+  then
+    rm -rf -- "$stage"
+    return 1
+  fi
+  if [ ! -d "$stage/extracted/allscan" ]; then
+    rm -rf -- "$stage"
+    return 1
+  fi
+  if [ -e "$STOCK_ALLSCAN_DIR" ] || [ -L "$STOCK_ALLSCAN_DIR" ]; then
+    mv -- "$STOCK_ALLSCAN_DIR" "$stage/previous" || return 1
+  fi
+  if ! mv -- "$stage/extracted/allscan" "$STOCK_ALLSCAN_DIR"; then
+    if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+      mv -- "$stage/previous" "$STOCK_ALLSCAN_DIR" || true
+    fi
+    return 1
+  fi
+  rm -rf -- "$stage"
+}
+
 rollback_on_error() {
   status="${1:-$?}"
   trap - ERR INT TERM
   set +e
   asr_diagnostic rollback-started
+  if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] && [ "$STOCK_UPGRADE_BACKED_UP" -eq 1 ]; then
+    if ! restore_official_stock_upgrade; then
+      echo "ERROR: Stock AllScan recovery failed; preserved backup requires administrator attention." >&2
+      # Do not apply a previous overlay or shared DB against an unverified backend.
+      exit "$status"
+    fi
+  fi
   if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] \
-    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ]; then
+    && [ "$OFFICIAL_SHARED_BASELINE_CAPTURED" -eq 0 ] \
+    && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then
     rm -f "$BACKUP_DIR/manifest.json"
   fi
   [ -n "$RELEASE_STAGE" ] && rm -rf "$RELEASE_STAGE"
@@ -481,7 +540,7 @@ rollback_on_error() {
     [ -d "$ASR_WEB_DIR" ] && mv "$ASR_WEB_DIR" "$BACKUP_DIR/failed-asr"
     tar -xzf "$BACKUP_DIR/asr-webroot.tar.gz" -C "$WEB_ROOT"
     restore_runtime_backup
-    echo "Previous AllScan Reimagined tree restored; stock AllScan was left untouched." >&2
+    echo "Previous AllScan Reimagined tree restored." >&2
   elif [ "$CHANGES_STARTED" -eq 1 ] && [ -f "$BACKUP_DIR/asr-webroot.absent" ]; then
     rm -rf -- "$ASR_WEB_DIR"
   fi
@@ -588,6 +647,10 @@ rollback_on_error() {
       fi
       echo "Removed orphaned ASR persistence wiring; no valid previous ASR installation was found." >&2
     fi
+  fi
+  if [ "$CHANGES_STARTED" -eq 1 ] && [ -d "$STOCK_ALLSCAN_DIR" ]; then
+    python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" refresh-zello-stock-mount "$STOCK_ALLSCAN_DIR" \
+      || echo "ERROR: Managed Zello mount recovery requires administrator attention." >&2
   fi
   systemctl reload apache2 2>/dev/null || true
   asr_diagnostic rollback-finished
@@ -741,16 +804,17 @@ ensure_tgif_python_runtime() {
   local -a missing=()
   python3 -c 'import socketio' >/dev/null 2>&1 || missing+=(python3-socketio)
   python3 -c 'import websocket' >/dev/null 2>&1 || missing+=(python3-websocket)
+  python3 -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.kdf.scrypt import Scrypt' >/dev/null 2>&1 || missing+=(python3-cryptography)
   [ "${#missing[@]}" -eq 0 ] && return 0
   command -v apt-get >/dev/null 2>&1 \
-    || fail "TGIF authentication requires ${missing[*]}, but apt-get is unavailable"
-  echo "Installing TGIF authentication dependencies: ${missing[*]}"
+    || fail "ASR Python runtime requires ${missing[*]}, but apt-get is unavailable"
+  echo "Installing ASR Python runtime dependencies: ${missing[*]}"
   DEBIAN_FRONTEND=noninteractive apt-get update \
-    || fail "Could not refresh package metadata for TGIF authentication"
+    || fail "Could not refresh package metadata for ASR Python runtime"
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}" \
-    || fail "Could not install TGIF authentication dependencies: ${missing[*]}"
-  python3 -c 'import socketio, websocket' >/dev/null 2>&1 \
-    || fail "TGIF authentication Python dependencies are still unavailable after installation"
+    || fail "Could not install ASR Python runtime dependencies: ${missing[*]}"
+  python3 -c 'import socketio, websocket; from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.kdf.scrypt import Scrypt' >/dev/null 2>&1 \
+    || fail "ASR Python runtime dependencies are still unavailable after installation"
 }
 
 ensure_scheduler_cron() {
@@ -965,6 +1029,35 @@ for protected in config.json secrets.json station-map-cache.json; do
     : > "$BACKUP_DIR/runtime/protected/$protected.absent"
   fi
 done
+# This transport key is not an archive encryption key. Keep it outside
+# the writable configuration directory, independent of software rollback.
+BACKUP_TRANSPORT_DIR=/etc/allscan-reimagined-backup-transport
+BACKUP_TRANSPORT_KEY="$BACKUP_TRANSPORT_DIR/key.pem"
+command -v openssl >/dev/null 2>&1 || fail "Browser HTTP backup protection requires openssl"
+if [ -e "$BACKUP_TRANSPORT_DIR" ] || [ -L "$BACKUP_TRANSPORT_DIR" ]; then
+  [ -d "$BACKUP_TRANSPORT_DIR" ] && [ ! -L "$BACKUP_TRANSPORT_DIR" ] \
+    && [ "$(stat -c '%u:%a' "$BACKUP_TRANSPORT_DIR")" = "0:750" ] \
+    || fail "Refusing unsafe browser backup transport directory"
+else
+  install -d -o root -g "$WEB_GROUP" -m 750 "$BACKUP_TRANSPORT_DIR"
+fi
+if [ -L "$BACKUP_TRANSPORT_KEY" ] || { [ -e "$BACKUP_TRANSPORT_KEY" ] && [ ! -f "$BACKUP_TRANSPORT_KEY" ]; }; then
+  fail "Refusing unsafe browser backup transport key path"
+fi
+if [ -f "$BACKUP_TRANSPORT_KEY" ]; then
+  [ "$(stat -c '%u:%a:%h' "$BACKUP_TRANSPORT_KEY")" = "0:640:1" ] || fail "Refusing unsafe browser backup transport key metadata"
+else
+  (
+    umask 077
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$BACKUP_TRANSPORT_KEY" >/dev/null 2>&1
+  ) || fail "Could not create the browser backup transport key"
+fi
+chown "root:$WEB_GROUP" "$BACKUP_TRANSPORT_KEY"
+chmod 640 "$BACKUP_TRANSPORT_KEY"
+openssl pkey -in "$BACKUP_TRANSPORT_KEY" -check -noout >/dev/null 2>&1 \
+  || fail "The browser backup transport key is invalid"
+php -r 'exit(extension_loaded("openssl") ? 0 : 1);' \
+  || fail "Browser HTTP backup protection requires the PHP OpenSSL extension"
 if [ -f /etc/allscan/favorites.ini ]; then
   cp -p /etc/allscan/favorites.ini "$BACKUP_DIR/runtime/etc-favorites.ini"
 else
@@ -1056,7 +1149,10 @@ if [ -n "$PRE_UPDATE_MASTER" ]; then
     -czf "$BACKUP_DIR/asr-release.tar.gz" -C "$PRE_UPDATE_MASTER" .
   chmod 600 "$BACKUP_DIR/asr-release.tar.gz"
 fi
-if [ "$BROWSER_UPDATE" -eq 1 ] && [ "$current_version" != "$latest_version" ]; then
+# Both interactive and browser upgrades need the old stock tree for schema-3
+# rollback. A fresh install or legacy in-place overlay is not clean stock.
+if [ -d "$STOCK_ALLSCAN_DIR" ] && [ "$STOCK_OVERLAY_DETECTED" -eq 0 ] \
+  && [ "$current_version" != "$latest_version" ]; then
   COPYFILE_DISABLE=1 tar --ignore-failed-read --warning=no-file-changed \
     -czf "$BACKUP_DIR/stock-allscan.tar.gz" -C "$WEB_ROOT" allscan \
     || fail "Stock AllScan rollback backup failed."
@@ -1071,20 +1167,23 @@ else
 fi
 python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" \
   finalize-backup "$BACKUP_DIR" "$PRE_UPDATE_ASR_VERSION"
+if [ -f "$BACKUP_DIR/stock-allscan.tar.gz" ]; then
+  STOCK_UPGRADE_BACKED_UP=1
+fi
 CHANGES_STARTED=1
 if [ "$BROWSER_UPDATE" -eq 1 ]; then
   /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" installing >/dev/null
 fi
 
-if [ "$latest_version" = "v1.06" ] \
-  && [ "$current_version" != "v1.06" ] \
+if stock_has_native_scheduler "$latest_version" \
+  && ! stock_has_native_scheduler "$current_version" \
   && [ -f /etc/allscan/allscan.db ]; then
   echo "Migrating the ASR command-button setting away from AllScan v1.06 scheduler key 14..."
   python3 "$PAYLOAD_DIR/scripts/asr-allscan-v106-migrate.py" migrate \
     --database /etc/allscan/allscan.db --from-version "$current_version" \
     || fail "The AllScan v1.06 configuration migration could not be completed safely."
   reconcile_scheduler_crontab disable
-elif [ "$latest_version" = "v1.06" ] && [ "$current_version" = "v1.06" ]; then
+elif stock_has_native_scheduler "$latest_version" && stock_has_native_scheduler "$current_version"; then
   reconcile_scheduler_crontab deduplicate
 fi
 systemctl stop \
@@ -1176,7 +1275,7 @@ installed_version=$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' "$STOCK_A
 [ "$installed_version" = "$latest_version" ] || fail "Official AllScan is still $installed_version; expected $latest_version."
 [ -f "$PAYLOAD_DIR/compat/allscan-$installed_version/include/common.php" ] \
   || fail "This ASR release has no exact compatibility layer for stock AllScan $installed_version; /asr was not changed."
-if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ]; then
+if [ "$OFFICIAL_INSTALL_ATTEMPTED" -eq 1 ] && [ "$STOCK_UPGRADE_BACKED_UP" -eq 0 ]; then
   capture_official_shared_baseline
 fi
 
@@ -1768,6 +1867,11 @@ if ! validate_loopback_after_upgrade \
 fi
 validate_command "enable/start reapply path and timer" \
   systemctl enable --now allscan-reimagined-reapply.path allscan-reimagined-reapply.timer
+
+if [ "$current_version" != "$latest_version" ] || [ "$STOCK_OVERLAY_DETECTED" -eq 1 ]; then
+  validate_command "managed Zello stock mount recovery" \
+    python3 "$PAYLOAD_DIR/scripts/asr-rollback.py" refresh-zello-stock-mount "$STOCK_ALLSCAN_DIR"
+fi
 
 trap - ERR INT TERM
 rm -rf "$RELEASE_PREVIOUS"

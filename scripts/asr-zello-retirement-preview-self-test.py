@@ -55,6 +55,50 @@ with tempfile.TemporaryDirectory() as tmp:
         mismatched[planner.RPT]=(rendered.replace(old_mapping,wrong_mapping),*port_outputs[planner.RPT][1:])
         refuse(lambda: m["retirement_evidence"](root,port_plan,mismatched,legacy,planner,1234))
     file("/etc/asterisk/iax.conf").unlink()
+    # Older installations may have shared defaults inserted inside the
+    # marker before the node header. Migration must move only the marker,
+    # keep the exact prefix, and bind future retirement to the node alone.
+    marker=b"; ASR BRIDGE SETUP BEGIN zello\n"
+    prefix=(b"\n; shared transport defaults\n"
+            b"hangtime = 0\nalthangtime = 0\ntotime = 180000\n"
+            b"nounkeyct = 1\nlinkunkeyct = 1\nholdofftelem = 1\n"
+            b"telemdefault = 0\ntelemdynamic = 0\n"
+            b"echolinkdefault = 0\necholinkdynamic = 0\n"
+              b"phonelinkdefault = 0\nphonelinkdynamic = 0\n"
+              b"guilinkdefault = 0\nguilinkdynamic = 0\n"
+              b"link_functions = functions\nphone_functions = functions\n"
+              b"dphone_functions = functions\nwait_times = wait-times\n\n")
+    canonical=outputs[planner.RPT][0]
+    prior=canonical.replace(marker,marker+prefix)
+    write(planner.RPT,prior)
+    migrated_plan=dict(plan,legacyMigration=True)
+    migration_outputs=m["render"](root,dict(migrated_plan,runtime={"contract":m["PROFILE"],
+        "runtimeImage":"sha256:"+"a"*64,"trustedImage":"sha256:"+"b"*64}),
+        {"password":"fixture-only","privateKey":"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"},
+        planner,legacy,uid=1234,gid=1234,unit=b"fixture unit")
+    migrated_rpt=migration_outputs[planner.RPT][0]
+    assert migrated_rpt==canonical.replace(marker,prefix+marker)
+    assert migrated_rpt.replace(marker,b"",1)==prior.replace(marker,b"",1)
+    migrated_evidence=m["retirement_evidence"](root,migrated_plan,migration_outputs,legacy,planner,1234,existing=True)
+    for p,v in migration_outputs.items():
+        write(p,v[0])
+    write(m["RECORD"],json.dumps({"schema":2,"bridgeId":"zello","bridgeNode":1001,
+        "ports":plan["ports"],"runtimeProfile":m["PROFILE"],"service":m["HostLifecycle"].SERVICE,
+        "retirement":migrated_evidence}).encode())
+    _,migration_retired=m["retirement_preview"](root,legacy,planner)
+    assert prefix in migration_retired[planner.RPT]
+    assert marker not in migration_retired[planner.RPT] and b"[1001]" not in migration_retired[planner.RPT]
+    for bad in (prior.replace(prefix,prefix+b"[unrelated]\n"),
+                prior.replace(prefix,prefix+b"unknown = 1\n"),
+                prior.replace(prefix,prefix+b"hangtime = 1\n"),
+                prior.replace(b"duplex = 0",b"duplex = 1")):
+        refuse(lambda: m["migration_doorway"](bad.decode(),canonical.decode(),1001))
+    refuse(lambda: m["migration_doorway"](prior.decode(),canonical.decode()+"; unrelated edit\n",1001))
+    # Restore the fresh fixture before the remaining retirement tests.
+    write(planner.CONFIG,json.dumps(config).encode())
+    write(planner.RPT,original)
+    write(planner.MODULES,b"load = chan_usrp.so\n")
+    file(m["RECORD"]).unlink()
     evidence=m["retirement_evidence"](root,plan,outputs,legacy,planner,1234)
     assert set(evidence["files"])==dedicated
     for p,v in outputs.items():

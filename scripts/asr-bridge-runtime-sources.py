@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -551,6 +552,39 @@ def copy_gateway_assets(source_dir: Path, output: Path, mode: str) -> list[str]:
         copied.append("LICENCE.gateway")
     return copied
 
+def template_artifacts():
+    templates = {
+        "Analog_Bridge.ini.template": (
+            "https://github.com/DVSwitch/Analog_Bridge", ANALOG_COMMIT,
+            "opt/Analog_Bridge/Analog_Bridge.ini",
+            "b5dd63dc6618a131eaabb8bc8183665669d8cff83208538885663bda7c8cc24a",
+        ),
+        "MMDVM_Bridge.ini.template": (
+            "https://github.com/DVSwitch/MMDVM_Bridge", MMDVM_COMMIT,
+            "opt/MMDVM_Bridge/MMDVM_Bridge.ini",
+            "08d236ba8e8138271ec4d0e9622b667e0e6536500c49dd2db70469993db1bd96",
+        ),
+    }
+    templates.update({
+        "DVSwitch.ini.template": (
+            "https://github.com/DVSwitch/MMDVM_Bridge", MMDVM_COMMIT,
+            "opt/MMDVM_Bridge/DVSwitch.ini",
+            "d796db3e5e6b772cefeae28df0cd61af5b8f3826361a6c92508cd82347faf428",
+        ),
+        "dvswitch.sh": (
+            "https://github.com/DVSwitch/MMDVM_Bridge", MMDVM_COMMIT,
+            "opt/MMDVM_Bridge/dvswitch.sh",
+            "64c2a18d5d1b236c8416bc039307bd78198fb5877a74c1949e326cffa2f836a9",
+        ),
+        "dvsm.macro": (
+            "https://github.com/DVSwitch/Analog_Bridge", ANALOG_COMMIT,
+            "opt/Analog_Bridge/dvsm.macro",
+            "6d91ed75573244c2a4104ee28350e1275ba318dadac7430596d4eeab621c1941",
+        ),
+    })
+    return templates
+
+
 def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
     if packages:
         install_packages()
@@ -571,35 +605,7 @@ def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
         stage_codec(work, destination)
         for name in ("md380-emu", "qemu-arm-static"):
             installed.append({"name": name, "sha256": sha256(destination / name)})
-        templates = {
-            "Analog_Bridge.ini.template": (
-                "https://github.com/DVSwitch/Analog_Bridge", ANALOG_COMMIT,
-                "opt/Analog_Bridge/Analog_Bridge.ini",
-                "b5dd63dc6618a131eaabb8bc8183665669d8cff83208538885663bda7c8cc24a",
-            ),
-            "MMDVM_Bridge.ini.template": (
-                "https://github.com/DVSwitch/MMDVM_Bridge", MMDVM_COMMIT,
-                "opt/MMDVM_Bridge/MMDVM_Bridge.ini",
-                "08d236ba8e8138271ec4d0e9622b667e0e6536500c49dd2db70469993db1bd96",
-            ),
-        }
-        templates.update({
-            "DVSwitch.ini.template": (
-                "https://github.com/DVSwitch/MMDVM_Bridge", MMDVM_COMMIT,
-                "opt/MMDVM_Bridge/DVSwitch.ini",
-                "d796db3e5e6b772cefeae28df0cd61af5b8f3826361a6c92508cd82347faf428",
-            ),
-            "dvswitch.sh": (
-                "https://github.com/DVSwitch/MMDVM_Bridge", MMDVM_COMMIT,
-                "opt/MMDVM_Bridge/dvswitch.sh",
-                "64c2a18d5d1b236c8416bc039307bd78198fb5877a74c1949e326cffa2f836a9",
-            ),
-            "dvsm.macro": (
-                "https://github.com/DVSwitch/Analog_Bridge", ANALOG_COMMIT,
-                "opt/Analog_Bridge/dvsm.macro",
-                "6d91ed75573244c2a4104ee28350e1275ba318dadac7430596d4eeab621c1941",
-            ),
-        })
+        templates = template_artifacts()
         for name, (repository, commit, path, checksum) in templates.items():
             download(raw_url(repository, commit, path), destination / name, checksum)
         copied = []
@@ -627,7 +633,7 @@ def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
         "assets": [
             {"name": item.relative_to(destination).as_posix(), "sha256": sha256(item)}
             for item in sorted(destination.rglob("*"))
-            if item.is_file() and item.name not in {entry["name"] for entry in installed}
+            if item.is_file() and item.relative_to(destination).as_posix() not in {entry["name"] for entry in installed}
         ],
     }
     manifest_path = destination / "asr-runtime-manifest.json"
@@ -637,44 +643,97 @@ def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
     os.chmod(manifest_path, 0o644)
     return manifest
 
-def verify(destination: Path, mode: str) -> dict[str, Any]:
-    manifest_path = destination / "asr-runtime-manifest.json"
+def verified_stage_file(destination: Path, name: str) -> Path:
+    """Refuse ambiguous or linked paths before opening cached runtime files."""
+    if not isinstance(name,str) or not name or len(name)>512:
+        raise SourceError("invalid runtime manifest path")
+    path=Path(name)
+    if path.is_absolute() or name!=path.as_posix() or ".." in path.parts or name==".":
+        raise SourceError("invalid runtime manifest path")
+    target=destination
+    for part in path.parts:
+        target=target/part
+        if target.is_symlink():
+            raise SourceError("symbolic link in runtime stage")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        info=target.lstat()
+    except OSError as exc:
+        raise SourceError("runtime file is unavailable") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+        raise SourceError("runtime asset must be an unlinked regular file")
+    return target
+
+
+def stage_inventory(destination: Path) -> set[str]:
+    if destination.is_symlink() or not destination.is_dir():
+        raise SourceError("runtime stage is not a real directory")
+    result=set()
+    for path in destination.rglob("*"):
+        if path.is_symlink():
+            raise SourceError("symbolic link in runtime stage")
+        info=path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+            raise SourceError("nonregular or linked runtime stage asset")
+        result.add(path.relative_to(destination).as_posix())
+        if len(result)>8192:
+            raise SourceError("runtime stage inventory exceeds safety bound")
+    return result
+
+
+def verify(destination: Path, mode: str) -> dict[str, Any]:
+    inventory=stage_inventory(destination)
+    manifest_path=verified_stage_file(destination,"asr-runtime-manifest.json")
+    try:
+        if manifest_path.stat().st_size>4*1024*1024:
+            raise SourceError("runtime manifest exceeds safety bound")
+        manifest=json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SourceError("runtime manifest is missing or invalid") from exc
-    expected = describe(mode)
-    for key in ("mode", "architecture", "gateway", "binaryArtifacts", "softwareVocoder"):
-        if manifest.get(key) != expected[key]:
+    expected=describe(mode)
+    if not isinstance(manifest,dict) or type(manifest.get("schema")) is not int or manifest["schema"]!=expected["schema"]:
+        raise SourceError("invalid runtime manifest schema")
+    for key in ("mode","architecture","gateway","binaryArtifacts","softwareVocoder"):
+        if manifest.get(key)!=expected[key]:
             raise SourceError("runtime provenance does not match pinned sources")
-    for item in manifest.get("installed", []):
-        path = destination / str(item.get("name", ""))
-        if not path.is_file() or sha256(path) != item.get("sha256"):
-            raise SourceError(f"runtime verification failed: {path.name}")
-    assets = manifest.get("assets")
-    if not isinstance(assets, list) or not assets:
-        raise SourceError("runtime asset manifest is missing")
-    for item in assets:
-        name = item.get("name") if isinstance(item, dict) else None
-        if not isinstance(name, str) or not name or name.startswith("/") or ".." in Path(name).parts:
-            raise SourceError("runtime asset path is invalid")
-        path = destination / name
-        if path.is_symlink() or not path.is_file() or sha256(path) != item.get("sha256"):
-            raise SourceError(f"runtime asset verification failed: {name}")
-    required_assets = {"Analog_Bridge.ini.template", "MMDVM_Bridge.ini.template",
-                       "DVSwitch.ini.template", "dvswitch.sh", "dvsm.macro"}
-    if mode != "dmr":
-        required_assets.add(f"{MODES[mode].directory}.ini")
-    if not required_assets.issubset({item["name"] for item in assets}):
-        raise SourceError("runtime configuration templates are missing")
-    required = {"Analog_Bridge", "MMDVM_Bridge", "RemoteCommand",
-                "md380-emu", "qemu-arm-static"}
-    if mode != "dmr":
+    required={"Analog_Bridge","MMDVM_Bridge","RemoteCommand","md380-emu","qemu-arm-static"}
+    if mode!="dmr":
         required.add(MODES[mode].binary)
-    present = {str(item.get("name", "")) for item in manifest.get("installed", [])}
-    if present != required:
-        raise SourceError("runtime manifest has an incomplete component set")
-    return {"ok": True, "mode": mode, "destination": str(destination)}
+    required_assets={"Analog_Bridge.ini.template","MMDVM_Bridge.ini.template",
+                     "DVSwitch.ini.template","dvswitch.sh","dvsm.macro"}
+    if mode!="dmr":
+        required_assets.add(f"{MODES[mode].directory}.ini")
+    seen=set()
+    for section in ("installed","assets"):
+        entries=manifest.get(section)
+        if not isinstance(entries,list) or not entries or len(entries)>8192:
+            raise SourceError("runtime manifest has an invalid component inventory")
+        names=set()
+        for item in entries:
+            if not isinstance(item,dict) or set(item)!={"name","sha256"}:
+                raise SourceError("invalid runtime manifest entry")
+            name,checksum=item["name"],item["sha256"]
+            if not isinstance(name,str) or name in seen or not isinstance(checksum,str) or not re.fullmatch(r"[a-f0-9]{64}",checksum):
+                raise SourceError("duplicate or invalid runtime manifest entry")
+            if section=="installed" and name not in required:
+                raise SourceError("unexpected runtime component")
+            path=verified_stage_file(destination,name)
+            pinned=expected["binaryArtifacts"].get(name)
+            template=template_artifacts().get(name)
+            if (pinned and checksum!=pinned["sha256"]) or (template and checksum!=template[3]):
+                raise SourceError("runtime checksum does not match pinned upstream artifact")
+            if sha256(path)!=checksum:
+                raise SourceError("runtime component checksum mismatch")
+            names.add(name)
+            seen.add(name)
+        if section=="installed" and names!=required:
+            raise SourceError("runtime manifest has an incomplete component set")
+        if section=="assets" and not required_assets.issubset(names):
+            raise SourceError("runtime configuration templates are missing")
+    if seen|{"asr-runtime-manifest.json"}!=inventory:
+        raise SourceError("runtime stage contains unverified or missing files")
+    return {"ok":True,"mode":mode,"destination":str(destination)}
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)

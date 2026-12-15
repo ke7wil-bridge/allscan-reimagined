@@ -18,7 +18,17 @@ let browser
 try {
   for(let i=0;i<100;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)break}catch{} await new Promise(r=>setTimeout(r,100))}
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
-  for(const [theme,mode] of [['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]){
+  const themes=[['standard','dark'],['standard','light'],['deep-ocean-animated','dark'],['matrix','dark'],['lcars-frame','dark']]
+  const args=process.argv.slice(2)
+  if(args.length){
+    assert.equal(process.env.GITHUB_ACTIONS,'true','Theme sharding is CI-only')
+    assert.equal(args.length,2)
+    assert.equal(args[0],'--ci-theme')
+    assert.match(args[1],/^[0-4]$/)
+    assert.notEqual(process.env.ASR_SORT_SMOKE,'1','CI must use all widths')
+  }
+  const selected=args.length?themes.filter((_,i)=>i===Number(args[1])):themes
+  for(const [theme,mode] of selected){
     const page=await browser.newPage({viewport:{width:390,height:844}})
     await page.addInitScript(({theme,mode,version})=>{
       localStorage.setItem('asrThemeSettings.v1',JSON.stringify({theme,mode}))

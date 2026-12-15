@@ -53,12 +53,8 @@ class AsyncByteStream:
             await self._data_available.wait()
 '''
 
-# Kick/exact-ban helpers already present, so patch_text() leaves it unchanged.
-PATCHED_ZELLO = '''ZELLO_KICK_HOLD_SECONDS = 60
-def _ke7wil_zello_is_kicked(user):
-    return False
-def _ke7wil_zello_is_exact_banned(user):
-    return False
+# Use the actual patched helper, not a stub that claims to enforce Kick.
+PATCHED_ZELLO = "import json, os, time\n" + session_patch.HELPERS + session_patch.EXACT_BAN_HELPER + '''
 async def on_stream_stop(self):
     await self._stream_out.clear()
 '''

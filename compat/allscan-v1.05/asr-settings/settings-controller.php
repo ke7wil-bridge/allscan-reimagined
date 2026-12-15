@@ -1204,6 +1204,18 @@ function asrSettingsWriteConfig(&$config, &$error) {
 				return false;
 			}
 			if(!asrSettingsProtectIsolatedZello($current['bridges'] ?? [], $config['bridges'] ?? [], $error)) return false;
+            $currentNet = asrSettingsNetRows($current['bridges'] ?? []);
+            $nextNet = asrSettingsNetRows($config['bridges'] ?? []);
+            $nextNetIds = array_column($nextNet, 'id');
+            foreach($currentNet as $netRow) {
+                if(in_array($netRow['id'] ?? '', $nextNetIds, true)) continue;
+                if(!asrSettingsSoleNetDmr($current['bridges'] ?? []) || $nextNet
+                    || ($current['netBridgeMode'] ?? '') !== 'dmr') {
+                    $error = 'Net Bridge selection changed or shared retirement is not qualified. Reload Settings.';
+                    return false;
+                }
+                unset($config['netBridgeMode']);
+            }
 			$config = asrSettingsPreserveManualHolds($config, $current);
 			$config = asrSettingsPreserveM17Qualification($config, $current);
 		}
@@ -1452,6 +1464,377 @@ function asrSettingsRollbackPostIsSameOrigin($requireSource = false) {
 	return $sourceOrigin !== '' && $requestOrigin !== '' && hash_equals($requestOrigin, $sourceOrigin);
 }
 
+
+// Encrypted archive inspection is intentionally read-only and unprivileged.
+// Never send an archive passphrase in a URL, argument list, response or log.
+function asrSettingsBackupInspectorPath() {
+    foreach(['/opt/allscan-reimagined/current/scripts/asr-config-export.py',
+             '/opt/asr-source/scripts/asr-config-export.py'] as $path) {
+        $info = @lstat($path);
+        if(is_array($info) && ($info['mode'] & 0170000) === 0100000 && $info['uid'] === 0
+            && ($info['mode'] & 0022) === 0 && is_readable($path)) return $path;
+    }
+    return '';
+}
+
+function asrSettingsBackupTransportKeyPath() {
+    // Keep the transport identity outside the web-writable Settings directory.
+    $directory = '/etc/allscan-reimagined-backup-transport';
+    $parent = @lstat($directory);
+    if(!is_array($parent) || ($parent['mode'] & 0170000) !== 0040000 || $parent['uid'] !== 0
+        || ($parent['mode'] & 0027) !== 0) return '';
+    $path = $directory . '/key.pem';
+    $info = @lstat($path);
+    if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000 || $info['uid'] !== 0
+        || $info['nlink'] !== 1 || ($info['mode'] & 0027) !== 0 || $info['size'] < 1600 || $info['size'] > 8192
+        || !is_readable($path)) return '';
+    return $path;
+}
+
+function asrSettingsBackupTransportPublicKey() {
+    $path = asrSettingsBackupTransportKeyPath();
+    if($path === '' || !function_exists('openssl_pkey_get_private')) return null;
+    $private = @openssl_pkey_get_private('file://' . $path);
+    if($private === false) return null;
+    $details = @openssl_pkey_get_details($private);
+    if(!is_array($details) || ($details['bits'] ?? 0) < 2048 || !is_array($details['rsa'] ?? null)
+        || !is_string($details['rsa']['n'] ?? null) || !is_string($details['rsa']['e'] ?? null)) return null;
+    $encode = static fn($bytes) => rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+    return ['modulus'=>$encode($details['rsa']['n']), 'exponent'=>$encode($details['rsa']['e'])];
+}
+
+// HTTP forms submit only RSA ciphertext. This prevents passive disclosure of
+// passphrases, but unauthenticated HTTP cannot resist active page/key replacement.
+function asrSettingsBackupDecryptEnvelope($encoded, &$error) {
+    $error = '';
+    if(!is_string($encoded) || strlen($encoded) < 300 || strlen($encoded) > 16384
+        || !preg_match('/^[A-Za-z0-9_\-.,]+$/D', $encoded)) {
+        $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+        return null;
+    }
+    $blocks = explode('.', $encoded);
+    if(count($blocks) < 1 || count($blocks) > 26) {
+        $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+        return null;
+    }
+    $path = asrSettingsBackupTransportKeyPath();
+    $private = $path !== '' && function_exists('openssl_private_decrypt')
+        ? @openssl_pkey_get_private('file://' . $path) : false;
+    if($private === false) {
+        $error = 'Browser passphrase protection is unavailable. Use HTTPS or the local backup utility.';
+        return null;
+    }
+    $payload = '';
+    $transaction = null;
+    $total = count($blocks);
+    foreach($blocks as $index=>$block) {
+        $raw = base64_decode(strtr($block, '-_', '+/'), true);
+        $plain = '';
+        if(!is_string($raw) || !@openssl_private_decrypt($raw, $plain, $private, OPENSSL_PKCS1_OAEP_PADDING)) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+        if(!preg_match('/^ASR1\|([A-Za-z0-9_-]{22})\|([0-9]{1,2})\|([0-9]{1,2})\|/D', $plain, $match)
+            || (int)$match[2] !== $index + 1 || (int)$match[3] !== $total
+            || ($transaction !== null && !hash_equals($transaction, $match[1]))) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+        $transaction = $match[1];
+        $payload .= substr($plain, strlen($match[0]));
+        if(strlen($payload) > 4096) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+    }
+    $secrets = json_decode($payload, true);
+    return is_array($secrets) ? $secrets : null;
+}
+
+function asrSettingsBackupPostedSecrets($plain, $envelope, $https, $action, $user, &$error) {
+    $secrets = is_string($envelope) && $envelope !== ''
+        ? asrSettingsBackupDecryptEnvelope($envelope, $error) : ($https ? $plain : null);
+    if(!is_array($secrets) || !hash_equals($action, (string)($secrets['asrAction'] ?? ''))) {
+        if($error === '') $error = 'HTTP backup requests require browser passphrase protection. Reload Settings and try again.';
+        return null;
+    }
+    $required = $action === 'create-encrypted-backup'
+        ? ['asrAction','backupCreatePassphrase','backupCreateRepeat']
+        : ['asrAction','backupInspectPassphrase'];
+    $allowed = array_merge($required, ['adminPassword']);
+    foreach($required as $name) {
+        if(!array_key_exists($name, $secrets) || !is_string($secrets[$name])) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+    }
+    foreach($secrets as $name=>$value) {
+        if(!in_array($name, $allowed, true)
+            || !is_string($value) || strlen($value) > 1024) {
+            $error = 'The protected backup passphrase was invalid. Reload Settings and try again.';
+            return null;
+        }
+    }
+    if(!$https && (!isset($secrets['adminPassword']) || !isset($user->hash)
+        || !password_verify($secrets['adminPassword'], (string)$user->hash))) {
+        $error = 'Administrator password confirmation failed.';
+        return null;
+    }
+    unset($secrets['adminPassword']);
+    return $secrets;
+}
+
+function asrSettingsInspectBackupUpload($upload, $password, &$error, $displayPreview = false) {
+    $error = '';
+    if(!is_array($upload) || ($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
+        || !is_string($upload['tmp_name'] ?? null) || !is_uploaded_file($upload['tmp_name'])
+        || !is_int($upload['size'] ?? null) || $upload['size'] < 1 || $upload['size'] > 8 * 1024 * 1024
+        || !is_string($password) || strlen($password) < 1 || strlen($password) > 1024) {
+        $error = 'Choose an encrypted ASR backup (maximum 8 MB, subject to server upload limits) and enter its passphrase.';
+        return null;
+    }
+    $helper = asrSettingsBackupInspectorPath();
+    if($helper === '' || !function_exists('proc_open') || !is_executable('/usr/bin/python3') || !is_executable('/usr/bin/timeout')) {
+        $error = 'Backup inspection is unavailable on this installation. Use the local backup utility.';
+        return null;
+    }
+    $lock = @fopen($helper, 'r');
+    if(!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+        if(is_resource($lock)) fclose($lock);
+        $error = 'Another backup inspection is active. Try again.';
+        return null;
+    }
+    $process = null;
+    $pipes = [];
+    try {
+        $process = @proc_open(['/usr/bin/timeout', '--kill-after=2', '20', '/usr/bin/python3', $helper,
+            $displayPreview ? '--preview-display-upload' : '--inspect-upload', $upload['tmp_name']], [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']], $pipes);
+        if(!is_resource($process)) {
+            $error = 'Backup inspection could not start.';
+            return null;
+        }
+        $written = @fwrite($pipes[0], $password);
+        fclose($pipes[0]);
+        unset($pipes[0]);
+        $output = stream_get_contents($pipes[1], 16385);
+        fclose($pipes[1]);
+        unset($pipes[1]);
+        $code = proc_close($process);
+        $process = null;
+        $result = is_string($output) && strlen($output) <= 16384 ? json_decode($output, true) : null;
+        if($written !== strlen($password) || $code !== 0 || !is_array($result)
+            || ($result['ok'] ?? false) !== true || ($result['encrypted'] ?? false) !== true
+            || ($result['restoreSupported'] ?? true) !== false) {
+            $error = 'Backup could not be validated. Check the passphrase, archive and encryption dependency.';
+            return null;
+        }
+        return $result;
+    } catch(Throwable $ignored) {
+        $error = 'Backup inspection failed.';
+        return null;
+    } finally {
+        foreach($pipes as $pipe) if(is_resource($pipe)) fclose($pipe);
+        if(is_resource($process)) { proc_terminate($process); proc_close($process); }
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+
+function asrSettingsBackupDownload($password, $confirmation, $selected, &$error) {
+    $error = '';
+    if(!is_string($password) || !is_string($confirmation) || strlen($password) < 16
+        || strlen($password) > 1024 || !hash_equals($password, $confirmation)
+        || !is_array($selected) || count($selected) > 16) {
+        $error = 'Enter and repeat a strong backup passphrase of at least 16 characters.';
+        return null;
+    }
+    $helper = asrSettingsBackupInspectorPath();
+    if($helper === '' || !function_exists('proc_open') || !is_executable('/usr/bin/python3') || !is_executable('/usr/bin/timeout')) {
+        $error = 'Backup creation is unavailable on this installation. Use the local backup utility.';
+        return null;
+    }
+    $command = ['/usr/bin/timeout', '--kill-after=2', '30', '/usr/bin/python3', $helper, '--export-download'];
+    $seen = [];
+    foreach($selected as $name) {
+        if(!is_string($name) || !preg_match('/^favorites[A-Za-z0-9_.\-\[\]]{0,100}\.ini$/iD', $name)
+            || isset($seen[$name])) {
+            $error = 'Invalid Favorites selection.';
+            return null;
+        }
+        $seen[$name] = true;
+        $command[] = '--favorite=' . $name;
+    }
+    $lock = @fopen($helper, 'r');
+    if(!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+        if(is_resource($lock)) fclose($lock);
+        $error = 'Another backup operation is active. Try again.';
+        return null;
+    }
+    $process = null;
+    $pipes = [];
+    try {
+        $process = @proc_open($command, [0=>['pipe','r'],1=>['pipe','w'],2=>['file','/dev/null','a']], $pipes);
+        if(!is_resource($process)) {
+            $error = 'Backup creation could not start.';
+            return null;
+        }
+        $written = @fwrite($pipes[0], $password);
+        fclose($pipes[0]);
+        unset($pipes[0]);
+        $output = stream_get_contents($pipes[1], 8 * 1024 * 1024 + 1);
+        fclose($pipes[1]);
+        unset($pipes[1]);
+        $code = proc_close($process);
+        $process = null;
+        if($written !== strlen($password) || $code !== 0 || !is_string($output)
+            || strlen($output) < 54 || strlen($output) > 8 * 1024 * 1024
+            || substr($output, 0, 10) !== "ASRBACKUP\x02") {
+            $error = 'Encrypted backup could not be created. Check file access, passphrase, archive size and encryption dependency.';
+            return null;
+        }
+        return $output;
+    } catch(Throwable $ignored) {
+        $error = 'Encrypted backup creation failed.';
+        return null;
+    } finally {
+        foreach($pipes as $pipe) if(is_resource($pipe)) fclose($pipe);
+        if(is_resource($process)) { proc_terminate($process); proc_close($process); }
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
+function asrSettingsBackupFavoriteNames() {
+    $names = [];
+    foreach(glob('/etc/allscan/favorites*.ini') ?: [] as $path) {
+        $name = basename($path);
+        if(preg_match('/^favorites[A-Za-z0-9_.\-\[\]]{0,100}\.ini$/iD', $name)
+            && !is_link($path) && is_file($path) && is_readable($path))
+            $names[] = $name;
+    }
+    sort($names, SORT_NATURAL | SORT_FLAG_CASE);
+    return array_slice($names, 0, 16);
+}
+
+
+// Restore only the three display preferences accepted by the Python preview.
+// This is the ordinary Settings permission boundary, not a privileged helper.
+function asrSettingsBackupWriteExclusive($path, $bytes, $mode) {
+    $oldUmask = umask(0077);
+    try { $handle = @fopen($path, 'x+b'); }
+    finally { umask($oldUmask); }
+    if(!is_resource($handle)) return false;
+    $ok = false;
+    try {
+        $ok = @fwrite($handle, $bytes) === strlen($bytes) && @fflush($handle)
+            && function_exists('fsync') && @chmod($path, $mode) && @fsync($handle);
+        return $ok;
+    } finally {
+        fclose($handle);
+        if(!$ok) @unlink($path);
+    }
+}
+
+function asrSettingsApplyBackupDisplay($plan, $confirmation, &$error, $settingsFile = ASR_SETTINGS_FILE) {
+    $error = '';
+    $preferences = $plan['preferences'] ?? null;
+    $expected = $plan['expectedConfigSha256'] ?? null;
+    $digest = $plan['confirmation'] ?? null;
+    if(($plan['scope'] ?? '') !== 'display-preferences-only' || !is_string($confirmation)
+        || !is_string($digest) || !preg_match('/^[a-f0-9]{64}$/D', $digest) || !hash_equals($digest, $confirmation)
+        || !is_string($expected) || !preg_match('/^[a-f0-9]{64}$/D', $expected)
+        || !is_array($preferences) || count($preferences) > 3) {
+        $error = 'Restore confirmation expired or invalid. Preview the archive again.';
+        return false;
+    }
+    foreach($preferences as $key=>$value) {
+        if($key === 'headerTitle') {
+            if(!is_string($value) || strlen($value) < 1 || strlen($value) > 100 || preg_match('/[\x00-\x1F\x7F]/', $value)) {
+                $error = 'Invalid backup title.';
+                return false;
+            }
+        } elseif(!in_array($key, ['maintainFriendlyNames','lowPowerMode'], true) || !is_bool($value)) {
+            $error = 'Unsupported restore preference.';
+            return false;
+        }
+    }
+    $dir = dirname($settingsFile);
+    $lock = is_link($dir) ? false : @fopen($dir, 'r');
+    if(!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+        if(is_resource($lock)) fclose($lock);
+        $error = 'Another Settings operation is active. Retry.';
+        return false;
+    }
+    $temporary = '';
+    try {
+        if(file_exists($dir . '/zello-retire-pending.json') || is_link($dir . '/zello-retire-pending.json')) {
+            $error = 'Bridge lifecycle recovery is pending. Restore is disabled.';
+            return false;
+        }
+        clearstatcache(true, $settingsFile);
+        $before = @lstat($settingsFile);
+        if(!is_array($before) || ($before['mode'] & 0170000) !== 0100000 || $before['nlink'] !== 1
+            || ($before['mode'] & 07002) !== 0 || $before['size'] > 16 * 1024 * 1024) {
+            $error = 'Current Settings file is not safe to restore.';
+            return false;
+        }
+        $raw = @file_get_contents($settingsFile, false, null, 0, 16 * 1024 * 1024 + 1);
+        if(!is_string($raw) || !hash_equals($expected, hash('sha256', $raw))) {
+            $error = 'Current Settings changed. Preview the backup again.';
+            return false;
+        }
+        $config = json_decode($raw);
+        if(!is_object($config)) {
+            $error = 'Current Settings could not be read.';
+            return false;
+        }
+        if(!$preferences) return true;
+        foreach($preferences as $key=>$value) $config->{$key} = $value;
+        $encoded = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if(!is_string($encoded)) {
+            $error = 'Could not encode restored Settings.';
+            return false;
+        }
+        $nonce = bin2hex(random_bytes(12));
+        $safety = $dir . '/config-before-display-restore-' . $nonce . '.json';
+        if(!asrSettingsBackupWriteExclusive($safety, $raw, 0600) || !@fsync($lock)) {
+            $error = 'Could not create a private safety copy. No settings restored.';
+            return false;
+        }
+        $staged = $dir . '/.asr-display-restore-' . $nonce;
+        if(!asrSettingsBackupWriteExclusive($staged, $encoded . PHP_EOL, $before['mode'] & 0777)) {
+            $error = 'Could not stage the restored Settings.';
+            return false;
+        }
+        $temporary = $staged;
+        clearstatcache(true, $temporary);
+        if(filegroup($temporary) !== $before['gid'] && !@chgrp($temporary, $before['gid'])) {
+            $error = 'Could not preserve the Settings group.';
+            return false;
+        }
+        clearstatcache(true, $settingsFile);
+        $after = @lstat($settingsFile);
+        if(!is_array($after) || $after['dev'] !== $before['dev'] || $after['ino'] !== $before['ino']
+            || $after['uid'] !== $before['uid'] || $after['gid'] !== $before['gid']
+            || $after['mode'] !== $before['mode'] || !hash_equals($expected, (string)@hash_file('sha256', $settingsFile))) {
+            $error = 'Settings changed during restore. Preview the backup again.';
+            return false;
+        }
+        if(!@rename($temporary, $settingsFile)) {
+            $error = 'Could not replace Settings. Original and safety copy retained.';
+            return false;
+        }
+        $temporary = '';
+        if(!@fsync($lock)) $error = 'Restored settings were replaced, but disk durability could not be confirmed. The safety copy is retained.';
+        return true;
+    } finally {
+        if($temporary !== '') @unlink($temporary);
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
 function asrSettingsRunRollbackHelper($operation, $id, &$error) {
 	$error = '';
 	if(!function_exists('exec')) {
@@ -1586,6 +1969,22 @@ function asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, &$error
 	return true;
 }
 
+// #127: only the sole, registered managed DMR Net runtime has a qualified
+// retirement path here. Never remove an active shared doorway under other modes.
+function asrSettingsNetRows($bridges) {
+    return array_values(array_filter((array)$bridges, static fn($row) => is_array($row)
+        && (in_array(($row['cardType'] ?? ''), ['dmr_net','ysf_net','p25_net','nxdn_net','m17_net'], true)
+            || (string)($row['node'] ?? '') === '1999')));
+}
+
+function asrSettingsSoleNetDmr($bridges) {
+    $net = asrSettingsNetRows($bridges);
+    return count($net) === 1 && ($net[0]['id'] ?? '') === 'dmr_tgif_net'
+        && ($net[0]['cardType'] ?? '') === 'dmr_net' && ($net[0]['mode'] ?? '') === 'dmr'
+        && ($net[0]['backendMode'] ?? '') === 'managed' && ($net[0]['managedNetControl'] ?? false) === true
+        && (string)($net[0]['node'] ?? '') === '1999';
+}
+
 function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
 	$error = '';
 	$existing = [];
@@ -1635,6 +2034,11 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	$previews = is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : [];
 	$queue = [];
 	foreach($missing as $id) {
+        if(asrSettingsNetRows([$existing[$id]]) && (!asrSettingsSoleNetDmr($existingBridges)
+            || asrSettingsNetRows($nextBridges) || empty($previews[$id]['owned']))) {
+            $error = 'Net Bridge removal requires the sole ASR-owned managed DMR mode. Other Net mode retirement is not yet qualified.';
+            return null;
+        }
 		$confirmation = $byId[$id];
 		if(isset($previews[$id])) {
 			$preview = $previews[$id];
@@ -1867,13 +2271,16 @@ function asrSettingsRollbackCandidates($currentVersion, &$error) {
 	$data = asrSettingsRunRollbackHelper('list', '', $error);
 	if(!$data)
 		return [];
+	return asrSettingsFilterRollbackCandidates($data, $currentVersion);
+}
 
+function asrSettingsFilterRollbackCandidates($data, $currentVersion) {
 	$rows = isset($data['backups']) && is_array($data['backups']) ? $data['backups'] : [];
 	usort($rows, function ($a, $b) {
 		return strcmp((string) ($b['id'] ?? ''), (string) ($a['id'] ?? ''));
 	});
 
-	$currentKey = strtolower(trim((string) $currentVersion));
+	$currentKey = strtolower(trim((string) ($data['current_version'] ?? $currentVersion)));
 	$seenVersions = [];
 	$candidates = [];
 	foreach($rows as $row) {
@@ -1889,7 +2296,14 @@ function asrSettingsRollbackCandidates($currentVersion, &$error) {
 			continue;
 
 		$versionKey = strtolower($version);
-		if($versionKey === $currentKey || isset($seenVersions[$versionKey]))
+		$backend = (string) ($row['backendVersion'] ?? '');
+		if($versionKey === $currentKey) {
+			// Only the privileged helper may identify a distinct stock rollback target.
+			if(!preg_match('/^v[0-9]+\.[0-9]+$/D', $backend))
+				continue;
+			$versionKey .= ':' . $backend;
+		}
+		if(isset($seenVersions[$versionKey]))
 			continue;
 		$seenVersions[$versionKey] = true;
 
@@ -1954,7 +2368,7 @@ function asrSettingsRenderTgifAccount($title = 'TGIF Account') {
 }
 
 
-function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $unifiedNetMode = false) {
+function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $unifiedNetMode = false, $netRemovalAllowed = false) {
 	$modernUi = defined('ASR_SETTINGS_MODERN_UI') && ASR_SETTINGS_MODERN_UI;	$id = (string)($bridge['id'] ?? '');
 	$mode = asrSettingsBridgeMode($bridge);
 	$source = (string)($bridge['clientSource'] ?? 'auto');
@@ -2028,6 +2442,12 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 			</button>
 			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
 		</div>
+		<?php else: ?>
+            <div class="asr-bridge-panel-header">
+                <strong class="asr-bridge-panel-name"><?php echo asrSettingsH($modeLabel); ?> Net Bridge</strong>
+                <button type="button" class="asr-bridge-delete"<?php echo (!$netRemovalAllowed || !$isAsrOwned) ? ' disabled title="Removal requires the sole ASR-owned managed DMR mode."' : ''; ?>>Remove <?php echo asrSettingsH($modeLabel); ?> Net Bridge and Managed Resources</button>
+            </div>
+            <p class="asr-settings-inline-note"><?php echo ($netRemovalAllowed && $isAsrOwned) ? 'Disconnect Net DMR first. Confirm removal, then Save All Bridge Changes. Other bridges are preserved.' : 'Removal is not qualified for this Net mode or shared configuration.'; ?></p>
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
@@ -2039,6 +2459,52 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
         <?php endif; ?>
 		<?php if($mode === 'beacon'): ?>
 		<div class="asr-bridge-panel-section">
+			<?php
+                // The optional read-only timer publishes a bounded, non-secret cache.
+                $beaconUpdateCache = '/run/allscan-reimagined-beacon-update-check/status.json';
+                $beaconUpdateLabels = [
+                    'current' => 'Installed runtime matches the published artifact.',
+                    'artifact_changed' => 'Published artifact differs; review the official update.',
+                    'not_installed' => 'Beacon runtime is not installed.',
+                    'upstream_unavailable' => 'Official update source unavailable.',
+                    'invalid_manifest' => 'Official update manifest could not be validated.',
+                    'unsupported_architecture' => 'Architecture is not supported.',
+                    'local_read_failed' => 'Installed runtime could not be read.',
+                ];
+                $beaconUpdateRaw = @file_get_contents($beaconUpdateCache, false, null, 0, 4097);
+                $beaconUpdateData = is_string($beaconUpdateRaw) && strlen($beaconUpdateRaw) <= 4096 ? json_decode($beaconUpdateRaw, true) : null;
+                $beaconUpdateStatus = 'No scheduled check result. The optional systemd timer may not be enabled.';
+                $beaconUpdateCode = is_array($beaconUpdateData) ? ($beaconUpdateData['status'] ?? null) : null;
+                $beaconUpdateTime = is_array($beaconUpdateData) ? ($beaconUpdateData['checked_at'] ?? null) : null;
+                if(is_string($beaconUpdateCode) && isset($beaconUpdateLabels[$beaconUpdateCode])
+                    && is_string($beaconUpdateTime) && strlen($beaconUpdateTime) <= 40
+                    && ($beaconUpdateStamp = strtotime($beaconUpdateTime)) !== false
+                    && $beaconUpdateStamp <= time() + 60) {
+                    $beaconUpdateStatus = $beaconUpdateLabels[$beaconUpdateCode] . ' Checked ' . gmdate('Y-m-d H:i', $beaconUpdateStamp) . ' UTC.';
+                    if(time() - $beaconUpdateStamp > 26 * 3600) $beaconUpdateStatus = 'Stale result — ' . $beaconUpdateStatus;
+                }
+                $beaconAutomaticStatus = 'No guarded automatic update has run.';
+                $beaconAutomaticRaw = @file_get_contents('/run/allscan-reimagined-beacon-runtime-update/status.json', false, null, 0, 4097);
+                $beaconAutomaticData = is_string($beaconAutomaticRaw) && strlen($beaconAutomaticRaw) <= 4096 ? json_decode($beaconAutomaticRaw, true) : null;
+                $beaconAutomaticLabels = [
+                    'current'=>'Installed runtime is current', 'updated'=>'Update completed and verified',
+                    'rolled_back'=>'Candidate failed verification; rollback completed',
+                    'recovered_old'=>'Interrupted transaction recovered to the prior runtime',
+                    'maintenance_blocked'=>'Waiting for complete maintenance admission',
+                    'release_review_required'=>'Waiting for exact release compatibility approval',
+                    'no_candidate'=>'No fresh changed artifact is eligible',
+                    'recovery_required'=>'Manual recovery required', 'checksum_failed'=>'Candidate checksum failed',
+                    'backup_failed'=>'Verified backup failed', 'preflight_failed'=>'Update preflight failed',
+                    'health_or_version_blocked'=>'Runtime health or version gate refused the update',
+                    'unsafe_path'=>'Unsafe runtime or state path refused', 'busy'=>'Another update transaction is active',
+                ];
+                $beaconAutomaticCode = is_array($beaconAutomaticData) ? ($beaconAutomaticData['status'] ?? null) : null;
+                if(is_string($beaconAutomaticCode) && isset($beaconAutomaticLabels[$beaconAutomaticCode]))
+                    $beaconAutomaticStatus = $beaconAutomaticLabels[$beaconAutomaticCode] . '.';
+            ?>
+            <p class="asr-bridge-section-note" data-beacon-scheduled-update-status><strong>Scheduled update check:</strong> <?php echo asrSettingsH($beaconUpdateStatus); ?> This check never installs updates.</p>
+            <p class="asr-bridge-section-note" data-beacon-automatic-update-status><strong>Guarded automatic update:</strong> <?php echo asrSettingsH($beaconAutomaticStatus); ?> Automatic evaluation defaults to enabled on new installations; disable the timer in Scheduling to opt out immediately. Exact release review and fresh maintenance admission are always required.</p>
+            <a class="asr-action-button" data-beacon-automatic-update-control href="?section=scheduling&amp;scope=system&amp;timer=<?php echo is_file('/etc/systemd/system/netoholics-beacon-runtime-update.timer') ? 'netoholics-beacon-runtime-update.timer' : 'allscan-reimagined-beacon-runtime-update.timer'; ?>">Manage guarded Beacon update schedule</a>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="check">Check Beacon Status</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="update">Update Beacon runtime</button>
 			<button type="button" class="asr-action-button" data-beacon-lifecycle="remove">Remove Beacon</button>
@@ -2292,7 +2758,8 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 		</div>
 		<?php foreach($modeLabels as $mode => $label): if(empty($byMode[$mode])) continue; ?>
 		<details class="asr-net-mode-settings"><summary><?php echo $label; ?> configuration</summary>
-			<?php asrSettingsBridgePanel($byMode[$mode], $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true); ?>
+			<?php asrSettingsBridgePanel($byMode[$mode], $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
+                $activeMode === 'dmr' && asrSettingsSoleNetDmr($bridges)); ?>
 		</details>
 		<?php endforeach; ?>
 	</div>
@@ -2460,11 +2927,20 @@ function asrSettingsBeaconLinkKey($input, &$error) {
     return '';
 }
 
+function asrSettingsBeaconDefaultTitle(array $config) {
+    foreach((array)($config['bridges'] ?? []) as $bridge) {
+        if(!is_array($bridge) || ($bridge['id'] ?? '') !== 'beacon' || ($bridge['mode'] ?? '') !== 'beacon') continue;
+        $title = asrSettingsCleanText($bridge['title'] ?? '', 80);
+        if($title !== '') return $title;
+    }
+    return 'Beacon Bridge';
+}
+
 function asrSettingsBeaconSetupPayload($install, &$error) {
 	$error = '';
 	$node = trim((string)($_POST['setupBridgeNode'] ?? ''));
 	$title = asrSettingsCleanText($_POST['setupTitle'] ?? '', 80);
-	$payload = ['bridgeNode' => $node === '' ? '1977' : $node, 'title' => $title === '' ? 'Beacon Bridge' : $title];
+	$payload = ['bridgeNode' => $node === '' ? '1977' : $node, 'title' => $title === '' ? asrSettingsBeaconDefaultTitle(asrSettingsReadConfig()) : $title];
 	if(!preg_match('/^[0-9]{4}$/D', $payload['bridgeNode']) || (int)$payload['bridgeNode'] < 1001 || (int)$payload['bridgeNode'] > 1998)
 		$error = 'Choose a private node from 1001 to 1998.';
 	if($install) {
@@ -2522,7 +2998,7 @@ function asrSettingsNetBridgeSetupPayload($requireSecret, &$error) {
 	$stringModes = array_values(array_filter($postedModes, 'is_string'));
 	$selectedModes = array_values(array_unique(array_filter($stringModes, static fn($mode) => in_array($mode, $allowedModes, true))));
 	$allModePayloads = [
-		'dmr' => ['destination' => $num('setupNetDmrDestination'), 'authMode' => $text('setupTgifAuthMode', 16), 'tgifPassword' => $requireSecret ? (string)($_POST['setupTgifPassword'] ?? '') : '', 'tgifStaticToken' => $requireSecret ? (string)($_POST['setupTgifStaticToken'] ?? '') : ''],
+		'dmr' => ['hotspotEssid' => $num('setupNetTgifEssid'), 'authMode' => $text('setupTgifAuthMode', 16), 'tgifPassword' => $requireSecret ? (string)($_POST['setupTgifPassword'] ?? '') : '', 'tgifStaticToken' => $requireSecret ? (string)($_POST['setupTgifStaticToken'] ?? '') : ''],
 		'ysf' => ['destination' => $num('setupNetYsfDestination'), 'name' => $text('setupNetYsfName', 80), 'host' => $text('setupNetYsfHost'), 'port' => $num('setupNetYsfPort')],
 		'p25' => ['destination' => $num('setupNetP25Destination'), 'host' => $text('setupNetP25Host'), 'port' => $num('setupNetP25Port')],
 		'nxdn' => ['destination' => $num('setupNetNxdnDestination'), 'identity' => $num('setupNetDigitalId'), 'host' => $text('setupNetNxdnHost'), 'port' => $num('setupNetNxdnPort')],
@@ -2539,7 +3015,7 @@ function asrSettingsNetBridgeSetupPayload($requireSecret, &$error) {
 	elseif(count($postedModes) !== count($stringModes) || array_diff($stringModes, $allowedModes)) $error = 'Select only supported Net Bridge modes.';
 	elseif(array_diff($selectedModes, ['m17']) && ($payload['digitalId'] < 1 || $payload['digitalId'] > 9999999)) $error = 'Enter a valid DMR ID.';
 	elseif(!preg_match('/^[0-9]{3,10}$/D', $payload['mainNode'])) $error = 'The main AllStar node is invalid.';
-	elseif(isset($payload['modes']['dmr']) && !preg_match('/^[1-9][0-9]{0,7}$/D', $payload['modes']['dmr']['destination'])) $error = 'Enter a valid default DMR talkgroup.';
+	elseif(isset($payload['modes']['dmr']) && !preg_match('/^[1-9][0-9]?$/D', $payload['modes']['dmr']['hotspotEssid'])) $error = 'Enter the dedicated TGIF hotspot ESSID (1-99) for this Net Bridge.';
 	elseif(isset($payload['modes']['ysf']) && !preg_match('/^[0-9]{5}$/D', $payload['modes']['ysf']['destination'])) $error = 'Enter a five-digit YSF reflector ID.';
 	elseif(isset($payload['modes']['p25']) && !preg_match('/^[1-9][0-9]{0,7}$/D', $payload['modes']['p25']['destination'])) $error = 'Enter a valid P25 destination.';
 	elseif(isset($payload['modes']['nxdn']) && !preg_match('/^[1-9][0-9]{0,7}$/D', $payload['modes']['nxdn']['destination'])) $error = 'Enter a valid NXDN destination.';
@@ -2703,6 +3179,92 @@ $settingsSaveRequested = (string)($_POST['settingsAction'] ?? '') === 'save-sett
 $asrAction = $_POST['asrAction'] ?? null;
 $ysfImportBridgeId = trim((string)($_POST['ysfImportBridgeId'] ?? ''));
 
+$backupInspection = null;
+$backupInspectionError = '';
+$backupDisplayPlan = null;
+$backupRestoreSuccess = '';
+$backupRequestIsHttps = asrSettingsRequestScheme($_SERVER) === 'https';
+$backupTransportPublicKey = asrSettingsBackupTransportPublicKey();
+$backupInspectionAvailable = asrSettingsBackupInspectorPath() !== '' && function_exists('proc_open')
+    && ($backupRequestIsHttps || is_array($backupTransportPublicKey));
+
+if($asrAction === 'create-encrypted-backup') {
+    header('Cache-Control: no-store');
+    $token = is_string($_POST['backupCreateCsrf'] ?? null) ? $_POST['backupCreateCsrf'] : '';
+    $plainSecrets = ['asrAction'=>(string)$asrAction,
+        'backupCreatePassphrase'=>$_POST['backupCreatePassphrase'] ?? null,
+        'backupCreateRepeat'=>$_POST['backupCreateRepeat'] ?? null];
+    $secretEnvelope = $_POST['backupSecretEnvelope'] ?? null;
+    unset($_POST['backupCreatePassphrase'], $_POST['backupCreateRepeat'],
+        $_POST['backupSecretEnvelope'], $_POST['adminPassword']);
+    if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$backupInspectionAvailable
+        || !asrSettingsRollbackPostIsSameOrigin(true) || $saveCsrfToken === ''
+        || !hash_equals($saveCsrfToken, $token)) {
+        $backupInspectionError = 'Backup creation requires an authorized same-origin administrator request. Reload Settings and try again.';
+    } else {
+        $secrets = asrSettingsBackupPostedSecrets($plainSecrets, $secretEnvelope,
+            $backupRequestIsHttps, (string)$asrAction, $user, $backupInspectionError);
+        $password = $secrets['backupCreatePassphrase'] ?? null;
+        $confirmation = $secrets['backupCreateRepeat'] ?? null;
+        $download = is_string($password) && is_string($confirmation)
+            ? asrSettingsBackupDownload($password, $confirmation, $_POST['backupFavorites'] ?? [], $backupInspectionError) : null;
+        if(is_string($download)) {
+            if(headers_sent()) {
+                $backupInspectionError = 'Download response could not be started. No backup was saved on the server.';
+            } else {
+                header('Content-Type: application/octet-stream');
+                header('Content-Disposition: attachment; filename="asr-config-' . gmdate('Ymd-His') . '.asrb"');
+                header('X-Content-Type-Options: nosniff');
+                header('Content-Length: ' . strlen($download));
+                echo $download;
+                exit;
+            }
+        }
+        unset($download);
+    }
+    unset($plainSecrets, $secretEnvelope, $secrets, $password, $confirmation);
+    $settingsSaveRequested = false;
+    $ysfImportBridgeId = '';
+}
+
+if(in_array($asrAction, ['inspect-encrypted-backup', 'preview-display-backup', 'restore-display-backup'], true)) {
+    // This dedicated action never falls through to ordinary Settings writes.
+    header('Cache-Control: no-store');
+    $token = is_string($_POST['backupInspectCsrf'] ?? null) ? $_POST['backupInspectCsrf'] : '';
+    $plainSecrets = ['asrAction'=>(string)$asrAction,
+        'backupInspectPassphrase'=>$_POST['backupInspectPassphrase'] ?? null];
+    $secretEnvelope = $_POST['backupSecretEnvelope'] ?? null;
+    unset($_POST['backupInspectPassphrase'], $_POST['backupSecretEnvelope'], $_POST['adminPassword']);
+    if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !$backupInspectionAvailable
+        || !asrSettingsRollbackPostIsSameOrigin(true) || $saveCsrfToken === ''
+        || !hash_equals($saveCsrfToken, $token)) {
+        $backupInspectionError = 'Backup inspection requires an authorized same-origin administrator request. Reload Settings and try again.';
+    } else {
+        $secrets = asrSettingsBackupPostedSecrets($plainSecrets, $secretEnvelope,
+            $backupRequestIsHttps, (string)$asrAction, $user, $backupInspectionError);
+        $password = $secrets['backupInspectPassphrase'] ?? null;
+        if($password !== null && $asrAction === 'inspect-encrypted-backup') {
+            $backupInspection = asrSettingsInspectBackupUpload($_FILES['backupInspectArchive'] ?? null, $password, $backupInspectionError);
+        } elseif($password !== null) {
+            $backupDisplayPlan = asrSettingsInspectBackupUpload($_FILES['backupInspectArchive'] ?? null, $password, $backupInspectionError, true);
+            if(is_array($backupDisplayPlan) && $asrAction === 'restore-display-backup') {
+                if(($_POST['backupDisplayConfirmed'] ?? '') !== '1') {
+                    $backupInspectionError = 'Confirm the restore consequences before applying.';
+                } elseif(asrSettingsApplyBackupDisplay($backupDisplayPlan, $_POST['backupDisplayDigest'] ?? null, $backupInspectionError)) {
+                    $backupRestoreSuccess = 'Display preferences restored. Bridge definitions, credentials, access and service settings were not changed.';
+                    if($backupInspectionError !== '') { $backupRestoreSuccess .= ' ' . $backupInspectionError; $backupInspectionError = ''; }
+                    $backupDisplayPlan = null;
+                    $config = asrSettingsReadConfig();
+                }
+            }
+        }
+    }
+    unset($plainSecrets, $secretEnvelope, $secrets, $password);
+    $settingsSaveRequested = false;
+    $ysfImportBridgeId = '';
+}
+
+
 $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
 	header('Content-Type: application/json; charset=utf-8');
 	if(str_starts_with((string)$asrAction, 'beacon-')) header('Cache-Control: no-store');
@@ -2771,7 +3333,9 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 	exit;
 }
 
-if($ysfImportBridgeId !== '') {
+if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 'preview-display-backup', 'restore-display-backup'], true)) {
+    // Dedicated backup operation result is rendered below.
+} elseif($ysfImportBridgeId !== '') {
 	$postedToken = (string)($_POST['ysfImportCsrf'] ?? '');
 	if(($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 		$ysfImportError = 'YSF reflector-list import requires a POST request.';
@@ -2819,12 +3383,12 @@ if($ysfImportBridgeId !== '') {
 			$rollbackError = $helperError;
 		} else {
 			$rollbackQueuedJobId = (string) ($result['jobId'] ?? '');
-			$rollbackQueuedVersion = $target['version'];
+			$rollbackQueuedVersion = $target['label'];
 			if(!preg_match('/^\d{8}-\d{6}-[a-f0-9]{8}$/D', $rollbackQueuedJobId)) {
 				$rollbackQueuedJobId = '';
 				$rollbackError = 'The rollback service returned an invalid job number.';
 			} else {
-				$rollbackOk = 'Rollback to ' . $target['version'] . ' has started. Keep this page open without reloading or navigating away. Wait for the Rollback Completed confirmation, then select OK to return to the main dashboard.';
+				$rollbackOk = 'Rollback to ' . $target['label'] . ' has started. Keep this page open without reloading or navigating away. Wait for the Rollback Completed confirmation, then select OK to return to the main dashboard.';
 			}
 		}
 	}
@@ -3194,58 +3758,58 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			<strong>Bridge Setup Wizard</strong>
 			<p class="asr-settings-inline-note">Guided ASL3 provisioning uses Detect → Plan → Validate → Backup → Apply → Verify → Commit. Existing Asterisk configuration is protected and failed changes are rolled back.</p>
 			<div class="asr-bridge-fields-grid">
-				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
-				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select data-bridge-setup-path><option value="standard">Standard Bridge</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
-				<label class="asr-setup-field asr-setup-field-wide"><span>Card Title <small>(optional)</small></span><input data-bridge-setup-title type="text" maxlength="80" placeholder="Generated automatically"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-node-field hidden><span>Private Bridge Node <small>(advanced override)</small></span><input data-bridge-setup-node type="text" inputmode="numeric" pattern="[0-9]+" maxlength="7" placeholder="Automatic"><small>Leave blank and ASR allocates an unused private node automatically.</small></label>
-				<input data-bridge-setup-id type="hidden" value="m17">
+				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select form="asrBridgeSetupControls" data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
+				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select form="asrBridgeSetupControls" data-bridge-setup-path><option value="standard">Standard Bridge</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
+				<label class="asr-setup-field asr-setup-field-wide"><span>Card Title <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-title type="text" maxlength="80" placeholder="Generated automatically"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-node-field hidden><span>Private Bridge Node <small>(advanced override)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-node type="text" inputmode="numeric" pattern="[0-9]+" maxlength="7" placeholder="Automatic"><small>Leave blank and ASR allocates an unused private node automatically.</small></label>
+				<input form="asrBridgeSetupControls" data-bridge-setup-id type="hidden" value="m17">
 				<?php if($setupCallsignDefault === 'SCRATCH'): ?>
-				<label class="asr-setup-field asr-setup-field-medium"><span>Station Callsign</span><input data-bridge-setup-callsign type="text" maxlength="10" placeholder="KE7WIL" autocomplete="off"></label>
+				<label class="asr-setup-field asr-setup-field-medium"><span>Station Callsign</span><input form="asrBridgeSetupControls" data-bridge-setup-callsign type="text" maxlength="10" placeholder="KE7WIL" autocomplete="off"></label>
 				<?php else: ?>
-				<input data-bridge-setup-callsign type="hidden" value="<?php echo asrSettingsH($setupCallsignDefault); ?>">
+				<input form="asrBridgeSetupControls" data-bridge-setup-callsign type="hidden" value="<?php echo asrSettingsH($setupCallsignDefault); ?>">
 				<?php endif; ?>
-				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-reflector-field><span data-bridge-setup-reflector-label>Fixed Reflector</span><input data-bridge-setup-reflector type="text" maxlength="9" placeholder="M17-WIL"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-digital-label>DMR ID</span><input data-bridge-setup-digital-id type="number" min="1" max="9999999" placeholder="1234567" value="<?php echo $setupDmrIdDefault > 0 ? (int)$setupDmrIdDefault : ''; ?>"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-destination-label>Talkgroup</span><input data-bridge-setup-destination type="text" inputmode="numeric" pattern="[0-9]+" maxlength="8" placeholder="64189"></label>
-				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-tgif-auth hidden><span>TGIF DMR Connection</span><select data-bridge-setup-tgif-auth-mode><option value="secured">Secured (recommended; hotspot key)</option><option value="legacy">Legacy (limited; shared password)</option></select><small>Use Secured for normal operation, secure-only talkgroups, and TGIF static talkgroups. Sign in at tgif.network, open your callsign menu → User Security, and copy the key for your DMR ID. This is not your TGIF website password or a Static TG API token.</small></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth hidden><span>TGIF Hotspot ESSID <small>(optional)</small></span><input data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic"><small>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID.</small></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Timeslot</span><select data-bridge-setup-dmr-timeslot><option value="2">TS2</option><option value="1">TS1</option></select></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Color Code</span><input data-bridge-setup-dmr-color-code type="number" min="0" max="15" value="1"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>DMR → ASL Gain (dB)</span><input data-bridge-setup-dmr-to-asl-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
-				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
-				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span>TGIF Hotspot Security Key <small>(not the website password)</small></span><input data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
-				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>In QSO One, open your room → Linked systems → AllStar. Copy command #1 (Install the Beacon link program), or copy your authorized link key. Paste it here; ASR masks it, extracts only the key, and clears it when submitted. Leave blank for adoption or resuming activation. Check Setup never sends the key.</small></label>
-				<label data-bridge-setup-zello hidden><span>Zello Username</span><input data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
-				<label data-bridge-setup-zello hidden><span>Zello Password</span><input data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
-				<label data-bridge-setup-zello hidden><span>Zello Channel</span><input data-bridge-setup-zello-channel type="text" maxlength="120"></label>
-				<label data-bridge-setup-zello hidden><span>Developer Issuer</span><input data-bridge-setup-zello-issuer type="text" maxlength="160"></label>
-				<label data-bridge-setup-zello hidden><span>WebSocket Endpoint</span><input data-bridge-setup-zello-ws-endpoint type="url" maxlength="253" value="wss://zello.io/ws"></label>
-				<label data-bridge-setup-zello hidden><span>Developer Private Key (PEM)</span><textarea data-bridge-setup-zello-private-key rows="5" maxlength="16384" autocomplete="off"></textarea></label>
-				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-network><span>Server / Host (Advanced)</span><input data-bridge-setup-host type="text" maxlength="253" placeholder="127.0.0.1"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-network><span>Port (Advanced)</span><input data-bridge-setup-port type="number" min="1" max="65535" value="17000"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-module-field><span>Module</span><input data-bridge-setup-module type="text" maxlength="1" value="A"></label>
-				<input data-net-main-node type="hidden" value="<?php echo asrSettingsH($setupMainNodeDefault); ?>">
+				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-reflector-field><span data-bridge-setup-reflector-label>Fixed Reflector</span><input form="asrBridgeSetupControls" data-bridge-setup-reflector type="text" maxlength="9" placeholder="M17-WIL"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-digital-label>DMR ID</span><input form="asrBridgeSetupControls" data-bridge-setup-digital-id type="number" min="1" max="9999999" placeholder="1234567" value="<?php echo $setupDmrIdDefault > 0 ? (int)$setupDmrIdDefault : ''; ?>"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-destination-label>Talkgroup</span><input form="asrBridgeSetupControls" data-bridge-setup-destination type="text" inputmode="numeric" pattern="[0-9]+" maxlength="8" placeholder="64189"></label>
+				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-tgif-auth hidden><span>TGIF DMR Connection</span><select form="asrBridgeSetupControls" data-bridge-setup-tgif-auth-mode><option value="secured">Secured (recommended; hotspot key)</option><option value="legacy">Legacy (limited; shared password)</option></select><small>Use Secured for normal operation, secure-only talkgroups, and TGIF static talkgroups. Sign in at tgif.network, open your callsign menu → User Security, and copy the key for your DMR ID. This is not your TGIF website password or a Static TG API token.</small></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth hidden><span>TGIF Hotspot ESSID <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic"><small>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID.</small></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Timeslot</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-timeslot><option value="2">TS2</option><option value="1">TS1</option></select></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Color Code</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-color-code type="number" min="0" max="15" value="1"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>DMR → ASL Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-to-asl-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
+				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
+				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span>TGIF Hotspot Security Key <small>(not the website password)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
+				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input form="asrBridgeSetupControls" data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>In QSO One, open your room → Linked systems → AllStar. Copy command #1 (Install the Beacon link program), or copy your authorized link key. Paste it here; ASR masks it, extracts only the key, and clears it when submitted. Leave blank for adoption or resuming activation. Check Setup never sends the key.</small></label>
+				<label data-bridge-setup-zello hidden><span>Zello Username</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
+				<label data-bridge-setup-zello hidden><span>Zello Password</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
+				<label data-bridge-setup-zello hidden><span>Zello Channel</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-channel type="text" maxlength="120"></label>
+				<label data-bridge-setup-zello hidden><span>Developer Issuer</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-issuer type="text" maxlength="160"></label>
+				<label data-bridge-setup-zello hidden><span>WebSocket Endpoint</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-ws-endpoint type="url" maxlength="253" value="wss://zello.io/ws"></label>
+				<label data-bridge-setup-zello hidden><span>Developer Private Key (PEM)</span><textarea form="asrBridgeSetupControls" data-bridge-setup-zello-private-key rows="5" maxlength="16384" autocomplete="off"></textarea></label>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-network><span>Server / Host (Advanced)</span><input form="asrBridgeSetupControls" data-bridge-setup-host type="text" maxlength="253" placeholder="127.0.0.1"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-network><span>Port (Advanced)</span><input form="asrBridgeSetupControls" data-bridge-setup-port type="number" min="1" max="65535" value="17000"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-module-field><span>Module</span><input form="asrBridgeSetupControls" data-bridge-setup-module type="text" maxlength="1" value="A"></label>
+				<input form="asrBridgeSetupControls" data-net-main-node type="hidden" value="<?php echo asrSettingsH($setupMainNodeDefault); ?>">
 				<div class="asr-net-bridge-setup-fields" data-net-bridge-setup hidden>
 					<p><strong>Unified Net Bridge</strong><br>Select only the modes this bridge will use. ASR reserves shared private transport node 1999, runs one selected mode at a time, and keeps each installed mode’s destination separate.</p>
 					<div class="asr-net-mode-choices" data-net-mode-choices>
 						<strong>Install modes</strong>
 						<?php foreach(['dmr'=>'DMR','ysf'=>'YSF','p25'=>'P25','nxdn'=>'NXDN','m17'=>'M17'] as $mode=>$label): $installed = in_array($mode, $setupExistingNetModes, true); $checked = $installed || !$setupExistingNetModes; ?>
-						<label><input type="checkbox" value="<?php echo $mode; ?>" data-net-mode-choice="<?php echo $mode; ?>"<?php echo $checked ? ' checked' : ''; ?><?php echo $installed ? ' disabled' : ''; ?>> <span><?php echo $label; ?><?php echo $installed ? ' (installed)' : ''; ?></span></label>
+						<label><input form="asrBridgeSetupControls" type="checkbox" value="<?php echo $mode; ?>" data-net-mode-choice="<?php echo $mode; ?>"<?php echo $checked ? ' checked' : ''; ?><?php echo $installed ? ' disabled' : ''; ?>> <span><?php echo $label; ?><?php echo $installed ? ' (installed)' : ''; ?></span></label>
 						<?php endforeach; ?>
 						<small>Installed modes are preserved and are not reinstalled. To add another mode later, rerun this wizard and select the additional mode.</small>
 					</div>
-					<label><span>Station callsign</span><input data-net-callsign maxlength="10" value="<?php echo asrSettingsH($setupCallsignDefault === 'SCRATCH' ? '' : $setupCallsignDefault); ?>"></label>
-					<label><span>DMR ID <small>(DMR, YSF, P25, or NXDN)</small></span><input data-net-digital-id type="number" min="1" max="9999999" value="<?php echo $setupDmrIdDefault > 0 ? (int)$setupDmrIdDefault : ''; ?>"></label>
-					<fieldset data-net-mode-fields="dmr"><legend>DMR / TGIF Security</legend><label><span>Default talkgroup</span><input data-net-dmr-destination inputmode="numeric" value="<?php echo asrSettingsH($setupNetDefaults['dmr']['fixedDestination'] ?? $setupNetDefaults['dmr']['tgifTalkgroup'] ?? ''); ?>"></label><label><span>TGIF connection</span><select data-net-tgif-auth-mode><option value="secured">Secured (recommended)</option></select><small>The hotspot key connects the bridge; the separate Static TG token lets ASR change talkgroups.</small></label><label><span>TGIF hotspot key</span><input data-net-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Use the hotspot security key for this DMR ID, not your TGIF website password.</small></label><label><span>TGIF Static TG API token</span><input data-net-tgif-static-token type="password" maxlength="4096" autocomplete="new-password"><small>Create a device-scoped token for this bridge's exact DMR ID/ESSID in TGIF Self Care. ASR stores it root-only and never displays it.</small></label></fieldset>
-					<fieldset data-net-mode-fields="ysf"><legend>YSF</legend><label><span>Reflector name</span><input data-net-ysf-name maxlength="80" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['ysfReflectorName'] ?? ''); ?>"></label><label><span>Five-digit reflector ID</span><input data-net-ysf-destination inputmode="numeric" maxlength="5" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['fixedDestination'] ?? ''); ?>"></label><label><span>Host</span><input data-net-ysf-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['reflectorHost'] ?? ''); ?>"></label><label><span>Port</span><input data-net-ysf-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['reflectorPort'] ?? '42000'); ?>"></label></fieldset>
-					<fieldset data-net-mode-fields="p25"><legend>P25</legend><label><span>Destination</span><input data-net-p25-destination inputmode="numeric" value="<?php echo asrSettingsH($setupNetDefaults['p25']['fixedDestination'] ?? ''); ?>"></label><label><span>Host</span><input data-net-p25-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['p25']['reflectorHost'] ?? ''); ?>"></label><label><span>Port</span><input data-net-p25-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['p25']['reflectorPort'] ?? '41000'); ?>"></label></fieldset>
-					<fieldset data-net-mode-fields="nxdn"><legend>NXDN</legend><label><span>Destination</span><input data-net-nxdn-destination inputmode="numeric" value="<?php echo asrSettingsH($setupNetDefaults['nxdn']['fixedDestination'] ?? ''); ?>"></label><label><span>Host</span><input data-net-nxdn-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['nxdn']['reflectorHost'] ?? ''); ?>"></label><label><span>Port</span><input data-net-nxdn-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['nxdn']['reflectorPort'] ?? '41400'); ?>"></label></fieldset>
-					<fieldset data-net-mode-fields="m17"><legend>M17</legend><label><span>Reflector</span><input data-net-m17-reflector maxlength="7" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Reflector'] ?? ''); ?>"></label><label><span>Module</span><input data-net-m17-module maxlength="1" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Module'] ?? 'A'); ?>"></label><label><span>Host</span><input data-net-m17-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Host'] ?? ''); ?>"></label><label><span>Port</span><input data-net-m17-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Port'] ?? '17000'); ?>"></label></fieldset>
+					<label><span>Station callsign</span><input form="asrBridgeSetupControls" type="text" data-net-callsign maxlength="10" value="<?php echo asrSettingsH($setupCallsignDefault === 'SCRATCH' ? '' : $setupCallsignDefault); ?>"></label>
+					<label><span>DMR ID <small>(DMR, YSF, P25, or NXDN)</small></span><input form="asrBridgeSetupControls" data-net-digital-id type="number" min="1" max="9999999" value="<?php echo $setupDmrIdDefault > 0 ? (int)$setupDmrIdDefault : ''; ?>"></label>
+					<fieldset data-net-mode-fields="dmr"><legend>DMR / TGIF Security</legend><p><small>Choose the outgoing talkgroup on the Net Bridge card after installation. No talkgroup is connected during setup.</small></p><label><span>TGIF hotspot ESSID</span><input form="asrBridgeSetupControls" data-net-tgif-essid type="number" min="1" max="99" required placeholder="02"><small>Use a dedicated 01-99 suffix that is not active on another hotspot or production bridge.</small></label><label><span>TGIF connection</span><select form="asrBridgeSetupControls" data-net-tgif-auth-mode><option value="secured">Secured (recommended)</option></select><small>The hotspot key connects the bridge; the separate Static TG token lets ASR change talkgroups.</small></label><label><span>TGIF hotspot key</span><input form="asrBridgeSetupControls" data-net-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Use the hotspot security key for this DMR ID, not your TGIF website password.</small></label><label><span>TGIF Static TG API token</span><input form="asrBridgeSetupControls" data-net-tgif-static-token type="password" maxlength="4096" autocomplete="new-password"><small>Create a device-scoped token for this bridge's exact DMR ID/ESSID in TGIF Self Care. ASR stores it root-only and never displays it.</small></label></fieldset>
+					<fieldset data-net-mode-fields="ysf"><legend>YSF</legend><label><span>Reflector name</span><input form="asrBridgeSetupControls" type="text" data-net-ysf-name maxlength="80" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['ysfReflectorName'] ?? ''); ?>"></label><label><span>Five-digit reflector ID</span><input form="asrBridgeSetupControls" type="text" data-net-ysf-destination inputmode="numeric" maxlength="5" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['fixedDestination'] ?? ''); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-ysf-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['reflectorHost'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-ysf-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['ysf']['reflectorPort'] ?? '42000'); ?>"></label></fieldset>
+					<fieldset data-net-mode-fields="p25"><legend>P25</legend><label><span>Destination</span><input form="asrBridgeSetupControls" type="text" data-net-p25-destination inputmode="numeric" value="<?php echo asrSettingsH($setupNetDefaults['p25']['fixedDestination'] ?? ''); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-p25-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['p25']['reflectorHost'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-p25-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['p25']['reflectorPort'] ?? '41000'); ?>"></label></fieldset>
+					<fieldset data-net-mode-fields="nxdn"><legend>NXDN</legend><label><span>Destination</span><input form="asrBridgeSetupControls" type="text" data-net-nxdn-destination inputmode="numeric" value="<?php echo asrSettingsH($setupNetDefaults['nxdn']['fixedDestination'] ?? ''); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-nxdn-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['nxdn']['reflectorHost'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-nxdn-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['nxdn']['reflectorPort'] ?? '41400'); ?>"></label></fieldset>
+					<fieldset data-net-mode-fields="m17"><legend>M17</legend><label><span>Reflector</span><input form="asrBridgeSetupControls" type="text" data-net-m17-reflector maxlength="7" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Reflector'] ?? ''); ?>"></label><label><span>Module</span><input form="asrBridgeSetupControls" type="text" data-net-m17-module maxlength="1" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Module'] ?? 'A'); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-m17-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Host'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-m17-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Port'] ?? '17000'); ?>"></label></fieldset>
 				</div>
 			</div>
 			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
-			<div class="asr-settings-actions"><button type="button" data-bridge-setup-preview>Check Setup</button><button type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button type="button" data-bridge-setup-cancel>Cancel</button></div>
+			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
 			<div data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
 		<p class="asr-settings-inline-note">After saving bridge changes, refresh the main ASR page. If an old name remains, perform a hard refresh: Ctrl+Shift+R on Windows/Linux or Command+Shift+R on Mac. On a phone, close the ASR tab and reopen it.</p>
@@ -3351,9 +3915,59 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	</section>
 	<?php endif; ?>
 
+
+    <section class="asr-settings-section" data-settings-section="configuration-backup"<?php echo asrSettingsModernHidden('system', $modernSettingsSection); ?>>
+        <div class="asr-settings-section-heading"><button class="asr-settings-section-toggle" type="button" aria-expanded="true">Configuration Backup &amp; Recovery <span class="asr-settings-toggle-icon" aria-hidden="true">−</span></button></div>
+        <p class="asr-settings-help">Encrypted ASR configuration backups are separate from software rollback and full-system backups. Download an encrypted backup or validate an existing archive. Use the local utility for offline recovery. Full live restoration and migration are not yet supported.</p>
+        <?php if($backupInspectionAvailable): ?>
+        <h3>Create encrypted backup</h3>
+        <p class="asr-settings-inline-note">Choose a strong unique passphrase and keep it separately. Backups may contain credentials. There is no passphrase recovery. On HTTP, ASR encrypts passphrases in the browser before submission; use HTTPS on networks where an active attacker could replace this page.</p>
+        <label><span>New backup passphrase</span><input form="asrBackupCreateForm" data-backup-secret="backupCreatePassphrase" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required></label>
+        <label><span>Repeat passphrase</span><input form="asrBackupCreateForm" data-backup-secret="backupCreateRepeat" type="password" autocomplete="new-password" minlength="16" maxlength="1024" required></label>
+        <?php if(!$backupRequestIsHttps): ?><label><span>Administrator account password</span><input form="asrBackupCreateForm" data-backup-secret="adminPassword" type="password" autocomplete="current-password" minlength="6" maxlength="16" required><small>Required over HTTP because the login cookie alone is not transport-protected.</small></label><?php endif; ?>
+        <?php foreach(asrSettingsBackupFavoriteNames() as $name): ?>
+        <label class="asr-settings-check"><input form="asrBackupCreateForm" type="checkbox" name="backupFavorites[]" value="<?php echo asrSettingsH($name); ?>" checked><span><?php echo asrSettingsH($name); ?></span></label>
+        <?php endforeach; ?>
+        <p><button form="asrBackupCreateForm" type="submit">Download Encrypted Backup</button></p>
+        <h3>Validate existing backup</h3>
+
+        <label><span>Encrypted backup (.asrb)</span><input form="asrBackupInspectForm" name="backupInspectArchive" type="file" accept=".asrb" required></label>
+        <label><span>Backup passphrase</span><input form="asrBackupInspectForm" data-backup-secret="backupInspectPassphrase" type="password" autocomplete="off" maxlength="1024" required></label>
+        <?php if(!$backupRequestIsHttps): ?><label><span>Administrator account password</span><input form="asrBackupInspectForm" data-backup-secret="adminPassword" type="password" autocomplete="current-password" minlength="6" maxlength="16" required></label><?php endif; ?>
+        <p data-backup-transport-status role="status" class="asr-settings-inline-note"></p>
+        <p class="asr-settings-inline-note">Maximum archive size: 8 MB, subject to server limits. Inspection verifies the archive without restoring settings or displaying credentials.</p>
+        <p><button form="asrBackupInspectForm" type="submit" name="asrAction" value="inspect-encrypted-backup">Validate Encrypted Backup</button>
+        <button form="asrBackupInspectForm" type="submit" name="asrAction" value="preview-display-backup">Preview Display Restore</button></p>
+        <?php if(is_array($backupDisplayPlan) && !empty($backupDisplayPlan['changedFields'])): ?>
+        <p class="asr-settings-inline-note">The preview is limited to the header title, friendly-name preference and low-power mode. Select the same archive and enter its passphrase again to confirm.</p>
+        <ul><?php foreach($backupDisplayPlan['changedFields'] as $field): ?><li><?php echo asrSettingsH($field); ?></li><?php endforeach; ?></ul>
+        <label class="asr-settings-check"><input form="asrBackupInspectForm" type="checkbox" name="backupDisplayConfirmed" value="1"><span>Replace the displayed preferences only. Keep all bridge and access settings.</span></label>
+        <p><button form="asrBackupInspectForm" type="submit" name="asrAction" value="restore-display-backup">Restore Display Preferences</button></p>
+        <?php elseif(is_array($backupDisplayPlan)): ?>
+        <p role="status" class="asr-backup-feedback asr-backup-feedback--success">The supported display preferences already match.</p>
+        <?php endif; ?>
+        <?php else: ?>
+        <p class="asr-settings-inline-note">Browser backup operations require the installed backup utility and, over HTTP, its local passphrase-protection key. Use HTTPS or the local utility if unavailable.</p>
+        <?php endif; ?>
+        <?php if($backupInspectionError !== ''): ?>
+        <p role="alert" class="asr-backup-feedback asr-backup-feedback--error"><?php echo asrSettingsH($backupInspectionError); ?></p>
+        <?php elseif($backupRestoreSuccess !== ''): ?>
+        <p role="status" class="asr-backup-feedback asr-backup-feedback--success"><?php echo asrSettingsH($backupRestoreSuccess); ?></p>
+        <?php elseif(is_array($backupInspection)): ?>
+        <div role="status" class="asr-system-version-card asr-backup-feedback asr-backup-feedback--success">
+            <strong>Encrypted backup validated</strong>
+            <span>ASR version: <?php echo asrSettingsH($backupInspection['asrVersion'] ?? ''); ?></span>
+            <span>Created: <?php echo asrSettingsH($backupInspection['createdUtc'] ?? ''); ?></span>
+            <span>Bridge definitions: <?php echo (int)($backupInspection['bridgeCount'] ?? 0); ?></span>
+            <span>Platform: <?php echo asrSettingsH($backupInspection['system'] ?? ''); ?> / <?php echo asrSettingsH($backupInspection['architecture'] ?? ''); ?></span>
+            <small>Validation only. No settings changed.</small>
+        </div>
+        <?php endif; ?>
+    </section>
+
 	<section class="asr-settings-section asr-rollback-section is-collapsed" data-settings-section="rollback"<?php echo asrSettingsModernHidden('system', $modernSettingsSection); ?>>
 		<div class="asr-settings-section-heading"><button class="asr-settings-section-toggle" type="button" aria-expanded="false">Roll Back ASR Version <span class="asr-settings-toggle-icon" aria-hidden="true">+</span></button></div>
-		<p class="asr-settings-help">Restore one of the five newest valid previous versions. Users, Favorites, the database, Settings, bridge configuration, map cache, and protected secrets are preserved.</p>
+		<p class="asr-settings-help">Restore one of the five newest valid rollback targets, including a different AllScan backend within the same ASR version. Users, Favorites, the database, Settings, bridge configuration, map cache, and protected secrets are preserved.</p>
 		<div class="asr-rollback-current">
 			<span>Currently installed</span>
 			<strong><?php echo asrSettingsH($currentAsrVersion); ?></strong>
@@ -3364,7 +3978,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				<select id="asrRollbackSelect"<?php echo empty($rollbackCandidates) ? ' disabled' : ''; ?>>
 					<option value="">Select a previous version</option>
 					<?php foreach($rollbackCandidates as $candidate): ?>
-						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['version']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
+						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['label']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
 					<?php endforeach; ?>
 				</select>
 			</label>
@@ -3390,6 +4004,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		<span>This action saves changes in the current Settings category.</span>
 	</p>
 </form>
+<!-- Guided setup uses its own fetch requests, never the Settings save. -->
+<form id="asrBridgeSetupControls" hidden></form>
 <?php if($modernSettings): ?>
 <div id="asrBridgeEditorDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrBridgeEditorTitle" hidden>
 	<div class="asr-settings-modal-card asr-bridge-editor-modal-card"><header><div><span class="asr-settings-eyebrow">Bridge configuration</span><h2 id="asrBridgeEditorTitle">Configure Bridge</h2></div><button type="button" class="asr-modal-close" aria-label="Close bridge editor">×</button></header><div class="asr-settings-modal-body" data-bridge-editor-host></div><footer><span class="asr-modal-save-scope">Saves every unsaved change on the Bridges page.</span><button type="button" data-bridge-cancel>Cancel</button><button type="submit" form="asrReimaginedSettingsForm" name="Submit" value="<?php echo SAVE_REIMAGINED_SETTINGS; ?>" class="asr-primary-action">Save All Bridge Changes</button></footer></div>
@@ -3401,6 +4017,16 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	<div class="asr-settings-modal-card asr-admin-modal-card"><header><h2 id="asrAdminDialogTitle">Administrator Tool</h2><button type="button" class="asr-modal-close" aria-label="Close administrator tool">×</button></header><div class="asr-settings-modal-body" data-admin-modal-body></div></div>
 </div>
 <?php endif; ?>
+
+
+<form id="asrBackupCreateForm" method="post" action=""<?php if(is_array($backupTransportPublicKey)): ?> data-backup-transport-modulus="<?php echo asrSettingsH($backupTransportPublicKey['modulus']); ?>" data-backup-transport-exponent="<?php echo asrSettingsH($backupTransportPublicKey['exponent']); ?>"<?php endif; ?>>
+    <input type="hidden" name="asrAction" value="create-encrypted-backup">
+    <input type="hidden" name="backupCreateCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
+</form>
+<form id="asrBackupInspectForm" method="post" action="" enctype="multipart/form-data"<?php if(is_array($backupTransportPublicKey)): ?> data-backup-transport-modulus="<?php echo asrSettingsH($backupTransportPublicKey['modulus']); ?>" data-backup-transport-exponent="<?php echo asrSettingsH($backupTransportPublicKey['exponent']); ?>"<?php endif; ?>>
+    <?php if(is_array($backupDisplayPlan)): ?><input type="hidden" name="backupDisplayDigest" value="<?php echo asrSettingsH($backupDisplayPlan['confirmation'] ?? ''); ?>"><?php endif; ?>
+    <input type="hidden" name="backupInspectCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
+</form>
 <form id="asrRollbackForm" class="asr-rollback-hidden-form" method="post" action="">
 	<input type="hidden" name="asrAction" value="queue-rollback">
 	<input id="asrRollbackId" type="hidden" name="rollbackId" value="">
@@ -3447,6 +4073,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var addButton = document.querySelector('.asr-add-bridge-button');
 	var setupButton = document.querySelector('.asr-setup-bridge-button');
 	var setupPanel = document.querySelector('[data-bridge-setup-panel]');
+	var setupControls = document.getElementById('asrBridgeSetupControls');
+	if(setupControls) setupControls.addEventListener('submit', function(event) { event.preventDefault(); });
 	var setupCancel = document.querySelector('[data-bridge-setup-cancel]');
 	var setupPreview = document.querySelector('[data-bridge-setup-preview]');
 	var setupInstall = document.querySelector('[data-bridge-setup-install]');
@@ -3482,7 +4110,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupMainNode: document.querySelector('[data-net-main-node]'),
 		setupNetCallsign: document.querySelector('[data-net-callsign]'),
 		setupNetDigitalId: document.querySelector('[data-net-digital-id]'),
-		setupNetDmrDestination: document.querySelector('[data-net-dmr-destination]'),
+		setupNetTgifEssid: document.querySelector('[data-net-tgif-essid]'),
 		setupNetTgifAuthMode: document.querySelector('[data-net-tgif-auth-mode]'),
 		setupNetTgifPassword: document.querySelector('[data-net-tgif-password]'),
 		setupNetTgifStaticToken: document.querySelector('[data-net-tgif-static-token]'),
@@ -4183,11 +4811,16 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			}
 		}
 		if(event.target && event.target.classList.contains('asr-bridge-delete')) {
-			var row = event.target.closest('.asr-bridge-settings-row');
+			var row = event.target.closest('.asr-bridge-settings-row, .asr-net-mode-settings-row');
 			var beaconBody = row && (row._asrEditorBody || row.querySelector('.asr-bridge-panel-body'));
 			var beaconRemove = beaconBody && beaconBody.querySelector('[data-beacon-lifecycle="remove"]');
 			if(beaconRemove) { beaconRemove.click(); return; }
-			if(row && confirmBridgeDeletion(row)) row.remove();
+            if(row && !event.target.disabled && confirmBridgeDeletion(row)) {
+                var group = row.closest('.asr-unified-net-bridge-settings');
+                var modePanel = row.closest('.asr-net-mode-settings');
+                if(modePanel) modePanel.remove(); else row.remove();
+                if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove();
+            }
 			updateAddButton();
 			updateBridgeOrderControls();
 		}
@@ -4214,7 +4847,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR' : (mode === 'beacon' ? 'Beacon' : mode.toUpperCase())) + ' Bridge';		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : mode.toUpperCase() + ' Bridge'));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
 			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
@@ -4780,6 +5413,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 </script>
 <?php if($modernSettings): ?>
 <script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
+<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-backup-transport.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-http-passphrase'); ?>"></script>
 <?php endif; ?>
 <?php
 asExit();

@@ -8,6 +8,30 @@ import tempfile
 from pathlib import Path
 
 
+GLOBAL_BAN_CONFIG = r'''ZELLO_GLOBAL_BANS = os.environ.get(
+    "ZELLO_GLOBAL_BANS", "/var/lib/allscan-reimagined/admin/global-bans.list"
+)'''
+LEGACY_GLOBAL_BAN_CONFIGS = (
+    'ZELLO_GLOBAL_BANS = "/run/asr-global/' + 'ur' + 'fd.blacklist"',
+    'ZELLO_GLOBAL_BANS = "/run/asr-global/global-bans.list"',
+    'ZELLO_GLOBAL_BANS = ""',
+)
+
+
+def _patch_global_ban_path(text: str) -> str:
+    """Honor the managed policy mount instead of a vendored legacy path."""
+    if GLOBAL_BAN_CONFIG in text:
+        return text
+    matches = [value for value in LEGACY_GLOBAL_BAN_CONFIGS if value in text]
+    if len(matches) != 1:
+        # Minimal fixtures and older sources can provide the predicate without
+        # its storage constant; leave those layouts to their owning test.
+        if not matches and "ZELLO_GLOBAL_BANS =" not in text:
+            return text
+        raise RuntimeError("unsupported Zello source: Global Ban path changed")
+    return text.replace(matches[0], GLOBAL_BAN_CONFIG, 1)
+
+
 HELPERS = r'''
 ZELLO_SESSION_KICKS = os.environ.get(
     "ZELLO_SESSION_KICKS", "/var/lib/allscan-reimagined/admin/asr-zello-kicks.json"
@@ -30,7 +54,18 @@ def _ke7wil_zello_kick_state(user, clear=False):
     try:
         lock = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     except OSError:
-        return False
+        # Managed containers mount the host-owned policy directory read-only.
+        # The host writer uses atomic replace; readers need no writable lock.
+        # Never try to prune expired holds from this read-only consumer.
+        try:
+            with open(ZELLO_SESSION_KICKS, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+            sessions = payload.get("sessions") if isinstance(payload, dict) else None
+            record = sessions.get(name) if isinstance(sessions, dict) else None
+            created = record.get("createdAt") if isinstance(record, dict) else None
+            return type(created) is int and 0 <= time.time() - created < ZELLO_KICK_HOLD_SECONDS
+        except (OSError, ValueError):
+            return False
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -151,17 +186,27 @@ TIMED_ACTIVE = '''        record = sessions.get(name)
         if clear and name in sessions and not active:'''
 assert LEGACY_ACTIVE in LEGACY_HELPERS and TIMED_ACTIVE in HELPERS and HOLD_BLOCK in HELPERS
 
+# Upgrade already-installed timed and legacy helpers without touching the
+# configured policy path or the existing stream/identity contract.
+READONLY_LOCK_OLD = '    except OSError:\n        return False\n    try:\n        fcntl.flock(lock, fcntl.LOCK_EX)\n'
+READONLY_LOCK_NEW = '    except OSError:\n        # Managed containers mount the host-owned policy directory read-only.\n        # The host writer uses atomic replace; readers need no writable lock.\n        # Never try to prune expired holds from this read-only consumer.\n        try:\n            with open(ZELLO_SESSION_KICKS, "r", encoding="utf-8") as handle:\n                payload = json.load(handle)\n            sessions = payload.get("sessions") if isinstance(payload, dict) else None\n            record = sessions.get(name) if isinstance(sessions, dict) else None\n            created = record.get("createdAt") if isinstance(record, dict) else None\n            return type(created) is int and 0 <= time.time() - created < ZELLO_KICK_HOLD_SECONDS\n        except (OSError, ValueError):\n            return False\n    try:\n        fcntl.flock(lock, fcntl.LOCK_EX)\n'
+
 def _patch_kick_text(text: str) -> str:
     if "def _ke7wil_zello_is_kicked(user):" in text:
         if "ZELLO_KICK_HOLD_SECONDS" in text:
-            return text
+            if READONLY_LOCK_NEW in text:
+                return text
+            if text.count(READONLY_LOCK_OLD) != 1:
+                raise RuntimeError("unsupported Zello source: Kick lock helper changed")
+            return text.replace(READONLY_LOCK_OLD, READONLY_LOCK_NEW, 1)
         # Upgrade the earlier one-shot Kick to the timed mute. Installers set
         # their own kicks-file default, so only the two changed spots are matched.
         hold_anchor = "\ndef _ke7wil_zello_kick_state(user, clear=False):\n"
         if text.count(hold_anchor) != 1 or text.count(LEGACY_ACTIVE) != 1:
             raise RuntimeError("unsupported Zello source: earlier Kick helpers changed")
         text = text.replace(hold_anchor, "\n" + HOLD_BLOCK + hold_anchor, 1)
-        return text.replace(LEGACY_ACTIVE, TIMED_ACTIVE, 1)
+        text = text.replace(LEGACY_ACTIVE, TIMED_ACTIVE, 1)
+        return _patch_kick_text(text)
     helper_anchor = "\n# KE7WIL safe Zello stream debug export\n"
     if helper_anchor not in text or "def _ke7wil_zello_is_banned(user):" not in text:
         raise RuntimeError("unsupported Zello source: ASR ban integration is missing")
@@ -213,10 +258,183 @@ def _ke7wil_zello_is_exact_banned(user):
 '''
 
 
+# Publish only audio admitted through the moderation and decoder gates.
+# Older runtimes without the optional talker export do not need this patch.
+ACCEPTED_ACTIVITY_HELPER = r'''
+def _ke7wil_accept_zello_pcm(controller):
+    name = _ke7wil_clean_talker_name(controller._talk_user)
+    if not name or controller._talk_start is None:
+        return
+    if getattr(controller, "_asr_accepted_activity", None) is None:
+        controller._asr_accepted_activity = (name, time.monotonic())
+        _ke7wil_write_zello_talker(True, name)
+
+
+def _ke7wil_finish_zello_pcm(controller):
+    activity = getattr(controller, "_asr_accepted_activity", None)
+    if activity is None:
+        return
+    controller._asr_accepted_activity = None
+    name, started = activity
+    _ke7wil_write_zello_talker(False, name, max(0.0, time.monotonic() - started))
+
+
+def _ke7wil_zello_blocked(user):
+    return (_ke7wil_zello_is_banned(user) or _ke7wil_zello_is_kicked(user)
+            or _ke7wil_zello_is_exact_banned(user))
+
+
+async def _ke7wil_reject_zello_stream(controller, user, stream_id=None):
+    controller._asr_blocked_stream_id = stream_id
+    _ke7wil_finish_zello_pcm(controller)
+    controller._zello_ptt.clear()
+    await controller._stream_out.clear()
+    controller._talk_user = None
+    controller._talk_start = None
+
+
+async def _ke7wil_zello_moderation_watchdog(controller):
+    # Policy can change while a talker is keyed. Stop the local bridge leg
+    # without waiting for another audio packet; this is not a remote Zello
+    # disconnect or channel ban.
+    while not controller._shutdown:
+        user = controller._talk_user
+        if user and _ke7wil_zello_blocked(user):
+            await _ke7wil_reject_zello_stream(
+                controller, user, controller._asr_rx_stream_id)
+            controller._logger.info(f'Suppressed:{user}')
+        await asyncio.sleep(0.05 if user else 0.25)
+'''
+
+
+def patch_predecode_moderation(text: str) -> str:
+    """Reject blocked streams before talker state, PTT, decode or buffering."""
+    if "_ke7wil_zello_moderation_watchdog(self)" in text:
+        return text
+    init = """        self._talk_user = None
+        self._talk_start = None
+
+        self._usrp_tx_start = None
+"""
+    init_new = """        self._talk_user = None
+        self._talk_start = None
+        self._asr_blocked_stream_id = None
+        self._asr_rx_stream_id = None
+
+        self._usrp_tx_start = None
+"""
+    reset = """        self._talk_user = None
+        self._talk_start = None
+        self._usrp_tx_start = None
+"""
+    reset_new = """        self._talk_user = None
+        self._talk_start = None
+        self._asr_rx_stream_id = None
+        self._asr_blocked_stream_id = None
+        self._usrp_tx_start = None
+"""
+    tasks = """                asyncio.create_task(self.run_rx()),
+                asyncio.create_task(self.monitor()),
+                asyncio.create_task(self.run_tx())
+"""
+    tasks_new = """                asyncio.create_task(self.run_rx()),
+                asyncio.create_task(self.monitor()),
+                asyncio.create_task(self.run_tx()),
+                asyncio.create_task(_ke7wil_zello_moderation_watchdog(self))
+"""
+    user_anchor = """                                            user = data.get('from') or data.get('user') or data.get(
+                                                'username') or data.get('display_name')
+                                            if user:
+"""
+    user_new = """                                            user = data.get('from') or data.get('user') or data.get(
+                                                'username') or data.get('display_name')
+                                            stream_id = data.get('stream_id')
+                                            if _ke7wil_zello_blocked(user):
+                                                await _ke7wil_reject_zello_stream(self, user, stream_id)
+                                                self._logger.info(f'Suppressed:{user or "Unknown"}')
+                                                continue
+                                            self._asr_rx_stream_id = stream_id
+                                            self._asr_blocked_stream_id = None
+                                            if user:
+"""
+    old_gate = """                                            if _ke7wil_zello_is_banned(user) or _ke7wil_zello_is_kicked(user) or _ke7wil_zello_is_exact_banned(user):
+                                                self._zello_ptt.clear()
+                                                await self._stream_out.clear()
+                                                self._logger.info(f'Suppressed:{user or "Unknown"}')
+                                            else:
+                                                self._zello_ptt.set()
+"""
+    stop_anchor = """                                        elif data['command'] == 'on_stream_stop':
+                                            _ke7wil_write_zello_stream_debug(data)  # on_stream_stop
+"""
+    stop_new = """                                        elif data['command'] == 'on_stream_stop':
+                                            if data.get('stream_id') == self._asr_blocked_stream_id:
+                                                self._asr_blocked_stream_id = None
+                                                continue
+                                            self._asr_rx_stream_id = None
+                                            _ke7wil_write_zello_stream_debug(data)  # on_stream_stop
+"""
+    binary_gate = """                                        if _ke7wil_zello_is_banned(self._talk_user) or _ke7wil_zello_is_kicked(self._talk_user) or _ke7wil_zello_is_exact_banned(self._talk_user):
+                                            _ke7wil_finish_zello_pcm(self)
+                                            self._zello_ptt.clear()
+                                            await self._stream_out.clear()
+                                            continue
+                                        self._zello_ptt.set()
+                                        data = msg.data[9:]
+"""
+    binary_new = """                                        if len(msg.data) < 9 or msg.data[0] != 1:
+                                            continue
+                                        stream_id = struct.unpack('>i', msg.data[1:5])[0]
+                                        if stream_id == self._asr_blocked_stream_id:
+                                            continue
+                                        if _ke7wil_zello_blocked(self._talk_user):
+                                            await _ke7wil_reject_zello_stream(self, self._talk_user, stream_id)
+                                            continue
+                                        self._zello_ptt.set()
+                                        data = msg.data[9:]
+"""
+    for label, old, new in (("init", init, init_new), ("reset", reset, reset_new),
+                     ("tasks", tasks, tasks_new), ("stream-start", user_anchor, user_new),
+                     ("old-gate", old_gate, "                                            self._zello_ptt.set()\n"),
+                     ("stream-stop", stop_anchor, stop_new), ("binary", binary_gate, binary_new)):
+        if text.count(old) != 1:
+            raise RuntimeError(f"unsupported Zello source: pre-decode moderation {label} anchor changed")
+        text = text.replace(old, new, 1)
+    return text
+
+
+def patch_accepted_activity(text: str) -> str:
+    if "def _ke7wil_write_zello_talker(" not in text:
+        return text
+    if "def _ke7wil_accept_zello_pcm(controller):" in text:
+        return text
+    anchor = "\nclass ZelloController:"
+    if text.count(anchor) != 1:
+        raise RuntimeError("unsupported Zello talker export: controller anchor changed")
+    replacements = [
+        ("_ke7wil_write_zello_talker(True, user)", "_ke7wil_finish_zello_pcm(self)"),
+        ("_ke7wil_write_zello_talker(False, user, dur)", "_ke7wil_finish_zello_pcm(self)"),
+        ("def _reset_connection_state(self):\n", "def _reset_connection_state(self):\n        _ke7wil_finish_zello_pcm(self)\n"),
+        ("                                            self._zello_ptt.clear()\n                                            await self._stream_out.clear()\n                                            continue",
+         "                                            _ke7wil_finish_zello_pcm(self)\n                                            self._zello_ptt.clear()\n                                            await self._stream_out.clear()\n                                            continue"),
+        ("                                        await self._stream_out.write(pcm)",
+         "                                        await self._stream_out.write(pcm)\n                                        if pcm:\n                                            _ke7wil_accept_zello_pcm(self)"),
+    ]
+    for old, new in replacements:
+        if text.count(old) != 1:
+            raise RuntimeError("unsupported Zello talker export: activity anchor changed")
+        text = text.replace(old, new, 1)
+    text = text.replace(anchor, "\n" + ACCEPTED_ACTIVITY_HELPER + anchor, 1)
+    if "if data['command'] == 'on_stream_start':" in text:
+        return patch_predecode_moderation(text)
+    return text
+
+
 def patch_text(text: str) -> str:
+    text = _patch_global_ban_path(text)
     text = _patch_kick_text(text)
     if "def _ke7wil_zello_is_exact_banned(user):" in text:
-        return text
+        return patch_accepted_activity(text)
     anchor = "\n# KE7WIL safe Zello stream debug export\n"
     if text.count(anchor) != 1:
         raise RuntimeError("unsupported Zello source: exact-ban insertion anchor changed")
@@ -226,7 +444,7 @@ def patch_text(text: str) -> str:
         if text.count(old) != 1:
             raise RuntimeError("unsupported Zello source: exact-ban suppression anchor changed")
         text = text.replace(old, new, 1)
-    return text.replace(anchor, "\n" + EXACT_BAN_HELPER + anchor, 1)
+    return patch_accepted_activity(text.replace(anchor, "\n" + EXACT_BAN_HELPER + anchor, 1))
 
 
 STREAM_CLEAR_METHOD = '''    async def clear(self):

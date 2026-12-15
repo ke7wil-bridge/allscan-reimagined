@@ -14,12 +14,13 @@ const vite=spawn('./node_modules/.bin/vite',['--host','127.0.0.1','--port',Strin
 const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
 const evidence=process.env.ASR_EVIDENCE_DIR
 if(evidence) mkdirSync(evidence,{recursive:true})
-let browser
+let browser, activePage
 try {
   for(let i=0;i<100;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok)break}catch{} await new Promise(r=>setTimeout(r,100))}
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
   for(const [theme,mode] of [['standard','dark'],['lcars-frame','dark']]){
     const page=await browser.newPage({viewport:{width:390,height:844},...(process.env.ASR_TOUCH_TEST==='1'?{hasTouch:true,isMobile:true,deviceScaleFactor:2.75,userAgent:'Mozilla/5.0 (Linux; Android 17; Pixel 9a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36'}:{})})
+    activePage = page
     await page.addInitScript(({theme,mode,version})=>{
       localStorage.setItem('asrNodeControlAction.v1','dropclient')
       localStorage.setItem('asrDashboardModuleOrder.v1',JSON.stringify(['talkers','controls','favorites','connections','bridges']))
@@ -40,13 +41,14 @@ try {
       }
     },{theme,mode,version})
     let readOnly=false
+    const configResponse=await fetch(url+'asr-api.php?action=runtime-config')
+    assert.ok(configResponse.ok,'mock runtime-config unavailable')
+    const fixtureConfig=await configResponse.json()
+    fixtureConfig.versionLabel=asrBuildVersion
     await page.route('**/asr-api.php?*',async route=>{
       const action=new URL(route.request().url()).searchParams.get('action')
       if(action==='runtime-config'){
-        const response=await route.fetch()
-        const data=await response.json()
-        data.versionLabel=asrBuildVersion
-        return route.fulfill({response,json:data})
+        return route.fulfill({json:fixtureConfig})
       }
       if(readOnly&&action==='auth-status')
         return route.fulfill({json:{ok:true,loggedIn:true,username:'reader',permission:1,publicPermission:0,canRead:true,canModify:false,canWrite:false,isAdmin:false}})
@@ -237,6 +239,12 @@ try {
       }
       console.log(theme,mode,width,'all seven commands PASS')
     }
+    await page.unrouteAll({behavior:'wait'})
     await page.close()
+    activePage = undefined
   }
-} finally {await browser?.close();vite.kill()}
+} finally {
+  try {
+    if(activePage && !activePage.isClosed()) await activePage.unrouteAll({behavior:'wait'})
+  } finally {await browser?.close();vite.kill()}
+}

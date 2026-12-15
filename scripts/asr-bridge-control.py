@@ -18,7 +18,9 @@ import subprocess
 import tempfile
 import time
 
-from asr_bridge_status import astapi_key_states, reconcile_keyed_source, watchdog_event
+from asr_bridge_status import (
+    astapi_key_states, reconcile_keyed_source, resolve_digital_identity, watchdog_event,
+)
 
 CONFIG_PATH = Path("/etc/allscan-reimagined/config.json")
 RUN_DIR = Path("/run/allscan-reimagined-bridge-control")
@@ -338,7 +340,7 @@ def apply_mmdvm_activity_line(state: dict, line: str, now: int) -> None:
     if source:
         if epoch < int(state.get("last_event_epoch", 0) or 0):
             return
-        caller = clean_live_caller(source.group(2))
+        caller = resolve_digital_identity("dmr", clean_live_caller(source.group(2)))
         state["role"] = "source"
         state["current_user"] = caller
         if caller:
@@ -1242,6 +1244,26 @@ NODE      PEER                RECONNECTS  DIRECTION  CONNECT TIME        CONNECT
         assert activity["role"] == "idle"
         assert activity["last_user"] == "N0CALL"
         assert activity["last_source_user"] == "N0CALL"
+    # Exercise the same exact, protocol-specific resolver used by Standard DMR.
+    # No real directory or network requests are used by the test.
+    from unittest.mock import patch
+    observed = initial_live_state()
+    header = "M: 2026-07-23 19:30:51.274 DMR Slot 2, received network voice header from 1234567 to TG 12345"
+    with patch(__name__ + ".resolve_digital_identity", return_value="N0QA") as resolve:
+        apply_mmdvm_activity_line(observed, header, 1_784_835_052)
+        resolve.assert_called_once_with("dmr", "1234567")
+        assert observed["current_user"] == observed["last_source_user"] == "N0QA"
+        assert observed["active_start_epoch"] == 1_784_835_051
+        apply_mmdvm_activity_line(observed, "M: 2026-07-23 19:31:02.301 DMR Slot 2, received network end of voice transmission, 11.3 seconds", 1_784_835_063)
+        assert observed["role"] == "idle" and observed["current_user"] == ""
+        assert observed["last_source_user"] == "N0QA"
+        assert observed["last_source_epoch"] == 1_784_835_062
+        resolve.assert_called_once()
+    with patch(__name__ + ".resolve_digital_identity", side_effect=lambda mode, value: value):
+        for caller in ("7654321", "N1QA"):
+            observed = initial_live_state()
+            apply_mmdvm_activity_line(observed, header.replace("1234567", caller), 1_784_835_052)
+            assert observed["current_user"] == caller
     print("DMR Net Bridge control self-test: ok")
 
 

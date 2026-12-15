@@ -32,6 +32,8 @@ ASL_BAN_HELPER = "/usr/local/sbin/allscan-reimagined-asl-ban"
 TGIF_SESSION_HELPER = os.environ.get("ASR_TGIF_SESSION_HELPER", "/usr/local/sbin/allscan-reimagined-tgif-user-session")
 BAN_DURATIONS = {"15m": 15 * 60, "1h": 60 * 60, "1w": 7 * 24 * 60 * 60, "30d": 30 * 24 * 60 * 60, "permanent": 0}
 RULE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_./-]{0,14}\*?$")
+RADIO_CALL = re.compile(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}")
+ALIAS_MARKER = "# ASR-ZELLO-ALIAS "
 PROTECTED_IDENTITIES = {"RFCKRD0", "YSF-LIVE", "KF0WSS"}
 
 
@@ -407,7 +409,44 @@ def read_rules():
     return rules
 
 
-def write_rules(rules):
+def read_zello_aliases():
+    """Admin-confirmed exact aliases, atomically stored with the canonical rules."""
+    aliases = {}
+    try:
+        lines = Path(BLACKLIST).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return aliases
+    for line in lines:
+        if not line.startswith(ALIAS_MARKER):
+            continue
+        match = re.fullmatch(r"# ASR-ZELLO-ALIAS ([A-F0-9]{2,96}) ([A-Z0-9]+)", line)
+        if not match or not RADIO_CALL.fullmatch(match[2]):
+            raise ValueError("Invalid Zello alias policy.")
+        name = decode_zello_kick_identity(ZELLO_KICK_TOKEN_PREFIX + match[1])
+        if name in aliases:
+            raise ValueError("Duplicate Zello alias policy.")
+        aliases[name] = match[2]
+    return aliases
+
+
+def confirmed_zello_alias(aliases, token, callsign):
+    if not token.startswith(ZELLO_KICK_TOKEN_PREFIX) or not RADIO_CALL.fullmatch(callsign):
+        raise ValueError("An exact Zello username and confirmed radio callsign are required.")
+    name = decode_zello_kick_identity(token)
+    assert_ban_allowed(callsign)
+    assert_ban_allowed(name)
+    if name in aliases and aliases[name] != callsign:
+        raise ValueError("Zello identity already has a different confirmed callsign; review the existing ban first.")
+    if name != callsign and (name in read_rules() or name in active_zello_exact_bans(read_zello_exact_bans())):
+        raise ValueError("Remove the existing independent Zello ban before linking this identity.")
+    return {**aliases, name: callsign}
+
+
+def write_rules(rules, aliases=None):
+    aliases = read_zello_aliases() if aliases is None else aliases
+    # A linkage is scoped to its canonical ban; expiry/unban removes it
+    # in the same atomic publication as the canonical callsign.
+    aliases = {name: call for name, call in aliases.items() if call in rules}
     directory = os.path.dirname(BLACKLIST)
     if not os.path.isdir(directory):
         raise RuntimeError("ASR Global Ban storage is unavailable.")
@@ -415,6 +454,8 @@ def write_rules(rules):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write("# Managed by AllScan Reimagined Global Ban\n")
+            for name, call in sorted(aliases.items()):
+                handle.write(ALIAS_MARKER + name.encode("ascii").hex().upper() + " " + call + "\n")
             for rule in sorted(set(rules)):
                 handle.write(rule + "\n")
         os.chmod(tmp, 0o644)
@@ -541,8 +582,8 @@ def ban_payload(rules, timed, now=None):
 # Never claim cross-protocol enforcement for an unmapped Zello identity.
 def normalize_zello_exact_ban(value):
     name = str(value).strip().upper()
-    if not ZELLO_NAME_RE.fullmatch(name) or RULE_RE.fullmatch(name):
-        raise ValueError("Expected an exact Zello name outside the existing radio-rule alphabet.")
+    if not ZELLO_NAME_RE.fullmatch(name) or RADIO_CALL.fullmatch(name):
+        raise ValueError("Expected a Zello username, not an exact radio callsign.")
     assert_ban_allowed(name)
     return name
 
@@ -560,7 +601,7 @@ def read_zello_exact_bans():
     rules = payload["rules"]
     for name, record in rules.items():
         if (name != name.strip().upper() or not ZELLO_NAME_RE.fullmatch(name)
-                or RULE_RE.fullmatch(name) or not isinstance(record, dict)
+                or RADIO_CALL.fullmatch(name) or not isinstance(record, dict)
                 or set(record) != {"createdAt", "expiresAt"}
                 or type(record["createdAt"]) is not int or type(record["expiresAt"]) is not int
                 or record["createdAt"] < 0 or record["expiresAt"] < 0
@@ -796,8 +837,11 @@ def main():
     parser.add_argument("rule", nargs="?")
     parser.add_argument("protocol", nargs="?")
     parser.add_argument("--actor", default="system")
+    parser.add_argument("--zello-name", default="")
     args = parser.parse_args()
 
+    if args.zello_name and args.action != "ban":
+        raise ValueError("Zello linkage is only valid for a confirmed Global Ban.")
     if args.action in {"zello-ban", "zello-unban", "zello-ban-list"}:
         verb = {"zello-ban": "ban", "zello-unban": "unban", "zello-ban-list": "list"}[args.action]
         if (verb == "list" and (args.rule is not None or args.protocol is not None)
@@ -838,15 +882,22 @@ def main():
             if outages["alert"]:
                 raise SystemExit(1)
         else:
-            emit(ok=True, asl=asl, verified=verified, enforcement=enforcement, rules=sorted(set(rules)), bans=ban_payload(rules, timed),
+            emit(ok=True, asl=asl, verified=verified, enforcement=enforcement, rules=sorted(set(rules)), bans=ban_payload(rules, timed), zelloAliases=read_zello_aliases(),
                  audit=read_audit_events(), standalone=standalone, serverEpoch=int(time.time()), reloadSeconds=30)
         return
     if not args.rule:
         raise ValueError("A Global Ban rule is required.")
     rule = normalize(args.rule)
     now = int(time.time())
+    aliases = read_zello_aliases()
     if args.action == "ban":
         assert_ban_allowed(rule)
+        if args.zello_name:
+            config = json.loads(Path(CONFIG).read_text())
+            if not any(b.get("id") == "zello" and b.get("zelloRuntimeProfile") == "external-isolated-v1"
+                       for b in config.get("bridges", []) if isinstance(b, dict)):
+                raise ValueError("Confirmed Zello linkage requires the isolated ASR Zello profile.")
+            aliases = confirmed_zello_alias(aliases, args.zello_name, rule)
         duration = (args.protocol or "permanent").strip().lower()
         if rule not in rules:
             rules.append(rule)
@@ -855,7 +906,7 @@ def main():
         duration = ""
         rules = [item for item in rules if item != rule]
         timed.pop(rule, None)
-    write_rules(rules)
+    write_rules(rules, aliases)
     write_timed_bans(timed)
     expected = sorted(set(rules))
     if read_rules() != expected:
@@ -871,14 +922,15 @@ def main():
     if hub_fanout is not None and not hub_fanout["ok"]:
         verified = False
     common = dict(ok=True, asl=asl, tgif=tgif, action=args.action, rule=rule, rules=expected,
-                  bans=ban_payload(expected, timed, now), audit=None, standalone=standalone,
+                  bans=ban_payload(expected, timed, now), zelloAliases=read_zello_aliases(), audit=None, standalone=standalone,
                   hubFanout=hub_fanout, serverEpoch=now, verified=verified,
                   enforcement="immediate_global" if verified else "partial_pending_enforcement",
                   reloadSeconds=30)
     if args.action == "ban":
         removed = int(asl.get("applied", {}).get("removed", 0)) if isinstance(asl.get("applied"), dict) else 0
         expires_at = int(timed.get(rule, {}).get("expiresAt") or 0)
-        append_audit_event("ban", args.actor, rule=rule, duration=duration, expiresAt=expires_at, removed=removed)
+        append_audit_event("ban", args.actor, rule=rule, duration=duration, expiresAt=expires_at, removed=removed,
+                           zelloAlias=decode_zello_kick_identity(args.zello_name) if args.zello_name else None)
         common.update(duration=duration, expiresAt=expires_at, removed=removed)
     else:
         append_audit_event("unban", args.actor, rule=rule)

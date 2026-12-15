@@ -17,7 +17,7 @@ def failed(command, **kwargs):
 config = {'bridges': [{'mode': 'm17', 'node': '1006', 'backendMode': 'managed'},
                       {'mode': 'p25', 'backendMode': 'display_only'}]}
 result = module.inspect(config, healthy)
-assert result['ok'] and len(result['checks']) == 5
+assert not result['ok'] and len(result['checks']) == 5
 assert result['checks'][-1]['state'] == 'configured-not-connectivity-verified'
 assert not module.inspect(config, failed)['ok']
 assert not module.inspect({'bridges': {}}, healthy)['ok']

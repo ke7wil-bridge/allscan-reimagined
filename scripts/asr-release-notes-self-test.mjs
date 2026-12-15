@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { parseReleaseChanges, parseReleaseCategories, parseReleaseUpgradeNotes, resolveOfferedNotes } from '../src/lib/releaseNotes.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -43,6 +43,41 @@ if (pkg.version === '1.0.0-beta.8.8.1') {
   assert.equal(realChanges.length, 32)
 } else {
   assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
+}
+// Standing cumulative point-release gate for Beta 8.9 onward. Every
+// prior file in the same series is authoritative, including narrow hotfixes.
+const series = pkg.version.match(/^(1\.0\.0-beta\.(\d+)\.(\d+))\.(\d+(?:\.\d+)*)$/)
+if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(series[3]) >= 9))) {
+  const currentPoint = series[4].split('.').map(Number)
+  const compare = (a,b) => {
+    for (let i=0; i<Math.max(a.length,b.length); i++) {
+      const diff = (a[i] ?? -1) - (b[i] ?? -1)
+      if (diff) return diff
+    }
+    return 0
+  }
+  const prefix = 'v' + series[1]
+  const files = readdirSync(new URL('../release-notes/',import.meta.url))
+    .filter(name => name === prefix+'.md' || (name.startsWith(prefix+'.') && /^\d+(?:\.\d+)*\.md$/.test(name.slice(prefix.length+1))))
+    .map(name => ({name,point:name===prefix+'.md'?[]:name.slice(prefix.length+1,-3).split('.').map(Number)}))
+    .filter(row => compare(row.point,currentPoint)<0)
+    .sort((a,b)=>compare(a.point,b.point))
+  assert.ok(files.some(row=>row.point.length===0),'Missing base release notes')
+  for (const row of files) {
+    const prior = parseReleaseCategories(read('../release-notes/'+row.name))
+    for (const category of prior) {
+      const current = categories.find(c=>c.title===category.title)
+      assert.ok(current,'Missing cumulative category: '+category.title)
+      let index=-1
+      for (const item of category.items) {
+        const next=current.items.indexOf(item,index+1)
+        assert.ok(next>index,'Missing or reordered cumulative change: '+item)
+        index=next
+      }
+    }
+    assert.deepEqual(categories.map(c=>c.title).filter(t=>prior.some(c=>c.title===t)),prior.map(c=>c.title))
+  }
+  assert.equal(new Set(realChanges).size,realChanges.length,'Duplicate cumulative change')
 }
 assert.ok(parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md')).length >= 3)
 // Preserve the exact Beta 8.7 regression requirements without falsely repeating old features in a maintenance release.

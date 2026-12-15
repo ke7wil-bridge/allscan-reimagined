@@ -57,6 +57,28 @@ with patch.object(mod, 'inspect_timer', return_value=safe_details), patch.object
     assert result['action'] == 'restart'
     assert any(call.args[:2] == ('restart', 'logrotate.timer') for call in ctl.call_args_list)
 
+for unit in ("allscan-reimagined-beacon-runtime-update.timer",
+             "netoholics-beacon-runtime-update.timer"):
+    for action in ("enable", "disable"):
+        with patch.object(mod, "inspect_timer", return_value=safe_details), patch.object(mod, "systemctl") as ctl, \
+             patch.object(mod, "set_beacon_auto_update_optout") as optout:
+            mod.action(argparse.Namespace(action=action, unit=unit, scope="system",
+                                          confirm=action.upper()+" "+unit))
+            ctl.assert_called_once_with(action, "--now", unit, user=False)
+            optout.assert_called_once_with(action == "disable")
+
+with tempfile.TemporaryDirectory(prefix="asr-beacon-optout-test-") as directory:
+    parent = Path(directory) / "config"
+    parent.mkdir(mode=0o700)
+    marker = parent / "beacon-automatic-updates.disabled"
+    with patch.object(mod, "BEACON_AUTO_UPDATE_OPTOUT", marker):
+        mod.set_beacon_auto_update_optout(True)
+        assert marker.read_text().startswith("Automatic Beacon")
+        assert marker.stat().st_mode & 0o777 == 0o600
+        assert parent.stat().st_mode & 0o777 == 0o700
+        mod.set_beacon_auto_update_optout(False)
+        assert not marker.exists()
+
 for action, unit, confirm in (
     ('stop', 'apt-daily.timer', 'STOP apt-daily.timer'),
     ('start', 'logrotate.timer', ''),

@@ -49,3 +49,25 @@ export function exactNamedClientMatches(node: string, clients: DropClientEntry[]
     client.label.trim().replace(/\s+\(Web Transceiver\)$/i, '').toUpperCase() === target
   )
 }
+
+
+// Disconnect eligibility is separate from the ban identity contract. Some
+// native IAX accounts carry an explicit account suffix in their live row.
+export function namedDisconnectIdentity(row: LiveConnectionRow) {
+  if (row.state === 'message' || row.state === 'unknown' || row.bridgeId || row.configuredTransport) return ''
+  const raw = row.node.trim()
+  if (/^(?:DMR|YSF|P25|NXDN|M17|ZELLO|BEACON|ECHOLINK)$/i.test(row.mode)) return ''
+  const iax = /^IAX(?:RPT)?$/i.test(row.mode) || /IaxRpt|Web Transceiver/i.test(row.info)
+  const call = iax ? raw.replace(/-IAX$/i, '').replace(/iax$/, '') : raw
+  return /^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[LR])?$/i.test(call) && /[A-Z]/i.test(call) ? call.toUpperCase() : ''
+}
+
+export function namedDisconnectMatches(row: LiveConnectionRow, clients: DropClientEntry[]) {
+  const identity = namedDisconnectIdentity(row)
+  if (!identity) return []
+  // The exact original account or exact canonical identity may appear in the
+  // installed helper. Never select a substring or guess between two channels.
+  return clients.filter(client =>
+    exactNamedClientMatches(row.node, [client]).length === 1
+    || exactNamedClientMatches(identity, [client]).length === 1)
+}

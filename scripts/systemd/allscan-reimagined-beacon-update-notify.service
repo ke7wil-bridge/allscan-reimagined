@@ -1,0 +1,16 @@
+[Unit]
+Description=Notify the standalone ASR administrator of Beacon update outcomes
+After=allscan-reimagined-beacon-runtime-update.service
+ConditionPathExists=/etc/allscan-reimagined/beacon-update-alert-recipient
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/allscan-reimagined/current/scripts/asr-beacon-update-notify.py
+TimeoutStartSec=10s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=64M
+TasksMax=8

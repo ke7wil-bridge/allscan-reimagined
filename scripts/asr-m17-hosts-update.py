@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -15,6 +17,7 @@ DESTINATION = Path("/var/lib/allscan-reimagined/m17/M17Hosts.json")
 DESIGNATOR_RE = re.compile(r"^M17-[A-Z0-9]{3}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 MAX_BYTES = 4 * 1024 * 1024
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 def validated(raw: bytes) -> bytes:
@@ -72,25 +75,62 @@ def install(raw: bytes, destination: Path = DESTINATION) -> None:
             os.unlink(temporary)
 
 
+def read_offline(path: Path, digest: str, *, owner: int = 0) -> bytes:
+    """Read one explicitly pinned root-owned catalog without network access."""
+    if not path.is_absolute() or not SHA256_RE.fullmatch(digest):
+        raise ValueError("Offline M17 catalog requires an absolute path and SHA-256")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) & 0o077):
+            raise ValueError("Offline M17 catalog is not a private trusted file")
+        raw = handle.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Offline M17 catalog SHA-256 mismatch")
+    return raw
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--offline-catalog", type=Path)
+    parser.add_argument("--offline-sha256")
     args = parser.parse_args()
     if args.self_test:
         sample = {"reflectors": [{"designator": "M17-TST", "dns": "m17.example.org", "ipv4": None,
                   "modules": ["A", "B"], "encrypted": [], "port": 17000}]}
-        assert json.loads(validated(json.dumps(sample).encode()))["reflectors"][0]["designator"] == "M17-TST"
+        sample_raw = json.dumps(sample).encode()
+        assert json.loads(validated(sample_raw))["reflectors"][0]["designator"] == "M17-TST"
         for bad in ({"reflectors": []}, {"reflectors": [{**sample["reflectors"][0], "modules": ["AA"]}]}):
             try: validated(json.dumps(bad).encode())
             except ValueError: pass
             else: raise AssertionError("invalid M17 catalog was accepted")
+        with tempfile.TemporaryDirectory(prefix="asr-m17-offline-test-") as directory:
+            source = Path(directory) / "M17Hosts.raw.json"
+            source.write_bytes(sample_raw); source.chmod(0o600)
+            digest = hashlib.sha256(sample_raw).hexdigest()
+            assert read_offline(source.resolve(), digest, owner=os.geteuid()) == sample_raw
+            for bad_digest in ("x" * 64, "0" * 64):
+                try: read_offline(source.resolve(), bad_digest, owner=os.geteuid())
+                except ValueError: pass
+                else: raise AssertionError("unpinned offline M17 catalog was accepted")
+            source.chmod(0o640)
+            try: read_offline(source.resolve(), digest, owner=os.geteuid())
+            except ValueError: pass
+            else: raise AssertionError("non-private offline M17 catalog was accepted")
         print("M17 hosts update self-test passed")
         return 0
     if os.geteuid() != 0:
         raise SystemExit("M17 catalog update must run as root")
-    request = urllib.request.Request(URL, headers={"User-Agent": "AllScan-Reimagined/8 M17 catalog"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        raw = response.read(MAX_BYTES + 1)
+    if bool(args.offline_catalog) != bool(args.offline_sha256):
+        parser.error("--offline-catalog and --offline-sha256 are required together")
+    if args.offline_catalog:
+        raw = read_offline(args.offline_catalog, args.offline_sha256)
+    else:
+        request = urllib.request.Request(URL, headers={"User-Agent": "AllScan-Reimagined/8 M17 catalog"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read(MAX_BYTES + 1)
     install(raw)
     print(json.dumps({"ok": True, "destination": str(DESTINATION)}))
     return 0

@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  command -v php >/dev/null 2>&1 || { echo "CI requires PHP." >&2; exit 1; }
+  . "$ROOT/scripts/asr-ci-timing.sh"
+fi
 for test in \
   asrplus-agent-mode-self-test.py \
   asrplus-ban-result-self-test.py \

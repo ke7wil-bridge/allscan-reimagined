@@ -30,6 +30,7 @@ UNIT_DIR = Path("/etc/systemd/system")
 BACKUP_DIR = Path("/var/lib/allscan-reimagined/timer-backups")
 AUDIT_LOG = Path("/var/log/allscan-reimagined/timer-audit.jsonl")
 LOCK_FILE = Path("/run/lock/allscan-reimagined-timer-control.lock")
+BEACON_AUTO_UPDATE_OPTOUT = Path("/etc/allscan-reimagined/beacon-automatic-updates.disabled")
 
 UNIT_RE = re.compile(r"^[A-Za-z0-9_.@:-]{1,240}\.timer$")
 SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@:-]{1,240}\.service$")
@@ -604,6 +605,42 @@ def atomic_write(path: Path, content: str, *, uid: int, gid: int, verify: bool) 
             os.unlink(temporary)
 
 
+def set_beacon_auto_update_optout(disabled: bool) -> None:
+    """Persist an unambiguous administrator choice across upgrades."""
+    path = BEACON_AUTO_UPDATE_OPTOUT
+    if path.parent.is_symlink():
+        raise ControlError("Unsafe Beacon automatic-update configuration directory")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    parent = path.parent.stat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022
+            or (os.geteuid() == 0 and parent.st_uid != 0)):
+        raise ControlError("Unsafe Beacon automatic-update configuration directory")
+    if disabled:
+        if path.is_symlink():
+            raise ControlError("Unsafe Beacon automatic-update opt-out marker")
+        fd, temporary = tempfile.mkstemp(prefix=".beacon-automatic-updates.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write("Automatic Beacon binary updates disabled by administrator.\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        return
+    if path.is_symlink():
+        raise ControlError("Unsafe Beacon automatic-update opt-out marker")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+        raise ControlError("Unsafe Beacon automatic-update opt-out marker")
+    path.unlink()
+
+
 def restore_backup(payload: dict[str, Any], *, reload: bool = True) -> None:
     user = payload.get("scope") == "user"
     mode = payload.get("mode", "")
@@ -760,7 +797,20 @@ def action(args: argparse.Namespace) -> dict[str, Any]:
             raise ControlError("Associated service is protected")
         systemctl("start", service, user=user)
         return {"unit": unit, "action": args.action, "service": service}
-    systemctl(args.action, unit, user=user)
+    # Disabling Beacon updates must stop future timer firings immediately;
+    # stopping the timer does not interrupt an already admitted transaction.
+    beacon_timers = {"allscan-reimagined-beacon-update-check.timer",
+                     "allscan-reimagined-beacon-runtime-update.timer",
+                     "netoholics-beacon-update-check.timer",
+                     "netoholics-beacon-runtime-update.timer"}
+    beacon_runtime_timers = {"allscan-reimagined-beacon-runtime-update.timer",
+                             "netoholics-beacon-runtime-update.timer"}
+    if not user and unit in beacon_timers and args.action in ("enable", "disable"):
+        systemctl(args.action, "--now", unit, user=False)
+        if unit in beacon_runtime_timers:
+            set_beacon_auto_update_optout(args.action == "disable")
+    else:
+        systemctl(args.action, unit, user=user)
     return {"unit": unit, "action": args.action}
 
 

@@ -25,7 +25,7 @@ endpoint = load("asr_authority_endpoint", "asrplus-remote-endpoint.py")
 status = load("asr_authority_status", "asrplus-status.py")
 now = int(time.time())
 
-for version in ("1.02", "1.03", "1.04", "1.05", "1.06"):
+for version in ("1.02", "1.03", "1.04", "1.05", "1.06", "1.07", "1.08", "1.09", "1.10"):
     server = (ROOT / f"compat/allscan-v{version}/astapi/server.php").read_text()
     for required in (
         "--asr-collector",
@@ -53,7 +53,9 @@ with tempfile.TemporaryDirectory() as directory:
     current = {"node": "54340", "info": "W1ABC", "source": "AllStar",
                "started_epoch": now - 2, "duration": 2}
     short = {"node": "54341", "info": "W2ABC", "source": "EchoLink",
-             "started_epoch": now - 3, "event_epoch": now - 2, "duration": 1}
+             "started_epoch": now - 3, "event_epoch": now - 2, "duration": 1,
+             "callsign": "W2ABC", "identity_authority": "asr_echolink_session_v1",
+             "identity_provenance": "asr_echolink_session_final"}
     origin = {"sequence": 7, "node": "54341", "source": "AllStar",
               "started_epoch": now - 3, "event_epoch": now - 2}
     cache.write_text(json.dumps({"updated": time.time(),
@@ -76,6 +78,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert remote["talker_source_epoch"] == int(snapshot["talker_source_epoch"])
     assert remote["connection_status"]["current_talker"]["info"] == "W1ABC"
     assert remote["connection_status"]["last_talkers"][0]["duration_seconds"] == 1
+    assert remote["connection_status"]["last_talkers"][0]["identity_authority"] == "asr_echolink_session_v1"
+    assert remote["connection_status"]["last_talkers"][0]["identity_provenance"] == "asr_echolink_session_final"
 
     remote_path = root / "remote.json"
     remote_path.write_text(json.dumps(remote))

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Offline direct-DMR planning, rendering, rollback, and edit tests."""
 import importlib.util
+import hashlib
 import json
+import os
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +22,30 @@ assert admin_spec and admin_spec.loader
 admin = importlib.util.module_from_spec(admin_spec); sys.modules[admin_spec.name] = admin; admin_spec.loader.exec_module(admin)
 
 
+# A newly created unit must be stopped before its definition disappears.
+# Failure to stop is surfaced rather than silently removing live resources.
+with tempfile.TemporaryDirectory(prefix="asr-dmr-rollback-units-") as tmp:
+    units = ["asr-dmr-vocoder-test.service", "asr-dmr-mmdvm-test.service",
+             "asr-dmr-analog-test.service", "asr-dmr-admin-test.service"]
+    for unit in units:
+        (Path(tmp) / unit).touch()
+    calls = []
+    def stop_runner(argv, **kwargs):
+        assert (Path(tmp) / argv[-1]).is_file()
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "inactive\n", "")
+    install.quiesce_new_services({"services": units}, stop_runner)
+    assert [args[-1] for args in calls if args[1] == "disable"] == list(reversed(units))
+    def busy_runner(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, "active\n", "")
+    try:
+        install.quiesce_new_services({"services": units}, busy_runner)
+        raise AssertionError("Live unit was accepted as stopped")
+    except install.InstallError:
+        pass
+print("DMR new-unit rollback quiescence ordering and refusal: PASS")
+
+
 def put(root: Path, logical: str, data: str) -> Path:
     path = root / logical.lstrip("/"); path.parent.mkdir(parents=True, exist_ok=True); path.write_text(data); return path
 
@@ -26,6 +54,123 @@ def snapshot(root: Path):
     return {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*")
             if path.is_file() and "/backups/" not in str(path)}
 
+
+def verify_tgif_handshake(proxy: Path):
+    """Exercise the packaged proxy against a strict loopback master, no credentials or RF."""
+    with tempfile.TemporaryDirectory() as health, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as master, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        master.bind(("127.0.0.1", 0))
+        client.bind(("127.0.0.1", 0))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserve:
+            reserve.bind(("127.0.0.1", 0))
+            port = reserve.getsockname()[1]
+        env = {**os.environ, "TGIF_HOST": "127.0.0.1", "TGIF_PORT": str(master.getsockname()[1]),
+               "LOCAL_PORT": str(port), "MMDVM_PORT": str(client.getsockname()[1]),
+               "DMR_ID": "1234567", "DMR_NETWORK_ID": "123456769", "HEALTH_DIR": health,
+               "DMR_ROSTER_FILE": "", "DMR_CONTROL_FILE": "", "DMR_EVIDENCE_FILE": ""}
+        proc = subprocess.Popen([sys.executable, str(proxy)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            assert "proxy active" in proc.stdout.readline()
+            ident = struct.pack(">I", 123456769)
+            dest = ("127.0.0.1", port)
+            marker = Path(health) / "tgif-health"
+            master.settimeout(3)
+            client.settimeout(3)
+            client.sendto(b"RPTL" + ident, dest)
+            data, addr = master.recvfrom(4096)
+            assert data == b"RPTL" + ident
+            master.sendto(b"RPTACK1234", addr)
+            assert client.recv(4096) == b"RPTACK1234"
+            client.sendto(b"RPTK" + ident + b"x" * 32, dest)
+            assert master.recv(4096).startswith(b"RPTK")
+            master.sendto(b"RPTACK" + ident, addr)
+            assert client.recv(4096) == b"RPTACK" + ident
+            master.settimeout(0.7)
+            try:
+                unexpected = master.recv(4096)
+                raise AssertionError(f"premature upstream packet: {unexpected[:7]!r}")
+            except socket.timeout:
+                pass
+            assert not marker.exists()
+            client.sendto(b"RPTC" + ident + b" " * 294, dest)
+            master.settimeout(3)
+            assert master.recv(4096).startswith(b"RPTC")
+            assert not marker.exists()
+            master.sendto(b"RPTACK" + ident, addr)
+            assert client.recv(4096) == b"RPTACK" + ident
+            assert marker.exists()
+            master.settimeout(8)
+            assert master.recv(4096) == b"RPTPING" + ident
+            master.sendto(b"MSTNAK", addr)
+            assert client.recv(4096) == b"MSTNAK"
+            assert not marker.exists()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+    print("TGIF strict handshake, configured keepalive and health: PASS")
+
+
+with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
+    log_root = Path(tmp) / "var/log"
+    log_root.mkdir(parents=True, mode=0o755)
+    log_root.chmod(0o755)
+    log_root.parent.chmod(0o755)
+    opts = {"owner_uid": os.getuid(), "bridge_uid": os.getuid() + 1, "bridge_gid": os.getgid()}
+    old_umask = os.umask(0o077)
+    try:
+        install.prepare_shared_log_dirs(Path(tmp), **opts)
+    finally:
+        os.umask(old_umask)
+    for name in ("mmdvm", "dvswitch"):
+        assert (log_root / name).stat().st_mode & 0o777 == 0o775
+    existing = log_root / "mmdvm"
+    sentinel = existing / "existing.log"
+    sentinel.write_text("preserve")
+    install.prepare_shared_log_dirs(Path(tmp), **opts)
+    assert sentinel.read_text() == "preserve"
+    existing.chmod(0o755)
+    try:
+        install.prepare_shared_log_dirs(Path(tmp), **opts, owner_gid=os.getgid()+1)
+        raise AssertionError("unwritable shared log directory accepted")
+    except install.InstallError:
+        assert existing.stat().st_mode & 0o777 == 0o755
+    # Exact root-owned native digital installer default can be adapted
+    # without touching any of the existing log entries.
+    prior = sentinel.stat()
+    install.prepare_shared_log_dirs(Path(tmp), **opts, owner_gid=os.getgid())
+    assert existing.stat().st_mode & 0o7777 == 0o1775
+    assert (sentinel.stat().st_uid, sentinel.stat().st_gid, sentinel.stat().st_mode,
+            sentinel.stat().st_mtime_ns) == (prior.st_uid, prior.st_gid, prior.st_mode, prior.st_mtime_ns)
+    assert sentinel.read_text() == "preserve"
+    (log_root / "dvswitch").rmdir()
+    (log_root / "dvswitch").symlink_to(existing, target_is_directory=True)
+    try:
+        install.prepare_shared_log_dirs(Path(tmp), **opts)
+        raise AssertionError("symlink shared log directory accepted")
+    except install.InstallError:
+        assert sentinel.read_text() == "preserve"
+
+with tempfile.TemporaryDirectory(prefix="asr-dmr-inactive-doorway-") as tmp:
+    rpt = Path(tmp) / "rpt.conf"
+    rpt.write_text("[1999] ; existing P25 transport\n")
+    rpt.chmod(0o644)
+    creation = "a" * 32
+    assert install.owned_rpt_block(rpt, "dmr_tgif_net", creation, inactive_net=True) is None
+    rpt.write_text(f"; BEGIN ASR BRIDGE dmr_tgif_net {creation}\n[1999]\n; END ASR BRIDGE dmr_tgif_net {creation}\n")
+    try:
+        install.owned_rpt_block(rpt, "dmr_tgif_net", creation, inactive_net=True)
+        raise AssertionError("inactive DMR claimed the shared doorway")
+    except install.InstallError:
+        pass
+
+assert install.managed_rpt_owner((123, 456), 0o640, 123) == (0, 456)
+assert install.managed_rpt_owner((0, 456), 0o644, 123) == (0, 456)
+for owner, mode in (((999, 456), 0o644), ((123, 456), 0o666), ((123, 456), 0o664)):
+    try:
+        install.managed_rpt_owner(owner, mode, 123)
+        raise AssertionError("unsafe rpt.conf metadata accepted")
+    except install.InstallError:
+        pass
 
 with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     root = Path(temporary)
@@ -90,6 +235,117 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     rendered = install.renderer.mmdvm_template(plan)
     assert "Address=127.0.0.1" in rendered and "Slot2=1" in rendered
     assert "Port=23164" in rendered and "Local=23165" in rendered
+    # Reproduce the legacy directory-only manifest failure without running
+    # live services. Fresh installs must register every dedicated output,
+    # including nested directory provenance, and preserve unknown content.
+    with tempfile.TemporaryDirectory(prefix="asr-dmr-owned-removal-") as owned_tmp:
+        owned_root = Path(owned_tmp)
+        mapping = install.lifecycle.RootMap(owned_root)
+        creation = "1" * 32
+        outputs = install.file_spec(plan, stage, "fixture-only-secret", creation)
+        manifest_entries = install.dedicated_ownership(plan, outputs)
+        logical_base = Path(plan["resources"]["root"])
+        dedicated = mapping.path(logical_base)
+        for logical, (data, mode) in outputs.items():
+            if logical_base not in Path(logical).parents:
+                continue
+            target = mapping.path(Path(logical))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(mode)
+        registered = {entry["path"] for entry in manifest_entries if entry["kind"] == "file"}
+        generated = {logical for logical in outputs if logical_base in Path(logical).parents
+                     and not logical.endswith("/.asr-bridge-owner.json")}
+        assert registered == generated
+        marked = [entry for entry in manifest_entries if entry["kind"] == "directory"]
+        assert {Path(e["path"]).name for e in marked} >= {"admin", "analog", "mmdvm", "secrets", "vocoder"}
+        # Use the actual cleanup implementation with no real systemctl or
+        # Asterisk calls, and an absent doorway matching completed cleanup.
+        rpt = mapping.path(Path(install.planner.RPT))
+        rpt.parent.mkdir(parents=True)
+        rpt.write_text("[623123]\n")
+        manifest = {"bridgeId": settings.bridge_id, "creationId": creation,
+                    "mainNode": "623123", "bridgeNode": "1001",
+                    "mode": "dmr", "role": "standard", "units": [],
+                    "asteriskBlocks": [{"path": install.planner.RPT, "sha256": "0"*64}],
+                    "ownedPaths": manifest_entries}
+        # A confirmed edit may replace generated credential bytes, but must
+        # refuse to legitimize arbitrary edits or a substituted directory.
+        assert install.validate_owned_edit(owned_root, manifest, plan, outputs)
+        password_path = dedicated / "secrets" / "master-password"
+        old_password = password_path.read_bytes()
+        password_path.write_bytes(b"unregistered-change")
+        try:
+            install.validate_owned_edit(owned_root, manifest, plan, outputs)
+            raise AssertionError("out-of-band credential change accepted")
+        except install.InstallError:
+            pass
+        password_path.write_bytes(old_password)
+        edited_outputs = install.file_spec(plan, stage, "replacement-fixture-key", creation)
+        assert install.validate_owned_edit(owned_root, manifest, plan, edited_outputs)
+        for logical, (data, mode) in edited_outputs.items():
+            if logical_base in Path(logical).parents:
+                target = mapping.path(Path(logical))
+                target.write_bytes(data)
+                target.chmod(mode)
+        manifest["ownedPaths"] = install.dedicated_ownership(plan, edited_outputs)
+        # A valid old installation record must be retired; unrelated or
+        # ambiguous records must survive a cleanup attempt.
+        record = mapping.path(install.lifecycle.STATE_ROOT / "bridge-setup/installations" / (settings.bridge_id + ".json"))
+        record.parent.mkdir(parents=True)
+        rec = {"bridgeType": "dmr", "architecture": "direct-dvswitch",
+               "bridgeId": settings.bridge_id, "creationId": creation,
+               "role": "standard", "bridgeNode": 1001, "lifecycleOwned": True}
+        record.write_text(json.dumps(dict(rec, creationId="2"*32)))
+        try:
+            install.lifecycle.retire_dmr_installation_record(manifest, mapping)
+            raise AssertionError("unrelated installation record was removed")
+        except install.lifecycle.LifecycleError:
+            assert record.exists()
+        record.write_text(json.dumps(rec))
+        def runner(argv):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        unknown = dedicated / "mmdvm" / "operator-sentinel"
+        unknown.write_text("do not remove")
+        first = install.lifecycle.cleanup_manifest(manifest, root_map=mapping, runner=runner)
+        assert not first["ok"] and unknown.read_text() == "do not remove"
+        assert not (dedicated / "mmdvm" / "MMDVM_Bridge").exists()
+        unknown.unlink()
+        retry = install.lifecycle.cleanup_manifest(manifest, root_map=mapping, runner=runner)
+        assert retry["ok"] and not dedicated.exists(), retry
+        install.lifecycle.retire_dmr_installation_record(manifest, mapping)
+        assert not record.exists()
+        # Completed-deletion tombstone is consumed only by a confirmed
+        # reinstall, and journal recovery must restore it on interruption.
+        tomb = mapping.path(install.lifecycle.TOMBSTONE_ROOT / (settings.bridge_id + ".json"))
+        tomb.parent.mkdir(parents=True)
+        tomb.write_text(json.dumps({"schema":1,"bridgeId":settings.bridge_id,
+                                    "creationId":creation,"manifestDigest":"a"*64,
+                                    "deletedAt":1786500000}))
+        tomb.chmod(0o600)
+        saved = install.reinstall_tombstone(tomb, settings.bridge_id, root_only=False)
+        assert saved == tomb.read_bytes()
+        try:
+            install.reinstall_tombstone(tomb, "another_bridge", root_only=False)
+            raise AssertionError("unrelated tombstone accepted")
+        except install.InstallError:
+            pass
+        for parent in (owned_root / "var", owned_root / "var/lib",
+                       owned_root / "var/lib/allscan-reimagined",
+                       owned_root / "var/lib/allscan-reimagined/bridge-setup"):
+            parent.chmod(0o755)
+        journal_module = install.load("dmr_reinstall_test_journal", "asr-native-install-journal.py")
+        logical = "/" + str(tomb.relative_to(owned_root))
+        journal = journal_module.Journal.prepare(owned_root, "dmr", settings.bridge_id, {logical:None})
+        journal.remove(logical)
+        assert not tomb.exists()
+        journal.recover()
+        assert tomb.read_bytes() == saved and tomb.stat().st_mode & 0o777 == 0o600
+        journal = journal_module.Journal.prepare(owned_root, "dmr", settings.bridge_id, {logical:None})
+        journal.remove(logical)
+        journal.commit()
+        assert not tomb.exists()
+    print("DMR generated ownership, authorized edit, nested cleanup, record retirement and tombstone rollback: PASS")
     original = snapshot(root)
     try:
         install.install(root, settings, stage, "test-hotspot-key", expected_digest=plan["digest"], fail_after=4)
@@ -97,6 +353,21 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     except install.InstallError as error:
         assert "injected" in str(error)
     assert {k: v for k, v in snapshot(root).items() if not k.startswith("var/lib/")} == original
+    assert not (root / "opt/allscan-reimagined-bridges/dmr_johnny2").exists()
+    backup_dirs = list((root / "var/lib/allscan-reimagined/bridge-setup/backups").iterdir())
+    assert len(backup_dirs) == 1
+    backup = backup_dirs[0]
+    assert backup.stat().st_mode & 0o777 == 0o700
+    preimages = json.loads((backup / "manifest.json").read_bytes())
+    for logical, entry in preimages.items():
+        if entry["existed"]:
+            slot = backup / entry["backup"]
+            assert slot.read_bytes() == original[logical.lstrip("/")]
+            assert slot.stat().st_mode & 0o777 == 0o600
+            assert hashlib.sha256(slot.read_bytes()).hexdigest() == entry["sha256"]
+            assert entry["mode"] == (root / logical.lstrip("/")).stat().st_mode & 0o777
+        else:
+            assert entry["sha256"] is None and "backup" not in entry
     plan = install.planner.plan(root, settings)
     result = install.install(root, settings, stage, "test-hotspot-key", expected_digest=plan["digest"])
     assert result["dmrNetworkId"] == "320516103"
@@ -113,6 +384,7 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
                ("TGIF_TARGET_FILE", "banned_callsigns", "dmr-local-media-v1", "admin_media_allowed"))
     subprocess.run([sys.executable, str(installed_proxy), "--self-test"],
                    check=True, capture_output=True, text=True)
+    verify_tgif_handshake(installed_proxy)
     staged_relay = root / "opt/allscan-reimagined-bridges/dmr_johnny2/mmdvm/asr-tgif-standalone-relay.py"
     assert staged_relay.is_file() and "dmr-local-media-v1" in staged_relay.read_text()
     assert "asr-tgif-dmr-proxy.py" in (root / "opt/allscan-reimagined-bridges/dmr_johnny2/mmdvm/run-mmdvm.sh").read_text()

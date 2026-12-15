@@ -26,9 +26,46 @@ function check(bool $condition, string $message): void {
 	if(!$condition) throw new RuntimeException($message);
 }
 
-foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06'] as $compatVersion) {
+// Same-ASR rollback must retain the helper's distinct stock target, not ordinary duplicates.
+$rollbackRows = [
+    ['id'=>'20261214-134833','version'=>'1.0.0-beta.8.9','label'=>'Beta 8.9 — AllScan v1.07','backendVersion'=>'v1.07'],
+    ['id'=>'20261214-134832','version'=>'1.0.0-beta.8.9','label'=>'Duplicate','backendVersion'=>'v1.07'],
+    ['id'=>'20261214-134831','version'=>'1.0.0-beta.8.9','label'=>'No stock change'],
+    ['id'=>'20261214-134830','version'=>'1.0.0-beta.8.9','label'=>'Invalid stock','backendVersion'=>'bad'],
+    ['id'=>'20261214-134829','version'=>'1.0.0-beta.8.8.3','label'=>'Beta 8.8.3'],
+];
+$filtered = asrSettingsFilterRollbackCandidates(['current_version'=>'1.0.0-beta.8.9','backups'=>$rollbackRows], 'v1.0.0 Beta 8.9');
+check(array_column($filtered, 'id') === ['20261214-134833','20261214-134829'], 'Settings hides the same-version stock rollback or allows duplicates.');
+check(str_contains($filtered[0]['label'], 'AllScan v1.07'), 'Settings loses the stock rollback label.');
+
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10'] as $compatVersion) {
 	$controllerSource = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
+	// Unified Net setup uses attribute-based input styling; implicit text inputs
+	// render without the visible control styling in the actual Settings UI.
+	// Wizard validation must not intercept ordinary bridge Settings submits.
+	$wizardStart = strpos($controllerSource, '<div class="asr-bridge-setup-panel" data-bridge-setup-panel hidden>');
+	$wizardEnd = strpos($controllerSource, '<p class="asr-settings-inline-note">After saving bridge changes', $wizardStart);
+	check($wizardStart !== false && $wizardEnd !== false, "$compatVersion missing bridge setup wizard.");
+	$wizard = substr($controllerSource, $wizardStart, $wizardEnd - $wizardStart);
+	preg_match_all('/<(?:input|select|textarea|button)\b[^<>]*/', $wizard, $wizardControls);
+	check(count($wizardControls[0]) > 40, "$compatVersion missing setup controls.");
+	foreach($wizardControls[0] as $control) {
+		check(str_contains($control, 'form="asrBridgeSetupControls"'), "$compatVersion wizard control can block Settings save.");
+	}
+	check(str_contains($controllerSource, '<form id="asrBridgeSetupControls" hidden></form>')
+		&& str_contains($controllerSource, "setupControls.addEventListener('submit', function(event) { event.preventDefault(); })"),
+		"$compatVersion missing independent wizard form guard.");
+	$netStart = strpos($controllerSource, '<div class="asr-net-bridge-setup-fields"');
+	$netEnd = strpos($controllerSource, 'data-bridge-setup-note>', $netStart);
+	check($netStart !== false && $netEnd !== false, "$compatVersion Net setup markup is missing.");
+	$netMarkup = substr($controllerSource, $netStart, $netEnd - $netStart);
+	preg_match_all('/<input\s+[^<>]*/', $netMarkup, $netInputs);
+	check(count($netInputs[0]) > 10, "$compatVersion Net setup inputs are missing.");
+	foreach($netInputs[0] as $input) {
+		check(preg_match('/\btype="/', $input) === 1, "$compatVersion Net setup input lacks explicit type: $input");
+	}
+	check(!str_contains($netMarkup, 'data-net-dmr-destination'), "$compatVersion Net DMR setup still requires a default talkgroup.");
 	// Issue #194: missing/stale runtime client rosters must not block saves.
 	$localJsonBlockStart = strpos($controllerSource, "if(\$rawClientSource === 'local_json')");
 	$localJsonBlockEnd = strpos($controllerSource, "} elseif(\$rawClientSource === 'http_api')", $localJsonBlockStart);
@@ -78,7 +115,7 @@ foreach([['node'=>'1003'], ['mode'=>'dmr'], ['cardType'=>'ysf_net'], ['id'=>'oth
     check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($changed, $held)['bridges'][0]), 'Manual hold moved to a different bridge identity.');
 }
 check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($held, ['bridges'=>[]])['bridges'][0]), 'Deleted bridge hold was resurrected.');
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06'] as $compatVersion) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $compatVersion) {
     $controller = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
     check(str_contains($controller, 'asrSettingsPreserveManualHolds($config, $current)') && str_contains($controller, 'flock($lock, LOCK_EX | LOCK_NB)'), "$compatVersion missing synchronized Settings hold preservation.");
 }
@@ -100,7 +137,7 @@ foreach(['m17Callsign'=>'N1TEST','m17UsrpRxPort'=>50001,'m17Module'=>'B','digita
     $result = asrSettingsPreserveM17Qualification($changed,$current)['bridges'][0];
     check($result['m17AudioQualified'] === false && $result['m17QualificationState'] === 'not_qualified' && !isset($result['m17QualificationEvidence']), "M17 qualification survived changed $key.");
 }
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06'] as $version) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $version) {
     $source = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
     check(str_contains($source, '$config = asrSettingsPreserveM17Qualification($config, $current);'), "$version missing locked M17 qualification preservation.");
 }
@@ -146,7 +183,7 @@ check(is_string($helperSource) && str_contains($helperSource, '"net-bridge-plan"
 $savedPost = $_POST;
 $_POST = [
 	'setupNetModes' => ['dmr','ysf'], 'setupCallsign' => 'KE7WIL', 'setupDigitalId' => '3224939',
-	'setupMainNode' => '641890', 'setupNetDmrDestination' => '86753', 'setupTgifAuthMode' => 'secured',
+	'setupMainNode' => '641890', 'setupNetTgifEssid' => '2', 'setupTgifAuthMode' => 'secured',
 	'setupNetYsfDestination' => '64189', 'setupNetYsfName' => 'US-KE7WIL-YSF',
 	'setupNetYsfHost' => '127.0.0.1', 'setupNetYsfPort' => '42000',
 ];
@@ -154,6 +191,14 @@ $selectiveError = '';
 $selectivePayload = asrSettingsNetBridgeSetupPayload(false, $selectiveError);
 check($selectiveError === '' && array_keys($selectivePayload['modes']) === ['dmr','ysf'],
 	'DMR/YSF-only Net Bridge setup did not ignore unselected mode fields.');
+check(!array_key_exists('destination', $selectivePayload['modes']['dmr']), 'Net DMR setup still submits a default talkgroup.');
+check(($selectivePayload['modes']['dmr']['hotspotEssid'] ?? '') === '2',
+	'DMR Net Bridge setup did not preserve the selected TGIF hotspot ESSID.');
+foreach(['', '0', '100'] as $invalidEssid) {
+	$_POST['setupNetTgifEssid'] = $invalidEssid;
+	asrSettingsNetBridgeSetupPayload(false, $selectiveError);
+	check(str_contains($selectiveError, 'ESSID'), 'DMR Net Bridge accepted a missing or invalid TGIF hotspot ESSID.');
+}
 $_POST = $savedPost;
 $reapplySource = file_get_contents($root . '/scripts/asr-reapply.sh');
 check(is_string($reapplySource)
@@ -170,8 +215,38 @@ $unifiedHtml = (string)ob_get_clean();
 check(substr_count($unifiedHtml, 'asr-unified-net-bridge-settings') === 1
 	&& substr_count($unifiedHtml, 'class="asr-net-mode-settings"') === 5
 	&& substr_count($unifiedHtml, 'asr-bridge-drag-handle') === 1
-	&& !str_contains($unifiedHtml, 'asr-bridge-delete'),
+	&& substr_count($unifiedHtml, 'class="asr-bridge-delete" disabled') === 5,
 	'Existing unified configuration did not render as one Settings bridge with five modes.');
+$soleNet = ['id'=>'dmr_tgif_net','mode'=>'dmr','node'=>'1999','cardType'=>'dmr_net',
+    'backendMode'=>'managed','managedNetControl'=>true,'title'=>'DMR Net Bridge'];
+$netPreview = ['bridgeId'=>'dmr_tgif_net','owned'=>true,'creationId'=>str_repeat('a',32),
+    'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64),
+    'resources'=>['Dedicated DMR services'],'willNotTouch'=>['Other bridges']];
+$netLifecycle = ['available'=>true,'bridges'=>['dmr_tgif_net'=>$netPreview]];
+ob_start();
+asrSettingsUnifiedNetBridgePanel([$soleNet], 'dmr', [], [], $netLifecycle);
+$soleHtml = (string)ob_get_clean();
+check(str_contains($soleHtml, 'class="asr-bridge-delete">Remove DMR Net Bridge and Managed Resources'),
+    'Sole owned DMR Net removal control missing.');
+foreach([[[$soleNet],'ysf',$netLifecycle],[[$soleNet],'dmr',['available'=>false]],
+        [[$soleNet,$unified[1]],'dmr',$netLifecycle]] as [$rows,$active,$ownership]) {
+    ob_start(); asrSettingsUnifiedNetBridgePanel($rows,$active,[],[],$ownership);
+    $html = (string)ob_get_clean();
+    check(!str_contains($html,'class="asr-bridge-delete">'), 'Unsafe shared or unknown removal enabled.');
+}
+$netConfirmation = json_encode([array_intersect_key($netPreview,array_flip(['bridgeId','creationId','manifestDigest','deletionToken','owned']))]);
+$error = '';
+check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,$netLifecycle,$error)['missingIds'] === ['dmr_tgif_net'],
+    'Exact sole DMR deletion not accepted: '.$error);
+check(asrSettingsValidateDeletionPlan([$soleNet,$unified[1]],[$unified[1]],$netConfirmation,$netLifecycle,$error) === null,
+    'Shared mode retirement incorrectly accepted.');
+check(asrSettingsValidateDeletionPlan([$soleNet],[$unified[1]],$netConfirmation,$netLifecycle,$error) === null,
+    'Replacing active shared transport in one save accepted.');
+check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,['available'=>true,'bridges'=>[]],$error) === null,
+    'Unowned Net removal accepted.');
+check(str_contains($settingsSource, "closest('.asr-bridge-settings-row, .asr-net-mode-settings-row')")
+    && str_contains($settingsSource, "if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove()"),
+    'Unified mode removal does not remove the empty Settings group.');
 check(str_contains($settingsSource, "function orderRows()")
 	&& str_contains($settingsSource, "closest('.asr-bridge-order-item')")
 	&& str_contains($settingsSource, '$lastNetBridgeIndex'),
@@ -232,6 +307,9 @@ function postedBridge(array $values, array $existing = [], string $mainNode = '1
 	return $rows[0];
 }
 
+// Existing Beacon setup must default to the saved label, not reset it.
+check(asrSettingsBeaconDefaultTitle(['bridges'=>[['id'=>'beacon','mode'=>'beacon','title'=>'Custom Beacon']]]) === 'Custom Beacon', 'Beacon default loses saved title.');
+check(asrSettingsBeaconDefaultTitle(['bridges'=>[]]) === 'Beacon Bridge', 'Fresh Beacon default changed.');
 // Beacon credentials must never leave the browser during preview.
 $_POST = ['setupBeaconLinkKey' => 'synthetic-preview-secret', 'setupTitle' => 'Beacon Bridge'];
 $preview = asrSettingsBeaconSetupPayload(false, $error);
@@ -574,7 +652,7 @@ $_COOKIE = ['cpass'=>'different-fixture-session'];
 check(!asrSettingsAccountPostValid($account), 'Stale account session token accepted.');
 $_COOKIE = [];
 check(!asrSettingsAccountPostValid($account), 'Missing account session accepted.');
-foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06'] as $version) {
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10'] as $version) {
     $accountSource = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
     check(substr_count($accountSource, 'name="asrAccountCsrf"') === 2
         && str_contains($accountSource, '&& !asrSettingsAccountPostValid($user)')
@@ -770,7 +848,7 @@ check(!str_contains($markup,'class="asr-bridge-delete"')
     && str_contains($markup,'data-zello-retire-preview')
     && str_contains($markup,'data-zello-retire-apply hidden disabled'),
     'Isolated Zello Settings did not expose separate guarded retirement controls.');
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06'] as $version) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $version) {
     $source=file_get_contents($root.'/compat/allscan-'.$version.'/asr-settings/settings-controller.php');
     check(str_contains($source,'function asrSettingsProtectIsolatedZello(')
         && str_contains($source,"asrSettingsProtectIsolatedZello(\$current['bridges']")

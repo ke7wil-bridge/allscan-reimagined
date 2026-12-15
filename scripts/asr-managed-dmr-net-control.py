@@ -6,9 +6,12 @@ import argparse
 import fcntl
 import importlib.util
 import json
+import math
 import os
 import re
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,6 +34,12 @@ LOCK = Path("/run/lock/allscan-reimagined-managed-dmr-net-control.lock")
 UNIFIED_NODE = "1999"
 UNIFIED_USRP = (52000, 52001)
 TGIF_STATIC_API = "https://api.tgif.network/v1/static-talkgroups"
+DISCONNECT_TG = 4000
+USRP_HEADER = struct.Struct("!4s7I")
+USRP_DISCONNECT_AUDIO = b"".join(
+    struct.pack("<h", round(1200 * math.sin(2 * math.pi * 800 * sample / 8000)))
+    for sample in range(160)
+)
 Runner = Callable
 
 
@@ -82,6 +91,7 @@ def runtime_root() -> Path:
 
 CONFIG = config_path()
 ROOT = runtime_root()
+RUNTIME_DIR = Path("/run")
 
 
 def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -168,6 +178,8 @@ def read_static_token(path: Path) -> str:
         raise ControlError(
             "TGIF Static TG API token is not configured for this Net Bridge"
         ) from exc
+    if not token:
+        raise ControlError("TGIF Static TG API token is not configured for this Net Bridge")
     if (not 16 <= len(token) <= 4096
             or any(ord(ch) < 33 or ord(ch) > 126 for ch in token)):
         raise ControlError("TGIF Static TG API token is invalid")
@@ -204,10 +216,23 @@ def dmr_network_id(bridge: dict) -> int:
     return int(raw)
 
 
+def verified_dmr_network_id(bridge: dict) -> int:
+    """Refuse remote mutations for an inconsistent configured hotspot identity."""
+    device = dmr_network_id(bridge)
+    base = str(bridge.get("dmrId") or "").strip()
+    essid = str(bridge.get("tgifEssid") or "").strip()
+    if essid:
+        if not re.fullmatch(r"[1-9][0-9]{6}", base) or not essid.isdigit() or not 1 <= int(essid) <= 99:
+            raise ControlError("Invalid configured TGIF DMR ID/ESSID; repair bridge identity")
+        if device != int(base) * 100 + int(essid):
+            raise ControlError("Configured TGIF DMR ID/ESSID does not match network ID; repair bridge identity")
+    return device
+
+
 def tgif_static_request(bridge: dict, token_path: Path, method: str = "GET",
                         talkgroup: int | None = None) -> dict:
     token = read_static_token(token_path)
-    device = dmr_network_id(bridge)
+    device = verified_dmr_network_id(bridge)
     body = None
     headers = {
         "Accept": "application/json",
@@ -256,6 +281,22 @@ def static_membership_confirmed(payload: dict, talkgroup: int) -> bool:
         and int(item.get("talkgroup") or 0) == talkgroup
         for item in payload.get("memberships", [])
     )
+
+
+def verify_static_access(bridge: dict, token_path: Path) -> None:
+    """Verify device-scoped access without selecting or changing a talkgroup."""
+    deadline = time.monotonic() + 25
+    while True:
+        try:
+            state = tgif_static_request(bridge, token_path)
+            if not bool(state.get("enabled")) or not bool(state.get("supports_ts2")):
+                raise ControlError("TGIF Static TG is not enabled for timeslot 2 on this bridge device")
+            return
+        except StaticDeviceNotReady:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(2, remaining))
 
 
 def set_static_membership(bridge: dict, token_path: Path, talkgroup: int) -> None:
@@ -315,26 +356,194 @@ def write_target(path: Path, talkgroup: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def dynamic_disconnect_path(bridge: dict) -> Path:
+    bridge_id = str(bridge.get("id") or "")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", bridge_id):
+        raise ControlError("invalid DMR bridge ID")
+    return RUNTIME_DIR / f"asr-direct-dmr-{bridge_id}" / "dynamic-disconnect.json"
+
+
+def analog_config_path(bridge: dict, root: Path | None = None) -> Path:
+    root = ROOT if root is None else root
+    bridge_id = str(bridge.get("id") or "")
+    path = root / bridge_id / "analog" / "Analog_Bridge.ini"
+    for parent in (root, root / bridge_id, path.parent):
+        if parent.is_symlink():
+            raise ControlError("unsafe managed Analog Bridge path")
+    try:
+        info = path.lstat()
+    except FileNotFoundError as exc:
+        raise ControlError("managed Analog Bridge configuration is unavailable") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ControlError("unsafe managed Analog Bridge configuration")
+    return path
+
+
+def analog_talkgroup(path: Path) -> int | None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ControlError("managed Analog Bridge configuration could not be read") from exc
+    match = re.search(r"(?mi)^\s*txTg\s*=\s*(\d+)\b", text)
+    if not match:
+        return None
+    value = int(match.group(1))
+    return value if 1 <= value <= 16777215 and value != DISCONNECT_TG else None
+
+
+def managed_ports(bridge: dict) -> tuple[int, int]:
+    try:
+        ports = bridge["setupPorts"]
+        control_port = int(ports["analog_rx"])
+        usrp_port = int(ports["usrp_rx"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ControlError("managed DMR disconnect ports are unavailable") from exc
+    if not (1024 <= control_port <= 65535 and usrp_port == UNIFIED_USRP[0]):
+        raise ControlError("managed DMR disconnect ports are invalid")
+    return control_port, usrp_port
+
+
+def send_tune(port: int, talkgroup: int) -> None:
+    command = f"txTg={talkgroup}".encode("ascii")
+    payload = struct.pack("BB", 0x05, len(command)) + command
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+            control.sendto(payload, ("127.0.0.1", port))
+    except OSError as exc:
+        raise ControlError("Analog Bridge tune command could not be sent") from exc
+
+
+def usrp_packet(sequence: int, keyed: bool) -> bytes:
+    return USRP_HEADER.pack(
+        b"USRP", sequence & 0xffffffff, 0, int(keyed), 0, 0, 0, 0,
+    ) + (USRP_DISCONNECT_AUDIO if keyed else b"")
+
+
+def send_disconnect_burst(port: int) -> None:
+    """Key TG 4000 for Analog Bridge's supported minimum transmit interval."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as media:
+            for sequence in range(130):
+                media.sendto(usrp_packet(sequence, True), ("127.0.0.1", port))
+                time.sleep(0.02)
+            media.sendto(usrp_packet(130, False), ("127.0.0.1", port))
+    except OSError as exc:
+        raise ControlError("DMR TG 4000 key-up could not be sent") from exc
+
+
+def emit_dynamic_disconnect(control_port: int, usrp_port: int, restore_tg: int | None) -> None:
+    """Run the packet emission inside the Asterisk network namespace."""
+    prefix = provisioning_backend("asr_backend_dmr_disconnect").network_prefix() if CONTAINERIZED else []
+    command = [
+        *prefix, sys.executable, str(Path(__file__).resolve()),
+        "--emit-dynamic-disconnect", str(control_port), str(usrp_port),
+        str(restore_tg or 0),
+    ]
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=12, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ControlError("DMR TG 4000 packet emission failed") from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[-300:]
+        raise ControlError(
+            "DMR TG 4000 packet emission failed" + (f": {detail}" if detail else "")
+        )
+
+
+def dynamic_disconnect_confirmed(path: Path, bridge: dict, started: int) -> bool:
+    try:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_mode & 0o027):
+            return False
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return (
+            isinstance(payload, dict) and payload.get("schema") == 1
+            and int(payload.get("device") or 0) == verified_dmr_network_id(bridge)
+            and int(payload.get("subscriber") or 0) == int(bridge.get("dmrId") or 0)
+            and int(payload.get("slot") or 0) == 2
+            and int(payload.get("talkgroup") or 0) == DISCONNECT_TG
+            and int(payload.get("transmittedEpoch") or 0) >= started
+        )
+    except (OSError, ValueError, TypeError, ControlError):
+        return False
+
+
+def signal_dynamic_disconnect(bridge: dict, target: Path) -> None:
+    """Transmit TG 4000 without closing the authenticated TGIF session."""
+    verified_dmr_network_id(bridge)
+    analog = analog_config_path(bridge)
+    restore_tg = analog_talkgroup(analog)
+    control_port, usrp_port = managed_ports(bridge)
+    receipt = dynamic_disconnect_path(bridge)
+    try:
+        info = receipt.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ControlError("unsafe TGIF dynamic disconnect receipt")
+        receipt.unlink()
+    except FileNotFoundError:
+        pass
+    started = int(time.time())
+    write_target(target, DISCONNECT_TG)
+    emit_dynamic_disconnect(control_port, usrp_port, restore_tg)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if dynamic_disconnect_confirmed(receipt, bridge, started):
+            return
+        time.sleep(0.1)
+    raise ControlError("TGIF dynamic disconnect transmission was not confirmed")
+
+
+def dynamic_pending_path(target: Path) -> Path:
+    return target.with_name("dynamic-disconnect-pending.json")
+
+
+def write_dynamic_pending(path: Path) -> None:
+    payload = {"schema": 1, "requestedEpoch": int(time.time())}
+    descriptor, temporary = tempfile.mkstemp(prefix=".dynamic-disconnect-pending.", dir=path.parent)
+    try:
+        os.write(descriptor, (json.dumps(payload, separators=(",", ":")) + "\n").encode())
+        os.fchmod(descriptor, 0o600)
+        os.close(descriptor)
+        descriptor = -1
+        os.replace(temporary, path)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        Path(temporary).unlink(missing_ok=True)
+
+
 def confirmation_path(target: Path) -> Path:
     return target.with_name("static-membership.json")
 
 
-def read_confirmation(path: Path, bridge: dict, talkgroup: int | None) -> bool:
-    if talkgroup is None:
-        return False
+def review_path(target: Path) -> Path:
+    return target.with_name("disconnect-review")
+
+
+def confirmed_membership_tg(path: Path, bridge: dict) -> int | None:
     try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
+            return None
         payload = json.loads(path.read_text(encoding="utf-8"))
-        info = path.stat()
-    except (OSError, ValueError):
-        return False
-    return (
-        stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o077
-        and isinstance(payload, dict) and payload.get("schema") == 1
-        and int(payload.get("device") or 0) == dmr_network_id(bridge)
-        and int(payload.get("slot") or 0) == 2
-        and int(payload.get("talkgroup") or 0) == talkgroup
-        and int(payload.get("confirmedEpoch") or 0) > 0
-    )
+        if not isinstance(payload, dict) or payload.get("schema") != 1:
+            return None
+        tg = int(payload.get("talkgroup") or 0)
+        if (int(payload.get("device") or 0) == dmr_network_id(bridge)
+                and int(payload.get("slot") or 0) == 2
+                and 1 <= tg <= 16777215 and tg != 4000
+                and int(payload.get("confirmedEpoch") or 0) > 0):
+            return tg
+    except (OSError, ValueError, TypeError, ControlError):
+        pass
+    return None
+
+
+def read_confirmation(path: Path, bridge: dict, talkgroup: int | None) -> bool:
+    return talkgroup is not None and confirmed_membership_tg(path, bridge) == talkgroup
 
 
 def write_confirmation(path: Path, bridge: dict, talkgroup: int) -> None:
@@ -430,6 +639,31 @@ def verify_owner(config: dict, bridge: dict, runner: Runner = run) -> None:
         raise ControlError("managed DMR runtime is not ready")
 
 
+def require_no_pending_retirement(bridge_id: str, root: Path = Path("/var/lib/allscan-reimagined/bridge-deletion-queue")) -> None:
+    path = root / f"{bridge_id}.json"
+    if path.is_symlink():
+        raise ControlError("DMR retirement intent is unsafe")
+    try:
+        intent = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise ControlError("DMR retirement intent is unreadable") from exc
+    raise ControlError("DMR retirement is pending; retry removal or reconcile the deletion intent")
+
+
+def verify_retirement_ready(config: dict, bridge: dict, path: Path, runner: Runner = run) -> None:
+    verify_owner(config, bridge, runner)
+    if (path.exists() or path.is_symlink() or confirmation_path(path).exists()
+            or confirmation_path(path).is_symlink() or review_path(path).exists()
+            or review_path(path).is_symlink() or dynamic_pending_path(path).exists()
+            or dynamic_pending_path(path).is_symlink() or direct_linked(str(config["node"]), runner)):
+        raise ControlError("Disconnect Net DMR before removing its managed resources")
+    state = tgif_static_request(bridge, static_token_path(bridge))
+    if state.get("memberships") != []:
+        raise ControlError("TGIF still has static memberships; clear the device membership before retirement")
+
+
 def runtime_units(bridge_id: str) -> tuple[str, ...]:
     return tuple(f"asr-dmr-{part}-{bridge_id}.service"
                  for part in ("vocoder", "mmdvm", "analog", "admin"))
@@ -455,7 +689,20 @@ def status_payload(config: dict, bridge: dict, path: Path, runner: Runner = run)
         token_ready = True
     except ControlError as exc:
         owner_error = owner_error or str(exc)
-    static_confirmed = read_confirmation(confirmation_path(path), bridge, talkgroup)
+    confirmation = confirmation_path(path)
+    static_confirmed = read_confirmation(confirmation, bridge, talkgroup)
+    remote_disconnect_pending = (
+        (talkgroup is None and confirmation.exists())
+        or review_path(path).exists()
+        or dynamic_pending_path(path).exists() or dynamic_pending_path(path).is_symlink()
+    )
+    if remote_disconnect_pending:
+        owner_error = owner_error or "TGIF disconnect is not confirmed; retry Disconnect"
+    try:
+        verified_dmr_network_id(bridge)
+    except ControlError as exc:
+        owner_ready = False
+        owner_error = owner_error or str(exc)
     digital_linked = talkgroup is not None and owner_ready and token_ready and static_confirmed
     linked = digital_linked and allstar_linked
     result = {
@@ -464,6 +711,7 @@ def status_payload(config: dict, bridge: dict, path: Path, runner: Runner = run)
         "digitalLinked": digital_linked, "allstarLinked": allstar_linked,
         "ready": owner_ready, "staticControlConfigured": token_ready,
         "staticMembershipConfirmed": static_confirmed,
+        "remoteDisconnectPending": remote_disconnect_pending,
     }
     if owner_error:
         result["error"] = owner_error
@@ -475,8 +723,15 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
     verify_owner(config, bridge, runner)
     token_path = static_token_path(bridge)
     read_static_token(token_path)
+    verified_dmr_network_id(bridge)
     old_talkgroup = read_target(path)
+    if (review_path(path).exists() or dynamic_pending_path(path).exists()
+            or dynamic_pending_path(path).is_symlink()
+            or (old_talkgroup is None and confirmation_path(path).exists())):
+        raise ControlError("Previous TGIF disconnect is not confirmed; retry Disconnect before connecting")
     old_confirmed = read_confirmation(confirmation_path(path), bridge, old_talkgroup)
+    if old_talkgroup is not None and not old_confirmed:
+        raise ControlError("Current TGIF membership ownership is not confirmed; reconcile Disconnect before connecting")
     set_static_membership(bridge, token_path, talkgroup)
     old_removed = False
     try:
@@ -488,7 +743,10 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
         set_direct_link(str(config["node"]), True, runner)
     except Exception:
         try:
-            remove_static_membership(bridge, token_path, talkgroup)
+            # A same-target reconnect did not select a different membership.
+            # Preserve the existing confirmed membership on local link failure.
+            if old_talkgroup != talkgroup:
+                remove_static_membership(bridge, token_path, talkgroup)
             if old_talkgroup is not None and old_removed:
                 set_static_membership(bridge, token_path, old_talkgroup)
         except ControlError:
@@ -511,32 +769,121 @@ def connect(config: dict, bridge: dict, path: Path, talkgroup: int,
 def disconnect(config: dict, bridge: dict, path: Path, runner: Runner = run) -> dict:
     # Always attempt both halves so a damaged backend cannot leave node 1999 linked.
     talkgroup = read_target(path)
-    api_error = None
+    errors = []
     token_path = static_token_path(bridge)
-    if talkgroup is not None and token_path.exists():
-        try:
-            remove_static_membership(bridge, token_path, talkgroup)
-        except ControlError as exc:
-            api_error = exc
+    confirmation = confirmation_path(path)
+    owned_tg = confirmed_membership_tg(confirmation, bridge)
+    dynamic_pending = dynamic_pending_path(path)
+    write_dynamic_pending(dynamic_pending)
+    try:
+        verify_owner(config, bridge, runner)
+        signal_dynamic_disconnect(bridge, path)
+        dynamic_pending.unlink(missing_ok=True)
+    except ControlError as exc:
+        errors.append(exc)
+    # Quarantine media first. Keep ownership evidence until remote removal is
+    # confirmed, even when the local target was lost or a previous call failed.
+    if review_path(path).exists():
+        errors.append(ControlError("TGIF disconnect requires ownership review"))
+    elif talkgroup is not None and owned_tg != talkgroup:
+        # Preserve the unresolved target separately from the live media target.
+        write_target(review_path(path), talkgroup)
+        errors.append(ControlError("TGIF membership ownership is not confirmed; remote cleanup requires review"))
+    elif confirmation.exists() and owned_tg is None:
+        errors.append(ControlError("TGIF membership ownership evidence is invalid; remote cleanup requires review"))
     path.unlink(missing_ok=True)
-    confirmation_path(path).unlink(missing_ok=True)
+    if owned_tg is not None:
+        try:
+            verified_dmr_network_id(bridge)
+            if not token_path.exists():
+                raise ControlError("TGIF Static TG token is missing; disconnect is not confirmed")
+            remove_static_membership(bridge, token_path, owned_tg)
+        except ControlError as exc:
+            errors.append(exc)
+        else:
+            confirmation.unlink(missing_ok=True)
     set_direct_link(str(config["node"]), False, runner)
     result = status_payload(config, bridge, path, runner)
     if result["allstarLinked"] or result["currentTg"]:
         raise ControlError("managed DMR disconnect was not confirmed")
     result.update({"linked": False, "digitalLinked": False})
-    if api_error is not None:
-        raise api_error
+    if errors:
+        raise ControlError("; ".join(dict.fromkeys(str(error) for error in errors)))
     return result
 
 
+def native_static_token_maintenance(bridge_id: str, token: str | None) -> dict | None:
+    """Use the same durable ownership update as the Settings credential form.
+
+    An explicit clear retains an empty, registered private file; no live
+    credential remains, and subsequent replacement can verify provenance.
+    Legacy and container-owned layouts keep their existing operation.
+    """
+    if CONTAINERIZED:
+        return None
+    source = Path(__file__).resolve().parent / "asr-bridge-setup-helper.py"
+    if not source.is_file():
+        source = Path("/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py")
+    spec = importlib.util.spec_from_file_location("asr_dmr_token_maintenance", source)
+    if not spec or not spec.loader:
+        raise ControlError("DMR credential maintenance helper unavailable")
+    helper = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = helper
+    spec.loader.exec_module(helper)
+    if helper.container_recovery_context():
+        return None
+    helper.require_root()
+    # Lock order matches the native Settings helper, before the controller
+    # lock is otherwise taken by main().
+    with helper.setup_lock(), helper.native_net_lock(), helper.setup_lock(LOCK), helper.setup_lock(Path("/run/lock/allscan-reimagined-bridge-lifecycle.lock")):
+        _, bridge = bridge_config(bridge_id)
+        target = target_path(bridge)
+        token_path = static_token_path(bridge)
+        if token is None and (read_target(target) is not None or confirmation_path(target).exists()
+                              or review_path(target).exists() or dynamic_pending_path(target).exists()
+                              or dynamic_pending_path(target).is_symlink()):
+            raise ControlError("disconnect the DMR Net Bridge before removing its Static TG token")
+        value = "" if token is None else token.strip()
+        if token is not None and (not 16 <= len(value) <= 4096 or any(ord(ch) < 33 or ord(ch) > 126 for ch in value)):
+            raise ControlError("TGIF Static TG API token is invalid")
+        logical = Path(RUNTIME_BASE) / bridge_id / "secrets/tgif-static-token"
+        try:
+            registered = helper.rotate_registered_dmr_secrets(Path("/"), bridge_id,
+                [(logical, value + "\n" if value else "", 0o600)])
+        except Exception as exc:
+            raise ControlError("Registered DMR token maintenance failed; review local recovery state") from exc
+        if not registered:
+            return None
+        return {"ok":True,"bridgeId":bridge_id,"staticControlConfigured":bool(value)}
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--emit-dynamic-disconnect"]:
+        if os.geteuid() != 0 or len(sys.argv) != 5:
+            print("dynamic disconnect emitter requires root and exact ports", file=sys.stderr)
+            return 1
+        try:
+            control_port, usrp_port, restore_tg = map(int, sys.argv[2:])
+            if (not (1024 <= control_port <= 65535 and usrp_port == UNIFIED_USRP[0])
+                    or not 0 <= restore_tg <= 16777215 or restore_tg == DISCONNECT_TG):
+                raise ValueError("invalid managed DMR disconnect ports")
+            try:
+                send_tune(control_port, DISCONNECT_TG)
+                send_disconnect_burst(usrp_port)
+            finally:
+                if restore_tg:
+                    send_tune(control_port, restore_tg)
+            return 0
+        except (ControlError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", required=True)
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--connect")
     operation.add_argument("--disconnect", action="store_true")
     operation.add_argument("--status", action="store_true")
+    operation.add_argument("--verify-static-access", action="store_true")
     operation.add_argument("--set-static-token", action="store_true")
     operation.add_argument("--clear-static-token", action="store_true")
     args = parser.parse_args()
@@ -550,19 +897,37 @@ def main() -> int:
             talkgroup = int(args.connect)
             if not 1 <= talkgroup <= 16777215 or talkgroup == 4000:
                 raise ControlError("invalid talkgroup")
+        replacement_token = sys.stdin.readline() if args.set_static_token else None
+        if args.set_static_token or args.clear_static_token:
+            result = native_static_token_maintenance(args.bridge, replacement_token)
+            if result is not None:
+                print(json.dumps(result, separators=(",", ":")))
+                return 0
         with LOCK.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            # Reload after acquiring the control lock: a queued retirement may
+            # have removed this card while the operation was waiting.
+            config, bridge = bridge_config(args.bridge)
+            path = target_path(bridge)
+            token_path = static_token_path(bridge)
             if args.connect is not None:
+                require_no_pending_retirement(args.bridge)
                 result = connect(config, bridge, path, talkgroup)
             elif args.disconnect:
                 result = disconnect(config, bridge, path)
+            elif args.verify_static_access:
+                verify_owner(config, bridge)
+                verify_static_access(bridge, token_path)
+                result = {"ok": True, "bridgeId": bridge["id"], "staticAccessVerified": True}
             elif args.set_static_token:
-                write_static_token(token_path, sys.stdin.readline())
-                confirmation_path(path).unlink(missing_ok=True)
+                write_static_token(token_path, replacement_token)
+                # Preserve confirmed membership evidence for cleanup retries.
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
             elif args.clear_static_token:
-                if read_target(path) is not None:
-                    raise ControlError("disconnect the DMR Net Bridge before removing its Static TG token")
+                if (read_target(path) is not None or confirmation_path(path).exists()
+                        or review_path(path).exists() or dynamic_pending_path(path).exists()
+                        or dynamic_pending_path(path).is_symlink()):
+                    raise ControlError("confirm DMR Net Bridge disconnect before removing its Static TG token")
                 token_path.unlink(missing_ok=True)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": False}
             else:
