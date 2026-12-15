@@ -7,6 +7,31 @@ manual holds, and backs off failed link attempts per target. These checks do
 not prove remote protocol registration, audio delivery or end-to-end API
 availability. Do not use a service restart as a substitute for that evidence.
 
+Enabled native EchoLink installations resolve `chan_echolink.so` from
+`astmoddir` (with Debian multiarch and legacy fallbacks). The bounded local
+`echolink dbget` lookup is diagnostic only: a cached entry is not proof of
+current registration. The existing five-minute health job also reads the
+provider's public Current Logins snapshot for enabled, loaded, configured
+EchoLink instances. It requires a complete snapshot, a recent provider UTC
+sample, and an exact callsign/node match; stale, unavailable, and missing
+registration are distinguished. No login, radio traffic, or extra timer is
+created. Broadcastify keeps its local service/FIFO check and, when explicitly
+configured, queries the provider's Feed Owner API for the exact feed.
+
+Broadcastify credentials are optional and must be stored in the root-owned,
+mode 0600 file `/etc/allscan-reimagined/broadcastify-health.json`:
+
+```json
+{"schema":1,"streams":{"BCSTFY":{"feedId":"1234","username":"owner","password":"secret"}}}
+```
+
+The request is an eight-second bounded POST to the fixed HTTPS provider URL;
+proxies and redirects are disabled. Credentials are never returned, cached or
+placed in argv/URLs. Successful status is cached without credentials under
+`/run`, bound to the feed ID and protected owner; provider failure is unavailable initially and stale after 15 minutes.
+An explicit offline response is a failure, and the next online response clears
+the indicator. The probe verifies provider ingest state, not audio content.
+
 For managed Beacon and Zello cards, the health check also reads existing
 protected vendor status files. A connected local Asterisk link is not
 reported as full health if the vendor transport is disconnected, stale,

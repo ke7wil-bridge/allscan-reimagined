@@ -5,7 +5,9 @@ export type Check = { name?: string; unit?: string; kind?: string; mode?: string
 export type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string }
 export const endpoints = ['post-reboot-health', 'version-drift'] as const
 export function unverified(check: Check) {
-  return ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled'].includes(check.state || '')
+  return ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled',
+    'remote-ingest-unverified', 'remote-registration-unavailable', 'remote-status-stale',
+    'remote-status-unavailable'].includes(check.state || '')
 }
 export function reportStatus(report: Report | null): string {
   if (!report?.available) return 'Unavailable'

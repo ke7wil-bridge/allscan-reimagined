@@ -165,10 +165,11 @@ def vendor_transport_check(bridge: dict, hub_node: str, reader=vendor_status,
 def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk")) -> list:
     """Bounded local probes, not proof of remote registration or streaming."""
     results = []
-    def add(kind, ok, state, warning=False):
+    def add(kind, ok, state, warning=False, **fields):
         item = {"kind": kind, "ok": ok, "state": state}
         if warning:
             item["warning"] = True
+        item.update(fields)
         results.append(item)
     try:
         response = runner(asterisk_cmd("core show uptime"), capture_output=True, text=True, timeout=5, check=False)
@@ -199,23 +200,36 @@ def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk
         spec.loader.exec_module(module)
         return module
     el_path = asterisk_config / "echolink.conf"
-    # The existing EchoLink module probe explicitly does not prove registration.
     if el_path.is_file():
         try:
-            el = helper("asr-echolink-module-health").check(asterisk_config / "modules.conf",
-                     Path("/usr/lib/asterisk/modules/chan_echolink.so"))
+            el = helper("asr-echolink-module-health").check(
+                asterisk_config / "modules.conf", asterisk_conf=asterisk_config / "asterisk.conf",
+                echolink_conf=el_path)
             if el["configState"] != "disabled":
                 add("echolink-module", el["operational"],
-                    "module-running-registration-unverified" if el["operational"] else "module-unavailable",
-                    el["operational"])
+                    "module-running" if el["operational"] else "module-unavailable",
+                    name="EchoLink local module")
+                if el["operational"]:
+                    registration = el.get("registration")
+                    add("echolink-registration", registration != "missing",
+                        "remote-registration-confirmed" if registration == "verified"
+                        else "remote-registration-missing" if registration == "missing"
+                        else "remote-status-stale" if registration == "stale"
+                        else "remote-registration-unavailable",
+                        registration != "verified", name="EchoLink directory registration")
         except (OSError, ValueError, ImportError, AttributeError, KeyError):
             add("echolink-module", False, "probe-unavailable")
     try:
         bc = helper("asr-broadcastify-health").snapshot(asterisk_config / "broadcastify", Path("/var/lib/asterisk"))
         for stream in bc["streams"]:
             add("broadcastify-local", stream["healthy"],
-                "local-stream-ready-remote-ingest-unverified" if stream["healthy"] else "local-stream-unavailable",
-                stream["healthy"])
+                "local-stream-ready" if stream["healthy"] else "local-stream-unavailable",
+                name=f"Broadcastify {stream['id']} local stream")
+            remote = stream.get("remote", {})
+            state = remote.get("state", "remote-status-unavailable")
+            add("broadcastify-remote", state != "remote-ingest-offline", state,
+                state in {"remote-ingest-unverified", "remote-status-stale", "remote-status-unavailable"},
+                name=f"Broadcastify {stream['id']} remote ingest")
     except (OSError, ValueError, ImportError, AttributeError, KeyError):
         add("broadcastify-local", False, "probe-unavailable")
     return results

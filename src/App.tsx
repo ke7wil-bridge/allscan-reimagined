@@ -10,6 +10,7 @@ import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
+import EchoLinkSetupDialog from './components/EchoLinkSetupDialog'
 import AllStarBubbleDialog from './components/AllStarBubbleDialog'
 import { nextSort, hslToFavoriteHex, pickFavoriteHex, type SortDirection } from './lib/dashboardInteraction'
 import { canPopulateNodeControl } from './lib/nodeNumbers'
@@ -771,6 +772,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [updateDialogView, setUpdateDialogView] = useState<'update' | 'whats-new'>('update')
   const [supportFeedbackOpen, setSupportFeedbackOpen] = useState(false)
   const [donateAsrOpen, setDonateAsrOpen] = useState(false)
+  const [echoLinkSetupOpen, setEchoLinkSetupOpen] = useState(false)
   const favoriteTxHistory = useRef<Record<string, { keyups: number; txtime: number; time: number; txPct: number }>>({})
   const connectionRowsRef = useRef<LiveConnectionRow[]>([])
   const fastStandardActivityRef = useRef<Record<string, { role: 'idle' | 'source' | 'relay'; callsign: string }>>({})
@@ -3890,6 +3892,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=account')} onClick={() => setMenuOpen(false)}>My Account</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=appearance')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
+                  {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setEchoLinkSetupOpen(true) }}>EchoLink Setup</button> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity<HealthMenuDot attention={systemHealthAttention} /></button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
@@ -4786,6 +4789,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
       {supportFeedbackOpen ? <SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /> : null}
       {donateAsrOpen ? <SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /> : null}
+      {echoLinkSetupOpen && authStatus.isAdmin ? <EchoLinkSetupDialog onClose={() => setEchoLinkSetupOpen(false)} /> : null}
     </div>
   )
 }
