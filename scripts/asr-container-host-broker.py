@@ -219,7 +219,14 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
     if peer_uid() != profile.client_uid:
         raise BrokerError("broker peer is not authorized")
     try:
-        backend.validate_active_profile(profile)
+        if request["kind"] == "control" and request["program"] in {"service-status", "asterisk-read"}:
+            # Only the two explicitly read-only external programs qualify.
+            # Recheck their allowlists at the execution boundary; never use a
+            # read snapshot for setup, update, or bridge-control operations.
+            validate_control(request["program"], request["args"])
+            backend.validate_read_profile(profile)
+        else:
+            backend.validate_active_profile(profile)
     except backend.BackendError as exc:
         raise BrokerError(str(exc)) from exc
     executable = (HELPER if request["kind"] == "setup" else

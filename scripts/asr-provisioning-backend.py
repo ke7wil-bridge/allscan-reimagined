@@ -303,6 +303,83 @@ def validate_active_profile(profile: ContainerProfile,
         raise BackendError("ASR configuration mount is no longer uniquely active")
 
 
+def validate_read_profile(profile: ContainerProfile,
+                          runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> str:
+    """Fresh, bounded inventory for read-only broker calls; return the pinned runtime ID."""
+    result = runner(["docker", "ps", "--no-trunc", "--filter", "status=running",
+                     "--format", "{{.ID}} {{.Names}}"],
+                    capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise BackendError("running containers could not be enumerated")
+    names: dict[str, str] = {}
+    ids: set[str] = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if (len(fields) != 2 or not re.fullmatch(r"[0-9a-f]{64}", fields[0])
+                or not CONTAINER_RE.fullmatch(fields[1])
+                or fields[0] in ids or fields[1] in names):
+            raise BackendError("running container enumeration was ambiguous")
+        ids.add(fields[0])
+        names[fields[1]] = fields[0]
+    if profile.web_container not in names or profile.asterisk_container not in names:
+        raise BackendError("provisioning containers must be running")
+    # Docker may return partial output with a nonzero exit if a container disappeared.
+    # Never authorize using an incomplete or stale inventory.
+    result = runner(["docker", "inspect", "--type", "container", *names.values()],
+                    capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise BackendError("running containers could not be inspected")
+    try:
+        rows = json.loads(result.stdout)
+    except ValueError as exc:
+        raise BackendError("Docker inspection returned invalid JSON") from exc
+    if not isinstance(rows, list) or len(rows) != len(names):
+        raise BackendError("Docker inspection was incomplete")
+    by_name: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise BackendError("Docker inspection was ambiguous")
+        name = row.get("Name")
+        if not isinstance(name, str) or not name.startswith("/"):
+            raise BackendError("Docker inspection identity was invalid")
+        name = name[1:]
+        state = row.get("State")
+        mounts = row.get("Mounts")
+        if (name not in names or name in by_name or row.get("Id") != names[name]
+                or not isinstance(state, dict) or state.get("Running") is not True
+                or not isinstance(mounts, list) or any(not isinstance(m, dict) for m in mounts)):
+            raise BackendError("Docker inspection identity or state changed")
+        by_name[name] = row
+    web = by_name[profile.web_container]
+    asterisk = by_name[profile.asterisk_container]
+    for row, destination in ((web, "/etc/allscan-reimagined"), (asterisk, "/etc/asterisk")):
+        if sum(m.get("Destination") == destination for m in row["Mounts"]) != 1:
+            raise BackendError("persistent configuration mount is ambiguous")
+    if mounted_source(web, "/etc/allscan-reimagined") != profile.asr_config:
+        raise BackendError("ASR container configuration mount changed")
+    if mounted_source(asterisk, "/etc/asterisk") != profile.asterisk_config:
+        raise BackendError("Asterisk container configuration mount changed")
+    for path in (profile.asterisk_config / "rpt.conf",
+                 profile.asterisk_config / "modules.conf",
+                 profile.asr_config / "config.json"):
+        if path.is_symlink() or not path.is_file():
+            raise BackendError("persistent provisioning state changed")
+    for name, row in by_name.items():
+        # Check every candidate independently, including ambiguous duplicate mounts.
+        candidates = [m for m in row["Mounts"] if m.get("Destination") == "/etc/allscan-reimagined"]
+        if not candidates:
+            continue
+        if len(candidates) != 1:
+            raise BackendError("ASR configuration mount is ambiguous")
+        mount = candidates[0]
+        if mount.get("RW") is True and mount.get("Type") in {"bind", "volume"}:
+            if mounted_source(row, "/etc/allscan-reimagined") == profile.asr_config and name != profile.web_container:
+                raise BackendError("ASR configuration mount is no longer uniquely active")
+    runtime_id = names[profile.asterisk_container]
+    validate_asterisk_runtime(runtime_id, runner)
+    return runtime_id
+
+
 def asterisk_module_available(module: str = "chan_usrp.so") -> bool:
     profile = load_profile()
     if profile is None:
