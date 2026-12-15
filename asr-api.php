@@ -42,7 +42,7 @@ const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
 const ASR_VERSION = '1.0.0-beta.8.9.1';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9';
+const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.1';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
