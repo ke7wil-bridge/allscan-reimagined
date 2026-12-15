@@ -98,10 +98,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(adopted_outputs[m.CONFIG]) == expected
     assert m.integration_files(root,m.plan(root,{}))[m.CONFIG] == adopted_outputs[m.CONFIG]
     customized = json.loads(adopted_outputs[m.CONFIG])
-    customized["bridges"][-1].update({"detailTitle":"My Beacon Room", "friendlyName":"Local Beacon"})
+    customized["bridges"][-1].update({"title":"Custom Beacon", "detailTitle":"My Beacon Room", "friendlyName":"Local Beacon", "gainInDb":3,"gainOutDb":-2,"manualDisconnect":True})
     write(root,m.CONFIG,json.dumps(customized))
     preserved = json.loads(m.integration_files(root,m.plan(root,{}))[m.CONFIG])["bridges"][-1]
-    assert preserved["detailTitle"] == "My Beacon Room" and preserved["friendlyName"] == "Local Beacon"
+    assert preserved == customized["bridges"][-1]
+    assert m.plan(root, {})["title"] == "Custom Beacon"
+    assert m.plan(root, {"title":"Explicit rename"})["title"] == "Explicit rename"
     assert preserved["setupPorts"] == selected
     write(root,m.CONFIG,json.dumps(cfg))
     readopted = json.loads(m.integration_files(root,m.plan(root,{}))[m.CONFIG])["bridges"][-1]

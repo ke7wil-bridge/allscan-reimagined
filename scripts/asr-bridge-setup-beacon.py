@@ -311,9 +311,6 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     node = int(raw_node)
     if not 1001 <= node <= 1998:
         raise PlanError("choose a private node 1001–1998; 1999 is reserved")
-    title = request.get("title", "Beacon")
-    if not isinstance(title, str) or not title.strip() or len(title) > 80 or any(ord(c) < 32 for c in title):
-        raise PlanError("invalid Beacon title")
     core = load("beacon_setup_core", "asr-bridge-setup-core.py")
     if root == Path("/") and core.provisioning_backend().load_profile() is not None:
         raise PlanError("Beacon container provisioning is not qualified")
@@ -358,6 +355,9 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     prior = [r for r in cards if isinstance(r, dict) and (r.get("id") == "beacon" or str(r.get("mode", "")).lower() == "beacon")]
     if len(prior) > 1 or prior and (prior[0].get("id") != "beacon" or prior[0].get("mode") != "beacon" or str(prior[0].get("node")) != str(node) or not existing):
         raise PlanError("existing Beacon card requires explicit migration")
+    title = request.get("title", prior[0].get("title", "Beacon") if prior else "Beacon")
+    if not isinstance(title, str) or not title.strip() or len(title) > 80 or any(ord(c) < 32 for c in title):
+        raise PlanError("invalid Beacon title")
     if any(isinstance(r, dict) and str(r.get("node")) == str(node) and r not in prior for r in cards):
         raise PlanError("private node belongs to another ASR bridge")
     if existing and not installed:

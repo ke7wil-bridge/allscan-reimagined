@@ -522,6 +522,20 @@ with TemporaryDirectory() as tmp:
     (queue/"pending.json").unlink()
     manifest_file.unlink()
     assert "ownership-not-proven" in module.native_runtime_audit(cfg,lifecycle=lifecycle,root=host,runner=runtime_runner)["bridges"][0]["blockers"]
+    # Special protocol ownership must use its native verifier, not synthesize
+    # a generic manifest or waive a missing local node.
+    special = {"node":"55551","bridges":[
+        {"id":"beacon","mode":"beacon","node":"1006","cardType":"standard"},
+        {"id":"zello","mode":"zello","node":"1010","cardType":"standard"}]}
+    table = "Node\n--------\n55551\n1006\n1010\n"
+    with patch.object(module, "native_special_runtime_audit", return_value=set()) as verifier:
+        assert module.native_runtime_audit(special,lifecycle=lifecycle,root=host,runner=runtime_runner)["ownershipAndServiceEvidenceVerified"]
+        assert verifier.call_count == 2
+    with patch.object(module, "native_special_runtime_audit", return_value={"ownership-not-proven"}):
+        assert not module.native_runtime_audit(special,lifecycle=lifecycle,root=host,runner=runtime_runner)["ownershipAndServiceEvidenceVerified"]
+    table = "Node\n--------\n55551\n1006\n"
+    with patch.object(module, "native_special_runtime_audit", return_value=set()):
+        assert not module.native_runtime_audit(special,lifecycle=lifecycle,root=host,runner=runtime_runner)["ownershipAndServiceEvidenceVerified"]
     assert module.inspect_backup(migration_archive,password)["distributionMatches"] in (True,None)
     try:
         module.strict_object(b'{"bad":1e999}')

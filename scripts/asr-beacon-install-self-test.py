@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import signal
+import sys
 import tempfile
 import subprocess
 from pathlib import Path
@@ -39,6 +41,29 @@ def request(root):
 
 def fake():
     return b"\x7fELF fixture only"
+
+# Special child mode exercises only the disposable fixture; no service calls.
+if len(sys.argv) == 4 and sys.argv[1] == "--legacy-hardkill":
+    root = Path(sys.argv[2])
+    boundary = sys.argv[3]
+    assert root != Path("/") and root.name.startswith("asr-beacon-legacy-")
+    assert (root / ".disposable-test").read_text() == "yes"
+    original_load = p.load
+    def load_with_fault(name, filename):
+        module = original_load(name, filename)
+        if filename == "asr-native-install-journal.py":
+            original_write = module.Journal.write
+            def write_and_kill(self, logical, data):
+                original_write(self, logical, data)
+                if logical == boundary:
+                    os.kill(os.getpid(), signal.SIGKILL)
+            module.Journal.write = write_and_kill
+        return module
+    p.load = load_with_fault
+    preview = p.plan(root, {})
+    assert preview["keyingUpgrade"] and preview["asteriskRestartRequired"]
+    m.install(root, {"planDigest":preview["digest"], "allowRestart":True})
+    raise AssertionError("Expected child SIGKILL")
 
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp)
@@ -514,3 +539,32 @@ reject(lambda:m.validate_remove_idle(plan,held,{"statusFresh":False,"connected":
 reject(lambda:m.validate_remove_idle(plan,dict(held,transmission={"active":True}),{"statusFresh":True,"connected":False}))
 reject(lambda:m.validate_remove_idle(plan,dict(held,bridge=dict(held["bridge"],held=False)),{"statusFresh":True,"connected":False}))
 print("Beacon removal: intentional disconnect allowed, active/stale/unverified state refused PASS")
+
+# Actual process death at each changed output of the ordinary stock-keying path.
+# These files are disposable; the vendor and all real host services are untouched.
+os.umask(0o022)
+journal = p.load("beacon_legacy_interruption_journal", "asr-native-install-journal.py")
+for boundary in (p.CONFIG, p.RPT, m.STATE):
+    with tempfile.TemporaryDirectory(prefix="asr-beacon-legacy-") as tmp:
+        root=Path(tmp)
+        (root/".disposable-test").write_text("yes")
+        originals=init(root)
+        m.install(root,request(root),runtime_source=fake)
+        config=root/p.CONFIG.lstrip("/")
+        config.write_bytes(originals[p.CONFIG])
+        (root/m.STATE.lstrip("/")).unlink()
+        rpt=root/p.RPT.lstrip("/")
+        rpt.write_text(rpt.read_text().replace(p.TUNED_KEYING,p.STOCK_KEYING,1))
+        logicals=(p.CONFIG,p.RPT,p.IAX,p.MODULES,m.STATE,*m.VENDOR_PATHS)
+        before={k:journal.current(root/k.lstrip("/")) for k in logicals}
+        assert p.plan(root,{})["keyingUpgrade"]
+        child=subprocess.run([sys.executable,"-B",__file__,"--legacy-hardkill",str(root),boundary],timeout=20)
+        assert child.returncode==-signal.SIGKILL, child.returncode
+        assert journal.pending(root)
+        tx=journal.Journal.open(root)
+        assert set(tx.record["files"])=={p.CONFIG,p.RPT,p.MODULES,m.STATE}
+        assert all(journal.current(root/k.lstrip("/"))==before[k] for k in m.VENDOR_PATHS)
+        tx.recover()
+        assert not journal.pending(root)
+        assert {k:journal.current(root/k.lstrip("/")) for k in logicals}==before
+        print("Legacy Beacon stock-keying hard interruption: exact rollback after",boundary,"PASS")
