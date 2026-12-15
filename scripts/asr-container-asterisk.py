@@ -61,9 +61,15 @@ def run_host(command: str, *, allow_pending: bool = False) -> subprocess.Complet
     profile = module.load_profile()
     if profile is None:
         raise RuntimeError("container profile unavailable")
-    module.validate_active_profile(profile)
+    if command == "module show like chan_usrp.so" or re.fullmatch(
+            r"rpt (?:stats|lstats|show channels) [0-9]{3,10}", command):
+        runtime = module.validate_read_profile(profile)
+    else:
+        # Keep the existing fresh validation path for mutating commands.
+        module.validate_active_profile(profile)
+        runtime = profile.asterisk_container
     authorize_command(command, profile, allow_pending=allow_pending)
-    argv = ["/usr/bin/docker", "exec", profile.asterisk_container,
+    argv = ["/usr/bin/docker", "exec", runtime,
             "/usr/sbin/asterisk", "-rx", command]
     return subprocess.run(
         argv, capture_output=True, text=True,

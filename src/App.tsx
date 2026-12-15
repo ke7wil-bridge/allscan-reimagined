@@ -3,12 +3,14 @@ import { createPortal, flushSync } from 'react-dom'
 import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, RotateCcw, Search, Trash2, Palette } from 'lucide-react'
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
-import SystemHealthPanel from './components/SystemHealthPanel'
+import SystemHealthPanel, { HealthMenuDot } from './components/SystemHealthPanel'
+import { healthAttention, useSystemHealth } from './lib/systemHealth'
 import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
+import EchoLinkSetupDialog from './components/EchoLinkSetupDialog'
 import AllStarBubbleDialog from './components/AllStarBubbleDialog'
 import { nextSort, hslToFavoriteHex, pickFavoriteHex, type SortDirection } from './lib/dashboardInteraction'
 import { canPopulateNodeControl } from './lib/nodeNumbers'
@@ -765,9 +767,12 @@ function App({ config }: { config: RuntimeConfig }) {
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [systemHealthOpen, setSystemHealthOpen] = useState(false)
+  const systemHealth = useSystemHealth(authChecked && authStatus.isAdmin, authStatus.username)
+  const systemHealthAttention = healthAttention(systemHealth.reports, systemHealth.loading)
   const [updateDialogView, setUpdateDialogView] = useState<'update' | 'whats-new'>('update')
   const [supportFeedbackOpen, setSupportFeedbackOpen] = useState(false)
   const [donateAsrOpen, setDonateAsrOpen] = useState(false)
+  const [echoLinkSetupOpen, setEchoLinkSetupOpen] = useState(false)
   const favoriteTxHistory = useRef<Record<string, { keyups: number; txtime: number; time: number; txPct: number }>>({})
   const connectionRowsRef = useRef<LiveConnectionRow[]>([])
   const fastStandardActivityRef = useRef<Record<string, { role: 'idle' | 'source' | 'relay'; callsign: string }>>({})
@@ -3750,7 +3755,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     setOpenSubmenu(closeCurrentMenu ? null : key)
                   }}
                 >
-                  {key === 'admin' && effectiveThemeSettings.theme === 'lcars-frame' && desktopThemeViewport ? 'Menu' : label} <ChevronDown className="h-3 w-3" />
+                  {key === 'admin' && effectiveThemeSettings.theme === 'lcars-frame' && desktopThemeViewport ? 'Menu' : label} <ChevronDown className="h-3 w-3" />{key === 'admin' && <HealthMenuDot attention={systemHealthAttention} />}
                 </button>
               ))}
               <button
@@ -3787,6 +3792,7 @@ function App({ config }: { config: RuntimeConfig }) {
               <span className="allscan-menu-mobile">
                 <Menu className="h-7 w-7" />
               </span>
+              <HealthMenuDot attention={systemHealthAttention} />
             </button>
             <a
               className="allscan-lookup-main-button"
@@ -3814,7 +3820,7 @@ function App({ config }: { config: RuntimeConfig }) {
                         setOpenSubmenu((current) => current === key ? null : key)
                       }}
                     >
-                      <span>{label}</span>
+                      <span>{label}</span>{key === 'admin' && <HealthMenuDot attention={systemHealthAttention} />}
                       <ChevronDown className="allscan-menu-row-icon" />
                     </button>
                   ))}
@@ -3886,8 +3892,9 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=account')} onClick={() => setMenuOpen(false)}>My Account</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=appearance')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
+                  {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setEchoLinkSetupOpen(true) }}>EchoLink Setup</button> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
-                  {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity</button> : null}
+                  {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity<HealthMenuDot attention={systemHealthAttention} /></button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
                   <a role="menuitem" href={`http://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
@@ -4769,7 +4776,7 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
       ) : null}
 
-      {systemHealthOpen && authStatus.isAdmin ? <SystemHealthPanel onClose={() => setSystemHealthOpen(false)} /> : null}
+      {systemHealthOpen && authStatus.isAdmin ? <SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /> : null}
 
       {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onRemind={() => {
         if (!releaseStatus?.updateAvailable) return
@@ -4782,6 +4789,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
       {supportFeedbackOpen ? <SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /> : null}
       {donateAsrOpen ? <SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /> : null}
+      {echoLinkSetupOpen && authStatus.isAdmin ? <EchoLinkSetupDialog onClose={() => setEchoLinkSetupOpen(false)} /> : null}
     </div>
   )
 }

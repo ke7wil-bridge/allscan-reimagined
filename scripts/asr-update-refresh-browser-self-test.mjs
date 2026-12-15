@@ -30,7 +30,7 @@ try {
   const runtimeFixture = await runtimeResponse.json()
   browser = await chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {})})
   for (const outcome of ['complete','failed']) {
-    const context = await browser.newContext()
+    const context = await browser.newContext({viewport: outcome === 'complete' ? {width:1280,height:800} : {width:390,height:844}})
     await context.addInitScript(version => localStorage.setItem('asrWhatsNewSeenVersion.v1',version), version)
     const page = await context.newPage()
     let state = 'installing', installed = label, unavailable = false, polls = 0, queueResponse
@@ -64,11 +64,22 @@ try {
     await page.getByText('Restoring configuration…',{exact:true}).waitFor()
     await page.getByText('Please do not close this window while the update is in progress.',{exact:true}).waitFor()
     assert.equal(await refresh.count(),0,'refresh appeared during restoration')
-    // Close the dialog: root polling and guard must continue.
-    await page.getByRole('button',{name:'Close Update ASR'}).click()
+    // Active updates must keep the progress dialog visible.
+    const dialog = page.getByRole('dialog',{name:'Update ASR'})
+    const close = page.getByRole('button',{name:'Close Update ASR'})
+    assert.equal(await close.count(),0,'close control visible during update')
+    assert.ok(await page.getByRole('tab',{name:'What’s New'}).isDisabled())
+    const warning = dialog.getByText('Please do not close this window while the update is in progress.',{exact:true})
+    assert.equal(await warning.evaluate(el => getComputedStyle(el).color),'rgb(255, 146, 146)')
+    assert.ok(await warning.evaluate(el => parseFloat(getComputedStyle(el).fontSize) > parseFloat(getComputedStyle(el.parentElement).fontSize)))
+    await dialog.getByText(/A success or failure message will appear/).waitFor()
+    await page.keyboard.press('Escape')
+    assert.ok(await dialog.isVisible(),'Escape dismissed active update')
+    await page.locator('.asr-update-overlay').dispatchEvent('mousedown')
+    assert.ok(await dialog.isVisible(),'backdrop dismissed active update')
     const previousPolls = polls
     await new Promise(resolve => setTimeout(resolve,2800))
-    assert.ok(polls > previousPolls,'polling stopped after dialog closure')
+    assert.ok(polls > previousPolls,'polling stopped during update')
     assert.equal(await refresh.count(),0)
     // A real reload with an unreachable status endpoint must retain the guard
     // even before the first successful status response.
@@ -84,6 +95,10 @@ try {
     if(outcome === 'failed') installed = label
     state = outcome
     if(outcome === 'complete') {
+      const success = page.getByText('Update Successful',{exact:true})
+      await success.waitFor()
+      assert.equal(await success.evaluate(el => getComputedStyle(el).color),'rgb(134, 239, 172)')
+      await page.getByText(/It is safe to close this window/).waitFor()
       await page.getByRole('button',{name:'Reload ASR',exact:true}).waitFor()
       await refresh.waitFor()
     } else {
@@ -92,10 +107,14 @@ try {
       await page.getByRole('button',{name:'Download Error Log'}).waitFor()
       assert.equal(await refresh.count(),0,'rollback must not display stale refresh prompt')
     }
+    await close.waitFor()
+    assert.equal(await warning.count(),0,'active warning remains after terminal outcome')
     assert.equal(await page.evaluate(() => localStorage.getItem('asrUpdateJobId.v1')),null)
+    await close.click()
+    assert.equal(await dialog.count(),0,'terminal dialog did not close')
     await context.unrouteAll({behavior:'wait'})
     await context.close()
-    console.log(outcome + ': PASS queue, install, restore, close, reconnect/reload, health and terminal state')
+    console.log(outcome + ': PASS queue, install, restore, protected dismissal, reconnect/reload, health and terminal state')
   }
   // Without a tracked update, the existing stale-tab refresh path remains usable.
   const page = await browser.newPage()

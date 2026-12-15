@@ -400,6 +400,20 @@ if [ -f "$MASTER_DIR/scripts/asr-native-udp-admin.py" ] && [ ! -e /.dockerenv ];
   fi
 fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-asl-ban.py" /usr/local/sbin/allscan-reimagined-asl-ban
+# #160: EchoLink setup from the admin UI. Requests (including the EchoLink
+# password) arrive on stdin; argv carries only the verb and actor.
+echolink_setup_supported=0
+if [ -f "$MASTER_DIR/scripts/asr-echolink-setup.py" ]; then
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-echolink-setup.py" /usr/local/sbin/allscan-reimagined-echolink-setup
+  echolink_setup_supported=1
+elif [ "$ROLLBACK_MODE" = "1" ] && ! grep -Fq 'ASR_ECHOLINK_SETUP_HELPER' "$MASTER_DIR/server/asr-api.php"; then
+  # Stable reapply may restore a release predating #160. Retire only the
+  # managed helper, not the user's EchoLink configuration or backups.
+  rm -f -- /usr/local/sbin/allscan-reimagined-echolink-setup
+else
+  echo "EchoLink setup helper is missing from the selected release." >&2
+  exit 1
+fi
 [ -f "$MASTER_DIR/scripts/asr-zello-session-patch.py" ] && \
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-zello-session-patch.py" /usr/local/sbin/allscan-reimagined-zello-session-patch
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-standalone-admin.py" /usr/local/sbin/allscan-reimagined-standalone-admin
@@ -1416,6 +1430,20 @@ Unit=allscan-reimagined-reapply.service
 EOF
 systemctl daemon-reload
 
+echolink_setup_sudoers=""
+if [ "$echolink_setup_supported" = "1" ]; then
+  echolink_setup_sudoers=$(cat <<EOF
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup status
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup diagnose
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup apply --actor [A-Za-z0-9_.@+-]*
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup gain --actor [A-Za-z0-9_.@+-]*
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup enable --actor [A-Za-z0-9_.@+-]*
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup disable --actor [A-Za-z0-9_.@+-]*
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-echolink-setup rollback --actor [A-Za-z0-9_.@+-]*
+EOF
+)
+fi
+
 cat > /etc/sudoers.d/allscan-reimagined <<EOF
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/bin/allscan_wt_clients.sh
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asterisk-read
@@ -1433,6 +1461,7 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asl-ban list
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asl-ban sync
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asl-ban ban *
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asl-ban unban *
+$echolink_setup_sudoers
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-standalone-admin kick [a-z0-9_-]* [A-Z0-9_./-]* --actor [A-Za-z0-9_.@+-]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-standalone-admin kick [a-z0-9_-]* [A-Z0-9_./-]* --actor [A-Za-z0-9_.@+-]* --client-id [0-9]*
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-timer-control *
@@ -1606,7 +1635,7 @@ Description=AllScan Reimagined post-reboot health check (read-only)
 After=network-online.target asterisk.service
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json
+ExecStart=/usr/local/sbin/allscan-reimagined-post-reboot-health --write /run/allscan-reimagined/post-reboot-health.json --runtime-probes
 SuccessExitStatus=1
 TimeoutStartSec=60
 Nice=10
@@ -1634,12 +1663,15 @@ Description=AllScan Reimagined version and configuration drift audit (read-only)
 After=local-fs.target
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/allscan-reimagined-version-drift --write /run/allscan-reimagined/version-drift.json
+ExecStart=/usr/local/sbin/allscan-reimagined-version-drift --runtime --write /run/allscan-reimagined/version-drift.json
 SuccessExitStatus=1
 TimeoutStartSec=120
 Nice=10
 IOSchedulingClass=idle
 EOF
+  if command -v docker >/dev/null 2>&1 && docker container inspect allstarlink3 >/dev/null 2>&1; then
+    sed -i "/^ExecStart=\/usr\/local\/sbin\/allscan-reimagined-version-drift /a Environment=ASR_ASTERISK_LOG_CONTAINER=allstarlink3" /etc/systemd/system/allscan-reimagined-version-drift.service
+  fi
   cat > /etc/systemd/system/allscan-reimagined-version-drift.timer <<'EOF'
 [Unit]
 Description=Run the ASR drift audit after boot and every 30 minutes
