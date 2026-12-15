@@ -9,7 +9,7 @@ touches a live node.
 
   python3 scripts/asr-passkeys-self-test.py [compat/allscan-v1.07/include]
 """
-import argparse, base64, getpass, http.client, json, os, re, socket, sqlite3, stat
+import argparse, base64, http.client, json, os, pwd, re, socket, sqlite3, stat
 import subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -447,7 +447,10 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
         check('helper refuses non-HTTPS origin', out.returncode == 2, out)
         out = subprocess.run(helper + ['enable', '--origin', 'https://192.0.2.1'], capture_output=True, text=True)
         check('helper refuses IP origin', out.returncode == 2, out)
-        out = subprocess.run(helper + ['enable', '--origin', ORIGIN, '--web-user', getpass.getuser()], capture_output=True, text=True)
+        # Effective user, not $USER: sudo/setpriv runners can leave USER=root.
+        web_user = pwd.getpwuid(os.geteuid()).pw_name
+        out = subprocess.run(helper + ['enable', '--origin', ORIGIN, '--web-user', web_user], capture_output=True, text=True)
+        check('helper enable exits cleanly', out.returncode == 0, out)
         written = json.loads((root / 'helper.json').read_text())
         check('helper enables with origin', out.returncode == 0 and written['enabled'] is True and written['origin'] == ORIGIN, (out, written))
         out = subprocess.run(helper + ['list', '--user', 'dave'], capture_output=True, text=True)
