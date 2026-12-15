@@ -1186,108 +1186,123 @@ def disarm_unsupported_talker_authority(
         flag.rename(retired)
 
 
+def reconcile_readonly_health_wiring(
+    release_root: Path, name: str, helper_name: str, *,
+    systemd_dir: Path, sbin_dir: Path, report_path: Path, runner: Any,
+) -> None:
+    """Keep the two ASR-managed read-only units paired with the selected release.
+
+    Stable reapply deliberately skips timer installation in rollback mode.
+    A newer unit can otherwise pass flags the older helper does not accept.
+    Read literal unit templates from the validated target release, not the
+    live unit or an arbitrary backup executable. Administrator drop-ins are
+    untouched.
+    """
+    helper = release_root / "scripts" / helper_name
+    reapply = release_root / "scripts/asr-reapply.sh"
+    service, timer = name + ".service", name + ".timer"
+    helper_target = sbin_dir / name
+    source = reapply.read_text(encoding="utf-8") if reapply.is_file() else ""
+    supported = helper.is_file() and "--write" in helper.read_text(encoding="utf-8") and service in source
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def call(command, required=True):
+        result = runner(command, check=False, **quiet)
+        if required and getattr(result, "returncode", 0) != 0:
+            raise RollbackError("Health wiring reconciliation failed: " + " ".join(command))
+        return getattr(result, "returncode", 0) == 0
+
+    if not supported:
+        call(["systemctl", "disable", "--now", timer, service], required=False)
+        for path in (systemd_dir / service, systemd_dir / timer, helper_target, report_path):
+            path.unlink(missing_ok=True)
+        call(["systemctl", "daemon-reload"], required=False)
+        return
+
+    def literal_unit(unit):
+        pattern = (r"(?m)^ *cat > /etc/systemd/system/" + re.escape(unit)
+                   + r" <<'EOF'\n([\s\S]*?)^EOF$")
+        matches = re.findall(pattern, source)
+        if len(matches) != 1:
+            raise RollbackError("Missing or ambiguous target unit template: " + unit)
+        return matches[0]
+
+    body = literal_unit(service)
+    timer_body = literal_unit(timer)
+    if not re.search(r"(?m)^ExecStart=/usr/local/sbin/" + re.escape(name) + r" [^\n]*--write(?: |$)", body):
+        raise RollbackError("Invalid target health service command")
+    # Honor only the fixed Docker condition used by the selected release.
+    container_env = "Environment=ASR_ASTERISK_LOG_CONTAINER=allstarlink3"
+    if (container_env in source and re.search(r"(?m)^ *sed -i [^\n]*"
+            + re.escape(container_env) + r"[^\n]*" + re.escape(service) + r"$", source)
+            and shutil.which("docker") and call(["docker", "container", "inspect", "allstarlink3"], required=False)):
+        body = re.sub(r"(?m)^(ExecStart=.*)$", r"\1\n" + container_env, body, count=1)
+
+    desired = ((systemd_dir / service, body.encode(), 0o644),
+               (systemd_dir / timer, timer_body.encode(), 0o644),
+               (helper_target, helper.read_bytes(), 0o755))
+    changed = []
+    for path, data, mode in desired:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            changed.append((path, data, mode))
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise RollbackError("Untrusted managed health file: " + path.name)
+        if path.read_bytes() != data or stat.S_IMODE(info.st_mode) != mode:
+            changed.append((path, data, mode))
+    if not changed:
+        return
+    timer_exists = (systemd_dir / timer).is_file()
+    was_active = timer_exists and call(["systemctl", "is-active", "--quiet", timer], required=False)
+    existing_units = [unit for unit in (timer, service) if (systemd_dir / unit).is_file()]
+    if existing_units:
+        call(["systemctl", "stop", *existing_units])
+    for path, data, mode in changed:
+        fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".rollback-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                os.fchmod(stream.fileno(), mode)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    # Do not leave a successful report from an incompatible release visible.
+    report_path.unlink(missing_ok=True)
+    call(["systemctl", "daemon-reload"])
+    if not timer_exists:
+        call(["systemctl", "enable", "--now", timer])
+    elif was_active:
+        call(["systemctl", "start", timer])
+
+
 def reconcile_post_reboot_health_wiring(
-    release_root: Path,
-    *,
+    release_root: Path, *,
     systemd_dir: Path = Path("/etc/systemd/system"),
     sbin_dir: Path = Path("/usr/local/sbin"),
     report_path: Path = Path("/run/allscan-reimagined/post-reboot-health.json"),
     runner: Any = subprocess.run,
 ) -> None:
-    """Remove health wiring when a rollback target predates its managed unit.
-
-    The stable modern reapply manager can otherwise install its current unit
-    around an older target's helper. Beta 8.8.1 has the helper without the
-    later ``--write`` interface, which leaves the timer failing after rollback.
-    """
-    helper = release_root / "scripts/asr-post-reboot-health.py"
-    reapply = release_root / "scripts/asr-reapply.sh"
-    supported = False
-    try:
-        supported = (
-            helper.is_file()
-            and "--write" in helper.read_text(encoding="utf-8", errors="replace")
-            and reapply.is_file()
-            and "allscan-reimagined-post-reboot-health.service" in reapply.read_text(
-                encoding="utf-8", errors="replace"
-            )
-        )
-    except OSError:
-        supported = False
-    if supported:
-        return
-    runner(
-        [
-            "systemctl", "disable", "--now",
-            "allscan-reimagined-post-reboot-health.timer",
-            "allscan-reimagined-post-reboot-health.service",
-        ],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    for path in (
-        systemd_dir / "allscan-reimagined-post-reboot-health.service",
-        systemd_dir / "allscan-reimagined-post-reboot-health.timer",
-        sbin_dir / "allscan-reimagined-post-reboot-health",
-        report_path,
-    ):
-        path.unlink(missing_ok=True)
-    runner(
-        ["systemctl", "daemon-reload"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    reconcile_readonly_health_wiring(
+        release_root, "allscan-reimagined-post-reboot-health", "asr-post-reboot-health.py",
+        systemd_dir=systemd_dir, sbin_dir=sbin_dir, report_path=report_path, runner=runner,
     )
 
 
 def reconcile_version_drift_wiring(
-    release_root: Path,
-    *,
+    release_root: Path, *,
     systemd_dir: Path = Path("/etc/systemd/system"),
     sbin_dir: Path = Path("/usr/local/sbin"),
     report_path: Path = Path("/run/allscan-reimagined/version-drift.json"),
     runner: Any = subprocess.run,
 ) -> None:
-    """Remove version-drift wiring when its restored helper cannot publish."""
-    helper = release_root / "scripts/asr-version-drift.py"
-    reapply = release_root / "scripts/asr-reapply.sh"
-    supported = False
-    try:
-        supported = (
-            helper.is_file()
-            and "--write" in helper.read_text(encoding="utf-8", errors="replace")
-            and reapply.is_file()
-            and "allscan-reimagined-version-drift.service" in reapply.read_text(
-                encoding="utf-8", errors="replace"
-            )
-        )
-    except OSError:
-        supported = False
-    if supported:
-        return
-    runner(
-        [
-            "systemctl", "disable", "--now",
-            "allscan-reimagined-version-drift.timer",
-            "allscan-reimagined-version-drift.service",
-        ],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    for path in (
-        systemd_dir / "allscan-reimagined-version-drift.service",
-        systemd_dir / "allscan-reimagined-version-drift.timer",
-        sbin_dir / "allscan-reimagined-version-drift",
-        report_path,
-    ):
-        path.unlink(missing_ok=True)
-    runner(
-        ["systemctl", "daemon-reload"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    reconcile_readonly_health_wiring(
+        release_root, "allscan-reimagined-version-drift", "asr-version-drift.py",
+        systemd_dir=systemd_dir, sbin_dir=sbin_dir, report_path=report_path, runner=runner,
     )
 
 
@@ -1648,6 +1663,13 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
         legacy_asr_moved = False
         link_swapped = False
         reapply_units_to_restore: list[str] = []
+        health_timers_before = [
+            unit for unit in ("allscan-reimagined-post-reboot-health.timer",
+                              "allscan-reimagined-version-drift.timer")
+            if subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              check=False, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+        ]
         previous_signal_handlers = {
             signal.SIGTERM: signal.getsignal(signal.SIGTERM),
             signal.SIGINT: signal.getsignal(signal.SIGINT),
@@ -1885,9 +1907,13 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
                     env=environment,
                 )
             try:
+                reconcile_post_reboot_health_wiring(old_master)
+                reconcile_version_drift_wiring(old_master)
+                if health_timers_before:
+                    run_checked(["systemctl", "start", *health_timers_before])
                 ensure_manager_wiring()
-            except (RollbackError, OSError):
-                pass
+            except (RollbackError, OSError) as exc:
+                print(f"ERROR: Health/manager wiring recovery after failed rollback: {exc}", file=sys.stderr)
             subprocess.run(
                 ["systemctl", "reload", "apache2"],
                 check=False,
@@ -2213,19 +2239,42 @@ def self_test() -> None:
         assert reconciliation_commands[0][0:3] == ["systemctl", "disable", "--now"]
         assert reconciliation_commands[-1] == ["systemctl", "daemon-reload"]
 
+        def target_health_units(name, arguments):
+            return (
+                f"  cat > /etc/systemd/system/{name}.service <<'EOF'\n"
+                f"[Service]\nExecStart=/usr/local/sbin/{name} --write /run/test.json{arguments}\nEOF\n"
+                f"  cat > /etc/systemd/system/{name}.timer <<'EOF'\n"
+                "[Timer]\nOnBootSec=3min\nEOF\n"
+            )
+
+        health_name = "allscan-reimagined-post-reboot-health"
         (current_release / "scripts/asr-post-reboot-health.py").write_text(
             "parser.add_argument('--write')\n", encoding="utf-8"
         )
         (current_release / "scripts/asr-reapply.sh").write_text(
-            "allscan-reimagined-post-reboot-health.service\n", encoding="utf-8"
+            target_health_units(health_name, ""), encoding="utf-8"
         )
+        # Reproduce the live rollback mismatch: restored legacy helper but
+        # newer systemd flags and an old successful report.
+        health_paths[0].write_text(f"[Service]\nExecStart=/usr/local/sbin/{health_name} --write /run/test.json --notify --runtime-probes\n")
+        health_paths[1].write_text("[Timer]\nOnBootSec=3min\n")
+        health_paths[2].write_text("parser.add_argument('--write')\n")
+        health_paths[0].chmod(0o644)
+        health_paths[1].chmod(0o644)
+        health_paths[2].chmod(0o755)
+        health_run.write_text('{"ok":true}')
         reconciliation_commands.clear()
         reconcile_post_reboot_health_wiring(
-            current_release,
-            systemd_dir=health_systemd,
-            sbin_dir=health_sbin,
-            report_path=health_run,
-            runner=record_reconciliation,
+            current_release, systemd_dir=health_systemd, sbin_dir=health_sbin,
+            report_path=health_run, runner=record_reconciliation,
+        )
+        assert health_paths[0].read_text() == f"[Service]\nExecStart=/usr/local/sbin/{health_name} --write /run/test.json\n"
+        assert not health_run.exists()
+        assert ["systemctl", "start", health_name + ".timer"] in reconciliation_commands
+        reconciliation_commands.clear()
+        reconcile_post_reboot_health_wiring(
+            current_release, systemd_dir=health_systemd, sbin_dir=health_sbin,
+            report_path=health_run, runner=record_reconciliation,
         )
         assert reconciliation_commands == []
 
@@ -2254,18 +2303,31 @@ def self_test() -> None:
         assert reconciliation_commands[0][0:3] == ["systemctl", "disable", "--now"]
         assert reconciliation_commands[-1] == ["systemctl", "daemon-reload"]
 
+        drift_name = "allscan-reimagined-version-drift"
         (current_release / "scripts/asr-version-drift.py").write_text(
             "parser.add_argument('--write')\n", encoding="utf-8"
         )
         with (current_release / "scripts/asr-reapply.sh").open("a", encoding="utf-8") as handle:
-            handle.write("allscan-reimagined-version-drift.service\n")
+            handle.write(target_health_units(drift_name, ""))
+        drift_paths[0].write_text(f"[Service]\nExecStart=/usr/local/sbin/{drift_name} --write /run/test.json --runtime\n")
+        drift_paths[1].write_text("[Timer]\nOnBootSec=3min\n")
+        drift_paths[2].write_text("parser.add_argument('--write')\n")
+        drift_paths[0].chmod(0o644)
+        drift_paths[1].chmod(0o644)
+        drift_paths[2].chmod(0o755)
+        drift_run.write_text('{"ok":true}')
         reconciliation_commands.clear()
         reconcile_version_drift_wiring(
-            current_release,
-            systemd_dir=drift_systemd,
-            sbin_dir=drift_sbin,
-            report_path=drift_run,
-            runner=record_reconciliation,
+            current_release, systemd_dir=drift_systemd, sbin_dir=drift_sbin,
+            report_path=drift_run, runner=record_reconciliation,
+        )
+        assert drift_paths[0].read_text() == f"[Service]\nExecStart=/usr/local/sbin/{drift_name} --write /run/test.json\n"
+        assert not drift_run.exists()
+        assert ["systemctl", "start", drift_name + ".timer"] in reconciliation_commands
+        reconciliation_commands.clear()
+        reconcile_version_drift_wiring(
+            current_release, systemd_dir=drift_systemd, sbin_dir=drift_sbin,
+            report_path=drift_run, runner=record_reconciliation,
         )
         assert reconciliation_commands == []
 

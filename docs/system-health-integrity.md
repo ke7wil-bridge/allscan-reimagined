@@ -56,3 +56,8 @@ identified an actual mismatch in the existing isolated Docker fixture;
 its config was not changed. Installed native recovery, external mail
 receipt, live configuration repair, remote protocol checks, and coordinated
 isolated projection interruption/route acceptance remain separate gates.
+
+Rollback restores the selected release’s two managed health service and timer
+definitions together with the helpers. This prevents older helpers from
+receiving newer unsupported flags. Existing administrator drop-ins remain
+untouched, and incompatible reports are removed before timers resume.
