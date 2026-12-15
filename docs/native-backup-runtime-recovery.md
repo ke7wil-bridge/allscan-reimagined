@@ -1,6 +1,6 @@
 # Native backup-driven bridge recovery (#127)
 
-The encrypted recovery wrapper selects the native write-ahead installation path for Standard DMR/YSF/P25/NXDN/M17, a single missing Unified Net backend, and ASR-only adoption of an already enrolled Beacon transport. Zello retains its separate qualified recovery transaction. Ordinary wizard and container provisioning are not switched to the native journal.
+The encrypted recovery wrapper selects the native write-ahead installation path for Standard DMR/YSF/P25/NXDN/M17, a single missing Unified Net backend, and ASR-only adoption of an already enrolled Beacon transport. Zello retains its separate qualified recovery transaction. Ordinary native Beacon re-adoption, legacy keying upgrades and verified staged enrollment also use the native journal; unrelated wizard and container provisioning are unchanged. Native portable restoration verifies enrolled Beacon and isolated Zello using their own exact lifecycle ownership records and active service evidence, not fabricated generic manifests. A disconnected Beacon room does not prevent metadata-only restore; this is not transport or audio qualification. Other bridge ownership or service failures still block the entire native portable restore.
 
 Before recovery of a digital runtime, stage its pinned dependencies separately as the native administrator if the verified runtime cache or installed dependencies are missing:
 
