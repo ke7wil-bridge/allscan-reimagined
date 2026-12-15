@@ -41,6 +41,12 @@ if (pkg.version === '1.0.0-beta.8.8.1') {
   }
   assert.deepEqual(parseReleaseUpgradeNotes(markdown), parseReleaseUpgradeNotes(read('../release-notes/v1.0.0-beta.8.8.1.md')))
   assert.equal(realChanges.length, 32)
+} else if (pkg.version === '1.0.0-beta.8.9.1') {
+  // A narrow bridge maintenance release must not invent unrelated categories.
+  assert.deepEqual(categories.map(c => c.title), ['Bridge Improvements'])
+  assert.equal(realChanges.length, 2)
+  assert.ok(realChanges.some(item => /TGIF.*4000/.test(item)))
+  assert.ok(realChanges.some(item => /unconfirmed disconnect/.test(item)))
 } else {
   assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
 }
