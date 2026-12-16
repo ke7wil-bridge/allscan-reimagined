@@ -177,3 +177,15 @@ notification tests pass 36 tests. These are source/fixture results only.
 See the candidate README for activation blockers, notably scheduled-slot
 retry deduplication, terminal unit cleanup, cross-boot proof, all competing
 manual paths, notification integration and real service qualification.
+
+### Bounded retries and post-reboot proof
+
+The integration branch adds a durable daily backup-slot scheduler and
+root-only pre/post-reboot proof with scoped recovery handlers. Source tests:
+12 core, 21 adapters, existing container-updater suite, and test inventory
+all passed; companion development-control-center tests 37 passed.
+No live timer, worker, backup, reboot, installation or configuration change
+was performed. The root-only proof deliberately preserves the existing
+legacy stopped-authority veto. Active #555 authority handling, real service
+qualification, notification integration and remaining enrollment are
+activation blockers. See ops/maintenance-coordinator/README.md.

@@ -39,3 +39,29 @@ Remaining activation gates:
   Pi 3B performance and the signed Personal ASRPlus route.
 
 No new VM or active unit is needed for source qualification.
+
+## Source retry and reboot proof increment
+
+The proposed retry policy keeps the 03:00 Arizona start and permits only
+03:15, 03:30 and 03:45 retry windows. A root-owned, fsynced daily slot
+record and deterministic coordinator request ID prevent duplicate work.
+Only an unadmitted slot is retried; an ambiguous or interrupted worker
+requires verification. The retry timer is a candidate, not installed.
+The user-service-to-system-service schedule/notification migration remains
+unqualified.
+
+The reboot worker captures the exact existing Virtual release/image and
+consumer marker hashes before requesting reboot, and persists this proof
+in the original root-owned reboot record. Recovery requires the matching
+invocation and prior boot ID, a changed boot ID, identical pre/post authority
+proof, and all existing service/guest/monitoring checks. Recovery handlers
+are scoped to their own operation kind. The candidate boot timer has only
+three bounded checks at 3, 5 and 10 minutes after boot; it is not enabled.
+
+**Authority policy:** the current reboot guard still requires the legacy
+EchoLink producer to be disabled and inactive. The new proof enforces that
+same policy and rejects an active producer, rather than weakening an
+existing gate. The separately reviewed #555 active-authority policy and
+notification integration must be qualified before this can authorize an
+actual Virtual reboot. Backup cross-boot proof, terminal unit cleanup and
+manual operation enrollment also remain outstanding.

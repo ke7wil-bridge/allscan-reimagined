@@ -1,0 +1,11 @@
+[Unit]
+Description=ASR bounded post-boot proof candidate
+
+[Timer]
+OnBootSec=3min
+OnBootSec=5min
+OnBootSec=10min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -2400,9 +2400,23 @@ def coordinated_worker(argv: list[str]):
                 raise UpdateError("Coordinated worker requires an exact authorized public offer")
             native_updater().validate_offer(record["offer"])
             return adapters.run_public_virtual_update(coordinator, current, argv[1])
+        if argv in (["reboot-snapshot"], ["recover-coordinated-reboot"]):
+            proof = maintenance_module("asr-maintenance-reboot-proof.py")
+            reboot_backend = SimpleNamespace(**{name: globals()[name] for name in (
+                "guard", "active_jobs", "profile", "backend", "inspect", "installed_version",
+                "VERSION_RE", "systemd_properties", "ECHOLINK_DOCKER_UNIT", "run")})
+            if argv == ["reboot-snapshot"]:
+                try:
+                    return proof.snapshot(reboot_backend)
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    raise UpdateError("Pre-reboot Virtual authority proof is unavailable") from exc
+            current_boot = proof.BOOT_ID.read_text().strip()
+            result = coordinator.recover_verified({"reboot": lambda ref: proof.verify(
+                ref, current_boot, adapters, reboot_backend)}, only_kind="reboot")
+            return {"ok": True, "status": result}
         if argv == ["recover-coordinated"]:
             result = coordinator.recover_verified({
-                "install": lambda job: adapters.recover_public_virtual_update(current, job)})
+                "install": lambda job: adapters.recover_public_virtual_update(current, job)}, only_kind="install")
             if active_jobs():
                 raise UpdateError("An updater transaction still needs administrator review")
             return {"ok": True, "status": result}
@@ -2413,7 +2427,7 @@ def coordinated_worker(argv: list[str]):
 
 def main(argv: list[str]) -> int:
     try:
-        if argv and argv[0] in {"run-coordinated-job", "recover-coordinated"}:
+        if argv and argv[0] in {"run-coordinated-job", "recover-coordinated", "reboot-snapshot", "recover-coordinated-reboot"}:
             result = coordinated_worker(argv)
             if isinstance(result, int):
                 return result

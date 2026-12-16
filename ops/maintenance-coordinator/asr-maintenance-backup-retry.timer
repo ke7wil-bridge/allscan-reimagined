@@ -1,0 +1,10 @@
+[Unit]
+Description=ASR encrypted backup bounded retry candidate
+
+[Timer]
+OnCalendar=*-*-* 03:15,30,45:00 America/Phoenix
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

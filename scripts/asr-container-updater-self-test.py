@@ -1280,7 +1280,7 @@ def main() -> int:
             assert up.coordinated_worker(["run-coordinated-job", coordinated_job]) == 0
             worker.assert_called_once_with(coordinated_job)
         assert coordinator.receipt(adapters.request_id("install", coordinated_job))["state"] == "succeeded"
-        for command in ("run-coordinated-job", "recover-coordinated"):
+        for command in ("run-coordinated-job", "recover-coordinated", "reboot-snapshot", "recover-coordinated-reboot"):
             try:
                 broker.read_request(io.BytesIO(json.dumps({"schema":1,"update":command}).encode()))
             except broker.BrokerError:

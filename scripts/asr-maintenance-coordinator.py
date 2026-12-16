@@ -178,18 +178,22 @@ class Coordinator:
                 # record stays durable even after the guard is released.
 
 
-    def recover_verified(self, handlers):
+    def recover_verified(self, handlers, *, only_kind=None):
         """Run only a locally configured proof/recovery handler under exclusion.
 
         Each trusted handler is selected by recorded operation kind, receives
         its exact durable reference, and returns "succeeded" or "recovered"
         only after independent verification. Never expose handlers to clients.
         """
+        if only_kind is not None and only_kind not in OPERATIONS:
+            raise Blocked("Unsupported maintenance recovery operation.")
         with self._guard(), self._connect() as db:
             row = self._active(db)
             if not row:
                 return "nothing_pending"
             rid, kind, state = row
+            if only_kind is not None and kind != only_kind:
+                return "other_pending"
             if state == "prepared":
                 db.execute("UPDATE operations SET state='aborted',changed=CURRENT_TIMESTAMP "
                            "WHERE request_id=? AND state='prepared'", (rid,))

@@ -2,6 +2,10 @@
 """Test proposed trusted entry-point contracts; no real host commands."""
 import importlib.util
 import json
+import datetime as dt
+import contextlib
+import hashlib
+from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
 import tempfile
@@ -17,6 +21,8 @@ def load(name):
 core = load("asr-maintenance-coordinator")
 a = load("asr-maintenance-adapters")
 b = load("asr-maintenance-backup-supervisor")
+schedule = load("asr-maintenance-backup-schedule")
+reboot = load("asr-maintenance-reboot-proof")
 JOB = "20261216-031000-abcdef12"
 SNAP = "a" * 64
 
@@ -149,6 +155,123 @@ class AdapterTests(unittest.TestCase):
         with mock.patch.object(b,"completed",return_value=result),mock.patch.object(b,"run") as start:
             self.assertEqual(self.c.recover_verified({"backup":b.recover}),"succeeded")
             start.assert_not_called()
+
+    def scheduled_time(self, minute, day=16):
+        return dt.datetime(2026,12,day,3,minute,tzinfo=schedule.ZONE)
+
+    def test_schedule_retries_only_unadmitted_slot(self):
+        policy=schedule.Schedule(self.path.parent/"schedule")
+        policy.initialize()
+        calls=[]
+        def supervisor(c, adapters, ref):
+            calls.append(ref)
+            with c.admit("backup",adapters.request_id("backup",ref),reference=ref) as op:
+                op.start()
+                op.finish_verified()
+            return {"status":"verified"}
+        def tick(minute, mode, day=16):
+            return policy.tick(self.scheduled_time(minute,day),mode,self.c,a,core.Blocked,supervisor)["status"]
+        self.assertEqual(tick(15,"retry"),"not_scheduled")
+        with self.c.admit("install",str(uuid.uuid4())) as op:
+            op.start()
+            self.assertEqual(tick(0,"scheduled"),"deferred")
+            self.assertEqual(tick(0,"scheduled"),"already_checked")
+            self.assertEqual(tick(15,"retry"),"deferred")
+            op.finish_verified()
+        # Reopen the persisted scheduler across a simulated restart.
+        policy=schedule.Schedule(policy.directory)
+        self.assertEqual(tick(30,"retry"),"verified")
+        self.assertEqual(tick(45,"retry"),"verified")
+        self.assertEqual(calls,[schedule.reference_for("2026-12-16")])
+        self.assertEqual(tick(15,"retry",17),"not_scheduled")
+        self.assertEqual(tick(0,"scheduled",17),"verified")
+        self.assertEqual(len(calls),2)
+
+    def test_schedule_does_not_replay_interrupted_worker(self):
+        policy=schedule.Schedule(self.path.parent/"schedule")
+        policy.initialize()
+        ref=schedule.reference_for("2026-12-16")
+        def interrupted(c,adapters,reference):
+            self.assertEqual(reference,ref)
+            with c.admit("backup",adapters.request_id("backup",reference),reference=reference) as op:
+                op.start()
+                raise RuntimeError("interrupted worker")
+        with self.assertRaises(RuntimeError):
+            policy.tick(self.scheduled_time(0),"scheduled",self.c,a,core.Blocked,interrupted)
+        self.assertEqual(policy.tick(self.scheduled_time(15),"retry",self.c,a,core.Blocked,self.fail)["status"],
+                         "review_required")
+        self.assertEqual(self.c.status()["state"],"recovery_required")
+
+    def test_schedule_bounded_window_and_corruption(self):
+        policy=schedule.Schedule(self.path.parent/"schedule")
+        policy.initialize()
+        with self.c.admit("install",str(uuid.uuid4())) as op:
+            op.start()
+            for minute,mode,result in ((0,"scheduled","deferred"),(15,"retry","deferred"),
+                    (30,"retry","deferred"),(45,"retry","retry_window_exhausted"),
+                    (50,"retry","outside_window")):
+                self.assertEqual(policy.tick(self.scheduled_time(minute),mode,self.c,a,core.Blocked,self.fail)["status"],result)
+            op.finish_verified()
+        policy.state.write_text("invalid")
+        with self.assertRaises(ValueError):
+            policy.tick(self.scheduled_time(0,17),"scheduled",self.c,a,core.Blocked,self.fail)
+
+    def test_recovery_scopes_never_clear_other_operation(self):
+        rid=str(uuid.uuid4())
+        with self.c.admit("reboot",rid,reference="boot"):
+            pass
+        self.assertEqual(self.c.recover_verified({"install":self.fail},only_kind="install"),"other_pending")
+        self.assertEqual(self.c.receipt(rid)["state"],"prepared")
+        self.assertEqual(self.c.recover_verified({},only_kind="reboot"),"aborted")
+        rid=str(uuid.uuid4())
+        with self.c.admit("backup",rid,reference="backup") as op:
+            op.start()
+        self.assertEqual(self.c.recover_verified({"install":self.fail},only_kind="install"),"other_pending")
+        self.assertEqual(self.c.receipt(rid)["state"],"running")
+
+    def test_reboot_snapshot_requires_unchanged_legacy_authority(self):
+        container={"Id":"container","Image":"sha256:"+"a"*64,"State":{"Health":{"Status":"healthy"}}}
+        echo={"UnitFileState":"disabled","ActiveState":"inactive"}
+        digest=hashlib.sha256(b"1\n").hexdigest()
+        def probe(argv,timeout):
+            if argv[-2]=="sha256sum" or argv[-2]=="/usr/bin/sha256sum":
+                return SimpleNamespace(returncode=0,stdout=digest+"  "+argv[-1])
+            return SimpleNamespace(returncode=0,stdout="")
+        backend=SimpleNamespace(guard=contextlib.nullcontext,active_jobs=lambda:False,
+                profile=lambda:SimpleNamespace(web_container=reboot.WEB,asterisk_container=reboot.ASL),
+                backend=lambda:SimpleNamespace(validate_active_profile=lambda profile:None),
+                inspect=lambda name:container,installed_version=lambda name:"1.0.0-beta.8.9.3",
+                VERSION_RE=__import__("re").compile(r"1\.0\.0-beta\.8\.9\.3"),
+                systemd_properties=lambda unit:echo,ECHOLINK_DOCKER_UNIT="echo",run=probe)
+        snapshot=reboot.snapshot(backend)
+        self.assertEqual(snapshot["authority"],"legacy_stopped")
+        self.assertEqual(snapshot["image"],container["Image"])
+        self.assertEqual(set(snapshot["markers"]),set(reboot.MARKERS))
+        echo.update(ActiveState="active",UnitFileState="enabled")
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend)
+        echo.update(ActiveState="inactive",UnitFileState="disabled")
+        backend.run=lambda *args,**kwargs:SimpleNamespace(returncode=1,stdout="")
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend)
+
+    def test_reboot_recovery_requires_exact_durable_record_and_proof(self):
+        old,current=str(uuid.uuid4()),str(uuid.uuid4())
+        invocation="a"*32
+        ref=invocation+":"+old
+        proof={"schema":1,"authority":"legacy_stopped","image":"sha256:"+"a"*64}
+        record={"requested_at":100,"boot_id":old,"invocation":invocation,
+                "status":"requested","maintenanceProof":proof}
+        with mock.patch.object(reboot,"snapshot",return_value=proof):
+            self.assertEqual(reboot.verify(ref,current,a,None,reader=lambda:record,now=200,check=lambda:True),"succeeded")
+            self.assertIsNone(reboot.verify(ref,old,a,None,reader=lambda:record,now=200,check=self.fail))
+            self.assertIsNone(reboot.verify(ref,current,a,None,reader=lambda:record,now=200,check=lambda:False))
+            for changed in (dict(record,invocation="b"*32),dict(record,status="failed"),
+                            dict(record,boot_id=current),dict(record,maintenanceProof={}),
+                            dict(record,requested_at=201)):
+                self.assertIsNone(reboot.verify(ref,current,a,None,reader=lambda:changed,now=200,check=self.fail))
+        with mock.patch.object(reboot,"snapshot",side_effect=[proof,{}]):
+            self.assertIsNone(reboot.verify(ref,current,a,None,reader=lambda:record,now=200,check=lambda:True))
 
     def test_update_proof_and_replay(self):
         self.assertEqual(a.run_public_virtual_update(self.c, self.backend, JOB), 0)

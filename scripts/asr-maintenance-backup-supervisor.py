@@ -4,6 +4,7 @@ Root owns admission and systemd lifecycle; the backup account retains its
 existing repository credentials and all capture/restore verification.
 """
 import json
+import datetime as dt
 import os
 from pathlib import Path
 import pwd
@@ -137,8 +138,8 @@ def supervise(coordinator, adapters, reference):
         if proof is None:
             raise RuntimeError("Backup completion could not be verified")
         operation.finish_verified()
-    # Do not stop or re-run the worker to recover a lost acknowledgment.
-    # Terminal-unit cleanup belongs to a separately verified migration/retention task.
+    # A verified terminal unit may be stopped after the durable commit.
+    # Do not use cleanup as recovery or erase its journal evidence.
     return {"ok": True, "status": "verified"}
 
 
@@ -158,16 +159,23 @@ def trusted_module(filename):
 
 
 def main():
-    if not is_root() or len(sys.argv)!=1:
+    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"]):
         return 1
     try:
         from types import SimpleNamespace
         core=trusted_module("asr-maintenance-coordinator.py")
         adapters=SimpleNamespace(request_id=trusted_module("asr-maintenance-adapters.py")["request_id"])
-        reference=os.environ.get("INVOCATION_ID","")
-        result=supervise(core["Coordinator"](),adapters,reference)
+        coordinator=core["Coordinator"]()
+        if sys.argv[1:]:
+            schedule=trusted_module("asr-maintenance-backup-schedule.py")
+            policy=schedule["Schedule"]("/var/lib/asr-maintenance-schedule")
+            mode="scheduled" if sys.argv[1]=="--scheduled" else "retry"
+            result=policy.tick(dt.datetime.now(dt.timezone.utc),mode,coordinator,adapters,core["Blocked"],supervise)
+        else:
+            reference=os.environ.get("INVOCATION_ID","")
+            result=supervise(coordinator,adapters,reference)
         print(json.dumps(result,separators=(",",":")))
-        return 0
+        return 0 if result.get("status") in {"verified","already_checked","not_scheduled","outside_window"} else 1
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
         # Keep the old backup result and notices truthful; never silently
         # treat deferral or uncertain completion as success.
