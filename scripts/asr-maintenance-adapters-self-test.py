@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Test proposed trusted entry-point contracts; no real host commands."""
 import importlib.util
+import json
+from unittest import mock
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ def load(name):
 
 core = load("asr-maintenance-coordinator")
 a = load("asr-maintenance-adapters")
+b = load("asr-maintenance-backup-supervisor")
 JOB = "20261216-031000-abcdef12"
 SNAP = "a" * 64
 
@@ -64,6 +67,88 @@ class AdapterTests(unittest.TestCase):
         self.c = core.Coordinator(self.path)
         self.c.initialize()
         self.backend = Backend()
+
+    def backup_evidence(self):
+        reference, invocation, boot = "a"*32, "b"*32, "c"*32
+        unit=b.unit_name(reference)
+        result={"reference":reference,"invocation":invocation,"snapshot_id":SNAP,
+                "started_at":100,"checked_at":110,"ok":True,"status":"verified"}
+        row={"_SYSTEMD_UNIT":unit,"_SYSTEMD_INVOCATION_ID":invocation,
+             "_UID":"1000","_BOOT_ID":boot,"MESSAGE":b.PREFIX+json.dumps(result)}
+        return reference,invocation,boot,unit,result,row
+
+    def test_backup_journal_proof_bound_to_exact_worker(self):
+        ref,inv,boot,unit,result,row=self.backup_evidence()
+        self.assertEqual(b.read_receipt([row],ref,inv,unit,1000,boot,111),result)
+        for changed in (dict(row,_UID="0"),dict(row,_BOOT_ID="d"*32),
+                        dict(row,_SYSTEMD_INVOCATION_ID="d"*32),
+                        dict(row,_SYSTEMD_UNIT=b.unit_name("d"*32)),
+                        dict(row,MESSAGE=b.PREFIX+json.dumps(dict(result,reference="d"*32))),
+                        dict(row,MESSAGE=b.PREFIX+json.dumps(dict(result,checked_at=112)))):
+            self.assertIsNone(b.read_receipt([changed],ref,inv,unit,1000,boot,111))
+        self.assertIsNone(b.read_receipt([row,row],ref,inv,unit,1000,boot,111))
+        self.assertIsNone(b.read_receipt([row],ref,inv,unit,1000,boot,9000))
+
+    def test_worker_cgroup_must_be_empty(self):
+        ref,inv,boot,unit,result,row=self.backup_evidence()
+        group=self.path.parent/"system.slice"/unit
+        group.mkdir(parents=True)
+        events=group/"cgroup.events"
+        state={"ControlGroup":"/system.slice/"+unit,"Job":"","MainPID":"0","ControlPID":"0"}
+        events.write_text("populated 1\n")
+        self.assertFalse(b.worker_idle(unit,state,self.path.parent))
+        events.write_text("populated 0\n")
+        self.assertTrue(b.worker_idle(unit,state,self.path.parent))
+        self.assertFalse(b.worker_idle(unit,dict(state,MainPID="42"),self.path.parent))
+        self.assertFalse(b.worker_idle(unit,dict(state,Job="42"),self.path.parent))
+        self.assertFalse(b.worker_idle(unit,dict(state,ControlGroup="/other"),self.path.parent))
+
+    def test_fixed_backup_supervisor_holds_host_guard(self):
+        ref,inv,boot,unit,result,row=self.backup_evidence()
+        initial={"ActiveState":"inactive","SubState":"dead","InvocationID":"0"*32,
+                 "User":"josh","FragmentPath":b.TEMPLATE,"DropInPaths":""}
+        def start(*args,**kw):
+            self.assertEqual(args,("/usr/bin/systemctl","start",unit))
+            self.assertEqual(self.c.status()["state"],"busy")
+            with self.assertRaises(core.Blocked):
+                a.run_public_virtual_update(self.c,self.backend,JOB)
+            return ""
+        with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
+                b,"properties",return_value=initial),mock.patch.object(
+                b,"worker_idle",return_value=True),mock.patch.object(b,"run",side_effect=start) as call,mock.patch.object(
+                b,"completed",return_value=result):
+            self.assertEqual(b.supervise(self.c,a,ref)["status"],"verified")
+            with self.assertRaises(core.Blocked):
+                b.supervise(self.c,a,ref)
+            self.assertEqual(call.call_count,1)
+        self.assertEqual(self.c.receipt(a.request_id("backup",ref))["state"],"succeeded")
+
+    def test_backup_wrong_template_is_never_started(self):
+        initial={"ActiveState":"inactive","SubState":"dead","InvocationID":"0"*32,
+                 "User":"root","FragmentPath":b.TEMPLATE,"DropInPaths":""}
+        with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
+                b,"properties",return_value=initial),mock.patch.object(b,"run") as start:
+            with self.assertRaises(RuntimeError):
+                b.supervise(self.c,a,"a"*32)
+            start.assert_not_called()
+        self.assertEqual(self.c.status()["state"],"ready")
+
+    def test_backup_lost_ack_requires_proof_and_never_restarts(self):
+        ref,inv,boot,unit,result,row=self.backup_evidence()
+        initial={"ActiveState":"inactive","SubState":"dead","InvocationID":"0"*32,
+                 "User":"josh","FragmentPath":b.TEMPLATE,"DropInPaths":""}
+        with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
+                b,"properties",return_value=initial),mock.patch.object(
+                b,"worker_idle",return_value=True),mock.patch.object(b,"run",return_value="") as start,mock.patch.object(
+                b,"completed",return_value=None):
+            with self.assertRaises(RuntimeError):
+                b.supervise(self.c,a,ref)
+            with self.assertRaises(core.Blocked):
+                self.c.recover_verified({"backup":b.recover})
+            self.assertEqual(start.call_count,1)
+        with mock.patch.object(b,"completed",return_value=result),mock.patch.object(b,"run") as start:
+            self.assertEqual(self.c.recover_verified({"backup":b.recover}),"succeeded")
+            start.assert_not_called()
 
     def test_update_proof_and_replay(self):
         self.assertEqual(a.run_public_virtual_update(self.c, self.backend, JOB), 0)

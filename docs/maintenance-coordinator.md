@@ -159,3 +159,21 @@ status, and leaves signed installation eligibility unchanged.
 This is source qualification only. Broker sandbox behavior, end-to-end
 installed browser display and enrollment of actual maintenance paths remain
 to be verified; no status is allowed to authorize an installation.
+
+### Backup and reboot source integration
+
+The candidate fixed root supervisor and unprivileged systemd backup worker
+are in ops/maintenance-coordinator and scripts/asr-maintenance-backup-supervisor.py.
+The companion control-center branch adds exact full-snapshot verification,
+invocation-bound journal receipts, and an optional coordinated reboot entry
+point retaining the existing blockers and notification schema. The backup
+supervisor requires successful worker exit, trusted same-boot journal
+metadata and a quiescent cgroup. A lost acknowledgement cannot trigger a
+second start. No credentials are read by the root coordinator.
+
+The two coordinator suites now pass 27 tests; the original container
+updater suite passes, and the companion control-center backup/reboot/
+notification tests pass 36 tests. These are source/fixture results only.
+See the candidate README for activation blockers, notably scheduled-slot
+retry deduplication, terminal unit cleanup, cross-boot proof, all competing
+manual paths, notification integration and real service qualification.
