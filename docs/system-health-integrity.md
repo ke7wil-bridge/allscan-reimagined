@@ -1,4 +1,4 @@
-# System Health and Configuration Integrity (#131)
+# System Health and Configuration Integrity (#131, #556)
 
 The existing five-minute health timer checks local core services and managed
 AllStar bridge links, including Zello. Missing link evidence is not proof of
@@ -48,6 +48,16 @@ A single shared dashboard reader uses existing cached reports once per minute
 while visible; opening the panel does not start another poll. No new server
 probe, SMTP relay or email setting is required.
 
+## Node-owner instructions
+
+Open **Admin → System Health & Integrity**. The first sentence describes whether the reported core node services are responding, not whether every bridge or live audio path works. Open **Node operation** for local service and connection problems or **Installed files and settings** for installation and configuration problems. Each check explains what happened and what to do. Use **Technical details** only when troubleshooting or asking an administrator for help.
+
+A red or yellow indicator does not automatically mean your node is offline. A disconnected bridge, an unapproved settings change, or an unavailable provider report is different from an unavailable radio service. Historical results are explicitly identified; wait for a current report before acting on them.
+
+If saved settings need approval, first review them in Settings. Open **Review and approve settings**, then **Open settings review**. The preview shows the current node number, supported bridge assignments and selected general settings. Passwords and advanced settings are not displayed; review them separately in Settings. The previous approval stores a digest, not old configuration values, so it cannot reconstruct a before-and-after comparison. Use your known-good backup or change records if a change is unexpected.
+
+When the settings are correct and intentional, check the explicit confirmation box and choose **Approve reviewed settings**. This records the exact reviewed configuration without modifying it, restarting services, or restoring a backup. If the configuration changes during review, the previous approval changes, the review expires, or approval is not confirmed, open a new review. The existing automatic report will reflect successful approval on its next run. This workflow requires an installed, supported administrator approval helper; if unavailable, contact your administrator.
+
 ## Review configuration drift
 
 The drift audit compares native API bytes and release assets. Separate
@@ -55,9 +65,9 @@ ASRPlus projections retain their own approved-hash checks. It also validates
 config.json and compares the bytes with the operator-reviewed SHA-256 in
 `/etc/allscan-reimagined/health-config.sha256` (root-owned, mode 0600,
 one 64-character lowercase digest). Missing baseline is explicitly reported
-as unqualified; it is never enrolled automatically. Review intentional
+as unqualified; it is never enrolled automatically. The explicit administrator approval workflow records the reviewed configuration. The automatic audit remains read-only. Review intentional
 administrator and runtime-intent changes before updating the baseline. No
-configuration contents or baseline digest are exposed in the report. The
+configuration contents or baseline digest are exposed in the report. The explicit review preview returns only a small allowlist of non-secret values, with a short-lived, single-use ticket bound to the signed-in account and exact configuration bytes. The
 timer also compares configured managed nodes with actual app_rpt local
 nodes using the existing node-layout validator (including shared Net
 Bridge 1999), without demanding local nodes for display-only cards.
