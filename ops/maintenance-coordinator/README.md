@@ -198,3 +198,9 @@ identity in its existing state update. A fresh dual-link terminal proof
 is necessary; a queued response is never enough. The coordinator's
 asynchronous M17 admission and recovery remain gated. No new polling or
 live M17 action was introduced.
+
+The M17 admission adapter candidate durably binds the exact command and
+boot before queue submission, and reconciles only a matching terminal
+proof without replay. It has no production caller yet. Do not enable the
+broker M17 mutation path until fixed queue writer and recovery integration
+are qualified.

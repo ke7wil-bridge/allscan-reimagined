@@ -491,3 +491,20 @@ mutation veto remains in place until the durable operation reference is
 bound before queue submission, direct control paths and connector retry
 behavior are reconciled, and installed two-way qualification is complete.
 No live M17 command or service change was made.
+
+### M17 durable command binding and reconciliation contract
+
+The isolated M17 adapter now binds the boot identity, bridge, command
+timestamp, action and selected reflector/module into a canonical durable
+reference before any queue or destination mutation. The reference has a
+deterministic request identity to prevent replay. Read-only preflight
+failure cancels before start. A lost queue acknowledgement, missing or
+partial terminal proof leaves the running record unresolved. Recovery
+requires the same boot, exact command receipt, absent queue, matching
+persistent selection and fresh dual-link proof; it never resubmits a
+command. Queue absence and selection are checked again after proof.
+The module is a source contract, not yet connected to live queue writers.
+Six adapter, four proof, 13 core and six writer tests passed. Existing
+broker veto, M17 services and schedules remain unchanged. Actual local
+queue submission, direct control enrollment, and recovery dispatch still
+require integration and installed qualification.
