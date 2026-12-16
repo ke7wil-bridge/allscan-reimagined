@@ -177,6 +177,7 @@ def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> No
         patch("profile",return_value=SimpleNamespace(web_container=web));patch("run",side_effect=run_cmd)
         patch("release_inventory",return_value={});patch("host_payload",return_value={})
         candidate=patch("public_authority_candidate",return_value=authority)
+        patch("image_identity",return_value="sha256:"+"d"*64);patch("inspect",return_value={"Image":"sha256:"+"d"*64})
         idle=patch("require_public_radio_idle")
         patch("legacy_history_plan");patch("migrate_stopped_legacy_history")
         patch("verify_public_authority_files");patch("require_public_consumer_state");patch("read_public_authority_hold",return_value=authority["hold"])
@@ -196,8 +197,48 @@ def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> No
             else:
                 assert order==["quiesce","container-stop","backup","install","authority-restore"]
                 assert up.read_status(job)["echoLinkAuthority"]=="restored"
+                assert up.read_status(job)["offer"]==offer
+                assert up.read_status(job)["imageId"]=="sha256:"+"d"*64
             up.transaction_path(job).unlink()
     up.status(job,"complete" if fail_at is None else "failed",manualInterventionRequired=False)
+
+
+def exercise_public_completion(up):
+    from contextlib import ExitStack
+    job="20261215-220000-abcdef12";web="allscan-reimagined-layered-allscan-1"
+    version="1.0.0-beta.8.9.3";digest="a"*64;image="sha256:"+"b"*64
+    authority={"hold":{"version":version,"sha256":digest},"consumerMarkers":{}}
+    meta={"webContainer":web};mounts=[]
+    result={"state":"complete","backupId":job,"echoLinkAuthority":"restored","currentVersion":version,
+            "availableVersion":version,"offer":{"version":version,"sha256":digest},"imageId":image}
+    record={"phase":"backup_ready","publicAuthority":authority,"compose":meta}
+    container={"Image":image,"Id":"fixture"}
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        patch("guard",return_value=__import__("contextlib").nullcontext())
+        active=patch("active_jobs",return_value=False)
+        patch("read_status",return_value=result);patch("read_transaction",return_value=record)
+        patch("validate_public_authority_record");patch("profile",return_value=SimpleNamespace(web_container=web,asterisk_container="allstarlink3"))
+        patch("backend");patch("inspect",return_value=container)
+        patch("installed_version",return_value=version);patch("healthy",return_value=True)
+        patch("persistent_mounts",return_value=mounts)
+        backup=patch("verify_public_update_backup");patch("verify_public_authority_files")
+        patch("require_persistent_echolink_consumer")
+        patch("systemd_properties",return_value={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"})
+        patch("run",return_value=completed());fresh=patch("fresh_echolink_feed",return_value=True)
+        proof=up.public_completion_evidence(job)
+        assert proof["backupVerified"] and proof["storageVerified"] and proof["echoLinkVerified"]
+        assert "configurationVerified" not in proof
+        backup.assert_called_once_with(up.BACKUPS/job,job,meta,mounts)
+        def denied():
+            try:up.public_completion_evidence(job)
+            except up.UpdateError:pass
+            else:raise AssertionError("Unverified completion accepted")
+        result["offer"]["sha256"]="c"*64;denied();result["offer"]["sha256"]=digest
+        container["Image"]="sha256:"+"d"*64;denied();container["Image"]=image
+        fresh.return_value=False;denied();fresh.return_value=True
+        backup.side_effect=up.UpdateError("backup corrupt");denied();backup.side_effect=None
+        active.return_value=True;denied()
 
 
 def exercise_public_candidate(up, root: Path) -> None:
@@ -276,6 +317,7 @@ def main() -> int:
         for failure in (None,"backup","restore","offer"):
             exercise_public_forward(up,root,fail_at=failure)
         exercise_public_candidate(up,root)
+        exercise_public_completion(up)
         exercise_public_activity(up)
 
         class FakeUpdateError(RuntimeError):

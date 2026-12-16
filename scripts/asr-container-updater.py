@@ -1908,12 +1908,14 @@ def run_job(job: str) -> int:
                 # candidate archive.
                 host_files["asr-container-updater.py"] = Path(__file__).read_bytes()
             writers.enter_context(maintenance_writer_guard())
+            public_target_id = None
             web_container = profile().web_container
             if public_requested is True:
                 # Preflight admission stays closed pending installed activity,
                 # backup, systemd and host migration qualification. The
                 # transaction branch is exercised with isolated fixtures.
                 public_authority = public_authority_candidate(staged, job, release, meta, expected, host_files)
+                public_target_id = image_identity(target_image)
                 require_public_radio_idle(profile())
             elif echo_snapshot is None:
                 require_echolink_service_removed(web_container)
@@ -1963,13 +1965,16 @@ def run_job(job: str) -> int:
             if public_authority is not None:
                 status(job, "authority-restoring")
                 restore_public_authority(public_authority, meta, release["version"])
+                if inspect(web_container).get("Image") != public_target_id:
+                    raise UpdateError("Updated container image identity differs from the built release")
             status(job, "complete", currentVersion=release["version"],
                    availableVersion=release["version"], message="Update complete.",
                    backupId=job,
                    **({"privateCandidateSha256": private_record["sha256"],
                        "imageId": private_record["imageId"],
                        "echoLinkAuthority": "restored"} if private_record is not None else
-                      {"echoLinkAuthority": "restored"} if public_authority is not None else {}))
+                      {"echoLinkAuthority": "restored", "imageId": public_target_id,
+                       "offer": expected} if public_authority is not None else {}))
             return 0
         except Exception as exc:
             reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The container update failed unexpectedly."
@@ -2117,6 +2122,56 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
     status(job, "failed", message="Interrupted update rolled back.",
            restoration="succeeded", manualInterventionRequired=False, currentVersion=version)
     return {"ok": True, "status": "restored", "jobId": job}
+
+def public_completion_evidence(job: str) -> dict[str, Any]:
+    """Read-only host evidence for the Personal coordinator, not authorization.
+
+    Independently recheck the completed exact release, retained backup and
+    live identity service. Volume identity is not a content/configuration proof.
+    """
+    with guard():
+        if active_jobs():
+            raise UpdateError("Unresolved maintenance prevents completion proof")
+        result = read_status(job)
+        record = read_transaction(job)
+        authority = record.get("publicAuthority")
+        if (result.get("state") != "complete" or result.get("backupId") != job
+                or result.get("echoLinkAuthority") != "restored"
+                or record.get("phase") != "backup_ready" or authority is None):
+            raise UpdateError("Public completion evidence is unavailable")
+        validate_public_authority_record(authority, job)
+        hold = authority["hold"]
+        version = hold["version"]
+        selected = profile()
+        web = "allscan-reimagined-layered-allscan-1"
+        if (selected.web_container != web or selected.asterisk_container != "allstarlink3"
+                or result.get("currentVersion") != version or result.get("availableVersion") != version
+                or result.get("offer") != {k: hold[k] for k in ("version", "sha256")}):
+            raise UpdateError("Completed release identity mismatch")
+        backend().validate_active_profile(selected)
+        container = inspect(web)
+        if (container.get("Image") != result.get("imageId")
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", result.get("imageId", ""))
+                or installed_version(web) != version or not healthy(web, version)):
+            raise UpdateError("Completed container identity or health mismatch")
+        mounts = persistent_mounts(container)
+        verify_public_update_backup(BACKUPS / job, job, record["compose"], mounts)
+        verify_public_authority_files(authority)
+        require_persistent_echolink_consumer(container, record["compose"], authority["consumerMarkers"])
+        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+        feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
+                    "/run/asr-echolink-identity/sessions.json"], timeout=10)
+        if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
+                or state.get("NRestarts") != "0" or state.get("Result") != "success"
+                or feed.returncode or not fresh_echolink_feed(feed.stdout, now=time.time(), not_before=0)):
+            raise UpdateError("Completed EchoLink authority is not healthy")
+        if active_jobs() or inspect(web).get("Id") != container.get("Id"):
+            raise UpdateError("Completed container changed during verification")
+        return {"ok": True, "node": "641890", "jobId": job,
+                "installedVersion": version, "sha256": hold["sha256"],
+                "healthVerified": True, "storageVerified": True,
+                "backupVerified": True, "echoLinkVerified": True}
+
 
 def diagnostic(job: str) -> dict[str, Any]:
     data = read_status(job)
