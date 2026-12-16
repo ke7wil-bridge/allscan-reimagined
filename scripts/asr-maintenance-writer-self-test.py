@@ -18,7 +18,7 @@ def load(name):
 core=load("asr-maintenance-coordinator")
 writer=load("asr-maintenance-writer")
 PROFILE=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1",asterisk_container="allstarlink3")
-SETUP={"kind":"setup","command":"dmr-install"}
+SETUP={"kind":"control","program":"standard-link","args":["--manual-link","connect","dmr_test"]}
 READ={"kind":"control","program":"service-status","args":[]}
 QUEUED={"kind":"control","program":"m17","args":["--bridge","m17_test","connect"]}
 OK={"exitCode":0,"stdout":'{"ok":true}'}
@@ -53,6 +53,25 @@ class Tests(unittest.TestCase):
             with self.assertRaises(core.Blocked):
                 self.run_writer(SETUP,lambda:self.fail("writer executed"))
             self.assertEqual(self.run_writer(READ,lambda:OK),OK)
+
+    def test_direct_setup_owns_single_admission_and_fails_closed(self):
+        def execute():
+            with writer.setup_admission(self.c,"dmr-install",{"bridgeRole":"standard"}) as finish:
+                self.assertEqual(self.c.status()["state"],"busy")
+                finish({"ok":True})
+            return OK
+        self.assertEqual(self.run_writer({"kind":"setup","command":"dmr-install"},execute),OK)
+        self.assertEqual(self.c.status()["state"],"ready")
+        for cmd,payload in (("m17-install",{}),("net-bridge-install",{}),
+                            ("dmr-install",{"bridgeRole":"net"})):
+            with self.assertRaises(RuntimeError):
+                with writer.setup_admission(self.c,cmd,payload):
+                    self.fail("Unqualified nested setup admitted")
+        self.assertEqual(self.c.status()["state"],"ready")
+        with self.assertRaises(RuntimeError):
+            with writer.setup_admission(self.c,"dmr-install",{}) as finish:
+                finish({"ok":True,"queued":True})
+        self.assertEqual(self.c.status()["state"],"recovery_required")
 
     def test_direct_net_mode_uses_single_admission(self):
         result={"ok":True,"ready":True,"mode":"ysf","node":1999}

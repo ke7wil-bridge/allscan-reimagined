@@ -278,7 +278,8 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
         if len(stdout) + len(stderr) > MAX_RESPONSE:
             raise BrokerError("host helper response exceeds size limit")
         if (request["kind"] == "setup" and request["command"].endswith("-install")
-                and result.returncode == 0):
+                and result.returncode == 0
+                and not os.path.lexists(Path("/etc/allscan-reimagined/maintenance-writers-enrolled"))):
             backend.refresh_watch_snapshots(profile)
         return {"schema": 1, "exitCode": result.returncode,
                 "stdout": stdout, "stderr": stderr}

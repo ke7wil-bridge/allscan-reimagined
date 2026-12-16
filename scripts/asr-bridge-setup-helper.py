@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import secrets
 import shutil
 import stat
@@ -1232,6 +1233,40 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+@contextmanager
+def coordinated_setup(args,payload):
+    marker=Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    if not os.path.lexists(marker):
+        yield lambda result:None
+        return
+    fixed=Path("/etc/allscan-reimagined/container-provisioning.json")
+    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")!=str(fixed) or args.native_recovery:
+        raise HelperError("Direct setup requires the fixed enrolled Virtual profile")
+    for name in ("asr-maintenance-writer.py","asr-provisioning-backend.py"):
+        path=HERE/name
+        for item in (path,*path.parents):
+            info=item.lstat()
+            expected=stat.S_ISREG if item==path else stat.S_ISDIR
+            if (not expected(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022
+                    or (item==path and info.st_nlink!=1)):
+                raise HelperError("Untrusted setup maintenance module")
+    writer=runpy.run_path(str(HERE/"asr-maintenance-writer.py"))
+    if not writer["enrolled"]():
+        raise HelperError("Setup maintenance enrollment changed")
+    backend=load_module("asr_setup_enrolled_backend",HERE/"asr-provisioning-backend.py")
+    profile=backend.load_profile(fixed)
+    if (profile is None or profile.web_container!="allscan-reimagined-layered-allscan-1"
+            or profile.asterisk_container!="allstarlink3"):
+        raise HelperError("Unexpected setup maintenance profile")
+    backend.validate_active_profile(profile)
+    with writer["setup_admission"](writer["trusted_core"](),args.command,payload) as finish:
+        def verify(result):
+            if args.command.endswith("-install") and result.get("ok") is True:
+                backend.refresh_watch_snapshots(profile)
+            finish(result)
+        yield verify
+
+
 def main() -> int:
     args = parser().parse_args()
     try:
@@ -1258,7 +1293,7 @@ def main() -> int:
         else:
             require_root()
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with setup_lock():
+            with coordinated_setup(args,payload) as verify, setup_lock():
                 if not container_recovery_context():
                     journal_module = load_module("asr_native_setup_journal", HERE / "asr-native-install-journal.py")
                     if journal_module.pending():
@@ -1322,6 +1357,7 @@ def main() -> int:
                 else:
                     mode, operation = args.command.split("-", 1)
                     result = digital_command(payload, mode, operation == "install", durable=args.native_recovery)
+                verify(result)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (HelperError, OSError, ValueError, Exception) as exc:

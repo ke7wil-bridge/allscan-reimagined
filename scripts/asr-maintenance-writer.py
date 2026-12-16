@@ -10,6 +10,7 @@ from pathlib import Path
 import runpy
 import stat
 import uuid
+from contextlib import contextmanager
 
 MARKER = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
 MARKER_CONTENT = b"asr-maintenance-writers-v1\n"
@@ -42,9 +43,8 @@ def classify(request):
         # recovery must be switched together with the actual worker units.
         return "updater"
     if kind == "setup":
-        # Plan commands are included conservatively: some allocate or persist
-        # prerequisite state. Do not assume a planning route is read-only.
-        return "writer"
+        # The fixed root helper owns admission for direct and broker calls.
+        return "setup-local"
     if kind != "control":
         return "unsupported"
     program, args = request["program"], request["args"]
@@ -90,6 +90,28 @@ def completed(response):
                         ("queued", "pending", "manualInterventionRequired", "recoveryRequired")))
 
 
+SETUP_ROUTES = frozenset({"backup","m17-plan","p25-plan","nxdn-plan","ysf-plan","dmr-plan",
+                         "p25-install","nxdn-install","ysf-install","dmr-install","dmr-diagnose",
+                         "dmr-security-update","net-bridge-plan"})
+
+
+@contextmanager
+def setup_admission(coordinator, command, payload):
+    # Nested Net/M17 lifecycle mutations are not admitted as synchronous setup.
+    if command not in SETUP_ROUTES or (command.endswith("-install") and
+            str(payload.get("bridgeRole") or "standard")!="standard"):
+        raise RuntimeError("This setup route requires separate maintenance qualification")
+    rid=str(uuid.uuid4())
+    with coordinator.admit("configuration_write",rid,reference="setup-"+command+"-"+rid) as op:
+        op.start()
+        def finish(result):
+            if not isinstance(result,dict) or result.get("ok") is not True or any(
+                    result.get(k) for k in ("queued","pending","manualInterventionRequired","recoveryRequired")):
+                raise RuntimeError("Bridge setup completion not verified")
+            op.finish_verified()
+        yield finish
+
+
 def run_net_mode(coordinator, current_mode, requested_mode, execute):
     """Local fixed mode helper owns admission, not the broker.
 
@@ -119,7 +141,7 @@ def run(request, profile, execute, *, coordinator=None):
     route = classify(request)
     if route == "read":
         return execute()
-    if route == "net-mode-local":
+    if route in {"net-mode-local","setup-local"}:
         # The fixed root helper owns admission and returns its original result.
         return execute()
     if route == "updater":
