@@ -54,6 +54,22 @@ class Tests(unittest.TestCase):
                 self.run_writer(SETUP,lambda:self.fail("writer executed"))
             self.assertEqual(self.run_writer(READ,lambda:OK),OK)
 
+    def test_direct_net_mode_uses_single_admission(self):
+        result={"ok":True,"ready":True,"mode":"ysf","node":1999}
+        def execute():
+            self.assertEqual(self.c.status()["state"],"busy")
+            return result
+        self.assertEqual(writer.run_net_mode(self.c,"dmr","ysf",execute),result)
+        self.assertEqual(self.c.status()["state"],"ready")
+        for current,target in (("m17","dmr"),("dmr","m17"),("unknown","ysf")):
+            with self.assertRaises(RuntimeError):
+                writer.run_net_mode(self.c,current,target,lambda:self.fail("unsafe transition"))
+        req={"kind":"control","program":"net-mode","args":["--mode","ysf"]}
+        self.assertEqual(self.run_writer(req,lambda:writer.run_net_mode(self.c,"dmr","ysf",execute)),result)
+        with self.assertRaises(RuntimeError):
+            writer.run_net_mode(self.c,"dmr","ysf",lambda:{"ok":True,"ready":False})
+        self.assertEqual(self.c.status()["state"],"recovery_required")
+
     def test_async_not_admitted(self):
         for req in (QUEUED,{"kind":"update","update":"queue"},{"kind":"update","update":"recover"}):
             with self.assertRaises(RuntimeError):

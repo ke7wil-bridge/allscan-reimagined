@@ -64,7 +64,7 @@ def classify(request):
         # Queued M17 connector work is not proven by broker exit.
         return "unsupported"
     if program == "net-mode":
-        return "writer"
+        return "net-mode-local"
     return "unsupported"
 
 
@@ -90,6 +90,26 @@ def completed(response):
                         ("queued", "pending", "manualInterventionRequired", "recoveryRequired")))
 
 
+def run_net_mode(coordinator, current_mode, requested_mode, execute):
+    """Local fixed mode helper owns admission, not the broker.
+
+    M17 transitions may queue connector commands during teardown/rollback;
+    do not nest that asynchronous operation under a synchronous receipt.
+    """
+    if current_mode not in {"dmr","ysf","p25","nxdn"} or requested_mode not in {"dmr","ysf","p25","nxdn"}:
+        raise RuntimeError("M17 or unrecognized Net Bridge transition is not enrolled")
+    rid=str(uuid.uuid4())
+    with coordinator.admit("configuration_write",rid,reference="net-mode-"+requested_mode+"-"+rid) as op:
+        op.start()
+        result=execute()
+        if (not isinstance(result,dict) or result.get("ok") is not True or
+                result.get("ready") is not True or result.get("mode")!=requested_mode
+                or result.get("node")!=1999):
+            raise RuntimeError("Net Bridge mode completion not verified")
+        op.finish_verified()
+        return result
+
+
 def run(request, profile, execute, *, coordinator=None):
     if not enrolled():
         return execute()
@@ -98,6 +118,9 @@ def run(request, profile, execute, *, coordinator=None):
         raise RuntimeError("Maintenance writer enrollment restricted to Virtual")
     route = classify(request)
     if route == "read":
+        return execute()
+    if route == "net-mode-local":
+        # The fixed root helper owns admission and returns its original result.
         return execute()
     if route == "updater":
         if request.get("update") in {"check","status","diagnostic","preflight"}:
