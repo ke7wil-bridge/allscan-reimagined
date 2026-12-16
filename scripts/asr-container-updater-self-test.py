@@ -348,6 +348,61 @@ def main() -> int:
             else:
                 raise AssertionError("Modified boot interlock accepted")
 
+        # Public consumer mutation is limited to the exact EchoLink marker;
+        # the M17 inode and contents must survive revocation and restoration.
+        import hashlib
+        consumer = root / "public-consumer"
+        consumer.mkdir()
+        echo = consumer / Path(up.ECHOLINK_CONSUMER_MARKER).name
+        m17 = consumer / Path(up.M17_CONSUMER_MARKER).name
+        for marker in (echo, m17):
+            marker.write_bytes(b"1\n"); marker.chmod(0o644)
+        m17_inode = m17.stat().st_ino
+        pair = {p.name: hashlib.sha256(b"1\n").hexdigest() for p in (echo,m17)}
+        journal = up.transaction_path(record["jobId"])
+        up.atomic_host_file(journal, json.dumps({"schema":1,"jobId":record["jobId"],
+            "phase":"prepared","publicAuthority":{"hold":record,"consumerMarkers":pair}}).encode(),0o600)
+        def fixture_snapshot(*, allow_revoked=False):
+            return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in consumer.iterdir()}
+        stopped = {"ActiveState":"inactive","MainPID":"0","Result":"success"}
+        with mock.patch.object(up,"ECHOLINK_CONSUMER_SOURCE",consumer), mock.patch.object(
+                up,"consumer_marker_snapshot",side_effect=fixture_snapshot), mock.patch.object(
+                up,"require_public_boot_interlock"), mock.patch.object(
+                up,"read_public_authority_hold",return_value=record) as read_hold, mock.patch.object(
+                up,"systemd_properties",return_value=stopped) as systemd:
+            assert up.public_consumer_snapshot()==pair
+            read_hold.return_value=None
+            try: up.revoke_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Unowned marker revocation accepted")
+            assert echo.exists()
+            read_hold.return_value=record
+            systemd.return_value=dict(stopped,ActiveState="active",MainPID="123")
+            try: up.revoke_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Marker revocation while producer active accepted")
+            systemd.return_value=stopped
+            up.revoke_public_echolink_consumer(record,pair)
+            assert not echo.exists() and m17.stat().st_ino==m17_inode
+            m17.write_bytes(b"changed")
+            try: up.restore_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Changed M17 authority accepted")
+            assert not echo.exists()
+            m17.write_bytes(b"1\n")
+            (consumer/"unexpected").write_bytes(b"1\n")
+            try: up.restore_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Unexpected consumer authorization accepted")
+            (consumer/"unexpected").unlink()
+            up.restore_public_echolink_consumer(record,pair)
+            assert echo.read_bytes()==b"1\n" and m17.stat().st_ino==m17_inode
+            assert up.public_consumer_snapshot()==pair
+            try: up.restore_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Existing marker overwrite accepted")
+        journal.unlink()
+
         stamp = 100
         good = {"schema": 1, "authority": "asr_echolink_session", "node": "641890",
                 "generated": stamp, "current": {}, "sessions": {}}

@@ -497,7 +497,7 @@ PRIVATE_CONSUMER_MARKERS = {
 }
 
 
-def consumer_marker_snapshot() -> dict[str, str]:
+def consumer_marker_snapshot(*, allow_revoked: bool = False) -> dict[str, str]:
     path = ECHOLINK_CONSUMER_SOURCE
     for parent in (path, *path.parents):
         try:
@@ -508,7 +508,7 @@ def consumer_marker_snapshot() -> dict[str, str]:
             raise UpdateError("EchoLink consumer authorization path is untrusted")
     names = {entry.name for entry in path.iterdir()}
     required = Path(ECHOLINK_CONSUMER_MARKER).name
-    if required not in names or not names <= PRIVATE_CONSUMER_MARKERS:
+    if (not allow_revoked and required not in names) or not names <= PRIVATE_CONSUMER_MARKERS:
         raise UpdateError("Unexpected or missing dedicated consumer authorization")
     return {name: trusted_marker(path / name) for name in sorted(names)}
 
@@ -552,6 +552,93 @@ def require_persistent_echolink_consumer(
     if expected_markers is not None and markers != expected_markers:
         raise UpdateError("Dedicated consumer authorization changed during private installation")
     return markers
+
+
+def validate_public_consumer_record(record: dict[str, Any]) -> None:
+    """The public migration may preserve the existing pair, never create M17 authority."""
+    digest = hashlib.sha256(b"1\n").hexdigest()
+    if (not isinstance(record, dict) or set(record) != PRIVATE_CONSUMER_MARKERS
+            or any(value != digest for value in record.values())):
+        raise UpdateError("Public authority migration requires the exact reviewed consumer pair")
+
+
+def public_consumer_snapshot() -> dict[str, str]:
+    markers = consumer_marker_snapshot()
+    validate_public_consumer_record(markers)
+    for name in markers:
+        if (ECHOLINK_CONSUMER_SOURCE / name).lstat().st_mode & 0o777 != 0o644:
+            raise UpdateError("Unexpected public consumer marker mode")
+    return markers
+
+
+def require_public_consumer_state(markers: dict[str, str], *, revoked: bool) -> None:
+    validate_public_consumer_record(markers)
+    expected = dict(markers)
+    if revoked:
+        expected.pop(Path(ECHOLINK_CONSUMER_MARKER).name)
+    if consumer_marker_snapshot(allow_revoked=revoked) != expected:
+        raise UpdateError("Dedicated public consumer authorization changed")
+    for name in expected:
+        if (ECHOLINK_CONSUMER_SOURCE / name).lstat().st_mode & 0o777 != 0o644:
+            raise UpdateError("Unexpected public consumer marker mode")
+
+
+def require_public_consumer_transaction(hold: dict[str, Any], markers: dict[str, str]) -> None:
+    """No marker changes without a matching persistent hold and prepared journal."""
+    validate_public_authority_hold(hold)
+    validate_public_consumer_record(markers)
+    require_public_boot_interlock()
+    if read_public_authority_hold() != hold:
+        raise UpdateError("Public consumer transaction does not own the hold")
+    journal = transaction_path(hold["jobId"])
+    if not host_existing(journal) or journal.stat().st_mode & 0o077:
+        raise UpdateError("Public consumer transaction journal is unavailable")
+    try:
+        record = json.loads(journal.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise UpdateError("Public consumer transaction journal is invalid") from exc
+    if (not isinstance(record, dict) or record.get("schema") != 1
+            or record.get("jobId") != hold["jobId"]
+            or record.get("phase") not in {"prepared", "backup_ready"}
+            or record.get("publicAuthority") != {"hold": hold, "consumerMarkers": markers}):
+        raise UpdateError("Public consumer journal identity mismatch")
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") != "inactive" or state.get("MainPID") != "0"
+            or state.get("Result") != "success"):
+        raise UpdateError("Public consumer change requires a cleanly stopped producer")
+
+
+def revoke_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, str]) -> None:
+    """Revoke only EchoLink. M17 is separately authorized and must remain unchanged."""
+    require_public_consumer_transaction(hold, markers)
+    require_public_consumer_state(markers, revoked=False)
+    (ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name).unlink()
+    sync_directory(ECHOLINK_CONSUMER_SOURCE)
+    require_public_consumer_state(markers, revoked=True)
+
+
+def restore_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, str]) -> None:
+    """Restore only the journaled marker after the caller verifies container recovery."""
+    require_public_consumer_transaction(hold, markers)
+    require_public_consumer_state(markers, revoked=True)
+    target = ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name
+    # Stage outside the consumer directory. Publish the complete marker with
+    # an exclusive hard link, never overwrite an authorization or expose a
+    # partially written file. Cross-filesystem layouts fail closed.
+    fd, temporary = tempfile.mkstemp(prefix=".asr-consumer-", dir=ECHOLINK_CONSUMER_SOURCE.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o644)
+            stream.write(b"1\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, target, follow_symlinks=False)
+        os.unlink(temporary)
+        sync_directory(ECHOLINK_CONSUMER_SOURCE.parent)
+        sync_directory(ECHOLINK_CONSUMER_SOURCE)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    require_public_consumer_state(markers, revoked=False)
 
 
 def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
