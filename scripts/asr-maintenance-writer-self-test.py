@@ -18,7 +18,7 @@ def load(name):
 core=load("asr-maintenance-coordinator")
 writer=load("asr-maintenance-writer")
 PROFILE=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1",asterisk_container="allstarlink3")
-SETUP={"kind":"control","program":"standard-link","args":["--manual-link","connect","dmr_test"]}
+SETUP={"kind":"control","program":"managed-dmr","args":["--bridge","dmr_test","--connect","123"]}
 READ={"kind":"control","program":"service-status","args":[]}
 QUEUED={"kind":"control","program":"m17","args":["--bridge","m17_test","connect"]}
 OK={"exitCode":0,"stdout":'{"ok":true}'}
@@ -87,6 +87,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.run_writer(req,lambda:writer.run_net_mode(self.c,"dmr","ysf",execute)),result)
         with self.assertRaises(RuntimeError):
             writer.run_net_mode(self.c,"dmr","ysf",lambda:{"ok":True,"ready":False})
+        self.assertEqual(self.c.status()["state"],"recovery_required")
+
+    def test_standard_link_direct_and_broker_share_single_admission(self):
+        req = {"kind":"control","program":"standard-link","args":["--manual-link","connect","dmr_test"]}
+        result = {"ok":True,"bridgeId":"dmr_test","linked":True,"manualDisconnect":False}
+        def execute():
+            self.assertEqual(self.c.status()["state"],"busy")
+            return result
+        def direct():
+            return writer.run_standard_link(self.c,"connect","dmr_test",execute)
+        self.assertEqual(direct(),result)
+        self.assertEqual(self.run_writer(req,direct),result)
+        self.assertEqual(self.c.status()["state"],"ready")
+        import uuid
+        with self.c.admit("backup",str(uuid.uuid4())) as op:
+            op.start()
+            with self.assertRaises(core.Blocked):
+                direct()
+            op.finish_verified()
+        for verb, identity in (("unknown","dmr_test"),("connect","bad/id")):
+            with self.assertRaises(RuntimeError):
+                writer.run_standard_link(self.c,verb,identity,lambda:self.fail("invalid request ran"))
+        self.assertEqual(self.c.status()["state"],"ready")
+        with self.assertRaises(RuntimeError):
+            writer.run_standard_link(self.c,"disconnect","dmr_test",lambda:result)
         self.assertEqual(self.c.status()["state"],"recovery_required")
 
     def test_async_not_admitted(self):

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import stat
 import uuid
 from contextlib import contextmanager
@@ -51,7 +52,7 @@ def classify(request):
     if program in {"asterisk-read", "service-status"}:
         return "read"
     if program == "standard-link":
-        return "read" if args == ["--plan-json"] else "writer"
+        return "read" if args == ["--plan-json"] else "standard-link-local"
     if program == "managed-dmr":
         return "read" if args[-1] == "--status" else "writer"
     if program == "ysf":
@@ -132,6 +133,24 @@ def run_net_mode(coordinator, current_mode, requested_mode, execute):
         return result
 
 
+def run_standard_link(coordinator, verb, identity, execute):
+    """Single admission owned by the fixed host helper, including direct calls."""
+    if verb not in {"connect", "disconnect"} or not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", identity):
+        raise RuntimeError("Invalid coordinated Standard Bridge request")
+    rid = str(uuid.uuid4())
+    with coordinator.admit("configuration_write", rid, reference="standard-link-" + rid) as op:
+        op.start()
+        result = execute()
+        desired = verb == "connect"
+        if (not isinstance(result, dict) or result.get("ok") is not True
+                or result.get("bridgeId") != identity or result.get("linked") is not desired
+                or result.get("manualDisconnect") is not (not desired)
+                or any(result.get(k) for k in ("queued", "pending", "recoveryRequired", "manualInterventionRequired"))):
+            raise RuntimeError("Standard Bridge link and saved recovery policy were not verified")
+        op.finish_verified()
+        return result
+
+
 def run(request, profile, execute, *, coordinator=None):
     if not enrolled():
         return execute()
@@ -141,7 +160,7 @@ def run(request, profile, execute, *, coordinator=None):
     route = classify(request)
     if route == "read":
         return execute()
-    if route in {"net-mode-local","setup-local"}:
+    if route in {"net-mode-local","setup-local","standard-link-local"}:
         # The fixed root helper owns admission and returns its original result.
         return execute()
     if route == "updater":

@@ -5,6 +5,8 @@ import importlib.util
 import json
 import os
 import re
+import runpy
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -128,6 +130,26 @@ def recover_periodic(profile):
         return recover_owned_links(profile, config, recovery.load_quiesced_nodes())
 
 
+
+def coordinated_manual_link(profile, verb, identity, execute):
+    marker = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    if not os.path.lexists(marker):
+        return execute()
+    if (profile.web_container != "allscan-reimagined-layered-allscan-1"
+            or profile.asterisk_container != "allstarlink3"):
+        raise RuntimeError("Standard Bridge maintenance enrollment restricted to Virtual")
+    path = HERE / "asr-maintenance-writer.py"
+    for item in (path, *path.parents):
+        info = item.lstat()
+        expected = stat.S_ISREG if item == path else stat.S_ISDIR
+        if (not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or (item == path and info.st_nlink != 1)):
+            raise RuntimeError("Untrusted Standard Bridge maintenance module")
+    writer = runpy.run_path(str(path))
+    if not writer["enrolled"]():
+        raise RuntimeError("Standard Bridge maintenance enrollment changed")
+    return writer["run_standard_link"](writer["trusted_core"](), verb, identity, execute)
+
 def main():
     try:
         if os.geteuid() != 0 or Path('/.dockerenv').exists():
@@ -145,10 +167,12 @@ def main():
                 result = recovery.inspect_native_holds(recovery.read_json_object(config), rpt)
         elif len(sys.argv) == 4 and sys.argv[1] == '--manual-link' and sys.argv[2] in {'connect', 'disconnect'}:
             verb, identity = sys.argv[2:]
-            with recovery.config_writer_guard(), recovery.recovery_lock():
-                main_node, node = owned_doorway(profile, identity)
-                result = recovery.manual_link(config, rpt, identity, verb,
-                                              runner=container_runner(profile, identity, main_node, node))
+            def execute():
+                with recovery.config_writer_guard(), recovery.recovery_lock():
+                    main_node, node = owned_doorway(profile, identity)
+                    return recovery.manual_link(config, rpt, identity, verb,
+                                                runner=container_runner(profile, identity, main_node, node))
+            result = coordinated_manual_link(profile, verb, identity, execute)
         else:
             raise RuntimeError('Invalid host Standard Bridge request.')
         print(json.dumps(result)); return 0
