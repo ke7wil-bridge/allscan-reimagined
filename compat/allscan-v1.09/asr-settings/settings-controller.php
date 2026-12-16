@@ -2440,6 +2440,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		'digitalId' => (string)($bridge['dmrId'] ?? ''),
 		'destination' => (string)($bridge['fixedDestination'] ?? ''),
 		'network' => (string)($bridge['dmrNetwork'] ?? 'tgif'),
+		'options' => (string)($bridge['dmrOptions'] ?? ''),
 		'host' => (string)($bridge['dmrMasterHost'] ?? 'tgif.network'),
 		'port' => (string)($bridge['dmrMasterPort'] ?? '62031'),
 		'essid' => (string)($bridge['tgifEssid'] ?? ''),
@@ -2905,27 +2906,38 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 		'hotspotEssid' => $hotspotEssid,
 		'networkUsername' => asrSettingsCleanText($_POST['setupDmrUsername'] ?? '', 80),
 	];
+	// #123: each DMR bridge names its network. Blank host on TGIF keeps the
+	// TGIF master; other networks must name their own master.
+	$dmrNetwork = $payload['network'] !== '' ? $payload['network'] : 'tgif';
+	$payload['network'] = $dmrNetwork;
+	$onTgif = $dmrNetwork === 'tgif';
+	if($onTgif && $payload['host'] === '') $payload['host'] = 'tgif.network';
+	$dmrOptions = trim((string)($_POST['setupDmrOptions'] ?? ''));
+	if($dmrOptions !== '') $payload['dmrOptions'] = substr($dmrOptions, 0, 300);
 	$password = (string)($_POST['setupTgifPassword'] ?? '');
 	$managedEdit = false;
 	if(($_POST['setupManagedEdit'] ?? '') === '1') foreach((array)(asrSettingsReadConfig()['bridges'] ?? []) as $candidate) if(is_array($candidate) && ($candidate['id'] ?? '') === $payload['bridgeId'] && ($candidate['architecture'] ?? '') === 'direct-dvswitch') { $managedEdit = true; break; }
-	if($requireSecret && $authMode === 'secured' && $password !== '') $payload['tgifPassword'] = $password;
+	if($requireSecret && ($authMode === 'secured' || !$onTgif) && $password !== '') $payload['tgifPassword'] = $password;
 	if($error !== '') { /* protocol validation already supplied an actionable error */ }
 	elseif($payload['bridgePath'] !== 'standard') $error = 'Unsupported bridge path; select Standard Bridge or Net Bridge.';
 	elseif(!in_array($payload['bridgeRole'], ['standard', 'net'], true)) $error = 'Select Standard Bridge or Net Bridge.';
 	elseif($payload['bridgeId'] === '') $error = 'Bridge ID must begin with a letter and use only lowercase letters, numbers, _ or -.';
 	elseif($payload['title'] === '') $error = 'Bridge title is required.';
-	elseif(!in_array($authMode, ['legacy', 'secured'], true)) $error = 'Select a valid TGIF DMR connection method.';
+	elseif($onTgif && !in_array($authMode, ['legacy', 'secured'], true)) $error = 'Select a valid TGIF DMR connection method.';
+	elseif(!preg_match('/^[a-z][a-z0-9_-]{1,23}$/D', $dmrNetwork)) $error = 'Select a valid DMR network.';
+	elseif($dmrOptions !== '' && (strlen($dmrOptions) > 300 || !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}(;[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}){0,15};?$/D', $dmrOptions))) $error = 'DMR network options must be KEY=VALUE pairs separated by semicolons.';
 	elseif($payload['callsign'] === '') $error = 'The node callsign is not configured.';
 	elseif($payload['digitalId'] < 1 || $payload['digitalId'] > 9999999) $error = 'Enter a valid 1-7 digit DMR ID.';
 	elseif($hotspotEssid !== '' && (!ctype_digit($hotspotEssid) || (int)$hotspotEssid < 1 || (int)$hotspotEssid > 99)) $error = 'Enter a TGIF hotspot ESSID from 1 to 99.';
 	elseif($payload['digitalId'] <= 999999 && $hotspotEssid !== '') $error = 'Six-digit repeater DMR IDs must not use a TGIF hotspot ESSID.';
-	elseif($payload['destination'] < 1 || $payload['destination'] > 16777215 || $payload['destination'] === 4000) $error = 'Enter a valid TGIF talkgroup other than 4000.';
-	elseif($payload['bridgePath'] === 'standard' && ($payload['host'] === '' || preg_match('/\s/', $payload['host']))) $error = 'Enter a valid TGIF master hostname.';
-	elseif($payload['bridgePath'] === 'standard' && ($payload['port'] < 1 || $payload['port'] > 65535)) $error = 'Enter a valid TGIF master port.';
+	elseif($payload['destination'] < 1 || $payload['destination'] > 16777215 || $payload['destination'] === 4000) $error = 'Enter a valid DMR talkgroup other than 4000.';
+	elseif($payload['bridgePath'] === 'standard' && ($payload['host'] === '' || preg_match('/\s/', $payload['host']))) $error = $onTgif ? 'Enter a valid TGIF master hostname.' : 'Enter the DMR network master hostname.';
+	elseif($payload['bridgePath'] === 'standard' && ($payload['port'] < 1 || $payload['port'] > 65535)) $error = 'Enter a valid DMR master port.';
 	elseif($payload['bridgePath'] === 'standard' && !in_array($payload['timeslot'], [1,2], true)) $error = 'DMR timeslot must be 1 or 2.';
 	elseif($payload['bridgePath'] === 'standard' && ($payload['colorCode'] < 0 || $payload['colorCode'] > 15)) $error = 'DMR color code must be 0-15.';
 	elseif($payload['bridgePath'] === 'standard' && (!is_finite($payload['dmrToAslGainDb']) || $payload['dmrToAslGainDb'] < -20 || $payload['dmrToAslGainDb'] > 12 || !is_finite($payload['aslToDmrGainDb']) || $payload['aslToDmrGainDb'] < -20 || $payload['aslToDmrGainDb'] > 12)) $error = 'DMR audio gains must be between -20 and +12 dB.';
-	elseif($requireSecret && $authMode === 'secured' && ((!$managedEdit && $password === '') || strlen($password) > 128 || preg_match('/[\x00-\x1F\x7F]/', $password))) $error = 'Enter a valid TGIF hotspot key (1-128 characters; control characters are not allowed).';
+	elseif($requireSecret && $onTgif && $authMode === 'secured' && ((!$managedEdit && $password === '') || strlen($password) > 128 || preg_match('/[\x00-\x1F\x7F]/', $password))) $error = 'Enter a valid TGIF hotspot key (1-128 characters; control characters are not allowed).';
+	elseif($requireSecret && !$onTgif && (strlen($password) > 128 || preg_match('/[\x00-\x1F\x7F]/', $password))) $error = 'Enter a valid DMR network password (up to 128 characters; control characters are not allowed).';
 	$planDigest = strtolower(asrSettingsCleanText($_POST['setupPlanDigest'] ?? '', 64));
 	if($planDigest !== '') {
 		if(!preg_match('/^[a-f0-9]{64}$/D', $planDigest)) $error = 'The DMR installation preview is invalid; preview again.';
@@ -4153,7 +4165,8 @@ if($asrTimerSelected !== '') {
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>DMR → ASL Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-to-asl-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
-				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span>TGIF Hotspot Security Key <small>(not the website password)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
+				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span data-bridge-setup-key-label>TGIF Hotspot Security Key <small>(not the website password)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small data-bridge-setup-key-note>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-dmr-options-field hidden><span>Network Options <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-options type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="TS2=91;DIAL=0"><small>KEY=VALUE pairs separated by semicolons, sent to the master after login (FreeDMR, DMR+ and similar masters). Leave blank if the network does not use options.</small></label>
 				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input form="asrBridgeSetupControls" data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>In QSO One, open your room → Linked systems → AllStar. Copy command #1 (Install the Beacon link program), or copy your authorized link key. Paste it here; ASR masks it, extracts only the key, and clears it when submitted. Leave blank for adoption or resuming activation. Check Setup never sends the key.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Username</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Password</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
@@ -4471,6 +4484,8 @@ if($asrTimerSelected !== '') {
 		setupDmrToAslGainDb: document.querySelector('[data-bridge-setup-dmr-to-asl-gain]'),
 		setupAslToDmrGainDb: document.querySelector('[data-bridge-setup-asl-to-dmr-gain]'),
 		setupDmrUsername: document.querySelector('[data-bridge-setup-dmr-username]'),
+		setupDmrNetwork: document.querySelector('[data-bridge-setup-dmr-network]'),
+		setupDmrOptions: document.querySelector('[data-bridge-setup-dmr-options]'),
 		setupTgifPassword: document.querySelector('[data-bridge-setup-tgif-password]'),
 		setupBeaconLinkKey: document.querySelector('[data-bridge-setup-beacon-key]'),
 		setupZelloUsername: document.querySelector('[data-bridge-setup-zello-username]'),
@@ -5253,7 +5268,14 @@ if($asrTimerSelected !== '') {
 		if(setupFields.setupDestination && setupFields.setupDestination.closest('label')) setupFields.setupDestination.closest('label').hidden = !isDigital;
 		document.querySelectorAll('[data-bridge-setup-dmr]').forEach(function(field) { field.hidden = !isDmr; });
 		document.querySelectorAll('[data-bridge-setup-tgif-auth]').forEach(function(field) { field.hidden = !(isDmr && dmrNetwork === 'tgif'); });
-		document.querySelectorAll('[data-bridge-setup-tgif-key]').forEach(function(field) { field.hidden = !(isDmr && dmrNetwork === 'tgif' && setupTgifAuthMode && setupTgifAuthMode.value === 'secured'); });
+		document.querySelectorAll('[data-bridge-setup-tgif-key]').forEach(function(field) { field.hidden = !(isDmr && (dmrNetwork !== 'tgif' || (setupTgifAuthMode && setupTgifAuthMode.value === 'secured'))); });
+		// #123: every DMR network has its own master credential and options.
+		var dmrNetworkName = setupDmrNetwork && setupDmrNetwork.selectedIndex >= 0 ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text : 'DMR';
+		var keyLabel = document.querySelector('[data-bridge-setup-key-label]');
+		var keyNote = document.querySelector('[data-bridge-setup-key-note]');
+		if(keyLabel) keyLabel.innerHTML = dmrNetwork === 'tgif' ? 'TGIF Hotspot Security Key <small>(not the website password)</small>' : 'Hotspot / Master Password <small>(' + (['freedmr','dmrplus'].indexOf(dmrNetwork) !== -1 ? 'blank uses the network default' : 'required') + ')</small>';
+		if(keyNote) keyNote.textContent = dmrNetwork === 'tgif' ? 'Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : 'The password ' + dmrNetworkName + ' expects from a hotspot with this DMR ID. ASR stores it on the node as a protected credential and does not show it on the dashboard.';
+		document.querySelectorAll('[data-bridge-setup-dmr-options-field]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard' && ['tgif','brandmeister'].indexOf(dmrNetwork) === -1); });
 		document.querySelectorAll('[data-bridge-setup-direct-dmr]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard'); });
 		document.querySelectorAll('[data-bridge-setup-dmr-username-field]').forEach(function(field) { field.hidden = !isDmr || dmrNetwork === 'tgif'; });
 		document.querySelectorAll('[data-bridge-setup-zello]').forEach(function(field) { field.hidden = !isZello; });
@@ -5269,10 +5291,10 @@ if($asrTimerSelected !== '') {
 		var reflectorLabel = document.querySelector('[data-bridge-setup-reflector-label]');
 		if(reflectorLabel) reflectorLabel.textContent = mode.toUpperCase() + ' Reflector Name';
 		if(setupFields.setupReflector) setupFields.setupReflector.placeholder = 'M17-WIL';
-		if(destinationLabel) destinationLabel.textContent = isDmr ? 'TGIF Talkgroup' : 'Destination / Reflector';
+		if(destinationLabel) destinationLabel.textContent = isDmr ? (dmrNetwork === 'tgif' ? 'TGIF Talkgroup' : 'Talkgroup') : 'Destination / Reflector';
 		if(setupPreview) setupPreview.textContent = 'Check Setup'; if(setupInstall) { setupInstall.textContent = 'Install Bridge'; setupInstall.hidden = true; }
-		if(setupFields.setupHost) setupFields.setupHost.placeholder = selected.host;
-		if(setupFields.setupPort) setupFields.setupPort.value = selected.port;
+		if(setupFields.setupHost) setupFields.setupHost.placeholder = isDmr && dmrNetwork !== 'tgif' ? 'Required: network master hostname' : selected.host;
+		if(setupFields.setupPort) setupFields.setupPort.value = isDmr && dmrNetwork === 'dmrplus' ? '55555' : selected.port;
 		if(setupFields.setupDestination) setupFields.setupDestination.value = selected.destination;
 		if(isDmr && setupFields.setupDmrUsername && !setupFields.setupDmrUsername.value) setupFields.setupDmrUsername.value = <?php echo json_encode($setupCallsignDefault, JSON_UNESCAPED_SLASHES); ?>;
 		if(!isDmr && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
@@ -5324,7 +5346,8 @@ if($asrTimerSelected !== '') {
 				setupCallsign:'callsign', setupDigitalId:'digitalId', setupDestination:'destination',
 				setupHost:'host', setupPort:'port', setupTgifEssid:'essid',
 				setupDmrTimeslot:'timeslot', setupDmrColorCode:'colorCode',
-				setupDmrToAslGainDb:'dmrToAslGainDb', setupAslToDmrGainDb:'aslToDmrGainDb'
+				setupDmrToAslGainDb:'dmrToAslGainDb', setupAslToDmrGainDb:'aslToDmrGainDb',
+				setupDmrOptions:'options'
 			};
 			Object.keys(editable).forEach(function(key) {
 				if(setupFields[key] && values[editable[key]] !== undefined) setupFields[key].value = values[editable[key]];
@@ -5647,7 +5670,7 @@ if($asrTimerSelected !== '') {
 		}
 		var mode = currentSetupMode();
 		var label = mode.toUpperCase();
-		if(mode === 'dmr' && setupTgifAuthMode && setupTgifAuthMode.value === 'secured') {
+		if(mode === 'dmr' && (!setupDmrNetwork || setupDmrNetwork.value === 'tgif') && setupTgifAuthMode && setupTgifAuthMode.value === 'secured') {
 			var hotspotKey = setupFields.setupTgifPassword ? setupFields.setupTgifPassword.value : '';
 			var keepingManagedKey = currentSetupPath() === 'standard' && setupPanel && setupPanel.dataset.editingManagedDmr === '1' && !hotspotKey;
 			if(!keepingManagedKey && (!hotspotKey || hotspotKey.length > 128 || /[\x00-\x1F\x7F]/.test(hotspotKey))) {
