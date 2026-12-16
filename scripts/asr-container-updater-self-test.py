@@ -782,6 +782,27 @@ def main() -> int:
             assert up.release_inventory(stage) == inventory
             installer.write_text(source.replace('    "asr-host-bridge-clients.py",\n', ""))
             assert set(up.release_inventory(stage)) == set(inventory) - {"asr-host-bridge-clients.py"}
+            maintenance = tuple(name for name in up.HOST_FILES if name.startswith("asr-maintenance-"))
+            assert maintenance
+            partial = tuple(name for name in up.HOST_FILES if name != maintenance[0])
+            legacy = tuple(name for name in up.HOST_FILES if name not in maintenance)
+            try:
+                up.host_inventory(partial)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Partial coordinator inventory accepted")
+            with mock.patch.object(up.os.path,"lexists",return_value=False):
+                assert set(maintenance).isdisjoint(up.host_inventory(legacy))
+            with mock.patch.object(up.os.path,"lexists",return_value=True):
+                try:
+                    up.host_inventory(legacy)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Enrolled host accepted legacy coordinator-less release")
+                assert set(maintenance) <= set(up.host_inventory())
+
             installer.write_text(source.replace('    "asr-bridge-control.py",\n', ""))
             assert set(up.release_inventory(stage)) == set(inventory) - {"asr-bridge-control.py"}
             installer.write_text(source.replace("HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2", "HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1"))
