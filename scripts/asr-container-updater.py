@@ -517,6 +517,7 @@ def require_persistent_echolink_consumer(
     container: dict,
     meta: dict,
     expected_markers: dict[str, str] | None = None,
+    *, allow_revoked: bool = False,
 ) -> dict[str, str]:
     """Require an isolated, revocable directory bind; never grant authority.
 
@@ -548,7 +549,7 @@ def require_persistent_echolink_consumer(
         dest = item.get("target", "") if isinstance(item, dict) else ""
         if isinstance(dest, str) and dest.startswith(target + "/"):
             raise UpdateError("Approved EchoLink consumer directory has an overriding mount")
-    markers = consumer_marker_snapshot()
+    markers = consumer_marker_snapshot(allow_revoked=True) if allow_revoked else consumer_marker_snapshot()
     if expected_markers is not None and markers != expected_markers:
         raise UpdateError("Dedicated consumer authorization changed during private installation")
     return markers
@@ -583,6 +584,39 @@ def require_public_consumer_state(markers: dict[str, str], *, revoked: bool) -> 
             raise UpdateError("Unexpected public consumer marker mode")
 
 
+def validate_public_authority_record(authority: dict[str, Any], job: str) -> None:
+    if not isinstance(authority, dict) or set(authority) != {"hold", "consumerMarkers", "files", "hostMarkers"}:
+        raise UpdateError("Invalid public authority transaction record")
+    validate_public_authority_hold(authority["hold"])
+    validate_public_consumer_record(authority["consumerMarkers"])
+    if authority["hold"]["jobId"] != job:
+        raise UpdateError("Public authority job identity mismatch")
+    files, markers = authority["files"], authority["hostMarkers"]
+    if (not isinstance(files, dict) or set(files) != set((*ECHOLINK_DOCKER_FILES, ECHOLINK_DOCKER_UNIT))
+            or any(not isinstance(v, str) or not re.fullmatch(r"[a-f0-9]{64}", v) for v in files.values())
+            or files[ECHOLINK_DOCKER_UNIT] != PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA
+            or not isinstance(markers, dict)
+            or set(markers) != {p.name for p in ECHOLINK_HOST_MARKERS}
+            or any(v != hashlib.sha256(b"1\n").hexdigest() for v in markers.values())):
+        raise UpdateError("Public authority producer identity is invalid")
+
+
+def verify_public_authority_files(authority: dict[str, Any]) -> None:
+    validate_public_authority_record(authority, authority["hold"]["jobId"])
+    require_public_boot_interlock()
+    for name, digest in authority["files"].items():
+        path = ECHOLINK_DOCKER_UNIT_PATH if name == ECHOLINK_DOCKER_UNIT else ECHOLINK_DOCKER_DEST / name
+        if not host_existing(path) or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise UpdateError("Public authority producer changed")
+    for path in ECHOLINK_HOST_MARKERS:
+        if trusted_marker(path) != authority["hostMarkers"][path.name]:
+            raise UpdateError("Public authority host marker changed")
+    link = ECHOLINK_DOCKER_SERVICE_PATHS[2]
+    if (not link.is_symlink() or link.resolve() != ECHOLINK_DOCKER_UNIT_PATH
+            or systemd_properties(ECHOLINK_DOCKER_UNIT).get("UnitFileState") != "enabled"):
+        raise UpdateError("Public authority boot enablement changed")
+
+
 def require_public_consumer_transaction(hold: dict[str, Any], markers: dict[str, str]) -> None:
     """No marker changes without a matching persistent hold and prepared journal."""
     validate_public_authority_hold(hold)
@@ -600,8 +634,12 @@ def require_public_consumer_transaction(hold: dict[str, Any], markers: dict[str,
     if (not isinstance(record, dict) or record.get("schema") != 1
             or record.get("jobId") != hold["jobId"]
             or record.get("phase") not in {"prepared", "backup_ready"}
-            or record.get("publicAuthority") != {"hold": hold, "consumerMarkers": markers}):
+            or not isinstance(record.get("publicAuthority"), dict)
+            or record["publicAuthority"].get("hold") != hold
+            or record["publicAuthority"].get("consumerMarkers") != markers):
         raise UpdateError("Public consumer journal identity mismatch")
+    validate_public_authority_record(record["publicAuthority"], hold["jobId"])
+    verify_public_authority_files(record["publicAuthority"])
     state = systemd_properties(ECHOLINK_DOCKER_UNIT)
     if (state.get("ActiveState") != "inactive" or state.get("MainPID") != "0"
             or state.get("Result") != "success"):
@@ -639,6 +677,62 @@ def restore_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, st
     finally:
         Path(temporary).unlink(missing_ok=True)
     require_public_consumer_state(markers, revoked=False)
+
+
+def quiesce_public_authority(authority: dict[str, Any]) -> None:
+    """Recover from either side of a stop or marker transition, under the gate."""
+    hold, markers = authority["hold"], authority["consumerMarkers"]
+    verify_public_authority_files(authority)
+    claim_public_authority_hold(hold)
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if state.get("ActiveState") == "active":
+        run(["/usr/bin/systemctl", "stop", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+    require_public_consumer_transaction(hold, markers)
+    if os.path.lexists(ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name):
+        revoke_public_echolink_consumer(hold, markers)
+    require_public_consumer_state(markers, revoked=True)
+
+
+def restore_public_authority(authority: dict[str, Any], meta: dict, version: str) -> None:
+    """Re-arm only on a verified container with its original consumer bind."""
+    hold, markers = authority["hold"], authority["consumerMarkers"]
+    web = meta["webContainer"]
+    require_public_consumer_transaction(hold, markers)
+    if not healthy(web, version):
+        raise UpdateError("Cannot restore public authority to an unhealthy container")
+    revoked = {k:v for k,v in markers.items() if k != Path(ECHOLINK_CONSUMER_MARKER).name}
+    require_persistent_echolink_consumer(inspect(web), meta, revoked, allow_revoked=True)
+    restore_public_echolink_consumer(hold, markers)
+    require_persistent_echolink_consumer(inspect(web), meta, markers)
+    verify_public_authority_files(authority)
+    boundary = int(time.time())
+    # The persistent condition must be lifted before systemd can start the
+    # producer. All container and authorization checks precede this point.
+    release_public_authority_hold(hold)
+    try:
+        run(["/usr/bin/systemctl", "start", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+        deadline = time.monotonic() + 75
+        while time.monotonic() < deadline:
+            state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+            if state.get("ActiveState") == "failed":
+                raise UpdateError("Public EchoLink authority failed; administrator review required")
+            feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
+                        "/run/asr-echolink-identity/sessions.json"], timeout=10)
+            if (state.get("ActiveState") == "active" and state.get("SubState") == "running"
+                    and state.get("UnitFileState") == "enabled" and state.get("NRestarts") == "0"
+                    and state.get("Result") == "success" and feed.returncode == 0
+                    and fresh_echolink_feed(feed.stdout, now=time.time(), not_before=boundary)):
+                verify_public_authority_files(authority)
+                require_public_consumer_state(markers, revoked=False)
+                return
+            time.sleep(1)
+        raise UpdateError("Public EchoLink authority did not publish a fresh feed")
+    except Exception:
+        # Fail closed on a failed start or feed check. Do not re-create a
+        # disarmed producer flag, and do not allow another reboot activation.
+        claim_public_authority_hold(hold)
+        run(["/usr/bin/systemctl", "stop", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+        raise
 
 
 def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
@@ -897,6 +991,9 @@ def requires_recovery(data: dict) -> bool:
 
 
 def active_jobs() -> bool:
+    # Orphaned public holds must block new work even without an active status.
+    if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
+        return True
     if not STATE.exists():
         return False
     return any(requires_recovery(read_status(path.stem))
@@ -1564,7 +1661,8 @@ def transaction_path(job: str) -> Path:
 
 
 def write_transaction(job: str, meta: dict, previous_version: str, phase: str,
-                      echo_link_authority: dict[str, Any] | None = None) -> None:
+                      echo_link_authority: dict[str, Any] | None = None, *,
+                      public_authority: dict[str, Any] | None = None) -> None:
     if (phase not in {"prepared", "backup_ready"} or VERSION_RE.fullmatch(previous_version) is None
             or re.fullmatch(r"sha256:[a-f0-9]{64}", meta["imageId"]) is None):
         raise UpdateError("Invalid update transaction")
@@ -1574,6 +1672,18 @@ def write_transaction(job: str, meta: dict, previous_version: str, phase: str,
               "previousVersion": previous_version}
     if echo_link_authority is not None:
         record["echoLinkAuthority"] = echo_link_authority
+    if public_authority is not None:
+        if echo_link_authority is not None or meta.get("webContainer") != "allscan-reimagined-layered-allscan-1":
+            raise UpdateError("Conflicting or wrong-node public authority transaction")
+        validate_public_authority_record(public_authority, job)
+        verify_public_authority_files(public_authority)
+        if phase == "prepared":
+            require_public_consumer_state(public_authority["consumerMarkers"], revoked=False)
+        else:
+            if read_public_authority_hold() != public_authority["hold"]:
+                raise UpdateError("Public authority hold missing at backup commit")
+            require_public_consumer_state(public_authority["consumerMarkers"], revoked=True)
+        record["publicAuthority"] = public_authority
     atomic_host_file(transaction_path(job), json.dumps(record, sort_keys=True).encode(), 0o600)
 
 
@@ -1594,6 +1704,11 @@ def read_transaction(job: str) -> dict:
             # image even after the producer has failed closed. Recheck live
             # marker and service hashes before any authority activation.
             validate_echolink_snapshot_record(record["echoLinkAuthority"])
+        if "publicAuthority" in record:
+            if ("echoLinkAuthority" in record or path.stat().st_mode & 0o077
+                    or record["compose"]["webContainer"] != "allscan-reimagined-layered-allscan-1"):
+                raise UpdateError("Conflicting or wrong-node public authority journal")
+            validate_public_authority_record(record["publicAuthority"], job)
         return record
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise UpdateError("Interrupted update transaction is invalid") from exc
@@ -1777,6 +1892,8 @@ def recover() -> dict[str, Any]:
                 if requires_recovery(data):
                     stale.append(data)
         if not stale:
+            if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
+                raise UpdateError("Unresolved public authority hold requires administrator review")
             return {"ok": True, "status": "nothing_to_recover"}
         if len(stale) != 1:
             raise UpdateError("Multiple unfinished updates require administrator review")
@@ -1809,8 +1926,14 @@ def recover() -> dict[str, Any]:
 def recover_transaction(job: str, record: dict) -> dict[str, Any]:
     meta, version = record["compose"], record["previousVersion"]
     echo_snapshot = record.get("echoLinkAuthority")
+    public_authority = record.get("publicAuthority")
     status(job, "restoring")
     try:
+        if public_authority is not None:
+            if echo_snapshot is not None or meta.get("webContainer") != "allscan-reimagined-layered-allscan-1":
+                raise UpdateError("Conflicting public authority recovery")
+            validate_public_authority_record(public_authority, job)
+            quiesce_public_authority(public_authority)
         can_restore_authority = (echo_snapshot is None
                                  or quiesce_echolink_before_rollback(echo_snapshot))
         if record["phase"] == "prepared":
@@ -1835,7 +1958,9 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
             require_persistent_echolink_consumer(
                 inspect(meta["webContainer"]), meta, echo_snapshot.get("consumerMarkers"))
             restore_echolink_authority(echo_snapshot, meta["webContainer"])
-    except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.TimeoutExpired):
+        if restored and public_authority is not None:
+            restore_public_authority(public_authority, meta, version)
+    except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.SubprocessError):
         restored = False
     # Leave failed recovery retryable and block new updates until resolved.
     if not restored:

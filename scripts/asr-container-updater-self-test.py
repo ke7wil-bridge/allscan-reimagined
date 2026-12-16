@@ -359,15 +359,20 @@ def main() -> int:
             marker.write_bytes(b"1\n"); marker.chmod(0o644)
         m17_inode = m17.stat().st_ino
         pair = {p.name: hashlib.sha256(b"1\n").hexdigest() for p in (echo,m17)}
+        authority = {"hold":record,"consumerMarkers":pair,
+                     "files":{**{n:"b"*64 for n in up.ECHOLINK_DOCKER_FILES},
+                              up.ECHOLINK_DOCKER_UNIT:up.PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA},
+                     "hostMarkers":{p.name:hashlib.sha256(b"1\n").hexdigest() for p in up.ECHOLINK_HOST_MARKERS}}
         journal = up.transaction_path(record["jobId"])
         up.atomic_host_file(journal, json.dumps({"schema":1,"jobId":record["jobId"],
-            "phase":"prepared","publicAuthority":{"hold":record,"consumerMarkers":pair}}).encode(),0o600)
+            "phase":"prepared","publicAuthority":authority}).encode(),0o600)
         def fixture_snapshot(*, allow_revoked=False):
             return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in consumer.iterdir()}
         stopped = {"ActiveState":"inactive","MainPID":"0","Result":"success"}
         with mock.patch.object(up,"ECHOLINK_CONSUMER_SOURCE",consumer), mock.patch.object(
                 up,"consumer_marker_snapshot",side_effect=fixture_snapshot), mock.patch.object(
                 up,"require_public_boot_interlock"), mock.patch.object(
+                up,"verify_public_authority_files"), mock.patch.object(
                 up,"read_public_authority_hold",return_value=record) as read_hold, mock.patch.object(
                 up,"systemd_properties",return_value=stopped) as systemd:
             assert up.public_consumer_snapshot()==pair
@@ -401,6 +406,50 @@ def main() -> int:
             try: up.restore_public_echolink_consumer(record,pair)
             except up.UpdateError: pass
             else: raise AssertionError("Existing marker overwrite accepted")
+        journal.unlink()
+        # Journal integration: commit only after the corresponding hold and
+        # consumer state, then recover under ordered quiescence/health/restore.
+        web = "allscan-reimagined-layered-allscan-1"
+        meta = {"webContainer":web,"imageId":"sha256:"+"c"*64}
+        previous = "1.0.0-beta.8.8.3"
+        job = record["jobId"]
+        with mock.patch.object(up,"profile",return_value=SimpleNamespace(web_container=web)), mock.patch.object(
+                up,"verify_public_authority_files"), mock.patch.object(up,"require_public_consumer_state") as state_check, mock.patch.object(
+                up,"read_public_authority_hold",return_value=None) as hold_read:
+            up.write_transaction(job,meta,previous,"prepared",public_authority=authority)
+            assert up.read_transaction(job)["publicAuthority"]==authority
+            state_check.assert_called_with(pair,revoked=False)
+            try:up.write_transaction(job,meta,previous,"backup_ready",public_authority=authority)
+            except up.UpdateError:pass
+            else:raise AssertionError("Backup commit accepted without hold")
+            hold_read.return_value=record
+            up.write_transaction(job,meta,previous,"backup_ready",public_authority=authority)
+            state_check.assert_called_with(pair,revoked=True)
+            up.write_transaction(job,meta,previous,"prepared",public_authority=authority)
+            prepared=up.read_transaction(job)
+        order=[]
+        with mock.patch.object(up,"quiesce_public_authority",side_effect=lambda a:order.append("quiesce")), mock.patch.object(
+                up,"inspect",return_value={"Image":meta["imageId"]}), mock.patch.object(
+                up,"run",side_effect=lambda *a,**k:(order.append("container-start"),completed())[1]), mock.patch.object(
+                up,"healthy",side_effect=lambda *a:(order.append("health"),True)[1]), mock.patch.object(
+                up,"restore_public_authority",side_effect=lambda *a:order.append("authority-restore")):
+            assert up.recover_transaction(job,prepared)["status"]=="restored"
+            assert order==["quiesce","container-start","health","authority-restore"]
+        with mock.patch.object(up,"quiesce_public_authority",side_effect=up.UpdateError("producer veto")), mock.patch.object(
+                up,"run") as run_cmd, mock.patch.object(up,"restore_public_authority") as restore:
+            try:up.recover_transaction(job,prepared)
+            except up.UpdateError:pass
+            else:raise AssertionError("Failed quiescence accepted")
+            run_cmd.assert_not_called();restore.assert_not_called()
+            assert up.read_status(job)["manualInterventionRequired"] is True
+        with mock.patch.object(up,"PUBLIC_AUTHORITY_HOLD",hold):
+            up.status(job,"failed",manualInterventionRequired=False)
+            up.atomic_host_file(hold,json.dumps(record).encode(),0o600)
+            assert up.active_jobs()
+            try:up.recover()
+            except up.UpdateError:pass
+            else:raise AssertionError("Orphaned hold ignored")
+            hold.unlink()
         journal.unlink()
 
         stamp = 100
