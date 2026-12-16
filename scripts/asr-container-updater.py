@@ -2361,6 +2361,46 @@ def maintenance_module(filename: str):
     return module
 
 
+WRITER_ENROLLMENT = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+
+
+def coordinator_enrolled():
+    # The optional host marker is the only switch. No client input, new
+    # remote command or environment flag can select the coordinated path.
+    if not os.path.lexists(WRITER_ENROLLMENT):
+        return False
+    try:
+        writer = maintenance_module("asr-maintenance-writer.py")
+        return writer.enrolled()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise UpdateError("Host maintenance enrollment is unavailable or invalid") from exc
+
+
+def require_coordinator_ready():
+    core = maintenance_module("asr-maintenance-coordinator.py")
+    if core.Coordinator().status().get("state") != "ready":
+        raise UpdateError("Host maintenance is busy or requires review; no update was queued")
+
+
+def dispatch_update_worker(job):
+    if not coordinator_enrolled():
+        return run_job(job)
+    try:
+        return coordinated_worker(["run-coordinated-job", job])
+    except UpdateError:
+        # A queue can race admission. Record a known unstarted job as failed
+        # only under the existing updater lock; never erase a transaction or
+        # an authority hold or claim that an interrupted update was restored.
+        with guard(wait_seconds=5):
+            record = read_status(job)
+            if (record["state"] == "queued" and not os.path.lexists(transaction_path(job))
+                    and not os.path.lexists(PUBLIC_AUTHORITY_HOLD)):
+                status(job, "failed", message="Update was not admitted; retry from the browser.",
+                       failureReason="Host maintenance did not admit this queued job.",
+                       restoration="not_needed", manualInterventionRequired=False)
+        raise
+
+
 def maintenance_projection():
     """Read-only journal snapshot for the existing release check, not admission."""
     result = {"schema": 1, "node": "641890", "state": "unavailable",
@@ -2438,13 +2478,21 @@ def main(argv: list[str]) -> int:
             if isinstance(result, int):
                 return result
         elif len(argv) == 2 and argv[0] == "bootstrap-private-host":
+            if coordinator_enrolled():
+                raise UpdateError("Private host bootstrap is not enrolled")
             result = bootstrap_private_host(Path(argv[1]).resolve())
         elif len(argv) == 7 and argv[0] == "queue-private":
+            if coordinator_enrolled():
+                raise UpdateError("Private candidate installation is not enrolled")
             result = queue_private_candidate(Path(argv[1]).resolve(), argv[2], argv[3],
                                              argv[4], argv[5], argv[6])
         elif len(argv) == 2 and argv[0] == "bootstrap-host":
+            if coordinator_enrolled():
+                raise UpdateError("Direct host bootstrap is not enrolled")
             result = bootstrap_host(Path(argv[1]).resolve())
         elif argv == ["approve-compose"]:
+            if coordinator_enrolled():
+                raise UpdateError("Direct compose approval is not enrolled")
             result = approve_compose()
         elif argv == ["check"]:
             selected = profile()
@@ -2469,12 +2517,25 @@ def main(argv: list[str]) -> int:
             verifier = native_updater()
             try:
                 expected = verifier.read_offer_input(sys.stdin.buffer)
+                if coordinator_enrolled():
+                    if expected is None:
+                        raise UpdateError("An exact authorized release offer is required")
+                    verifier.validate_offer(expected)
+                    require_coordinator_ready()
                 result = queue(expected)
             except verifier.UpdateError as exc:
                 raise UpdateError(str(exc)) from exc
         elif argv == ["recover"]:
+            pending_install = False
+            if coordinator_enrolled():
+                core = maintenance_module("asr-maintenance-coordinator.py")
+                snapshot = core.Coordinator().status()
+                pending_install = (snapshot.get("state") == "recovery_required"
+                                   and snapshot.get("operation") == "install")
+                if snapshot.get("state") != "ready" and not pending_install:
+                    raise UpdateError("Host maintenance is busy or requires separate review")
             with guard():
-                if active_jobs():
+                if active_jobs() or pending_install:
                     run(["/usr/bin/systemctl", "start", "--no-block",
                          RECOVERY_UNIT], check=True)
                     result = {"ok": True, "status": "recovery_queued"}
@@ -2483,13 +2544,13 @@ def main(argv: list[str]) -> int:
         elif argv == ["recover-interrupted"]:
             if os.geteuid() != 0:
                 raise UpdateError("Host recovery requires an administrator")
-            result = recover()
+            result = coordinated_worker(["recover-coordinated"]) if coordinator_enrolled() else recover()
         elif len(argv) == 2 and argv[0] == "status":
             result = read_status(argv[1])
         elif len(argv) == 2 and argv[0] == "diagnostic":
             result = diagnostic(argv[1])
         elif len(argv) == 2 and argv[0] == "run-job":
-            return run_job(argv[1])
+            return dispatch_update_worker(argv[1])
         else:
             raise UpdateError("Invalid updater operation")
         print(json.dumps(result, separators=(",", ":")))

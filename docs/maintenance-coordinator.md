@@ -368,3 +368,26 @@ writers, native rollback, asynchronous connector work, host package
 maintenance, and the exact installed updater worker cutover still require
 coverage and qualification. Do not provision the writer enrollment marker
 until these paths, release packaging, and rollback are qualified.
+
+### Existing updater worker dispatch candidate
+
+The fixed existing systemd run-job and recover-interrupted commands now
+select the coordinated worker only after explicit root-owned writer
+enrollment. Queue admission requires an exact authorized release offer and
+a ready coordinator. The worker independently acquires durable admission;
+a race that leaves a queued job with no transaction or authority hold can
+record a verified no-start failure under the legacy updater lock. Changed
+job state, transaction evidence and authority holds are preserved. Direct
+bootstrap, private candidate, and compose approval CLI paths are denied
+while enrolled, not redirected into an unqualified transaction. Recovery
+remains scoped to the exact coordinator install receipt. Legacy unenrolled
+behavior is retained.
+
+Source qualification passed the container updater self-test, including
+legacy/coordinated dispatch, no-start admission denial and preservation
+of interrupted state. This is not activation: the broker queue/recover
+veto remains in place pending complete writer enrollment, release inventory
+and migration qualification. The pre-admission abandoned queue on a
+host crash and verified terminal failure recovery still need explicit
+installed recovery qualification. No owner confirmation or release
+signature check is removed; no live worker or service was changed.

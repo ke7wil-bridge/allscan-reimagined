@@ -160,3 +160,10 @@ requests and leaves frequent telemetry reads untouched. The enrollment
 marker is not installed and must not be created: asynchronous updater/M17
 routes, direct helpers, periodic writers, and host maintenance still require
 integration. No production writer behavior has changed.
+
+The candidate updater dispatch now uses the existing fixed worker and
+recovery commands under the explicit writer enrollment marker. Its public
+queue checks readiness and the pinned release offer, and the actual worker
+rechecks admission. The broker still denies queue/recover under enrollment
+until the complete migration is qualified. No installed updater was
+replaced. Do not activate the enrollment marker.

@@ -1280,6 +1280,55 @@ def main() -> int:
             assert up.coordinated_worker(["run-coordinated-job", coordinated_job]) == 0
             worker.assert_called_once_with(coordinated_job)
         assert coordinator.receipt(adapters.request_id("install", coordinated_job))["state"] == "succeeded"
+        # The existing fixed systemd run-job route selects the coordinator
+        # only after explicit host enrollment. No new browser capability.
+        with mock.patch.object(up, "coordinator_enrolled", return_value=False), mock.patch.object(
+                up, "run_job", return_value=0) as legacy, mock.patch.object(
+                up, "coordinated_worker") as coordinated:
+            assert up.dispatch_update_worker(coordinated_job) == 0
+            legacy.assert_called_once_with(coordinated_job)
+            coordinated.assert_not_called()
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "run_job") as legacy, mock.patch.object(
+                up, "coordinated_worker", return_value=0) as coordinated:
+            assert up.dispatch_update_worker(coordinated_job) == 0
+            coordinated.assert_called_once_with(["run-coordinated-job", coordinated_job])
+            legacy.assert_not_called()
+        race_job = "20261216-031100-abcdef12"
+        up.status(race_job, "queued")
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "coordinated_worker", side_effect=up.UpdateError("busy")):
+            try:
+                up.dispatch_update_worker(race_job)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Denied admission accepted")
+        assert up.read_status(race_job)["state"] == "failed"
+        assert up.read_status(race_job)["restoration"] == "not_needed"
+        # A transaction, hold, or changed status must never be rewritten as
+        # a harmless denial. Existing recovery evidence remains intact.
+        up.status(race_job, "installing")
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "coordinated_worker", side_effect=up.UpdateError("interrupted")):
+            try:
+                up.dispatch_update_worker(race_job)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Interrupted update accepted")
+        assert up.read_status(race_job)["state"] == "installing"
+        up.status(race_job, "failed", manualInterventionRequired=False)
+        for state in ("busy", "blocked", "recovery_required", "unavailable"):
+            with mock.patch.object(up, "maintenance_module", return_value=SimpleNamespace(
+                    Coordinator=lambda: SimpleNamespace(status=lambda: {"state":state}))):
+                try:
+                    up.require_coordinator_ready()
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Non-ready queue accepted")
+
         for command in ("run-coordinated-job", "recover-coordinated", "reboot-snapshot", "reboot-snapshot-public", "recover-coordinated-reboot"):
             try:
                 broker.read_request(io.BytesIO(json.dumps({"schema":1,"update":command}).encode()))
