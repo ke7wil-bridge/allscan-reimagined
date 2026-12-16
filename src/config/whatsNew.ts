@@ -6,7 +6,7 @@ import { parseReleaseCategories, parseReleaseUpgradeNotes } from '../lib/release
 export const ASR_WHATS_NEW = {
   version: '1.0.0-beta.8.9.3',
   label: 'Beta 8.9.3',
-  summary: 'Everything fixed and improved in this release:',
+  summary: 'Complete changes from Beta 8.9 through Beta 8.9.3. Each entry identifies the version that introduced it:',
   categories: parseReleaseCategories(releaseNotes),
   upgradeNotes: parseReleaseUpgradeNotes(releaseNotes),
 }
