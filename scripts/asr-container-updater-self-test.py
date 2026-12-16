@@ -177,6 +177,7 @@ def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> No
         patch("profile",return_value=SimpleNamespace(web_container=web));patch("run",side_effect=run_cmd)
         patch("release_inventory",return_value={});patch("host_payload",return_value={})
         candidate=patch("public_authority_candidate",return_value=authority)
+        idle=patch("require_public_radio_idle")
         patch("legacy_history_plan");patch("migrate_stopped_legacy_history")
         patch("verify_public_authority_files");patch("require_public_consumer_state");patch("read_public_authority_hold",return_value=authority["hold"])
         patch("quiesce_public_authority",side_effect=quiesce);patch("create_backup",side_effect=backup);patch("backup_host_helpers")
@@ -187,7 +188,7 @@ def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> No
         if fail_at=="offer":
             candidate.assert_not_called();assert order==[];assert not up.transaction_path(job).exists()
         else:
-            old_gate.assert_not_called();candidate.assert_called_once()
+            old_gate.assert_not_called();candidate.assert_called_once();assert idle.call_count==2
             assert order[:3]==["quiesce","container-stop","backup"]
             if fail_at=="backup":assert order==["quiesce","container-stop","backup","recovery"]
             elif fail_at=="restore":assert order==["quiesce","container-stop","backup","install","authority-restore","recovery"]
@@ -243,6 +244,23 @@ def exercise_public_candidate(up, root: Path) -> None:
         assert check()["hold"]["sha256"]==offer["sha256"]
 
 
+def exercise_public_activity(up):
+    selected=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1",asterisk_container="allstarlink3")
+    names=("RPT_TXKEYED","RPT_ETXKEYED","RPT_RXKEYED","RPT_AUTOPATCHUP")
+    quiet="\n".join(n+"=0" for n in names)+"\n"
+    with mock.patch.object(up,"backend"),mock.patch.object(up,"run",return_value=completed(stdout=quiet)) as command:
+        up.require_public_radio_idle(selected)
+        command.assert_called_once_with(["/usr/bin/docker","exec","allstarlink3","asterisk","-rx","rpt xnode 641890"],timeout=10)
+        for bad in (completed(1,quiet),completed(stdout=quiet+"RPT_RXKEYED=0\n"),completed(stdout=quiet.replace("RPT_TXKEYED=0","RPT_TXKEYED=1")),completed(stdout="RPT_TXKEYED=0")):
+            command.return_value=bad
+            try:up.require_public_radio_idle(selected)
+            except up.UpdateError:pass
+            else:raise AssertionError("Unverified or busy radio activity accepted")
+        try:up.require_public_radio_idle(SimpleNamespace(web_container=selected.web_container,asterisk_container="other"))
+        except up.UpdateError:pass
+        else:raise AssertionError("Wrong Asterisk peer accepted")
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -257,6 +275,7 @@ def main() -> int:
         for failure in (None,"backup","restore","offer"):
             exercise_public_forward(up,root,fail_at=failure)
         exercise_public_candidate(up,root)
+        exercise_public_activity(up)
 
         class FakeUpdateError(RuntimeError):
             pass

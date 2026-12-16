@@ -679,6 +679,19 @@ def restore_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, st
     require_public_consumer_state(markers, revoked=False)
 
 
+def require_public_radio_idle(selected) -> None:
+    """Fresh activity check on the approved Asterisk peer; never infer idle."""
+    if selected.web_container != "allscan-reimagined-layered-allscan-1" or selected.asterisk_container != "allstarlink3":
+        raise UpdateError("Public authority activity scope is not the reviewed Virtual node")
+    backend().validate_active_profile(selected)
+    result = run(["/usr/bin/docker", "exec", selected.asterisk_container,
+                  "asterisk", "-rx", "rpt xnode 641890"], timeout=10)
+    names = ("RPT_TXKEYED", "RPT_ETXKEYED", "RPT_RXKEYED", "RPT_AUTOPATCHUP")
+    if (result.returncode or len(result.stdout) > 65536
+            or any(re.findall(r"(?m)^" + name + r"=([01])$", result.stdout) != ["0"] for name in names)):
+        raise UpdateError("Virtual radio activity is present or cannot be verified; retry when idle")
+
+
 def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict,
                                pinned_offer: dict, host_files: dict[str, bytes]) -> dict:
     """Validate the exact downloaded target before preparing any public change.
@@ -1847,6 +1860,7 @@ def run_job(job: str) -> int:
                 # backup, systemd and host migration qualification. The
                 # transaction branch is exercised with isolated fixtures.
                 public_authority = public_authority_candidate(staged, job, release, meta, expected, host_files)
+                require_public_radio_idle(profile())
             elif echo_snapshot is None:
                 require_echolink_service_removed(web_container)
             history_plan = legacy_history_plan(profile(), mounts)
@@ -1863,6 +1877,8 @@ def run_job(job: str) -> int:
                 status(job, "authority-stopping")
                 echo_stopped = True
                 stop_echolink_authority(echo_snapshot)
+            if public_authority is not None:
+                require_public_radio_idle(profile())
             status(job, "backup")
             stop_attempted = True
             if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
