@@ -26,10 +26,10 @@ check(
   'Talker cards are not capped and re-evaluated at the 24-hour boundary.',
 )
 check(
-  stockManifest.version === 'v1.10'
-    && stockManifest.commit === 'd9bf91214e34de0ded7a7ea9b982098926787a68'
-    && stockManifest.sha256 === '91e6e1a3f0bec5c27a37a99142c3df3abc44430129081cff2b05fc90fd45d3d6',
-  'Pinned stock AllScan v1.10 provenance changed.',
+  stockManifest.version === 'v1.11'
+    && stockManifest.commit === '736dc6deec4d26e446f48da58f15a08368dbfe52'
+    && stockManifest.sha256 === 'c5c830e14b1e3dfde9c5ee2d912fa460b8679db819902214682a57ea438916bb',
+  'Pinned stock AllScan v1.11 provenance changed.',
 )
 check(
   app.includes('className="allscan-action-button allscan-custom-commands-button"'),
@@ -54,7 +54,7 @@ check(
     && api.includes("'phpSecurityWarning' => $phpSecurityWarning"),
   'ASR API does not fail closed with JSON or report critical node storage pressure.',
 )
-for (const version of ['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10']) {
+for (const version of ['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10', 'v1.11']) {
   const database = read(`compat/allscan-${version}/include/dbUtils.php`)
   check(
     database.includes("defined('ASR_JSON_API')")
@@ -64,7 +64,7 @@ for (const version of ['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1
 }
 check(
   read('compat/allscan-v1.07/include/common.php').includes('$AllScanVersion = "v1.07";')
-    && build.includes('COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10"'),
+    && build.includes('COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10 v1.11"'),
   'AllScan v1.07 compatibility is not included in the release manifest.',
 )
 check(

@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": "v1.10",
-  "commit": "d9bf91214e34de0ded7a7ea9b982098926787a68",
-  "url": "https://codeload.github.com/davidgsd/AllScan/tar.gz/d9bf91214e34de0ded7a7ea9b982098926787a68",
-  "sha256": "91e6e1a3f0bec5c27a37a99142c3df3abc44430129081cff2b05fc90fd45d3d6"
+  "version": "v1.11",
+  "commit": "736dc6deec4d26e446f48da58f15a08368dbfe52",
+  "url": "https://codeload.github.com/davidgsd/AllScan/tar.gz/736dc6deec4d26e446f48da58f15a08368dbfe52",
+  "sha256": "c5c830e14b1e3dfde9c5ee2d912fa460b8679db819902214682a57ea438916bb"
 }

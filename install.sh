@@ -252,7 +252,7 @@ reconcile_scheduler_crontab() {
 
 stock_has_native_scheduler() {
   case "$1" in
-    v1.06|v1.07|v1.08|v1.09|v1.10) return 0 ;;
+    v1.06|v1.07|v1.08|v1.09|v1.10|v1.11) return 0 ;;
     *) return 1 ;;
   esac
 }
