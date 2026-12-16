@@ -1601,6 +1601,7 @@ def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) 
             archive.add(mount["source"], arcname="data", recursive=True,
                         filter=lambda member: None if member.issym() or member.islnk() else member)
         archive_path = backup / f"volume-{index}.tar.gz"
+        archive_path.chmod(0o600)
         with archive_path.open("rb") as handle:
             os.fsync(handle.fileno())
             manifest["volumeHashes"].append(hashlib.file_digest(handle, "sha256").hexdigest())
@@ -1608,6 +1609,40 @@ def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) 
                      (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(), 0o600)
     sync_directory(BACKUPS)
     return backup
+
+
+def verify_public_update_backup(backup: Path, job: str, meta: dict,
+                                mounts: list[dict[str, str]]) -> None:
+    """Read-only proof of the exact four-volume and host-helper backup."""
+    info = backup.lstat()
+    if (backup != BACKUPS / job or not JOB_RE.fullmatch(job)
+            or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077):
+        raise UpdateError("Unsafe public update backup directory")
+    path = backup / "manifest.json"
+    if not host_existing(path):
+        raise UpdateError("Public update backup manifest missing")
+    record = json.loads(path.read_text())
+    rows, hashes = record.get("mounts"), record.get("volumeHashes")
+    if (record.get("schema") != 1 or record.get("jobId") != job
+            or record.get("compose") != meta or not isinstance(rows, list)
+            or not isinstance(hashes, list) or len(rows) != len(hashes)
+            or any(not isinstance(r, dict) or not isinstance(r.get("source"), str)
+                   or not isinstance(r.get("destination"), str) for r in rows)
+            or len(rows) != len(PERSISTENT_DESTINATIONS)
+            or {r.get("destination") for r in rows} != PERSISTENT_DESTINATIONS
+            or [{k:r[k] for k in ("destination", "source")} for r in rows] != mounts
+            or len({r["source"] for r in rows}) != len(rows)):
+        raise UpdateError("Public update backup inventory mismatch")
+    if read_host_backup(backup) is None:
+        raise UpdateError("Public update host-helper backup missing")
+    for index, expected in enumerate(hashes):
+        archive = backup / f"volume-{index}.tar.gz"
+        if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected) or not host_existing(archive):
+            raise UpdateError("Public update volume backup missing or invalid")
+        with archive.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != expected:
+                raise UpdateError("Public update volume backup checksum mismatch")
 
 
 def stop_for_restore(web_container: str) -> bool:
@@ -1905,6 +1940,8 @@ def run_job(job: str) -> int:
             migrate_stopped_legacy_history(history_plan)
             candidate_backup = create_backup(job, meta, mounts)
             backup_host_helpers(candidate_backup, inventory)
+            if public_authority is not None:
+                verify_public_update_backup(candidate_backup, job, meta, mounts)
             write_transaction(job, meta, previous_version, "backup_ready", echo_snapshot,
                               public_authority=public_authority)
             backup = candidate_backup

@@ -181,6 +181,7 @@ def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> No
         patch("legacy_history_plan");patch("migrate_stopped_legacy_history")
         patch("verify_public_authority_files");patch("require_public_consumer_state");patch("read_public_authority_hold",return_value=authority["hold"])
         patch("quiesce_public_authority",side_effect=quiesce);patch("create_backup",side_effect=backup);patch("backup_host_helpers")
+        patch("verify_public_update_backup")
         patch("install_host_helpers",side_effect=install);patch("docker_compose",return_value=completed());patch("healthy",return_value=True)
         patch("restore_public_authority",side_effect=restore);patch("recover_transaction",side_effect=recover)
         old_gate=patch("require_echolink_service_removed")
@@ -978,6 +979,31 @@ def main() -> int:
         assert restart_failed["restoration"] == "failed"
         assert restart_failed["manualInterventionRequired"] is True
         backup = up.create_backup("20261124-120002-aabbccdd", meta, mounts)
+        # Public completion must independently verify the durable backup.
+        with mock.patch.object(up, "read_host_backup", return_value=({}, {}, {})):
+            up.verify_public_update_backup(backup, backup.name, meta, mounts)
+            archive = backup / "volume-0.tar.gz"
+            original = archive.read_bytes()
+            archive.write_bytes(original + b"corrupted")
+            try:
+                up.verify_public_update_backup(backup, backup.name, meta, mounts)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Corrupt volume backup was accepted")
+            archive.write_bytes(original)
+            try:
+                up.verify_public_update_backup(backup, backup.name, meta, mounts[:-1])
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Incomplete expected volume inventory was accepted")
+        try:
+            up.verify_public_update_backup(backup, backup.name, meta, mounts)
+        except up.UpdateError:
+            pass
+        else:
+            raise AssertionError("Missing host backup was accepted")
         for mount in mounts:
             source = Path(mount["source"])
             (source / "sentinel.txt").write_text("damaged\n")
