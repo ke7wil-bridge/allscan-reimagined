@@ -207,9 +207,37 @@ are qualified.
 
 A second inert root-owned qualification stage is prepared at the fixed new
 destination /opt/asr-maintenance-568-qualification-v2. It preserves the
-original stage and contains 44 reviewed candidate files. Local M17
+original stage and contains 54 reviewed candidate files. Local M17
 reconciliation is reference-scoped and Virtual-only; synchronous non-M17
 Net Bridge mode changes own their admission in the fixed helper. The
 remaining direct and nested writer paths and actual installed qualification
 must be completed before enabling either enrollment marker. Do not activate
 the candidate systemd units or run an actual update during staging.
+
+## Integrated root-owned rehearsal result — 2026-12-16
+
+Owner ran the v2 staging script from source commit
+`21acc72a66077f4f18d8b701367d4c41929ad5f1`. All 79 source tests passed
+(14 core, 31 adapters, 6 interactive, 8 writers, 8 APT, 4 M17 proof,
+8 M17 adapter). The isolated crash fixture, system-manager invocation and
+cgroup fixture, and unprivileged interactive PTY fixture all passed.
+The root-owned v2 tree exists; the output explicitly confirmed production
+units and schedules unchanged. This is fixture evidence, not production
+cutover, actual backup, reboot, or audio qualification.
+
+### Remaining cutover review
+
+- Direct standard-link, managed DMR, YSF, P25 and NXDN control entry points
+  must share exclusion with broker and nested setup/Net Bridge calls; the
+  broker wrapper alone does not establish complete direct-writer coverage.
+- Updater queue/recovery and asynchronous M17 browser mutations are still
+  intentionally rejected under enrollment. Qualify complete call paths
+  before allowing these routes; never use a queued response as completion.
+- Verify companion control-center entry guards and migration of all existing
+  timers, backup notification delivery, and manual recovery routes together.
+- Integrate the independently reviewed Beacon #511 schedule and #555
+  authority changes; measure Pi 3B suitability, complete installed
+  qualification and rollback, then verify signed three-node ASRPlus admission.
+
+Do not create enrollment markers, replace production services or start an
+actual update on the strength of the v2 fixture result alone.
