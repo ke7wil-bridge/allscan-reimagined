@@ -126,6 +126,123 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None,
     return up.read_status(job)
 
 
+def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> None:
+    import hashlib
+    from contextlib import ExitStack
+    job = "20261215-220000-" + {None:"11111111","backup":"22222222","restore":"33333333","offer":"44444444"}[fail_at]
+    web = "allscan-reimagined-layered-allscan-1"
+    payload = b"fixture archive"
+    offer = {"version":"1.0.0-beta.8.9.3","sha256":hashlib.sha256(payload).hexdigest()}
+    expected = dict(offer,sha256="c"*64) if fail_at=="offer" else offer
+    up.status(job,"queued",offer=expected)
+    staged = root / "public-stage"
+    (staged/"container").mkdir(parents=True,exist_ok=True)
+    (staged/"container/Dockerfile.layered").write_text("FROM scratch\n")
+    release = dict(offer,url="https://example.invalid/release")
+    verifier = load("native_public_forward_test", "asr-updater.py")
+    meta = {"webContainer":web,"imageId":"sha256:"+"a"*64,"service":"asr"}
+    markers = {n:hashlib.sha256(b"1\n").hexdigest() for n in up.PRIVATE_CONSUMER_MARKERS}
+    authority = {"hold":{"schema":1,"node":"641890","jobId":job,**offer},"consumerMarkers":markers,
+        "files":{**{n:"b"*64 for n in up.ECHOLINK_DOCKER_FILES},up.ECHOLINK_DOCKER_UNIT:up.PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA},
+        "hostMarkers":{p.name:hashlib.sha256(b"1\n").hexdigest() for p in up.ECHOLINK_HOST_MARKERS}}
+    checks = {"installedVersion":"1.0.0-beta.8.8.3","release":release,"compose":meta,"mounts":[],"publicAuthorityQualified":True}
+    order=[]
+    def quiesce(a):
+        assert up.read_transaction(job)["phase"]=="prepared"
+        assert a==authority
+        order.append("quiesce")
+    def backup(*args):
+        order.append("backup")
+        if fail_at=="backup":raise up.UpdateError("fixture backup failed")
+        return root / "fixture-backup"
+    def install(*args):
+        assert up.read_transaction(job)["phase"]=="backup_ready"
+        order.append("install")
+    def restore(a,m,v):
+        assert (a,m,v)==(authority,meta,offer["version"])
+        order.append("authority-restore")
+        if fail_at=="restore":raise up.UpdateError("fixture feed failed")
+    def recover(j,r):
+        assert j==job and r["publicAuthority"]==authority
+        assert r["phase"]==("prepared" if fail_at=="backup" else "backup_ready")
+        order.append("recovery")
+        up.status(j,"failed",restoration="succeeded",manualInterventionRequired=False)
+    def run_cmd(args,**kwargs):
+        if args[:2]==["/usr/bin/docker","stop"]:order.append("container-stop")
+        return completed()
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        patch("preflight",return_value=checks);patch("native_updater",return_value=verifier)
+        stack.enter_context(mock.patch.object(verifier,"fetch",return_value=payload));stack.enter_context(mock.patch.object(verifier,"stage_release",return_value=staged))
+        patch("profile",return_value=SimpleNamespace(web_container=web));patch("run",side_effect=run_cmd)
+        patch("release_inventory",return_value={});patch("host_payload",return_value={})
+        candidate=patch("public_authority_candidate",return_value=authority)
+        patch("legacy_history_plan");patch("migrate_stopped_legacy_history")
+        patch("verify_public_authority_files");patch("require_public_consumer_state");patch("read_public_authority_hold",return_value=authority["hold"])
+        patch("quiesce_public_authority",side_effect=quiesce);patch("create_backup",side_effect=backup);patch("backup_host_helpers")
+        patch("install_host_helpers",side_effect=install);patch("docker_compose",return_value=completed());patch("healthy",return_value=True)
+        patch("restore_public_authority",side_effect=restore);patch("recover_transaction",side_effect=recover)
+        old_gate=patch("require_echolink_service_removed")
+        assert up.run_job(job)==(0 if fail_at is None else 1),up.read_status(job)
+        if fail_at=="offer":
+            candidate.assert_not_called();assert order==[];assert not up.transaction_path(job).exists()
+        else:
+            old_gate.assert_not_called();candidate.assert_called_once()
+            assert order[:3]==["quiesce","container-stop","backup"]
+            if fail_at=="backup":assert order==["quiesce","container-stop","backup","recovery"]
+            elif fail_at=="restore":assert order==["quiesce","container-stop","backup","install","authority-restore","recovery"]
+            else:
+                assert order==["quiesce","container-stop","backup","install","authority-restore"]
+                assert up.read_status(job)["echoLinkAuthority"]=="restored"
+            up.transaction_path(job).unlink()
+    up.status(job,"complete" if fail_at is None else "failed",manualInterventionRequired=False)
+
+
+def exercise_public_candidate(up, root: Path) -> None:
+    import hashlib
+    from contextlib import ExitStack
+    staged = root / "candidate-stage"
+    installed = root / "candidate-installed"
+    producer = installed / "producer"
+    producer.mkdir(parents=True)
+    scripts = staged / "payload/scripts"
+    scripts.mkdir(parents=True)
+    unit_src = staged / "payload/ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT
+    unit_src.parent.mkdir(parents=True)
+    unit = installed / up.ECHOLINK_DOCKER_UNIT
+    unit_bytes = (ROOT / "ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT).read_bytes()
+    unit_src.write_bytes(unit_bytes);unit.write_bytes(unit_bytes)
+    worker = Path(up.__file__).resolve();worker_bytes = worker.read_bytes()
+    (installed/worker.name).write_bytes(worker_bytes)
+    for name in up.ECHOLINK_DOCKER_FILES:
+        data=(ROOT/"scripts"/name).read_bytes()
+        (scripts/name).write_bytes(data);(producer/name).write_bytes(data)
+    for fixture in (installed/worker.name,unit,*producer.iterdir()):fixture.chmod(0o644)
+    offer = {"version":"1.0.0-beta.8.9.3","sha256":"a"*64}
+    meta={"webContainer":"allscan-reimagined-layered-allscan-1"}
+    markers={n:hashlib.sha256(b"1\n").hexdigest() for n in up.PRIVATE_CONSUMER_MARKERS}
+    state={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"}
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        stack.enter_context(mock.patch.object(up,"__file__",str(installed/worker.name)));stack.enter_context(mock.patch.object(up,"HOST_DEST",installed));stack.enter_context(mock.patch.object(up,"ECHOLINK_DOCKER_DEST",producer));stack.enter_context(mock.patch.object(up,"ECHOLINK_DOCKER_UNIT_PATH",unit))
+        patch("public_consumer_snapshot",return_value=markers);patch("trusted_marker",return_value=hashlib.sha256(b"1\n").hexdigest())
+        patch("verify_public_authority_files");hold=patch("read_public_authority_hold",return_value=None)
+        svc=patch("systemd_properties",return_value=state);patch("inspect");patch("require_persistent_echolink_consumer")
+        def check(pinned=offer,files=None):
+            return up.public_authority_candidate(staged,"20261215-220001-aabbccdd",offer,meta,pinned,{worker.name:worker_bytes} if files is None else files)
+        def veto(*args,**kwargs):
+            try:check(*args,**kwargs)
+            except up.UpdateError:return
+            raise AssertionError("Unqualified public candidate accepted")
+        assert check()["consumerMarkers"]==markers
+        veto(None);veto(dict(offer,sha256="b"*64));veto(files={worker.name:b"old worker"})
+        unit.write_bytes(unit_bytes.replace(up.PUBLIC_ECHOLINK_STOP_POLICY,b"",1));veto();unit.write_bytes(unit_bytes)
+        first=producer/up.ECHOLINK_DOCKER_FILES[0];original=first.read_bytes();first.write_bytes(b"modified");veto();first.write_bytes(original)
+        hold.return_value={"foreign":True};veto();hold.return_value=None
+        svc.return_value=dict(state,NRestarts="1");veto();svc.return_value=state
+        assert check()["hold"]["sha256"]==offer["sha256"]
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -137,6 +254,9 @@ def main() -> int:
         up.GATE = root / "gate"
         up.STATE.mkdir(); up.BACKUPS.mkdir(); up.WORK.mkdir()
         (root / "compose.yml").write_text("services: {}\n")
+        for failure in (None,"backup","restore","offer"):
+            exercise_public_forward(up,root,fail_at=failure)
+        exercise_public_candidate(up,root)
 
         class FakeUpdateError(RuntimeError):
             pass

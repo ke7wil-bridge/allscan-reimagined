@@ -679,6 +679,52 @@ def restore_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, st
     require_public_consumer_state(markers, revoked=False)
 
 
+def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict,
+                               pinned_offer: dict, host_files: dict[str, bytes]) -> dict:
+    """Validate the exact downloaded target before preparing any public change.
+
+    Only a separately qualified preflight may request this path. No migration
+    is enabled merely because the package contains these files.
+    """
+    if (meta.get("webContainer") != "allscan-reimagined-layered-allscan-1"
+            or not isinstance(pinned_offer, dict)
+            or set(pinned_offer) != {"version", "sha256"}
+            or pinned_offer != {k: release.get(k) for k in ("version", "sha256")}):
+        raise UpdateError("Public authority migration requires the exact confirmed offer")
+    # A crash during helper replacement or rollback must not hand recovery to
+    # a worker that cannot interpret this journal. Require identical bytes
+    # on both sides until a versioned recovery handoff has been qualified.
+    worker = Path(__file__).resolve()
+    if (not host_existing(worker) or not host_existing(HOST_DEST / worker.name)
+            or worker.read_bytes() != (HOST_DEST / worker.name).read_bytes()
+            or host_files.get(worker.name) != worker.read_bytes()):
+        raise UpdateError("Public authority recovery worker identity differs")
+    payload = staged / "payload"
+    unit = payload / "ops/talker-authority" / ECHOLINK_DOCKER_UNIT
+    if not unit.is_file() or unit.is_symlink() or not host_existing(ECHOLINK_DOCKER_UNIT_PATH):
+        raise UpdateError("Verified public authority unit unavailable")
+    if reviewed_public_echolink_unit(ECHOLINK_DOCKER_UNIT_PATH.read_bytes(), unit.read_bytes()) != "current":
+        raise UpdateError("Reviewed public authority host migration must be completed first")
+    files = {ECHOLINK_DOCKER_UNIT: hashlib.sha256(unit.read_bytes()).hexdigest()}
+    for name in ECHOLINK_DOCKER_FILES:
+        source, installed = payload / "scripts" / name, ECHOLINK_DOCKER_DEST / name
+        if not source.is_file() or source.is_symlink() or not host_existing(installed) or source.read_bytes() != installed.read_bytes():
+            raise UpdateError("Public authority producer differs from verified package")
+        files[name] = hashlib.sha256(installed.read_bytes()).hexdigest()
+    authority = {"hold": {"schema": 1, "node": "641890", "jobId": job, **pinned_offer},
+                 "consumerMarkers": public_consumer_snapshot(), "files": files,
+                 "hostMarkers": {p.name: trusted_marker(p) for p in ECHOLINK_HOST_MARKERS}}
+    verify_public_authority_files(authority)
+    if read_public_authority_hold() is not None:
+        raise UpdateError("Unresolved public authority hold")
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
+            or state.get("Result") != "success" or state.get("NRestarts") != "0"):
+        raise UpdateError("Public authority producer is not healthy")
+    require_persistent_echolink_consumer(inspect(meta["webContainer"]), meta, authority["consumerMarkers"])
+    return authority
+
+
 def quiesce_public_authority(authority: dict[str, Any]) -> None:
     """Recover from either side of a stop or marker transition, under the gate."""
     hold, markers = authority["hold"], authority["consumerMarkers"]
@@ -1727,6 +1773,8 @@ def run_job(job: str) -> int:
         stop_attempted = False
         echo_snapshot: dict[str, Any] | None = None
         echo_stopped = False
+        public_authority = None
+        public_prepared = False
         writers = ExitStack()
         try:
             expected = job_data.get("offer")
@@ -1757,6 +1805,9 @@ def run_job(job: str) -> int:
             mounts = checks.pop("mounts")
             checks.pop("privateCandidate", None)
             echo_snapshot = checks.pop("echoLinkAuthority", None)
+            public_requested = checks.pop("publicAuthorityQualified", False)
+            if public_requested is not False and (public_requested is not True or private_record is not None or echo_snapshot is not None):
+                raise UpdateError("Invalid public authority qualification")
             previous_image = meta["imageId"]
             previous_version = checks["installedVersion"]
             if private_record is None:
@@ -1791,13 +1842,23 @@ def run_job(job: str) -> int:
                 host_files["asr-container-updater.py"] = Path(__file__).read_bytes()
             writers.enter_context(maintenance_writer_guard())
             web_container = profile().web_container
-            if echo_snapshot is None:
+            if public_requested is True:
+                # Preflight admission stays closed pending installed activity,
+                # backup, systemd and host migration qualification. The
+                # transaction branch is exercised with isolated fixtures.
+                public_authority = public_authority_candidate(staged, job, release, meta, expected, host_files)
+            elif echo_snapshot is None:
                 require_echolink_service_removed(web_container)
             history_plan = legacy_history_plan(profile(), mounts)
             if echo_snapshot is not None:
                 require_persistent_echolink_consumer(
                     inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
-            write_transaction(job, meta, previous_version, "prepared", echo_snapshot)
+            write_transaction(job, meta, previous_version, "prepared", echo_snapshot,
+                              public_authority=public_authority)
+            if public_authority is not None:
+                public_prepared = True
+                status(job, "authority-stopping")
+                quiesce_public_authority(public_authority)
             if echo_snapshot is not None:
                 status(job, "authority-stopping")
                 echo_stopped = True
@@ -1809,7 +1870,8 @@ def run_job(job: str) -> int:
             migrate_stopped_legacy_history(history_plan)
             candidate_backup = create_backup(job, meta, mounts)
             backup_host_helpers(candidate_backup, inventory)
-            write_transaction(job, meta, previous_version, "backup_ready", echo_snapshot)
+            write_transaction(job, meta, previous_version, "backup_ready", echo_snapshot,
+                              public_authority=public_authority)
             backup = candidate_backup
             status(job, "installing")
             install_host_helpers(host_files, inventory)
@@ -1826,15 +1888,28 @@ def run_job(job: str) -> int:
                 status(job, "authority-restoring")
                 restore_echolink_authority(echo_snapshot, profile().web_container)
                 echo_stopped = False
+            if public_authority is not None:
+                status(job, "authority-restoring")
+                restore_public_authority(public_authority, meta, release["version"])
             status(job, "complete", currentVersion=release["version"],
                    availableVersion=release["version"], message="Update complete.",
                    backupId=job,
                    **({"privateCandidateSha256": private_record["sha256"],
                        "imageId": private_record["imageId"],
-                       "echoLinkAuthority": "restored"} if private_record is not None else {}))
+                       "echoLinkAuthority": "restored"} if private_record is not None else
+                      {"echoLinkAuthority": "restored"} if public_authority is not None else {}))
             return 0
         except Exception as exc:
             reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The container update failed unexpectedly."
+            if public_prepared or (public_authority is not None and transaction_path(job).exists()):
+                # Use the same durable record for normal failure and reboot.
+                # No parallel legacy rollback under a public producer.
+                try:
+                    recover_transaction(job, read_transaction(job))
+                except Exception:
+                    status(job, "failed", message="Public authority recovery needs administrator attention.",
+                           failureReason=reason, restoration="failed", manualInterventionRequired=True)
+                return 1
             if backup is None:
                 recovered = True
                 if stop_attempted:
