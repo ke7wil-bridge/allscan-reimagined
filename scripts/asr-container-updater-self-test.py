@@ -126,6 +126,186 @@ def exercise_job(up, root: Path, *, health: bool, restored: bool | None,
     return up.read_status(job)
 
 
+def exercise_public_forward(up, root: Path, *, fail_at: str | None = None) -> None:
+    import hashlib
+    from contextlib import ExitStack
+    job = "20261215-220000-" + {None:"11111111","backup":"22222222","restore":"33333333","offer":"44444444"}[fail_at]
+    web = "allscan-reimagined-layered-allscan-1"
+    payload = b"fixture archive"
+    offer = {"version":"1.0.0-beta.8.9.3","sha256":hashlib.sha256(payload).hexdigest()}
+    expected = dict(offer,sha256="c"*64) if fail_at=="offer" else offer
+    up.status(job,"queued",offer=expected)
+    staged = root / "public-stage"
+    (staged/"container").mkdir(parents=True,exist_ok=True)
+    (staged/"container/Dockerfile.layered").write_text("FROM scratch\n")
+    release = dict(offer,url="https://example.invalid/release")
+    verifier = load("native_public_forward_test", "asr-updater.py")
+    meta = {"webContainer":web,"imageId":"sha256:"+"a"*64,"service":"asr"}
+    markers = {n:hashlib.sha256(b"1\n").hexdigest() for n in up.PRIVATE_CONSUMER_MARKERS}
+    authority = {"hold":{"schema":1,"node":"641890","jobId":job,**offer},"consumerMarkers":markers,
+        "files":{**{n:"b"*64 for n in up.ECHOLINK_DOCKER_FILES},up.ECHOLINK_DOCKER_UNIT:up.PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA},
+        "hostMarkers":{p.name:hashlib.sha256(b"1\n").hexdigest() for p in up.ECHOLINK_HOST_MARKERS}}
+    checks = {"installedVersion":"1.0.0-beta.8.8.3","release":release,"compose":meta,"mounts":[],"publicAuthorityQualified":True}
+    order=[]
+    def quiesce(a):
+        assert up.read_transaction(job)["phase"]=="prepared"
+        assert a==authority
+        order.append("quiesce")
+    def backup(*args):
+        order.append("backup")
+        if fail_at=="backup":raise up.UpdateError("fixture backup failed")
+        return root / "fixture-backup"
+    def install(*args):
+        assert up.read_transaction(job)["phase"]=="backup_ready"
+        order.append("install")
+    def restore(a,m,v):
+        assert (a,m,v)==(authority,meta,offer["version"])
+        order.append("authority-restore")
+        if fail_at=="restore":raise up.UpdateError("fixture feed failed")
+    def recover(j,r):
+        assert j==job and r["publicAuthority"]==authority
+        assert r["phase"]==("prepared" if fail_at=="backup" else "backup_ready")
+        order.append("recovery")
+        up.status(j,"failed",restoration="succeeded",manualInterventionRequired=False)
+    def run_cmd(args,**kwargs):
+        if args[:2]==["/usr/bin/docker","stop"]:order.append("container-stop")
+        return completed()
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        patch("preflight",return_value=checks);patch("native_updater",return_value=verifier)
+        stack.enter_context(mock.patch.object(verifier,"fetch",return_value=payload));stack.enter_context(mock.patch.object(verifier,"stage_release",return_value=staged))
+        patch("profile",return_value=SimpleNamespace(web_container=web));patch("run",side_effect=run_cmd)
+        patch("release_inventory",return_value={});patch("host_payload",return_value={})
+        candidate=patch("public_authority_candidate",return_value=authority)
+        patch("image_identity",return_value="sha256:"+"d"*64);patch("inspect",return_value={"Image":"sha256:"+"d"*64})
+        idle=patch("require_public_radio_idle")
+        patch("legacy_history_plan");patch("migrate_stopped_legacy_history")
+        patch("verify_public_authority_files");patch("require_public_consumer_state");patch("read_public_authority_hold",return_value=authority["hold"])
+        patch("quiesce_public_authority",side_effect=quiesce);patch("create_backup",side_effect=backup);patch("backup_host_helpers")
+        patch("verify_public_update_backup")
+        patch("install_host_helpers",side_effect=install);patch("docker_compose",return_value=completed());patch("healthy",return_value=True)
+        patch("restore_public_authority",side_effect=restore);patch("recover_transaction",side_effect=recover)
+        old_gate=patch("require_echolink_service_removed")
+        assert up.run_job(job)==(0 if fail_at is None else 1),up.read_status(job)
+        if fail_at=="offer":
+            candidate.assert_not_called();assert order==[];assert not up.transaction_path(job).exists()
+        else:
+            old_gate.assert_not_called();candidate.assert_called_once();assert idle.call_count==2
+            assert order[:3]==["quiesce","container-stop","backup"]
+            if fail_at=="backup":assert order==["quiesce","container-stop","backup","recovery"]
+            elif fail_at=="restore":assert order==["quiesce","container-stop","backup","install","authority-restore","recovery"]
+            else:
+                assert order==["quiesce","container-stop","backup","install","authority-restore"]
+                assert up.read_status(job)["echoLinkAuthority"]=="restored"
+                assert up.read_status(job)["offer"]==offer
+                assert up.read_status(job)["imageId"]=="sha256:"+"d"*64
+            up.transaction_path(job).unlink()
+    up.status(job,"complete" if fail_at is None else "failed",manualInterventionRequired=False)
+
+
+def exercise_public_completion(up):
+    from contextlib import ExitStack
+    job="20261215-220000-abcdef12";web="allscan-reimagined-layered-allscan-1"
+    version="1.0.0-beta.8.9.3";digest="a"*64;image="sha256:"+"b"*64
+    authority={"hold":{"version":version,"sha256":digest},"consumerMarkers":{}}
+    meta={"webContainer":web};mounts=[]
+    result={"state":"complete","backupId":job,"echoLinkAuthority":"restored","currentVersion":version,
+            "availableVersion":version,"offer":{"version":version,"sha256":digest},"imageId":image}
+    record={"phase":"backup_ready","publicAuthority":authority,"compose":meta}
+    container={"Image":image,"Id":"fixture"}
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        patch("guard",return_value=__import__("contextlib").nullcontext())
+        active=patch("active_jobs",return_value=False)
+        patch("read_status",return_value=result);patch("read_transaction",return_value=record)
+        patch("validate_public_authority_record");patch("profile",return_value=SimpleNamespace(web_container=web,asterisk_container="allstarlink3"))
+        patch("backend");patch("inspect",return_value=container)
+        patch("installed_version",return_value=version);patch("healthy",return_value=True)
+        patch("persistent_mounts",return_value=mounts)
+        backup=patch("verify_public_update_backup");patch("verify_public_authority_files")
+        preserve=patch("verify_public_preservation")
+        patch("require_persistent_echolink_consumer")
+        patch("systemd_properties",return_value={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"})
+        patch("run",return_value=completed());fresh=patch("fresh_echolink_feed",return_value=True)
+        proof=up.public_completion_evidence(job)
+        assert proof["backupVerified"] and proof["storageVerified"] and proof["echoLinkVerified"]
+        assert proof["configurationVerified"] is True
+        preserve.assert_called_once_with(up.BACKUPS/job,mounts)
+        backup.assert_called_once_with(up.BACKUPS/job,job,meta,mounts)
+        def denied():
+            try:up.public_completion_evidence(job)
+            except up.UpdateError:pass
+            else:raise AssertionError("Unverified completion accepted")
+        result["offer"]["sha256"]="c"*64;denied();result["offer"]["sha256"]=digest
+        container["Image"]="sha256:"+"d"*64;denied();container["Image"]=image
+        fresh.return_value=False;denied();fresh.return_value=True
+        backup.side_effect=up.UpdateError("backup corrupt");denied();backup.side_effect=None
+        preserve.side_effect=up.UpdateError("configuration changed");denied();preserve.side_effect=None
+        active.return_value=True;denied()
+
+
+def exercise_public_candidate(up, root: Path) -> None:
+    import hashlib
+    from contextlib import ExitStack
+    staged = root / "candidate-stage"
+    installed = root / "candidate-installed"
+    producer = installed / "producer"
+    producer.mkdir(parents=True)
+    scripts = staged / "payload/scripts"
+    scripts.mkdir(parents=True)
+    unit_src = staged / "payload/ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT
+    unit_src.parent.mkdir(parents=True)
+    unit = installed / up.ECHOLINK_DOCKER_UNIT
+    unit_bytes = (ROOT / "ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT).read_bytes()
+    unit_src.write_bytes(unit_bytes);unit.write_bytes(unit_bytes)
+    worker = Path(up.__file__).resolve();worker_bytes = worker.read_bytes()
+    (installed/worker.name).write_bytes(worker_bytes)
+    for name in up.ECHOLINK_DOCKER_FILES:
+        data=(ROOT/"scripts"/name).read_bytes()
+        (scripts/name).write_bytes(data);(producer/name).write_bytes(data)
+    for fixture in (installed/worker.name,unit,*producer.iterdir()):fixture.chmod(0o644)
+    offer = {"version":"1.0.0-beta.8.9.3","sha256":"a"*64}
+    meta={"webContainer":"allscan-reimagined-layered-allscan-1"}
+    markers={n:hashlib.sha256(b"1\n").hexdigest() for n in up.PRIVATE_CONSUMER_MARKERS}
+    state={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"}
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        stack.enter_context(mock.patch.object(up,"__file__",str(installed/worker.name)));stack.enter_context(mock.patch.object(up,"HOST_DEST",installed));stack.enter_context(mock.patch.object(up,"ECHOLINK_DOCKER_DEST",producer));stack.enter_context(mock.patch.object(up,"ECHOLINK_DOCKER_UNIT_PATH",unit))
+        patch("public_consumer_snapshot",return_value=markers);patch("trusted_marker",return_value=hashlib.sha256(b"1\n").hexdigest())
+        patch("verify_public_authority_files");hold=patch("read_public_authority_hold",return_value=None)
+        svc=patch("systemd_properties",return_value=state);patch("inspect");patch("require_persistent_echolink_consumer")
+        def check(pinned=offer,files=None):
+            return up.public_authority_candidate(staged,"20261215-220001-aabbccdd",offer,meta,pinned,{worker.name:worker_bytes} if files is None else files)
+        def veto(*args,**kwargs):
+            try:check(*args,**kwargs)
+            except up.UpdateError:return
+            raise AssertionError("Unqualified public candidate accepted")
+        assert check()["consumerMarkers"]==markers
+        veto(None);veto(dict(offer,sha256="b"*64));veto(files={worker.name:b"old worker"})
+        unit.write_bytes(unit_bytes.replace(up.PUBLIC_ECHOLINK_STOP_POLICY,b"",1));veto();unit.write_bytes(unit_bytes)
+        first=producer/up.ECHOLINK_DOCKER_FILES[0];original=first.read_bytes();first.write_bytes(b"modified");veto();first.write_bytes(original)
+        hold.return_value={"foreign":True};veto();hold.return_value=None
+        svc.return_value=dict(state,NRestarts="1");veto();svc.return_value=state
+        assert check()["hold"]["sha256"]==offer["sha256"]
+
+
+def exercise_public_activity(up):
+    selected=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1",asterisk_container="allstarlink3")
+    names=("RPT_TXKEYED","RPT_ETXKEYED","RPT_RXKEYED","RPT_AUTOPATCHUP")
+    quiet="\n".join(n+"=0" for n in names)+"\n"
+    with mock.patch.object(up,"backend"),mock.patch.object(up,"run",return_value=completed(stdout=quiet)) as command:
+        up.require_public_radio_idle(selected)
+        command.assert_called_once_with(["/usr/bin/docker","exec","allstarlink3","asterisk","-rx","rpt xnode 641890"],timeout=10)
+        for bad in (completed(1,quiet),completed(stdout=quiet+"RPT_RXKEYED=0\n"),completed(stdout=quiet.replace("RPT_TXKEYED=0","RPT_TXKEYED=1")),completed(stdout="RPT_TXKEYED=0")):
+            command.return_value=bad
+            try:up.require_public_radio_idle(selected)
+            except up.UpdateError:pass
+            else:raise AssertionError("Unverified or busy radio activity accepted")
+        try:up.require_public_radio_idle(SimpleNamespace(web_container=selected.web_container,asterisk_container="other"))
+        except up.UpdateError:pass
+        else:raise AssertionError("Wrong Asterisk peer accepted")
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -137,6 +317,11 @@ def main() -> int:
         up.GATE = root / "gate"
         up.STATE.mkdir(); up.BACKUPS.mkdir(); up.WORK.mkdir()
         (root / "compose.yml").write_text("services: {}\n")
+        for failure in (None,"backup","restore","offer"):
+            exercise_public_forward(up,root,fail_at=failure)
+        exercise_public_candidate(up,root)
+        exercise_public_completion(up)
+        exercise_public_activity(up)
 
         class FakeUpdateError(RuntimeError):
             pass
@@ -253,6 +438,211 @@ def main() -> int:
                     live["Mounts"] = live["Mounts"][:1]
                     if mutation == "extra":
                         (source / "unexpected").unlink()
+        # The public migration may recognize exactly one reviewed older unit,
+        # not arbitrary local overrides or a modified package. The old public
+        # refusal remains in force pending the full transaction qualification.
+        unit = (ROOT / "ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT).read_bytes()
+        legacy = unit.replace(up.PUBLIC_ECHOLINK_STOP_POLICY, b"", 1)
+        assert up.reviewed_public_echolink_unit(unit, unit) == "current"
+        assert up.reviewed_public_echolink_unit(legacy, unit) == "legacy-stop-policy"
+        for before, after in ((legacy + b"\n", unit), (unit, unit + b"\n"),
+                              (legacy.replace(b"Restart=no", b"Restart=always"), unit),
+                              (legacy, legacy)):
+            try:
+                up.reviewed_public_echolink_unit(before, after)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Unreviewed authority unit accepted")
+
+        # Persistent boot hold identity and fail-closed reconciliation. These
+        # fixtures never manipulate systemd or the real host state.
+        hold = root / "state/641890-authority-hold.json"
+        record = {"schema": 1, "node": "641890", "jobId": "20261215-120000-aabbccdd",
+                  "version": "1.0.0-beta.8.9.3", "sha256": "a" * 64}
+        with mock.patch.object(up, "PUBLIC_AUTHORITY_HOLD", hold), mock.patch.object(
+                up, "require_public_boot_interlock") as interlock:
+            assert up.read_public_authority_hold() is None
+            up.claim_public_authority_hold(record)
+            assert hold.stat().st_mode & 0o777 == 0o600
+            assert up.read_public_authority_hold() == record
+            up.claim_public_authority_hold(record)  # recovery after restart
+            other = dict(record, jobId="20261215-120000-12345678")
+            for operation in (up.claim_public_authority_hold, up.release_public_authority_hold):
+                try:
+                    operation(other)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Foreign authority hold was accepted")
+            assert up.read_public_authority_hold() == record
+            interlock.side_effect = up.UpdateError("boot interlock missing")
+            try:
+                up.release_public_authority_hold(record)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Hold released without loaded boot interlock")
+            assert hold.exists()
+            interlock.side_effect = None
+            up.release_public_authority_hold(record)
+            assert not hold.exists()
+            for invalid in (dict(record, node="641893"), dict(record, schema=True),
+                            dict(record, sha256="x"), dict(record, jobId="../other")):
+                try:
+                    up.claim_public_authority_hold(invalid)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Invalid authority hold accepted")
+            hold.symlink_to(root / "missing")
+            try:
+                up.read_public_authority_hold()
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Symlinked hold accepted")
+            hold.unlink()
+
+        # A written drop-in alone is insufficient: systemd must have loaded
+        # precisely the expected drop-in and fragment with no pending reload.
+        interlock = root / "fixture-interlock.conf"
+        interlock.write_bytes(up.PUBLIC_AUTHORITY_BOOT_CONFIG)
+        props = {"NeedDaemonReload": "no", "DropInPaths": str(interlock),
+                 "FragmentPath": str(up.ECHOLINK_DOCKER_UNIT_PATH)}
+        with mock.patch.object(up, "PUBLIC_AUTHORITY_BOOT_DROPIN", interlock), mock.patch.object(
+                up, "PUBLIC_AUTHORITY_HOLD", hold), mock.patch.object(
+                Path, "lstat", return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)), mock.patch.object(
+                up, "host_existing", return_value=True), mock.patch.object(up, "run") as cmd:
+            cmd.return_value = completed(stdout="\n".join(k + "=" + v for k,v in props.items()))
+            up.require_public_boot_interlock()
+            for change in ({"NeedDaemonReload": "yes"}, {"DropInPaths": str(interlock) + " /other.conf"},
+                           {"FragmentPath": "/unexpected.service"}):
+                cmd.return_value = completed(stdout="\n".join(k + "=" + v for k,v in (props | change).items()))
+                try:
+                    up.require_public_boot_interlock()
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Unloaded or overridden boot interlock accepted")
+            interlock.write_bytes(b"[Unit]\n")
+            try:
+                up.require_public_boot_interlock()
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Modified boot interlock accepted")
+
+        # Public consumer mutation is limited to the exact EchoLink marker;
+        # the M17 inode and contents must survive revocation and restoration.
+        import hashlib
+        consumer = root / "public-consumer"
+        consumer.mkdir()
+        echo = consumer / Path(up.ECHOLINK_CONSUMER_MARKER).name
+        m17 = consumer / Path(up.M17_CONSUMER_MARKER).name
+        for marker in (echo, m17):
+            marker.write_bytes(b"1\n"); marker.chmod(0o644)
+        m17_inode = m17.stat().st_ino
+        pair = {p.name: hashlib.sha256(b"1\n").hexdigest() for p in (echo,m17)}
+        authority = {"hold":record,"consumerMarkers":pair,
+                     "files":{**{n:"b"*64 for n in up.ECHOLINK_DOCKER_FILES},
+                              up.ECHOLINK_DOCKER_UNIT:up.PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA},
+                     "hostMarkers":{p.name:hashlib.sha256(b"1\n").hexdigest() for p in up.ECHOLINK_HOST_MARKERS}}
+        journal = up.transaction_path(record["jobId"])
+        up.atomic_host_file(journal, json.dumps({"schema":1,"jobId":record["jobId"],
+            "phase":"prepared","publicAuthority":authority}).encode(),0o600)
+        def fixture_snapshot(*, allow_revoked=False):
+            return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in consumer.iterdir()}
+        stopped = {"ActiveState":"inactive","MainPID":"0","Result":"success"}
+        with mock.patch.object(up,"ECHOLINK_CONSUMER_SOURCE",consumer), mock.patch.object(
+                up,"consumer_marker_snapshot",side_effect=fixture_snapshot), mock.patch.object(
+                up,"require_public_boot_interlock"), mock.patch.object(
+                up,"verify_public_authority_files"), mock.patch.object(
+                up,"read_public_authority_hold",return_value=record) as read_hold, mock.patch.object(
+                up,"systemd_properties",return_value=stopped) as systemd:
+            assert up.public_consumer_snapshot()==pair
+            read_hold.return_value=None
+            try: up.revoke_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Unowned marker revocation accepted")
+            assert echo.exists()
+            read_hold.return_value=record
+            systemd.return_value=dict(stopped,ActiveState="active",MainPID="123")
+            try: up.revoke_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Marker revocation while producer active accepted")
+            systemd.return_value=stopped
+            up.revoke_public_echolink_consumer(record,pair)
+            assert not echo.exists() and m17.stat().st_ino==m17_inode
+            m17.write_bytes(b"changed")
+            try: up.restore_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Changed M17 authority accepted")
+            assert not echo.exists()
+            m17.write_bytes(b"1\n")
+            (consumer/"unexpected").write_bytes(b"1\n")
+            try: up.restore_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Unexpected consumer authorization accepted")
+            (consumer/"unexpected").unlink()
+            up.restore_public_echolink_consumer(record,pair)
+            assert echo.read_bytes()==b"1\n" and m17.stat().st_ino==m17_inode
+            assert echo.stat().st_nlink==1 and echo.stat().st_mode & 0o777==0o644
+            assert set(consumer.iterdir())=={echo,m17}
+            try: up.publish_consumer_marker(echo)
+            except FileExistsError: pass
+            else: raise AssertionError("Exclusive marker publication overwrote an existing marker")
+            assert echo.stat().st_nlink==1 and set(consumer.iterdir())=={echo,m17}
+            assert up.public_consumer_snapshot()==pair
+            try: up.restore_public_echolink_consumer(record,pair)
+            except up.UpdateError: pass
+            else: raise AssertionError("Existing marker overwrite accepted")
+        journal.unlink()
+        # Journal integration: commit only after the corresponding hold and
+        # consumer state, then recover under ordered quiescence/health/restore.
+        web = "allscan-reimagined-layered-allscan-1"
+        meta = {"webContainer":web,"imageId":"sha256:"+"c"*64}
+        previous = "1.0.0-beta.8.8.3"
+        job = record["jobId"]
+        with mock.patch.object(up,"profile",return_value=SimpleNamespace(web_container=web)), mock.patch.object(
+                up,"verify_public_authority_files"), mock.patch.object(up,"require_public_consumer_state") as state_check, mock.patch.object(
+                up,"read_public_authority_hold",return_value=None) as hold_read:
+            up.write_transaction(job,meta,previous,"prepared",public_authority=authority)
+            assert up.read_transaction(job)["publicAuthority"]==authority
+            state_check.assert_called_with(pair,revoked=False)
+            try:up.write_transaction(job,meta,previous,"backup_ready",public_authority=authority)
+            except up.UpdateError:pass
+            else:raise AssertionError("Backup commit accepted without hold")
+            hold_read.return_value=record
+            up.write_transaction(job,meta,previous,"backup_ready",public_authority=authority)
+            state_check.assert_called_with(pair,revoked=True)
+            up.write_transaction(job,meta,previous,"prepared",public_authority=authority)
+            prepared=up.read_transaction(job)
+        order=[]
+        with mock.patch.object(up,"quiesce_public_authority",side_effect=lambda a:order.append("quiesce")), mock.patch.object(
+                up,"inspect",return_value={"Image":meta["imageId"]}), mock.patch.object(
+                up,"run",side_effect=lambda *a,**k:(order.append("container-start"),completed())[1]), mock.patch.object(
+                up,"healthy",side_effect=lambda *a:(order.append("health"),True)[1]), mock.patch.object(
+                up,"restore_public_authority",side_effect=lambda *a:order.append("authority-restore")):
+            assert up.recover_transaction(job,prepared)["status"]=="restored"
+            assert order==["quiesce","container-start","health","authority-restore"]
+        with mock.patch.object(up,"quiesce_public_authority",side_effect=up.UpdateError("producer veto")), mock.patch.object(
+                up,"run") as run_cmd, mock.patch.object(up,"restore_public_authority") as restore:
+            try:up.recover_transaction(job,prepared)
+            except up.UpdateError:pass
+            else:raise AssertionError("Failed quiescence accepted")
+            run_cmd.assert_not_called();restore.assert_not_called()
+            assert up.read_status(job)["manualInterventionRequired"] is True
+        with mock.patch.object(up,"PUBLIC_AUTHORITY_HOLD",hold):
+            up.status(job,"failed",manualInterventionRequired=False)
+            up.atomic_host_file(hold,json.dumps(record).encode(),0o600)
+            assert up.active_jobs()
+            try:up.recover()
+            except up.UpdateError:pass
+            else:raise AssertionError("Orphaned hold ignored")
+            hold.unlink()
+        journal.unlink()
+
         stamp = 100
         good = {"schema": 1, "authority": "asr_echolink_session", "node": "641890",
                 "generated": stamp, "current": {}, "sessions": {}}
@@ -634,6 +1024,50 @@ def main() -> int:
         assert restart_failed["restoration"] == "failed"
         assert restart_failed["manualInterventionRequired"] is True
         backup = up.create_backup("20261124-120002-aabbccdd", meta, mounts)
+        # Fixed configuration/favorites preservation evidence uses actual files and archives.
+        preservation_mounts=[]
+        for i,dest in enumerate(sorted(up.PERSISTENT_DESTINATIONS)):
+            volume=root/f"preserve-volume-{i}";volume.mkdir()
+            for name in up.PUBLIC_PRESERVATION_FILES.get(dest,()):
+                (volume/name).write_bytes(b"fixture configuration\n")
+            preservation_mounts.append({"destination":dest,"source":str(volume)})
+        preserve_backup=up.create_backup("20261124-120003-aabbccdd",meta,preservation_mounts)
+        up.verify_public_preservation(preserve_backup,preservation_mounts)
+        cfg=next(Path(row["source"])/"config.json" for row in preservation_mounts if row["destination"]=="/etc/allscan-reimagined")
+        def rejects_preservation():
+            try:up.verify_public_preservation(preserve_backup,preservation_mounts)
+            except (up.UpdateError,OSError):pass
+            else:raise AssertionError("Changed configuration preservation accepted")
+        cfg.write_bytes(b"changed\n");rejects_preservation()
+        cfg.unlink();rejects_preservation()
+        cfg.symlink_to(root/"unrelated");rejects_preservation();cfg.unlink()
+        cfg.write_bytes(b"fixture configuration\n")
+        up.verify_public_preservation(preserve_backup,preservation_mounts)
+        # Public completion must independently verify the durable backup.
+        with mock.patch.object(up, "read_host_backup", return_value=({}, {}, {})):
+            up.verify_public_update_backup(backup, backup.name, meta, mounts)
+            archive = backup / "volume-0.tar.gz"
+            original = archive.read_bytes()
+            archive.write_bytes(original + b"corrupted")
+            try:
+                up.verify_public_update_backup(backup, backup.name, meta, mounts)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Corrupt volume backup was accepted")
+            archive.write_bytes(original)
+            try:
+                up.verify_public_update_backup(backup, backup.name, meta, mounts[:-1])
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Incomplete expected volume inventory was accepted")
+        try:
+            up.verify_public_update_backup(backup, backup.name, meta, mounts)
+        except up.UpdateError:
+            pass
+        else:
+            raise AssertionError("Missing host backup was accepted")
         for mount in mounts:
             source = Path(mount["source"])
             (source / "sentinel.txt").write_text("damaged\n")

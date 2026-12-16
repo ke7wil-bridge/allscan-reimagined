@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import ctypes
 import datetime as dt
 import fcntl
 import hashlib
@@ -334,6 +335,119 @@ ECHOLINK_HOST_MARKERS = (
 )
 
 
+# Exact reviewed legacy unit and packaged replacement. Only the additional
+# bounded stop policy is accepted; never normalize arbitrary unit contents.
+PUBLIC_ECHOLINK_LEGACY_UNIT_SHA = "a43441f476b75c5d03a5eb0ced2012d585af917d014d3e354a11669a7a1bb21d"
+PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA = "474c8e54b9d47ad082ecc88c4c50fb69b0ba4c5d4c1f84842ece980c7daca503"
+PUBLIC_ECHOLINK_STOP_POLICY = (b"# Signal the producer first; let its bounded Docker/CLI probes and cleanup finish.\n"
+                              b"# On timeout systemd still kills the entire control group and failure hooks disarm.\n"
+                              b"KillMode=mixed\n")
+
+
+def reviewed_public_echolink_unit(installed: bytes, target: bytes) -> str:
+    """Read-only prerequisite for a future public authority migration.
+
+    This is not execution permission; the current public preflight veto stays
+    in force until durable quiescence, rollback and boot recovery are qualified.
+    """
+    target_sha = hashlib.sha256(target).hexdigest()
+    installed_sha = hashlib.sha256(installed).hexdigest()
+    if target_sha != PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA:
+        raise UpdateError("Unreviewed public EchoLink authority unit")
+    if installed == target:
+        return "current"
+    if (installed_sha != PUBLIC_ECHOLINK_LEGACY_UNIT_SHA
+            or target.count(PUBLIC_ECHOLINK_STOP_POLICY) != 1
+            or target.replace(PUBLIC_ECHOLINK_STOP_POLICY, b"", 1) != installed):
+        raise UpdateError("Installed EchoLink unit requires administrator review")
+    return "legacy-stop-policy"
+
+
+# A permanent, explicitly installed systemd condition is required before
+# any public migration is allowed. A persistent hold survives reboot and is
+# independent of the Docker container and /run. Neither preflight nor release
+# discovery may install this condition or create/remove a hold.
+PUBLIC_AUTHORITY_HOLD = STATE / "641890-authority-hold.json"
+PUBLIC_AUTHORITY_BOOT_DROPIN = (Path("/etc/systemd/system") /
+    (ECHOLINK_DOCKER_UNIT + ".d") / "555-update-interlock.conf")
+PUBLIC_AUTHORITY_BOOT_CONFIG = ("[Unit]\nConditionPathExists=!" +
+    str(PUBLIC_AUTHORITY_HOLD) + "\n").encode()
+
+
+def validate_public_authority_hold(record: dict[str, Any]) -> None:
+    if (not isinstance(record, dict)
+            or set(record) != {"schema", "node", "jobId", "version", "sha256"}
+            or type(record["schema"]) is not int or record["schema"] != 1
+            or record["node"] != "641890"
+            or not isinstance(record["jobId"], str) or not JOB_RE.fullmatch(record["jobId"])
+            or not isinstance(record["version"], str) or not VERSION_RE.fullmatch(record["version"])
+            or not isinstance(record["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", record["sha256"])):
+        raise UpdateError("Invalid public authority maintenance hold")
+
+
+def read_public_authority_hold() -> dict[str, Any] | None:
+    path = PUBLIC_AUTHORITY_HOLD
+    if not host_existing(path):
+        return None
+    if path.stat().st_mode & 0o077 or path.stat().st_size > 4096:
+        raise UpdateError("Untrusted public authority maintenance hold")
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise UpdateError("Unreadable public authority maintenance hold") from exc
+    validate_public_authority_hold(record)
+    return record
+
+
+def require_public_boot_interlock() -> None:
+    """Verify reviewed disk condition and systemd's effective configuration."""
+    path = PUBLIC_AUTHORITY_BOOT_DROPIN
+    for directory in set((*path.parents, *PUBLIC_AUTHORITY_HOLD.parents)):
+        try:
+            info = directory.lstat()
+        except OSError as exc:
+            raise UpdateError("Public authority interlock directory unavailable") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise UpdateError("Untrusted public authority interlock directory")
+    if not host_existing(path) or path.read_bytes() != PUBLIC_AUTHORITY_BOOT_CONFIG:
+        raise UpdateError("Reviewed public authority boot interlock is not installed")
+    result = run(["/usr/bin/systemctl", "show", ECHOLINK_DOCKER_UNIT,
+        "--property=NeedDaemonReload,DropInPaths,FragmentPath", "--no-pager"], timeout=15)
+    props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if (result.returncode or props.get("NeedDaemonReload") != "no"
+            or props.get("DropInPaths") != str(path)
+            or props.get("FragmentPath") != str(ECHOLINK_DOCKER_UNIT_PATH)):
+        raise UpdateError("Public authority boot interlock is not loaded exactly")
+
+
+def claim_public_authority_hold(record: dict[str, Any]) -> None:
+    """Call only under the updater gate after durable transaction preparation.
+
+    Reconciliation may reassert the same hold but never take over another job.
+    """
+    validate_public_authority_hold(record)
+    require_public_boot_interlock()
+    existing = read_public_authority_hold()
+    if existing is not None:
+        if existing != record:
+            raise UpdateError("Another public authority transaction owns the hold")
+        return
+    # The caller must retain the existing updater gate across this operation.
+    atomic_host_file(PUBLIC_AUTHORITY_HOLD, json.dumps(record, sort_keys=True).encode(), 0o600)
+    if read_public_authority_hold() != record:
+        raise UpdateError("Public authority hold could not be verified")
+
+
+def release_public_authority_hold(record: dict[str, Any]) -> None:
+    """Call only after verifying the selected container and authority snapshot."""
+    validate_public_authority_hold(record)
+    require_public_boot_interlock()
+    if read_public_authority_hold() != record:
+        raise UpdateError("Public authority hold identity changed")
+    PUBLIC_AUTHORITY_HOLD.unlink()
+    sync_directory(PUBLIC_AUTHORITY_HOLD.parent)
+
+
 def require_echolink_service_removed(web_container: str) -> None:
     if web_container != 'allscan-reimagined-layered-allscan-1':
         return
@@ -384,7 +498,7 @@ PRIVATE_CONSUMER_MARKERS = {
 }
 
 
-def consumer_marker_snapshot() -> dict[str, str]:
+def consumer_marker_snapshot(*, allow_revoked: bool = False) -> dict[str, str]:
     path = ECHOLINK_CONSUMER_SOURCE
     for parent in (path, *path.parents):
         try:
@@ -395,7 +509,7 @@ def consumer_marker_snapshot() -> dict[str, str]:
             raise UpdateError("EchoLink consumer authorization path is untrusted")
     names = {entry.name for entry in path.iterdir()}
     required = Path(ECHOLINK_CONSUMER_MARKER).name
-    if required not in names or not names <= PRIVATE_CONSUMER_MARKERS:
+    if (not allow_revoked and required not in names) or not names <= PRIVATE_CONSUMER_MARKERS:
         raise UpdateError("Unexpected or missing dedicated consumer authorization")
     return {name: trusted_marker(path / name) for name in sorted(names)}
 
@@ -404,6 +518,7 @@ def require_persistent_echolink_consumer(
     container: dict,
     meta: dict,
     expected_markers: dict[str, str] | None = None,
+    *, allow_revoked: bool = False,
 ) -> dict[str, str]:
     """Require an isolated, revocable directory bind; never grant authority.
 
@@ -435,10 +550,267 @@ def require_persistent_echolink_consumer(
         dest = item.get("target", "") if isinstance(item, dict) else ""
         if isinstance(dest, str) and dest.startswith(target + "/"):
             raise UpdateError("Approved EchoLink consumer directory has an overriding mount")
-    markers = consumer_marker_snapshot()
+    markers = consumer_marker_snapshot(allow_revoked=True) if allow_revoked else consumer_marker_snapshot()
     if expected_markers is not None and markers != expected_markers:
         raise UpdateError("Dedicated consumer authorization changed during private installation")
     return markers
+
+
+def validate_public_consumer_record(record: dict[str, Any]) -> None:
+    """The public migration may preserve the existing pair, never create M17 authority."""
+    digest = hashlib.sha256(b"1\n").hexdigest()
+    if (not isinstance(record, dict) or set(record) != PRIVATE_CONSUMER_MARKERS
+            or any(value != digest for value in record.values())):
+        raise UpdateError("Public authority migration requires the exact reviewed consumer pair")
+
+
+def public_consumer_snapshot() -> dict[str, str]:
+    markers = consumer_marker_snapshot()
+    validate_public_consumer_record(markers)
+    for name in markers:
+        if (ECHOLINK_CONSUMER_SOURCE / name).lstat().st_mode & 0o777 != 0o644:
+            raise UpdateError("Unexpected public consumer marker mode")
+    return markers
+
+
+def require_public_consumer_state(markers: dict[str, str], *, revoked: bool) -> None:
+    validate_public_consumer_record(markers)
+    expected = dict(markers)
+    if revoked:
+        expected.pop(Path(ECHOLINK_CONSUMER_MARKER).name)
+    if consumer_marker_snapshot(allow_revoked=revoked) != expected:
+        raise UpdateError("Dedicated public consumer authorization changed")
+    for name in expected:
+        if (ECHOLINK_CONSUMER_SOURCE / name).lstat().st_mode & 0o777 != 0o644:
+            raise UpdateError("Unexpected public consumer marker mode")
+
+
+def validate_public_authority_record(authority: dict[str, Any], job: str) -> None:
+    if not isinstance(authority, dict) or set(authority) != {"hold", "consumerMarkers", "files", "hostMarkers"}:
+        raise UpdateError("Invalid public authority transaction record")
+    validate_public_authority_hold(authority["hold"])
+    validate_public_consumer_record(authority["consumerMarkers"])
+    if authority["hold"]["jobId"] != job:
+        raise UpdateError("Public authority job identity mismatch")
+    files, markers = authority["files"], authority["hostMarkers"]
+    if (not isinstance(files, dict) or set(files) != set((*ECHOLINK_DOCKER_FILES, ECHOLINK_DOCKER_UNIT))
+            or any(not isinstance(v, str) or not re.fullmatch(r"[a-f0-9]{64}", v) for v in files.values())
+            or files[ECHOLINK_DOCKER_UNIT] != PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA
+            or not isinstance(markers, dict)
+            or set(markers) != {p.name for p in ECHOLINK_HOST_MARKERS}
+            or any(v != hashlib.sha256(b"1\n").hexdigest() for v in markers.values())):
+        raise UpdateError("Public authority producer identity is invalid")
+
+
+def verify_public_authority_files(authority: dict[str, Any]) -> None:
+    validate_public_authority_record(authority, authority["hold"]["jobId"])
+    require_public_boot_interlock()
+    for name, digest in authority["files"].items():
+        path = ECHOLINK_DOCKER_UNIT_PATH if name == ECHOLINK_DOCKER_UNIT else ECHOLINK_DOCKER_DEST / name
+        if not host_existing(path) or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise UpdateError("Public authority producer changed")
+    for path in ECHOLINK_HOST_MARKERS:
+        if trusted_marker(path) != authority["hostMarkers"][path.name]:
+            raise UpdateError("Public authority host marker changed")
+    link = ECHOLINK_DOCKER_SERVICE_PATHS[2]
+    if (not link.is_symlink() or link.resolve() != ECHOLINK_DOCKER_UNIT_PATH
+            or systemd_properties(ECHOLINK_DOCKER_UNIT).get("UnitFileState") != "enabled"):
+        raise UpdateError("Public authority boot enablement changed")
+
+
+def require_public_consumer_transaction(hold: dict[str, Any], markers: dict[str, str]) -> None:
+    """No marker changes without a matching persistent hold and prepared journal."""
+    validate_public_authority_hold(hold)
+    validate_public_consumer_record(markers)
+    require_public_boot_interlock()
+    if read_public_authority_hold() != hold:
+        raise UpdateError("Public consumer transaction does not own the hold")
+    journal = transaction_path(hold["jobId"])
+    if not host_existing(journal) or journal.stat().st_mode & 0o077:
+        raise UpdateError("Public consumer transaction journal is unavailable")
+    try:
+        record = json.loads(journal.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise UpdateError("Public consumer transaction journal is invalid") from exc
+    if (not isinstance(record, dict) or record.get("schema") != 1
+            or record.get("jobId") != hold["jobId"]
+            or record.get("phase") not in {"prepared", "backup_ready"}
+            or not isinstance(record.get("publicAuthority"), dict)
+            or record["publicAuthority"].get("hold") != hold
+            or record["publicAuthority"].get("consumerMarkers") != markers):
+        raise UpdateError("Public consumer journal identity mismatch")
+    validate_public_authority_record(record["publicAuthority"], hold["jobId"])
+    verify_public_authority_files(record["publicAuthority"])
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") != "inactive" or state.get("MainPID") != "0"
+            or state.get("Result") != "success"):
+        raise UpdateError("Public consumer change requires a cleanly stopped producer")
+
+
+def revoke_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, str]) -> None:
+    """Revoke only EchoLink. M17 is separately authorized and must remain unchanged."""
+    require_public_consumer_transaction(hold, markers)
+    require_public_consumer_state(markers, revoked=False)
+    (ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name).unlink()
+    sync_directory(ECHOLINK_CONSUMER_SOURCE)
+    require_public_consumer_state(markers, revoked=True)
+
+
+def publish_consumer_marker(target: Path) -> None:
+    """Atomically publish a complete single-link marker; never overwrite."""
+    directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory)
+        try:
+            os.fchmod(fd, 0o644)
+            if os.write(fd, b"1\n") != 2:
+                raise UpdateError("Incomplete consumer authorization write")
+            os.fsync(fd)
+            # Following /proc/self/fd/N links the unnamed inode directly. No
+            # CAP_DAC_READ_SEARCH or writable staging parent is required.
+            libc = ctypes.CDLL(None, use_errno=True)
+            linkat = libc.linkat
+            linkat.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                               ctypes.c_char_p, ctypes.c_int]
+            linkat.restype = ctypes.c_int
+            if linkat(-100, os.fsencode(f"/proc/self/fd/{fd}"), directory,
+                      os.fsencode(target.name), 0x400) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(target))
+            os.fsync(directory)
+            if os.fstat(fd).st_nlink != 1:
+                raise UpdateError("Published consumer marker has unexpected links")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def restore_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, str]) -> None:
+    """Restore only the journaled marker after the caller verifies container recovery."""
+    require_public_consumer_transaction(hold, markers)
+    require_public_consumer_state(markers, revoked=True)
+    target = ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name
+    # An unnamed inode has no directory entry before publication. A crash
+    # cannot leave a staging name or a marker with a second hard link. This
+    # requires only write access to the dedicated consumer directory, not /etc.
+    publish_consumer_marker(target)
+    require_public_consumer_state(markers, revoked=False)
+
+
+def require_public_radio_idle(selected) -> None:
+    """Fresh activity check on the approved Asterisk peer; never infer idle."""
+    if selected.web_container != "allscan-reimagined-layered-allscan-1" or selected.asterisk_container != "allstarlink3":
+        raise UpdateError("Public authority activity scope is not the reviewed Virtual node")
+    backend().validate_active_profile(selected)
+    result = run(["/usr/bin/docker", "exec", selected.asterisk_container,
+                  "asterisk", "-rx", "rpt xnode 641890"], timeout=10)
+    names = ("RPT_TXKEYED", "RPT_ETXKEYED", "RPT_RXKEYED", "RPT_AUTOPATCHUP")
+    if (result.returncode or len(result.stdout) > 65536
+            or any(re.findall(r"(?m)^" + name + r"=([01])$", result.stdout) != ["0"] for name in names)):
+        raise UpdateError("Virtual radio activity is present or cannot be verified; retry when idle")
+
+
+def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict,
+                               pinned_offer: dict, host_files: dict[str, bytes]) -> dict:
+    """Validate the exact downloaded target before preparing any public change.
+
+    Only a separately qualified preflight may request this path. No migration
+    is enabled merely because the package contains these files.
+    """
+    if (meta.get("webContainer") != "allscan-reimagined-layered-allscan-1"
+            or not isinstance(pinned_offer, dict)
+            or set(pinned_offer) != {"version", "sha256"}
+            or pinned_offer != {k: release.get(k) for k in ("version", "sha256")}):
+        raise UpdateError("Public authority migration requires the exact confirmed offer")
+    # A crash during helper replacement or rollback must not hand recovery to
+    # a worker that cannot interpret this journal. Require identical bytes
+    # on both sides until a versioned recovery handoff has been qualified.
+    worker = Path(__file__).resolve()
+    if (not host_existing(worker) or not host_existing(HOST_DEST / worker.name)
+            or worker.read_bytes() != (HOST_DEST / worker.name).read_bytes()
+            or host_files.get(worker.name) != worker.read_bytes()):
+        raise UpdateError("Public authority recovery worker identity differs")
+    payload = staged / "payload"
+    unit = payload / "ops/talker-authority" / ECHOLINK_DOCKER_UNIT
+    if not unit.is_file() or unit.is_symlink() or not host_existing(ECHOLINK_DOCKER_UNIT_PATH):
+        raise UpdateError("Verified public authority unit unavailable")
+    if reviewed_public_echolink_unit(ECHOLINK_DOCKER_UNIT_PATH.read_bytes(), unit.read_bytes()) != "current":
+        raise UpdateError("Reviewed public authority host migration must be completed first")
+    files = {ECHOLINK_DOCKER_UNIT: hashlib.sha256(unit.read_bytes()).hexdigest()}
+    for name in ECHOLINK_DOCKER_FILES:
+        source, installed = payload / "scripts" / name, ECHOLINK_DOCKER_DEST / name
+        if not source.is_file() or source.is_symlink() or not host_existing(installed) or source.read_bytes() != installed.read_bytes():
+            raise UpdateError("Public authority producer differs from verified package")
+        files[name] = hashlib.sha256(installed.read_bytes()).hexdigest()
+    authority = {"hold": {"schema": 1, "node": "641890", "jobId": job, **pinned_offer},
+                 "consumerMarkers": public_consumer_snapshot(), "files": files,
+                 "hostMarkers": {p.name: trusted_marker(p) for p in ECHOLINK_HOST_MARKERS}}
+    verify_public_authority_files(authority)
+    if read_public_authority_hold() is not None:
+        raise UpdateError("Unresolved public authority hold")
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
+            or state.get("Result") != "success" or state.get("NRestarts") != "0"):
+        raise UpdateError("Public authority producer is not healthy")
+    require_persistent_echolink_consumer(inspect(meta["webContainer"]), meta, authority["consumerMarkers"])
+    return authority
+
+
+def quiesce_public_authority(authority: dict[str, Any]) -> None:
+    """Recover from either side of a stop or marker transition, under the gate."""
+    hold, markers = authority["hold"], authority["consumerMarkers"]
+    verify_public_authority_files(authority)
+    claim_public_authority_hold(hold)
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if state.get("ActiveState") == "active":
+        run(["/usr/bin/systemctl", "stop", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+    require_public_consumer_transaction(hold, markers)
+    if os.path.lexists(ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name):
+        revoke_public_echolink_consumer(hold, markers)
+    require_public_consumer_state(markers, revoked=True)
+
+
+def restore_public_authority(authority: dict[str, Any], meta: dict, version: str) -> None:
+    """Re-arm only on a verified container with its original consumer bind."""
+    hold, markers = authority["hold"], authority["consumerMarkers"]
+    web = meta["webContainer"]
+    require_public_consumer_transaction(hold, markers)
+    if not healthy(web, version):
+        raise UpdateError("Cannot restore public authority to an unhealthy container")
+    revoked = {k:v for k,v in markers.items() if k != Path(ECHOLINK_CONSUMER_MARKER).name}
+    require_persistent_echolink_consumer(inspect(web), meta, revoked, allow_revoked=True)
+    restore_public_echolink_consumer(hold, markers)
+    require_persistent_echolink_consumer(inspect(web), meta, markers)
+    verify_public_authority_files(authority)
+    boundary = int(time.time())
+    # The persistent condition must be lifted before systemd can start the
+    # producer. All container and authorization checks precede this point.
+    release_public_authority_hold(hold)
+    try:
+        run(["/usr/bin/systemctl", "start", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+        deadline = time.monotonic() + 75
+        while time.monotonic() < deadline:
+            state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+            if state.get("ActiveState") == "failed":
+                raise UpdateError("Public EchoLink authority failed; administrator review required")
+            feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
+                        "/run/asr-echolink-identity/sessions.json"], timeout=10)
+            if (state.get("ActiveState") == "active" and state.get("SubState") == "running"
+                    and state.get("UnitFileState") == "enabled" and state.get("NRestarts") == "0"
+                    and state.get("Result") == "success" and feed.returncode == 0
+                    and fresh_echolink_feed(feed.stdout, now=time.time(), not_before=boundary)):
+                verify_public_authority_files(authority)
+                require_public_consumer_state(markers, revoked=False)
+                return
+            time.sleep(1)
+        raise UpdateError("Public EchoLink authority did not publish a fresh feed")
+    except Exception:
+        # Fail closed on a failed start or feed check. Do not re-create a
+        # disarmed producer flag, and do not allow another reboot activation.
+        claim_public_authority_hold(hold)
+        run(["/usr/bin/systemctl", "stop", ECHOLINK_DOCKER_UNIT], timeout=60, check=True)
+        raise
 
 
 def fresh_echolink_feed(raw: str, *, now: float, not_before: int) -> bool:
@@ -697,6 +1069,9 @@ def requires_recovery(data: dict) -> bool:
 
 
 def active_jobs() -> bool:
+    # Orphaned public holds must block new work even without an active status.
+    if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
+        return True
     if not STATE.exists():
         return False
     return any(requires_recovery(read_status(path.stem))
@@ -1226,6 +1601,7 @@ def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) 
             archive.add(mount["source"], arcname="data", recursive=True,
                         filter=lambda member: None if member.issym() or member.islnk() else member)
         archive_path = backup / f"volume-{index}.tar.gz"
+        archive_path.chmod(0o600)
         with archive_path.open("rb") as handle:
             os.fsync(handle.fileno())
             manifest["volumeHashes"].append(hashlib.file_digest(handle, "sha256").hexdigest())
@@ -1233,6 +1609,95 @@ def create_backup(job: str, meta: dict[str, Any], mounts: list[dict[str, str]]) 
                      (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(), 0o600)
     sync_directory(BACKUPS)
     return backup
+
+
+def verify_public_update_backup(backup: Path, job: str, meta: dict,
+                                mounts: list[dict[str, str]]) -> None:
+    """Read-only proof of the exact four-volume and host-helper backup."""
+    info = backup.lstat()
+    if (backup != BACKUPS / job or not JOB_RE.fullmatch(job)
+            or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077):
+        raise UpdateError("Unsafe public update backup directory")
+    path = backup / "manifest.json"
+    if not host_existing(path):
+        raise UpdateError("Public update backup manifest missing")
+    record = json.loads(path.read_text())
+    rows, hashes = record.get("mounts"), record.get("volumeHashes")
+    if (record.get("schema") != 1 or record.get("jobId") != job
+            or record.get("compose") != meta or not isinstance(rows, list)
+            or not isinstance(hashes, list) or len(rows) != len(hashes)
+            or any(not isinstance(r, dict) or not isinstance(r.get("source"), str)
+                   or not isinstance(r.get("destination"), str) for r in rows)
+            or len(rows) != len(PERSISTENT_DESTINATIONS)
+            or {r.get("destination") for r in rows} != PERSISTENT_DESTINATIONS
+            or [{k:r[k] for k in ("destination", "source")} for r in rows] != mounts
+            or len({r["source"] for r in rows}) != len(rows)):
+        raise UpdateError("Public update backup inventory mismatch")
+    if read_host_backup(backup) is None:
+        raise UpdateError("Public update host-helper backup missing")
+    for index, expected in enumerate(hashes):
+        archive = backup / f"volume-{index}.tar.gz"
+        if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected) or not host_existing(archive):
+            raise UpdateError("Public update volume backup missing or invalid")
+        with archive.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != expected:
+                raise UpdateError("Public update volume backup checksum mismatch")
+
+
+# Fixed persistent files, never arbitrary paths supplied by a browser or job.
+PUBLIC_PRESERVATION_FILES = {"/etc/allscan-reimagined": ("config.json",),
+                             "/etc/allscan": ("favorites-user.json", "favorites.ini")}
+
+
+def stable_file_digest(directory: Path, name: str) -> str:
+    """Digest a bounded regular file without following links or returning contents."""
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                    or before.st_mode & 0o002 or before.st_size > 4 * 1024 * 1024):
+                raise UpdateError("Unsafe persistent configuration or favorites file")
+            raw = stream.read(4 * 1024 * 1024 + 1)
+            after = os.fstat(stream.fileno())
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            identity = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+            if (len(raw) != before.st_size or identity(before) != identity(after)
+                    or identity(after) != identity(current)):
+                raise UpdateError("Persistent configuration changed during verification")
+            return hashlib.sha256(raw).hexdigest()
+    finally:
+        os.close(parent)
+
+
+def verify_public_preservation(backup: Path, mounts: list[dict[str, str]]) -> None:
+    """Compare selected live configuration and favorites against pre-update data.
+
+    Must follow full backup inventory/hash validation under the updater gate.
+    Any unexpected migration of these files requires explicit review.
+    """
+    for destination, names in PUBLIC_PRESERVATION_FILES.items():
+        matches = [(i, Path(row["source"])) for i, row in enumerate(mounts)
+                   if row["destination"] == destination]
+        if len(matches) != 1:
+            raise UpdateError("Persistent configuration volume unavailable")
+        index, directory = matches[0]
+        with tarfile.open(backup / f"volume-{index}.tar.gz", "r:gz") as archive:
+            for name in names:
+                members = [m for m in archive.getmembers() if m.name == "data/" + name]
+                if (len(members) != 1 or not members[0].isfile()
+                        or members[0].size > 4 * 1024 * 1024):
+                    raise UpdateError("Required configuration backup entry missing or invalid")
+                stream = archive.extractfile(members[0])
+                if stream is None:
+                    raise UpdateError("Required configuration backup entry unreadable")
+                with stream:
+                    raw = stream.read(4 * 1024 * 1024 + 1)
+                if (len(raw) != members[0].size
+                        or hashlib.sha256(raw).hexdigest() != stable_file_digest(directory, name)):
+                    raise UpdateError("Persistent configuration or favorites differs from backup")
 
 
 def stop_for_restore(web_container: str) -> bool:
@@ -1364,7 +1829,8 @@ def transaction_path(job: str) -> Path:
 
 
 def write_transaction(job: str, meta: dict, previous_version: str, phase: str,
-                      echo_link_authority: dict[str, Any] | None = None) -> None:
+                      echo_link_authority: dict[str, Any] | None = None, *,
+                      public_authority: dict[str, Any] | None = None) -> None:
     if (phase not in {"prepared", "backup_ready"} or VERSION_RE.fullmatch(previous_version) is None
             or re.fullmatch(r"sha256:[a-f0-9]{64}", meta["imageId"]) is None):
         raise UpdateError("Invalid update transaction")
@@ -1374,6 +1840,18 @@ def write_transaction(job: str, meta: dict, previous_version: str, phase: str,
               "previousVersion": previous_version}
     if echo_link_authority is not None:
         record["echoLinkAuthority"] = echo_link_authority
+    if public_authority is not None:
+        if echo_link_authority is not None or meta.get("webContainer") != "allscan-reimagined-layered-allscan-1":
+            raise UpdateError("Conflicting or wrong-node public authority transaction")
+        validate_public_authority_record(public_authority, job)
+        verify_public_authority_files(public_authority)
+        if phase == "prepared":
+            require_public_consumer_state(public_authority["consumerMarkers"], revoked=False)
+        else:
+            if read_public_authority_hold() != public_authority["hold"]:
+                raise UpdateError("Public authority hold missing at backup commit")
+            require_public_consumer_state(public_authority["consumerMarkers"], revoked=True)
+        record["publicAuthority"] = public_authority
     atomic_host_file(transaction_path(job), json.dumps(record, sort_keys=True).encode(), 0o600)
 
 
@@ -1394,6 +1872,11 @@ def read_transaction(job: str) -> dict:
             # image even after the producer has failed closed. Recheck live
             # marker and service hashes before any authority activation.
             validate_echolink_snapshot_record(record["echoLinkAuthority"])
+        if "publicAuthority" in record:
+            if ("echoLinkAuthority" in record or path.stat().st_mode & 0o077
+                    or record["compose"]["webContainer"] != "allscan-reimagined-layered-allscan-1"):
+                raise UpdateError("Conflicting or wrong-node public authority journal")
+            validate_public_authority_record(record["publicAuthority"], job)
         return record
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise UpdateError("Interrupted update transaction is invalid") from exc
@@ -1412,6 +1895,8 @@ def run_job(job: str) -> int:
         stop_attempted = False
         echo_snapshot: dict[str, Any] | None = None
         echo_stopped = False
+        public_authority = None
+        public_prepared = False
         writers = ExitStack()
         try:
             expected = job_data.get("offer")
@@ -1442,6 +1927,9 @@ def run_job(job: str) -> int:
             mounts = checks.pop("mounts")
             checks.pop("privateCandidate", None)
             echo_snapshot = checks.pop("echoLinkAuthority", None)
+            public_requested = checks.pop("publicAuthorityQualified", False)
+            if public_requested is not False and (public_requested is not True or private_record is not None or echo_snapshot is not None):
+                raise UpdateError("Invalid public authority qualification")
             previous_image = meta["imageId"]
             previous_version = checks["installedVersion"]
             if private_record is None:
@@ -1475,18 +1963,33 @@ def run_job(job: str) -> int:
                 # candidate archive.
                 host_files["asr-container-updater.py"] = Path(__file__).read_bytes()
             writers.enter_context(maintenance_writer_guard())
+            public_target_id = None
             web_container = profile().web_container
-            if echo_snapshot is None:
+            if public_requested is True:
+                # Preflight admission stays closed pending installed activity,
+                # backup, systemd and host migration qualification. The
+                # transaction branch is exercised with isolated fixtures.
+                public_authority = public_authority_candidate(staged, job, release, meta, expected, host_files)
+                public_target_id = image_identity(target_image)
+                require_public_radio_idle(profile())
+            elif echo_snapshot is None:
                 require_echolink_service_removed(web_container)
             history_plan = legacy_history_plan(profile(), mounts)
             if echo_snapshot is not None:
                 require_persistent_echolink_consumer(
                     inspect(web_container), meta, echo_snapshot.get("consumerMarkers"))
-            write_transaction(job, meta, previous_version, "prepared", echo_snapshot)
+            write_transaction(job, meta, previous_version, "prepared", echo_snapshot,
+                              public_authority=public_authority)
+            if public_authority is not None:
+                public_prepared = True
+                status(job, "authority-stopping")
+                quiesce_public_authority(public_authority)
             if echo_snapshot is not None:
                 status(job, "authority-stopping")
                 echo_stopped = True
                 stop_echolink_authority(echo_snapshot)
+            if public_authority is not None:
+                require_public_radio_idle(profile())
             status(job, "backup")
             stop_attempted = True
             if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
@@ -1494,7 +1997,10 @@ def run_job(job: str) -> int:
             migrate_stopped_legacy_history(history_plan)
             candidate_backup = create_backup(job, meta, mounts)
             backup_host_helpers(candidate_backup, inventory)
-            write_transaction(job, meta, previous_version, "backup_ready", echo_snapshot)
+            if public_authority is not None:
+                verify_public_update_backup(candidate_backup, job, meta, mounts)
+            write_transaction(job, meta, previous_version, "backup_ready", echo_snapshot,
+                              public_authority=public_authority)
             backup = candidate_backup
             status(job, "installing")
             install_host_helpers(host_files, inventory)
@@ -1511,15 +2017,31 @@ def run_job(job: str) -> int:
                 status(job, "authority-restoring")
                 restore_echolink_authority(echo_snapshot, profile().web_container)
                 echo_stopped = False
+            if public_authority is not None:
+                status(job, "authority-restoring")
+                restore_public_authority(public_authority, meta, release["version"])
+                if inspect(web_container).get("Image") != public_target_id:
+                    raise UpdateError("Updated container image identity differs from the built release")
             status(job, "complete", currentVersion=release["version"],
                    availableVersion=release["version"], message="Update complete.",
                    backupId=job,
                    **({"privateCandidateSha256": private_record["sha256"],
                        "imageId": private_record["imageId"],
-                       "echoLinkAuthority": "restored"} if private_record is not None else {}))
+                       "echoLinkAuthority": "restored"} if private_record is not None else
+                      {"echoLinkAuthority": "restored", "imageId": public_target_id,
+                       "offer": expected} if public_authority is not None else {}))
             return 0
         except Exception as exc:
             reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The container update failed unexpectedly."
+            if public_prepared or (public_authority is not None and transaction_path(job).exists()):
+                # Use the same durable record for normal failure and reboot.
+                # No parallel legacy rollback under a public producer.
+                try:
+                    recover_transaction(job, read_transaction(job))
+                except Exception:
+                    status(job, "failed", message="Public authority recovery needs administrator attention.",
+                           failureReason=reason, restoration="failed", manualInterventionRequired=True)
+                return 1
             if backup is None:
                 recovered = True
                 if stop_attempted:
@@ -1577,6 +2099,8 @@ def recover() -> dict[str, Any]:
                 if requires_recovery(data):
                     stale.append(data)
         if not stale:
+            if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
+                raise UpdateError("Unresolved public authority hold requires administrator review")
             return {"ok": True, "status": "nothing_to_recover"}
         if len(stale) != 1:
             raise UpdateError("Multiple unfinished updates require administrator review")
@@ -1609,8 +2133,14 @@ def recover() -> dict[str, Any]:
 def recover_transaction(job: str, record: dict) -> dict[str, Any]:
     meta, version = record["compose"], record["previousVersion"]
     echo_snapshot = record.get("echoLinkAuthority")
+    public_authority = record.get("publicAuthority")
     status(job, "restoring")
     try:
+        if public_authority is not None:
+            if echo_snapshot is not None or meta.get("webContainer") != "allscan-reimagined-layered-allscan-1":
+                raise UpdateError("Conflicting public authority recovery")
+            validate_public_authority_record(public_authority, job)
+            quiesce_public_authority(public_authority)
         can_restore_authority = (echo_snapshot is None
                                  or quiesce_echolink_before_rollback(echo_snapshot))
         if record["phase"] == "prepared":
@@ -1635,7 +2165,9 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
             require_persistent_echolink_consumer(
                 inspect(meta["webContainer"]), meta, echo_snapshot.get("consumerMarkers"))
             restore_echolink_authority(echo_snapshot, meta["webContainer"])
-    except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.TimeoutExpired):
+        if restored and public_authority is not None:
+            restore_public_authority(public_authority, meta, version)
+    except (OSError, ValueError, KeyError, TypeError, UpdateError, subprocess.SubprocessError):
         restored = False
     # Leave failed recovery retryable and block new updates until resolved.
     if not restored:
@@ -1645,6 +2177,58 @@ def recover_transaction(job: str, record: dict) -> dict[str, Any]:
     status(job, "failed", message="Interrupted update rolled back.",
            restoration="succeeded", manualInterventionRequired=False, currentVersion=version)
     return {"ok": True, "status": "restored", "jobId": job}
+
+def public_completion_evidence(job: str) -> dict[str, Any]:
+    """Read-only host evidence for the Personal coordinator, not authorization.
+
+    Independently recheck the completed exact release, retained backup and
+    live identity service. Volume identity is not a content/configuration proof.
+    """
+    with guard():
+        if active_jobs():
+            raise UpdateError("Unresolved maintenance prevents completion proof")
+        result = read_status(job)
+        record = read_transaction(job)
+        authority = record.get("publicAuthority")
+        if (result.get("state") != "complete" or result.get("backupId") != job
+                or result.get("echoLinkAuthority") != "restored"
+                or record.get("phase") != "backup_ready" or authority is None):
+            raise UpdateError("Public completion evidence is unavailable")
+        validate_public_authority_record(authority, job)
+        hold = authority["hold"]
+        version = hold["version"]
+        selected = profile()
+        web = "allscan-reimagined-layered-allscan-1"
+        if (selected.web_container != web or selected.asterisk_container != "allstarlink3"
+                or result.get("currentVersion") != version or result.get("availableVersion") != version
+                or result.get("offer") != {k: hold[k] for k in ("version", "sha256")}):
+            raise UpdateError("Completed release identity mismatch")
+        backend().validate_active_profile(selected)
+        container = inspect(web)
+        if (container.get("Image") != result.get("imageId")
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", result.get("imageId", ""))
+                or installed_version(web) != version or not healthy(web, version)):
+            raise UpdateError("Completed container identity or health mismatch")
+        mounts = persistent_mounts(container)
+        verify_public_update_backup(BACKUPS / job, job, record["compose"], mounts)
+        verify_public_preservation(BACKUPS / job, mounts)
+        verify_public_authority_files(authority)
+        require_persistent_echolink_consumer(container, record["compose"], authority["consumerMarkers"])
+        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+        feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
+                    "/run/asr-echolink-identity/sessions.json"], timeout=10)
+        if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
+                or state.get("NRestarts") != "0" or state.get("Result") != "success"
+                or feed.returncode or not fresh_echolink_feed(feed.stdout, now=time.time(), not_before=0)):
+            raise UpdateError("Completed EchoLink authority is not healthy")
+        if active_jobs() or inspect(web).get("Id") != container.get("Id"):
+            raise UpdateError("Completed container changed during verification")
+        return {"ok": True, "node": "641890", "jobId": job,
+                "installedVersion": version, "sha256": hold["sha256"],
+                "healthVerified": True, "storageVerified": True,
+                "backupVerified": True, "echoLinkVerified": True,
+                "configurationVerified": True}
+
 
 def diagnostic(job: str) -> dict[str, Any]:
     data = read_status(job)
