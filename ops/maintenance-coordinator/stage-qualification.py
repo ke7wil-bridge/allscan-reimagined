@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 SOURCE = Path(__file__).resolve().parents[2]
-DEST = Path("/opt/asr-maintenance-568-qualification")
+DEST = Path("/opt/asr-maintenance-568-qualification-v2")
 MODULES = (
     "asr-maintenance-coordinator.py",
     "asr-maintenance-adapters.py",
@@ -34,6 +34,7 @@ MODULES = (
     "asr-maintenance-m17-proof-self-test.py",
     "asr-maintenance-m17-adapter.py",
     "asr-maintenance-m17-adapter-self-test.py",
+    "asr-m17-bridge-control.py",
     # Exact reviewed source files used by the read-only authority tests.
     "asr-echolink-session-identity.py",
     "asr-echolink-docker-transport.py",
@@ -112,8 +113,12 @@ def main():
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-        for path in (DEST / "scripts", DEST / "ops/maintenance-coordinator",
-                     DEST / "ops/talker-authority", DEST / "ops", DEST, DEST.parent):
+        # Include nested reference-only systemd drop-in directories.
+        directories = {DEST, DEST.parent}
+        for name in FILES:
+            directories.update(parent for parent in (DEST / name).parents
+                               if parent == DEST or DEST in parent.parents)
+        for path in sorted(directories, key=lambda item: (-len(item.parts), str(item))):
             secure(path, True)
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
             try:

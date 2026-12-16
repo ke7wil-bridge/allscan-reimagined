@@ -995,9 +995,9 @@ def recover_m17_maintenance(coordinator, adapter, proof, boot, load_bridge=bridg
         only_kind="configuration_write",only_reference_prefix="m17:")
 
 
-def local_m17_recovery():
+def require_maintenance_profile():
     if os.geteuid()!=0 or not maintenance_enrolled():
-        raise ControlError("Local enrolled administrator recovery required.")
+        raise ControlError("Local enrolled administrator operation required.")
     profile_path=Path("/etc/allscan-reimagined/container-provisioning.json")
     if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")!=str(profile_path):
         raise ControlError("Fixed Virtual provisioning profile required.")
@@ -1007,6 +1007,10 @@ def local_m17_recovery():
             or profile.asterisk_container!="allstarlink3"):
         raise ControlError("Unexpected maintenance profile.")
     backend["validate_active_profile"](profile)
+
+
+def local_m17_recovery():
+    require_maintenance_profile()
     core=maintenance_module("asr-maintenance-coordinator.py")
     adapter=maintenance_module("asr-maintenance-m17-adapter.py")
     proof=maintenance_module("asr-maintenance-m17-proof.py")
@@ -1015,6 +1019,7 @@ def local_m17_recovery():
 
 
 def coordinated_m17_control(bridge, action, target, user):
+    require_maintenance_profile()
     core=maintenance_module("asr-maintenance-coordinator.py")
     adapter=maintenance_module("asr-maintenance-m17-adapter.py")
     proof=maintenance_module("asr-maintenance-m17-proof.py")
