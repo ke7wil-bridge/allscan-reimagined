@@ -249,3 +249,10 @@ authority verification PASS, installed ASR 1.0.0-beta.8.8.3, public_active.
 This verifies the live pre-reboot authority profile, not a post-reboot
 recovery, actual coordinator admission, or release installation. No live
 services were changed.
+
+The owner ran qualify-crash-recovery.py as root on Latitude on 2026-12-16:
+interrupted supervisor with verified worker recovery and replay denial PASS;
+interrupted supervisor with failed worker remaining blocked PASS; isolated
+coordinator crash recovery PASS. The fixture used an independent temporary
+journal and synthetic transient workers; it did not exercise an installed
+production coordinator or real backup, reboot, or radio operation.
