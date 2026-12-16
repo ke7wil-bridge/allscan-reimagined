@@ -181,3 +181,9 @@ durable admission, package database audit and worker quiescence; it does
 not assert that every upgrade succeeded. Do not install the drop-ins until
 manual package routes, recovery and notifications are qualified. Source
 tests use fake commands only.
+
+Beacon candidate mutation admission preserves the existing compatibility
+and digest-bound maintenance permission checks. The candidate sandbox
+drop-in is not installed. The #511 schedule remains a separate workstream;
+integrate its reviewed result before activation. Interrupted Beacon
+coordinator receipt recovery still requires exact verification.

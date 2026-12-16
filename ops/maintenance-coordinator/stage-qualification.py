@@ -56,6 +56,7 @@ UNITS = (
     "asr-maintenance-manual-source@.service",
     "apt-daily.service.d/95-asr-maintenance.conf",
     "apt-daily-upgrade.service.d/95-asr-maintenance.conf",
+    "allscan-reimagined-beacon-runtime-update.service.d/95-asr-maintenance.conf",
 )
 FILES = tuple("scripts/" + name for name in MODULES) + tuple(
     "ops/maintenance-coordinator/" + name for name in FIXTURES + UNITS) + (

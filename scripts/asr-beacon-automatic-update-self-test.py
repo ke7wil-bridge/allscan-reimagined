@@ -76,6 +76,54 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result[0],expected)
                 self.assertEqual(binary.read_bytes(),b"old")
 
+    def test_coordinated_beacon_exact_update_and_contention(self):
+        import runpy
+        import uuid
+        core=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-coordinator.py")))
+        now=datetime.now(timezone.utc)
+        sha=hashlib.sha256(b"new").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+            c=core["Coordinator"](root/"journal"); c.initialize()
+            runtime=Runtime(binary)
+            def fetch(path,arch):
+                self.assertEqual(c.status()["state"],"busy")
+                path.write_bytes(b"new")
+            def invoke(approval=None):
+                return a.coordinated_execute(c,core["Blocked"],self.check(sha,now),
+                    self.approval(sha) if approval is None else approval,binary,state,
+                    runtime,lambda:True,fetch=fetch,now=now)
+            self.assertEqual(invoke({})[0],"release_review_required")
+            with c._guard(), c._connect(read_only=True) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0],0)
+            with c.admit("backup",str(uuid.uuid4())) as op:
+                op.start()
+                self.assertEqual(invoke()[0],"maintenance_blocked")
+                self.assertEqual(runtime.calls,[])
+                op.finish_verified()
+            self.assertEqual(invoke()[0],"updated")
+            self.assertEqual(c.status()["state"],"ready")
+            self.assertEqual(binary.read_bytes(),b"new")
+
+    def test_coordinated_beacon_unverified_swap_retains_receipt(self):
+        import runpy
+        core=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-coordinator.py")))
+        now=datetime.now(timezone.utc)
+        sha=hashlib.sha256(b"new").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+            c=core["Coordinator"](root/"journal"); c.initialize()
+            runtime=Runtime(binary,verify=False)
+            result=a.coordinated_execute(c,core["Blocked"],self.check(sha,now),
+                self.approval(sha),binary,state,runtime,lambda:True,
+                fetch=lambda path,arch:path.write_bytes(b"new"),now=now)
+            self.assertEqual(result[0],"recovery_required")
+            self.assertTrue((state/"pending.json").exists())
+            self.assertEqual(c.status()["state"],"recovery_required")
+            self.assertEqual(c.status()["operation"],"system_maintenance")
+
     def test_lifecycle_lock_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/"install.lock"

@@ -433,3 +433,23 @@ No actual APT command or package change was initiated by the qualification.
 Actual system-manager installation, deferral notices, manual package manager
 coordination, package transaction recovery, and existing reboot/backup
 compatibility must be qualified before activation. Neither drop-in is installed.
+
+### Beacon mutation admission candidate
+
+The existing Beacon discovery and compatibility checks remain intact.
+Only a reviewed candidate or an existing exact pending transaction obtains
+durable coordinator admission. The existing digest-bound quiet, net,
+backup and other-maintenance permission checks remain mandatory. Admission
+is nonblocking while the existing lifecycle locks are held; competing work
+defers without a binary swap. Discovery without an approved candidate does
+not create journal history. Completion requires the underlying runtime
+verification outcome, the expected binary digest, and removal of the
+pending transaction. A verified rollback is recorded as recovered; an
+uncertain result retains the admission. A candidate service drop-in permits
+writing only the coordinator state directory in the existing sandbox.
+
+This is source integration only. Issue #511's separate discovery schedule
+worktree was not modified. Its exact release integration, compatibility
+approval, guard self-admission behavior, installed sandbox, and recovery
+of an interrupted coordinator-owned Beacon transaction remain qualification
+gates. No timers, binaries, or live Beacon services changed.
