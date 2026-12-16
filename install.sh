@@ -1154,6 +1154,8 @@ fi
 if [ -d "$STOCK_ALLSCAN_DIR" ] && [ "$STOCK_OVERLAY_DETECTED" -eq 0 ] \
   && [ "$current_version" != "$latest_version" ]; then
   COPYFILE_DISABLE=1 tar --ignore-failed-read --warning=no-file-changed \
+    --exclude='allscan/astdb.txt.before-local-labels' \
+    --exclude='allscan/astdb.txt.bak-local-labels-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
     -czf "$BACKUP_DIR/stock-allscan.tar.gz" -C "$WEB_ROOT" allscan \
     || fail "Stock AllScan rollback backup failed."
   [ -s "$BACKUP_DIR/stock-allscan.tar.gz" ] \

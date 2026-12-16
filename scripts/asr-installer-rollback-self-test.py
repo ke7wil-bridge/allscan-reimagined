@@ -1128,6 +1128,9 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
             if present:
                 (stock / "include").mkdir(parents=True)
                 (stock / "include/common.php").write_text(f'$AllScanVersion = "{current}";')
+                for name in ("astdb.txt", "astdb.txt.before-local-labels",
+                             "astdb.txt.bak-local-labels-20261215-201701"):
+                    (stock / name).symlink_to("/var/lib/asterisk/astdb.txt")
             env = {
                 "WEB_ROOT": str(web), "STOCK_ALLSCAN_DIR": str(stock),
                 "BACKUP_DIR": str(backup), "PAYLOAD_DIR": str(scripts_dir.parent),
@@ -1140,6 +1143,9 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
             assert archive.exists() == expected
             if not expected:
                 continue
+            with tarfile.open(archive, "r:gz") as tf:
+                assert tf.getmember("allscan/astdb.txt").linkname == "/var/lib/asterisk/astdb.txt"
+                assert not any(n.startswith("allscan/astdb.txt.") for n in tf.getnames())
             record = helper["artifact_record"](backup, archive.name, "stock")
             (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": record}}))
             common = stock / "include/common.php"
