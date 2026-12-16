@@ -952,7 +952,10 @@ def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user,
         queued.update(record)
         audit(bridge["id"],user,action,target,"queued",AUDIT_LOG)
     def observe(ref):
-        return adapter["completion"](ref,boot,proof["read_state"],absent,selected,proof["verified"])
+        def exact(state,b,c,n,a,t):
+            return (proof["verified"](state,b,c,n,a,t) and
+                    (target is None or state.get("requestedTarget")==target==state.get("confirmedTarget")))
+        return adapter["completion"](ref,boot,proof["read_state"],absent,selected,exact)
     result=adapter["submit"](coordinator,bridge["id"],action,expected,boot,prepare,send,observe)
     if result["status"]=="not_started":
         raise ControlError("M17 connector not ready or previous command pending.")
@@ -961,6 +964,54 @@ def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user,
             "linkState":"unchanged_until_connector_confirms" if result["status"]!="verified"
                         else ("linked" if action=="connect" else "disconnected"),
             "maintenanceStatus":result["status"],**({"target":expected} if expected else {})}
+
+
+def m17_recovery_handler(reference, boot, adapter, proof, load_bridge=bridge_config):
+    """Read-only reconciliation of the recorded command, never submit again."""
+    expected_boot,bridge_id,command,stamp,action,wanted=adapter["decode"](reference)
+    if expected_boot!=boot:
+        return None
+    bridge=load_bridge(bridge_id)
+    validate_permission(bridge.get("permission"))
+    def absent(_):
+        return not os.path.lexists(bridge["commandPath"])
+    full_target = None if wanted is None else approved_destination(
+        bridge,wanted["reflector"],wanted["module"])
+    def selected(_,target):
+        if target is None:
+            return not os.path.lexists(bridge["selectionPath"])
+        return saved_destination(bridge)==full_target
+    def exact(state,b,c,n,a,t):
+        if not proof["verified"](state,b,c,n,a,t):
+            return False
+        return (full_target is None or
+                state.get("requestedTarget")==full_target==state.get("confirmedTarget"))
+    return adapter["recover"](reference,boot,proof["read_state"],absent,selected,exact)
+
+
+def recover_m17_maintenance(coordinator, adapter, proof, boot, load_bridge=bridge_config):
+    return coordinator.recover_verified(
+        {"configuration_write":lambda ref:m17_recovery_handler(ref,boot,adapter,proof,load_bridge)},
+        only_kind="configuration_write",only_reference_prefix="m17:")
+
+
+def local_m17_recovery():
+    if os.geteuid()!=0 or not maintenance_enrolled():
+        raise ControlError("Local enrolled administrator recovery required.")
+    profile_path=Path("/etc/allscan-reimagined/container-provisioning.json")
+    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")!=str(profile_path):
+        raise ControlError("Fixed Virtual provisioning profile required.")
+    backend=maintenance_module("asr-provisioning-backend.py")
+    profile=backend["load_profile"](profile_path)
+    if (profile is None or profile.web_container!="allscan-reimagined-layered-allscan-1"
+            or profile.asterisk_container!="allstarlink3"):
+        raise ControlError("Unexpected maintenance profile.")
+    backend["validate_active_profile"](profile)
+    core=maintenance_module("asr-maintenance-coordinator.py")
+    adapter=maintenance_module("asr-maintenance-m17-adapter.py")
+    proof=maintenance_module("asr-maintenance-m17-proof.py")
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-","")
+    return recover_m17_maintenance(core["Coordinator"](),adapter,proof,boot)
 
 
 def coordinated_m17_control(bridge, action, target, user):
@@ -1493,6 +1544,7 @@ def main() -> int:
     parser.add_argument("--bridge", default="")
     parser.add_argument("--user", default=os.environ.get("SUDO_USER") or os.environ.get("USER") or "unknown")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--recover-maintenance", action="store_true")
     subparsers = parser.add_subparsers(dest="action")
     connect_parser = subparsers.add_parser("connect")
     connect_parser.add_argument("--reflector", required=True)
@@ -1509,6 +1561,16 @@ def main() -> int:
         self_test()
         print("M17 bridge control self-test passed")
         return 0
+    if args.recover_maintenance:
+        if args.action or args.bridge or args.self_test:
+            parser.error("Recovery is a fixed local operation.")
+        try:
+            result=local_m17_recovery()
+            print(json.dumps({"ok":True,"status":result},separators=(",",":")))
+            return 0
+        except (RuntimeError,OSError,ValueError) as exc:
+            print(json.dumps({"ok":False,"error":str(exc)[:240]},separators=(",",":")))
+            return 1
     if args.action == "catalog":
         try:
             print(json.dumps({"ok": True, "destinations": catalog_destinations()}, separators=(",", ":")))
