@@ -216,6 +216,82 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.tick(self.scheduled_time(0,17),"scheduled",self.c,a,core.Blocked,self.fail)
 
+    def test_schedule_notices_are_bound_to_slot(self):
+        policy=schedule.Schedule(self.path.parent/"schedule")
+        policy.initialize()
+        notices=[]
+        def notify(day,status):
+            notices.append((day,status))
+        def supervisor(c,adapters,ref):
+            with c.admit("backup",adapters.request_id("backup",ref),reference=ref) as op:
+                op.start()
+                op.finish_verified()
+            return {"status":"verified"}
+        def tick(minute,mode):
+            return policy.tick(self.scheduled_time(minute),mode,self.c,a,core.Blocked,supervisor,notify=notify)
+        self.assertEqual(tick(15,"retry")["status"],"not_scheduled")
+        self.assertEqual(notices,[])
+        with self.c.admit("install",str(uuid.uuid4())) as op:
+            op.start()
+            self.assertEqual(tick(0,"scheduled")["status"],"deferred")
+            op.finish_verified()
+        self.assertEqual(tick(15,"retry")["status"],"verified")
+        self.assertEqual(tick(30,"retry")["status"],"verified")
+        self.assertEqual(notices,[("2026-12-16",status) for status in
+                         ("deferred","attempting","verified","verified")])
+
+    def test_notice_publication_restricts_schema_and_directory(self):
+        import stat
+        directory=self.path.parent/"notice"
+        directory.mkdir()
+        day="2026-12-16"
+        stamp=int(self.scheduled_time(0).timestamp())
+        with mock.patch.object(schedule.os,"geteuid",return_value=1000):
+            with self.assertRaises(PermissionError):
+                schedule.publish_notice(day,"verified",directory=directory,now=stamp)
+        original=Path.lstat
+        def trusted(path):
+            st=original(path)
+            return SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=0,
+                                   st_nlink=st.st_nlink,st_size=st.st_size)
+        with mock.patch.object(schedule.os,"geteuid",return_value=0),mock.patch.object(Path,"lstat",trusted):
+            for invalid in (("2026-12-15","verified"),(day,"arbitrary")):
+                with self.assertRaises(ValueError):
+                    schedule.publish_notice(*invalid,directory=directory,now=stamp)
+            schedule.publish_notice(day,"deferred",directory=directory,now=stamp)
+            target=directory/"scheduled-backup.json"
+            self.assertEqual(json.loads(target.read_text()),{"schema":1,"day":day,
+                             "status":"deferred","observedEpoch":stamp})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode),0o644)
+            schedule.publish_notice(day,"verified",directory=directory,now=stamp+60)
+            self.assertEqual(json.loads(target.read_text())["status"],"verified")
+            self.assertEqual(list(directory.iterdir()),[target])
+        with mock.patch.object(schedule.os,"geteuid",return_value=0):
+            with self.assertRaises(PermissionError):
+                schedule.publish_notice(day,"verified",directory=directory,now=stamp)
+
+    def test_notification_failure_after_completion_does_not_replay_backup(self):
+        policy=schedule.Schedule(self.path.parent/"schedule")
+        policy.initialize()
+        calls=[]
+        def supervisor(c,adapters,ref):
+            calls.append(ref)
+            with c.admit("backup",adapters.request_id("backup",ref),reference=ref) as op:
+                op.start()
+                op.finish_verified()
+            return {"status":"verified"}
+        def failing_notice(day,status):
+            if status=="verified":
+                raise OSError("notification unavailable")
+        with self.assertRaises(OSError):
+            policy.tick(self.scheduled_time(0),"scheduled",self.c,a,core.Blocked,supervisor,notify=failing_notice)
+        notices=[]
+        result=policy.tick(self.scheduled_time(15),"retry",self.c,a,core.Blocked,supervisor,
+                           notify=lambda day,status:notices.append((day,status)))
+        self.assertEqual(result["status"],"verified")
+        self.assertEqual(len(calls),1)
+        self.assertEqual(notices,[("2026-12-16","verified")])
+
     def test_recovery_scopes_never_clear_other_operation(self):
         rid=str(uuid.uuid4())
         with self.c.admit("reboot",rid,reference="boot"):

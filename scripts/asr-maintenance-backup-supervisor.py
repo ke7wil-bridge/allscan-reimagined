@@ -170,7 +170,7 @@ def main():
             schedule=trusted_module("asr-maintenance-backup-schedule.py")
             policy=schedule["Schedule"]("/var/lib/asr-maintenance-schedule")
             mode="scheduled" if sys.argv[1]=="--scheduled" else "retry"
-            result=policy.tick(dt.datetime.now(dt.timezone.utc),mode,coordinator,adapters,core["Blocked"],supervise)
+            result=policy.tick(dt.datetime.now(dt.timezone.utc),mode,coordinator,adapters,core["Blocked"],supervise,notify=schedule["publish_notice"])
         else:
             reference=os.environ.get("INVOCATION_ID","")
             result=supervise(coordinator,adapters,reference)

@@ -189,3 +189,19 @@ was performed. The root-only proof deliberately preserves the existing
 legacy stopped-authority veto. Active #555 authority handling, real service
 qualification, notification integration and remaining enrollment are
 activation blockers. See ops/maintenance-coordinator/README.md.
+
+### Scheduled backup notification integration
+
+The source candidate publishes a bounded, root-owned atomic backup notice for
+the existing health monitor; no new polling or email sender is introduced.
+It reports a deferred attempt, retry exhaustion, an unresolved receipt, an
+unverified result, or a verified completion. An old successful backup cannot
+mask a newly deferred or missed slot. The monitor deduplicates service-failure
+warnings only when its existing backup warning owns the same incident.
+A failed notice after verified completion cannot replay the backup; a later
+authorized retry reconciles the durable receipt.
+
+Before activation, provision and verify the fixed root-owned notice directory
+and existing monitor read access. The actual timer, real email delivery,
+root-owned path, and cross-boot verification remain unqualified. Source tests
+are not a substitute for installed service acceptance.

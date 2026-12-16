@@ -65,3 +65,14 @@ existing gate. The separately reviewed #555 active-authority policy and
 notification integration must be qualified before this can authorize an
 actual Virtual reboot. Backup cross-boot proof, terminal unit cleanup and
 manual operation enrollment also remain outstanding.
+
+## Notification source increment
+
+The existing health monitor consumes the candidate root-owned status projection
+at /var/lib/asr-maintenance-notify/scheduled-backup.json. Provision the parent
+directory as root:root 0755 (not writable by the monitor); the atomic result is
+0644, with a fixed schema and no secrets. Validate the publisher and reader
+before switching any timer. The existing monitor owns failure/recovery alerts;
+no new notification sender or polling loop is added. A failed publication is
+not success; a verified durable receipt prevents duplicate backup execution.
+Real email delivery and migration remain activation gates.
