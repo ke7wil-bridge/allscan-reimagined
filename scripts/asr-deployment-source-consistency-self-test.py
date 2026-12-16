@@ -124,6 +124,18 @@ def static_checks() -> None:
         '$AllScanVersion = "v1.10";', '$AllScanVersion = "v1.11";', 1
     ):
         raise RuntimeError("AllScan v1.11 common.php differs beyond version")
+    v112 = ROOT / "compat/allscan-v1.12"
+    if {p.relative_to(v112) for p in v112.rglob("*") if p.is_file()} != v107_files:
+        raise RuntimeError("AllScan v1.12 overlay file set differs from v1.11")
+    for relative in v107_files - {Path("include/common.php")}:
+        require_equal(v111 / relative, v112 / relative)
+    if (v112 / "include/common.php").read_text() != (v111 / "include/common.php").read_text().replace(
+        '$AllScanVersion = "v1.11";', '$AllScanVersion = "v1.12";', 1
+    ):
+        raise RuntimeError("AllScan v1.12 common.php differs beyond version")
+    # Preserve the official Favorites presentation helper and sorting JS.
+    if (v112 / "include/favsUtils.php").exists() or (v112 / "js/main.js").exists():
+        raise RuntimeError("AllScan v1.12 overlay overrides upstream Favorites changes")
     for relative in CRITICAL_COMPAT:
         for version in ("v1.03", "v1.04", "v1.05"):
             require_equal(ROOT / "compat/allscan-v1.02" / relative,
@@ -143,7 +155,7 @@ def static_checks() -> None:
             raise RuntimeError(f"layered recreation can delete persistent runtime state: {runtime_name}")
     if 'compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"' not in reapply:
         raise RuntimeError("native reapply does not select an exact detected compatibility version")
-    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07", "v1.08", "v1.09", "v1.10", "v1.11"):
+    for version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07", "v1.08", "v1.09", "v1.10", "v1.11", "v1.12"):
         source = ROOT / f"compat/allscan-{version}/astapi/server.php"
         text = source.read_text()
         if "asrSanitizeTalkerFeed($payload['current']" not in text:

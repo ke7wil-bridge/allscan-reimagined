@@ -56,7 +56,7 @@ grep -Fqx "$TERMINAL_UPDATE_COMMAND" "$RELEASE_NOTES" || {
   exit 1
 }
 
-COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10 v1.11"
+COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10 v1.11 v1.12"
 COMPAT_FILES=$(cat <<'EOF'
 LICENSE
 asr-instructions/index.php
@@ -94,11 +94,11 @@ COMPAT_MANIFEST=$(
     while IFS= read -r compat_file; do
       printf 'allscan-%s/%s\n' "$compat_version" "$compat_file"
     done <<< "$COMPAT_FILES"
-    if [ "$compat_version" = "v1.05" ] || [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ] || [ "$compat_version" = "v1.11" ]; then
+    if [ "$compat_version" = "v1.05" ] || [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ] || [ "$compat_version" = "v1.11" ] || [ "$compat_version" = "v1.12" ]; then
       printf 'allscan-%s/lookup/network-graph.php\n' "$compat_version"
       printf 'allscan-%s/lookup/node-info.php\n' "$compat_version"
     fi
-    if [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ] || [ "$compat_version" = "v1.11" ]; then
+    if [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ] || [ "$compat_version" = "v1.11" ] || [ "$compat_version" = "v1.12" ]; then
       printf 'allscan-%s/_tools/runSchedule.php\n' "$compat_version"
       printf 'allscan-%s/include/scheduleUtils.php\n' "$compat_version"
     fi
@@ -125,7 +125,8 @@ for file in asr-api.php src/lib/allscanLive.ts \
   compat/allscan-v1.08/include/common.php \
   compat/allscan-v1.09/include/common.php \
   compat/allscan-v1.10/include/common.php \
-  compat/allscan-v1.11/include/common.php; do
+  compat/allscan-v1.11/include/common.php \
+  compat/allscan-v1.12/include/common.php; do
   if ! grep -Fq "$VERSION_LABEL" "$ROOT/$file"; then
     echo "$file does not contain expected version label: $VERSION_LABEL" >&2
     exit 1
@@ -194,7 +195,7 @@ python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
 # Exercise both Beacon activation paths on every supported Settings controller.
-for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09 1.10 1.11; do
+for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09 1.10 1.11 1.12; do
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --compat="$compat"
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --auto-activate --compat="$compat"
 done
@@ -701,16 +702,19 @@ if command -v php >/dev/null 2>&1; then
   php -l "$STAGE/payload/compat/allscan-v1.09/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.10/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.11/asr-settings/settings-controller.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.12/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.08/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.09/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.10/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.11/include/scheduleUtils.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.12/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.08/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.09/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.10/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.11/_tools/runSchedule.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.12/_tools/runSchedule.php" >/dev/null
   php "$STAGE/payload/scripts/asr-schedule-integration-self-test.php"
   php "$STAGE/payload/scripts/asr-bridge-status-privacy-self-test.php"
   php "$STAGE/payload/scripts/asr-settings-bridge-self-test.php"

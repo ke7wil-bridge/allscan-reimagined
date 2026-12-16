@@ -8,7 +8,7 @@ import { constants, generateKeyPairSync, privateDecrypt, publicEncrypt, randomBy
 import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 
-const versions = ['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.11']
+const versions = ['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.11','v1.12']
 const root = new URL('../', import.meta.url)
 const read = path => readFileSync(new URL(path, root), 'utf8')
 const transportKeys = generateKeyPairSync('rsa', {modulusLength:2048})
