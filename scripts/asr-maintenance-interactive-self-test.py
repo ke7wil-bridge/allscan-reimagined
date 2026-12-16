@@ -51,6 +51,23 @@ class Tests(unittest.TestCase):
         self.assertIn("example-volume",self.calls[0])
         self.assertEqual(self.c.status()["state"],"ready")
 
+    def test_restore_verification_fixed_scope_and_exact_snapshot(self):
+        for kind,script,names in (
+            ("verify-vms","verify-cold-vm-archive.py",["a"*64]),
+            ("verify-volumes","verify-cold-volume-archive.py",["b"*64,"volume-1"])):
+            self.calls.clear()
+            result=m.execute(self.c,kind,names,True,run=self.fake)
+            self.assertEqual(result["status"],"archive_verified_startup_not_tested")
+            self.assertIn(str(m.PROJECT/script),self.calls[0])
+            self.assertEqual(self.calls[0][-len(names):],names)
+            self.assertEqual(self.c.status()["state"],"ready")
+        for kind,names in (("verify-vms",["a"*8]),("verify-vms",["a"*64,"volume-1"]),
+                           ("verify-volumes",["a"*64]),("verify-volumes",["a"*64,"--help"])):
+            with self.assertRaises(ValueError):
+                m.worker_command(kind,names,True)
+        with self.assertRaises(ValueError):
+            m.worker_command("verify-vms",["a"*64],False)
+
     def test_no_arbitrary_arguments(self):
         for kind,names in (("volumes",["--help"]),("volumes",["../data"]),("vms",["guest"]),("credential",["extra"])):
             with self.assertRaises(ValueError):

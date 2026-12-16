@@ -187,3 +187,8 @@ and digest-bound maintenance permission checks. The candidate sandbox
 drop-in is not installed. The #511 schedule remains a separate workstream;
 integrate its reviewed result before activation. Interrupted Beacon
 coordinator receipt recovery still requires exact verification.
+
+Manual cold VM/volume archive verification candidates require an exact
+snapshot identity and explicit local confirmation. Their companion
+entry guard is not enabled. Archive verification does not establish
+guest boot or application startup; no real restore was performed.

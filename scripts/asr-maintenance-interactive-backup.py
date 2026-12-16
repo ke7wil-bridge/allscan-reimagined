@@ -32,6 +32,16 @@ def trusted_core():
 
 
 def worker_command(kind, names, confirmed):
+    if kind in ("verify-vms", "verify-volumes"):
+        if not confirmed or not names or not re.fullmatch(r"[a-f0-9]{64}", names[0]):
+            raise ValueError("Explicit confirmation and exact full snapshot ID required")
+        volumes = names[1:]
+        if (kind == "verify-volumes") != bool(volumes) or len(volumes) > 32 or len(set(volumes)) != len(volumes):
+            raise ValueError("Invalid restore verification selection")
+        if any(not VOLUME.fullmatch(name) for name in volumes):
+            raise ValueError("Invalid volume name")
+        script = "verify-cold-vm-archive.py" if kind == "verify-vms" else "verify-cold-volume-archive.py"
+        return ["/usr/bin/python3", str(PROJECT/script), *names]
     if kind == "credential":
         if names or not confirmed:
             raise ValueError("Local credential capture confirmation required")
@@ -83,12 +93,15 @@ def execute(coordinator, kind, names, confirmed, *, run=subprocess.run):
             if group.exists():
                 raise RuntimeError("Interactive worker state unavailable")
         op.finish_verified()
-    return {"ok":True,"status":"verified" if kind=="credential" else "archive_created_restore_pending"}
+    status = ("verified" if kind == "credential" else
+              "archive_verified_startup_not_tested" if kind in ("verify-vms","verify-volumes") else
+              "archive_created_restore_pending")
+    return {"ok":True,"status":status}
 
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("kind", choices=["credential","config","vms","volumes"])
+    parser.add_argument("kind", choices=["credential","config","vms","volumes","verify-vms","verify-volumes"])
     parser.add_argument("names", nargs="*")
     parser.add_argument("--locally-confirmed",action="store_true")
     args=parser.parse_args()

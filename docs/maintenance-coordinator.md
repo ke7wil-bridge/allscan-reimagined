@@ -453,3 +453,20 @@ worktree was not modified. Its exact release integration, compatibility
 approval, guard self-admission behavior, installed sandbox, and recovery
 of an interrupted coordinator-owned Beacon transaction remain qualification
 gates. No timers, binaries, or live Beacon services changed.
+
+### Manual cold archive verification enrollment
+
+The existing local interactive wrapper now supports fixed VM and volume
+archive verification workers. The administrator must explicitly confirm
+and supply the exact full snapshot ID; volume verification additionally
+requires the exact expected volume names. The existing workers retain
+their disk headroom, repository locking, private temporary restore and
+archive inspection checks. Their successful result means archive
+verification only, not guest boot or application startup. The companion
+operational entry guard rejects these direct scripts under enrollment
+unless invoked in the corresponding fixed system-manager cgroup.
+No existing VM is started, no new VM is created, and no real restore
+was run in source testing. Six interactive tests and 55 companion
+regression tests passed. Existing local PTY qualification applies to
+the worker mechanism; the newly added route-specific installed
+qualification remains outstanding.
