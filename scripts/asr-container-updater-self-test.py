@@ -253,6 +253,23 @@ def main() -> int:
                     live["Mounts"] = live["Mounts"][:1]
                     if mutation == "extra":
                         (source / "unexpected").unlink()
+        # The public migration may recognize exactly one reviewed older unit,
+        # not arbitrary local overrides or a modified package. The old public
+        # refusal remains in force pending the full transaction qualification.
+        unit = (ROOT / "ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT).read_bytes()
+        legacy = unit.replace(up.PUBLIC_ECHOLINK_STOP_POLICY, b"", 1)
+        assert up.reviewed_public_echolink_unit(unit, unit) == "current"
+        assert up.reviewed_public_echolink_unit(legacy, unit) == "legacy-stop-policy"
+        for before, after in ((legacy + b"\n", unit), (unit, unit + b"\n"),
+                              (legacy.replace(b"Restart=no", b"Restart=always"), unit),
+                              (legacy, legacy)):
+            try:
+                up.reviewed_public_echolink_unit(before, after)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Unreviewed authority unit accepted")
+
         stamp = 100
         good = {"schema": 1, "authority": "asr_echolink_session", "node": "641890",
                 "generated": stamp, "current": {}, "sessions": {}}

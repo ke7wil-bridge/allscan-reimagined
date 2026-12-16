@@ -334,6 +334,34 @@ ECHOLINK_HOST_MARKERS = (
 )
 
 
+# Exact reviewed legacy unit and packaged replacement. Only the additional
+# bounded stop policy is accepted; never normalize arbitrary unit contents.
+PUBLIC_ECHOLINK_LEGACY_UNIT_SHA = "a43441f476b75c5d03a5eb0ced2012d585af917d014d3e354a11669a7a1bb21d"
+PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA = "474c8e54b9d47ad082ecc88c4c50fb69b0ba4c5d4c1f84842ece980c7daca503"
+PUBLIC_ECHOLINK_STOP_POLICY = (b"# Signal the producer first; let its bounded Docker/CLI probes and cleanup finish.\n"
+                              b"# On timeout systemd still kills the entire control group and failure hooks disarm.\n"
+                              b"KillMode=mixed\n")
+
+
+def reviewed_public_echolink_unit(installed: bytes, target: bytes) -> str:
+    """Read-only prerequisite for a future public authority migration.
+
+    This is not execution permission; the current public preflight veto stays
+    in force until durable quiescence, rollback and boot recovery are qualified.
+    """
+    target_sha = hashlib.sha256(target).hexdigest()
+    installed_sha = hashlib.sha256(installed).hexdigest()
+    if target_sha != PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA:
+        raise UpdateError("Unreviewed public EchoLink authority unit")
+    if installed == target:
+        return "current"
+    if (installed_sha != PUBLIC_ECHOLINK_LEGACY_UNIT_SHA
+            or target.count(PUBLIC_ECHOLINK_STOP_POLICY) != 1
+            or target.replace(PUBLIC_ECHOLINK_STOP_POLICY, b"", 1) != installed):
+        raise UpdateError("Installed EchoLink unit requires administrator review")
+    return "legacy-stop-policy"
+
+
 def require_echolink_service_removed(web_container: str) -> None:
     if web_container != 'allscan-reimagined-layered-allscan-1':
         return
