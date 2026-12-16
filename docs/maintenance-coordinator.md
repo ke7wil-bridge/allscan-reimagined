@@ -236,3 +236,9 @@ installed. The reusable qualification script in ops/maintenance-coordinator
 also supports explicit root system-manager testing of the fixed josh
 account without touching production maintenance. This root-only test and
 real installed-service migration are still outstanding.
+
+The owner subsequently executed the root system-manager fixture on Latitude
+on 2026-12-16: successful oneshot/exact invocation receipt/empty cgroup PASS;
+nonzero worker exit PASS; system-manager fixture PASS. A follow-up systemctl
+inventory showed no remaining fixture units. This qualifies the synthetic
+system-manager lifecycle, not the real backup or installed coordinator.
