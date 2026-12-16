@@ -524,3 +524,35 @@ currently under elevated load, so qualification was limited to lightweight
 M17 source tests. The broker mutation veto remains in place; the local
 recovery dispatcher, exact installed path, endpoint revalidation, and
 direct Settings/Net mode writers remain activation gates.
+
+### December 16 integrated recovery and direct writer qualification
+
+The recovery core now scopes reconciliation by operation kind and reference
+family before even canceling a prepared record. The local root-only M17
+dispatcher is restricted to the exact Virtual profile and M17 reference
+family; it never requeues, restarts a service, or clears unrelated work.
+It revalidates the currently approved complete endpoint against the saved
+selection and both connector targets, in addition to the exact command
+and same-boot proof. The original durable reference still binds
+reflector/module rather than a full endpoint digest; a changed endpoint
+between submission and recovery must be separately guarded before activation.
+
+The fixed Net Bridge helper now owns admission for synchronous switches
+between DMR, YSF, P25 and NXDN, with the broker delegating rather than
+acquiring a second guard. M17 transitions and direct transport migration
+or reset remain excluded because their nested lifecycle is not yet
+qualified. Other direct configuration writers (including web Settings,
+native setup/rollback and nested helpers) still require coverage.
+
+The fresh root-only inert staging inventory contains 44 files at
+/opt/asr-maintenance-568-qualification-v2; the first qualification
+directory is preserved. The inventory includes the M17 control dependency
+and fsyncs nested candidate drop-in directories. Inventory validation
+passed, but v2 root execution has not yet occurred. Source regression:
+14 core, 31 adapter, seven writer, six interactive, eight APT, four M17
+proof and eight M17 adapter tests (78 total), plus M17 control, M17 USRP
+connector and unified Net Bridge mode-control suites passed. Host load
+remains elevated; these were lightweight, isolated tests. No new VM,
+radio action, package update, active service installation or production
+enrollment occurred. Installed system-manager, browser, recovery,
+remaining writer and live service qualification are still release gates.

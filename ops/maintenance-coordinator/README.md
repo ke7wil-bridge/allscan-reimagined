@@ -204,3 +204,12 @@ boot before queue submission, and reconciles only a matching terminal
 proof without replay. It has no production caller yet. Do not enable the
 broker M17 mutation path until fixed queue writer and recovery integration
 are qualified.
+
+A second inert root-owned qualification stage is prepared at the fixed new
+destination /opt/asr-maintenance-568-qualification-v2. It preserves the
+original stage and contains 44 reviewed candidate files. Local M17
+reconciliation is reference-scoped and Virtual-only; synchronous non-M17
+Net Bridge mode changes own their admission in the fixed helper. The
+remaining direct and nested writer paths and actual installed qualification
+must be completed before enabling either enrollment marker. Do not activate
+the candidate systemd units or run an actual update during staging.
