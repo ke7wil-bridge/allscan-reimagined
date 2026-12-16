@@ -14,6 +14,7 @@ import sys
 import re
 import subprocess
 import time
+import tempfile
 
 REFERENCE = re.compile(r"[a-f0-9]{32}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
@@ -23,6 +24,8 @@ FIELDS = ("ActiveState", "SubState", "Result", "ExecMainCode", "ExecMainStatus",
           "MainPID", "ControlPID", "Job", "InvocationID", "ControlGroup", "User",
           "FragmentPath", "DropInPaths")
 TEMPLATE = "/etc/systemd/system/asr-maintenance-encrypted-backup@.service"
+PROOF_DIRECTORY = Path("/var/lib/asr-maintenance-backup-proofs")
+
 
 
 def unit_name(reference):
@@ -113,6 +116,108 @@ def completed(reference, *, now=None):
     return proof
 
 
+def proof_path(reference):
+    unit_name(reference)
+    for path in (PROOF_DIRECTORY, *PROOF_DIRECTORY.parents):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("Untrusted backup proof directory")
+    if stat.S_IMODE(PROOF_DIRECTORY.lstat().st_mode) != 0o700:
+        raise PermissionError("Backup proof directory must be private")
+    return PROOF_DIRECTORY / (reference + ".json")
+
+
+def current_boot():
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
+    if not REFERENCE.fullmatch(boot):
+        raise ValueError("Invalid boot identity")
+    return boot
+
+
+def persisted_proof(reference):
+    path = proof_path(reference)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                or info.st_size > 2048):
+            raise PermissionError("Untrusted backup proof")
+        record = json.loads(source.read(2049))
+    if (not isinstance(record, dict) or set(record) != {"schema", "boot", "proof"}
+            or type(record["schema"]) is not int or record["schema"] != 1
+            or not isinstance(record["boot"], str) or not REFERENCE.fullmatch(record["boot"])):
+        raise ValueError("Invalid backup proof record")
+    proof = record["proof"]
+    if (not isinstance(proof, dict) or not isinstance(proof.get("invocation"), str)
+            or not REFERENCE.fullmatch(proof["invocation"])
+            or type(proof.get("checked_at")) is not int
+            or not 0 <= int(time.time()) - proof["checked_at"] <= 7 * 86400):
+        raise ValueError("Backup proof expired or invalid")
+    # Reuse the exact schema validator; the root record contains only evidence
+    # already independently verified from the original systemd invocation.
+    uid = pwd.getpwnam("josh").pw_uid
+    row = {"_SYSTEMD_UNIT":unit_name(reference), "_SYSTEMD_INVOCATION_ID":proof["invocation"],
+           "_UID":str(uid), "_BOOT_ID":record["boot"], "MESSAGE":PREFIX+json.dumps(proof)}
+    if read_receipt([row], reference, proof["invocation"], unit_name(reference), uid,
+                    record["boot"], proof["checked_at"]) != proof:
+        raise ValueError("Invalid persisted backup receipt")
+    return record
+
+
+def persist_completed(reference, proof):
+    # Called only after completed() independently verified the exact worker.
+    target = proof_path(reference)
+    record = {"schema":1, "boot":current_boot(), "proof":proof}
+    existing = persisted_proof(reference)
+    if existing is not None:
+        if existing != record:
+            raise RuntimeError("Conflicting backup proof")
+        return
+    fd, name = tempfile.mkstemp(prefix=".verified-", dir=PROOF_DIRECTORY)
+    try:
+        with os.fdopen(fd, "w") as output:
+            json.dump(record, output, separators=(",", ":"))
+            output.flush()
+            os.fsync(output.fileno())
+        # No replacement of a previously committed proof.
+        os.link(name, target)
+        os.unlink(name)
+        directory_fd = os.open(PROOF_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+    if persisted_proof(reference) != record:
+        raise RuntimeError("Backup proof could not be verified")
+
+
+def cleanup_verified(coordinator, adapters, reference):
+    """Stop only the exact verified, idle terminal invocation; never replay."""
+    receipt = coordinator.receipt(adapters.request_id("backup", reference))
+    if receipt != {"kind":"backup", "state":"succeeded", "reference":reference}:
+        return False
+    record = persisted_proof(reference)
+    if record is None or record["boot"] != current_boot():
+        return False
+    unit = unit_name(reference)
+    state = properties(unit)
+    if (state["ActiveState"] != "active" or state["SubState"] != "exited"
+            or state["InvocationID"] != record["proof"]["invocation"]
+            or state["FragmentPath"] != TEMPLATE or state["DropInPaths"]
+            or state["User"] != "josh" or state["Result"] != "success"
+            or not worker_idle(unit, state)):
+        return False
+    run("/usr/bin/systemctl", "stop", unit)
+    return True
+
+
 def is_root():
     return os.geteuid() == 0
 
@@ -137,15 +242,46 @@ def supervise(coordinator, adapters, reference):
         proof = completed(reference)
         if proof is None:
             raise RuntimeError("Backup completion could not be verified")
+        persist_completed(reference, proof)
         operation.finish_verified()
-    # A verified terminal unit may be stopped after the durable commit.
-    # Do not use cleanup as recovery or erase its journal evidence.
+    # Cleanup cannot change the already verified result. Preserve the root
+    # proof for reconciliation if stopping a terminal unit fails.
+    try:
+        cleanup_verified(coordinator, adapters, reference)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
     return {"ok": True, "status": "verified"}
 
 
 def recover(reference):
-    """Reconcile a completed worker on this boot without restarting it."""
-    return "succeeded" if completed(reference) is not None else None
+    """Recover only a verified worker; never restart it.
+
+    Cross-boot recovery requires a root proof committed before loss of the
+    supervisor. Without it, previous-boot journal output alone is insufficient.
+    """
+    record = persisted_proof(reference)
+    if record is not None:
+        state = properties(unit_name(reference))
+        if not worker_idle(unit_name(reference), state):
+            return None
+        if record["boot"] != current_boot():
+            # No old terminal invocation survives a boot. A new invocation
+            # for this unique reference is a conflict, not success.
+            if state["ActiveState"] != "inactive" or state["InvocationID"] not in ("", "0"*32):
+                return None
+        elif not ((state["ActiveState"] == "inactive" and state["InvocationID"] in ("", "0"*32))
+                  or (state["ActiveState"] == "active" and state["SubState"] == "exited"
+                      and state["Result"] == "success"
+                      and state["InvocationID"] == record["proof"]["invocation"]
+                      and state["FragmentPath"] == TEMPLATE and not state["DropInPaths"]
+                      and state["User"] == "josh")):
+            return None
+        return "succeeded"
+    proof = completed(reference)
+    if proof is None:
+        return None
+    persist_completed(reference, proof)
+    return "succeeded"
 
 def trusted_module(filename):
     path=Path(__file__).resolve().with_name(filename)
@@ -159,13 +295,29 @@ def trusted_module(filename):
 
 
 def main():
-    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"]):
+    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"],["--recover"]):
         return 1
     try:
         from types import SimpleNamespace
         core=trusted_module("asr-maintenance-coordinator.py")
         adapters=SimpleNamespace(request_id=trusted_module("asr-maintenance-adapters.py")["request_id"])
         coordinator=core["Coordinator"]()
+        if sys.argv[1:] == ["--recover"]:
+            references = []
+            def reconcile(reference):
+                result = recover(reference)
+                if result == "succeeded":
+                    references.append(reference)
+                return result
+            result = {"ok": True, "status": coordinator.recover_verified(
+                {"backup": reconcile}, only_kind="backup")}
+            for reference in references:
+                try:
+                    cleanup_verified(coordinator, adapters, reference)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    pass
+            print(json.dumps(result, separators=(",", ":")))
+            return 0
         if sys.argv[1:]:
             schedule=trusted_module("asr-maintenance-backup-schedule.py")
             policy=schedule["Schedule"]("/var/lib/asr-maintenance-schedule")

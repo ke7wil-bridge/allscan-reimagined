@@ -71,6 +71,8 @@ def test(directory, exit_code):
     reference = uuid.uuid4().hex
     rid = adapters.request_id("backup", reference)
     unit = PREFIX + reference + ".service"
+    supervisor.PROOF_DIRECTORY = directory.parent / ("proof-" + reference)
+    supervisor.PROOF_DIRECTORY.mkdir(mode=0o700)
     supervisor.UNIT_PREFIX = PREFIX
     # Only in this process: the synthetic transient unit uses a distinct path.
     supervisor.TEMPLATE = "/run/systemd/transient/" + unit
@@ -118,6 +120,15 @@ def test(directory, exit_code):
             print("Interrupted supervisor + verified worker recovery; replay denied: PASS", flush=True)
         if supervisor.properties(unit)["InvocationID"] != invocation:
             raise RuntimeError("Worker invocation changed")
+        if not exit_code:
+            record = supervisor.persisted_proof(reference)
+            if record is None or record["proof"]["invocation"] != invocation:
+                raise RuntimeError("Durable root proof unavailable")
+            if not supervisor.cleanup_verified(restarted, adapters, reference):
+                raise RuntimeError("Verified terminal worker cleanup failed")
+            print("Durable root proof and verified terminal cleanup: PASS", flush=True)
+        elif supervisor.persisted_proof(reference) is not None:
+            raise RuntimeError("Failed worker created a verified root proof")
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -134,7 +145,7 @@ def main():
         return
     if len(sys.argv) != 1:
         raise ValueError("Unexpected arguments")
-    with tempfile.TemporaryDirectory(prefix="asr568-crash-", dir="/var/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="asr568-crash-", dir="/run") as directory:
         test(Path(directory) / "success", 0)
         test(Path(directory) / "failure", 17)
     print("Isolated coordinator crash recovery: PASS")

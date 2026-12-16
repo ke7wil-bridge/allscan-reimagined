@@ -110,3 +110,12 @@ rejects competing work, and attempts proof-based recovery without replaying
 the worker. A failed worker must remain blocked. No production service,
 backup, radio operation, or reboot is involved. Root execution remains
 pending; this is not authorization to install the candidate service set.
+
+The next source increment persists a root-owned 0600 completion proof before
+the coordinator commits success; the required private 0700 proof directory
+is not yet provisioned. Only exact terminal invocations with durable success
+are stopped; scoped --recover can reconcile a previously verified proof
+without starting a worker. Cross-boot recovery refuses missing, stale or
+conflicting proof. The isolated root crash fixture now exercises the actual
+proof-file publication and terminal cleanup in its own /run directory.
+Do not enable timers or install production services yet.

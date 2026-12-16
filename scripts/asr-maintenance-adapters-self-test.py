@@ -122,11 +122,14 @@ class AdapterTests(unittest.TestCase):
         with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
                 b,"properties",return_value=initial),mock.patch.object(
                 b,"worker_idle",return_value=True),mock.patch.object(b,"run",side_effect=start) as call,mock.patch.object(
-                b,"completed",return_value=result):
+                b,"completed",return_value=result),mock.patch.object(b,"persist_completed") as persist,mock.patch.object(
+                b,"cleanup_verified") as cleanup:
             self.assertEqual(b.supervise(self.c,a,ref)["status"],"verified")
             with self.assertRaises(core.Blocked):
                 b.supervise(self.c,a,ref)
             self.assertEqual(call.call_count,1)
+            persist.assert_called_once_with(ref,result)
+            cleanup.assert_called_once_with(self.c,a,ref)
         self.assertEqual(self.c.receipt(a.request_id("backup",ref))["state"],"succeeded")
 
     def test_backup_wrong_template_is_never_started(self):
@@ -146,15 +149,55 @@ class AdapterTests(unittest.TestCase):
         with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
                 b,"properties",return_value=initial),mock.patch.object(
                 b,"worker_idle",return_value=True),mock.patch.object(b,"run",return_value="") as start,mock.patch.object(
-                b,"completed",return_value=None):
+                b,"completed",return_value=None),mock.patch.object(b,"persisted_proof",return_value=None):
             with self.assertRaises(RuntimeError):
                 b.supervise(self.c,a,ref)
             with self.assertRaises(core.Blocked):
                 self.c.recover_verified({"backup":b.recover})
             self.assertEqual(start.call_count,1)
-        with mock.patch.object(b,"completed",return_value=result),mock.patch.object(b,"run") as start:
+        with mock.patch.object(b,"completed",return_value=result),mock.patch.object(b,"run") as start, mock.patch.object(
+                b,"persisted_proof",return_value=None),mock.patch.object(b,"persist_completed") as persist:
             self.assertEqual(self.c.recover_verified({"backup":b.recover}),"succeeded")
             start.assert_not_called()
+            persist.assert_called_once_with(ref,result)
+
+    def test_backup_cross_boot_requires_root_proof_and_no_new_worker(self):
+        ref,inv,boot,unit,result,row=self.backup_evidence()
+        record={"schema":1,"boot":boot,"proof":result}
+        state={"ActiveState":"inactive","InvocationID":"0"*32}
+        with mock.patch.object(b,"persisted_proof",return_value=record),mock.patch.object(
+                b,"current_boot",return_value="d"*32),mock.patch.object(b,"properties",return_value=state),mock.patch.object(
+                b,"worker_idle",return_value=True) as idle,mock.patch.object(b,"completed") as completed,mock.patch.object(b,"run") as run:
+            self.assertEqual(b.recover(ref),"succeeded")
+            state["InvocationID"]="e"*32
+            self.assertIsNone(b.recover(ref))
+            state["InvocationID"]="0"*32
+            state["ActiveState"]="active"
+            self.assertIsNone(b.recover(ref))
+            state["ActiveState"]="inactive"
+            idle.return_value=False
+            self.assertIsNone(b.recover(ref))
+            completed.assert_not_called()
+            run.assert_not_called()
+
+    def test_cleanup_requires_exact_verified_terminal_invocation(self):
+        ref,inv,boot,unit,result,row=self.backup_evidence()
+        state={"ActiveState":"active","SubState":"exited","InvocationID":inv,
+               "FragmentPath":b.TEMPLATE,"DropInPaths":"","User":"josh","Result":"success"}
+        record={"schema":1,"boot":boot,"proof":result}
+        with mock.patch.object(b,"persisted_proof",return_value=record),mock.patch.object(
+                b,"current_boot",return_value=boot),mock.patch.object(b,"properties",return_value=state),mock.patch.object(
+                b,"worker_idle",return_value=True),mock.patch.object(b,"run") as run:
+            self.assertFalse(b.cleanup_verified(self.c,a,ref))
+            with self.c.admit("backup",a.request_id("backup",ref),reference=ref) as op:
+                op.start()
+                op.finish_verified()
+            state["InvocationID"]="d"*32
+            self.assertFalse(b.cleanup_verified(self.c,a,ref))
+            run.assert_not_called()
+            state["InvocationID"]=inv
+            self.assertTrue(b.cleanup_verified(self.c,a,ref))
+            run.assert_called_once_with("/usr/bin/systemctl","stop",unit)
 
     def scheduled_time(self, minute, day=16):
         return dt.datetime(2026,12,day,3,minute,tzinfo=schedule.ZONE)

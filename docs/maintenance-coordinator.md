@@ -256,3 +256,18 @@ interrupted supervisor with failed worker remaining blocked PASS; isolated
 coordinator crash recovery PASS. The fixture used an independent temporary
 journal and synthetic transient workers; it did not exercise an installed
 production coordinator or real backup, reboot, or radio operation.
+
+### Durable backup proof and terminal cleanup increment
+
+A fixed, private root-only proof directory /var/lib/asr-maintenance-backup-proofs
+must be provisioned before activation. A successful exact invocation proof
+is durably published without replacing an existing record before committing
+the coordinator success. Scoped --recover never starts a worker; it may
+reconcile a previously verified root proof across a changed boot only when
+there is no new or residual invocation. An absent, conflicting, unsafe or
+older-than-seven-days proof does not authorize cross-boot recovery. No
+retrospective success is inferred from journal output alone. Cleanup stops
+only the exact idle successful invocation after the coordinator has
+committed success. It does not delete journal evidence. Real cross-boot
+qualification, retention policy, and enrollment of all maintenance paths
+remain activation gates; the existing backup timer is unchanged.
