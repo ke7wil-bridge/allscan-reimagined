@@ -148,6 +148,21 @@ class Coordinator:
                     else "blocked", "message": str(exc)}
 
     @contextlib.contextmanager
+    def routine_exclusion(self):
+        """Exclude only existing idempotent, state-reconciled routine repair.
+
+        Not an admission API for installs, backups, configuration writes, or
+        other multi-step transactions. No history rows per monitoring tick.
+        Existing repair checks and recovery behavior must stay in place.
+        """
+        with self._guard(), self._connect(read_only=True) as db:
+            if self._active(db):
+                raise Blocked("Maintenance recovery is pending; routine repair deferred.")
+            if db.execute("SELECT count(*) FROM operations").fetchone()[0] >= MAX_RECEIPTS:
+                raise Blocked("Maintenance history is full; administrator review required.")
+            yield
+
+    @contextlib.contextmanager
     def admit(self, kind, request_id, *, reference=""):
         """Hold host exclusion for the full operation; commit intent before work."""
         if not isinstance(kind, str) or kind not in OPERATIONS:

@@ -391,3 +391,23 @@ and migration qualification. The pre-admission abandoned queue on a
 host crash and verified terminal failure recovery still need explicit
 installed recovery qualification. No owner confirmation or release
 signature check is removed; no live worker or service was changed.
+
+### Periodic container recovery exclusion candidate
+
+The existing 15-second container bridge recovery timer is preserved. Its
+idempotent runtime repair shares the host coordinator's nonblocking exclusion
+under explicit writer enrollment, rather than creating a durable transaction
+record on every timer tick. Existing link/namespace reconciliation remains
+responsible for runtime repair; this narrow routine guard does not authorize
+installs, backups, configuration changes, or other durable transactions.
+A busy or unresolved coordinator causes a clean deferral rather than repeated
+failed-unit alerts. Explicit host reapply remains excluded until qualified.
+No timer, worker, or live radio service was changed.
+
+Source qualification: 13 core and 31 adapter tests plus the container
+provisioning regression passed. The 50-cycle routine exclusion test confirms
+zero journal rows, exclusion of competing backup admission, and deferral
+when a durable receipt remains unresolved. Actual installed contention,
+recovery latency during long backup windows, direct configuration writers,
+Beacon and host package maintenance, and asynchronous M17 qualification
+remain open. Do not activate the enrollment marker.

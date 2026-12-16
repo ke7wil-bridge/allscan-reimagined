@@ -1523,7 +1523,7 @@ def test_recovery(recovery) -> None:
         assert not recovery.m17_in_current_namespace("asr-dmr-admin-qa_dmr.service", 10, execute=process(20), proc_root=root)
     # Recovery must refresh volatile watcher inputs before the namespace-change gate.
     import inspect
-    source = inspect.getsource(recovery.main)
+    source = inspect.getsource(recovery.repair_main)
     assert source.index("refresh_watch_snapshots(profile)") < source.index("if args.restart_owned or changed:")
     assert '"try-restart", *units' in source
     assert 'for unit in recovery_units(profile)' not in source

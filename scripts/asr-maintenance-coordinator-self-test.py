@@ -26,6 +26,24 @@ class CoreTests(unittest.TestCase):
     def request(self):
         return str(uuid.uuid4())
 
+    def test_routine_exclusion_does_not_fill_history_or_bypass_pending(self):
+        for _ in range(50):
+            with self.c.routine_exclusion():
+                self.assertEqual(self.c.status()["state"], "busy")
+                with self.assertRaises(m.Blocked):
+                    with self.c.admit("backup", self.request()):
+                        self.fail("Admitted during routine repair")
+        with self.c._guard(), self.c._connect(read_only=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0],0)
+        with self.c.admit("backup", self.request()) as op:
+            op.start()
+            with self.assertRaises(m.Blocked):
+                with self.c.routine_exclusion():
+                    self.fail("Repair ran during backup")
+        with self.assertRaises(m.Blocked):
+            with self.c.routine_exclusion():
+                self.fail("Repair bypassed unresolved receipt")
+
     def test_status_connection_cannot_write(self):
         with self.c._guard(read_only=True), self.c._connect(read_only=True) as db:
             self.assertEqual(db.execute("PRAGMA query_only").fetchone(), (1,))

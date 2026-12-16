@@ -167,3 +167,10 @@ queue checks readiness and the pinned release offer, and the actual worker
 rechecks admission. The broker still denies queue/recover under enrollment
 until the complete migration is qualified. No installed updater was
 replaced. Do not activate the enrollment marker.
+
+The existing periodic container bridge recovery candidate shares nonblocking
+coordinator exclusion without producing history rows every 15 seconds.
+This exception is restricted to its existing idempotent runtime repair,
+not durable configuration mutations. Busy and unresolved states defer
+the repair; latency during real maintenance and postboot qualification
+remain activation gates. No timer or enrollment marker was changed.

@@ -9,6 +9,8 @@ import os
 import re
 import subprocess
 import sys
+import stat
+import runpy
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -149,6 +151,38 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 def main() -> int:
+    # The timer retains its existing 15-second cadence. On an enrolled host,
+    # idempotent runtime repair shares exclusion without writing a receipt
+    # every tick. No enrollment flag is accepted from the caller.
+    marker = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    if not os.path.lexists(marker):
+        return repair_main()
+    try:
+        path = HERE / "asr-maintenance-writer.py"
+        for item in (path, *path.parents):
+            info = item.lstat()
+            expected = stat.S_ISREG if item == path else stat.S_ISDIR
+            if not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise RuntimeError("Untrusted maintenance module")
+        writer = runpy.run_path(str(path))
+        if not writer["enrolled"]():
+            raise RuntimeError("Maintenance enrollment changed")
+        if sys.argv[1:]:
+            raise RuntimeError("Explicit host reapply is not enrolled")
+        coordinator = writer["trusted_core"]()
+        with coordinator.routine_exclusion():
+            return repair_main()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # Contention is an expected deferral, not a service failure flood.
+        if str(exc) in ("Another maintenance operation is in progress.",
+                        "Maintenance recovery is pending; routine repair deferred."):
+            print(json.dumps({"ok":True,"deferred":"host maintenance"}))
+            return 0
+        print(json.dumps({"ok":False,"error":"Maintenance repair admission unavailable"}))
+        return 1
+
+
+def repair_main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--restart-owned", action="store_true",
                         help="restart recorded ASR bridge units during an explicit host reapply")
