@@ -114,6 +114,37 @@ class Tests(unittest.TestCase):
                 control.bound_m17_control(self.c,adapter,proof,bridge,"disconnect",None,"fixture",BOOT)
             self.assertEqual(bridge["commandPath"].read_bytes(),before)
 
+    def test_actual_recovery_dispatcher_checks_selection_and_full_endpoint(self):
+        control=load("asr-m17-bridge-control")
+        adapter=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-m17-adapter.py")))
+        proof=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-m17-proof.py")))
+        root=Path(self.c.directory).parent
+        full={**TARGET,"host":"127.0.0.1","port":17000,"encrypted":False}
+        bridge={"id":"m17_test","permission":"approved","cardType":"m17_net",
+                "approvedDestinations":[full],
+                "commandPath":root/"command.json","selectionPath":root/"selection.json"}
+        start=time.time_ns()-1_000_000_000
+        state={"schema":1,"bridgeId":"m17_test","audioReady":True,
+               "updatedEpoch":time.time(),"connectorStartedNs":start}
+        proof["read_state"]=lambda _:state
+        with patch.object(control,"audit"), patch.object(control,"saved_destination",
+                side_effect=lambda b:json.loads(b["selectionPath"].read_text())["target"]):
+            result=control.bound_m17_control(self.c,adapter,proof,bridge,"connect",full,"fixture",BOOT)
+            bridge["commandPath"].unlink()
+            state.update(linkState="linked",digitalLinked=True,allstarLinked=True,
+                         requestedTarget=full,confirmedTarget=dict(full,port=17001),
+                         updatedEpoch=time.time(),commandReceipt={
+                             "commandId":result["commandId"],"createdNs":result["createdNs"],
+                             "action":"connect","disposition":"consumed"})
+            recover=lambda:control.recover_m17_maintenance(self.c,adapter,proof,BOOT,lambda _:bridge)
+            with self.assertRaises(core.Blocked):
+                recover()
+            self.assertEqual(self.c.status()["state"],"recovery_required")
+            state["confirmedTarget"]=full
+            self.assertEqual(recover(),"succeeded")
+            self.assertEqual(self.c.status()["state"],"ready")
+            self.assertEqual(recover(),"nothing_pending")
+
     def test_invalid_reference(self):
         for ref in ("broker-unknown","m17:"+BOOT+":bad/name:1:d","m17:"+BOOT+":m17_test:01:d",
                     "m17:"+BOOT+":m17_test:1:c:M17-ABC:AA"):
