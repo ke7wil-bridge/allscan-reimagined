@@ -27,8 +27,8 @@ check(
 )
 check(
   stockManifest.version === 'v1.11'
-    && stockManifest.commit === '736dc6deec4d26e446f48da58f15a08368dbfe52'
-    && stockManifest.sha256 === 'c5c830e14b1e3dfde9c5ee2d912fa460b8679db819902214682a57ea438916bb',
+    && stockManifest.commit === '1adc007213b4e64b2e3db973da5457f3e1ac0f42'
+    && stockManifest.sha256 === 'a3d7420fca2be3a5958f02156b07c093bb9cd33cf152d5f2da5914f36668fc64',
   'Pinned stock AllScan v1.11 provenance changed.',
 )
 check(
