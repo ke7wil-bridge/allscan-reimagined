@@ -164,6 +164,11 @@ python3 "$ROOT/scripts/asr-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asr-updater-self-test.py"
 python3 -I "$ROOT/scripts/asr-maintenance-coordinator-self-test.py"
 python3 -I "$ROOT/scripts/asr-maintenance-adapters-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-writer-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-interactive-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-apt-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-m17-proof-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-m17-adapter-self-test.py"
 python3 "$ROOT/scripts/asr-updater-api-self-test.py"
 python3 "$ROOT/scripts/asr-stock-allscan.py" self-test
 python3 "$ROOT/scripts/asr-packaged-allscan-self-test.py"
@@ -545,7 +550,7 @@ done
 for beacon_unit in allscan-reimagined-beacon-update-check.service allscan-reimagined-beacon-update-check.timer allscan-reimagined-beacon-runtime-update.service allscan-reimagined-beacon-runtime-update.timer allscan-reimagined-beacon-update-notify.service asr-beacon-update-check.sysusers.conf; do
   install -D -m 644 "scripts/systemd/$beacon_unit" "$STAGE/payload/scripts/systemd/$beacon_unit"
 done
-for container_script in asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
+for container_script in asr-maintenance-coordinator.py asr-maintenance-adapters.py asr-maintenance-writer.py asr-maintenance-reboot-proof.py asr-maintenance-m17-adapter.py asr-maintenance-m17-proof.py asr-maintenance-status.py asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
   install -m 755 "scripts/$container_script" "$STAGE/payload/scripts/$container_script"
 done
 install -m 755 scripts/asr-container-provisioning-self-test.py "$STAGE/payload/scripts/asr-container-provisioning-self-test.py"
