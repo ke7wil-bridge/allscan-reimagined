@@ -72,3 +72,56 @@ do not give its account write access to the root journal.
    are met.
 
 Initial tests are directly runnable with `python3 -I scripts/asr-maintenance-coordinator-self-test.py`. The protected release gate and existing regression files remain unchanged; wiring into the required gate needs the normal owner-approved design-lock process.
+
+## Second increment: integration contracts and verified recovery
+
+Source-only adapters now bind existing Virtual update job IDs, backup invocation
+IDs and reboot attempts to durable receipts. Recovery holds the host guard while
+a trusted operation-specific handler verifies the exact reference. Recovery
+never replays an installation. A restored transaction is distinguished from a
+successful one. A reboot request stays pending until a different boot ID and
+independent health/worker proof are available. Schema 2 supersedes the
+uninstalled schema-1 prototype; do not initialize over existing state.
+
+### Virtual 641890 integration audit
+
+- #555 worker: run_job(job), public_completion_evidence(job), recover().
+  The latter currently scans outstanding jobs. Required interface change:
+  recover(expected_job=job) must check the exact unique active job **inside**
+  the existing backend guard before any recovery action. The candidate adapter
+  refuses the unbound path. Route the existing authorized worker through the
+  outer coordinator before legacy locks; keep its signed release, activity,
+  health, backup and EchoLink proof. The adapter is not yet wired to the worker.
+- Installed encrypted backup is a user oneshot service, scheduled at 03:00
+  Arizona time with two-hour timeout. Existing backup proof includes sample
+  restores and repository integrity; reported Restic snapshot IDs can be short.
+  Resolve uniquely to the full snapshot ID and bind to the actual invocation,
+  not a stale result file. Nested live and database captures run in-process;
+  coordinate the outer call only. Independent manual capture, credential/cold
+  backup, verification and off-machine paths still require admission mapping.
+- Privilege boundary: select a root-owned fixed systemd supervisor/entry point
+  which runs the existing backup under the existing user, never executes
+  user-owned scripts as root, and verifies completion/cgroup quiescence.
+  Preserve original timer, notifications, retention, destination and limits.
+  A busy backup must emit a visible deferral and retain its scheduling identity;
+  define bounded retries with separate attempt IDs and deduplicate verified
+  logical scheduled runs before enabling any production admission.
+- Weekly reboot service invokes a root-owned helper and already checks
+  blockers and logind inhibitors. Place the candidate around the actual
+  request, keeping its blocker logic. Persist boot identity before request;
+  validate next-boot health and worker quiescence. A deferred attempt uses
+  a distinct ID from a subsequent authorized retry.
+- The read-only status command accepts no arguments, uses a fixed journal path,
+  returns plain-language status JSON, and requires root. Installed ASRPlus
+  must use a reviewed least-privilege status route only, never a general
+  command or recovery endpoint. Do not advertise coordinator readiness
+  as host-wide readiness until every competing path is enrolled.
+
+### Outstanding qualification
+
+The current tests use isolated temporary journals and fake backend/backup/reboot
+callbacks. They prove admission and reference-binding behavior, not installed
+service behavior or actual system reboot. The real #555 worker integration,
+systemd supervisor, backup proof/retry plumbing, native paths, ASRPlus UI,
+and actual host qualification are outstanding. No existing timer or service
+has been changed. No production action is authorized by this candidate.

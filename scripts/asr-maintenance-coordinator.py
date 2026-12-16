@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import uuid
@@ -58,12 +59,13 @@ class Coordinator:
             db.executescript("""
                 BEGIN IMMEDIATE;
                 PRAGMA application_id=1095979597;
-                PRAGMA user_version=1;
+                PRAGMA user_version=2;
                 CREATE TABLE operations(
                     request_id TEXT PRIMARY KEY NOT NULL,
                     kind TEXT NOT NULL CHECK(kind IN ('install','rollback','backup',
                       'live_capture','system_maintenance','reboot','configuration_write')),
-                    state TEXT NOT NULL CHECK(state IN ('prepared','running','succeeded','aborted')),
+                    state TEXT NOT NULL CHECK(state IN ('prepared','running','succeeded','aborted','recovered')),
+                    reference TEXT NOT NULL DEFAULT '',
                     created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     changed TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
@@ -111,7 +113,7 @@ class Coordinator:
                 db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA synchronous=FULL")
                 if (db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
-                        or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                        or db.execute("PRAGMA user_version").fetchone()[0] != 2):
                     raise Blocked("Maintenance records are not recognized.")
                 yield db
         except sqlite3.Error as exc:
@@ -143,11 +145,13 @@ class Coordinator:
                     else "blocked", "message": str(exc)}
 
     @contextlib.contextmanager
-    def admit(self, kind, request_id):
+    def admit(self, kind, request_id, *, reference=""):
         """Hold host exclusion for the full operation; commit intent before work."""
         if not isinstance(kind, str) or kind not in OPERATIONS:
             raise Blocked("Unsupported maintenance operation.")
         _request_id(request_id)
+        if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9:._-]{0,128}", reference):
+            raise Blocked("Invalid maintenance operation reference.")
         with self._guard(), self._connect() as db:
             row = self._active(db)
             if row and row[2] == "running":
@@ -160,8 +164,8 @@ class Coordinator:
                 raise Blocked("This maintenance request was already recorded; it will not run again.")
             if db.execute("SELECT count(*) FROM operations").fetchone()[0] >= MAX_RECEIPTS:
                 raise Blocked("Maintenance history is full; administrator review required.")
-            db.execute("INSERT INTO operations(request_id,kind,state) VALUES (?,?,'prepared')",
-                       (request_id, kind))
+            db.execute("INSERT INTO operations(request_id,kind,state,reference) VALUES (?,?,'prepared',?)",
+                       (request_id, kind, reference))
             operation = Operation(db, request_id)
             try:
                 yield operation
@@ -169,6 +173,48 @@ class Coordinator:
                 operation.closed = True
                 # Do not infer completion from a clean context exit. A running
                 # record stays durable even after the guard is released.
+
+
+    def recover_verified(self, handlers):
+        """Run only a locally configured proof/recovery handler under exclusion.
+
+        Each trusted handler is selected by recorded operation kind, receives
+        its exact durable reference, and returns "succeeded" or "recovered"
+        only after independent verification. Never expose handlers to clients.
+        """
+        with self._guard(), self._connect() as db:
+            row = self._active(db)
+            if not row:
+                return "nothing_pending"
+            rid, kind, state = row
+            if state == "prepared":
+                db.execute("UPDATE operations SET state='aborted',changed=CURRENT_TIMESTAMP "
+                           "WHERE request_id=? AND state='prepared'", (rid,))
+                return "aborted"
+            reference = db.execute("SELECT reference FROM operations WHERE request_id=?",
+                                   (rid,)).fetchone()[0]
+            handler = handlers.get(kind)
+            if handler is None or not reference:
+                raise Blocked("No verified recovery procedure is available for this operation.")
+            try:
+                outcome = handler(reference)
+            except Exception as exc:
+                raise Blocked("Recovery could not be verified; maintenance remains blocked.") from exc
+            if outcome not in ("succeeded", "recovered"):
+                raise Blocked("Recovery could not be verified; maintenance remains blocked.")
+            changed = db.execute("UPDATE operations SET state=?,changed=CURRENT_TIMESTAMP "
+                                 "WHERE request_id=? AND state='running'", (outcome, rid)).rowcount
+            if changed != 1:
+                raise Blocked("Recovery result could not be recorded.")
+            return outcome
+
+    def receipt(self, request_id):
+        """Trusted local caller can reconcile a lost acknowledgement."""
+        _request_id(request_id)
+        with self._guard(), self._connect() as db:
+            row = db.execute("SELECT kind,state,reference FROM operations WHERE request_id=?",
+                             (request_id,)).fetchone()
+            return dict(zip(("kind", "state", "reference"), row)) if row else None
 
 
 class Operation:
@@ -197,6 +243,10 @@ class Operation:
     def finish_verified(self):
         """Trusted adapter only, after its operation-specific completion proof."""
         self._transition("running", "succeeded")
+
+    def finish_recovered(self):
+        """Trusted adapter only, after verified safe recovery."""
+        self._transition("running", "recovered")
 
     def cancel_before_start(self):
         self._transition("prepared", "aborted")
