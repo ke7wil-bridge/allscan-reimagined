@@ -99,3 +99,31 @@ with _tempfile.TemporaryDirectory() as d:
     assert oct(target.stat().st_mode & 0o777) == '0o644'
     assert not [p for p in target.parent.iterdir() if p.name.startswith('.post-reboot-health.')]
 print('ASR post-reboot read-only health self-test: PASS')
+
+
+# #562: measure the Apache log filesystem, not only the root filesystem.
+from types import SimpleNamespace
+def storage(blocks=8192, available=8192, files=1000, favail=1000):
+    return SimpleNamespace(f_frsize=4096, f_bsize=4096, f_blocks=blocks,
+                           f_bavail=available, f_files=files, f_favail=favail)
+def sample(**kwargs):
+    def read(path):
+        assert path == Path('/var/log/apache2')
+        return storage(**kwargs)
+    return module.apache_log_storage_check(statvfs=read)
+assert sample(available=2049)['state'] == 'storage-available'
+warn = sample(available=2048)
+assert warn['ok'] and warn['warning'] and '8.0 MiB' in warn['detail']
+assert sample(available=820)['state'] == 'storage-low'
+assert sample(available=819)['state'] == 'storage-critical'
+assert not sample(available=0)['ok']
+assert sample(favail=0)['state'] == 'storage-critical'
+assert sample(favail=250)['state'] == 'storage-low'
+assert sample(files=0, favail=0)['state'] == 'storage-available'
+assert sample(blocks=0)['state'] == 'storage-unverified'
+assert sample(available=8193)['state'] == 'storage-unverified'
+assert sample(favail=-1)['state'] == 'storage-unverified'
+def inaccessible(path):
+    raise PermissionError(path)
+assert module.apache_log_storage_check(statvfs=inaccessible)['warning']
+print('ASR #562 Apache log storage self-test: PASS (12 assertions)')

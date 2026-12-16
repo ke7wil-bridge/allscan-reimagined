@@ -66,6 +66,7 @@ def inspect(config: dict, runner=subprocess.run, runtime_probes=False, helper_di
         checks.append(bridge_link_check(mode, node, bridge.get('manualDisconnect') is True,
                                         node in established, link_error))
     if runtime_probes:
+        checks.append(apache_log_storage_check())
         checks.extend(local_runtime_checks(runner, helper_dir))
         # An established local Asterisk link does not prove the vendor
         # transport is connected. Consume existing status files, never poll
@@ -160,6 +161,41 @@ def vendor_transport_check(bridge: dict, hub_node: str, reader=vendor_status,
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         pass
     return item
+
+
+def apache_log_storage_check(path=Path("/var/log/apache2"), statvfs=None) -> dict:
+    """Read-only capacity check of the filesystem that actually contains Apache logs."""
+    item = {"kind": "apache-log-storage", "name": "Apache log storage"}
+    try:
+        s = (statvfs or os.statvfs)(path)
+        block_size = s.f_frsize or s.f_bsize
+        if block_size <= 0 or s.f_blocks <= 0 or not 0 <= s.f_bavail <= s.f_blocks:
+            raise ValueError("invalid storage counters")
+        available = s.f_bavail * block_size
+        total = s.f_blocks * block_size
+        # Available blocks (not free including privileged reserve) reflect usable
+        # capacity. A shared filesystem includes non-Apache data.
+        used_pct = 100 * (total - available) // total
+        inode_pct = None
+        if s.f_files > 0:
+            if not 0 <= s.f_favail <= s.f_files:
+                raise ValueError("invalid inode counters")
+            inode_pct = 100 * (s.f_files - s.f_favail) // s.f_files
+    except (OSError, ValueError):
+        return dict(item, ok=True, warning=True, state="storage-unverified",
+                    detail="Apache log storage could not be checked.",
+                    action="Ask an administrator to verify the configured Apache log directory and available space.")
+    pressure = max(used_pct, inode_pct if inode_pct is not None else 0)
+    detail = f"{used_pct}% of usable filesystem space occupied; {available / 1048576:.1f} MiB available."
+    if inode_pct is not None:
+        detail += f" {inode_pct}% of file entries occupied."
+    action = ("Ask an administrator to preserve and move verified old logs to approved persistent storage, "
+              "then check log rotation. Do not delete active logs or increase RAM storage blindly.")
+    if pressure >= 90:
+        return dict(item, ok=False, state="storage-critical", detail=detail, action=action)
+    if pressure >= 75:
+        return dict(item, ok=True, warning=True, state="storage-low", detail=detail, action=action)
+    return dict(item, ok=True, state="storage-available", detail=detail)
 
 
 def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk")) -> list:
