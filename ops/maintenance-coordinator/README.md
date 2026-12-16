@@ -174,3 +174,10 @@ This exception is restricted to its existing idempotent runtime repair,
 not durable configuration mutations. Busy and unresolved states defer
 the repair; latency during real maintenance and postboot qualification
 remain activation gates. No timer or enrollment marker was changed.
+
+The APT candidate drop-ins preserve the existing 01:00 and 01:05 Arizona
+timers and vendor service policy. The wrapper checks exact invocation,
+durable admission, package database audit and worker quiescence; it does
+not assert that every upgrade succeeded. Do not install the drop-ins until
+manual package routes, recovery and notifications are qualified. Source
+tests use fake commands only.

@@ -411,3 +411,25 @@ when a durable receipt remains unresolved. Actual installed contention,
 recovery latency during long backup windows, direct configuration writers,
 Beacon and host package maintenance, and asynchronous M17 qualification
 remain open. Do not activate the enrollment marker.
+
+### Existing host package maintenance candidate
+
+The installed vendor APT update/download and upgrade/cleanup services were
+read-only inventoried. Their existing 01:00 and 01:05 America/Phoenix timers,
+vendor conditions, pre-start behavior, and automatic reboot prohibition
+remain unchanged. Candidate service drop-ins replace only the existing
+ExecStart with a fixed wrapper: exact system-manager invocation and cgroup
+identity, durable system_maintenance admission, existing distribution APT
+script, pre/post dpkg audit, and empty residual worker checks. Admission
+contention defers rather than overlapping another operation. Interrupted or
+unverified package work retains the maintenance receipt; no package lock is
+deleted and no automatic retry/recovery runs.
+
+The vendor apt.systemd.daily script can exit successfully without proving
+that every refresh or upgrade succeeded. The receipt explicitly attests
+worker quiescence and clean dpkg audit only, not successful package upgrades.
+Eight isolated APT contract tests, 13 core tests and 31 adapter tests passed.
+No actual APT command or package change was initiated by the qualification.
+Actual system-manager installation, deferral notices, manual package manager
+coordination, package transaction recovery, and existing reboot/backup
+compatibility must be qualified before activation. Neither drop-in is installed.
