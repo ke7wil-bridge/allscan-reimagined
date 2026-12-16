@@ -159,15 +159,20 @@ def validate_control(program: str, args: list[str]) -> None:
                  and re.fullmatch(r"rpt lstats [0-9]{3,10}", args[1]) is not None)
     elif program == "service-status":
         properties = ["-p", "ActiveState", "-p", "NRestarts", "-p", "ActiveEnterTimestampMonotonic"]
-        valid = (len(args) == 9 and args[0] == "show" and args[2] == "--no-pager"
-                 and args[3:] == properties
-                 and re.fullmatch(
-                     r"(?:allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}|"
-                     r"asr-dmr-(?:vocoder|mmdvm|analog|admin)-[a-z][a-z0-9_-]{1,31}|"
-                     r"(?:p25gateway|nxdngateway|ysfgateway|mmdvm-bridge|analog-bridge|"
-                     r"md380-emu|asr-mqtt)-[a-z][a-z0-9_-]{1,31})\.service",
-                     args[1],
-                 ) is not None)
+        unit_pattern = (
+            r"(?:allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}|"
+            r"asr-dmr-(?:vocoder|mmdvm|analog|admin)-[a-z][a-z0-9_-]{1,31}|"
+            r"(?:p25gateway|nxdngateway|ysfgateway|mmdvm-bridge|analog-bridge|"
+            r"md380-emu|asr-mqtt)-[a-z][a-z0-9_-]{1,31})\.service"
+        )
+        if args[:1] == ["show-batch"]:
+            units = args[1:]
+            valid = (2 <= len(units) <= 8 and len(set(units)) == len(units)
+                     and all(re.fullmatch(unit_pattern, unit) for unit in units))
+        else:
+            valid = (len(args) == 9 and args[0] == "show" and args[2] == "--no-pager"
+                     and args[3:] == properties
+                     and re.fullmatch(unit_pattern, args[1]) is not None)
     elif program == "managed-dmr":
         valid = ((len(args) == 4 and args[:1] == ["--bridge"] and bid(args[1])
                   and args[2] == "--connect" and number(args[3], 16777215) and args[3] != "4000")
