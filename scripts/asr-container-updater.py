@@ -1645,6 +1645,61 @@ def verify_public_update_backup(backup: Path, job: str, meta: dict,
                 raise UpdateError("Public update volume backup checksum mismatch")
 
 
+# Fixed persistent files, never arbitrary paths supplied by a browser or job.
+PUBLIC_PRESERVATION_FILES = {"/etc/allscan-reimagined": ("config.json",),
+                             "/etc/allscan": ("favorites-user.json", "favorites.ini")}
+
+
+def stable_file_digest(directory: Path, name: str) -> str:
+    """Digest a bounded regular file without following links or returning contents."""
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                    or before.st_mode & 0o002 or before.st_size > 4 * 1024 * 1024):
+                raise UpdateError("Unsafe persistent configuration or favorites file")
+            raw = stream.read(4 * 1024 * 1024 + 1)
+            after = os.fstat(stream.fileno())
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            identity = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+            if (len(raw) != before.st_size or identity(before) != identity(after)
+                    or identity(after) != identity(current)):
+                raise UpdateError("Persistent configuration changed during verification")
+            return hashlib.sha256(raw).hexdigest()
+    finally:
+        os.close(parent)
+
+
+def verify_public_preservation(backup: Path, mounts: list[dict[str, str]]) -> None:
+    """Compare selected live configuration and favorites against pre-update data.
+
+    Must follow full backup inventory/hash validation under the updater gate.
+    Any unexpected migration of these files requires explicit review.
+    """
+    for destination, names in PUBLIC_PRESERVATION_FILES.items():
+        matches = [(i, Path(row["source"])) for i, row in enumerate(mounts)
+                   if row["destination"] == destination]
+        if len(matches) != 1:
+            raise UpdateError("Persistent configuration volume unavailable")
+        index, directory = matches[0]
+        with tarfile.open(backup / f"volume-{index}.tar.gz", "r:gz") as archive:
+            for name in names:
+                members = [m for m in archive.getmembers() if m.name == "data/" + name]
+                if (len(members) != 1 or not members[0].isfile()
+                        or members[0].size > 4 * 1024 * 1024):
+                    raise UpdateError("Required configuration backup entry missing or invalid")
+                stream = archive.extractfile(members[0])
+                if stream is None:
+                    raise UpdateError("Required configuration backup entry unreadable")
+                with stream:
+                    raw = stream.read(4 * 1024 * 1024 + 1)
+                if (len(raw) != members[0].size
+                        or hashlib.sha256(raw).hexdigest() != stable_file_digest(directory, name)):
+                    raise UpdateError("Persistent configuration or favorites differs from backup")
+
+
 def stop_for_restore(web_container: str) -> bool:
     result = run(["/usr/bin/docker", "stop", web_container], timeout=120)
     if result.returncode == 0:
@@ -2156,6 +2211,7 @@ def public_completion_evidence(job: str) -> dict[str, Any]:
             raise UpdateError("Completed container identity or health mismatch")
         mounts = persistent_mounts(container)
         verify_public_update_backup(BACKUPS / job, job, record["compose"], mounts)
+        verify_public_preservation(BACKUPS / job, mounts)
         verify_public_authority_files(authority)
         require_persistent_echolink_consumer(container, record["compose"], authority["consumerMarkers"])
         state = systemd_properties(ECHOLINK_DOCKER_UNIT)
@@ -2170,7 +2226,8 @@ def public_completion_evidence(job: str) -> dict[str, Any]:
         return {"ok": True, "node": "641890", "jobId": job,
                 "installedVersion": version, "sha256": hold["sha256"],
                 "healthVerified": True, "storageVerified": True,
-                "backupVerified": True, "echoLinkVerified": True}
+                "backupVerified": True, "echoLinkVerified": True,
+                "configurationVerified": True}
 
 
 def diagnostic(job: str) -> dict[str, Any]:

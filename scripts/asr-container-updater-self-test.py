@@ -223,12 +223,14 @@ def exercise_public_completion(up):
         patch("installed_version",return_value=version);patch("healthy",return_value=True)
         patch("persistent_mounts",return_value=mounts)
         backup=patch("verify_public_update_backup");patch("verify_public_authority_files")
+        preserve=patch("verify_public_preservation")
         patch("require_persistent_echolink_consumer")
         patch("systemd_properties",return_value={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"})
         patch("run",return_value=completed());fresh=patch("fresh_echolink_feed",return_value=True)
         proof=up.public_completion_evidence(job)
         assert proof["backupVerified"] and proof["storageVerified"] and proof["echoLinkVerified"]
-        assert "configurationVerified" not in proof
+        assert proof["configurationVerified"] is True
+        preserve.assert_called_once_with(up.BACKUPS/job,mounts)
         backup.assert_called_once_with(up.BACKUPS/job,job,meta,mounts)
         def denied():
             try:up.public_completion_evidence(job)
@@ -238,6 +240,7 @@ def exercise_public_completion(up):
         container["Image"]="sha256:"+"d"*64;denied();container["Image"]=image
         fresh.return_value=False;denied();fresh.return_value=True
         backup.side_effect=up.UpdateError("backup corrupt");denied();backup.side_effect=None
+        preserve.side_effect=up.UpdateError("configuration changed");denied();preserve.side_effect=None
         active.return_value=True;denied()
 
 
@@ -1021,6 +1024,25 @@ def main() -> int:
         assert restart_failed["restoration"] == "failed"
         assert restart_failed["manualInterventionRequired"] is True
         backup = up.create_backup("20261124-120002-aabbccdd", meta, mounts)
+        # Fixed configuration/favorites preservation evidence uses actual files and archives.
+        preservation_mounts=[]
+        for i,dest in enumerate(sorted(up.PERSISTENT_DESTINATIONS)):
+            volume=root/f"preserve-volume-{i}";volume.mkdir()
+            for name in up.PUBLIC_PRESERVATION_FILES.get(dest,()):
+                (volume/name).write_bytes(b"fixture configuration\n")
+            preservation_mounts.append({"destination":dest,"source":str(volume)})
+        preserve_backup=up.create_backup("20261124-120003-aabbccdd",meta,preservation_mounts)
+        up.verify_public_preservation(preserve_backup,preservation_mounts)
+        cfg=next(Path(row["source"])/"config.json" for row in preservation_mounts if row["destination"]=="/etc/allscan-reimagined")
+        def rejects_preservation():
+            try:up.verify_public_preservation(preserve_backup,preservation_mounts)
+            except (up.UpdateError,OSError):pass
+            else:raise AssertionError("Changed configuration preservation accepted")
+        cfg.write_bytes(b"changed\n");rejects_preservation()
+        cfg.unlink();rejects_preservation()
+        cfg.symlink_to(root/"unrelated");rejects_preservation();cfg.unlink()
+        cfg.write_bytes(b"fixture configuration\n")
+        up.verify_public_preservation(preserve_backup,preservation_mounts)
         # Public completion must independently verify the durable backup.
         with mock.patch.object(up, "read_host_backup", return_value=({}, {}, {})):
             up.verify_public_update_backup(backup, backup.name, meta, mounts)
