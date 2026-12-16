@@ -470,3 +470,24 @@ was run in source testing. Six interactive tests and 55 companion
 regression tests passed. Existing local PTY qualification applies to
 the worker mechanism; the newly added route-specific installed
 qualification remains outstanding.
+
+### Exact M17 asynchronous completion evidence
+
+The M17 control response now identifies the exact queued command and its
+creation timestamp without claiming a link. The connector's existing state
+publication includes its process-start identity and the last command
+disposition, distinguishing consumed commands from stale commands discarded
+at startup. A new read-only completion predicate requires the exact command
+identity, a fresh state from the same process lifetime, and a confirmed
+terminal state on both the digital and AllStar sides; connection also
+requires the selected reflector/module, and disconnection requires both
+targets cleared. Queue disappearance, stale state, discarded commands and
+partial links do not qualify. State reading is bounded and requires the
+root-owned runtime path and file. No extra recurring poll was introduced.
+
+Both M17 self-tests and four isolated exact-proof tests passed, including
+actual connector state publication with synthetic commands. The broker
+mutation veto remains in place until the durable operation reference is
+bound before queue submission, direct control paths and connector retry
+behavior are reconciled, and installed two-way qualification is complete.
+No live M17 command or service change was made.

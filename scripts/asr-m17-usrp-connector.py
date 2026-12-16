@@ -582,6 +582,7 @@ class ConnectorRuntime:
         self.usrp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.remote: tuple[str, int] | None = None
         self.last_command_id = ""
+        self.last_command_receipt = None
         self.last_state_write = 0.0
         self.started_ns = time.time_ns()
         self.next_reconnect_epoch = 0.0
@@ -825,6 +826,10 @@ class ConnectorRuntime:
             # but consume it so a healthy restored link does not report the
             # same harmless startup race forever.
             self.last_command_id = command_id
+            self.last_command_receipt = {
+                "commandId": command_id, "createdNs": created_ns,
+                "action": payload.get("action"), "disposition": "discarded",
+            }
             path.unlink(missing_ok=True)
             return
         action = payload.get("action")
@@ -845,6 +850,10 @@ class ConnectorRuntime:
         else:
             raise ConnectorError("Unsupported M17 control command.")
         self.last_command_id = command_id
+        self.last_command_receipt = {
+            "commandId": command_id, "createdNs": created_ns,
+            "action": action, "disposition": "consumed",
+        }
         try:
             path.unlink()
         except FileNotFoundError:
@@ -931,6 +940,8 @@ class ConnectorRuntime:
             "schema": 1,
             "bridgeId": self.bridge["id"],
             "updatedEpoch": now,
+            "connectorStartedNs": self.started_ns,
+            "commandReceipt": self.last_command_receipt,
             "audioReady": True,
             "dependencyError": "",
             **self.packet_counters,
@@ -1331,6 +1342,24 @@ def self_test() -> None:
         runtime._read_command()
         assert runtime.last_command_id == stale_id and not command_path.exists()
         assert runtime.link.state["linkState"] == "linked"
+        assert runtime.last_command_receipt == {
+            "commandId": stale_id, "createdNs": runtime.started_ns - 1,
+            "action": "disconnect", "disposition": "discarded",
+        }
+        # A current command addressed to this process must carry its exact
+        # identity through the existing state publication, without new polling.
+        current = control.queue_command(runtime.bridge, "connect", target, "fixture")
+        runtime._read_command()
+        assert not command_path.exists()
+        assert runtime.last_command_receipt == {
+            "commandId": current["commandId"], "createdNs": current["createdNs"],
+            "action": "connect", "disposition": "consumed",
+        }
+        runtime.bridge["statePath"] = Path(command_dir) / "state.json"
+        runtime._publish_state(force=True)
+        published = json.loads(runtime.bridge["statePath"].read_text())
+        assert published["connectorStartedNs"] == runtime.started_ns
+        assert published["commandReceipt"] == runtime.last_command_receipt
     paced_voice = build_usrp_packet(1, True, struct.pack("<160h", *([1234] * 160)))
     runtime._enqueue_usrp_packets([paced_voice, paced_voice])
     assert len(runtime.usrp_tx_queue) == 2

@@ -192,3 +192,9 @@ Manual cold VM/volume archive verification candidates require an exact
 snapshot identity and explicit local confirmation. Their companion
 entry guard is not enabled. Archive verification does not establish
 guest boot or application startup; no real restore was performed.
+
+The M17 connector candidate publishes exact consumed/discarded command
+identity in its existing state update. A fresh dual-link terminal proof
+is necessary; a queued response is never enough. The coordinator's
+asynchronous M17 admission and recovery remain gated. No new polling or
+live M17 action was introduced.

@@ -1459,23 +1459,27 @@ def main() -> int:
         elif args.action == "connect":
             target = approved_destination(bridge, args.reflector, args.module)
             persist_destination(bridge, target)
-            queue_command(bridge, "connect", target, args.user)
+            command = queue_command(bridge, "connect", target, args.user)
             audit(bridge["id"], args.user, "connect", target, "queued", AUDIT_LOG)
             print(json.dumps({
                 "ok": True,
                 "bridgeId": bridge["id"],
                 "queued": True,
+                "commandId": command["commandId"],
+                "createdNs": command["createdNs"],
                 "linkState": "unchanged_until_connector_confirms",
                 "target": {"reflector": target["reflector"], "module": target["module"]},
             }, separators=(",", ":")))
         elif args.action == "disconnect":
             clear_saved_destination(bridge)
-            queue_command(bridge, "disconnect", None, args.user)
+            command = queue_command(bridge, "disconnect", None, args.user)
             audit(bridge["id"], args.user, "disconnect", None, "queued", AUDIT_LOG)
             print(json.dumps({
                 "ok": True,
                 "bridgeId": bridge["id"],
                 "queued": True,
+                "commandId": command["commandId"],
+                "createdNs": command["createdNs"],
                 "linkState": "unchanged_until_connector_confirms",
             }, separators=(",", ":")))
     except ControlError as exc:
