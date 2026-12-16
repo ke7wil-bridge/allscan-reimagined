@@ -362,6 +362,91 @@ def reviewed_public_echolink_unit(installed: bytes, target: bytes) -> str:
     return "legacy-stop-policy"
 
 
+# A permanent, explicitly installed systemd condition is required before
+# any public migration is allowed. A persistent hold survives reboot and is
+# independent of the Docker container and /run. Neither preflight nor release
+# discovery may install this condition or create/remove a hold.
+PUBLIC_AUTHORITY_HOLD = STATE / "641890-authority-hold.json"
+PUBLIC_AUTHORITY_BOOT_DROPIN = (Path("/etc/systemd/system") /
+    (ECHOLINK_DOCKER_UNIT + ".d") / "555-update-interlock.conf")
+PUBLIC_AUTHORITY_BOOT_CONFIG = ("[Unit]\nConditionPathExists=!" +
+    str(PUBLIC_AUTHORITY_HOLD) + "\n").encode()
+
+
+def validate_public_authority_hold(record: dict[str, Any]) -> None:
+    if (not isinstance(record, dict)
+            or set(record) != {"schema", "node", "jobId", "version", "sha256"}
+            or type(record["schema"]) is not int or record["schema"] != 1
+            or record["node"] != "641890"
+            or not isinstance(record["jobId"], str) or not JOB_RE.fullmatch(record["jobId"])
+            or not isinstance(record["version"], str) or not VERSION_RE.fullmatch(record["version"])
+            or not isinstance(record["sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", record["sha256"])):
+        raise UpdateError("Invalid public authority maintenance hold")
+
+
+def read_public_authority_hold() -> dict[str, Any] | None:
+    path = PUBLIC_AUTHORITY_HOLD
+    if not host_existing(path):
+        return None
+    if path.stat().st_mode & 0o077 or path.stat().st_size > 4096:
+        raise UpdateError("Untrusted public authority maintenance hold")
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise UpdateError("Unreadable public authority maintenance hold") from exc
+    validate_public_authority_hold(record)
+    return record
+
+
+def require_public_boot_interlock() -> None:
+    """Verify reviewed disk condition and systemd's effective configuration."""
+    path = PUBLIC_AUTHORITY_BOOT_DROPIN
+    for directory in set((*path.parents, *PUBLIC_AUTHORITY_HOLD.parents)):
+        try:
+            info = directory.lstat()
+        except OSError as exc:
+            raise UpdateError("Public authority interlock directory unavailable") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise UpdateError("Untrusted public authority interlock directory")
+    if not host_existing(path) or path.read_bytes() != PUBLIC_AUTHORITY_BOOT_CONFIG:
+        raise UpdateError("Reviewed public authority boot interlock is not installed")
+    result = run(["/usr/bin/systemctl", "show", ECHOLINK_DOCKER_UNIT,
+        "--property=NeedDaemonReload,DropInPaths,FragmentPath", "--no-pager"], timeout=15)
+    props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if (result.returncode or props.get("NeedDaemonReload") != "no"
+            or props.get("DropInPaths") != str(path)
+            or props.get("FragmentPath") != str(ECHOLINK_DOCKER_UNIT_PATH)):
+        raise UpdateError("Public authority boot interlock is not loaded exactly")
+
+
+def claim_public_authority_hold(record: dict[str, Any]) -> None:
+    """Call only under the updater gate after durable transaction preparation.
+
+    Reconciliation may reassert the same hold but never take over another job.
+    """
+    validate_public_authority_hold(record)
+    require_public_boot_interlock()
+    existing = read_public_authority_hold()
+    if existing is not None:
+        if existing != record:
+            raise UpdateError("Another public authority transaction owns the hold")
+        return
+    # The caller must retain the existing updater gate across this operation.
+    atomic_host_file(PUBLIC_AUTHORITY_HOLD, json.dumps(record, sort_keys=True).encode(), 0o600)
+    if read_public_authority_hold() != record:
+        raise UpdateError("Public authority hold could not be verified")
+
+
+def release_public_authority_hold(record: dict[str, Any]) -> None:
+    """Call only after verifying the selected container and authority snapshot."""
+    validate_public_authority_hold(record)
+    require_public_boot_interlock()
+    if read_public_authority_hold() != record:
+        raise UpdateError("Public authority hold identity changed")
+    PUBLIC_AUTHORITY_HOLD.unlink()
+    sync_directory(PUBLIC_AUTHORITY_HOLD.parent)
+
+
 def require_echolink_service_removed(web_container: str) -> None:
     if web_container != 'allscan-reimagined-layered-allscan-1':
         return

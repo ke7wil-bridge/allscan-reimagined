@@ -270,6 +270,84 @@ def main() -> int:
             else:
                 raise AssertionError("Unreviewed authority unit accepted")
 
+        # Persistent boot hold identity and fail-closed reconciliation. These
+        # fixtures never manipulate systemd or the real host state.
+        hold = root / "state/641890-authority-hold.json"
+        record = {"schema": 1, "node": "641890", "jobId": "20261215-120000-aabbccdd",
+                  "version": "1.0.0-beta.8.9.3", "sha256": "a" * 64}
+        with mock.patch.object(up, "PUBLIC_AUTHORITY_HOLD", hold), mock.patch.object(
+                up, "require_public_boot_interlock") as interlock:
+            assert up.read_public_authority_hold() is None
+            up.claim_public_authority_hold(record)
+            assert hold.stat().st_mode & 0o777 == 0o600
+            assert up.read_public_authority_hold() == record
+            up.claim_public_authority_hold(record)  # recovery after restart
+            other = dict(record, jobId="20261215-120000-12345678")
+            for operation in (up.claim_public_authority_hold, up.release_public_authority_hold):
+                try:
+                    operation(other)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Foreign authority hold was accepted")
+            assert up.read_public_authority_hold() == record
+            interlock.side_effect = up.UpdateError("boot interlock missing")
+            try:
+                up.release_public_authority_hold(record)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Hold released without loaded boot interlock")
+            assert hold.exists()
+            interlock.side_effect = None
+            up.release_public_authority_hold(record)
+            assert not hold.exists()
+            for invalid in (dict(record, node="641893"), dict(record, schema=True),
+                            dict(record, sha256="x"), dict(record, jobId="../other")):
+                try:
+                    up.claim_public_authority_hold(invalid)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Invalid authority hold accepted")
+            hold.symlink_to(root / "missing")
+            try:
+                up.read_public_authority_hold()
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Symlinked hold accepted")
+            hold.unlink()
+
+        # A written drop-in alone is insufficient: systemd must have loaded
+        # precisely the expected drop-in and fragment with no pending reload.
+        interlock = root / "fixture-interlock.conf"
+        interlock.write_bytes(up.PUBLIC_AUTHORITY_BOOT_CONFIG)
+        props = {"NeedDaemonReload": "no", "DropInPaths": str(interlock),
+                 "FragmentPath": str(up.ECHOLINK_DOCKER_UNIT_PATH)}
+        with mock.patch.object(up, "PUBLIC_AUTHORITY_BOOT_DROPIN", interlock), mock.patch.object(
+                up, "PUBLIC_AUTHORITY_HOLD", hold), mock.patch.object(
+                Path, "lstat", return_value=SimpleNamespace(st_mode=0o40755, st_uid=0)), mock.patch.object(
+                up, "host_existing", return_value=True), mock.patch.object(up, "run") as cmd:
+            cmd.return_value = completed(stdout="\n".join(k + "=" + v for k,v in props.items()))
+            up.require_public_boot_interlock()
+            for change in ({"NeedDaemonReload": "yes"}, {"DropInPaths": str(interlock) + " /other.conf"},
+                           {"FragmentPath": "/unexpected.service"}):
+                cmd.return_value = completed(stdout="\n".join(k + "=" + v for k,v in (props | change).items()))
+                try:
+                    up.require_public_boot_interlock()
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Unloaded or overridden boot interlock accepted")
+            interlock.write_bytes(b"[Unit]\n")
+            try:
+                up.require_public_boot_interlock()
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Modified boot interlock accepted")
+
         stamp = 100
         good = {"schema": 1, "authority": "asr_echolink_session", "node": "641890",
                 "generated": stamp, "current": {}, "sessions": {}}
