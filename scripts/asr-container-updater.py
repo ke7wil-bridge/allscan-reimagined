@@ -2400,14 +2400,20 @@ def coordinated_worker(argv: list[str]):
                 raise UpdateError("Coordinated worker requires an exact authorized public offer")
             native_updater().validate_offer(record["offer"])
             return adapters.run_public_virtual_update(coordinator, current, argv[1])
-        if argv in (["reboot-snapshot"], ["recover-coordinated-reboot"]):
+        if argv in (["reboot-snapshot"], ["reboot-snapshot-public"], ["recover-coordinated-reboot"]):
             proof = maintenance_module("asr-maintenance-reboot-proof.py")
             reboot_backend = SimpleNamespace(**{name: globals()[name] for name in (
                 "guard", "active_jobs", "profile", "backend", "inspect", "installed_version",
-                "VERSION_RE", "systemd_properties", "ECHOLINK_DOCKER_UNIT", "run")})
-            if argv == ["reboot-snapshot"]:
+                "VERSION_RE", "systemd_properties", "ECHOLINK_DOCKER_UNIT", "run",
+                "require_public_boot_interlock", "read_public_authority_hold",
+                "approved_compose", "compose_metadata", "public_consumer_snapshot",
+                "require_persistent_echolink_consumer", "require_public_consumer_state",
+                "ECHOLINK_DOCKER_UNIT_PATH", "ECHOLINK_DOCKER_DEST", "host_existing",
+                "ECHOLINK_HOST_MARKERS", "trusted_marker", "ECHOLINK_DOCKER_SERVICE_PATHS",
+                "fresh_echolink_feed")})
+            if argv in (["reboot-snapshot"], ["reboot-snapshot-public"]):
                 try:
-                    return proof.snapshot(reboot_backend)
+                    return proof.snapshot(reboot_backend, public_authority=argv == ["reboot-snapshot-public"])
                 except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
                     raise UpdateError("Pre-reboot Virtual authority proof is unavailable") from exc
             current_boot = proof.BOOT_ID.read_text().strip()
@@ -2427,7 +2433,7 @@ def coordinated_worker(argv: list[str]):
 
 def main(argv: list[str]) -> int:
     try:
-        if argv and argv[0] in {"run-coordinated-job", "recover-coordinated", "reboot-snapshot", "recover-coordinated-reboot"}:
+        if argv and argv[0] in {"run-coordinated-job", "recover-coordinated", "reboot-snapshot", "reboot-snapshot-public", "recover-coordinated-reboot"}:
             result = coordinated_worker(argv)
             if isinstance(result, int):
                 return result

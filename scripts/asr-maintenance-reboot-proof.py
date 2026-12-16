@@ -1,8 +1,8 @@
 """Root-owned post-reboot proof for the existing guarded Virtual reboot policy.
 
-Source candidate. The legacy policy requires the manual EchoLink producer to
-remain stopped and boot-disabled. An active #555 authority profile is NOT
-silently accepted: that transition requires a separately reviewed policy.
+Source candidate. Default policy still requires the legacy producer stopped.
+The explicit public-authority proof is a separate read-only qualification path;
+activation of that reboot policy remains subject to review.
 """
 import hashlib
 import json
@@ -54,7 +54,59 @@ def properties(unit, *fields):
     return result
 
 
-def snapshot(backend):
+# Exact reviewed #555 integration bytes, not a dynamically trusted live baseline.
+PUBLIC_FILES = {
+    "asr-echolink-session-identity.py":
+        "f2e94e76ae2e587b6f725a015d524575eba510b85aaeba244e7bc298478bec5e",
+    "asr-echolink-docker-transport.py":
+        "c0abf68775f51753f8d10df258e616206fc8823502ed5d7faa4b0a681a629ec0",
+    "asr-echolink-docker-feed-writer.py":
+        "2743860d485512a5799d8847ad627ff31add870e2bad8c9849f93e81a1b83fba",
+    "asr-echolink-docker-service.py":
+        "881adf5338361496c0e29678a7bb3c57d90710077ec95307054ea39969cef0dc",
+    "allscan-reimagined-echolink-docker-641890.service":
+        "474c8e54b9d47ad082ecc88c4c50fb69b0ba4c5d4c1f84842ece980c7daca503",
+}
+
+
+def public_authority_snapshot(backend, container):
+    """Read-only active authority proof; never enable, stop or re-arm a service."""
+    backend.require_public_boot_interlock()
+    if backend.read_public_authority_hold() is not None:
+        raise RuntimeError("Public authority maintenance hold is present")
+    meta = backend.approved_compose(backend.compose_metadata(container))
+    markers = backend.public_consumer_snapshot()
+    backend.require_persistent_echolink_consumer(container, meta, markers)
+    backend.require_public_consumer_state(markers, revoked=False)
+    files = {}
+    for name, expected in PUBLIC_FILES.items():
+        path = (backend.ECHOLINK_DOCKER_UNIT_PATH if name == backend.ECHOLINK_DOCKER_UNIT
+                else backend.ECHOLINK_DOCKER_DEST / name)
+        if not backend.host_existing(path) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise RuntimeError("Public authority producer differs from reviewed source")
+        files[name] = expected
+    host_markers = {path.name: backend.trusted_marker(path) for path in backend.ECHOLINK_HOST_MARKERS}
+    link = backend.ECHOLINK_DOCKER_SERVICE_PATHS[2]
+    if not link.is_symlink() or link.resolve() != backend.ECHOLINK_DOCKER_UNIT_PATH:
+        raise RuntimeError("Public authority boot link is not verified")
+    def service_ok():
+        state = backend.systemd_properties(backend.ECHOLINK_DOCKER_UNIT)
+        return all(state.get(k) == v for k,v in {
+            "UnitFileState":"enabled","ActiveState":"active","SubState":"running",
+            "Result":"success","NRestarts":"0"}.items())
+    if not service_ok():
+        raise RuntimeError("Public authority producer is not healthy and boot-enabled")
+    feed = backend.run(["/usr/bin/docker","exec",WEB,"/usr/bin/head","-c","2097153",FEED],timeout=10)
+    if feed.returncode or not backend.fresh_echolink_feed(feed.stdout,now=time.time(),not_before=0):
+        raise RuntimeError("Public EchoLink identity feed is not fresh")
+    backend.require_public_boot_interlock()
+    backend.require_public_consumer_state(markers, revoked=False)
+    if not service_ok() or backend.read_public_authority_hold() is not None:
+        raise RuntimeError("Public authority changed during verification")
+    return {"files":files,"hostMarkers":host_markers,"consumerMarkers":markers}
+
+
+def snapshot(backend, *, public_authority=False):
     """Compare exact release/image and preserved marker contents before/after boot."""
     with backend.guard():
         if backend.active_jobs():
@@ -70,6 +122,12 @@ def snapshot(backend):
                 or not isinstance(image, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image)
                 or not isinstance(version, str) or not backend.VERSION_RE.fullmatch(version)):
             raise RuntimeError("Virtual container identity or health unavailable")
+        if public_authority:
+            authority = public_authority_snapshot(backend, container)
+            if backend.active_jobs() or backend.inspect(WEB).get("Id") != container.get("Id"):
+                raise RuntimeError("Virtual authority state changed")
+            return {"schema": 1, "version": version, "image": image,
+                    "authority": "public_active", **authority}
         echo = backend.systemd_properties(backend.ECHOLINK_DOCKER_UNIT)
         if echo.get("UnitFileState") != "disabled" or echo.get("ActiveState") != "inactive":
             raise RuntimeError("Legacy stopped EchoLink authority policy is not satisfied")
@@ -119,6 +177,11 @@ def verify(reference, current_boot, adapters, backend, *, reader=read_record,
             return False
         # Require the original snapshot plus the existing postboot service checks.
         # Never infer success merely from a changed boot ID or a notifier email.
-        return (snapshot(backend) == record["maintenanceProof"] and check() is True
-                and snapshot(backend) == record["maintenanceProof"])
+        expected = record["maintenanceProof"]
+        if expected.get("authority") not in ("legacy_stopped","public_active"):
+            return False
+        def current():
+            return (snapshot(backend, public_authority=True) if expected["authority"] == "public_active"
+                    else snapshot(backend))
+        return current() == expected and check() is True and current() == expected
     return adapters.recover_reboot(reference, current_boot, proof)

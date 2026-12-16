@@ -76,3 +76,12 @@ before switching any timer. The existing monitor owns failure/recovery alerts;
 no new notification sender or polling loop is added. A failed publication is
 not success; a verified durable receipt prevents duplicate backup execution.
 Real email delivery and migration remain activation gates.
+
+## Active-authority reboot candidate
+
+A separate root-only read-only snapshot command, reboot-snapshot-public, now
+checks the reviewed active #555 authority. The companion reboot source has
+an explicit --coordinated --public-authority mode; do not select it in the
+installed service until the exact policy and host paths are reviewed. The
+legacy default remains unchanged. Installed proof, reboot, recovery, and
+audio acceptance remain outstanding.

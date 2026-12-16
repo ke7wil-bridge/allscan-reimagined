@@ -331,6 +331,85 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             reboot.snapshot(backend)
 
+    def test_public_authority_snapshot_requires_exact_reviewed_files_and_fresh_feed(self):
+        import shutil
+        unit="allscan-reimagined-echolink-docker-641890.service"
+        source=Path(__file__).resolve().parents[1]
+        directory=self.path.parent/"producer"
+        directory.mkdir()
+        for name,digest in reboot.PUBLIC_FILES.items():
+            path=source/("ops/talker-authority" if name==unit else "scripts")/name
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),digest)
+            shutil.copyfile(path,directory/name)
+        link=self.path.parent/"enabled"
+        link.symlink_to(directory/unit)
+        container={"Id":"container","Image":"sha256:"+"a"*64,"State":{"Health":{"Status":"healthy"}}}
+        marker_digest=hashlib.sha256(b"1\n").hexdigest()
+        markers={Path(path).name:marker_digest for path in reboot.MARKERS}
+        host_markers=(directory/"enabled-marker",directory/"logging-marker")
+        state={"UnitFileState":"enabled","ActiveState":"active","SubState":"running",
+               "Result":"success","NRestarts":"0"}
+        backend=SimpleNamespace(guard=contextlib.nullcontext,active_jobs=lambda:False,
+                profile=lambda:SimpleNamespace(web_container=reboot.WEB,asterisk_container=reboot.ASL),
+                backend=lambda:SimpleNamespace(validate_active_profile=lambda profile:None),
+                inspect=lambda name:container,installed_version=lambda name:"1.0.0-beta.8.9.3",
+                VERSION_RE=__import__("re").compile(r"1\.0\.0-beta\.8\.9\.3"),
+                systemd_properties=lambda unit:state,ECHOLINK_DOCKER_UNIT=unit,
+                require_public_boot_interlock=mock.Mock(),read_public_authority_hold=mock.Mock(return_value=None),
+                approved_compose=lambda m:m,compose_metadata=lambda c:{},
+                public_consumer_snapshot=lambda:markers,
+                require_persistent_echolink_consumer=mock.Mock(),require_public_consumer_state=mock.Mock(),
+                ECHOLINK_DOCKER_UNIT_PATH=directory/unit,ECHOLINK_DOCKER_DEST=directory,
+                host_existing=lambda path:path.is_file(),ECHOLINK_HOST_MARKERS=host_markers,
+                trusted_marker=lambda path:marker_digest,ECHOLINK_DOCKER_SERVICE_PATHS=(None,None,link),
+                run=lambda *args,**kwargs:SimpleNamespace(returncode=0,stdout="feed"),
+                fresh_echolink_feed=mock.Mock(return_value=True))
+        proof=reboot.snapshot(backend,public_authority=True)
+        self.assertEqual(proof["authority"],"public_active")
+        self.assertEqual(proof["files"],reboot.PUBLIC_FILES)
+        self.assertEqual(proof["consumerMarkers"],markers)
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend)  # old default veto is unchanged
+        for key,value in (("UnitFileState","disabled"),("ActiveState","failed"),("NRestarts","1")):
+            old=state[key]
+            state[key]=value
+            with self.assertRaises(RuntimeError):
+                reboot.snapshot(backend,public_authority=True)
+            state[key]=old
+        backend.read_public_authority_hold.return_value={"hold":True}
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend,public_authority=True)
+        backend.read_public_authority_hold.return_value=None
+        backend.fresh_echolink_feed.return_value=False
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend,public_authority=True)
+        backend.fresh_echolink_feed.return_value=True
+        backend.require_persistent_echolink_consumer.side_effect=RuntimeError("unapproved bind")
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend,public_authority=True)
+        backend.require_persistent_echolink_consumer.side_effect=None
+        backend.require_public_boot_interlock.side_effect=RuntimeError("missing interlock")
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend,public_authority=True)
+        backend.require_public_boot_interlock.side_effect=None
+        (directory/unit).write_bytes(b"changed")
+        with self.assertRaises(RuntimeError):
+            reboot.snapshot(backend,public_authority=True)
+
+    def test_public_reboot_recovery_never_accepts_legacy_or_changed_proof(self):
+        old,current=str(uuid.uuid4()),str(uuid.uuid4())
+        invocation="a"*32
+        ref=invocation+":"+old
+        proof={"schema":1,"authority":"public_active","image":"sha256:"+"a"*64}
+        record={"requested_at":100,"boot_id":old,"invocation":invocation,
+                "status":"requested","maintenanceProof":proof}
+        with mock.patch.object(reboot,"snapshot",return_value=proof) as snapshot:
+            self.assertEqual(reboot.verify(ref,current,a,None,reader=lambda:record,now=200,check=lambda:True),"succeeded")
+            self.assertEqual(snapshot.call_args_list,[mock.call(None,public_authority=True)]*2)
+        for changed in (dict(proof,authority="legacy_stopped"),dict(proof,image="sha256:"+"b"*64)):
+            with mock.patch.object(reboot,"snapshot",return_value=changed):
+                self.assertIsNone(reboot.verify(ref,current,a,None,reader=lambda:record,now=200,check=self.fail))
+
     def test_reboot_recovery_requires_exact_durable_record_and_proof(self):
         old,current=str(uuid.uuid4()),str(uuid.uuid4())
         invocation="a"*32

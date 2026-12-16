@@ -205,3 +205,23 @@ Before activation, provision and verify the fixed root-owned notice directory
 and existing monitor read access. The actual timer, real email delivery,
 root-owned path, and cross-boot verification remain unqualified. Source tests
 are not a substitute for installed service acceptance.
+
+### Active public EchoLink reboot policy candidate
+
+The existing stopped-authority default is unchanged. The separate root-only
+public snapshot requires the exact reviewed #555 producer unit and four
+script hashes, loaded persistent boot interlock, no unresolved hold, approved
+read-only consumer bind with both existing EchoLink and M17 marker identities,
+boot-enabled healthy producer, and fresh node-641890 feed. Recovery compares
+the same authority policy, release/image, files and markers across boot and
+retains all existing postboot checks. No service is enabled or altered by
+the proof. The companion reboot guard requires an explicit candidate policy
+flag and still honors every other blocker and logind inhibitor. The current
+installed timer remains unchanged. A later blocked invocation cannot erase
+an unresolved prior reboot proof just because the boot ID changed.
+
+Read-only host inventory confirmed the producer is active, enabled, running,
+has no restarts, the interlock drop-in is loaded, and five installed unit/script
+digests match this branch. This is partial inventory, not a root end-to-end
+proof, actual reboot, audio continuity, or approval to select the new policy.
+The pinned hashes must be independently reviewed again if the producer changes.
