@@ -326,3 +326,21 @@ authorization and distinguish repository checks from full restore proof),
 direct/manual bypass prevention, other host maintenance and configuration
 writers, real mail and schedule cutover, and actual installed regression.
 No activation is authorized by this source increment.
+
+### Interactive credential and cold backup candidate
+
+The new fixed local-root interactive wrapper admits the operation before
+starting a uniquely named unprivileged system-manager PTY worker. It
+preserves the existing explicit credential/cold confirmations and existing
+sudo authentication; no new sudo grant or remote API is introduced. A
+successful cold transfer and repository check is labeled archive created,
+restore pending; it is not a qualified restore. An interrupted or failed
+interactive worker retains the durable admission for administrator review;
+there is no automatic replay or cross-boot recovery of interactive work.
+An isolated harmless PTY fixture is provided; actual root PTY qualification
+is outstanding. The companion worker entry guard is opt-in via an explicit
+root-owned enrollment marker; it checks the actual system cgroup rather
+than a user-controlled environment flag. Do not create the marker until
+all routes and rollback are qualified, including manual verification/sealing.
+It is an operational guard, not a security boundary against root or an
+editable source checkout. No real credential or cold capture was performed.

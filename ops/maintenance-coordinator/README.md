@@ -145,3 +145,11 @@ Monitoring notices use the existing health-monitor warning keys; real email
 delivery and cutover still require qualification. Do not activate the
 candidate units until interactive/manual routes and configuration writers
 have been enrolled. The existing staged installation is an older snapshot.
+
+The interactive candidate is local administrator-only and runs a fixed
+existing worker as josh in a PTY. It does not grant sudo permissions or
+perform automatic credential/cold captures. Run qualify-interactive-fixture.py
+only from an authorized interactive root terminal; it uses synthetic Python
+workers and an isolated journal, not real backup scripts. Actual PTY
+qualification remains pending. The companion enrollment marker must not be
+created until the complete cutover and rollback procedure is qualified.
