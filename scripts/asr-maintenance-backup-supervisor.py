@@ -100,7 +100,7 @@ def completed(reference, *, now=None):
             or not REFERENCE.fullmatch(invocation) or not worker_idle(unit, state)):
         return None
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
-    raw = run("/usr/bin/journalctl", "--no-pager", "--output=json", "--lines=2",
+    raw = run("/usr/bin/journalctl", "--since=2 hours ago", "--no-pager", "--output=json", "--lines=2",
               "--output-fields=MESSAGE,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,_UID,_BOOT_ID",
               "--grep=^ASR_MAINTENANCE_RECEIPT ", "_SYSTEMD_UNIT=" + unit,
               "_SYSTEMD_INVOCATION_ID=" + invocation, "_BOOT_ID=" + boot)

@@ -85,3 +85,20 @@ an explicit --coordinated --public-authority mode; do not select it in the
 installed service until the exact policy and host paths are reviewed. The
 legacy default remains unchanged. Installed proof, reboot, recovery, and
 audio acceptance remain outstanding.
+
+## Harmless systemd qualification
+
+Run python3 -I ops/maintenance-coordinator/qualify-systemd-fixture.py as
+the ordinary developer account. It starts only two uniquely named transient
+fixture units, not the actual backup worker. It verifies successful oneshot
+exit, an invocation-bound synthetic journal receipt, empty cgroup and
+nonzero-exit rejection, then removes the transient units. On Latitude the
+user-manager fixture passed on 2026-12-16. User-manager journal metadata is
+not the real system-manager metadata, so the separate --system fixture
+requires authorized root execution of independently reviewed source. Do
+not run the actual backup, reboot, or enable any candidate service for this
+fixture. Neither fixture qualifies the installed production coordinator.
+
+The coordinator, its state directories, and its units are not installed on
+Latitude. Noninteractive administrator access was unavailable. Existing
+03:00 encrypted backup and other timers remain active and unchanged.

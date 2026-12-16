@@ -225,3 +225,14 @@ has no restarts, the interlock drop-in is loaded, and five installed unit/script
 digests match this branch. This is partial inventory, not a root end-to-end
 proof, actual reboot, audio continuity, or approval to select the new policy.
 The pinned hashes must be independently reviewed again if the producer changes.
+
+### Systemd fixture qualification (2026-12-16)
+
+On the existing Latitude user manager, a harmless transient oneshot
+successfully emitted the synthetic invocation-bound receipt and exited
+with no populated cgroup. A second worker exited nonzero and was rejected.
+Both fixture units were stopped; no coordinator or backup service was
+installed. The reusable qualification script in ops/maintenance-coordinator
+also supports explicit root system-manager testing of the fixed josh
+account without touching production maintenance. This root-only test and
+real installed-service migration are still outstanding.
