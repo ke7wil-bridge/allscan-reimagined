@@ -271,3 +271,15 @@ only the exact idle successful invocation after the coordinator has
 committed success. It does not delete journal evidence. Real cross-boot
 qualification, retention policy, and enrollment of all maintenance paths
 remain activation gates; the existing backup timer is unchanged.
+
+The owner repeated the root crash fixture after durable proof publication
+and terminal cleanup were added: all four output checks PASS on 2026-12-16.
+The follow-up unit inventory contained no remaining fixture units.
+
+A separate inert installation rehearsal stages the fixed source inventory
+and reference units in /opt/asr-maintenance-568-qualification, owned by root
+and inaccessible to other users. The script refuses existing destinations,
+verifies copied digests and runs the regression and real crash fixture from
+the staged paths. It does not install or enable production units, create the
+canonical coordinator journal, or switch any maintenance route. Actual
+activation remains blocked until path enrollment and migration are complete.

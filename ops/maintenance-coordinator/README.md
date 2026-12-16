@@ -119,3 +119,13 @@ without starting a worker. Cross-boot recovery refuses missing, stale or
 conflicting proof. The isolated root crash fixture now exercises the actual
 proof-file publication and terminal cleanup in its own /run directory.
 Do not enable timers or install production services yet.
+
+## Inert installation rehearsal
+
+Root may explicitly execute stage-qualification.py from the reviewed checkout
+to create a new private /opt/asr-maintenance-568-qualification tree. It runs
+the source tests and transient crash fixture from the copied root-owned
+files. It refuses to overwrite an existing destination. No real unit is
+installed or enabled and no existing schedule is modified. The successful
+root crash fixture on 2026-12-16 verified durable proof and terminal cleanup;
+the staged installation rehearsal is separate and remains pending.
