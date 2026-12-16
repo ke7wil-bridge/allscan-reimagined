@@ -64,7 +64,7 @@ The drift audit compares native API bytes and release assets. Separate
 ASRPlus projections retain their own approved-hash checks. It also validates
 config.json and compares the bytes with the operator-reviewed SHA-256 in
 `/etc/allscan-reimagined/health-config.sha256` (root-owned, mode 0600,
-one 64-character lowercase digest). Missing baseline is explicitly reported
+one 64-character lowercase digest). The normal Settings save may temporarily or persistently make config.json owned by the installed web service account; the audit accepts only root or that specific account in the protected configuration directory. The approval record and ticket remain root-owned, and a settings save in progress is reported as unverified rather than an outage. Missing baseline is explicitly reported
 as unqualified; it is never enrolled automatically. The explicit administrator approval workflow records the reviewed configuration. The automatic audit remains read-only. Review intentional
 administrator and runtime-intent changes before updating the baseline. No
 configuration contents or baseline digest are exposed in the report. The explicit review preview returns only a small allowlist of non-secret values, with a short-lived, single-use ticket bound to the signed-in account and exact configuration bytes. The

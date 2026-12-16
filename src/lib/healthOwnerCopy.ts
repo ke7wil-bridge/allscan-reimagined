@@ -36,6 +36,7 @@ export function operatingSummary(report: Report | null, loading: boolean): strin
 export function ownerCopy(c: Check): { explanation: string; action: string } {
   const id = key(c), state = c.state || '', detail = c.detail || ''
   if (id === 'managed-config' || c.name === 'managed-config') {
+    if (state === 'settings-save-in-progress') return { explanation: 'Settings are being saved. ASR has not yet checked the new settings.', action: 'Wait for the next automatic report before reviewing or approving settings.' }
     if (state === 'not-enrolled') return { explanation: 'Your saved settings have not yet been approved for comparison. This does not mean the node is broken.', action: 'Review your node settings before recording them as approved.' }
     if (c.ok === true) return { explanation: 'Your saved settings match the last approved settings.', action: 'No action required.' }
     if (detail === 'configuration differs from reviewed baseline') return { explanation: 'Your saved settings changed since the last approval. The node may still be operating normally.', action: 'Review the settings you changed. Approve them only if they are correct; otherwise use backup recovery.' }

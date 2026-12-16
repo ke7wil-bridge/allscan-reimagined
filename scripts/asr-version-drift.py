@@ -12,6 +12,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
+import grp
 from pathlib import Path
 import re
 import stat
@@ -76,19 +78,44 @@ def release_version(master: Path):
     return version if isinstance(version, str) and VERSION_RE.fullmatch(version) else None
 
 
+def trusted_config_owner(info, directory_info, expected_uid=0):
+    """Settings saves atomically replace config.json as the installed web user.
+    Only that named service account, in the root-owned ASR configuration
+    directory's approved web group, may substitute for root ownership.
+    Approval records and tickets never use this exception.
+    """
+    if directory_info.st_uid != expected_uid or directory_info.st_mode & 0o002:
+        return False
+    if info.st_uid == expected_uid:
+        return True
+    if expected_uid != 0:
+        return False
+    try:
+        group = grp.getgrgid(directory_info.st_gid).gr_name
+        if group not in {"www-data", "apache", "http"}:
+            return False
+        account = pwd.getpwnam(group)
+        return (account.pw_uid != 0 and account.pw_uid == info.st_uid
+                and account.pw_gid == directory_info.st_gid == info.st_gid)
+    except KeyError:
+        return False
+
+
 def config_baseline_checks(config: Path, baseline: Path, expected_uid=0) -> list:
     """Compare a reviewed root-owned baseline; never enroll or rewrite automatically."""
     def row(ok, detail, action=""):
         return {"name": "managed-config", "ok": ok, "detail": detail, "action": action}
     try:
-        with os.fdopen(os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
-            meta = os.fstat(handle.fileno())
-            if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1
-                    or meta.st_uid != expected_uid or meta.st_mode & 0o002):
-                raise ValueError("unsafe configuration")
-            raw = handle.read(4 * 1024 * 1024 + 1)
-        if len(raw) > 4 * 1024 * 1024 or not isinstance(json.loads(raw), dict):
+        directory = os.open(config.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            raw = review_read(directory, config.name, 4 * 1024 * 1024, expected_uid, allow_web=True)
+        finally:
+            os.close(directory)
+        if not isinstance(json.loads(raw), dict):
             raise ValueError("invalid configuration")
+    except BlockingIOError:
+        return [{**row(False, "settings are being saved", "Wait for the next automatic report."), "state": "settings-save-in-progress"}]
     except (OSError, ValueError):
         return [row(False, "configuration missing, unsafe or invalid", "Review configuration and use supported backup recovery.")]
     try:
@@ -279,15 +306,19 @@ def audit(master: Path, web: Path, runner=None, config=None, baseline=None, runt
 # Explicit owner approval is deliberately separate from the automatic audit.
 # The browser never receives the digest, configuration credentials or raw JSON.
 # No approval changes the node settings or restarts a service.
-def review_read(directory, name, limit, uid, private=False):
+def review_read(directory, name, limit, uid, private=False, allow_web=False):
     with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as handle:
         meta = os.fstat(handle.fileno())
-        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_uid != uid
+        owner_ok = (trusted_config_owner(meta, os.fstat(directory), uid)
+                    if allow_web and not private else meta.st_uid == uid)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or not owner_ok
                 or (stat.S_IMODE(meta.st_mode) != 0o600 if private else bool(meta.st_mode & 0o002))):
             raise ValueError("untrusted file")
         raw = handle.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("oversized file")
+        after = os.fstat(handle.fileno())
+        if (len(raw) > limit or len(raw) != meta.st_size
+                or (meta.st_mtime_ns, meta.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
+            raise ValueError("oversized or changed file")
         return raw
 
 
@@ -336,7 +367,7 @@ def review_settings(config_dir, review_dir, helper, operation, request, now=None
             if meta.st_uid != uid or meta.st_mode & 0o002:
                 raise ValueError("untrusted configuration directory")
             fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            raw = review_read(directory, "config.json", 4 * 1024 * 1024, uid)
+            raw = review_read(directory, "config.json", 4 * 1024 * 1024, uid, allow_web=True)
             config = json.loads(raw)
             if not isinstance(config, dict):
                 raise ValueError("invalid settings")

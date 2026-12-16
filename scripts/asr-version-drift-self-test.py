@@ -157,6 +157,63 @@ with tempfile.TemporaryDirectory() as temp:
     assert not baseline.exists()
 print("Health settings review: PASS (approval, expiry, identity, changed bytes, prior approval, replay, redaction, symlink, invalid config)")
 
+# A normal PHP Settings save replaces the file as the web user. Do not
+# classify that supported ownership as unsafe, or accept it for private records.
+from types import SimpleNamespace
+from unittest.mock import patch
+import fcntl
+with patch.object(module.grp, "getgrgid", return_value=SimpleNamespace(gr_name="www-data")), \
+     patch.object(module.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=33, pw_gid=33)):
+    directory = SimpleNamespace(st_uid=0, st_gid=33, st_mode=0o40775)
+    assert module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=33), directory)
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=1234, st_gid=33), directory)
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=1234), directory)
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=33), SimpleNamespace(st_uid=33, st_gid=33, st_mode=0o40775))
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=33), SimpleNamespace(st_uid=0, st_gid=33, st_mode=0o40777))
+with tempfile.TemporaryDirectory() as temp:
+    config = Path(temp) / "settings"
+    config.mkdir()
+    file = config / "config.json"
+    file.write_text('{"node":"641893","bridges":[]}')
+    baseline = config / "health-config.sha256"
+    fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        result = module.config_baseline_checks(file, baseline, os.getuid())[0]
+        assert result["state"] == "settings-save-in-progress" and not result["ok"]
+        assert not baseline.exists()
+    finally:
+        os.close(fd)
+    if os.geteuid() == 0:
+        try:
+            account = module.pwd.getpwnam("www-data")
+        except KeyError:
+            account = None
+        if account:
+            os.chown(config, 0, account.pw_gid)
+            config.chmod(0o775)
+            os.chown(file, account.pw_uid, account.pw_gid)
+            file.chmod(0o664)
+            assert module.config_baseline_checks(file, baseline)[0]["state"] == "not-enrolled"
+            state = Path(temp) / "review"
+            def review(verb, payload):
+                return module.review_settings(config, state, HERE / "asr-config-export.py", verb, payload)
+            ticket = review("preview", {"session": actor})["ticket"]
+            assert review("approve", {"session": actor, "ticket": ticket, "confirm": True})["approved"]
+            assert baseline.stat().st_uid == 0 and baseline.stat().st_mode & 0o777 == 0o600
+            assert file.stat().st_uid == account.pw_uid
+            assert module.config_baseline_checks(file, baseline)[0]["ok"]
+            os.chown(baseline, account.pw_uid, account.pw_gid)
+            assert not module.config_baseline_checks(file, baseline)[0]["ok"]
+            try:
+                review("preview", {"session": actor})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Web-owned approval record was accepted")
+            print("Actual root/web-service ownership and private baseline: PASS")
+print("Settings writer ownership and active-save lock: PASS")
+
 # Verify the source and extracted package both retain exact, admin-only wiring.
 root = HERE.parent
 api = (root / "server/asr-api.php").read_text()
