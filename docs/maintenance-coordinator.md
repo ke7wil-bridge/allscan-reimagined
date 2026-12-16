@@ -242,3 +242,10 @@ on 2026-12-16: successful oneshot/exact invocation receipt/empty cgroup PASS;
 nonzero worker exit PASS; system-manager fixture PASS. A follow-up systemctl
 inventory showed no remaining fixture units. This qualifies the synthetic
 system-manager lifecycle, not the real backup or installed coordinator.
+
+The owner also ran the candidate read-only public snapshot against the
+installed root-owned updater on Virtual 641890 on 2026-12-16. Result:
+authority verification PASS, installed ASR 1.0.0-beta.8.8.3, public_active.
+This verifies the live pre-reboot authority profile, not a post-reboot
+recovery, actual coordinator admission, or release installation. No live
+services were changed.
