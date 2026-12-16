@@ -647,6 +647,14 @@ def safety_webroot_exclude_arguments() -> list[str]:
     ]
 
 
+def stock_webroot_exclude_arguments() -> list[str]:
+    """Omit only generated historical ASTDB aliases; keep the canonical link."""
+    return [
+        "--exclude=allscan/astdb.txt.before-local-labels",
+        "--exclude=allscan/astdb.txt.bak-local-labels-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]",
+    ]
+
+
 def create_safety_backup(web_root: Path) -> Path:
     backup_dir = next_backup_dir(BACKUP_ROOT)
     try:
@@ -675,7 +683,7 @@ def create_safety_backup(web_root: Path) -> Path:
         )
         stock_archive = backup_dir / "stock-allscan.tar.gz"
         run_tar_create(
-            ["-czf", str(stock_archive), "-C", str(web_root), "allscan"],
+            [*stock_webroot_exclude_arguments(), "-czf", str(stock_archive), "-C", str(web_root), "allscan"],
             stock_archive,
         )
         capture_shared_state(backup_dir)
@@ -2732,6 +2740,27 @@ def self_test() -> None:
             lambda: validate_archive(arbitrary_link, "webroot"),
             "arbitrary webroot symbolic link was accepted",
         )
+
+        stock_source = safety_source_root / "allscan"
+        stock_source.mkdir()
+        (stock_source / "index.html").write_text("stock")
+        for name in ("astdb.txt", "astdb.txt.before-local-labels",
+                     "astdb.txt.bak-local-labels-20261215-201701"):
+            (stock_source / name).symlink_to("/var/lib/asterisk/astdb.txt")
+        stock_test_archive = root / "stock-alias-test.tar.gz"
+        def make_stock_test():
+            run_tar_create([*stock_webroot_exclude_arguments(), "-czf",
+                            str(stock_test_archive), "-C", str(safety_source_root),
+                            "allscan"], stock_test_archive)
+        make_stock_test()
+        validate_archive(stock_test_archive, "stock")
+        with tarfile.open(stock_test_archive, "r:gz") as archive:
+            assert archive.getmember("allscan/astdb.txt").linkname == "/var/lib/asterisk/astdb.txt"
+            assert not any(n.startswith("allscan/astdb.txt.") for n in archive.getnames())
+        (stock_source / "operator-created-link").symlink_to("/etc/passwd")
+        make_stock_test()
+        expect_rollback_error(lambda: validate_archive(stock_test_archive, "stock"),
+                              "unexpected external stock link accepted")
 
         legacy_root = root / "legacy" / "20260720-120000"
         legacy_root.mkdir(parents=True)
