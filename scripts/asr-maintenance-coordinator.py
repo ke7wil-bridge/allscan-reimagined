@@ -193,7 +193,7 @@ class Coordinator:
                 # record stays durable even after the guard is released.
 
 
-    def recover_verified(self, handlers, *, only_kind=None):
+    def recover_verified(self, handlers, *, only_kind=None, only_reference_prefix=None):
         """Run only a locally configured proof/recovery handler under exclusion.
 
         Each trusted handler is selected by recorded operation kind, receives
@@ -202,6 +202,9 @@ class Coordinator:
         """
         if only_kind is not None and only_kind not in OPERATIONS:
             raise Blocked("Unsupported maintenance recovery operation.")
+        if only_reference_prefix is not None and (not isinstance(only_reference_prefix,str)
+                or not re.fullmatch(r"[A-Za-z0-9:._-]{1,64}",only_reference_prefix)):
+            raise Blocked("Invalid maintenance recovery scope.")
         with self._guard(), self._connect() as db:
             row = self._active(db)
             if not row:
@@ -209,12 +212,14 @@ class Coordinator:
             rid, kind, state = row
             if only_kind is not None and kind != only_kind:
                 return "other_pending"
+            reference = db.execute("SELECT reference FROM operations WHERE request_id=?",
+                                   (rid,)).fetchone()[0]
+            if only_reference_prefix is not None and not reference.startswith(only_reference_prefix):
+                return "other_pending"
             if state == "prepared":
                 db.execute("UPDATE operations SET state='aborted',changed=CURRENT_TIMESTAMP "
                            "WHERE request_id=? AND state='prepared'", (rid,))
                 return "aborted"
-            reference = db.execute("SELECT reference FROM operations WHERE request_id=?",
-                                   (rid,)).fetchone()[0]
             handler = handlers.get(kind)
             if handler is None or not reference:
                 raise Blocked("No verified recovery procedure is available for this operation.")

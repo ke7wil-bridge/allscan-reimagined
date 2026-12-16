@@ -44,6 +44,21 @@ class CoreTests(unittest.TestCase):
             with self.c.routine_exclusion():
                 self.fail("Repair bypassed unresolved receipt")
 
+    def test_recovery_prefix_preserves_unrelated_prepared_and_running(self):
+        rid=self.request()
+        with self.c.admit("configuration_write",rid,reference="broker-other"):
+            pass
+        handler=lambda ref:self.fail("Unrelated recovery invoked")
+        self.assertEqual(self.c.recover_verified({"configuration_write":handler},
+            only_kind="configuration_write",only_reference_prefix="m17:"),"other_pending")
+        self.assertEqual(self.c.receipt(rid)["state"],"prepared")
+        rid=self.request()
+        with self.c.admit("configuration_write",rid,reference="broker-other") as op:
+            op.start()
+        self.assertEqual(self.c.recover_verified({"configuration_write":handler},
+            only_kind="configuration_write",only_reference_prefix="m17:"),"other_pending")
+        self.assertEqual(self.c.receipt(rid)["state"],"running")
+
     def test_status_connection_cannot_write(self):
         with self.c._guard(read_only=True), self.c._connect(read_only=True) as db:
             self.assertEqual(db.execute("PRAGMA query_only").fetchone(), (1,))
