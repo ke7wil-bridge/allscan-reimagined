@@ -974,6 +974,16 @@ def disconnect(bridge_id: str, user: str, path: Path = CONFIG_PATH) -> dict:
 
 
 def self_test() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        marker = Path(directory) / "enrolled"
+        require_native_mutation_unenrolled(marker)
+        marker.symlink_to(Path(directory) / "missing")
+        try:
+            require_native_mutation_unenrolled(marker)
+        except ControlError:
+            pass
+        else:
+            raise AssertionError("Unsafe enrollment marker permitted native mutation")
     assert ABINFO_RE.fullmatch("/tmp/ABInfo_12345.json")
     assert DVSWITCH_RE.fullmatch("/opt/MMDVM_Bridge_TestNet/dvswitch.sh")
     assert ANALOG_CONFIG_RE.fullmatch("/opt/Analog_Bridge_TestNet/Analog_Bridge.ini")
@@ -1267,6 +1277,13 @@ NODE      PEER                RECONNECTS  DIRECTION  CONNECT TIME        CONNECT
     print("DMR Net Bridge control self-test: ok")
 
 
+
+def require_native_mutation_unenrolled(marker=Path("/etc/allscan-reimagined/maintenance-writers-enrolled")):
+    # Native CLI cannot bypass the coordinated Virtual broker. Read-only
+    # status and the existing activity watcher retain their original paths.
+    if os.path.lexists(marker):
+        raise ControlError("Use the coordinated Virtual bridge control path.")
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--status-json", metavar="BRIDGE_ID")
@@ -1286,9 +1303,11 @@ def main() -> int:
             print(json.dumps(public_status(args.status_json), separators=(",", ":")))
             return 0
         if args.connect:
+            require_native_mutation_unenrolled()
             print(json.dumps(connect(args.connect[0], args.connect[1], args.user), separators=(",", ":")))
             return 0
         if args.disconnect:
+            require_native_mutation_unenrolled()
             print(json.dumps(disconnect(args.disconnect, args.user), separators=(",", ":")))
             return 0
         if args.watch_status:
