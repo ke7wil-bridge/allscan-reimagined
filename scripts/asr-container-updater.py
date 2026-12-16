@@ -2361,6 +2361,21 @@ def maintenance_module(filename: str):
     return module
 
 
+def maintenance_projection():
+    """Read-only journal snapshot for the existing release check, not admission."""
+    result = {"schema": 1, "node": "641890", "state": "unavailable",
+              "observedEpoch": int(time.time())}
+    try:
+        core = maintenance_module("asr-maintenance-coordinator.py")
+        state = core.Coordinator().status().get("state")
+        # An idle journal is not proof that all maintenance paths are enrolled.
+        if state in {"ready", "busy", "recovery_required", "blocked"}:
+            result["state"] = "idle" if state == "ready" else state
+    except (UpdateError, OSError, ValueError, ImportError, AttributeError):
+        pass
+    return result
+
+
 def coordinated_worker(argv: list[str]):
     """Explicit, root-only systemd candidate entry point; not a broker route."""
     if os.geteuid() != 0:
@@ -2422,6 +2437,9 @@ def main(argv: list[str]) -> int:
                     result.update(verifier.browser_offer_details(release))
                 except verifier.UpdateError as exc:
                     raise UpdateError(str(exc)) from exc
+            if (selected.web_container == "allscan-reimagined-layered-allscan-1"
+                    and selected.asterisk_container == "allstarlink3"):
+                result["maintenance"] = maintenance_projection()
         elif argv == ["preflight"]:
             with guard():
                 if active_jobs():

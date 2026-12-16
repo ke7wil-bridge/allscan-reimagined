@@ -85,12 +85,12 @@ class Coordinator:
             os.close(fd)
 
     @contextlib.contextmanager
-    def _guard(self):
+    def _guard(self, *, read_only=False):
         try:
             _secure(self.directory, directory=True)
             _secure(self.lock)
             _secure(self.database)
-            fd = os.open(self.lock, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            fd = os.open(self.lock, (os.O_RDONLY if read_only else os.O_RDWR) | os.O_NOFOLLOW | os.O_CLOEXEC)
         except OSError as exc:
             raise Blocked("Maintenance records unavailable; administrator review required.") from exc
         try:
@@ -105,13 +105,16 @@ class Coordinator:
             os.close(fd)
 
     @contextlib.contextmanager
-    def _connect(self):
+    def _connect(self, *, read_only=False):
         try:
             with contextlib.closing(sqlite3.connect(
-                    self.database.absolute().as_uri() + "?mode=rw", uri=True,
+                    self.database.absolute().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True,
                     timeout=0, isolation_level=None)) as db:
                 db.execute("PRAGMA trusted_schema=OFF")
-                db.execute("PRAGMA synchronous=FULL")
+                if read_only:
+                    db.execute("PRAGMA query_only=ON")
+                else:
+                    db.execute("PRAGMA synchronous=FULL")
                 if (db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
                         or db.execute("PRAGMA user_version").fetchone()[0] != 2):
                     raise Blocked("Maintenance records are not recognized.")
@@ -130,7 +133,7 @@ class Coordinator:
     def status(self):
         """Read-only logical status; never clears a pending operation."""
         try:
-            with self._guard(), self._connect() as db:
+            with self._guard(read_only=True), self._connect(read_only=True) as db:
                 row = self._active(db)
                 if row:
                     return {"state": "recovery_required", "operation": row[1],

@@ -1235,6 +1235,20 @@ def main() -> int:
         else:
             raise AssertionError("unverified interrupted legacy update accepted")
         up.status(legacy_job, "failed", manualInterventionRequired=False)
+        # Existing release discovery can carry a narrow, non-authorizing
+        # maintenance snapshot without new remote commands or raw diagnostics.
+        with mock.patch.object(up, "maintenance_module", side_effect=OSError("missing")):
+            assert up.maintenance_projection()["state"] == "unavailable"
+        for original, expected_state in (("ready","idle"), ("busy","busy"),
+                ("blocked","blocked"), ("recovery_required","recovery_required"),
+                ("unsafe","unavailable")):
+            candidate = SimpleNamespace(Coordinator=lambda: SimpleNamespace(
+                status=lambda: {"state": original, "message": "private detail"}))
+            with mock.patch.object(up,"maintenance_module",return_value=candidate):
+                projection = up.maintenance_projection()
+                assert projection["state"] == expected_state
+                assert set(projection) == {"schema","node","state","observedEpoch"}
+
         # The explicit coordinator worker uses the actual backend functions
         # without introducing a broker capability or replacing legacy tests.
         core = load("coordinator_core", "asr-maintenance-coordinator.py")

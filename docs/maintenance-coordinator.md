@@ -144,3 +144,18 @@ particular, an uncoordinated legacy job or a completed rollback lacking
 independent proof is held for review, not silently cleared. Backup supervisor,
 reboot recovery, all manual writers and ASRPlus consumer integration remain
 open. No existing schedules or production files were changed.
+
+### Read-only Personal ASRPlus maintenance status
+
+The existing Virtual release-check reply can include a fixed schema, node,
+observed timestamp and allowlisted maintenance state. No additional poll,
+remote command, journal write access or raw diagnostic content is required.
+The coordinator's status connection uses SQLite read-only/query-only mode
+and an O_RDONLY lock descriptor. An idle journal is reported as idle, not
+host-wide readiness. The companion NETO integration branch consumes only
+fresh Virtual 641890 snapshots, presents administrator-only plain-language
+status, and leaves signed installation eligibility unchanged.
+
+This is source qualification only. Broker sandbox behavior, end-to-end
+installed browser display and enrollment of actual maintenance paths remain
+to be verified; no status is allowed to authorize an installation.

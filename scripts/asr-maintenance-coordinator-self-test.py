@@ -26,6 +26,13 @@ class CoreTests(unittest.TestCase):
     def request(self):
         return str(uuid.uuid4())
 
+    def test_status_connection_cannot_write(self):
+        with self.c._guard(read_only=True), self.c._connect(read_only=True) as db:
+            self.assertEqual(db.execute("PRAGMA query_only").fetchone(), (1,))
+            with self.assertRaises(m.sqlite3.OperationalError):
+                db.execute("DELETE FROM operations")
+        self.assertEqual(self.c.status()["state"], "ready")
+
     def test_all_types_and_exclusion(self):
         for kind in m.OPERATIONS:
             with self.c.admit(kind, self.request()) as operation:
