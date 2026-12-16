@@ -151,7 +151,11 @@ class Schedule:
                 raise
 
 
-def publish_notice(day, status, *, directory=Path("/var/lib/asr-maintenance-notify"), now=None):
+NOTICE_FILES = frozenset({"scheduled-backup.json", "monitoring-copy.json", "monitoring-verify.json"})
+
+
+def publish_notice(day, status, *, directory=Path("/var/lib/asr-maintenance-notify"), now=None,
+                   filename="scheduled-backup.json"):
     """Root-only atomic projection; no secrets, free text or installation authority."""
     if os.geteuid() != 0:
         raise PermissionError("Root notification publisher required")
@@ -159,7 +163,7 @@ def publish_notice(day, status, *, directory=Path("/var/lib/asr-maintenance-noti
         info = path.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise PermissionError("Unsafe notification directory")
-    if status not in NOTICE_STATES or dt.date.fromisoformat(day).isoformat() != day:
+    if filename not in NOTICE_FILES or status not in NOTICE_STATES or dt.date.fromisoformat(day).isoformat() != day:
         raise ValueError("Invalid backup notification")
     stamp = int(dt.datetime.now(dt.timezone.utc).timestamp()) if now is None else now
     if type(stamp) is not int or dt.datetime.fromtimestamp(stamp, ZONE).date().isoformat() != day:
@@ -172,7 +176,7 @@ def publish_notice(day, status, *, directory=Path("/var/lib/asr-maintenance-noti
                       separators=(",", ":"))
             output.flush()
             os.fsync(output.fileno())
-        os.replace(name, directory / "scheduled-backup.json")
+        os.replace(name, directory / filename)
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory_fd)

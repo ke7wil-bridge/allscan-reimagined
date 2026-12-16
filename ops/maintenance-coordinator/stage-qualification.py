@@ -39,6 +39,14 @@ UNITS = (
     "asr-maintenance-encrypted-backup@.service",
     "asr-maintenance-reboot-recovery.service",
     "asr-maintenance-reboot-recovery.timer",
+    "asr-maintenance-monitoring-copy.service",
+    "asr-maintenance-monitoring-copy.timer",
+    "asr-maintenance-monitoring-copy@.service",
+    "asr-maintenance-monitoring-verify.service",
+    "asr-maintenance-monitoring-verify.timer",
+    "asr-maintenance-monitoring-verify@.service",
+    "asr-maintenance-manual-source.service",
+    "asr-maintenance-manual-source@.service",
 )
 FILES = tuple("scripts/" + name for name in MODULES) + tuple(
     "ops/maintenance-coordinator/" + name for name in FIXTURES + UNITS) + (

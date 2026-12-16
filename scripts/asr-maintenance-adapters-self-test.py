@@ -161,6 +161,42 @@ class AdapterTests(unittest.TestCase):
             start.assert_not_called()
             persist.assert_called_once_with(ref,result)
 
+    def test_manual_source_uses_separate_fixed_template(self):
+        ref="manual-source-"+"a"*32
+        self.assertEqual(b.unit_name(ref),"asr-maintenance-manual-source@"+ref+".service")
+        self.assertEqual(b.template_for(ref),"/etc/systemd/system/asr-maintenance-manual-source@.service")
+        with self.assertRaises(ValueError):
+            b.unit_name("manual-source-invalid")
+        with self.c.admit("install",a.request_id("install",JOB),reference=JOB):
+            with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(b,"run") as start:
+                with self.assertRaises(core.Blocked):
+                    b.supervise(self.c,a,ref)
+                start.assert_not_called()
+
+    def test_monitoring_notice_deferral_and_no_replay(self):
+        now=dt.datetime(2026,12,16,11,5,tzinfo=dt.timezone.utc)
+        notices=[]
+        def publish(day,status,*,filename):
+            notices.append((day,status,filename))
+        calls=[]
+        def worker(c,adapters,ref):
+            calls.append(ref)
+            with c.admit("backup",adapters.request_id("backup",ref),reference=ref) as op:
+                op.start()
+                op.finish_verified()
+            return {"ok":True,"status":"verified"}
+        def run():
+            return b.run_monitoring(self.c,a,core.Blocked,"monitor-copy-",now,publish,worker)
+        with self.c.admit("install",a.request_id("install",JOB),reference=JOB) as op:
+            self.assertEqual(run()["status"],"deferred")
+            self.assertEqual(calls,[])
+            op.cancel_before_start()
+        self.assertEqual(run()["status"],"verified")
+        self.assertEqual(run()["status"],"verified")
+        self.assertEqual(len(calls),1)
+        self.assertEqual([x[1] for x in notices],["deferred","attempting","verified","verified"])
+        self.assertTrue(all(x[2]=="monitoring-copy.json" for x in notices))
+
     def test_monitoring_daily_identity_and_fixed_template(self):
         now=dt.datetime(2026,12,16,12,tzinfo=dt.timezone.utc)
         copy=b.monitoring_reference("monitor-copy-",now)

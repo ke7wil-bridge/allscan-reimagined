@@ -30,6 +30,7 @@ PROOF_DIRECTORY = Path("/var/lib/asr-maintenance-backup-proofs")
 
 
 
+MANUAL_PREFIX = "manual-source-"
 MONITORING_PREFIXES = ("monitor-copy-", "monitor-verify-")
 MONITORING_NAMESPACE = uuid.UUID("70dfbdc1-05d9-48d6-b0f9-812a4bb16a78")
 
@@ -46,6 +47,8 @@ def unit_name(reference):
         raise ValueError("Invalid backup reference")
     if REFERENCE.fullmatch(reference):
         return UNIT_PREFIX + reference + ".service"
+    if reference.startswith(MANUAL_PREFIX) and REFERENCE.fullmatch(reference[len(MANUAL_PREFIX):]):
+        return "asr-maintenance-manual-source@" + reference + ".service"
     for prefix in MONITORING_PREFIXES:
         if reference.startswith(prefix) and REFERENCE.fullmatch(reference[len(prefix):]):
             return "asr-maintenance-monitoring-" + prefix.removeprefix("monitor-").rstrip("-") + "@" + reference + ".service"
@@ -319,8 +322,43 @@ def trusted_module(filename):
     return runpy.run_path(str(path))
 
 
+def run_monitoring(coordinator, adapters, blocked, kind, now, publish, worker=supervise):
+    """One daily attempt, with a truthful notice even when admission fails."""
+    reference = monitoring_reference(kind, now)
+    day = now.astimezone(ZoneInfo("America/Phoenix")).date().isoformat()
+    filename = "monitoring-copy.json" if kind == "monitor-copy-" else "monitoring-verify.json"
+
+    def notice(status):
+        publish(day, status, filename=filename)
+
+    try:
+        receipt = coordinator.receipt(adapters.request_id("backup", reference))
+        if receipt is not None:
+            if receipt != {"kind":"backup","state":"succeeded","reference":reference}:
+                notice("review_required")
+                return {"ok":False,"status":"review_required"}
+            notice("verified")
+            return {"ok":True,"status":"verified"}
+        if coordinator.status()["state"] != "ready":
+            notice("deferred")
+            return {"ok":False,"status":"deferred"}
+        notice("attempting")
+        result = worker(coordinator, adapters, reference)
+        if result.get("status") != "verified":
+            notice("not_verified")
+            return {"ok":False,"status":"not_verified"}
+        notice("verified")
+        return result
+    except blocked:
+        notice("deferred")
+        return {"ok":False,"status":"deferred"}
+    except Exception:
+        notice("not_verified")
+        raise
+
+
 def main():
-    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"],["--recover"],["--monitoring-copy"],["--monitoring-verify"]):
+    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"],["--recover"],["--monitoring-copy"],["--monitoring-verify"],["--manual-source"]):
         return 1
     try:
         from types import SimpleNamespace
@@ -343,16 +381,16 @@ def main():
                     pass
             print(json.dumps(result, separators=(",", ":")))
             return 0
-        if sys.argv[1:] in (["--monitoring-copy"], ["--monitoring-verify"]):
+        if sys.argv[1:] == ["--manual-source"]:
+            invocation = os.environ.get("INVOCATION_ID", "")
+            if not REFERENCE.fullmatch(invocation):
+                raise ValueError("Manual backup requires the fixed system-manager service")
+            result = supervise(coordinator, adapters, MANUAL_PREFIX + invocation)
+        elif sys.argv[1:] in (["--monitoring-copy"], ["--monitoring-verify"]):
             kind = "monitor-copy-" if sys.argv[1] == "--monitoring-copy" else "monitor-verify-"
-            reference = monitoring_reference(kind, dt.datetime.now(dt.timezone.utc))
-            receipt = coordinator.receipt(adapters.request_id("backup", reference))
-            if receipt is not None:
-                if receipt != {"kind":"backup","state":"succeeded","reference":reference}:
-                    raise RuntimeError("Monitoring backup requires review")
-                result = {"ok": True, "status": "verified"}
-            else:
-                result = supervise(coordinator, adapters, reference)
+            schedule=trusted_module("asr-maintenance-backup-schedule.py")
+            result=run_monitoring(coordinator,adapters,core["Blocked"],kind,
+                                  dt.datetime.now(dt.timezone.utc),schedule["publish_notice"])
         elif sys.argv[1:]:
             schedule=trusted_module("asr-maintenance-backup-schedule.py")
             policy=schedule["Schedule"]("/var/lib/asr-maintenance-schedule")

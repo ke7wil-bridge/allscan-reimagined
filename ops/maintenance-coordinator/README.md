@@ -137,3 +137,11 @@ The previous root-owned staging tree passed but predates this increment.
 The companion control-center worker changes, existing health-notification
 semantics, direct/manual bypass removal and timer migration must be qualified
 together.
+
+The manual-source candidate is an explicit administrator-started system unit
+with a fixed worker and invocation identity. It never runs the credential or
+cold backup entry points and its result cannot replace the nightly result.
+Monitoring notices use the existing health-monitor warning keys; real email
+delivery and cutover still require qualification. Do not activate the
+candidate units until interactive/manual routes and configuration writers
+have been enrolled. The existing staged installation is an older snapshot.

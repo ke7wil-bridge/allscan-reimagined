@@ -304,3 +304,25 @@ their receipt helper, and the user services must be retired without an
 overlapping run. Deferred/missed monitoring notices and direct/manual
 entry-point enrollment remain open before activation. Existing user
 timers are still enabled; no claim of exclusive production admission.
+
+### Manual source backup and monitoring status candidate
+
+The fixed administrator-started manual source supervisor uses the existing
+systemd invocation to identify a distinct operation, with its own fixed
+unprivileged backup worker. It covers the nested live configuration/database
+captures through the existing encrypted source backup; the root coordinator
+does not reacquire its lock for nested captures. Manual result output is
+separate from the nightly result so a manual success cannot hide a missed
+nightly backup. Monitoring copy and restore verification publish distinct
+root-owned status projections using the existing health monitor and warning
+keys. A deferred attempt or missing/old completion is not success; neither
+new polling nor a separate notification sender is needed. Source tests cover
+deferral, replay, manual result isolation and stale monitoring success.
+The root-owned staging inventory now includes the new fixed units but the
+earlier staged tree has not been replaced.
+
+Remaining: interactive credential and cold backup enrollment (preserve local
+authorization and distinguish repository checks from full restore proof),
+direct/manual bypass prevention, other host maintenance and configuration
+writers, real mail and schedule cutover, and actual installed regression.
+No activation is authorized by this source increment.
