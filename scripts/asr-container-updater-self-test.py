@@ -541,6 +541,12 @@ def main() -> int:
             (consumer/"unexpected").unlink()
             up.restore_public_echolink_consumer(record,pair)
             assert echo.read_bytes()==b"1\n" and m17.stat().st_ino==m17_inode
+            assert echo.stat().st_nlink==1 and echo.stat().st_mode & 0o777==0o644
+            assert set(consumer.iterdir())=={echo,m17}
+            try: up.publish_consumer_marker(echo)
+            except FileExistsError: pass
+            else: raise AssertionError("Exclusive marker publication overwrote an existing marker")
+            assert echo.stat().st_nlink==1 and set(consumer.iterdir())=={echo,m17}
             assert up.public_consumer_snapshot()==pair
             try: up.restore_public_echolink_consumer(record,pair)
             except up.UpdateError: pass

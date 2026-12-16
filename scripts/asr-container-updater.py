@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import ctypes
 import datetime as dt
 import fcntl
 import hashlib
@@ -655,27 +656,45 @@ def revoke_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, str
     require_public_consumer_state(markers, revoked=True)
 
 
+def publish_consumer_marker(target: Path) -> None:
+    """Atomically publish a complete single-link marker; never overwrite."""
+    directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory)
+        try:
+            os.fchmod(fd, 0o644)
+            if os.write(fd, b"1\n") != 2:
+                raise UpdateError("Incomplete consumer authorization write")
+            os.fsync(fd)
+            # Following /proc/self/fd/N links the unnamed inode directly. No
+            # CAP_DAC_READ_SEARCH or writable staging parent is required.
+            libc = ctypes.CDLL(None, use_errno=True)
+            linkat = libc.linkat
+            linkat.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                               ctypes.c_char_p, ctypes.c_int]
+            linkat.restype = ctypes.c_int
+            if linkat(-100, os.fsencode(f"/proc/self/fd/{fd}"), directory,
+                      os.fsencode(target.name), 0x400) != 0:
+                error = ctypes.get_errno()
+                raise OSError(error, os.strerror(error), str(target))
+            os.fsync(directory)
+            if os.fstat(fd).st_nlink != 1:
+                raise UpdateError("Published consumer marker has unexpected links")
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
 def restore_public_echolink_consumer(hold: dict[str, Any], markers: dict[str, str]) -> None:
     """Restore only the journaled marker after the caller verifies container recovery."""
     require_public_consumer_transaction(hold, markers)
     require_public_consumer_state(markers, revoked=True)
     target = ECHOLINK_CONSUMER_SOURCE / Path(ECHOLINK_CONSUMER_MARKER).name
-    # Stage outside the consumer directory. Publish the complete marker with
-    # an exclusive hard link, never overwrite an authorization or expose a
-    # partially written file. Cross-filesystem layouts fail closed.
-    fd, temporary = tempfile.mkstemp(prefix=".asr-consumer-", dir=ECHOLINK_CONSUMER_SOURCE.parent)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            os.fchmod(stream.fileno(), 0o644)
-            stream.write(b"1\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(temporary, target, follow_symlinks=False)
-        os.unlink(temporary)
-        sync_directory(ECHOLINK_CONSUMER_SOURCE.parent)
-        sync_directory(ECHOLINK_CONSUMER_SOURCE)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    # An unnamed inode has no directory entry before publication. A crash
+    # cannot leave a staging name or a marker with a second hard link. This
+    # requires only write access to the dedicated consumer directory, not /etc.
+    publish_consumer_marker(target)
     require_public_consumer_state(markers, revoked=False)
 
 
