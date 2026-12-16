@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import sys
@@ -865,18 +866,22 @@ def audit(
 
 
 def queue_command(
-    bridge: dict[str, Any], action: str, target: dict[str, Any] | None, user: object
+    bridge: dict[str, Any], action: str, target: dict[str, Any] | None, user: object,
+    *, created_ns: int | None = None
 ) -> dict[str, Any]:
     if action not in {"connect", "disconnect"}:
         raise ControlError("Unsupported M17 control action.")
     validate_permission(bridge.get("permission"))
     if action == "connect":
         target = validate_target(target)
+    stamp = time.time_ns() if created_ns is None else created_ns
+    if type(stamp) is not int or not 0 < stamp < 2**64 or abs(time.time_ns()-stamp)>5_000_000_000:
+        raise ControlError("Invalid M17 command creation identity.")
     command = {
         "schema": 1,
-        "commandId": f"{time.time_ns():x}",
-        "createdEpoch": int(time.time()),
-        "createdNs": time.time_ns(),
+        "commandId": f"{stamp:x}",
+        "createdEpoch": stamp // 1_000_000_000,
+        "createdNs": stamp,
         "bridgeId": bridge["id"],
         "action": action,
         "target": target if action == "connect" else None,
@@ -884,6 +889,86 @@ def queue_command(
     }
     atomic_json(bridge["commandPath"], command, 0o640)
     return command
+
+
+MAINTENANCE_MARKER = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+MAINTENANCE_DIR = Path("/usr/local/libexec/allscan-reimagined")
+
+
+def maintenance_module(name):
+    path = MAINTENANCE_DIR / name
+    for item in (path, *path.parents):
+        info = item.lstat()
+        expected = stat.S_ISREG if item == path else stat.S_ISDIR
+        if (not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or (item == path and info.st_nlink != 1)):
+            raise ControlError("Untrusted M17 maintenance module.")
+    return runpy.run_path(str(path))
+
+
+def maintenance_enrolled():
+    if not os.path.lexists(MAINTENANCE_MARKER):
+        return False
+    if not maintenance_module("asr-maintenance-writer.py")["enrolled"]():
+        raise ControlError("M17 maintenance enrollment changed.")
+    return True
+
+
+def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user, boot):
+    """Fixed queue writer: no caller-chosen command identity or replay."""
+    validate_permission(bridge.get("permission"))
+    if action == "connect":
+        target = validate_target(target)
+    elif action != "disconnect" or target is not None:
+        raise ControlError("Invalid M17 maintenance action.")
+    expected = None if target is None else {"reflector":target["reflector"],"module":target["module"]}
+    def absent(_):
+        return not os.path.lexists(bridge["commandPath"])
+    def selected(_, wanted):
+        if wanted is None:
+            return not os.path.lexists(bridge["selectionPath"])
+        return saved_destination(bridge) == target
+    def prepare():
+        if not absent(bridge["id"]):
+            return False
+        if os.path.lexists(bridge["selectionPath"]):
+            if bridge["selectionPath"].is_symlink():
+                return False
+            saved_destination(bridge)
+        state = proof["read_state"](bridge["id"])
+        stamp=state.get("updatedEpoch")
+        return (state.get("bridgeId")==bridge["id"] and state.get("audioReady") is True
+                and type(stamp) in (int,float) and 0<=time.time()-stamp<=5
+                and type(state.get("connectorStartedNs")) is int)
+    queued = {}
+    def send(command, stamp):
+        if action == "connect":
+            persist_destination(bridge,target)
+        else:
+            clear_saved_destination(bridge)
+        record=queue_command(bridge,action,target,user,created_ns=stamp)
+        if record["commandId"]!=command or record["createdNs"]!=stamp:
+            raise ControlError("M17 command identity changed.")
+        queued.update(record)
+        audit(bridge["id"],user,action,target,"queued",AUDIT_LOG)
+    def observe(ref):
+        return adapter["completion"](ref,boot,proof["read_state"],absent,selected,proof["verified"])
+    result=adapter["submit"](coordinator,bridge["id"],action,expected,boot,prepare,send,observe)
+    if result["status"]=="not_started":
+        raise ControlError("M17 connector not ready or previous command pending.")
+    return {"ok":True,"bridgeId":bridge["id"],"queued":result["status"]!="verified",
+            "commandId":queued["commandId"],"createdNs":queued["createdNs"],
+            "linkState":"unchanged_until_connector_confirms" if result["status"]!="verified"
+                        else ("linked" if action=="connect" else "disconnected"),
+            "maintenanceStatus":result["status"],**({"target":expected} if expected else {})}
+
+
+def coordinated_m17_control(bridge, action, target, user):
+    core=maintenance_module("asr-maintenance-coordinator.py")
+    adapter=maintenance_module("asr-maintenance-m17-adapter.py")
+    proof=maintenance_module("asr-maintenance-m17-proof.py")
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-","")
+    return bound_m17_control(core["Coordinator"](),adapter,proof,bridge,action,target,user,boot)
 
 
 def read_public_status(bridge: dict[str, Any], now: float | None = None) -> dict[str, Any]:
@@ -1437,7 +1522,10 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": "M17 bridge control must run as root."}, separators=(",", ":")))
         return 1
     try:
+        enrolled = maintenance_enrolled() if args.action not in ("status","validate") else False
         if args.action.startswith("qualification-"):
+            if enrolled:
+                raise ControlError("M17 qualification mutation is not enrolled.")
             QUALIFICATION_LOCK.parent.mkdir(parents=True, exist_ok=True)
             with QUALIFICATION_LOCK.open("w", encoding="utf-8") as lock:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -1458,6 +1546,9 @@ def main() -> int:
             print(json.dumps(status, separators=(",", ":")))
         elif args.action == "connect":
             target = approved_destination(bridge, args.reflector, args.module)
+            if enrolled:
+                print(json.dumps(coordinated_m17_control(bridge,"connect",target,args.user),separators=(",",":")))
+                return 0
             persist_destination(bridge, target)
             command = queue_command(bridge, "connect", target, args.user)
             audit(bridge["id"], args.user, "connect", target, "queued", AUDIT_LOG)
@@ -1471,6 +1562,9 @@ def main() -> int:
                 "target": {"reflector": target["reflector"], "module": target["module"]},
             }, separators=(",", ":")))
         elif args.action == "disconnect":
+            if enrolled:
+                print(json.dumps(coordinated_m17_control(bridge,"disconnect",None,args.user),separators=(",",":")))
+                return 0
             clear_saved_destination(bridge)
             command = queue_command(bridge, "disconnect", None, args.user)
             audit(bridge["id"], args.user, "disconnect", None, "queued", AUDIT_LOG)
@@ -1482,8 +1576,8 @@ def main() -> int:
                 "createdNs": command["createdNs"],
                 "linkState": "unchanged_until_connector_confirms",
             }, separators=(",", ":")))
-    except ControlError as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, separators=(",", ":")))
+    except (RuntimeError, OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)[:240]}, separators=(",", ":")))
         return 1
     return 0
 

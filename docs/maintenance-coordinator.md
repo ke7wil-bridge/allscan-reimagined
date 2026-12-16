@@ -508,3 +508,19 @@ Six adapter, four proof, 13 core and six writer tests passed. Existing
 broker veto, M17 services and schedules remain unchanged. Actual local
 queue submission, direct control enrollment, and recovery dispatch still
 require integration and installed qualification.
+
+### Fixed M17 queue writer candidate
+
+The existing M17 root control entry point now selects the exact durable
+adapter under explicit writer enrollment. Before changing the persistent
+destination or queue, the candidate checks for a fresh connector and an
+absent pending command. The fixed queue writer uses one internally
+generated timestamp for the command and durable reference; the caller
+cannot supply it through the CLI. A second mutation cannot replace an
+unresolved command. Existing unenrolled behavior remains available.
+The isolated test exercises the actual temporary-file queue and selection
+writers; no actual radio or connector command was sent. The host is
+currently under elevated load, so qualification was limited to lightweight
+M17 source tests. The broker mutation veto remains in place; the local
+recovery dispatcher, exact installed path, endpoint revalidation, and
+direct Settings/Net mode writers remain activation gates.

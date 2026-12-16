@@ -4,6 +4,11 @@ from pathlib import Path
 import tempfile
 import unittest
 import uuid
+import runpy
+import time
+import json
+import os
+from unittest.mock import patch
 
 def load(name):
     spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+".py"))
@@ -84,6 +89,30 @@ class Tests(unittest.TestCase):
     def test_immediate_verified_completion(self):
         self.assertEqual(self.submit(observe=lambda ref:True)["status"],"verified")
         self.assertEqual(self.c.status()["state"],"ready")
+
+    def test_fixed_queue_writer_keeps_exact_durable_reference(self):
+        control=load("asr-m17-bridge-control")
+        adapter=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-m17-adapter.py")))
+        root=Path(self.c.directory).parent
+        bridge={"id":"m17_test","permission":"approved",
+                "commandPath":root/"command.json","selectionPath":root/"selection.json"}
+        target={**TARGET,"host":"127.0.0.1","port":17000,"encrypted":False}
+        proof={"read_state":lambda _:{"bridgeId":"m17_test","audioReady":True,
+                "updatedEpoch":time.time(),"connectorStartedNs":time.time_ns()-1_000_000_000},
+                "verified":lambda *args:False}
+        with patch.object(control,"audit"):
+            result=control.bound_m17_control(self.c,adapter,proof,bridge,"connect",target,"fixture",BOOT)
+            self.assertTrue(result["queued"])
+            self.assertEqual(result["maintenanceStatus"],"awaiting_verification")
+            queued=json.loads(bridge["commandPath"].read_text())
+            self.assertEqual(queued["commandId"],result["commandId"])
+            self.assertEqual(queued["createdNs"],result["createdNs"])
+            self.assertEqual(control.saved_destination(bridge,expected_uid=os.geteuid()),target)
+            self.assertEqual(self.c.status()["state"],"recovery_required")
+            before=bridge["commandPath"].read_bytes()
+            with self.assertRaises(core.Blocked):
+                control.bound_m17_control(self.c,adapter,proof,bridge,"disconnect",None,"fixture",BOOT)
+            self.assertEqual(bridge["commandPath"].read_bytes(),before)
 
     def test_invalid_reference(self):
         for ref in ("broker-unknown","m17:"+BOOT+":bad/name:1:d","m17:"+BOOT+":m17_test:01:d",
