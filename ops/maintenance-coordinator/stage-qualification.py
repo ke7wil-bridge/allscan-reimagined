@@ -35,6 +35,16 @@ MODULES = (
     "asr-maintenance-m17-adapter.py",
     "asr-maintenance-m17-adapter-self-test.py",
     "asr-m17-bridge-control.py",
+    "asr-m17-usrp-connector.py",
+    "asr-net-bridge-mode-control.py",
+    "asr-bridge-setup-helper.py",
+    "asr-bridge-lifecycle.py",
+    "asr-rollback.py",
+    "asr-container-host-broker.py",
+    "asr-container-host-install.py",
+    "asr-container-updater.py",
+    "asr-container-bridge-recovery.py",
+    "asr-beacon-automatic-update.py",
     # Exact reviewed source files used by the read-only authority tests.
     "asr-echolink-session-identity.py",
     "asr-echolink-docker-transport.py",
@@ -133,6 +143,14 @@ def main():
                            check=True, timeout=30)
         subprocess.run([sys.executable, "-I", str(DEST / "ops/maintenance-coordinator/qualify-crash-recovery.py")],
                        check=True, timeout=45)
+        subprocess.run([sys.executable, "-I", str(DEST / "ops/maintenance-coordinator/qualify-systemd-fixture.py"), "--system"],
+                       check=True, timeout=60)
+        if all(os.isatty(fd) for fd in (0,1,2)):
+            subprocess.run([sys.executable, "-I", str(DEST / "ops/maintenance-coordinator/qualify-interactive-fixture.py")],
+                           check=True, timeout=60)
+        else:
+            print("Interactive PTY fixture: NOT RUN (requires a root terminal)")
+
     except Exception:
         # This newly created inert tree is the only directory we can remove.
         shutil.rmtree(DEST)
