@@ -956,7 +956,7 @@ def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user,
             return (proof["verified"](state,b,c,n,a,t) and
                     (target is None or state.get("requestedTarget")==target==state.get("confirmedTarget")))
         return adapter["completion"](ref,boot,proof["read_state"],absent,selected,exact)
-    result=adapter["submit"](coordinator,bridge["id"],action,expected,boot,prepare,send,observe)
+    result=adapter["submit"](coordinator,bridge["id"],action,target,boot,prepare,send,observe)
     if result["status"]=="not_started":
         raise ControlError("M17 connector not ready or previous command pending.")
     return {"ok":True,"bridgeId":bridge["id"],"queued":result["status"]!="verified",
@@ -968,7 +968,7 @@ def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user,
 
 def m17_recovery_handler(reference, boot, adapter, proof, load_bridge=bridge_config):
     """Read-only reconciliation of the recorded command, never submit again."""
-    expected_boot,bridge_id,command,stamp,action,wanted=adapter["decode"](reference)
+    expected_boot,bridge_id,command,stamp,action,wanted,digest=adapter["decode"](reference)
     if expected_boot!=boot:
         return None
     bridge=load_bridge(bridge_id)
@@ -977,6 +977,8 @@ def m17_recovery_handler(reference, boot, adapter, proof, load_bridge=bridge_con
         return not os.path.lexists(bridge["commandPath"])
     full_target = None if wanted is None else approved_destination(
         bridge,wanted["reflector"],wanted["module"])
+    if full_target is not None and adapter["endpoint_digest"](full_target)!=digest:
+        return None
     def selected(_,target):
         if target is None:
             return not os.path.lexists(bridge["selectionPath"])

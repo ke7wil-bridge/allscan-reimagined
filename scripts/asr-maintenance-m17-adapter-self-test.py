@@ -19,6 +19,7 @@ m=load("asr-maintenance-m17-adapter")
 core=load("asr-maintenance-coordinator")
 BOOT="a"*32
 TARGET={"reflector":"M17-ABC","module":"C"}
+FULL={**TARGET,"host":"127.0.0.1","port":17000,"encrypted":False}
 STAMP=123456789
 
 class Tests(unittest.TestCase):
@@ -32,7 +33,7 @@ class Tests(unittest.TestCase):
         self.sent.append((command,stamp))
 
     def submit(self,prepare=lambda:True,observe=None,send=None):
-        return m.submit(self.c,"m17_test","connect",TARGET,BOOT,prepare,
+        return m.submit(self.c,"m17_test","connect",FULL,BOOT,prepare,
                         send or self.send,observe or self.observe,created_ns=STAMP)
 
     def observe(self,ref):
@@ -42,12 +43,12 @@ class Tests(unittest.TestCase):
     def test_exact_binding_and_recovery_no_replay(self):
         self.assertEqual(self.submit()["status"],"awaiting_verification")
         self.assertEqual(self.sent,[(format(STAMP,"x"),STAMP)])
-        self.assertEqual(m.decode(self.refs[0]),(BOOT,"m17_test",format(STAMP,"x"),STAMP,"connect",TARGET))
+        self.assertEqual(m.decode(self.refs[0]),(BOOT,"m17_test",format(STAMP,"x"),STAMP,"connect",TARGET,m.endpoint_digest(FULL)))
         self.assertEqual(self.c.status()["state"],"recovery_required")
         with self.assertRaises(core.Blocked):
             self.submit()
         def handler(ref):
-            return m.recover(ref,BOOT,lambda b:{"state":"fixture"},lambda b:True,
+            return m.recover(ref,BOOT,lambda b:{"requestedTarget":FULL,"confirmedTarget":FULL},lambda b:True,
                              lambda b,t:t==TARGET,lambda s,b,c,n,a,t:c==format(STAMP,"x") and n==STAMP)
         self.assertEqual(self.c.recover_verified({"configuration_write":handler},only_kind="configuration_write"),"succeeded")
         self.assertEqual(len(self.sent),1)
@@ -141,6 +142,17 @@ class Tests(unittest.TestCase):
                 recover()
             self.assertEqual(self.c.status()["state"],"recovery_required")
             state["confirmedTarget"]=full
+            # Even a consistently changed endpoint in current settings,
+            # persistent selection and fresh connector state is not original proof.
+            altered=dict(full,port=17001)
+            bridge["approvedDestinations"]=[altered]
+            control.persist_destination(bridge,altered)
+            state.update(requestedTarget=altered,confirmedTarget=altered)
+            with self.assertRaises(core.Blocked):
+                recover()
+            bridge["approvedDestinations"]=[full]
+            control.persist_destination(bridge,full)
+            state.update(requestedTarget=full,confirmedTarget=full)
             self.assertEqual(recover(),"succeeded")
             self.assertEqual(self.c.status()["state"],"ready")
             self.assertEqual(recover(),"nothing_pending")

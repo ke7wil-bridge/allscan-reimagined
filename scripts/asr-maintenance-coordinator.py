@@ -168,7 +168,8 @@ class Coordinator:
         if not isinstance(kind, str) or kind not in OPERATIONS:
             raise Blocked("Unsupported maintenance operation.")
         _request_id(request_id)
-        if not isinstance(reference, str) or not re.fullmatch(r"[A-Za-z0-9:._-]{0,128}", reference):
+        limit = 192 if isinstance(reference,str) and reference.startswith("m17:") else 128
+        if not isinstance(reference, str) or len(reference)>limit or not re.fullmatch(r"[A-Za-z0-9:._-]*", reference):
             raise Blocked("Invalid maintenance operation reference.")
         with self._guard(), self._connect() as db:
             row = self._active(db)
