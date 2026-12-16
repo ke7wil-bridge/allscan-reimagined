@@ -1,0 +1,76 @@
+#!/usr/bin/python3
+"""No real configuration writes or privileged operations."""
+import importlib.util
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+
+def load(name):
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+".py"))
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+core=load("asr-maintenance-coordinator")
+writer=load("asr-maintenance-writer")
+PROFILE=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1",asterisk_container="allstarlink3")
+SETUP={"kind":"setup","command":"dmr-install"}
+READ={"kind":"control","program":"service-status","args":[]}
+QUEUED={"kind":"control","program":"m17","args":["--bridge","m17_test","connect"]}
+OK={"exitCode":0,"stdout":'{"ok":true}'}
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.c=core.Coordinator(Path(tmp.name)/"state")
+        self.c.initialize()
+
+    def run_writer(self,req,fn):
+        with mock.patch.object(writer,"enrolled",return_value=True):
+            return writer.run(req,PROFILE,fn,coordinator=self.c)
+
+    def test_legacy_route_unchanged(self):
+        with mock.patch.object(writer,"enrolled",return_value=False):
+            self.assertEqual(writer.run(QUEUED,PROFILE,lambda:OK),OK)
+
+    def test_writer_holds_guard_until_verified(self):
+        def call():
+            self.assertEqual(self.c.status()["state"],"busy")
+            return OK
+        self.assertEqual(self.run_writer(SETUP,call),OK)
+        self.assertEqual(self.c.status()["state"],"ready")
+
+    def test_busy_writer_denied_read_allowed(self):
+        import uuid
+        with self.c.admit("backup",str(uuid.uuid4())) as op:
+            op.start()
+            with self.assertRaises(core.Blocked):
+                self.run_writer(SETUP,lambda:self.fail("writer executed"))
+            self.assertEqual(self.run_writer(READ,lambda:OK),OK)
+
+    def test_async_not_admitted(self):
+        for req in (QUEUED,{"kind":"update","update":"queue"},{"kind":"update","update":"recover"}):
+            with self.assertRaises(RuntimeError):
+                self.run_writer(req,lambda:self.fail("async operation executed"))
+        self.assertEqual(self.c.status()["state"],"ready")
+
+    def test_unverified_exit_retains_admission(self):
+        with self.assertRaises(RuntimeError):
+            self.run_writer(SETUP,lambda:{"exitCode":0,"stdout":'{"ok":true,"queued":true}'})
+        self.assertEqual(self.c.status()["state"],"recovery_required")
+
+    def test_wrong_profile_denied(self):
+        with mock.patch.object(writer,"enrolled",return_value=True):
+            with self.assertRaises(RuntimeError):
+                writer.run(SETUP,SimpleNamespace(web_container="other",asterisk_container="other"),
+                           lambda:self.fail("wrong profile executed"),coordinator=self.c)
+
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)

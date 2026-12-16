@@ -153,3 +153,10 @@ only from an authorized interactive root terminal; it uses synthetic Python
 workers and an isolated journal, not real backup scripts. Actual PTY
 qualification remains pending. The companion enrollment marker must not be
 created until the complete cutover and rollback procedure is qualified.
+
+The owner-run harmless interactive PTY fixture passed on 2026-12-16.
+The optional broker writer guard now covers candidate synchronous broker
+requests and leaves frequent telemetry reads untouched. The enrollment
+marker is not installed and must not be created: asynchronous updater/M17
+routes, direct helpers, periodic writers, and host maintenance still require
+integration. No production writer behavior has changed.

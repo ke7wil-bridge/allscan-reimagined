@@ -26,6 +26,8 @@ MODULES = (
     "asr-maintenance-adapters-self-test.py",
     "asr-maintenance-interactive-backup.py",
     "asr-maintenance-interactive-self-test.py",
+    "asr-maintenance-writer.py",
+    "asr-maintenance-writer-self-test.py",
     # Exact reviewed source files used by the read-only authority tests.
     "asr-echolink-session-identity.py",
     "asr-echolink-docker-transport.py",
@@ -110,7 +112,7 @@ def main():
             finally:
                 os.close(fd)
         for name in ("asr-maintenance-coordinator-self-test.py", "asr-maintenance-adapters-self-test.py",
-                     "asr-maintenance-interactive-self-test.py"):
+                     "asr-maintenance-interactive-self-test.py", "asr-maintenance-writer-self-test.py"):
             subprocess.run([sys.executable, "-I", str(DEST / "scripts" / name)],
                            check=True, timeout=30)
         subprocess.run([sys.executable, "-I", str(DEST / "ops/maintenance-coordinator/qualify-crash-recovery.py")],

@@ -344,3 +344,27 @@ than a user-controlled environment flag. Do not create the marker until
 all routes and rollback are qualified, including manual verification/sealing.
 It is an operational guard, not a security boundary against root or an
 editable source checkout. No real credential or cold capture was performed.
+
+The owner ran the isolated interactive PTY fixture on 2026-12-16:
+unprivileged PTY, successful termination, failed worker retaining admission,
+and overall qualification PASS. No remaining interactive fixture units
+were listed.
+
+### Broker configuration-writer admission increment
+
+The candidate broker guard holds the coordinator across synchronous
+configuration changes and the existing helper's structured successful
+completion, including watch snapshot refresh where already required. The
+two high-frequency read-only telemetry routes avoid loading the coordinator.
+Other reviewed read routes remain read-only. Unknown or asynchronous work
+is denied under the optional enrollment marker; updater queue/recovery and
+M17 asynchronous mutation are not activated by this increment. A failed,
+ambiguous, or queued response cannot clear admission. The existing
+unenrolled broker behavior is unchanged.
+
+This is partial source integration, not a production-ready configuration
+writer migration. Direct root helper calls, periodic lifecycle and Beacon
+writers, native rollback, asynchronous connector work, host package
+maintenance, and the exact installed updater worker cutover still require
+coverage and qualification. Do not provision the writer enrollment marker
+until these paths, release packaging, and rollback are qualified.

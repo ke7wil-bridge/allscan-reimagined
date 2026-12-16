@@ -10,6 +10,8 @@ import os
 import re
 import socket
 import struct
+import stat
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -266,19 +268,38 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
                   json.dumps(request["offer"], separators=(",", ":")) if request["kind"] == "update" and "offer" in request
                   else b"" if request["kind"] == "update" else request.get("controlStdin"))
     text_mode = isinstance(input_data, str)
-    result = subprocess.run(
-        argv, input=input_data,
-        capture_output=True, text=text_mode, env=environment, check=False, timeout=1200,
-    )
-    stdout = result.stdout if isinstance(result.stdout, str) else result.stdout.decode("utf-8", "replace")
-    stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode("utf-8", "replace")
-    if len(stdout) + len(stderr) > MAX_RESPONSE:
-        raise BrokerError("host helper response exceeds size limit")
-    if (request["kind"] == "setup" and request["command"].endswith("-install")
-            and result.returncode == 0):
-        backend.refresh_watch_snapshots(profile)
-    return {"schema": 1, "exitCode": result.returncode,
-            "stdout": stdout, "stderr": stderr}
+    def invoke():
+        result = subprocess.run(
+            argv, input=input_data,
+            capture_output=True, text=text_mode, env=environment, check=False, timeout=1200,
+        )
+        stdout = result.stdout if isinstance(result.stdout, str) else result.stdout.decode("utf-8", "replace")
+        stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode("utf-8", "replace")
+        if len(stdout) + len(stderr) > MAX_RESPONSE:
+            raise BrokerError("host helper response exceeds size limit")
+        if (request["kind"] == "setup" and request["command"].endswith("-install")
+                and result.returncode == 0):
+            backend.refresh_watch_snapshots(profile)
+        return {"schema": 1, "exitCode": result.returncode,
+                "stdout": stdout, "stderr": stderr}
+
+    # Avoid extra file/module work on frequent read-only telemetry paths.
+    # The marker is an explicit coordinated cutover, not auto-enrollment.
+    if request["kind"] == "control" and request["program"] in {"asterisk-read","service-status"}:
+        return invoke()
+    marker = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    if not os.path.lexists(marker):
+        return invoke()
+    path = HERE / "asr-maintenance-writer.py"
+    for item in (path, HERE):
+        info = item.lstat()
+        expected = stat.S_ISREG if item == path else stat.S_ISDIR
+        if not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise BrokerError("Maintenance writer source is untrusted")
+    try:
+        return runpy.run_path(str(path))["run"](request, profile, invoke)
+    except RuntimeError as exc:
+        raise BrokerError(str(exc)) from exc
 
 
 def write_response(response: dict) -> int:
