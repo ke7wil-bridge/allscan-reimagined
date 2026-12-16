@@ -60,7 +60,7 @@ export default function SystemHealthPanel({ onClose, reports, loading }: { onClo
         <p>{loading ? 'Checking…' : report?.checkedEpoch ? `Last checked: ${new Date(report.checkedEpoch * 1000).toLocaleString()}` : 'No confirmed check time.'}</p>
         {report?.stale && <p>These results are historical, not current health. Check again after the next automatic report.</p>}
         {report?.error && <div>ASR could not complete this report. <details><summary>Technical details</summary>{report.error}</details></div>}
-        {!loading && !report?.available && <p>No report is available. This does not mean the node is offline. If it remains unavailable, ask your administrator to check the automatic reports.</p>}
+        {!loading && !report?.available && (report?.containerReportUnavailable === true ? <p>This container installation does not have a host health report available in ASR. Use your host administrator’s monitoring tools to check the radio and services. Missing host reports do not mean the node is offline.</p> : <p>No report is available. This does not mean the node is offline. If it remains unavailable, ask your administrator to check the automatic reports.</p>)}
         {report?.checks.length ? <ul>{groupedChecks(report.checks).map((group, i) => <li key={i}>
           <strong>{group.title}</strong>
           {group.checks.map((check, j) => <div className="asr-health-check-detail" key={j}>
@@ -69,7 +69,7 @@ export default function SystemHealthPanel({ onClose, reports, loading }: { onClo
           {report.stale !== false ? <span>Previous result only. Wait for a current report before taking action.</span> : <>
           <span>{ownerCopy(check).explanation}</span><span><strong>What to do:</strong> {ownerCopy(check).action}</span>
           </>}
-          {(check.name === 'managed-config' && check.ok !== true && report.stale === false && (check.state === 'not-enrolled' || check.detail === 'configuration differs from reviewed baseline')) && <HealthSettingsReview />}
+          {(check.name === 'managed-config' && check.ok !== true && report.stale === false && (check.state === 'not-enrolled' || check.detail === 'configuration differs from reviewed baseline')) && (report.settingsReviewAvailable === false ? <p>Review and approval are not available on this installation. Review saved settings in Settings and ask your host administrator to verify them. No settings have been approved.</p> : <HealthSettingsReview />)}
           <details className="asr-health-technical"><summary>Technical details</summary>
             {[check.name, check.unit, check.kind, check.state, check.detail, check.action].filter(Boolean).map((value, index) => <div key={index}>{value}</div>)}
           </details>

@@ -674,7 +674,8 @@ function asr_node_diagnostics_payload(): array {
 
 function asr_post_reboot_health_payload(): array {
     // Read-only view of the #131 health timer result.
-    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => []];
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => [],
+        'containerReportUnavailable' => is_executable('/usr/local/sbin/allscan-reimagined-docker-reapply')];
     $path = '/run/allscan-reimagined/post-reboot-health.json';
     if (!is_readable($path)) return $empty;
     $payload = json_decode((string) @file_get_contents($path), true);
@@ -687,14 +688,18 @@ function asr_post_reboot_health_payload(): array {
 
 function asr_version_drift_payload(): array {
     // Read-only view of the #132 drift timer result.
-    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => []];
+    $reviewAvailable = is_executable('/usr/local/sbin/allscan-reimagined-version-drift');
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [],
+        'containerReportUnavailable' => is_executable('/usr/local/sbin/allscan-reimagined-docker-reapply'),
+        'settingsReviewAvailable' => $reviewAvailable];
     $path = '/run/allscan-reimagined/version-drift.json';
     if (!is_readable($path)) return $empty;
     $payload = json_decode((string) @file_get_contents($path), true);
     if (!is_array($payload)) return $empty;
     $epoch = (int) ($payload['checkedEpoch'] ?? 0);
     $stale = $epoch <= 0 || abs(time() - $epoch) > 5400;
-    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null,
+        'settingsReviewAvailable' => $reviewAvailable, 'containerReportUnavailable' => false]
         + $payload + ['ok' => false, 'checks' => []];
 }
 

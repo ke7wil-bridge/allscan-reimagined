@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { asrPath } from './allscanLive'
 
 export type Check = { name?: string; unit?: string; kind?: string; mode?: string; node?: string; ok?: boolean; state?: string; detail?: string; action?: string; warning?: boolean }
-export type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string }
+export type Report = { available: boolean; stale: boolean; ok: boolean; checkedEpoch?: number; checks: Check[]; error?: string; containerReportUnavailable?: boolean; settingsReviewAvailable?: boolean }
 export const endpoints = ['post-reboot-health', 'version-drift'] as const
 export function unverified(check: Check) {
   return ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled',
