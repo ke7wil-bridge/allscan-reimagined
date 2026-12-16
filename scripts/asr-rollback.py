@@ -2904,6 +2904,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if (args.command in {"rollback","queue-rollback","run-job"} and
+                os.path.lexists(Path("/etc/allscan-reimagined/maintenance-writers-enrolled"))):
+            raise RollbackError("Use the coordinated container updater recovery path on enrolled Virtual.")
         if args.command == "refresh-zello-stock-mount":
             refresh_zello_stock_mount(Path(args.stock))
             return 0

@@ -1881,6 +1881,11 @@ def main() -> int:
             return 0 if payload.get("ok", False) else 1
         if os.geteuid() != 0:
             raise LifecycleError("Bridge lifecycle changes require root.")
+        # This native CLI uses native configuration paths. Container setup
+        # calls its reviewed functions within the fixed local setup receipt.
+        # Do not let a native CLI mutate an enrolled Virtual host.
+        if os.path.lexists(Path("/etc/allscan-reimagined/maintenance-writers-enrolled")):
+            raise LifecycleError("Native lifecycle CLI is not available on an enrolled Virtual host.")
         LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
         with LOCK_PATH.open("a+", encoding="utf-8") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
