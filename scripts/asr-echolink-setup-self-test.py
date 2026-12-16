@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("echolink_setup", Path(__file__).with_name("asr-echolink-setup.py"))
 mod = importlib.util.module_from_spec(spec)
@@ -168,6 +169,19 @@ def ok(cond: bool, label: str) -> None:
 with tempfile.TemporaryDirectory() as tmp:
     env = Env(Path(tmp))
     secret_seen: list[str] = []
+
+    # Deterministic second-boundary regression; use separate fixture backups.
+    boundary_root = env.root / "boundary-backups"
+    seconds = 1797389999
+    with mock.patch.object(mod, "BACKUP_ROOT", boundary_root), mock.patch.object(
+            mod.time, "time_ns", side_effect=[seconds * 1_000_000_000 + 999_999_999,
+                                             (seconds + 1) * 1_000_000_000]):
+        first_boundary = mod.backup("first")
+        second_boundary = mod.backup("second")
+        ok(first_boundary < second_boundary, "backup IDs remain ordered across a second boundary")
+        ok(second_boundary == mod.time.strftime("%Y%m%d-%H%M%S", mod.time.localtime(seconds+1)) + "-000000000",
+           "backup ID uses one coherent timestamp")
+        ok(len(mod.list_backups()) == 2, "both boundary backups retained")
 
     # --- module discovery follows astmoddir (ASL3 Debian uses the multiarch dir)
     saved = mod.MODULE_PATH
