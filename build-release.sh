@@ -162,6 +162,8 @@ pnpm lint
 python3 "$ROOT/scripts/asr-ci-shards-self-test.py"
 python3 "$ROOT/scripts/asr-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asr-updater-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-coordinator-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-adapters-self-test.py"
 python3 "$ROOT/scripts/asr-updater-api-self-test.py"
 python3 "$ROOT/scripts/asr-stock-allscan.py" self-test
 python3 "$ROOT/scripts/asr-packaged-allscan-self-test.py"

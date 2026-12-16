@@ -71,7 +71,7 @@ do not give its account write access to the root journal.
    explicit browser confirmation. No public admission until #555 and #233 gates
    are met.
 
-Initial tests are directly runnable with `python3 -I scripts/asr-maintenance-coordinator-self-test.py`. The protected release gate and existing regression files remain unchanged; wiring into the required gate needs the normal owner-approved design-lock process.
+Initial tests are directly runnable with `python3 -I scripts/asr-maintenance-coordinator-self-test.py`. Both new suites are now wired into the required core release group; no existing test was removed or changed. This additive protected gate change requires the normal exact-head owner approval. The first CI runs exposed the orphaned test inventory; local inventory now reports 212 gated, 9 manual-only, zero orphaned.
 
 ## Second increment: integration contracts and verified recovery
 
