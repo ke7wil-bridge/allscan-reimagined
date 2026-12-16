@@ -102,3 +102,11 @@ fixture. Neither fixture qualifies the installed production coordinator.
 The coordinator, its state directories, and its units are not installed on
 Latitude. Noninteractive administrator access was unavailable. Existing
 03:00 encrypted backup and other timers remain active and unchanged.
+
+The root-only qualify-crash-recovery.py fixture uses a private temporary
+journal and two unique transient systemd workers. It kills only its own
+supervisor process after submission, checks the surviving durable admission,
+rejects competing work, and attempts proof-based recovery without replaying
+the worker. A failed worker must remain blocked. No production service,
+backup, radio operation, or reboot is involved. Root execution remains
+pending; this is not authorization to install the candidate service set.
