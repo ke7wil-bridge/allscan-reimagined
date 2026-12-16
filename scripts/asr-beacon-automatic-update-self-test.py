@@ -120,6 +120,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(row["sha256"],digest)
             self.assertNotIn("sha256",a.write_result("recovery_required",root/"result.json",sha256="invalid"))
 
+    def test_discovery_and_guarded_evaluation_share_daytime_cadence(self):
+        units=Path(__file__).resolve().parent/"systemd"
+        for stem in ("allscan-reimagined-beacon-update-check",
+                     "allscan-reimagined-beacon-runtime-update"):
+            timer=(units/(stem+".timer")).read_text()
+            self.assertIn("OnCalendar=*-*-* *:00/5:00",timer)
+            self.assertIn("Persistent=false",timer)
+        service=(units/"allscan-reimagined-beacon-runtime-update.service").read_text()
+        for relationship in ("After=", "Wants="):
+            self.assertTrue(any(line.startswith(relationship) and
+                                "allscan-reimagined-beacon-update-check.service" in line
+                                for line in service.splitlines()))
+
     def test_default_timer_policy(self):
         # Exercise the actual reapply block with a disposable filesystem and
         # fake systemd. Never create host units or call real systemctl.
