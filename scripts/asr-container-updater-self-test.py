@@ -1195,7 +1195,21 @@ def main() -> int:
         assert up.recover()["status"] == "nothing_to_recover"
         early_job = "20261124-120010-aabbccdd"
         up.status(early_job, "building")
-        assert up.recover()["status"] == "not_needed"
+        with mock.patch.object(up, "recover_transaction") as restore:
+            try:
+                up.recover(expected_job="20261124-120099-aabbccdd")
+            except up.UpdateError:
+                assert up.read_status(early_job)["state"] == "building"
+                restore.assert_not_called()
+            else:
+                raise AssertionError("Unrelated coordinator recovery was accepted")
+        assert up.recover(expected_job=early_job)["status"] == "not_needed"
+        try:
+            up.recover(expected_job=early_job)
+        except up.UpdateError:
+            pass
+        else:
+            raise AssertionError("Missing bound recovery was accepted")
         queued_job = "20261124-120011-aabbccdd"
         up.status(queued_job, "queued")
         with mock.patch.object(up, "run", return_value=completed(stdout="ActiveState=activating\nJob=123\n")):
@@ -1221,6 +1235,45 @@ def main() -> int:
         else:
             raise AssertionError("unverified interrupted legacy update accepted")
         up.status(legacy_job, "failed", manualInterventionRequired=False)
+        # The explicit coordinator worker uses the actual backend functions
+        # without introducing a broker capability or replacing legacy tests.
+        core = load("coordinator_core", "asr-maintenance-coordinator.py")
+        adapters = load("coordinator_adapters", "asr-maintenance-adapters.py")
+        coordinator = core.Coordinator(root / "coordinator-integration")
+        coordinator.initialize()
+        coordinated_job = "20261216-031000-abcdef12"
+        with mock.patch.object(up.os, "geteuid", return_value=1000):
+            try:
+                up.coordinated_worker(["run-coordinated-job", coordinated_job])
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Non-root coordinated worker accepted")
+        # Mock euid only for the entry point; keep the journal ownership check
+        # consistent with the actual fixture user's UID.
+        core_fixture = SimpleNamespace(Coordinator=lambda: coordinator, Blocked=core.Blocked)
+        proof = {"ok": True, "node": "641890", "jobId": coordinated_job,
+                 "installedVersion": "1.0.0-beta.8.9.3", "sha256": "a" * 64,
+                 **{key: True for key in ("healthVerified", "storageVerified",
+                     "backupVerified", "echoLinkVerified", "configurationVerified")}}
+        with mock.patch.object(up, "maintenance_module", side_effect=[core_fixture, adapters]), mock.patch.object(
+                up.os, "geteuid", return_value=0), mock.patch.object(core, "_secure"), mock.patch.object(
+                up, "read_status", return_value={"state": "queued", "offer": {"version": proof["installedVersion"], "sha256": proof["sha256"]}}), mock.patch.object(
+                up, "profile", return_value=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1", asterisk_container="allstarlink3")), mock.patch.object(
+                up, "native_updater", return_value=SimpleNamespace(validate_offer=lambda offer: offer)), mock.patch.object(
+                up, "run_job", return_value=0) as worker, mock.patch.object(
+                up, "public_completion_evidence", return_value=proof):
+            assert up.coordinated_worker(["run-coordinated-job", coordinated_job]) == 0
+            worker.assert_called_once_with(coordinated_job)
+        assert coordinator.receipt(adapters.request_id("install", coordinated_job))["state"] == "succeeded"
+        for command in ("run-coordinated-job", "recover-coordinated"):
+            try:
+                broker.read_request(io.BytesIO(json.dumps({"schema":1,"update":command}).encode()))
+            except broker.BrokerError:
+                pass
+            else:
+                raise AssertionError("Coordinated root worker was exposed to broker")
+
         # Root-only recovery command is not a broker capability.
         try:
             broker.read_request(__import__("io").BytesIO(b'{"schema":1,"update":"recover-interrupted"}'))

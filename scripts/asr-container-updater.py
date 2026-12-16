@@ -2090,7 +2090,9 @@ def run_job(job: str) -> int:
                 shutil.rmtree(temporary, ignore_errors=True)
 
 
-def recover() -> dict[str, Any]:
+def recover(*, expected_job: str | None = None) -> dict[str, Any]:
+    if expected_job is not None and (not isinstance(expected_job, str) or JOB_RE.fullmatch(expected_job) is None):
+        raise UpdateError("Invalid bound recovery job")
     with guard(wait_seconds=5):
         stale = []
         for path in STATE.glob("[0-9]*.json") if STATE.exists() else []:
@@ -2098,6 +2100,8 @@ def recover() -> dict[str, Any]:
                 data = read_status(path.stem)
                 if requires_recovery(data):
                     stale.append(data)
+        if expected_job is not None and (len(stale) != 1 or stale[0]["jobId"] != expected_job):
+            raise UpdateError("Outstanding update does not match the coordinator recovery record")
         if not stale:
             if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
                 raise UpdateError("Unresolved public authority hold requires administrator review")
@@ -2340,9 +2344,65 @@ def bootstrap_private_host(checkout: Path) -> dict[str, Any]:
 
 
 
+def maintenance_module(filename: str):
+    # Fixed local, root-owned modules only. Never load from a job payload.
+    path = HERE / filename
+    for item in (path, HERE):
+        info = item.lstat()
+        if (info.st_uid != 0 or info.st_mode & 0o022 or item.is_symlink()
+                or (item == path and not stat.S_ISREG(info.st_mode))
+                or (item == HERE and not stat.S_ISDIR(info.st_mode))):
+            raise UpdateError("Host maintenance coordinator source is not trusted")
+    spec = importlib.util.spec_from_file_location(filename, path)
+    if spec is None or spec.loader is None:
+        raise UpdateError("Host maintenance coordinator is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def coordinated_worker(argv: list[str]):
+    """Explicit, root-only systemd candidate entry point; not a broker route."""
+    if os.geteuid() != 0:
+        raise UpdateError("Host maintenance requires an administrator")
+    core = maintenance_module("asr-maintenance-coordinator.py")
+    adapters = maintenance_module("asr-maintenance-adapters.py")
+    coordinator = core.Coordinator()
+    # main() can run as __main__, so expose the already-loaded backend
+    # functions instead of importing a second copy of the worker.
+    from types import SimpleNamespace
+    current = SimpleNamespace(**{name: globals()[name] for name in (
+        "read_status", "run_job", "public_completion_evidence",
+        "requires_recovery", "recover", "active_jobs")})
+    try:
+        if len(argv) == 2 and argv[0] == "run-coordinated-job":
+            selected = profile()
+            if (selected.web_container != "allscan-reimagined-layered-allscan-1"
+                    or selected.asterisk_container != "allstarlink3"):
+                raise UpdateError("Coordinated worker is restricted to the reviewed Virtual host profile")
+            record = read_status(argv[1])
+            if record.get("privateCandidate") is not None or record.get("offer") is None:
+                raise UpdateError("Coordinated worker requires an exact authorized public offer")
+            native_updater().validate_offer(record["offer"])
+            return adapters.run_public_virtual_update(coordinator, current, argv[1])
+        if argv == ["recover-coordinated"]:
+            result = coordinator.recover_verified({
+                "install": lambda job: adapters.recover_public_virtual_update(current, job)})
+            if active_jobs():
+                raise UpdateError("An updater transaction still needs administrator review")
+            return {"ok": True, "status": result}
+        raise UpdateError("Invalid coordinated maintenance operation")
+    except core.Blocked as exc:
+        raise UpdateError(str(exc)) from exc
+
+
 def main(argv: list[str]) -> int:
     try:
-        if len(argv) == 2 and argv[0] == "bootstrap-private-host":
+        if argv and argv[0] in {"run-coordinated-job", "recover-coordinated"}:
+            result = coordinated_worker(argv)
+            if isinstance(result, int):
+                return result
+        elif len(argv) == 2 and argv[0] == "bootstrap-private-host":
             result = bootstrap_private_host(Path(argv[1]).resolve())
         elif len(argv) == 7 and argv[0] == "queue-private":
             result = queue_private_candidate(Path(argv[1]).resolve(), argv[2], argv[3],

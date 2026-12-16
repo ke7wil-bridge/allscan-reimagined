@@ -125,3 +125,22 @@ service behavior or actual system reboot. The real #555 worker integration,
 systemd supervisor, backup proof/retry plumbing, native paths, ASRPlus UI,
 and actual host qualification are outstanding. No existing timer or service
 has been changed. No production action is authorized by this candidate.
+
+## Virtual integration rehearsal (separate integration branch)
+
+Combined #568 and #555 sources in an isolated worktree, without modifying
+either active development worktree. The real container updater now supports
+an exact bound recovery check inside its existing guard, plus explicit root-
+only coordinated worker/recovery commands. The public worker requires the
+reviewed Virtual profile and a pinned public offer; the old public admission
+gate remains closed. The broker cannot invoke the new root-only commands.
+
+The existing container-updater source regression suite (including added
+wrong-job recovery and entry-point tests) passes. Both coordinator suites pass.
+The integration is a source rehearsal, not an installed service migration.
+The systemd worker/recovery units, packaging and host lock-enrollment plan
+must be qualified together before switching the actual entry points. In
+particular, an uncoordinated legacy job or a completed rollback lacking
+independent proof is held for review, not silently cleared. Backup supervisor,
+reboot recovery, all manual writers and ASRPlus consumer integration remain
+open. No existing schedules or production files were changed.
