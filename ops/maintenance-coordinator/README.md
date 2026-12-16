@@ -129,3 +129,11 @@ files. It refuses to overwrite an existing destination. No real unit is
 installed or enabled and no existing schedule is modified. The successful
 root crash fixture on 2026-12-16 verified durable proof and terminal cleanup;
 the staged installation rehearsal is separate and remains pending.
+
+Monitoring copy and verification candidates use separate fixed templates and
+daily Arizona identities with verified artifact digests. Their timers retain
+the existing schedule and random delays; do not install or enable them yet.
+The previous root-owned staging tree passed but predates this increment.
+The companion control-center worker changes, existing health-notification
+semantics, direct/manual bypass removal and timer migration must be qualified
+together.

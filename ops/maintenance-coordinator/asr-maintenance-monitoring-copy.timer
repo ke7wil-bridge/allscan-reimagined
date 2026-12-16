@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily off-machine monitoring backup
+[Timer]
+OnCalendar=*-*-* 04:05:00 America/Phoenix
+Persistent=true
+RandomizedDelaySec=5m
+[Install]
+WantedBy=timers.target

@@ -15,6 +15,8 @@ import re
 import subprocess
 import time
 import tempfile
+import uuid
+from zoneinfo import ZoneInfo
 
 REFERENCE = re.compile(r"[a-f0-9]{32}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
@@ -28,10 +30,33 @@ PROOF_DIRECTORY = Path("/var/lib/asr-maintenance-backup-proofs")
 
 
 
+MONITORING_PREFIXES = ("monitor-copy-", "monitor-verify-")
+MONITORING_NAMESPACE = uuid.UUID("70dfbdc1-05d9-48d6-b0f9-812a4bb16a78")
+
+
+def monitoring_reference(kind, now):
+    if kind not in MONITORING_PREFIXES:
+        raise ValueError("Unknown monitoring operation")
+    day = now.astimezone(ZoneInfo("America/Phoenix")).date().isoformat()
+    return kind + uuid.uuid5(MONITORING_NAMESPACE, kind + day).hex
+
+
 def unit_name(reference):
-    if not isinstance(reference, str) or not REFERENCE.fullmatch(reference):
+    if not isinstance(reference, str):
         raise ValueError("Invalid backup reference")
-    return UNIT_PREFIX + reference + ".service"
+    if REFERENCE.fullmatch(reference):
+        return UNIT_PREFIX + reference + ".service"
+    for prefix in MONITORING_PREFIXES:
+        if reference.startswith(prefix) and REFERENCE.fullmatch(reference[len(prefix):]):
+            return "asr-maintenance-monitoring-" + prefix.removeprefix("monitor-").rstrip("-") + "@" + reference + ".service"
+    raise ValueError("Invalid backup reference")
+
+
+def template_for(reference):
+    unit = unit_name(reference)
+    if REFERENCE.fullmatch(reference):
+        return TEMPLATE
+    return "/etc/systemd/system/" + unit.split("@", 1)[0] + "@.service"
 
 
 def read_receipt(rows, reference, invocation, unit, uid, boot, now):
@@ -99,7 +124,7 @@ def completed(reference, *, now=None):
     if (state["ActiveState"] != "active" or state["SubState"] != "exited"
             or state["Result"] != "success" or state["ExecMainCode"] != "1"
             or state["ExecMainStatus"] != "0" or state["User"] != "josh"
-            or state["FragmentPath"] != TEMPLATE or state["DropInPaths"]
+            or state["FragmentPath"] != template_for(reference) or state["DropInPaths"]
             or not REFERENCE.fullmatch(invocation) or not worker_idle(unit, state)):
         return None
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
@@ -210,7 +235,7 @@ def cleanup_verified(coordinator, adapters, reference):
     state = properties(unit)
     if (state["ActiveState"] != "active" or state["SubState"] != "exited"
             or state["InvocationID"] != record["proof"]["invocation"]
-            or state["FragmentPath"] != TEMPLATE or state["DropInPaths"]
+            or state["FragmentPath"] != template_for(reference) or state["DropInPaths"]
             or state["User"] != "josh" or state["Result"] != "success"
             or not worker_idle(unit, state)):
         return False
@@ -233,7 +258,7 @@ def supervise(coordinator, adapters, reference):
         initial = properties(unit)
         if (initial["ActiveState"] != "inactive" or initial["SubState"] != "dead"
                 or initial["InvocationID"] not in ("","0"*32)
-                or initial["User"] != "josh" or initial["FragmentPath"] != TEMPLATE
+                or initial["User"] != "josh" or initial["FragmentPath"] != template_for(reference)
                 or initial["DropInPaths"] or not worker_idle(unit, initial)):
             operation.cancel_before_start()
             raise RuntimeError("Backup worker is not a new idle invocation")
@@ -273,7 +298,7 @@ def recover(reference):
                   or (state["ActiveState"] == "active" and state["SubState"] == "exited"
                       and state["Result"] == "success"
                       and state["InvocationID"] == record["proof"]["invocation"]
-                      and state["FragmentPath"] == TEMPLATE and not state["DropInPaths"]
+                      and state["FragmentPath"] == template_for(reference) and not state["DropInPaths"]
                       and state["User"] == "josh")):
             return None
         return "succeeded"
@@ -295,7 +320,7 @@ def trusted_module(filename):
 
 
 def main():
-    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"],["--recover"]):
+    if not is_root() or sys.argv[1:] not in ([],["--scheduled"],["--retry"],["--recover"],["--monitoring-copy"],["--monitoring-verify"]):
         return 1
     try:
         from types import SimpleNamespace
@@ -318,7 +343,17 @@ def main():
                     pass
             print(json.dumps(result, separators=(",", ":")))
             return 0
-        if sys.argv[1:]:
+        if sys.argv[1:] in (["--monitoring-copy"], ["--monitoring-verify"]):
+            kind = "monitor-copy-" if sys.argv[1] == "--monitoring-copy" else "monitor-verify-"
+            reference = monitoring_reference(kind, dt.datetime.now(dt.timezone.utc))
+            receipt = coordinator.receipt(adapters.request_id("backup", reference))
+            if receipt is not None:
+                if receipt != {"kind":"backup","state":"succeeded","reference":reference}:
+                    raise RuntimeError("Monitoring backup requires review")
+                result = {"ok": True, "status": "verified"}
+            else:
+                result = supervise(coordinator, adapters, reference)
+        elif sys.argv[1:]:
             schedule=trusted_module("asr-maintenance-backup-schedule.py")
             policy=schedule["Schedule"]("/var/lib/asr-maintenance-schedule")
             mode="scheduled" if sys.argv[1]=="--scheduled" else "retry"

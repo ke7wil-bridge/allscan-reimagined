@@ -161,6 +161,25 @@ class AdapterTests(unittest.TestCase):
             start.assert_not_called()
             persist.assert_called_once_with(ref,result)
 
+    def test_monitoring_daily_identity_and_fixed_template(self):
+        now=dt.datetime(2026,12,16,12,tzinfo=dt.timezone.utc)
+        copy=b.monitoring_reference("monitor-copy-",now)
+        verify=b.monitoring_reference("monitor-verify-",now)
+        self.assertNotEqual(copy,verify)
+        self.assertEqual(copy,b.monitoring_reference("monitor-copy-",now+dt.timedelta(hours=1)))
+        self.assertNotEqual(copy,b.monitoring_reference("monitor-copy-",now+dt.timedelta(days=1)))
+        self.assertEqual(b.unit_name(copy),"asr-maintenance-monitoring-copy@"+copy+".service")
+        self.assertEqual(b.template_for(verify),"/etc/systemd/system/asr-maintenance-monitoring-verify@.service")
+        with self.assertRaises(ValueError):
+            b.unit_name("monitor-copy-../../unsafe")
+        initial={"ActiveState":"inactive","SubState":"dead","InvocationID":"0"*32,
+                 "User":"josh","FragmentPath":b.TEMPLATE,"DropInPaths":""}
+        with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
+                b,"properties",return_value=initial),mock.patch.object(b,"run") as start:
+            with self.assertRaises(RuntimeError):
+                b.supervise(self.c,a,copy)
+            start.assert_not_called()
+
     def test_backup_cross_boot_requires_root_proof_and_no_new_worker(self):
         ref,inv,boot,unit,result,row=self.backup_evidence()
         record={"schema":1,"boot":boot,"proof":result}

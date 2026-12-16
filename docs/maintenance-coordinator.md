@@ -283,3 +283,24 @@ verifies copied digests and runs the regression and real crash fixture from
 the staged paths. It does not install or enable production units, create the
 canonical coordinator journal, or switch any maintenance route. Actual
 activation remains blocked until path enrollment and migration are complete.
+
+### Monitoring backup integration candidate
+
+Owner-run root-owned staging qualification passed on 2026-12-16 (40 source
+tests and the complete real system-manager crash fixture). The private
+/opt/asr-maintenance-568-qualification tree is inert; do not treat its older
+snapshot as the current integration release.
+
+The existing monitoring archive copy and monitoring restore verification
+now have distinct deterministic daily identities, fixed system-manager
+templates, and invocation-bound verified digest receipts. The remote
+archive's verified SHA-256 and the unchanged verified manifest's SHA-256
+respectively identify the evidence, not a restic snapshot. The original
+worker scripts retain their normal behavior when called without the
+coordinator environment. The candidate timers preserve the existing
+04:05/04:25 schedule, random delays, and persistence. No timers are
+activated. The companion worker scripts must be deployed together with
+their receipt helper, and the user services must be retired without an
+overlapping run. Deferred/missed monitoring notices and direct/manual
+entry-point enrollment remain open before activation. Existing user
+timers are still enabled; no claim of exclusive production admission.

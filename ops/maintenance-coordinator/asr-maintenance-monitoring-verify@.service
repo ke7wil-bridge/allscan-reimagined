@@ -1,0 +1,20 @@
+[Unit]
+Description=ASR coordinated monitoring verify candidate %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=josh
+Group=josh
+Slice=system.slice
+Environment=HOME=/home/josh
+Environment=ASR_MAINTENANCE_REFERENCE=%i
+ExecStart=/usr/bin/python3 /home/josh/repos/ke7wil-dev-control-center/scripts/verify-monitor-backup.py
+TimeoutStartSec=120
+Nice=15
+MemoryMax=256M
+UMask=0077
+KillMode=control-group
+RemainAfterExit=yes
+StandardOutput=journal
+StandardError=journal
