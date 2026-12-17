@@ -330,6 +330,15 @@ def write_private(path, row):
         finally:
             temporary.unlink(missing_ok=True)
 
+def normalize(binary):
+    """Vendor update leaves 0700; ASR's unprivileged checker must read it."""
+    info = binary.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    if stat.S_IMODE(info.st_mode) != 0o755:
+        os.chmod(binary, 0o755)
+    return True
+
 def vendor_apply(binary, state, arch, checksum, guard, runtime, fetch=download,
                  update=run_vendor_update, now=time.time):
     return locked_operation(state, lambda: _vendor_apply(
@@ -352,7 +361,8 @@ def _vendor_apply(binary, state, arch, checksum, guard, runtime, fetch, update, 
     bs = binary.stat()
     if (st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700
         or bs.st_uid != os.geteuid() or not stat.S_ISREG(bs.st_mode)
-        or stat.S_IMODE(bs.st_mode) != 0o755):
+        or stat.S_IMODE(bs.st_mode) not in (0o755, 0o700)):
+        # 0700 is what the vendor's own update leaves; it is normalized below.
         return "unsafe_path"
     pending, backup = state / "pending.json", state / "beacon-link.prev"
     if pending.exists() or pending.is_symlink():
@@ -370,7 +380,7 @@ def _vendor_apply(binary, state, arch, checksum, guard, runtime, fetch, update, 
             fetch(stage, arch)
             if digest(stage) != checksum:
                 return "checksum_failed"
-            stage.chmod(0o700)
+            stage.chmod(0o755)
             old = runtime.snapshot()
             if old["tx"] is not False or not VERSION.fullmatch(old["version"]):
                 return "health_or_version_blocked"
@@ -412,7 +422,7 @@ def _vendor_apply(binary, state, arch, checksum, guard, runtime, fetch, update, 
                     pending.unlink()
                     syncdir(state)
                     return "no_candidate"
-            elif ran and final == checksum and runtime.verify_upgrade(old):
+            elif ran and final == checksum and normalize(binary) and runtime.verify_upgrade(old):
                 pending.unlink()
                 (state / "vendor-retry.json").unlink(missing_ok=True)
                 syncdir(state)

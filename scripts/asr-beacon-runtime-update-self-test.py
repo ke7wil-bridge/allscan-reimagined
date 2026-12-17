@@ -115,10 +115,11 @@ class Tests(unittest.TestCase):
                 r=R()
                 def update(stage):
                     self.assertEqual(stage.read_bytes(), b"new")
-                    self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(stage.stat().st_mode & 0o777, 0o755)
                     marker=json.loads((state/"pending.json").read_text())
                     markers.append(marker)
                     binary.write_bytes(vendor_writes)
+                    binary.chmod(0o700)  # what the real vendor update leaves
                 result=u.vendor_apply(binary,state,"amd64",sha,lambda:True,r,
                                       lambda p,a:p.write_bytes(b"new"),update,lambda:1000.0)
                 self.assertEqual(result,outcome)
@@ -129,11 +130,19 @@ class Tests(unittest.TestCase):
                 else:
                     self.assertFalse((state/"pending.json").exists())
                     self.assertEqual(binary.read_bytes(), b"new" if outcome=="updated" else b"old")
+                    if outcome!="no_candidate":
+                        self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
                 self.assertEqual((state/"vendor-retry.json").exists(), outcome=="rolled_back")
                 if outcome=="rolled_back":
                     self.assertTrue(u.retry_deferred(state,sha,1000.0+3600))
                     self.assertFalse(u.retry_deferred(state,sha,1000.0+u.RETRY_SECONDS+1))
                     self.assertFalse(u.retry_deferred(state,"b"*64,1000.0))
+
+    def test_vendor_left_0700_is_current_not_unsafe(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"new"); binary.chmod(0o700); state.mkdir(mode=0o700)
+            self.assertEqual(u.vendor_apply(binary,state,"amd64",u.digest(binary),lambda:False,Fake()),"current")
 
     def test_vendor_gates_before_running(self):
         for outcome, permit, payload, tx in (
