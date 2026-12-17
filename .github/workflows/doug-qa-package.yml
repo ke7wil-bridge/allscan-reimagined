@@ -7,10 +7,12 @@ on:
       - codex/doug-bug-fixes
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-test:
+    permissions:
+      contents: write
     if: github.ref == 'refs/heads/codex/doug-bug-fixes'
     runs-on: ubuntu-latest
     timeout-minutes: 30
