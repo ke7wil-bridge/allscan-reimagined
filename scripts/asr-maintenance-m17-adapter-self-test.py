@@ -102,7 +102,7 @@ class Tests(unittest.TestCase):
                 "updatedEpoch":time.time(),"connectorStartedNs":time.time_ns()-1_000_000_000},
                 "verified":lambda *args:False}
         with patch.object(control,"audit"):
-            result=control.bound_m17_control(self.c,adapter,proof,bridge,"connect",target,"fixture",BOOT)
+            result=control.bound_m17_control(self.c,adapter,proof,bridge,"connect",target,"fixture",BOOT,observe_seconds=0)
             self.assertTrue(result["queued"])
             self.assertEqual(result["maintenanceStatus"],"awaiting_verification")
             queued=json.loads(bridge["commandPath"].read_text())
@@ -112,8 +112,31 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.c.status()["state"],"recovery_required")
             before=bridge["commandPath"].read_bytes()
             with self.assertRaises(core.Blocked):
-                control.bound_m17_control(self.c,adapter,proof,bridge,"disconnect",None,"fixture",BOOT)
+                control.bound_m17_control(self.c,adapter,proof,bridge,"disconnect",None,"fixture",BOOT,observe_seconds=0)
             self.assertEqual(bridge["commandPath"].read_bytes(),before)
+
+    def test_bounded_wait_verifies_connector_confirmation_in_request(self):
+        control=load("asr-m17-bridge-control")
+        adapter=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-m17-adapter.py")))
+        root=Path(self.c.directory).parent
+        bridge={"id":"m17_test","permission":"approved",
+                "commandPath":root/"command.json","selectionPath":root/"selection.json"}
+        sleeps=[]
+        def connector_consumes(_seconds):
+            # The connector consumes the command during the second wait.
+            sleeps.append(1)
+            if len(sleeps) == 2:
+                bridge["commandPath"].unlink()
+        proof={"read_state":lambda _:{"bridgeId":"m17_test","audioReady":True,
+                "updatedEpoch":time.time(),"connectorStartedNs":time.time_ns()-1_000_000_000},
+                "verified":lambda *args:True}
+        with patch.object(control,"audit"), patch.object(control.time,"sleep",side_effect=connector_consumes):
+            result=control.bound_m17_control(self.c,adapter,proof,bridge,"disconnect",None,"fixture",BOOT,
+                                             observe_seconds=5)
+        self.assertFalse(result["queued"])
+        self.assertEqual(result["maintenanceStatus"],"verified")
+        self.assertEqual(self.c.status()["state"],"ready")
+        self.assertEqual(len(sleeps),2)
 
     def test_actual_recovery_dispatcher_checks_selection_and_full_endpoint(self):
         control=load("asr-m17-bridge-control")
@@ -130,7 +153,7 @@ class Tests(unittest.TestCase):
         proof["read_state"]=lambda _:state
         with patch.object(control,"audit"), patch.object(control,"saved_destination",
                 side_effect=lambda b:json.loads(b["selectionPath"].read_text())["target"]):
-            result=control.bound_m17_control(self.c,adapter,proof,bridge,"connect",full,"fixture",BOOT)
+            result=control.bound_m17_control(self.c,adapter,proof,bridge,"connect",full,"fixture",BOOT,observe_seconds=0)
             bridge["commandPath"].unlink()
             state.update(linkState="linked",digitalLinked=True,allstarLinked=True,
                          requestedTarget=full,confirmedTarget=dict(full,port=17001),

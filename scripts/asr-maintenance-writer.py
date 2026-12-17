@@ -64,8 +64,10 @@ def classify(request):
     if program == "m17":
         if args == ["catalog"] or args[-1] == "status":
             return "read"
-        # Queued M17 connector work is not proven by broker exit.
-        return "unsupported"
+        # The fixed M17 helper binds the exact command durably and keeps the
+        # operation unresolved until a connector proof; a queued broker
+        # response is never treated as completion.
+        return "m17-local"
     if program == "net-mode":
         return "net-mode-local"
     return "unsupported"
@@ -199,13 +201,18 @@ def run(request, profile, execute, *, coordinator=None):
     route = classify(request)
     if route == "read":
         return execute()
-    if route in {"net-mode-local","setup-local","standard-link-local","digital-bridge-local"}:
+    if route in {"net-mode-local","setup-local","standard-link-local","digital-bridge-local","m17-local"}:
         # The fixed root helper owns admission and returns its original result.
         return execute()
     if route == "updater":
         if request.get("update") in {"check","status","diagnostic","preflight"}:
             return execute()
-        raise RuntimeError("Managed updater worker migration must be qualified before activation")
+        if request.get("update") in {"queue","recover"}:
+            # The updater requires an exact offer and a ready coordinator
+            # before queueing; its fixed worker and recovery unit own durable
+            # admission. The broker must not admit them a second time.
+            return execute()
+        raise RuntimeError("This updater route is not enrolled")
     if route != "writer":
         raise RuntimeError("This asynchronous maintenance route is not yet enrolled")
     coordinator = trusted_core() if coordinator is None else coordinator

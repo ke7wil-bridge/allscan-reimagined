@@ -233,9 +233,15 @@ cutover, actual backup, reboot, or audio qualification.
   broker calls share exclusion. Read-only input validation runs before
   admission, so a rejected request does not leave recovery pending.
   Installed qualification of these paths is still required.
-- Updater queue/recovery and asynchronous M17 browser mutations are still
-  intentionally rejected under enrollment. Qualify complete call paths
-  before allowing these routes; never use a queued response as completion.
+- Done in source (2026-12-17): the broker passes updater queue/recover and
+  M17 browser mutations through to their fixed helpers, which own durable
+  admission (updater: exact offer plus ready coordinator, then the fixed
+  worker and recovery unit; M17: exact command binding before queueing).
+  M17 now waits up to 20 seconds within the request for the connector's
+  own terminal proof, and reconciles an earlier confirmed change before a
+  new one without resubmitting it. A queued response is still never
+  completion; an unconfirmed change keeps maintenance held for review.
+  Installed qualification of these paths is still required.
 - Verify companion control-center entry guards and migration of all existing
   timers, backup notification delivery, and manual recovery routes together.
 - Integrate the independently reviewed Beacon #511 schedule and #555

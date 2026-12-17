@@ -118,10 +118,19 @@ class Tests(unittest.TestCase):
             writer.run_standard_link(self.c,"disconnect","dmr_test",lambda:result)
         self.assertEqual(self.c.status()["state"],"recovery_required")
 
-    def test_async_not_admitted(self):
+    def test_async_routes_owned_by_helpers_not_broker(self):
+        # M17 and updater queue/recover own durable admission in their fixed
+        # helpers; the broker passes them through without a second admission.
         for req in (QUEUED,{"kind":"update","update":"queue"},{"kind":"update","update":"recover"}):
+            def execute():
+                self.assertEqual(self.c.status()["state"],"ready")
+                return {"exitCode":0,"stdout":'{"ok":true,"queued":true}'}
+            self.assertEqual(self.run_writer(req,execute)["exitCode"],0)
+        self.assertEqual(self.c.status()["state"],"ready")
+        for req in ({"kind":"update","update":"bootstrap"},{"kind":"other"},
+                    {"kind":"control","program":"unknown","args":[]}):
             with self.assertRaises(RuntimeError):
-                self.run_writer(req,lambda:self.fail("async operation executed"))
+                self.run_writer(req,lambda:self.fail("unenrolled route executed"))
         self.assertEqual(self.c.status()["state"],"ready")
 
     def test_unverified_exit_retains_admission(self):

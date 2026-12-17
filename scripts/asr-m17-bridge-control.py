@@ -914,7 +914,11 @@ def maintenance_enrolled():
     return True
 
 
-def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user, boot):
+M17_OBSERVE_SECONDS = 20.0
+
+
+def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user, boot,
+                      observe_seconds=M17_OBSERVE_SECONDS):
     """Fixed queue writer: no caller-chosen command identity or replay."""
     validate_permission(bridge.get("permission"))
     if action == "connect":
@@ -955,7 +959,16 @@ def bound_m17_control(coordinator, adapter, proof, bridge, action, target, user,
         def exact(state,b,c,n,a,t):
             return (proof["verified"](state,b,c,n,a,t) and
                     (target is None or state.get("requestedTarget")==target==state.get("confirmedTarget")))
-        return adapter["completion"](ref,boot,proof["read_state"],absent,selected,exact)
+        # Bounded wait for the connector's own terminal proof within this
+        # request, so the normal case does not leave host maintenance
+        # unresolved. Not a background monitor; a timeout stays unresolved.
+        deadline = time.monotonic() + observe_seconds
+        while True:
+            if adapter["completion"](ref,boot,proof["read_state"],absent,selected,exact) is True:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.5)
     result=adapter["submit"](coordinator,bridge["id"],action,target,boot,prepare,send,observe)
     if result["status"]=="not_started":
         raise ControlError("M17 connector not ready or previous command pending.")
@@ -1026,7 +1039,14 @@ def coordinated_m17_control(bridge, action, target, user):
     adapter=maintenance_module("asr-maintenance-m17-adapter.py")
     proof=maintenance_module("asr-maintenance-m17-proof.py")
     boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-","")
-    return bound_m17_control(core["Coordinator"](),adapter,proof,bridge,action,target,user,boot)
+    coordinator=core["Coordinator"]()
+    # Reconcile an earlier M17 change that has since been confirmed; never
+    # resubmit it. An unconfirmed one keeps this request refused.
+    try:
+        recover_m17_maintenance(coordinator,adapter,proof,boot)
+    except core["Blocked"] as exc:
+        raise ControlError("The previous M17 change is still awaiting connector confirmation.") from exc
+    return bound_m17_control(coordinator,adapter,proof,bridge,action,target,user,boot)
 
 
 def read_public_status(bridge: dict[str, Any], now: float | None = None) -> dict[str, Any]:
