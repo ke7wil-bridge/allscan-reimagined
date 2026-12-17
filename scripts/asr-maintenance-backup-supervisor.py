@@ -433,6 +433,17 @@ def main():
         else:
             reference=os.environ.get("INVOCATION_ID","")
             result=supervise(coordinator,adapters,reference)
+        if result.get("status") == "verified":
+            # A verified run supersedes earlier failed workers of its kind, as
+            # the replaced single user unit did; their journal is retained.
+            kinds = {"--monitoring-copy": "monitoring-copy", "--monitoring-verify": "monitoring-verify"}
+            names = ([kinds[sys.argv[1]]] if sys.argv[1:] and sys.argv[1] in kinds
+                     else ["encrypted-backup", "manual-source"])
+            try:
+                run("/usr/bin/systemctl", "reset-failed",
+                    *("asr-maintenance-" + name + "@*.service" for name in names))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
         print(json.dumps(result,separators=(",",":")))
         return 0 if result.get("status") in {"verified","already_checked","not_scheduled","outside_window"} else 1
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):

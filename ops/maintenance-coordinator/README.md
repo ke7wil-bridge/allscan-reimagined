@@ -269,3 +269,11 @@ Enrollment markers live in the root-only directory /etc/asr-maintenance
 (0755). The previous /etc/allscan-reimagined location is group-writable by
 the web server, so the path safety check would have rejected every marker
 and refused every enrolled operation, including backups.
+
+## Backup timer cutover
+
+`sudo bash ops/maintenance-coordinator/cutover-backups.sh` installs the backup
+units, enrolls only the backup routes, verifies one monitoring restore check and
+one real encrypted backup, then replaces the three user timers. It rolls back on
+failure; `... cutover-backups.sh rollback` returns to the user timers later.
+Writer enrollment, APT, beacon and reboot routes are not changed.
