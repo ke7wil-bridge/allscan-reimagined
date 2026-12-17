@@ -161,6 +161,10 @@ function asr_auth_payload(): array {
         'canModify' => $loggedIn && modifyOk(),
         'canWrite' => $loggedIn && writeOk(),
         'isAdmin' => $loggedIn && adminUser(),
+        // Optional passkeys (issue #434): the dashboard offers passkey sign-in
+        // only when enabled; password login is always available.
+        'passkeysEnabled' => function_exists('asrPasskeyConfig') && asrPasskeyConfig() !== null,
+        'authMethod' => $loggedIn ? (asrPasskeyCookieToken() !== null ? 'passkey' : 'password') : '',
     ];
 }
 
@@ -4521,6 +4525,11 @@ if ($action === 'sticky-header') {
     asr_json($payload,$status);
 }
 if ($action === 'auth-status') { header('Cache-Control: no-store'); asr_json(asr_auth_payload()); }
+if (function_exists('asrPasskeyHandle') && in_array($action, ['passkey-status', 'passkey-login-options', 'passkey-login', 'passkey-register-options', 'passkey-register', 'passkey-revoke'], true)) {
+    header('Cache-Control: no-store');
+    [$passkeyPayload, $passkeyStatus] = asrPasskeyHandle($action, $userModel, $user);
+    asr_json($passkeyPayload, $passkeyStatus);
+}
 if ($action === 'custom-commands') {
     asr_require_read();
     asr_json(asr_custom_commands_payload());

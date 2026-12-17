@@ -11,6 +11,8 @@ import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
 import EchoLinkSetupDialog from './components/EchoLinkSetupDialog'
+import { PasskeyManagerDialog, PasskeySignIn } from './components/PasskeyDialogs'
+import { clearPasskeyTab, passkeyTabActive, passkeysSupported } from './lib/passkeys'
 import AllStarBubbleDialog from './components/AllStarBubbleDialog'
 import { nextSort, hslToFavoriteHex, pickFavoriteHex, type SortDirection } from './lib/dashboardInteraction'
 import { canPopulateNodeControl } from './lib/nodeNumbers'
@@ -755,6 +757,8 @@ function App({ config }: { config: RuntimeConfig }) {
   const [busy, setBusy] = useState(false)
   const [authStatus, setAuthStatus] = useState<AuthStatus>(loggedOutAuth)
   const [authChecked, setAuthChecked] = useState(false)
+  const [passkeySignInOpen, setPasskeySignInOpen] = useState(false)
+  const [passkeyManagerOpen, setPasskeyManagerOpen] = useState(false)
   const [tgifUserStatus, setTgifUserStatus] = useState<TgifUserStatus | null>(null)
   const [banAdminOpen, setBanAdminOpen] = useState(false)
   const [globalBanEnforcement, setGlobalBanEnforcement] = useState<Pick<GlobalBanList, 'verified' | 'skippedBridges' | 'asl' | 'zelloAliases'> | null>(null)
@@ -1539,6 +1543,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const logoutAllScan = async () => {
     setMenuOpen(false)
     setOpenSubmenu(null)
+    clearPasskeyTab()
     try {
       await fetch(asrPath('user/?logout=1'), { credentials: 'same-origin' })
     } finally {
@@ -1568,13 +1573,16 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.permission === next.permission && current.publicPermission === next.publicPermission
             && current.canRead === next.canRead && current.canModify === next.canModify
             && current.canWrite === next.canWrite && current.isAdmin === next.isAdmin
+            && current.passkeysEnabled === next.passkeysEnabled && current.authMethod === next.authMethod
               ? current : next
           ))
           if (!next.isAdmin) { setReleaseResult(null); setLiveUpdateResult(null); setSystemHealthOpen(false) }
           setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
-          if (!next.canRead) window.location.assign(asrPath('user/'))
+          // With passkeys enabled the dashboard shows its own sign-in choice;
+          // otherwise the existing password login page is used unchanged.
+          if (!next.canRead && !(next.passkeysEnabled && passkeysSupported())) window.location.assign(asrPath('user/'))
         }
       } catch {
         if (!cancelled) {
@@ -3685,6 +3693,34 @@ function App({ config }: { config: RuntimeConfig }) {
     </section>
   ) : null
 
+  // Optional passkey sign-in (issue #434). Shown only when the node enables
+  // passkeys; the username/password page stays one click away at all times.
+  if (authChecked && authStatus.passkeysEnabled && passkeysSupported()
+    && (passkeySignInOpen || !authStatus.canRead)) {
+    return (
+      <PasskeySignIn
+        mode="signin"
+        passwordHref={asrPath('user/')}
+        onSignedIn={() => window.location.reload()}
+        onSignOut={() => void logoutAllScan()}
+        onCancel={authStatus.canRead ? () => setPasskeySignInOpen(false) : undefined}
+      />
+    )
+  }
+  // A passkey session is tied to the tab that signed in. A genuinely new tab
+  // asks for the passkey again; reloads and restored tabs keep their session.
+  if (authChecked && authStatus.authMethod === 'passkey' && !passkeyTabActive()) {
+    return (
+      <PasskeySignIn
+        mode="confirm"
+        username={authStatus.username}
+        passwordHref={asrPath('user/?logout=1')}
+        onSignedIn={() => window.location.reload()}
+        onSignOut={() => void logoutAllScan()}
+      />
+    )
+  }
+
   // Do not render protected dashboard content while authentication is unknown
   // or a login redirect is pending (issue #111).
   if (!authChecked || !authStatus.canRead) {
@@ -3914,8 +3950,14 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
                   <a role="menuitem" href={`http://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
+                  {authStatus.loggedIn && authStatus.passkeysEnabled ? (
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setPasskeyManagerOpen(true) }}>Passkeys</button>
+                  ) : null}
                   {!authStatus.loggedIn ? (
                     <a role="menuitem" href={asrPath('user/')} onClick={() => setMenuOpen(false)}>Login</a>
+                  ) : null}
+                  {!authStatus.loggedIn && authStatus.passkeysEnabled && passkeysSupported() ? (
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setPasskeySignInOpen(true) }}>Sign in with passkey</button>
                   ) : null}
                 </div>
 
@@ -4806,6 +4848,7 @@ function App({ config }: { config: RuntimeConfig }) {
       {supportFeedbackOpen ? <SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /> : null}
       {donateAsrOpen ? <SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /> : null}
       {echoLinkSetupOpen && authStatus.isAdmin ? <EchoLinkSetupDialog onClose={() => setEchoLinkSetupOpen(false)} /> : null}
+      {passkeyManagerOpen && authStatus.loggedIn ? <PasskeyManagerDialog username={authStatus.username} onClose={() => setPasskeyManagerOpen(false)} /> : null}
     </div>
   )
 }
