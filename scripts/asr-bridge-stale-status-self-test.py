@@ -1227,6 +1227,59 @@ def test_wiring_contracts() -> None:
         assert '.startswith(("dmr", "ysf", "p25", "nxdn", "m17"))' in condition
 
 
+def test_container_service_batch() -> None:
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    units = ["asr-mqtt-qa_p25.service", "p25gateway-qa_p25.service",
+             "mmdvm-bridge-qa_p25.service"]
+    config = {"bridgeHealthServices": {"qa_p25": units}}
+    def row(unit, state="active", restarts="0", epoch="900000000"):
+        return (f"Id={unit}\nActiveState={state}\nNRestarts={restarts}\n"
+                f"ActiveEnterTimestampMonotonic={epoch}")
+    healthy = "\n\n".join(row(u) for u in reversed(units))
+    with tempfile.TemporaryDirectory() as raw:
+        client = Path(raw) / "service-status"
+        client.touch()
+        with patch.object(status, "CONTAINER_SERVICE_STATUS", client), \
+             patch.object(status.os, "geteuid", return_value=33):
+            with patch.object(status.subprocess, "run", return_value=SimpleNamespace(stdout=healthy, returncode=0)) as runner:
+                assert status.bridge_service_health(config, "qa_p25") == (units, [])
+                runner.assert_called_once()
+                assert runner.call_args.args[0] == [str(client), "show-batch", *units]
+            unhealthy = "\n\n".join([row(units[0]), row(units[1], "inactive"), row(units[2], restarts="2")])
+            with patch.object(status.subprocess, "run", return_value=SimpleNamespace(stdout=unhealthy, returncode=0)):
+                _, issues = status.bridge_service_health(config, "qa_p25")
+                assert len(issues) == 2 and units[1] in issues[0] and "restarted unexpectedly" in issues[1]
+            skewed = "\n\n".join([row(units[0]), row(units[1], epoch="940000000"), row(units[2])])
+            with patch.object(status.time, "monotonic", return_value=1000), \
+                 patch.object(status.subprocess, "run", return_value=SimpleNamespace(stdout=skewed, returncode=0)):
+                _, issues = status.bridge_service_health(config, "qa_p25")
+                assert len(issues) == 1 and "restarted without its companion" in issues[0]
+            for bad in ("", row(units[0]), healthy+"\n\n"+row(units[0]),
+                        healthy.replace(units[0], "docker.service"),
+                        healthy.replace("NRestarts=0", "NRestarts=bad"),
+                        healthy.replace("NRestarts=0", "NRestarts=0\nNRestarts=0"),
+                        healthy.replace("ActiveEnterTimestampMonotonic=900000000", "")):
+                with patch.object(status.subprocess, "run", return_value=SimpleNamespace(stdout=bad, returncode=0)):
+                    _, issues = status.bridge_service_health(config, "qa_p25")
+                    assert len(issues) == 3 and all("could not be checked" in x for x in issues)
+            with patch.object(status.subprocess, "run", return_value=SimpleNamespace(stdout=healthy, stderr="failure", returncode=1)):
+                assert len(status.bridge_service_health(config, "qa_p25")[1]) == 3
+            with patch.object(status.subprocess, "run", side_effect=__import__("subprocess").TimeoutExpired("batch", 3)):
+                assert len(status.bridge_service_health(config, "qa_p25")[1]) == 3
+            # Old broker rejects the new form; legacy reads remain freshly
+            # authorized per unit. Other errors do not cause a polling burst.
+            def legacy(args, **kwargs):
+                if args[1] == "show-batch":
+                    return SimpleNamespace(stdout="", returncode=1,
+                        stderr='{"ok":false,"error":"broker control arguments are not allowed"}')
+                assert args[1] == "show" and args[2] in units
+                return SimpleNamespace(stdout=row(args[2]), returncode=0)
+            with patch.object(status.subprocess, "run", side_effect=legacy) as runner:
+                assert status.bridge_service_health(config, "qa_p25") == (units, [])
+                assert runner.call_count == 4
+
+
 def main() -> None:
     test_shared_state_machine()
     test_relay_tx_off_evidence()
@@ -1238,6 +1291,7 @@ def main() -> None:
     test_standard_payload_and_ambiguity()
     test_stuck_tx_safety_window()
     test_direct_service_discovery()
+    test_container_service_batch()
     test_log_follower_safety()
     test_standard_net_log_isolation()
     test_client_snapshot_evidence()
