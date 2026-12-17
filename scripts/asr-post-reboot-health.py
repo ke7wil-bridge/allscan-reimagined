@@ -162,6 +162,75 @@ def vendor_transport_check(bridge: dict, hub_node: str, reader=vendor_status,
     return item
 
 
+# The endpoint is fixed; no URL or hostname is accepted from dashboard users.
+DASHBOARD_API_PATH = "/asr/asr-api.php?action=auth-status"
+DASHBOARD_HTTP = "http://127.0.0.1" + DASHBOARD_API_PATH
+DASHBOARD_HTTPS = "https://127.0.0.1" + DASHBOARD_API_PATH
+
+
+def dashboard_api_check(runner=subprocess.run) -> dict:
+    """Verify the anonymous local API, including a single safe HTTPS upgrade."""
+    def result(state, detail, action=""):
+        return {"kind": "dashboard-api", "name": "Dashboard API",
+                "ok": state == "responsive", "state": state,
+                "detail": detail, "action": action}
+
+    # Optional administrator-controlled systemd environment override for a
+    # name-based TLS virtual host. DNS is never consulted; connect to loopback
+    # with the configured hostname for SNI, Host and certificate verification.
+    host = os.environ.get("ASR_HEALTH_HTTPS_HOST", "")
+    if host and (len(host) > 253 or any(
+            not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in host.split("."))):
+        return result("local-api-config-invalid", "The HTTPS health-check hostname is invalid.",
+                      "Ask your administrator to correct the configured HTTPS hostname.")
+    url = "https://" + host + DASHBOARD_API_PATH if host else DASHBOARD_HTTP
+    for attempt in range(2):
+        command = ["/usr/bin/curl", "-q", "--noproxy", "*", "--proto", "=http,https",
+                   "--connect-timeout", "2", "--max-time", "4", "--max-filesize", "65536",
+                   "--silent", "--write-out", "\n%{http_code}\n%{redirect_url}"]
+        if host:
+            command += ["--connect-to", "::127.0.0.1:443"]
+        try:
+            response = runner(command + [url], capture_output=True, text=True, timeout=5, check=False)
+            if response.returncode in (51, 60, 77, 83, 90, 91):
+                return result("local-api-tls-unverified", "The local HTTPS certificate could not be verified.",
+                              "Check certificate trust and its hostname; do not disable verification.")
+            if response.returncode == 35:
+                return result("local-api-tls-failed", "The local HTTPS connection failed.",
+                              "Check Apache HTTPS configuration.")
+            if response.returncode != 0:
+                return result("local-api-unavailable", "The local dashboard API did not respond.",
+                              "Check Apache and the ASR API service.")
+            body, status, redirect = response.stdout.rsplit("\n", 2)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return result("local-api-unavailable", "The local dashboard API could not be checked.",
+                          "Check Apache and the ASR API service.")
+
+        if status in {"301", "302", "303", "307", "308"}:
+            # Curl reports the absolute resolved Location, but does not follow
+            # it. Only the exact same loopback endpoint may upgrade to HTTPS.
+            if attempt == 0 and url == DASHBOARD_HTTP and redirect in {DASHBOARD_HTTPS, "https://127.0.0.1:443" + DASHBOARD_API_PATH}:
+                url = DASHBOARD_HTTPS
+                continue
+            return result("local-api-redirect-unverified", "The dashboard API redirected to an unapproved address.",
+                          "Check Apache redirects; for a named HTTPS site, configure the health-check hostname.")
+        if status != "200":
+            return result("local-api-http-error", "The dashboard API returned an unexpected HTTP status.",
+                          "Check Apache and ASR API configuration.")
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = None
+        if not (isinstance(payload, dict) and payload.get("ok") is True
+                and type(payload.get("loggedIn")) is bool):
+            return result("local-api-invalid-response", "The dashboard API did not return the expected status.",
+                          "Check the ASR API installation and Apache routing.")
+        return result("responsive", "The local dashboard API responded correctly.")
+    return result("local-api-redirect-unverified", "The dashboard API redirect could not be verified.",
+                  "Check Apache redirects.")
+
+
 def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk")) -> list:
     """Bounded local probes, not proof of remote registration or streaming."""
     results = []
@@ -177,17 +246,7 @@ def local_runtime_checks(runner, helper_dir, asterisk_config=Path("/etc/asterisk
     except (OSError, subprocess.TimeoutExpired):
         ready = False
     add("asterisk-cli", ready, "responsive" if ready else "unavailable")
-    # A local anonymous auth-status request checks PHP/API availability without
-    # using credentials, following redirects, or weakening session requirements.
-    try:
-        response = runner(["/usr/bin/curl", "--noproxy", "*", "--max-time", "4", "--fail", "--silent",
-                           "http://127.0.0.1/asr/asr-api.php?action=auth-status"],
-                          capture_output=True, text=True, timeout=5, check=False)
-        payload = json.loads(response.stdout) if response.returncode == 0 else {}
-        ready = isinstance(payload, dict) and payload.get("ok") is True and type(payload.get("loggedIn")) is bool
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        ready = False
-    add("dashboard-api", ready, "responsive" if ready else "local-api-unverified")
+    results.append(dashboard_api_check(runner))
     if asterisk_container():
         # Host filesystem is not the Asterisk container's config. Do not
         # guess which host files represent its configured streaming services.
