@@ -38,6 +38,31 @@ reported as full health if the vendor transport is disconnected, stale,
 or unverified. Manual disconnects and explicit vendor holds are honored.
 These checks do not initiate external traffic, reconnects, or restarts.
 
+## Local dashboard API (Beta 8.9.3)
+
+The existing anonymous health probe checks the fixed local auth-status endpoint.
+HTTP-only nodes continue to work. If the local HTTP endpoint redirects to the
+same loopback HTTPS endpoint, the probe tries HTTPS once and requires a valid
+certificate and the expected JSON response. It never follows other redirects.
+
+For HTTPS virtual hosts whose certificate identifies a DNS hostname rather
+than 127.0.0.1, an administrator may set the actual certificate hostname via
+a systemd drop-in for `allscan-reimagined-post-reboot-health.service`:
+
+```ini
+[Service]
+Environment=ASR_HEALTH_HTTPS_HOST=radio.example.org
+```
+
+Use the node's real hostname, not the example. The probe connects only to
+127.0.0.1:443 using that hostname for TLS and virtual-host selection.
+The certificate must be trusted by the host's CA store and match the name;
+install the appropriate trusted CA if necessary, never disable verification.
+Reload systemd after editing the drop-in and let the existing timer run.
+The health result distinguishes certificate, redirect, HTTP and response
+failures and gives the administrator the next action. No new timer, credentials,
+external network request, or service restart is required.
+
 ## Menu health alerts
 
 The Admin > System Health & Integrity path displays the same yellow or red
