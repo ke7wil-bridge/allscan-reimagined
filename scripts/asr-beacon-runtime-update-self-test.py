@@ -57,7 +57,9 @@ class Tests(unittest.TestCase):
             ("unknown binary", b"other", "inactive", False, True, "recovery_required"),
             ("transition", b"new", "activating", False, True, "recovery_required"),
             ("bad backup", b"new", "inactive", False, True, "recovery_required"),
-            ("bad marker", b"new", "inactive", False, True, "recovery_required")):
+            ("bad marker", b"new", "inactive", False, True, "recovery_required"),
+            ("vendor stopped after replacement", b"new", "inactive", False, True, "rolled_back"),
+            ("vendor old intact", b"old", "active", True, False, "reconciled_old")):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
                 root=Path(d); binary=root/"beacon"; state=root/"state"
                 binary.write_bytes(current); binary.chmod(0o755); state.mkdir(mode=0o700)
@@ -67,6 +69,8 @@ class Tests(unittest.TestCase):
                             new_sha256=hashlib.sha256(b"new").hexdigest(),
                             old_version="1.1.11",new_version="1.1.12",
                             transport_fingerprint=u.baseline_fingerprint(dict(room="fixture",target="1006")))
+                if case.startswith("vendor"):
+                    record["schema"]=3; del record["new_version"]
                 marker=state/"pending.json"
                 marker.write_text(json.dumps(record) if case!="bad marker" else "{")
                 marker.chmod(0o600)
@@ -90,6 +94,64 @@ class Tests(unittest.TestCase):
                     self.assertEqual(binary.read_bytes(),b"old")
                 if expected!="rolled_back":
                     self.assertFalse(r.calls)
+    def test_vendor_transaction(self):
+        old_fp=u.baseline_fingerprint(dict(room="fixture",target="1006"))
+        for outcome, upgraded, vendor_writes, restore_ok in (
+            ("updated", True, b"new", True),
+            ("rolled_back", False, b"new", True),
+            ("rolled_back", True, b"other", True),
+            ("recovery_required", False, b"new", False),
+            ("no_candidate", True, b"old", True)):
+            with self.subTest(outcome=outcome, writes=vendor_writes), tempfile.TemporaryDirectory() as d:
+                root=Path(d); binary=root/"beacon"; state=root/"state"
+                binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+                sha=hashlib.sha256(b"new").hexdigest()
+                markers=[]
+                class R(Fake):
+                    def verify_upgrade(self, old):
+                        self.calls.append("upgrade"); return upgraded
+                    def verify(self, old, version):
+                        self.calls.append(version); return restore_ok
+                r=R()
+                def update(stage):
+                    self.assertEqual(stage.read_bytes(), b"new")
+                    self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+                    marker=json.loads((state/"pending.json").read_text())
+                    markers.append(marker)
+                    binary.write_bytes(vendor_writes)
+                result=u.vendor_apply(binary,state,"amd64",sha,lambda:True,r,
+                                      lambda p,a:p.write_bytes(b"new"),update,lambda:1000.0)
+                self.assertEqual(result,outcome)
+                self.assertEqual(markers[0]["schema"],3)
+                self.assertEqual(markers[0]["transport_fingerprint"],old_fp)
+                if outcome=="recovery_required":
+                    self.assertEqual(u.read_pending(state/"pending.json")["schema"],3)
+                else:
+                    self.assertFalse((state/"pending.json").exists())
+                    self.assertEqual(binary.read_bytes(), b"new" if outcome=="updated" else b"old")
+                self.assertEqual((state/"vendor-retry.json").exists(), outcome=="rolled_back")
+                if outcome=="rolled_back":
+                    self.assertTrue(u.retry_deferred(state,sha,1000.0+3600))
+                    self.assertFalse(u.retry_deferred(state,sha,1000.0+u.RETRY_SECONDS+1))
+                    self.assertFalse(u.retry_deferred(state,"b"*64,1000.0))
+
+    def test_vendor_gates_before_running(self):
+        for outcome, permit, payload, tx in (
+            ("maintenance_blocked", False, b"new", False),
+            ("checksum_failed", True, b"wrong", False),
+            ("health_or_version_blocked", True, b"new", True)):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as d:
+                root=Path(d); binary=root/"beacon"; state=root/"state"
+                binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+                class R(Fake):
+                    def snapshot(self): return dict(super().snapshot(), tx=tx)
+                result=u.vendor_apply(binary,state,"amd64",hashlib.sha256(b"new").hexdigest(),
+                                      lambda:permit,R(),lambda p,a:p.write_bytes(payload),
+                                      lambda stage:self.fail("vendor update ran"))
+                self.assertEqual(result,outcome)
+                self.assertEqual(binary.read_bytes(),b"old")
+                self.assertFalse((state/"pending.json").exists())
+
     def test_current(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); binary=root/"beacon"; state=root/"state"
