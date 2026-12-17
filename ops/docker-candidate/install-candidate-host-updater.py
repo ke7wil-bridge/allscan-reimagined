@@ -67,6 +67,24 @@ def producer_matches(up, checkout: Path) -> None:
             raise up.UpdateError("Live EchoLink producer differs from the candidate: " + installed.name)
 
 
+def ensure_job_write_access(up) -> list:
+    """Install the reviewed sandbox drop-ins (exact bytes); refuse any other content."""
+    created = []
+    for unit in up.PUBLIC_AUTHORITY_WRITE_UNITS:
+        directory = Path("/etc/systemd/system") / (unit + ".d")
+        dropin = directory / up.PUBLIC_AUTHORITY_WRITE_DROPIN
+        if up.host_existing(dropin):
+            if dropin.read_bytes() != up.PUBLIC_AUTHORITY_WRITE_CONFIG:
+                raise up.UpdateError("Existing updater sandbox drop-in differs; administrator review required")
+            continue
+        directory.mkdir(mode=0o755, exist_ok=True)
+        up.atomic_host_file(dropin, up.PUBLIC_AUTHORITY_WRITE_CONFIG, 0o644)
+        created.append(str(dropin))
+    if created:
+        up.run(["/usr/bin/systemctl", "daemon-reload"], check=True)
+    return created
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkout", type=Path, required=True)
@@ -88,6 +106,8 @@ def main(argv=None) -> int:
         with up.guard():
             if up.active_jobs():
                 raise up.UpdateError("An update job is active")
+            # 0. The job units must be able to pause the consumer marker.
+            report["sandboxDropins"] = ensure_job_write_access(up)
             # 1. Read-only admission, treating the candidate as installed.
             up.HOST_DEST = worker.parent
             report["before"] = admitted(up, args.version)

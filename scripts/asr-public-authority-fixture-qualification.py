@@ -41,12 +41,19 @@ OFFER = {"version": "9.9.9-beta.555", "sha256": "b" * 64}
 WEB = "allscan-reimagined-layered-allscan-1"
 PROJECT = "asr555"
 COMPOSE_DIR = Path("/root/compose")
+# E2E phases run inside the real job sandbox (ProtectHome=read-only, PrivateTmp).
+E2E_DIR = Path("/var/lib/asr555-e2e")
+# Same sandbox as allscan-reimagined-container-update@.service plus its drop-ins.
+JOB_SANDBOX = ["-p", "ProtectSystem=full", "-p", "ProtectHome=read-only", "-p", "PrivateTmp=true",
+               "-p", "NoNewPrivileges=true", "-p", "UMask=0077",
+               "-p", "ReadWritePaths=/usr/local/libexec/allscan-reimagined /usr/local/sbin"]
+CONSUMER_WRITE = ["-p", "ReadWritePaths=/etc/asr-talker-authority-641890-consumer"]
 VOLUMES = ("/var/www/html", "/etc/allscan", "/etc/allscan-reimagined", "/var/lib/allscan-reimagined")
-E2E_VERSIONS = {"update": "1.0.0-beta.8.9.5", "rollback": "1.0.0-beta.8.9.6", "interrupt": "1.0.0-beta.8.9.7"}
-E2E_JOBS = {"update": "20261217-050000-aaaaaaa1", "rollback": "20261217-050000-aaaaaaa2",
+E2E_VERSIONS = {"readonly": "1.0.0-beta.8.9.4", "update": "1.0.0-beta.8.9.5", "rollback": "1.0.0-beta.8.9.6", "interrupt": "1.0.0-beta.8.9.7"}
+E2E_JOBS = {"readonly": "20261217-050000-aaaaaaa0", "update": "20261217-050000-aaaaaaa1", "rollback": "20261217-050000-aaaaaaa2",
             "interrupt": "20261217-050000-aaaaaaa3"}
 FIXTURE_DOCKERFILE = """FROM debian:stable-slim
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv docker.io docker-cli docker-compose python3 ca-certificates && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv docker.io docker-cli docker-compose python3 ca-certificates dbus && apt-get clean && rm -rf /var/lib/apt/lists/*
 RUN systemctl mask getty@tty1.service systemd-logind.service console-getty.service || true
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]
@@ -181,6 +188,7 @@ def fixture_healthy(up):
 
 def e2e_prepare(up, idle_calls):
     """Wire the real job to fixture-only stand-ins (see module docstring)."""
+    E2E_DIR.mkdir(mode=0o700, exist_ok=True)
     for d in (up.STATE, up.BACKUPS, up.WORK, up.DOCKER_HOME, up.DOCKER_CONFIG, up.DOCKER_BUILDX):
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, 0o700)
@@ -202,7 +210,7 @@ def e2e_prepare(up, idle_calls):
 
 
 def e2e_stage(up, version):
-    stage = Path("/root/stage-" + version)
+    stage = E2E_DIR / ("stage-" + version)
     if stage.exists():
         subprocess.run(["rm", "-rf", str(stage)], check=True)
     (stage / "container").mkdir(parents=True)
@@ -268,6 +276,18 @@ def inner_e2e(up, phase):
         expect(feed_fresh(up, since), "update: identity feed fresh in the new container")
         expect(len(idle) == 3, "update: radio idle checked at admission, staging and before stop", idle)
         expect(not up.active_jobs(), "update: no unresolved job or hold remains")
+    elif phase == "e2e-readonly-sandbox":
+        # Live 8.9.5 failure: /etc read-only in the job. Must refuse before any stop.
+        before = up.inspect(WEB)["Image"]
+        job, _version, _ = e2e_queue(up, "readonly")
+        code = up.run_job(job)
+        result = up.read_status(job)
+        st = state(up)
+        expect(code == 1 and result["state"] == "failed" and result.get("manualInterventionRequired") is not True,
+               "read-only sandbox: job refused cleanly", result)
+        expect(st["active"] == "active" and not st["hold"] and st["consumer"] == both
+               and up.inspect(WEB)["Image"] == before and not up.active_jobs(),
+               "read-only sandbox: nothing stopped, no hold, pair intact", st)
     elif phase == "e2e-rollback":
         before = up.inspect(WEB)["Image"]
         previous = up.installed_version(WEB)
@@ -284,10 +304,10 @@ def inner_e2e(up, phase):
         st = state(up)
         expect(st["active"] == "active" and not st["hold"] and st["consumer"] == both,
                "rollback: producer re-armed on the restored container", st)
-        Path("/root/rollback-image").write_text(before)
+        (E2E_DIR / "rollback-image").write_text(before)
     elif phase == "e2e-interrupt":
-        Path("/root/interrupt-image").write_text(up.inspect(WEB)["Image"])
-        Path("/root/interrupt-version").write_text(up.installed_version(WEB))
+        (E2E_DIR / "interrupt-image").write_text(up.inspect(WEB)["Image"])
+        (E2E_DIR / "interrupt-version").write_text(up.installed_version(WEB))
         job, _version, _ = e2e_queue(up, "interrupt")
 
         def crash(_payload, _inv=None):
@@ -303,8 +323,8 @@ def inner_e2e(up, phase):
         expect(up.requires_recovery(up.read_status(E2E_JOBS["interrupt"])), "crash+reboot: job marked for recovery")
         result = up.recover()
         expect(result.get("status") == "restored", "crash+reboot: recovery restored the journaled job", result)
-        expect(up.inspect(WEB)["Image"] == Path("/root/interrupt-image").read_text()
-               and up.installed_version(WEB) == Path("/root/interrupt-version").read_text(),
+        expect(up.inspect(WEB)["Image"] == (E2E_DIR / "interrupt-image").read_text()
+               and up.installed_version(WEB) == (E2E_DIR / "interrupt-version").read_text(),
                "crash+reboot: original image and version restored from backup")
         st = state(up)
         expect(st["active"] == "active" and not st["hold"] and st["consumer"] == both,
@@ -406,9 +426,12 @@ def fx(*argv, check=True):
     return sh(["/usr/bin/docker", "exec", FX, *argv], check=check)
 
 
-def run_phase(phase):
-    r = fx("/usr/bin/python3", "-I", "/src/scripts/asr-public-authority-fixture-qualification.py",
-           "--inner", phase, check=False)
+def run_phase(phase, *, consumer_write=True):
+    argv = ["/usr/bin/python3", "-I", "/src/scripts/asr-public-authority-fixture-qualification.py", "--inner", phase]
+    if phase.startswith("e2e-"):
+        argv = ["systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                *JOB_SANDBOX, *(CONSUMER_WRITE if consumer_write else []), *argv]
+    r = fx(*argv, check=False)
     print(r.stdout, end="")
     if r.returncode:
         print(r.stderr)
@@ -477,6 +500,12 @@ cat > {COMPOSE_DIR}/compose.json <<'JSON'
 {json.dumps(compose_model())}
 JSON
 docker compose --project-directory {COMPOSE_DIR} --project-name {PROJECT} -f {COMPOSE_DIR}/compose.json up -d >/dev/null
+install -d -m 755 /usr/local/libexec/allscan-reimagined /usr/local/sbin
+for u in allscan-reimagined-container-update@.service allscan-reimagined-container-update-recovery.service; do
+  printf '[Unit]\\nDescription=fixture %s\\n[Service]\\nType=oneshot\\nExecStart=/bin/true\\n' $u > /etc/systemd/system/$u
+  install -d -m 755 /etc/systemd/system/$u.d
+  printf '[Service]\\nReadWritePaths=/etc/asr-talker-authority-641890-consumer\\n' > /etc/systemd/system/$u.d/555-public-authority.conf
+done
 systemctl daemon-reload
 systemctl enable --now $unit
 """
@@ -510,9 +539,11 @@ def main():
     run_phase("rollback-unhealthy")
     # rollback-unhealthy deliberately leaves the hold; start E2E from a clean fixture.
     provision(src)
+    run_phase("e2e-readonly-sandbox", consumer_write=False)
     run_phase("e2e-update")
     run_phase("e2e-rollback")
-    r = fx("/usr/bin/python3", "-I", "/src/scripts/asr-public-authority-fixture-qualification.py",
+    r = fx("systemd-run", "--quiet", "--wait", "--pipe", "--collect", *JOB_SANDBOX, *CONSUMER_WRITE,
+           "/usr/bin/python3", "-I", "/src/scripts/asr-public-authority-fixture-qualification.py",
            "--inner", "e2e-interrupt", check=False)
     print(r.stdout, end="")
     if r.returncode != 9:

@@ -711,6 +711,34 @@ def require_public_radio_idle(selected) -> None:
         raise UpdateError("Virtual radio activity is present or cannot be verified; retry when idle")
 
 
+# The update and recovery units run with ProtectSystem=full (/etc read-only).
+# Pausing and restoring the EchoLink consumer marker needs write access to the
+# dedicated consumer directory only, granted by this reviewed drop-in.
+PUBLIC_AUTHORITY_WRITE_UNITS = ("allscan-reimagined-container-update@.service", RECOVERY_UNIT)
+PUBLIC_AUTHORITY_WRITE_DROPIN = "555-public-authority.conf"
+PUBLIC_AUTHORITY_WRITE_CONFIG = b"[Service]\nReadWritePaths=/etc/asr-talker-authority-641890-consumer\n"
+
+
+def require_public_job_write_access() -> None:
+    """Admission: both job units must be able to change the consumer marker."""
+    for unit in PUBLIC_AUTHORITY_WRITE_UNITS:
+        dropin = Path("/etc/systemd/system") / (unit + ".d") / PUBLIC_AUTHORITY_WRITE_DROPIN
+        if not host_existing(dropin) or dropin.read_bytes() != PUBLIC_AUTHORITY_WRITE_CONFIG:
+            raise UpdateError("Updater cannot pause EchoLink authorization; administrator migration required")
+        name = unit.replace("@.service", "@admission.service")
+        result = run(["/usr/bin/systemctl", "show", name, "--property=ReadWritePaths", "--no-pager"], timeout=15)
+        paths = result.stdout.strip().partition("=")[2].split()
+        if result.returncode or str(ECHOLINK_CONSUMER_SOURCE) not in paths:
+            raise UpdateError("Updater cannot pause EchoLink authorization; administrator migration required")
+
+
+def require_public_marker_writable() -> None:
+    """In the job, before any stop: the sandbox must allow the marker change."""
+    for path in (ECHOLINK_CONSUMER_SOURCE, PUBLIC_AUTHORITY_HOLD.parent):
+        if not os.access(path, os.W_OK):
+            raise UpdateError("Updater cannot pause EchoLink authorization here; nothing was stopped")
+
+
 def public_authority_admission(selected, container: dict, meta: dict) -> bool:
     """Read-only preflight admission for the reviewed 641890 authority migration.
 
@@ -741,6 +769,7 @@ def public_authority_admission(selected, container: dict, meta: dict) -> bool:
     for path in ECHOLINK_HOST_MARKERS:
         trusted_marker(path)
     require_public_boot_interlock()
+    require_public_job_write_access()
     if read_public_authority_hold() is not None:
         raise UpdateError("Unresolved public authority hold; administrator review required")
     state = systemd_properties(ECHOLINK_DOCKER_UNIT)
@@ -794,6 +823,7 @@ def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict
                  "consumerMarkers": public_consumer_snapshot(), "files": files,
                  "hostMarkers": {p.name: trusted_marker(p) for p in ECHOLINK_HOST_MARKERS}}
     verify_public_authority_files(authority)
+    require_public_marker_writable()
     if read_public_authority_hold() is not None:
         raise UpdateError("Unresolved public authority hold")
     state = systemd_properties(ECHOLINK_DOCKER_UNIT)
@@ -1116,6 +1146,37 @@ def read_status(job: str) -> dict[str, Any]:
 def requires_recovery(data: dict) -> bool:
     return data["state"] in ACTIVE or (data["state"] == "failed"
                                         and data.get("manualInterventionRequired") is True)
+
+
+def clear_resolved_failed_units(current: str | None = None) -> list[str]:
+    """Reset systemd's failed state for update jobs that are already resolved.
+
+    A job that failed and was later recovered (or refused cleanly) leaves its
+    template unit in the failed state, which host health monitors report until
+    the next reboot. Only units whose job status is terminal and needs no
+    recovery are reset; never the running job, never an unresolved one.
+    Best effort: never raises.
+    """
+    cleared = []
+    try:
+        for path in sorted(STATE.glob("[0-9]*.json")) if STATE.exists() else []:
+            job = path.stem
+            if JOB_RE.fullmatch(job) is None or job == current:
+                continue
+            try:
+                data = read_status(job)
+            except UpdateError:
+                continue
+            if data["state"] not in TERMINAL or requires_recovery(data):
+                continue
+            unit = f"allscan-reimagined-container-update@{job}.service"
+            shown = run(["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit], timeout=15)
+            if shown.returncode == 0 and shown.stdout.strip() == "failed":
+                if run(["/usr/bin/systemctl", "reset-failed", unit], timeout=15).returncode == 0:
+                    cleared.append(job)
+    except Exception:
+        pass
+    return cleared
 
 
 def active_jobs() -> bool:
@@ -2086,6 +2147,7 @@ def run_job(job: str) -> int:
                        "echoLinkAuthority": "restored"} if private_record is not None else
                       {"echoLinkAuthority": "restored", "imageId": public_target_id,
                        "offer": expected} if public_authority is not None else {}))
+            clear_resolved_failed_units(job)
             return 0
         except Exception as exc:
             reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The container update failed unexpectedly."
@@ -2161,6 +2223,7 @@ def recover(*, expected_job: str | None = None) -> dict[str, Any]:
         if not stale:
             if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
                 raise UpdateError("Unresolved public authority hold requires administrator review")
+            clear_resolved_failed_units()
             return {"ok": True, "status": "nothing_to_recover"}
         if len(stale) != 1:
             raise UpdateError("Multiple unfinished updates require administrator review")
@@ -2187,7 +2250,9 @@ def recover(*, expected_job: str | None = None) -> dict[str, Any]:
             raise UpdateError("Interrupted container update has no verified transaction record")
         record = read_transaction(job)
         with maintenance_writer_guard():
-            return recover_transaction(job, record)
+            result = recover_transaction(job, record)
+        clear_resolved_failed_units()
+        return result
 
 
 def recover_transaction(job: str, record: dict) -> dict[str, Any]:
