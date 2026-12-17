@@ -97,6 +97,7 @@ def signature_self_test(root):
     # The pinned keys are embedded in the single-file updater and bootstrap;
     # both must equal release-signing/*.pub.pem exactly, in file-name order.
     pinned = tuple(path.read_text() for path in sorted((project / "release-signing").glob("*.pub.pem")))
+    assert up.RELEASE_SIGNING_KEYS, "no release signing key is pinned; releases could never update"
     assert tuple(key.strip() for key in up.RELEASE_SIGNING_KEYS) == tuple(key.strip() for key in pinned), \
         "asr-updater.py RELEASE_SIGNING_KEYS differ from release-signing/*.pub.pem"
     bootstrap = (project / "bootstrap.sh").read_text()

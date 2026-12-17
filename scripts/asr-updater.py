@@ -49,6 +49,10 @@ MAX_EXPANDED = 768 * 1024 * 1024
 # the updater self-test keeps this tuple and bootstrap.sh identical to them.
 # A signature valid under any listed key is accepted, which allows rotation.
 RELEASE_SIGNING_KEYS: tuple[str, ...] = (
+    """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA34/naocDD/52B8Z/0FwDVIKxrKtFonmGFmnw1mwFRgc=
+-----END PUBLIC KEY-----
+""",
 )
 SIGNATURE_SIZE = 64
 ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")

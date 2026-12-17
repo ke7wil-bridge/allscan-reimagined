@@ -81,6 +81,10 @@ import urllib.request
 # Same keys as RELEASE_SIGNING_KEYS in scripts/asr-updater.py and the
 # repository's release-signing/*.pub.pem files (checked by the self-tests).
 RELEASE_SIGNING_KEYS = (
+    """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA34/naocDD/52B8Z/0FwDVIKxrKtFonmGFmnw1mwFRgc=
+-----END PUBLIC KEY-----
+""",
 )
 UNSIGNED_RELEASE = "This release isn't signed by the ASR release key."
 
