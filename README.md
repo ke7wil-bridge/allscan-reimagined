@@ -1,7 +1,7 @@
 # AllScan Reimagined
 
 AllScan Reimagined is a configurable interface and security layer for David
-Gleason's AllScan. Beta 8.9.3 carries compatibility overlays for AllScan
+Gleason's AllScan. Beta 8.9.4 carries compatibility overlays for AllScan
 v1.02–v1.10 and v1.14, uses the official backend at `/allscan/`, and installs the
 Reimagined interface separately at `/asr/`. The exact installed AllScan
 version must have its matching overlay; v1.07–v1.14 remain release-candidate
@@ -13,7 +13,7 @@ AllScan Reimagined is customized by KE7WIL.
 
 If you're using AllScan Reimagined, I'd appreciate a quick email letting me know you're running it. It helps me understand how ASR is being used and support its continued development. [Email KE7WIL](mailto:ke7wil@gmail.com).
 
-This archive is **Beta 8.9.3**, a maintenance update preserving the complete Beta 8.9 series, with clearer System Health & Integrity explanations, administrator review and approval of intentional configuration changes, and version-labeled cumulative release notes. Publication requires qualification and approval.
+This archive is **Beta 8.9.4**, a maintenance update adding AllScan v1.14 support and preserving the complete Beta 8.9 series, with clearer System Health & Integrity explanations, administrator review and approval of intentional configuration changes, and version-labeled cumulative release notes. Publication requires qualification and approval.
 
 Beta 8.5 improves installer recovery, Favorites management, Support and
 Feedback, read-only diagnostics, and release-note accessibility. It preserves
