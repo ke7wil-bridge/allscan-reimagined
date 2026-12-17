@@ -18,7 +18,7 @@ BENIGN = re.compile(r"surface", re.I)
 # path -> regexes that a URF-mentioning line must match to be allowed
 ALLOWED = {'scripts/asr-reapply.sh': ['^\\ \\ if\\ \\[\\ \\-L\\ "\\$GLOBAL_BAN_DIR/urfd\\.blacklist"\\ \\]\\ \\&\\&\\ \\[\\ "\\$\\(readlink\\ "\\$GLOBAL_BAN_DIR/urfd\\.blacklist"\\)"\\ =\\ global\\-bans\\.list\\ \\];\\ then$', '^\\ \\ \\ \\ rm\\ \\-f\\ "\\$GLOBAL_BAN_DIR/urfd\\.blacklist"$', '^\\ \\ if\\ \\[\\ \\-L\\ /run/urf\\-wil\\-config\\ \\]\\ \\&\\&\\ \\[\\ "\\$\\(readlink\\ \\-f\\ /run/urf\\-wil\\-config\\)"\\ =\\ "\\$GLOBAL_BAN_DIR"\\ \\];\\ then$', '^\\ \\ \\ \\ rm\\ \\-f\\ /run/urf\\-wil\\-config$', '^rm\\ \\-f\\ /usr/local/sbin/allscan\\-reimagined\\-urf\\-admin$', '^rm\\ \\-rf\\ /usr/local/share/allscan\\-reimagined/runtime/urf$', '^rm\\ \\-f\\ /usr/local/libexec/allscan\\-reimagined/asr\\-bridge\\-setup\\-urf\\.py\\ \\\\$', '^\\ \\ /usr/local/libexec/allscan\\-reimagined/asr\\-bridge\\-setup\\-urf\\-install\\.py\\ \\\\$', '^\\ \\ /usr/local/libexec/allscan\\-reimagined/asr\\-bridge\\-urf\\-native\\-runtime\\.py\\ \\\\$', '^\\ \\ /usr/local/libexec/allscan\\-reimagined/asr\\-tgif\\-urf\\-dmr\\-bridge\\.py$'], 'docker/layered-reapply.sh': ['^rm\\ \\-f\\ /usr/local/sbin/allscan\\-reimagined\\-urf\\-admin$'], 'build-release.sh': ['^python3\\ "\\$ROOT/scripts/asr\\-urf\\-absence\\-self\\-test\\.py"$'], 'scripts/asr-m17-usrp-connector.py': ['URF921', 'urf_outbound']}
 SETTINGS = []
-SKIP_PREFIXES = ("release-notes/", "docs/", "qa/", "CODEX_HANDOFF_147.md", "public/img/", "public/favicon")
+SKIP_PREFIXES = ("release-notes/", "docs/", "qa/", "public/img/", "public/favicon")
 
 
 def shipped_files() -> list[str]:

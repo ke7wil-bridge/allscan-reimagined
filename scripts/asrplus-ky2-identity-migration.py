@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -108,19 +109,25 @@ def transform_dashboard(source: Path, destination: Path, reverse: bool) -> None:
     write_text(destination, json.dumps(payload, indent=2) + "\n", 0o644)
 
 
-def transform_authorized_keys(source: Path, destination: Path, reverse: bool) -> None:
+def transform_authorized_keys(source: Path, destination: Path, reverse: bool,
+                              ky2_source: str, retired_source: str) -> None:
+    # Host addresses are site data supplied by the operator, never source constants.
+    ky2_option = f'from="{ipaddress.ip_address(ky2_source)}"'
+    retired_option = f'from="{ipaddress.ip_address(retired_source)}"'
+    if ky2_option == retired_option:
+        raise RuntimeError("KY2 and retired source addresses must differ")
     text = source.read_text(encoding="utf-8")
     if reverse:
         changes = (
-            ('from="44.30.157.22"', 'asrplus-remote-endpoint ky2', 'asrplus-remote-endpoint georgia'),
-            ('from="45.76.255.39"', 'asrplus-remote-endpoint retired', 'asrplus-remote-endpoint georgia'),
-            ('from="45.76.255.39"', 'retired_telemetry_receiver.py', 'georgia_telemetry_receiver.py'),
+            (ky2_option, 'asrplus-remote-endpoint ky2', 'asrplus-remote-endpoint georgia'),
+            (retired_option, 'asrplus-remote-endpoint retired', 'asrplus-remote-endpoint georgia'),
+            (retired_option, 'retired_telemetry_receiver.py', 'georgia_telemetry_receiver.py'),
         )
     else:
         changes = (
-            ('from="44.30.157.22"', 'asrplus-remote-endpoint georgia', 'asrplus-remote-endpoint ky2'),
-            ('from="45.76.255.39"', 'asrplus-remote-endpoint georgia', 'asrplus-remote-endpoint retired'),
-            ('from="45.76.255.39"', 'georgia_telemetry_receiver.py', 'retired_telemetry_receiver.py'),
+            (ky2_option, 'asrplus-remote-endpoint georgia', 'asrplus-remote-endpoint ky2'),
+            (retired_option, 'asrplus-remote-endpoint georgia', 'asrplus-remote-endpoint retired'),
+            (retired_option, 'georgia_telemetry_receiver.py', 'retired_telemetry_receiver.py'),
         )
     lines = text.splitlines(keepends=True)
     for source_option, old_command, new_command in changes:
@@ -132,7 +139,7 @@ def transform_authorized_keys(source: Path, destination: Path, reverse: bool) ->
         if lines[index].count(old_command) != 1:
             raise RuntimeError("forced-command mapping is ambiguous")
         lines[index] = lines[index].replace(old_command, new_command)
-        if source_option == 'from="45.76.255.39"':
+        if source_option == retired_option:
             lines[index] = lines[index].replace(
                 "retired" if reverse else "georgia",
                 "georgia" if reverse else "retired")
@@ -157,6 +164,10 @@ def main() -> int:
     authorized.add_argument("--input", type=Path, required=True)
     authorized.add_argument("--output", type=Path, required=True)
     authorized.add_argument("--reverse", action="store_true")
+    authorized.add_argument("--ky2-source", required=True,
+                            help="KY2 address in its forced-command from= option")
+    authorized.add_argument("--retired-source", required=True,
+                            help="retired host address in its from= options")
     args = parser.parse_args()
     try:
         if args.command == "build":
@@ -170,7 +181,8 @@ def main() -> int:
             transform_dashboard(args.input.resolve(), args.output.resolve(), args.reverse)
             print(json.dumps({"ok": True, "output": str(args.output.resolve())}))
         else:
-            transform_authorized_keys(args.input.resolve(), args.output.resolve(), args.reverse)
+            transform_authorized_keys(args.input.resolve(), args.output.resolve(), args.reverse,
+                                      args.ky2_source, args.retired_source)
             print(json.dumps({"ok": True, "output": str(args.output.resolve())}))
         return 0
     except Exception as error:
