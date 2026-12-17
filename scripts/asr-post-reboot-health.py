@@ -168,6 +168,32 @@ DASHBOARD_HTTP = "http://127.0.0.1" + DASHBOARD_API_PATH
 DASHBOARD_HTTPS = "https://127.0.0.1" + DASHBOARD_API_PATH
 
 
+def trusted_https_cafile(path: str, owner_uid: int = 0) -> bool:
+    """Accept only a root-controlled local public certificate, never a key.
+
+    The file is the certificate the local administrator configured, read from
+    this host, so trusting it for a loopback request does not depend on the
+    connection being checked. Symlinks and writable files or parents are refused.
+    """
+    try:
+        if not path.startswith("/") or len(path) > 4096:
+            return False
+        target = Path(path)
+        info = target.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or info.st_mode & 0o022 or info.st_size > 65536):
+            return False
+        for parent in target.parents:
+            parent_info = parent.lstat()
+            if (not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != owner_uid
+                    or parent_info.st_mode & 0o022):
+                return False
+        text = target.read_bytes().decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "-----BEGIN CERTIFICATE-----" in text and "PRIVATE KEY" not in text
+
+
 def dashboard_api_check(runner=subprocess.run) -> dict:
     """Verify the anonymous local API, including a single safe HTTPS upgrade."""
     def result(state, detail, action=""):
@@ -184,6 +210,13 @@ def dashboard_api_check(runner=subprocess.run) -> dict:
             for label in host.split("."))):
         return result("local-api-config-invalid", "The HTTPS health-check hostname is invalid.",
                       "Ask your administrator to correct the configured HTTPS hostname.")
+    # Optional: trust only the exact local certificate Apache is configured
+    # with (for example a self-signed certificate) for this loopback request.
+    cafile = os.environ.get("ASR_HEALTH_HTTPS_CAFILE", "")
+    if cafile and (not host or not trusted_https_cafile(cafile)):
+        return result("local-api-config-invalid",
+                      "The HTTPS health-check certificate setting is invalid.",
+                      "Ask your administrator to set the HTTPS hostname and a root-owned public certificate file.")
     url = "https://" + host + DASHBOARD_API_PATH if host else DASHBOARD_HTTP
     for attempt in range(2):
         command = ["/usr/bin/curl", "-q", "--noproxy", "*", "--proto", "=http,https",
@@ -191,6 +224,8 @@ def dashboard_api_check(runner=subprocess.run) -> dict:
                    "--silent", "--write-out", "\n%{http_code}\n%{redirect_url}"]
         if host:
             command += ["--connect-to", "::127.0.0.1:443"]
+        if cafile:
+            command += ["--cacert", cafile]
         try:
             response = runner(command + [url], capture_output=True, text=True, timeout=5, check=False)
             if response.returncode in (51, 60, 77, 83, 90, 91):

@@ -149,6 +149,39 @@ api_case([reply("", "000", rc=60)], "local-api-tls-unverified", [named], host)
 api_case([reply("", "301", HTTPS)], "local-api-redirect-unverified", [named], host)
 for invalid_host in ("https://example.com", "bad:443", "foo..bar", "user@host", "bad/host"):
     api_case([], "local-api-config-invalid", [], invalid_host)
+# Adam (N7XAK) follow-up: explicit local certificate for a self-signed HTTPS host.
+def cafile_case(trusted, host, expected, cafile="/etc/ssl/certs/ssl-cert-snakeoil.pem"):
+    observed = []
+    def runner(command, **kwargs):
+        observed.append(command)
+        assert command[command.index("--cacert")+1] == cafile
+        assert "-k" not in command and "--insecure" not in command
+        return subprocess.CompletedProcess(command, 0, GOOD+"\n200\n", "")
+    with patch.object(module, "trusted_https_cafile", return_value=trusted), \
+            patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host, "ASR_HEALTH_HTTPS_CAFILE": cafile}):
+        check = module.dashboard_api_check(runner)
+    assert check["state"] == expected, check
+    return observed
+assert len(cafile_case(True, host, "responsive")) == 1
+assert cafile_case(False, host, "local-api-config-invalid") == []
+assert cafile_case(True, "", "local-api-config-invalid") == []
+with _tempfile.TemporaryDirectory() as d:
+    uid = os.getuid()
+    pem = Path(d) / "cert.pem"
+    pem.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+    pem.chmod(0o644)
+    key = Path(d) / "key.pem"
+    key.write_text("-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n")
+    link = Path(d) / "link.pem"
+    link.symlink_to(pem)
+    writable = Path(d) / "writable.pem"
+    writable.write_text(pem.read_text())
+    writable.chmod(0o666)
+    for bad in ("relative.pem", str(key), str(link), str(writable), str(Path(d) / "missing.pem")):
+        assert not module.trusted_https_cafile(bad, uid), bad
+    # Wrong owner, and parents not controlled by the owner, are both refused.
+    assert not module.trusted_https_cafile(str(pem), uid + 1)
+    assert not module.trusted_https_cafile(str(pem), uid)
 print("PASS dashboard API HTTP, HTTPS redirect, configured hostname, TLS and unsafe redirect cases")
 
 # Real loopback HTTP/TLS fixture, with ephemeral ports (no installed services).
@@ -186,7 +219,7 @@ with _tempfile.TemporaryDirectory() as d:
     class FixtureServer(http.server.HTTPServer):
         def handle_error(self, request, client_address):
             # A client rejecting the certificate can reset the TLS socket.
-            if not isinstance(sys.exc_info()[1], ConnectionResetError):
+            if not isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
                 super().handle_error(request, client_address)
     httpd = FixtureServer(("127.0.0.1", 0), Handler)
     httpsd = FixtureServer(("127.0.0.1", 0), Handler)
@@ -225,6 +258,17 @@ with _tempfile.TemporaryDirectory() as d:
         assert real_case("responsive") == [HTTP, HTTPS]
         assert real_case("local-api-tls-unverified", trust=False) == [HTTP, HTTPS]
         assert real_case("responsive", host="radio.example.test") == [named]
+        # Configured local certificate trusts only that certificate (no default bundle).
+        with patch.object(module, "trusted_https_cafile", return_value=True):
+            with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_CAFILE": str(cert)}):
+                assert real_case("responsive", host="radio.example.test", trust=False) == [named]
+            other = Path(d) / "other.pem"
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                            "-subj", "/CN=radio.example.test", "-addext", "subjectAltName=DNS:radio.example.test",
+                            "-keyout", str(Path(d) / "other.key"), "-out", str(other)],
+                           check=True, capture_output=True, timeout=15)
+            with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_CAFILE": str(other)}):
+                assert real_case("local-api-tls-unverified", host="radio.example.test", trust=False) == [named]
         assert real_case("local-api-tls-unverified", host="wrong.example.test") == [
             "https://wrong.example.test"+module.DASHBOARD_API_PATH]
         httpd.redirect = "https://example.test"+module.DASHBOARD_API_PATH

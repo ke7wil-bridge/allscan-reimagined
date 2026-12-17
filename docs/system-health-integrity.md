@@ -56,8 +56,19 @@ Environment=ASR_HEALTH_HTTPS_HOST=radio.example.org
 
 Use the node's real hostname, not the example. The probe connects only to
 127.0.0.1:443 using that hostname for TLS and virtual-host selection.
-The certificate must be trusted by the host's CA store and match the name;
-install the appropriate trusted CA if necessary, never disable verification.
+The certificate must match the name and be trusted. Either install the
+appropriate trusted CA, or, for a self-signed certificate such as Debian's
+default `/etc/ssl/certs/ssl-cert-snakeoil.pem`, add the exact public
+certificate file Apache uses (its `SSLCertificateFile`):
+
+```ini
+Environment=ASR_HEALTH_HTTPS_CAFILE=/etc/ssl/certs/ssl-cert-snakeoil.pem
+```
+
+The probe then trusts only that certificate for this loopback request; the
+default CA bundle is not used. The file must be a root-owned, non-writable
+regular public certificate (not a symlink or private key) in root-owned
+directories, and requires `ASR_HEALTH_HTTPS_HOST`. Never disable verification.
 Reload systemd after editing the drop-in and let the existing timer run.
 The health result distinguishes certificate, redirect, HTTP and response
 failures and gives the administrator the next action. No new timer, credentials,
