@@ -1045,7 +1045,7 @@ def coordinated_m17_control(bridge, action, target, user):
     try:
         recover_m17_maintenance(coordinator,adapter,proof,boot)
     except core["Blocked"] as exc:
-        raise ControlError("The previous M17 change is still awaiting connector confirmation.") from exc
+        raise ControlError("M17 change refused: " + str(exc)) from exc
     return bound_m17_control(coordinator,adapter,proof,bridge,action,target,user,boot)
 
 
