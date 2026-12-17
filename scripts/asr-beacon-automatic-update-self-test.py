@@ -76,6 +76,54 @@ class Tests(unittest.TestCase):
                 self.assertEqual(result[0],expected)
                 self.assertEqual(binary.read_bytes(),b"old")
 
+    def test_coordinated_beacon_exact_update_and_contention(self):
+        import runpy
+        import uuid
+        core=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-coordinator.py")))
+        now=datetime.now(timezone.utc)
+        sha=hashlib.sha256(b"new").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+            c=core["Coordinator"](root/"journal"); c.initialize()
+            runtime=Runtime(binary)
+            def fetch(path,arch):
+                self.assertEqual(c.status()["state"],"busy")
+                path.write_bytes(b"new")
+            def invoke(approval=None):
+                return a.coordinated_execute(c,core["Blocked"],self.check(sha,now),
+                    self.approval(sha) if approval is None else approval,binary,state,
+                    runtime,lambda:True,fetch=fetch,now=now)
+            self.assertEqual(invoke({})[0],"release_review_required")
+            with c._guard(), c._connect(read_only=True) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0],0)
+            with c.admit("backup",str(uuid.uuid4())) as op:
+                op.start()
+                self.assertEqual(invoke()[0],"maintenance_blocked")
+                self.assertEqual(runtime.calls,[])
+                op.finish_verified()
+            self.assertEqual(invoke()[0],"updated")
+            self.assertEqual(c.status()["state"],"ready")
+            self.assertEqual(binary.read_bytes(),b"new")
+
+    def test_coordinated_beacon_unverified_swap_retains_receipt(self):
+        import runpy
+        core=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-coordinator.py")))
+        now=datetime.now(timezone.utc)
+        sha=hashlib.sha256(b"new").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+            c=core["Coordinator"](root/"journal"); c.initialize()
+            runtime=Runtime(binary,verify=False)
+            result=a.coordinated_execute(c,core["Blocked"],self.check(sha,now),
+                self.approval(sha),binary,state,runtime,lambda:True,
+                fetch=lambda path,arch:path.write_bytes(b"new"),now=now)
+            self.assertEqual(result[0],"recovery_required")
+            self.assertTrue((state/"pending.json").exists())
+            self.assertEqual(c.status()["state"],"recovery_required")
+            self.assertEqual(c.status()["operation"],"system_maintenance")
+
     def test_lifecycle_lock_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/"install.lock"
@@ -119,6 +167,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(json.loads((root/"result.json").read_text())["invocation_id"],"b"*32)
             self.assertEqual(row["sha256"],digest)
             self.assertNotIn("sha256",a.write_result("recovery_required",root/"result.json",sha256="invalid"))
+
+    def test_discovery_and_guarded_evaluation_share_daytime_cadence(self):
+        units=Path(__file__).resolve().parent/"systemd"
+        for stem in ("allscan-reimagined-beacon-update-check",
+                     "allscan-reimagined-beacon-runtime-update"):
+            timer=(units/(stem+".timer")).read_text()
+            self.assertIn("OnCalendar=*-*-* *:00/5:00",timer)
+            self.assertIn("Persistent=false",timer)
+        service=(units/"allscan-reimagined-beacon-runtime-update.service").read_text()
+        for relationship in ("After=", "Wants="):
+            self.assertTrue(any(line.startswith(relationship) and
+                                "allscan-reimagined-beacon-update-check.service" in line
+                                for line in service.splitlines()))
 
     def test_default_timer_policy(self):
         # Exercise the actual reapply block with a disposable filesystem and

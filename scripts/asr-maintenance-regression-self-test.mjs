@@ -13,6 +13,16 @@ const live = read('src/lib/allscanLive.ts')
 const api = read('asr-api.php')
 const serverApi = read('server/asr-api.php')
 const installer = read('install.sh')
+{
+  // Terminal installs must use the release-pinned stock AllScan, never whatever upstream main is today.
+  const branch = installer.slice(installer.indexOf('Official AllScan will be installed or upgraded'), installer.indexOf('Official AllScan is already current'))
+  const official = branch.indexOf("Run David Gleason's official AllScan installer now?")
+  const pinned = branch.indexOf('elif [ -d "$STOCK_ALLSCAN_DIR" ]; then')
+  check(installer.includes('install_pinned_stock() {') && pinned > 0 && official > pinned
+      && branch.slice(pinned, official).includes('install_pinned_stock')
+      && /official_version" != "\$latest_version" \]; then[\s\S]{0,200}install_pinned_stock/.test(branch),
+    'Terminal installs must pin stock AllScan to the release manifest version.')
+}
 const dockerfile = read('Dockerfile.layered')
 const build = read('build-release.sh')
 const stockManifest = JSON.parse(read('stock-allscan.json'))
@@ -26,10 +36,10 @@ check(
   'Talker cards are not capped and re-evaluated at the 24-hour boundary.',
 )
 check(
-  stockManifest.version === 'v1.10'
-    && stockManifest.commit === 'd9bf91214e34de0ded7a7ea9b982098926787a68'
-    && stockManifest.sha256 === '91e6e1a3f0bec5c27a37a99142c3df3abc44430129081cff2b05fc90fd45d3d6',
-  'Pinned stock AllScan v1.10 provenance changed.',
+  stockManifest.version === 'v1.14'
+    && stockManifest.commit === '261600e5302d97fec9332b1e1ab1740c3a2e56c2'
+    && stockManifest.sha256 === '51e026edc253a685cdf7f14417d23b8fff2c2e1dd82988109a289ebf25731aa0',
+  'Pinned stock AllScan v1.14 provenance changed.',
 )
 check(
   app.includes('className="allscan-action-button allscan-custom-commands-button"'),
@@ -54,7 +64,7 @@ check(
     && api.includes("'phpSecurityWarning' => $phpSecurityWarning"),
   'ASR API does not fail closed with JSON or report critical node storage pressure.',
 )
-for (const version of ['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10']) {
+for (const version of ['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10', 'v1.14']) {
   const database = read(`compat/allscan-${version}/include/dbUtils.php`)
   check(
     database.includes("defined('ASR_JSON_API')")
@@ -64,7 +74,7 @@ for (const version of ['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1
 }
 check(
   read('compat/allscan-v1.07/include/common.php').includes('$AllScanVersion = "v1.07";')
-    && build.includes('COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10"'),
+    && build.includes('COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10 v1.14"'),
   'AllScan v1.07 compatibility is not included in the release manifest.',
 )
 check(

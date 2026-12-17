@@ -74,7 +74,7 @@ WantedBy=multi-user.target
 
 HOST_DEST = Path("/usr/local/libexec/allscan-reimagined")
 CONTROL_DEST = Path("/usr/local/sbin")
-HOST_FILES = ('asr-provisioning-backend.py', 'asr-container-host-broker.py', 'asr-container-updater.py', 'asr-updater.py', 'asr-container-netns-exec.py', 'asr-container-systemctl.py', 'asr-container-asterisk.py', 'asr-container-bridge-recovery.py', 'asr-container-standard-link.py', 'asr-fixed-bridge-recovery.py', 'asr-node-diagnostics.py', 'asr-bridge-setup-core.py', 'asr-m17-hosts-update.py', 'asr-bridge-setup-m17.py', 'asr-bridge-setup-helper.py', 'asr-bridge-runtime-sources.py', 'asr-bridge-setup-digital.py', 'asr-bridge-setup-digital-render.py', 'asr-bridge-setup-digital-install.py', 'asr-bridge-endpoint-collisions.py', 'asr-bridge-lifecycle.py', 'asr-bridge-setup-dmr.py', 'asr-bridge-setup-dmr-render.py', 'asr-bridge-setup-dmr-install.py', 'asr-dmr-standalone-admin-adapter.py', 'asr-host-bridge-clients.py')
+HOST_FILES = ('asr-provisioning-backend.py', 'asr-container-host-broker.py', 'asr-container-updater.py', 'asr-updater.py', 'asr-container-netns-exec.py', 'asr-container-systemctl.py', 'asr-container-asterisk.py', 'asr-container-bridge-recovery.py', 'asr-container-standard-link.py', 'asr-fixed-bridge-recovery.py', 'asr-node-diagnostics.py', 'asr-bridge-setup-core.py', 'asr-m17-hosts-update.py', 'asr-bridge-setup-m17.py', 'asr-bridge-setup-helper.py', 'asr-bridge-runtime-sources.py', 'asr-bridge-setup-digital.py', 'asr-bridge-setup-digital-render.py', 'asr-bridge-setup-digital-install.py', 'asr-bridge-endpoint-collisions.py', 'asr-bridge-lifecycle.py', 'asr-bridge-setup-dmr.py', 'asr-bridge-setup-dmr-render.py', 'asr-bridge-setup-dmr-install.py', 'asr-dmr-standalone-admin-adapter.py', 'asr-host-bridge-clients.py', 'asr-maintenance-coordinator.py', 'asr-maintenance-adapters.py', 'asr-maintenance-writer.py', 'asr-maintenance-reboot-proof.py', 'asr-maintenance-m17-adapter.py', 'asr-maintenance-m17-proof.py', 'asr-maintenance-status.py')
 CONTROL_FILES = ('asr-bridge-control.py', 'asr-managed-dmr-net-control.py', 'asr-ysf-bridge-control.py', 'asr-p25-bridge-control.py', 'asr-nxdn-bridge-control.py', 'asr-m17-bridge-control.py', 'asr-m17-usrp-connector.py', 'asr-net-bridge-mode-control.py')
 SUPPORT_FILES = ('asr_bridge_status.py',)
 
@@ -1216,7 +1216,14 @@ def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_f
     # Older verified release inventories predate the host DMR watcher helper.
     required_controls = tuple(name for name in CONTROL_FILES if name != "asr-bridge-control.py")
     # Older signed releases and rollback inventories may predate the host roster publisher.
-    required_hosts = tuple(name for name in HOST_FILES if name != "asr-host-bridge-clients.py")
+    maintenance_hosts = frozenset(name for name in HOST_FILES if name.startswith("asr-maintenance-"))
+    offered_maintenance = maintenance_hosts.intersection(host_files)
+    if offered_maintenance and offered_maintenance != maintenance_hosts:
+        raise UpdateError("Release has an incomplete maintenance helper set")
+    if os.path.lexists(Path("/etc/asr-maintenance/maintenance-writers-enrolled")) and offered_maintenance != maintenance_hosts:
+        raise UpdateError("Enrolled host requires the complete maintenance helper set")
+    required_hosts = tuple(name for name in HOST_FILES
+                           if name != "asr-host-bridge-clients.py" and name not in maintenance_hosts)
     if not all(set(required) <= set(actual) for required, actual in zip((required_hosts, required_controls, SUPPORT_FILES), groups)):
         raise UpdateError("Release host inventory removed a required helper")
     entries = {}
@@ -2090,7 +2097,9 @@ def run_job(job: str) -> int:
                 shutil.rmtree(temporary, ignore_errors=True)
 
 
-def recover() -> dict[str, Any]:
+def recover(*, expected_job: str | None = None) -> dict[str, Any]:
+    if expected_job is not None and (not isinstance(expected_job, str) or JOB_RE.fullmatch(expected_job) is None):
+        raise UpdateError("Invalid bound recovery job")
     with guard(wait_seconds=5):
         stale = []
         for path in STATE.glob("[0-9]*.json") if STATE.exists() else []:
@@ -2098,6 +2107,8 @@ def recover() -> dict[str, Any]:
                 data = read_status(path.stem)
                 if requires_recovery(data):
                     stale.append(data)
+        if expected_job is not None and (len(stale) != 1 or stale[0]["jobId"] != expected_job):
+            raise UpdateError("Outstanding update does not match the coordinator recovery record")
         if not stale:
             if os.path.lexists(PUBLIC_AUTHORITY_HOLD):
                 raise UpdateError("Unresolved public authority hold requires administrator review")
@@ -2340,16 +2351,155 @@ def bootstrap_private_host(checkout: Path) -> dict[str, Any]:
 
 
 
+def maintenance_module(filename: str):
+    # Fixed local, root-owned modules only. Never load from a job payload.
+    path = HERE / filename
+    for item in (path, HERE):
+        info = item.lstat()
+        if (info.st_uid != 0 or info.st_mode & 0o022 or item.is_symlink()
+                or (item == path and not stat.S_ISREG(info.st_mode))
+                or (item == HERE and not stat.S_ISDIR(info.st_mode))):
+            raise UpdateError("Host maintenance coordinator source is not trusted")
+    spec = importlib.util.spec_from_file_location(filename, path)
+    if spec is None or spec.loader is None:
+        raise UpdateError("Host maintenance coordinator is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+WRITER_ENROLLMENT = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
+
+
+def coordinator_enrolled():
+    # The optional host marker is the only switch. No client input, new
+    # remote command or environment flag can select the coordinated path.
+    if not os.path.lexists(WRITER_ENROLLMENT):
+        return False
+    try:
+        writer = maintenance_module("asr-maintenance-writer.py")
+        return writer.enrolled()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise UpdateError("Host maintenance enrollment is unavailable or invalid") from exc
+
+
+def require_coordinator_ready():
+    core = maintenance_module("asr-maintenance-coordinator.py")
+    if core.Coordinator().status().get("state") != "ready":
+        raise UpdateError("Host maintenance is busy or requires review; no update was queued")
+
+
+def dispatch_update_worker(job):
+    if not coordinator_enrolled():
+        return run_job(job)
+    try:
+        return coordinated_worker(["run-coordinated-job", job])
+    except UpdateError:
+        # A queue can race admission. Record a known unstarted job as failed
+        # only under the existing updater lock; never erase a transaction or
+        # an authority hold or claim that an interrupted update was restored.
+        with guard(wait_seconds=5):
+            record = read_status(job)
+            if (record["state"] == "queued" and not os.path.lexists(transaction_path(job))
+                    and not os.path.lexists(PUBLIC_AUTHORITY_HOLD)):
+                status(job, "failed", message="Update was not admitted; retry from the browser.",
+                       failureReason="Host maintenance did not admit this queued job.",
+                       restoration="not_needed", manualInterventionRequired=False)
+        raise
+
+
+def maintenance_projection():
+    """Read-only journal snapshot for the existing release check, not admission."""
+    result = {"schema": 1, "node": "641890", "state": "unavailable",
+              "observedEpoch": int(time.time())}
+    try:
+        core = maintenance_module("asr-maintenance-coordinator.py")
+        state = core.Coordinator().status().get("state")
+        # An idle journal is not proof that all maintenance paths are enrolled.
+        if state in {"ready", "busy", "recovery_required", "blocked"}:
+            result["state"] = "idle" if state == "ready" else state
+    except (UpdateError, OSError, ValueError, ImportError, AttributeError):
+        pass
+    return result
+
+
+def coordinated_worker(argv: list[str]):
+    """Explicit, root-only systemd candidate entry point; not a broker route."""
+    if os.geteuid() != 0:
+        raise UpdateError("Host maintenance requires an administrator")
+    core = maintenance_module("asr-maintenance-coordinator.py")
+    adapters = maintenance_module("asr-maintenance-adapters.py")
+    coordinator = core.Coordinator()
+    # main() can run as __main__, so expose the already-loaded backend
+    # functions instead of importing a second copy of the worker.
+    from types import SimpleNamespace
+    current = SimpleNamespace(**{name: globals()[name] for name in (
+        "read_status", "run_job", "public_completion_evidence",
+        "requires_recovery", "recover", "active_jobs")})
+    try:
+        if len(argv) == 2 and argv[0] == "run-coordinated-job":
+            selected = profile()
+            if (selected.web_container != "allscan-reimagined-layered-allscan-1"
+                    or selected.asterisk_container != "allstarlink3"):
+                raise UpdateError("Coordinated worker is restricted to the reviewed Virtual host profile")
+            record = read_status(argv[1])
+            if record.get("privateCandidate") is not None or record.get("offer") is None:
+                raise UpdateError("Coordinated worker requires an exact authorized public offer")
+            native_updater().validate_offer(record["offer"])
+            return adapters.run_public_virtual_update(coordinator, current, argv[1])
+        if argv in (["reboot-snapshot"], ["reboot-snapshot-public"], ["recover-coordinated-reboot"]):
+            proof = maintenance_module("asr-maintenance-reboot-proof.py")
+            reboot_backend = SimpleNamespace(**{name: globals()[name] for name in (
+                "guard", "active_jobs", "profile", "backend", "inspect", "installed_version",
+                "VERSION_RE", "systemd_properties", "ECHOLINK_DOCKER_UNIT", "run",
+                "require_public_boot_interlock", "read_public_authority_hold",
+                "approved_compose", "compose_metadata", "public_consumer_snapshot",
+                "require_persistent_echolink_consumer", "require_public_consumer_state",
+                "ECHOLINK_DOCKER_UNIT_PATH", "ECHOLINK_DOCKER_DEST", "host_existing",
+                "ECHOLINK_HOST_MARKERS", "trusted_marker", "ECHOLINK_DOCKER_SERVICE_PATHS",
+                "fresh_echolink_feed")})
+            if argv in (["reboot-snapshot"], ["reboot-snapshot-public"]):
+                try:
+                    return proof.snapshot(reboot_backend, public_authority=argv == ["reboot-snapshot-public"])
+                except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    raise UpdateError("Pre-reboot Virtual authority proof is unavailable") from exc
+            current_boot = proof.BOOT_ID.read_text().strip()
+            result = coordinator.recover_verified({"reboot": lambda ref: proof.verify(
+                ref, current_boot, adapters, reboot_backend)}, only_kind="reboot")
+            return {"ok": True, "status": result}
+        if argv == ["recover-coordinated"]:
+            result = coordinator.recover_verified({
+                "install": lambda job: adapters.recover_public_virtual_update(current, job)}, only_kind="install")
+            if active_jobs():
+                raise UpdateError("An updater transaction still needs administrator review")
+            return {"ok": True, "status": result}
+        raise UpdateError("Invalid coordinated maintenance operation")
+    except core.Blocked as exc:
+        raise UpdateError(str(exc)) from exc
+
+
 def main(argv: list[str]) -> int:
     try:
-        if len(argv) == 2 and argv[0] == "bootstrap-private-host":
+        if argv and argv[0] in {"run-coordinated-job", "recover-coordinated", "reboot-snapshot", "reboot-snapshot-public", "recover-coordinated-reboot"}:
+            result = coordinated_worker(argv)
+            if isinstance(result, int):
+                return result
+        elif len(argv) == 2 and argv[0] == "bootstrap-private-host":
+            if coordinator_enrolled():
+                raise UpdateError("Private host bootstrap is not enrolled")
             result = bootstrap_private_host(Path(argv[1]).resolve())
         elif len(argv) == 7 and argv[0] == "queue-private":
+            if coordinator_enrolled():
+                raise UpdateError("Private candidate installation is not enrolled")
             result = queue_private_candidate(Path(argv[1]).resolve(), argv[2], argv[3],
                                              argv[4], argv[5], argv[6])
         elif len(argv) == 2 and argv[0] == "bootstrap-host":
+            if coordinator_enrolled():
+                raise UpdateError("Direct host bootstrap is not enrolled")
             result = bootstrap_host(Path(argv[1]).resolve())
         elif argv == ["approve-compose"]:
+            if coordinator_enrolled():
+                raise UpdateError("Direct compose approval is not enrolled")
             result = approve_compose()
         elif argv == ["check"]:
             selected = profile()
@@ -2362,6 +2512,9 @@ def main(argv: list[str]) -> int:
                     result.update(verifier.browser_offer_details(release))
                 except verifier.UpdateError as exc:
                     raise UpdateError(str(exc)) from exc
+            if (selected.web_container == "allscan-reimagined-layered-allscan-1"
+                    and selected.asterisk_container == "allstarlink3"):
+                result["maintenance"] = maintenance_projection()
         elif argv == ["preflight"]:
             with guard():
                 if active_jobs():
@@ -2371,12 +2524,25 @@ def main(argv: list[str]) -> int:
             verifier = native_updater()
             try:
                 expected = verifier.read_offer_input(sys.stdin.buffer)
+                if coordinator_enrolled():
+                    if expected is None:
+                        raise UpdateError("An exact authorized release offer is required")
+                    verifier.validate_offer(expected)
+                    require_coordinator_ready()
                 result = queue(expected)
             except verifier.UpdateError as exc:
                 raise UpdateError(str(exc)) from exc
         elif argv == ["recover"]:
+            pending_install = False
+            if coordinator_enrolled():
+                core = maintenance_module("asr-maintenance-coordinator.py")
+                snapshot = core.Coordinator().status()
+                pending_install = (snapshot.get("state") == "recovery_required"
+                                   and snapshot.get("operation") == "install")
+                if snapshot.get("state") != "ready" and not pending_install:
+                    raise UpdateError("Host maintenance is busy or requires separate review")
             with guard():
-                if active_jobs():
+                if active_jobs() or pending_install:
                     run(["/usr/bin/systemctl", "start", "--no-block",
                          RECOVERY_UNIT], check=True)
                     result = {"ok": True, "status": "recovery_queued"}
@@ -2385,13 +2551,13 @@ def main(argv: list[str]) -> int:
         elif argv == ["recover-interrupted"]:
             if os.geteuid() != 0:
                 raise UpdateError("Host recovery requires an administrator")
-            result = recover()
+            result = coordinated_worker(["recover-coordinated"]) if coordinator_enrolled() else recover()
         elif len(argv) == 2 and argv[0] == "status":
             result = read_status(argv[1])
         elif len(argv) == 2 and argv[0] == "diagnostic":
             result = diagnostic(argv[1])
         elif len(argv) == 2 and argv[0] == "run-job":
-            return run_job(argv[1])
+            return dispatch_update_worker(argv[1])
         else:
             raise UpdateError("Invalid updater operation")
         print(json.dumps(result, separators=(",", ":")))

@@ -28,14 +28,12 @@
   align-items: end;
   gap: 10px;
 }
-.allscan-favorites-add,
 .allscan-favorites-file-form {
   display: grid;
   grid-template-columns: minmax(110px, 1fr) auto;
   gap: 6px;
   align-items: end;
 }
-.allscan-favorites-add label,
 .allscan-favorites-file-form label {
   grid-column: 1 / -1;
   font-size: 11px;
@@ -43,14 +41,11 @@
   letter-spacing: .08em;
   text-transform: uppercase;
 }
-.allscan-favorites-add input,
-.allscan-favorites-add button,
 .allscan-favorites-tools button {
   min-height: 38px;
   border: 1px solid rgba(148, 190, 212, .34);
   border-radius: 10px;
 }
-.allscan-favorites-add button,
 .allscan-favorites-tools button {
   display: inline-flex;
   align-items: center;
@@ -59,18 +54,10 @@
   padding: 7px 11px;
   background: rgba(74, 163, 223, .13);
 }
-.allscan-favorites-add svg,
 .allscan-favorites-tools svg,
 .allscan-favorite-actions svg {
   width: 15px;
   height: 15px;
-}
-.allscan-favorites-placement {
-  min-height: 38px;
-  padding: 8px 11px;
-  border: 1px solid rgba(148, 190, 212, .24);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, .035);
 }
 .allscan-favorites-tools {
   gap: 7px;
@@ -162,7 +149,6 @@
   .allscan-favorites-inner { padding: 9px; border-radius: 13px; }
   .allscan-favorites-options,
   .allscan-favorites-tools { align-items: stretch; }
-  .allscan-favorites-add,
   .allscan-favorites-file-form { flex: 1 1 100%; }
   .allscan-favorites-tools button { flex: 1 1 120px; }
   .allscan-favorites-table tbody { grid-template-columns: 1fr; }
@@ -197,7 +183,6 @@
   gap: 7px;
   padding-right: 34px;
 }
-.allscan-favorites-add,
 .allscan-favorites-file-form {
   gap: 4px;
 }
@@ -212,18 +197,9 @@
   flex: 0 0 auto;
   white-space: nowrap;
 }
-.allscan-favorites-add {
-  grid-template-columns: 108px auto;
-}
-.allscan-favorites-add input {
-  width: 108px;
-}
-.allscan-favorites-add label,
 .allscan-favorites-file-form label {
   font-size: 10px;
 }
-.allscan-favorites-add input,
-.allscan-favorites-add button,
 .allscan-favorites-tools button,
 .allscan-favorites-file-form select {
   min-height: 30px;
@@ -232,16 +208,9 @@
   padding: 4px 8px;
   font-size: 12px;
 }
-.allscan-favorites-add button,
 .allscan-favorites-tools button {
   gap: 4px;
   padding: 4px 8px;
-}
-.allscan-favorites-placement {
-  min-height: 30px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  font-size: 11px;
 }
 .allscan-favorites-legend {
   margin: 0;
@@ -362,18 +331,6 @@
   background: rgba(255, 255, 255, .035);
   font-size: 9px;
   line-height: 1;
-  white-space: nowrap;
-}
-.allscan-favorite-link-count {
-  display: inline-flex;
-  width: fit-content;
-  min-height: 20px;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 5px;
-  font-size: 10px;
-  font-weight: 800;
-  opacity: .82;
   white-space: nowrap;
 }
 .allscan-favorite-actions {

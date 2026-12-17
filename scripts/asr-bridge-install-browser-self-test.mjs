@@ -8,8 +8,8 @@ import { join, resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '..')
 // Issue #136 meter direction labels run with every release-gate pass of this test.
 await import('./asr-bridge-meter-labels-self-test.mjs')
-const compat = process.argv.find(arg => arg.startsWith('--compat='))?.split('=')[1] || '1.10'
-if (!['1.02','1.03','1.04','1.05','1.06','1.07','1.08','1.09','1.10'].includes(compat)) throw new Error('Unsupported Settings compatibility version.')
+const compat = process.argv.find(arg => arg.startsWith('--compat='))?.split('=')[1] || '1.14'
+if (!['1.02','1.03','1.04','1.05','1.06','1.07','1.08','1.09','1.10','1.14'].includes(compat)) throw new Error('Unsupported Settings compatibility version.')
 const source = await readFile(join(root, 'compat/allscan-v'+compat+'/asr-settings/settings-controller.php'), 'utf8')
 const match = source.match(/<script>\s*(\(function \(\) \{[\s\S]*?\}\)\(\);)\s*<\/script>/)
 if (!match) throw new Error('Settings browser controller was not found.')

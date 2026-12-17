@@ -44,6 +44,13 @@ HOST_FILES = (
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
     "asr-host-bridge-clients.py",
+    "asr-maintenance-coordinator.py",
+    "asr-maintenance-adapters.py",
+    "asr-maintenance-writer.py",
+    "asr-maintenance-reboot-proof.py",
+    "asr-maintenance-m17-adapter.py",
+    "asr-maintenance-m17-proof.py",
+    "asr-maintenance-status.py",
 )
 CONTROL_FILES = (
     "asr-bridge-control.py",

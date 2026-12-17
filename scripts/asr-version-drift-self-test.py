@@ -78,3 +78,154 @@ with TemporaryDirectory() as tmp:
     (web / "index.html").write_text('<script src="/asr/../etc/passwd/assets/x.js"></script>')
     assert all(".." not in c.get("detail", "") or not c["ok"] for c in module.audit(master, web)["checks"])
 print("ASR read-only version drift self-test: PASS")
+
+# Offline approval safety tests. Never touches the installed configuration.
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("drift", HERE / "asr-version-drift.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+actor = "a" * 64
+other = "b" * 64
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    config = root / "config"
+    config.mkdir(mode=0o750)
+    state = root / "review"
+    file = config / "config.json"
+    baseline = config / "health-config.sha256"
+    value = {"node": "641893", "requireLogin": True, "password": "SECRET_NEVER_RETURN",
+             "bridges": [{"id": "dmr", "mode": "dmr", "node": "1001", "backendMode": "managed",
+                          "token": "SECRET_NEVER_RETURN"}]}
+    raw = json.dumps(value).encode()
+    file.write_bytes(raw)
+    def call(verb, data, now=1000):
+        return module.review_settings(config, state, HERE / "asr-config-export.py", verb, data, now=now, uid=os.getuid())
+    def preview():
+        return call("preview", {"session": actor})
+    def approve(ticket, session=actor, confirm=True, now=1001):
+        return call("approve", {"session": session, "ticket": ticket, "confirm": confirm}, now)
+    def fails(fn):
+        try:
+            fn()
+        except (ValueError, OSError):
+            return
+        raise AssertionError("unsafe approval succeeded")
+    first = preview()
+    assert first["firstApproval"] and not baseline.exists()
+    assert first["node"] == "641893" and first["bridges"][0]["node"] == "1001"
+    assert "SECRET_NEVER_RETURN" not in json.dumps(first) and hashlib.sha256(raw).hexdigest() not in json.dumps(first)
+    fails(lambda: approve(first["ticket"], confirm=False))
+    fails(lambda: approve(first["ticket"], session=other))
+    fails(lambda: approve(first["ticket"], now=1601))
+    file.write_bytes(raw + b" ")
+    fails(lambda: approve(first["ticket"]))
+    assert not baseline.exists()
+    file.write_bytes(raw)
+    second = preview()
+    fails(lambda: approve(first["ticket"]))
+    assert approve(second["ticket"])["approved"]
+    assert baseline.read_text().strip() == hashlib.sha256(raw).hexdigest()
+    assert baseline.stat().st_mode & 0o777 == 0o600 and file.read_bytes() == raw
+    fails(lambda: approve(second["ticket"]))
+    assert preview() == {"ok": True, "alreadyApproved": True}
+    file.write_bytes(raw + b" ")
+    changed = preview()
+    assert not changed["firstApproval"]
+    prior = baseline.read_bytes()
+    baseline.write_text("f" * 64)
+    fails(lambda: approve(changed["ticket"]))
+    baseline.write_bytes(prior)
+    new = preview()
+    assert approve(new["ticket"])["approved"]
+    assert file.read_bytes() == raw + b" "
+    baseline.unlink()
+    baseline.symlink_to(file)
+    fails(preview)
+    baseline.unlink()
+    file.write_text('{"node":"641893","node":"641894"}')
+    fails(preview)
+    file.write_text('{"node":"641893","bridges":[{"id":"x","node":"641893"}]}')
+    fails(preview)
+    assert not baseline.exists()
+print("Health settings review: PASS (approval, expiry, identity, changed bytes, prior approval, replay, redaction, symlink, invalid config)")
+
+# A normal PHP Settings save replaces the file as the web user. Do not
+# classify that supported ownership as unsafe, or accept it for private records.
+from types import SimpleNamespace
+from unittest.mock import patch
+import fcntl
+with patch.object(module.grp, "getgrgid", return_value=SimpleNamespace(gr_name="www-data")), \
+     patch.object(module.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=33, pw_gid=33)):
+    directory = SimpleNamespace(st_uid=0, st_gid=33, st_mode=0o40775)
+    assert module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=33), directory)
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=1234, st_gid=33), directory)
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=1234), directory)
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=33), SimpleNamespace(st_uid=33, st_gid=33, st_mode=0o40775))
+    assert not module.trusted_config_owner(SimpleNamespace(st_uid=33, st_gid=33), SimpleNamespace(st_uid=0, st_gid=33, st_mode=0o40777))
+with tempfile.TemporaryDirectory() as temp:
+    config = Path(temp) / "settings"
+    config.mkdir()
+    file = config / "config.json"
+    file.write_text('{"node":"641893","bridges":[]}')
+    baseline = config / "health-config.sha256"
+    fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        result = module.config_baseline_checks(file, baseline, os.getuid())[0]
+        assert result["state"] == "settings-save-in-progress" and not result["ok"]
+        assert not baseline.exists()
+    finally:
+        os.close(fd)
+    if os.geteuid() == 0:
+        try:
+            account = module.pwd.getpwnam("www-data")
+        except KeyError:
+            account = None
+        if account:
+            os.chown(config, 0, account.pw_gid)
+            config.chmod(0o775)
+            os.chown(file, account.pw_uid, account.pw_gid)
+            file.chmod(0o664)
+            assert module.config_baseline_checks(file, baseline)[0]["state"] == "not-enrolled"
+            state = Path(temp) / "review"
+            def review(verb, payload):
+                return module.review_settings(config, state, HERE / "asr-config-export.py", verb, payload)
+            ticket = review("preview", {"session": actor})["ticket"]
+            assert review("approve", {"session": actor, "ticket": ticket, "confirm": True})["approved"]
+            assert baseline.stat().st_uid == 0 and baseline.stat().st_mode & 0o777 == 0o600
+            assert file.stat().st_uid == account.pw_uid
+            assert module.config_baseline_checks(file, baseline)[0]["ok"]
+            os.chown(baseline, account.pw_uid, account.pw_gid)
+            assert not module.config_baseline_checks(file, baseline)[0]["ok"]
+            try:
+                review("preview", {"session": actor})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Web-owned approval record was accepted")
+            print("Actual root/web-service ownership and private baseline: PASS")
+print("Settings writer ownership and active-save lock: PASS")
+
+# Verify the source and extracted package both retain exact, admin-only wiring.
+root = HERE.parent
+api = (root / "server/asr-api.php").read_text()
+start = api.index("if (in_array($action, ['health-settings-preview', 'health-settings-approve'], true))")
+route = api[start:api.index("if ($action === 'release-status')", start)]
+for marker in ("asr_require_post();", "asr_require_admin();", "HTTP_ORIGIN", "HTTP_X_ASR_REQUESTED_WITH",
+               "HTTP_AUTHORIZATION", "cpass", "confirm", "--review-preview", "--review-approve"):
+    assert marker in route, marker
+assert route.index("asr_require_admin();") < route.index("proc_open(")
+policy = (root / "scripts/asr-reapply.sh").read_text()
+for verb in ("--review-preview", "--review-approve"):
+    line = "$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-version-drift " + verb
+    assert line in policy.splitlines()
+    assert policy.count(line) == 1
+print("Health settings review API and least-privilege wiring: PASS")

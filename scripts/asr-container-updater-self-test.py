@@ -782,6 +782,27 @@ def main() -> int:
             assert up.release_inventory(stage) == inventory
             installer.write_text(source.replace('    "asr-host-bridge-clients.py",\n', ""))
             assert set(up.release_inventory(stage)) == set(inventory) - {"asr-host-bridge-clients.py"}
+            maintenance = tuple(name for name in up.HOST_FILES if name.startswith("asr-maintenance-"))
+            assert maintenance
+            partial = tuple(name for name in up.HOST_FILES if name != maintenance[0])
+            legacy = tuple(name for name in up.HOST_FILES if name not in maintenance)
+            try:
+                up.host_inventory(partial)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Partial coordinator inventory accepted")
+            with mock.patch.object(up.os.path,"lexists",return_value=False):
+                assert set(maintenance).isdisjoint(up.host_inventory(legacy))
+            with mock.patch.object(up.os.path,"lexists",return_value=True):
+                try:
+                    up.host_inventory(legacy)
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Enrolled host accepted legacy coordinator-less release")
+                assert set(maintenance) <= set(up.host_inventory())
+
             installer.write_text(source.replace('    "asr-bridge-control.py",\n', ""))
             assert set(up.release_inventory(stage)) == set(inventory) - {"asr-bridge-control.py"}
             installer.write_text(source.replace("HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 2", "HOST_UPDATER_INFRASTRUCTURE_SCHEMA = 1"))
@@ -1195,7 +1216,21 @@ def main() -> int:
         assert up.recover()["status"] == "nothing_to_recover"
         early_job = "20261124-120010-aabbccdd"
         up.status(early_job, "building")
-        assert up.recover()["status"] == "not_needed"
+        with mock.patch.object(up, "recover_transaction") as restore:
+            try:
+                up.recover(expected_job="20261124-120099-aabbccdd")
+            except up.UpdateError:
+                assert up.read_status(early_job)["state"] == "building"
+                restore.assert_not_called()
+            else:
+                raise AssertionError("Unrelated coordinator recovery was accepted")
+        assert up.recover(expected_job=early_job)["status"] == "not_needed"
+        try:
+            up.recover(expected_job=early_job)
+        except up.UpdateError:
+            pass
+        else:
+            raise AssertionError("Missing bound recovery was accepted")
         queued_job = "20261124-120011-aabbccdd"
         up.status(queued_job, "queued")
         with mock.patch.object(up, "run", return_value=completed(stdout="ActiveState=activating\nJob=123\n")):
@@ -1221,6 +1256,108 @@ def main() -> int:
         else:
             raise AssertionError("unverified interrupted legacy update accepted")
         up.status(legacy_job, "failed", manualInterventionRequired=False)
+        # Existing release discovery can carry a narrow, non-authorizing
+        # maintenance snapshot without new remote commands or raw diagnostics.
+        with mock.patch.object(up, "maintenance_module", side_effect=OSError("missing")):
+            assert up.maintenance_projection()["state"] == "unavailable"
+        for original, expected_state in (("ready","idle"), ("busy","busy"),
+                ("blocked","blocked"), ("recovery_required","recovery_required"),
+                ("unsafe","unavailable")):
+            candidate = SimpleNamespace(Coordinator=lambda: SimpleNamespace(
+                status=lambda: {"state": original, "message": "private detail"}))
+            with mock.patch.object(up,"maintenance_module",return_value=candidate):
+                projection = up.maintenance_projection()
+                assert projection["state"] == expected_state
+                assert set(projection) == {"schema","node","state","observedEpoch"}
+
+        # The explicit coordinator worker uses the actual backend functions
+        # without introducing a broker capability or replacing legacy tests.
+        core = load("coordinator_core", "asr-maintenance-coordinator.py")
+        adapters = load("coordinator_adapters", "asr-maintenance-adapters.py")
+        coordinator = core.Coordinator(root / "coordinator-integration")
+        coordinator.initialize()
+        coordinated_job = "20261216-031000-abcdef12"
+        with mock.patch.object(up.os, "geteuid", return_value=1000):
+            try:
+                up.coordinated_worker(["run-coordinated-job", coordinated_job])
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Non-root coordinated worker accepted")
+        # Mock euid only for the entry point; keep the journal ownership check
+        # consistent with the actual fixture user's UID.
+        core_fixture = SimpleNamespace(Coordinator=lambda: coordinator, Blocked=core.Blocked)
+        proof = {"ok": True, "node": "641890", "jobId": coordinated_job,
+                 "installedVersion": "1.0.0-beta.8.9.3", "sha256": "a" * 64,
+                 **{key: True for key in ("healthVerified", "storageVerified",
+                     "backupVerified", "echoLinkVerified", "configurationVerified")}}
+        with mock.patch.object(up, "maintenance_module", side_effect=[core_fixture, adapters]), mock.patch.object(
+                up.os, "geteuid", return_value=0), mock.patch.object(core, "_secure"), mock.patch.object(
+                up, "read_status", return_value={"state": "queued", "offer": {"version": proof["installedVersion"], "sha256": proof["sha256"]}}), mock.patch.object(
+                up, "profile", return_value=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1", asterisk_container="allstarlink3")), mock.patch.object(
+                up, "native_updater", return_value=SimpleNamespace(validate_offer=lambda offer: offer)), mock.patch.object(
+                up, "run_job", return_value=0) as worker, mock.patch.object(
+                up, "public_completion_evidence", return_value=proof):
+            assert up.coordinated_worker(["run-coordinated-job", coordinated_job]) == 0
+            worker.assert_called_once_with(coordinated_job)
+        assert coordinator.receipt(adapters.request_id("install", coordinated_job))["state"] == "succeeded"
+        # The existing fixed systemd run-job route selects the coordinator
+        # only after explicit host enrollment. No new browser capability.
+        with mock.patch.object(up, "coordinator_enrolled", return_value=False), mock.patch.object(
+                up, "run_job", return_value=0) as legacy, mock.patch.object(
+                up, "coordinated_worker") as coordinated:
+            assert up.dispatch_update_worker(coordinated_job) == 0
+            legacy.assert_called_once_with(coordinated_job)
+            coordinated.assert_not_called()
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "run_job") as legacy, mock.patch.object(
+                up, "coordinated_worker", return_value=0) as coordinated:
+            assert up.dispatch_update_worker(coordinated_job) == 0
+            coordinated.assert_called_once_with(["run-coordinated-job", coordinated_job])
+            legacy.assert_not_called()
+        race_job = "20261216-031100-abcdef12"
+        up.status(race_job, "queued")
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "coordinated_worker", side_effect=up.UpdateError("busy")):
+            try:
+                up.dispatch_update_worker(race_job)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Denied admission accepted")
+        assert up.read_status(race_job)["state"] == "failed"
+        assert up.read_status(race_job)["restoration"] == "not_needed"
+        # A transaction, hold, or changed status must never be rewritten as
+        # a harmless denial. Existing recovery evidence remains intact.
+        up.status(race_job, "installing")
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "coordinated_worker", side_effect=up.UpdateError("interrupted")):
+            try:
+                up.dispatch_update_worker(race_job)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Interrupted update accepted")
+        assert up.read_status(race_job)["state"] == "installing"
+        up.status(race_job, "failed", manualInterventionRequired=False)
+        for state in ("busy", "blocked", "recovery_required", "unavailable"):
+            with mock.patch.object(up, "maintenance_module", return_value=SimpleNamespace(
+                    Coordinator=lambda: SimpleNamespace(status=lambda: {"state":state}))):
+                try:
+                    up.require_coordinator_ready()
+                except up.UpdateError:
+                    pass
+                else:
+                    raise AssertionError("Non-ready queue accepted")
+
+        for command in ("run-coordinated-job", "recover-coordinated", "reboot-snapshot", "reboot-snapshot-public", "recover-coordinated-reboot"):
+            try:
+                broker.read_request(io.BytesIO(json.dumps({"schema":1,"update":command}).encode()))
+            except broker.BrokerError:
+                pass
+            else:
+                raise AssertionError("Coordinated root worker was exposed to broker")
+
         # Root-only recovery command is not a broker capability.
         try:
             broker.read_request(__import__("io").BytesIO(b'{"schema":1,"update":"recover-interrupted"}'))

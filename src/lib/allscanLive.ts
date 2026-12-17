@@ -76,7 +76,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.2'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.4'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -498,19 +498,6 @@ export type UpdateCheck = {
   releaseNotes?: VerifiedReleaseNotes | null
 }
 
-export type UpdatePreflight = {
-  ok: boolean
-  installedVersion: string
-  availableVersion: string
-  compatible: boolean
-  diskSpace: string
-  services: string
-  configuration: string
-  backup: string
-  restartRequired: boolean
-  rebootRequired: boolean
-}
-
 export type UpdateJob = {
   ok: boolean
   jobId: string
@@ -548,9 +535,7 @@ async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', 
 }
 
 export const checkAsrUpdate = () => updateRequest<UpdateCheck>('update-check')
-export const preflightAsrUpdate = () => updateRequest<UpdatePreflight>('update-preflight', 'POST')
 export const queueAsrUpdate = (offer: UpdateOffer) => updateRequest<UpdateJob>('update-queue', 'POST', '', offer)
-export const recoverAsrUpdate = () => updateRequest<{ ok: boolean; status: string }>('update-recover', 'POST')
 export const fetchAsrUpdateJob = (jobId: string) =>
   updateRequest<UpdateJob>('update-job-status', 'GET', jobId)
 export const updateJobReportUrl = (jobId: string) => {
