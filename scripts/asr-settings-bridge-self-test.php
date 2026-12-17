@@ -856,4 +856,57 @@ foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'
         "$version missing isolated Zello save guard.");
 }
 
+// Admins may edit only accounts below their own permission level, and a
+// signed-out visitor on a private node receives branding-only runtime config.
+$apiSource = file_get_contents($apiPath);
+$saveStart = strpos($apiSource, 'function asr_settings_user_save(): array {');
+$saveEnd = $saveStart === false ? false : strpos($apiSource, "\n}\n", $saveStart);
+check($saveStart !== false && $saveEnd !== false, 'User save handler is missing from the API.');
+final class AsrUserSaveStop extends RuntimeException {}
+final class AsrUserSaveModelFixture {
+    public array $saved = [];
+    public string $error = '';
+    public function __construct(private array $users) {}
+    public function getUserById(int $id, int $permission): ?object { return isset($this->users[$id]) ? clone $this->users[$id] : null; }
+    public function validateFields(object $user): bool { return true; }
+    public function validatePassword(string $password): bool { return true; }
+    public function update(object $user): bool { $this->saved[] = $user; return true; }
+    public function add(object $user): bool { $this->saved[] = $user; return true; }
+}
+if (!defined('PERMISSION_NONE')) define('PERMISSION_NONE', 0);
+$asrUserSaveSuper = false;
+$asrUserSavePermission = 10;
+function superUser(): bool { global $asrUserSaveSuper; return $asrUserSaveSuper; }
+function userPermission($target = null): int { global $asrUserSavePermission; return $target === null ? $asrUserSavePermission : (int) $target->permission; }
+function parseIntList(string $value): array { return []; }
+function asr_error(string $message, int $status = 400): void { throw new AsrUserSaveStop($message, $status); }
+function asr_settings_users_payload(): array { return ['ok' => true]; }
+eval(substr($apiSource, $saveStart, $saveEnd - $saveStart + 2));
+$userSaveAttempt = static function (int $actorPermission, bool $super, int $targetId, int $newPermission) use (&$asrUserSaveSuper, &$asrUserSavePermission): int {
+    global $userModel, $user;
+    $asrUserSaveSuper = $super;
+    $asrUserSavePermission = $actorPermission;
+    $user = (object) ['user_id' => 1, 'permission' => $actorPermission];
+    $userModel = new AsrUserSaveModelFixture([
+        2 => (object) ['user_id' => 2, 'permission' => 12, 'last_login' => 0],
+        3 => (object) ['user_id' => 3, 'permission' => 10, 'last_login' => 0],
+        4 => (object) ['user_id' => 4, 'permission' => 8, 'last_login' => 0],
+    ]);
+    $_POST = ['userId' => (string) $targetId, 'permission' => (string) $newPermission, 'name' => 'N0CALL', 'password' => 'changed'];
+    try { asr_settings_user_save(); } catch (AsrUserSaveStop $stop) { return $stop->getCode(); }
+    return 200;
+};
+$GLOBALS['asrUserSaveSuper'] = &$asrUserSaveSuper;
+$GLOBALS['asrUserSavePermission'] = &$asrUserSavePermission;
+check($userSaveAttempt(10, false, 2, 8) === 403, 'Admin could edit a Superuser account.');
+check($userSaveAttempt(10, false, 3, 8) === 403, 'Admin could edit another Admin account.');
+check($userSaveAttempt(10, false, 4, 2) === 200, 'Admin could not edit a lower-level account.');
+check($userSaveAttempt(12, true, 3, 8) === 200, 'Superuser could not edit an Admin account.');
+$runtimeStart = strpos($apiSource, "if (\$action === 'runtime-config') {");
+$runtimeEnd = $runtimeStart === false ? false : strpos($apiSource, "\n}\n", $runtimeStart);
+$runtimeBlock = $runtimeStart === false || $runtimeEnd === false ? '' : substr($apiSource, $runtimeStart, $runtimeEnd - $runtimeStart);
+check(str_contains($runtimeBlock, 'if (!readOk())') && str_contains($runtimeBlock, "'bridges' => []")
+    && str_contains($runtimeBlock, "'protectedBanIdentities' => []") && str_contains($runtimeBlock, "'resourceWarnings' => []"),
+    'Signed-out runtime config on a private node is not limited to branding.');
+
 echo "ASR bridge Settings self-test passed\n";

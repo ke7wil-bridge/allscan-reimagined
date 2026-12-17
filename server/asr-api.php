@@ -4355,6 +4355,7 @@ function asr_settings_user_save(): array {
     if ($editing && $id === (int) $user->user_id) asr_error('Use My Account to edit your own account.', 400);
     $target = $editing ? $userModel->getUserById($id, PERMISSION_NONE) : (object) ['last_login' => 0];
     if ($editing && !$target) asr_error('User not found.', 404);
+    if ($editing && !superUser() && userPermission() <= userPermission($target)) asr_error('You cannot edit an account at this permission level.', 403);
     $permission = (int) ($_POST['permission'] ?? PERMISSION_NONE);
     if ($permission < PERMISSION_NONE || $permission > userPermission() || (!superUser() && $permission >= userPermission())) asr_error('You cannot assign that permission level.', 403);
     if (!$editing && $permission <= PERMISSION_NONE) asr_error('A new user must have an enabled permission level.', 400);
@@ -4540,7 +4541,16 @@ if ($action === 'tgif-user-logout') {
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'tgif-user-session') asr_error('Invalid TGIF session request.', 403);
     asr_json(asr_tgif_node_command('logout'));
 }
-if ($action === 'runtime-config') asr_json(asr_runtime_config());
+if ($action === 'runtime-config') {
+    $runtimeConfig = asr_runtime_config();
+    // Without read access (private node, signed out) share branding only.
+    if (!readOk()) $runtimeConfig = array_merge($runtimeConfig, [
+        'storageWarning' => '', 'phpSecurityWarning' => '', 'resourceWarnings' => [],
+        'tgifSessionRequired' => false, 'protectedBanIdentities' => [],
+        'protectedDisconnectIdentities' => [], 'bridges' => [],
+    ]);
+    asr_json($runtimeConfig);
+}
 if ($action === 'node-diagnostics') {
     asr_require_read();
     asr_json(asr_node_diagnostics_payload());
