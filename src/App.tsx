@@ -96,6 +96,7 @@ import {
   talkerCardDescription,
   type RuntimeConfig,
   type ReleaseStatus,
+  type UpdateCheck,
   type GlobalBan,
   type GlobalBanAuditEvent,
   type AslBan,
@@ -769,6 +770,15 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banAdminStatus, setBanAdminStatus] = useState('')
   const [releaseResult, setReleaseResult] = useState<{ username: string; status: ReleaseStatus } | null>(null)
   const releaseStatus = authChecked && authStatus.isAdmin && releaseResult?.username === authStatus.username ? releaseResult.status : null
+  // A live compatibility check supersedes the daily cached announcement for this account.
+  const [liveUpdateResult, setLiveUpdateResult] = useState<{ username: string; status: UpdateCheck } | null>(null)
+  const liveUpdate = authChecked && authStatus.isAdmin && liveUpdateResult?.username === authStatus.username ? liveUpdateResult.status : null
+  const noticeVersion = liveUpdate
+    ? (liveUpdate.updateAvailable ? liveUpdate.availableVersion : '')
+    : (releaseStatus?.updateAvailable ? releaseStatus.availableVersion : '')
+  const recordLiveUpdate = useCallback((status: UpdateCheck) => {
+    if (status.ok === true && status.checkStatus !== 'pending') setLiveUpdateResult({ username: authStatus.username, status })
+  }, [authStatus.username])
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [systemHealthOpen, setSystemHealthOpen] = useState(false)
@@ -1560,7 +1570,7 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.canWrite === next.canWrite && current.isAdmin === next.isAdmin
               ? current : next
           ))
-          if (!next.isAdmin) { setReleaseResult(null); setSystemHealthOpen(false) }
+          if (!next.isAdmin) { setReleaseResult(null); setLiveUpdateResult(null); setSystemHealthOpen(false) }
           setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
@@ -1572,6 +1582,7 @@ function App({ config }: { config: RuntimeConfig }) {
           setAuthStatus(loggedOutAuth)
           setSystemHealthOpen(false)
           setReleaseResult(null)
+          setLiveUpdateResult(null)
           setStickyHeader(true)
           setAuthChecked(false)
           consecutiveFailures += 1
@@ -3705,7 +3716,7 @@ function App({ config }: { config: RuntimeConfig }) {
                 {config.brandByline ? <span className="allscan-byline">{config.brandByline}</span> : null}
               </div>
             </a>
-            {authChecked && authStatus.isAdmin && releaseStatus?.updateAvailable && releaseStatus.availableVersion !== dismissedUpdateVersion ? (
+            {authChecked && authStatus.isAdmin && noticeVersion && noticeVersion !== dismissedUpdateVersion ? (
               <div className="allscan-update-notice" role="status" aria-live="polite">
                 <span>Update available</span>
                 <button type="button" onClick={() => { setUpdateDialogView('update'); setUpdateDialogOpen(true) }} aria-haspopup="dialog" aria-expanded={updateDialogOpen}>Details</button>
@@ -4783,10 +4794,10 @@ function App({ config }: { config: RuntimeConfig }) {
 
       {systemHealthOpen && authStatus.isAdmin ? <SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /> : null}
 
-      {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onRemind={() => {
-        if (!releaseStatus?.updateAvailable) return
-        writeDismissedUpdateVersion(releaseStatus.availableVersion)
-        setDismissedUpdateVersion(releaseStatus.availableVersion)
+      {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onChecked={recordLiveUpdate} onRemind={(version) => {
+        if (!version) return
+        writeDismissedUpdateVersion(version)
+        setDismissedUpdateVersion(version)
         setUpdateDialogOpen(false)
       }} initialUpdate={releaseStatus ? { ok: true, installedVersion: releaseStatus.installedVersion, availableVersion: releaseStatus.availableVersion, updateAvailable: releaseStatus.updateAvailable } : null} /> : null}
 

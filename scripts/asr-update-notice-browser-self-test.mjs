@@ -71,7 +71,14 @@ try {
       const dialog = page.getByRole('dialog',{name:'Update ASR'})
       await dialog.waitFor()
       await dialog.getByRole('button',{name:'Update Now',exact:true}).waitFor()
-      assert.equal(await dialog.getByRole('button',{name:'Update Now',exact:true}).isEnabled(),true)
+      const updateButton=dialog.getByRole('button',{name:'Update Now',exact:true})
+      assert.equal(await updateButton.isEnabled(),true)
+      const style=await updateButton.evaluate(e=>{const c=getComputedStyle(e);return {border:parseFloat(c.borderTopWidth),background:c.backgroundColor,height:e.getBoundingClientRect().height,cursor:c.cursor}})
+      assert.ok(style.border>=1 && style.background!=='rgba(0, 0, 0, 0)' && style.height>=30 && style.cursor==='pointer',name+': update action not styled as a button '+JSON.stringify(style))
+      await updateButton.focus()
+      await page.keyboard.press('Shift+Tab')
+      await page.keyboard.press('Tab')
+      assert.ok(await updateButton.evaluate(e=>e===document.activeElement && e.matches(':focus-visible') && parseFloat(getComputedStyle(e).outlineWidth)>=2),name+': update action keyboard focus invisible')
       assert.ok(await dialog.getByRole('link', { name: 'Release details' }).getAttribute('href'), name)
       assert.ok(await dialog.getByRole('link', { name: 'Download archive (advanced)' }).getAttribute('href'), name)
       assert.deepEqual(await dialog.locator('.asr-release-version-transition > *').allTextContents(), ['v1.0.0 Beta 6','→','v1.0.0 Beta 6.1'])
@@ -82,6 +89,49 @@ try {
       await context.close()
       console.log(name + ': PASS')
     }
+  }
+  // #561: stale daily release metadata must never be presented as the checked update.
+  for (const width of [390,1280]) {
+    const context=await browser.newContext({viewport:{width,height:844}})
+    await context.addInitScript(version=>localStorage.setItem('asrWhatsNewSeenVersion.v1',version),version)
+    let latest='1.0.0-beta.8.9.2'
+    let eligible=true
+    await context.route('**/asr-api.php?*',async route=>{
+      const action=new URL(route.request().url()).searchParams.get('action')
+      if(action==='release-status')return route.fulfill({json:{ok:true,status:'update_available',updateAvailable:true,installedVersion:'1.0.0-beta.8.8.2',installedLabel:'Beta 8.8.2',availableVersion:'1.0.0-beta.8.9.1',availableLabel:'Beta 8.9.1',releaseUrl:'https://github.com/ke7wil-bridge/allscan-reimagined/releases/tag/v1.0.0-beta.8.9.1',package:{name:'old.tar.gz',url:'https://github.com/ke7wil-bridge/allscan-reimagined/releases/download/v1.0.0-beta.8.9.1/old.tar.gz',sha256:'a'.repeat(64)}}})
+      if(action==='update-check'){
+        const live={version:latest,sha256:'b'.repeat(64)}
+        return route.fulfill({json:{ok:true,installedVersion:'1.0.0-beta.8.8.2',availableVersion:eligible?latest:'1.0.0-beta.8.8.2',updateAvailable:eligible,checkStatus:'checked',updateMode:'native',...(eligible?{offer:live,releaseNotes:{...live,markdown:releaseNotes.markdown}}:{})}})
+      }
+      return route.continue()
+    })
+    const page=await context.newPage()
+    await page.goto(url)
+    const notice=page.locator('.allscan-update-notice')
+    await notice.getByRole('button',{name:'Details'}).click()
+    const dialog=page.getByRole('dialog',{name:'Update ASR'})
+    await dialog.getByRole('button',{name:'Update Now',exact:true}).waitFor()
+    assert.deepEqual(await dialog.locator('.asr-release-version-transition > *').allTextContents(),['1.0.0-beta.8.8.2','→','1.0.0-beta.8.9.2'])
+    assert.equal(await dialog.getByText('Beta 8.9.1',{exact:true}).count(),0)
+    assert.equal(await dialog.getByRole('link',{name:'Download archive (advanced)'}).count(),0)
+    await dialog.getByRole('button',{name:'Remind me with the next version'}).click()
+    await notice.waitFor({state:'hidden'})
+    assert.equal(await page.evaluate(()=>localStorage.getItem('asrUpdateNoticeDismissedVersion.v1')),'1.0.0-beta.8.9.2')
+    await page.reload()
+    await notice.getByRole('button',{name:'Details'}).click()
+    await dialog.getByRole('button',{name:'Update Now',exact:true}).waitFor()
+    await notice.waitFor({state:'hidden'})
+    latest='1.0.0-beta.8.9.3'
+    await dialog.getByRole('button',{name:'Check for Update'}).click()
+    await dialog.locator('.asr-release-version-transition strong').getByText(latest,{exact:true}).waitFor()
+    await notice.waitFor()
+    eligible=false
+    await dialog.getByRole('button',{name:'Check for Update'}).click()
+    await dialog.getByText('ASR is up to date.',{exact:true}).waitFor()
+    await notice.waitFor({state:'hidden'})
+    assert.equal(await dialog.locator('.asr-release-details').count(),0)
+    await context.close()
+    console.log('#561 stale cached version, dismissal, reload, new release and up-to-date: '+width+' PASS')
   }
   // An update notice must never be fetched or rendered for non-admin accounts.
   for (const permission of [0,2,4,6]) {
@@ -102,13 +152,20 @@ try {
   }
   // Check that the reminder still dismisses only the current offered release.
   const page = await browser.newPage()
+  // Use the same explicit checked offer as the theme fixtures, not the
+  // mock server's default updater response (which can report no update).
+  await page.route('**/asr-api.php?*', async route => {
+    const action = new URL(route.request().url()).searchParams.get('action')
+    if (action === 'update-check') return route.fulfill({json:{ok:true,installedVersion:'1.0.0-beta.6',availableVersion:offer.version,updateAvailable:true,checkStatus:'checked',updateMode:'native',offer,releaseNotes}})
+    return route.continue()
+  })
   await page.addInitScript(version => localStorage.setItem('asrWhatsNewSeenVersion.v1', version), version)
   await page.goto(url)
   await page.locator('.allscan-update-notice').getByRole('button',{name:'Details'}).click()
   await page.getByRole('button', { name: 'Remind me with the next version' }).click()
   await page.locator('.allscan-update-notice').waitFor({ state: 'hidden' })
   await Promise.all([page.waitForResponse(r => r.url().includes('action=release-status')), page.reload()])
-  assert.ok(await page.evaluate(() => Boolean(localStorage.getItem('asrUpdateNoticeDismissedVersion.v1'))))
+  assert.ok(await page.evaluate(() => localStorage.getItem('asrUpdateNoticeDismissedVersion.v1') === '1.0.0-beta.6.1'))
   assert.equal(await page.locator('.allscan-update-notice').count(), 0)
   await page.close()
   console.log('ASR update notice browser self-test passed')

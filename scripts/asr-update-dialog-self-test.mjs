@@ -21,7 +21,7 @@ const automaticCheck = source.slice(
   source.indexOf('\n\n  const run = async'),
 )
 check(
-  automaticCheck.includes('void checkAsrUpdate()') && automaticCheck.includes('}, [jobId])'),
+  automaticCheck.includes('void checkAsrUpdate()') && automaticCheck.includes('}, [jobId, onChecked])') && automaticCheck.includes('onChecked?.(next)'),
   'Opening the update dialog does not perform a live release check.',
 )
 
@@ -75,8 +75,8 @@ check(
 )
 check(
   appSource.includes("const UPDATE_NOTICE_DISMISS_KEY = 'asrUpdateNoticeDismissedVersion.v1'")
-    && appSource.includes('releaseStatus.availableVersion !== dismissedUpdateVersion')
-    && appSource.includes('writeDismissedUpdateVersion(releaseStatus.availableVersion)')
+    && appSource.includes('noticeVersion !== dismissedUpdateVersion') && appSource.includes('const noticeVersion = liveUpdate')
+    && appSource.includes('writeDismissedUpdateVersion(version)') && source.includes('onRemind(available.availableVersion)')
     && source.includes('Remind me with the next version') && appSource.includes('onRemind='),
   'Update notice cannot be dismissed for only the currently offered version.',
 )
