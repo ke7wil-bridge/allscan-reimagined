@@ -760,7 +760,6 @@ html[data-asr-theme="lcars-frame"] .allscan-access-numbers { font-variant-numeri
 }
 @media (max-width: 850px) {
   html[data-asr-theme="lcars-frame"] .allscan-header { border-bottom: 5px solid var(--picard-rail); }
-  html[data-asr-theme="lcars-frame"] .allscan-controls-section { min-width: 0 !important; }
   html[data-asr-theme="lcars-frame"] .allscan-controls-shell { max-width: 100%; }
 }
 
