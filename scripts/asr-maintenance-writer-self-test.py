@@ -166,6 +166,19 @@ class Tests(unittest.TestCase):
         for req, route in cases:
             self.assertEqual(writer.classify(req), route)
 
+    def test_digital_bridge_rejected_input_does_not_start_operation(self):
+        def reject():
+            raise RuntimeError("YSF Net Bridge tuning is disabled by configuration.")
+        with self.assertRaises(RuntimeError):
+            writer.run_digital_bridge(self.c, "ysf", "connect", "ysf_net",
+                                      lambda: self.fail("rejected request ran"), reject)
+        # An ordinary rejection must not block backups or later maintenance.
+        self.assertEqual(self.c.status()["state"], "ready")
+        result = {"ok": True, "bridgeId": "ysf_net"}
+        self.assertEqual(writer.run_digital_bridge(self.c, "ysf", "connect", "ysf_net",
+                                                   lambda: result, lambda: None), result)
+        self.assertEqual(self.c.status()["state"], "ready")
+
     def test_digital_bridge_broker_and_direct_share_single_admission(self):
         req = {"kind": "control", "program": "managed-dmr", "args": ["--bridge", "dmr_net", "--connect", "3100"]}
         result = {"ok": True, "bridgeId": "dmr_net"}

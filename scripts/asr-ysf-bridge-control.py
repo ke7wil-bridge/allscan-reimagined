@@ -624,7 +624,7 @@ def parse_imported_hosts(content: bytes) -> tuple[str, list[dict]]:
     return text, destinations
 
 
-def _admit_ysf_mutation(action: str, identity: str, execute):
+def _admit_ysf_mutation(action: str, identity: str, execute, precheck=None):
     try:
         spec = importlib.util.spec_from_file_location(
             "asr_maintenance_writer_hook",
@@ -634,7 +634,7 @@ def _admit_ysf_mutation(action: str, identity: str, execute):
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             if mod.enrolled():
-                return mod.run_digital_bridge(mod.trusted_core(), "ysf", action, identity, execute)
+                return mod.run_digital_bridge(mod.trusted_core(), "ysf", action, identity, execute, precheck)
     except ControlError:
         raise
     except Exception as exc:
@@ -643,7 +643,17 @@ def _admit_ysf_mutation(action: str, identity: str, execute):
 
 
 def import_hosts(bridge_id: str, content: bytes, path: Path = CONFIG_PATH) -> dict:
-    return _admit_ysf_mutation("import-hosts", bridge_id, lambda: _import_hosts_impl(bridge_id, content, path))
+    def precheck():
+        require_secure_config_file(path)
+        bridge_config(bridge_id, path, require_active=False)
+        parse_imported_hosts(content)
+    return _admit_ysf_mutation("import-hosts", bridge_id, lambda: _import_hosts_impl(bridge_id, content, path), precheck)
+
+
+def _ysf_tune_precheck(bridge_id: str, path: Path) -> None:
+    require_secure_config_file(path)
+    if not bridge_config(bridge_id, path).get("allowTune"):
+        raise ControlError("YSF Net Bridge tuning is disabled by configuration.")
 
 
 def _import_hosts_impl(bridge_id: str, content: bytes, path: Path = CONFIG_PATH) -> dict:
@@ -869,7 +879,8 @@ def sync_custom_catalog(bridge: dict, reload_gateway: bool = True) -> dict:
 
 
 def sync_all_custom_catalogs(path: Path = CONFIG_PATH) -> list[dict]:
-    return _admit_ysf_mutation("sync-custom-hosts", "all_bridges", lambda: _sync_all_custom_catalogs_impl(path))
+    return _admit_ysf_mutation("sync-custom-hosts", "all_bridges", lambda: _sync_all_custom_catalogs_impl(path),
+                               lambda: require_secure_config_file(path))
 
 
 def _sync_all_custom_catalogs_impl(path: Path = CONFIG_PATH) -> list[dict]:
@@ -1157,7 +1168,8 @@ def prepare_control(bridge: dict) -> dict:
 
 
 def connect(bridge_id: str, destination: str, user: str, path: Path = CONFIG_PATH) -> dict:
-    return _admit_ysf_mutation("connect", bridge_id, lambda: _connect_impl(bridge_id, destination, user, path))
+    return _admit_ysf_mutation("connect", bridge_id, lambda: _connect_impl(bridge_id, destination, user, path),
+                               lambda: _ysf_tune_precheck(bridge_id, path))
 
 
 def _connect_impl(bridge_id: str, destination: str, user: str, path: Path = CONFIG_PATH) -> dict:
@@ -1251,7 +1263,8 @@ def gateway_disconnect_complete(state: dict) -> bool:
 
 def disconnect(bridge_id: str, user: str, path: Path = CONFIG_PATH,
                allow_unconfirmed: bool = False) -> dict:
-    return _admit_ysf_mutation("disconnect", bridge_id, lambda: _disconnect_impl(bridge_id, user, path, allow_unconfirmed=allow_unconfirmed))
+    return _admit_ysf_mutation("disconnect", bridge_id, lambda: _disconnect_impl(bridge_id, user, path, allow_unconfirmed=allow_unconfirmed),
+                               lambda: _ysf_tune_precheck(bridge_id, path))
 
 
 def _disconnect_impl(bridge_id: str, user: str, path: Path = CONFIG_PATH,

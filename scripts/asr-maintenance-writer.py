@@ -153,8 +153,14 @@ def run_standard_link(coordinator, verb, identity, execute):
         return result
 
 
-def run_digital_bridge(coordinator, mode, action, identity, execute):
-    """Single admission owned by direct managed DMR, YSF, P25 and NXDN control calls."""
+def run_digital_bridge(coordinator, mode, action, identity, execute, precheck=None):
+    """Single admission owned by direct managed DMR, YSF, P25 and NXDN control calls.
+
+    precheck runs the helper's read-only input and configuration validation
+    before admission, so an ordinary rejected request (bad target, tuning
+    disabled) is refused without leaving a started operation that blocks all
+    host maintenance for review. The helper still re-validates in execute.
+    """
     actions = {"connect", "disconnect"}
     if mode == "ysf":
         actions |= {"import-hosts", "sync-custom-hosts"}
@@ -164,6 +170,8 @@ def run_digital_bridge(coordinator, mode, action, identity, execute):
         raise RuntimeError("Invalid coordinated digital bridge request")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", str(identity or "")):
         raise RuntimeError("Invalid coordinated digital bridge identity")
+    if precheck is not None:
+        precheck()
     rid = str(uuid.uuid4())
     with coordinator.admit("configuration_write", rid, reference=f"{mode}-{action}-{rid}") as op:
         op.start()
