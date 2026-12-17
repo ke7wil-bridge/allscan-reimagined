@@ -286,7 +286,10 @@ def kick(bridge_id: str, identity: str, actor: str, client_id: str = "") -> dict
     removed = int(result.get("removed") or 0)
     if removed < 1:
         raise AdminError("Client was no longer connected or could not be kicked.")
-    tgif = tgif_kick(client_id, identity) if bridge["_mode"] == "dmr" else None
+    # Only a TGIF bridge's client lives on the signed-in TGIF talkgroup; a Kick
+    # on another DMR network stays local to that bridge (#123).
+    on_tgif = str(bridge.get("dmrNetwork") or "tgif").strip().lower() == "tgif"
+    tgif = tgif_kick(client_id, identity) if bridge["_mode"] == "dmr" and on_tgif else None
     audit = {"tgif": bool(tgif and tgif.get("ok"))} if tgif is not None else {}
     append_audit("kick", actor, bridgeId=bridge_id, callsign=identity,
                  clientId=client_id, removed=removed, **audit)

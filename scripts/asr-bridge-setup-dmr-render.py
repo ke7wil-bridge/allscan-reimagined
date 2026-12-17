@@ -58,9 +58,18 @@ talkerAlias=%callsign %location %description
 """
 
 
+def network_key(plan: dict[str, Any]) -> str:
+    """Plans and records made before #123 have no network: they are TGIF."""
+    return str(plan["settings"].get("network") or "tgif").lower()
+
+
 def mmdvm_template(plan: dict[str, Any]) -> str:
     s, p = plan["settings"], plan["ports"]
     slot1, slot2 = (1, 0) if s["timeslot"] == 1 else (0, 1)
+    # FreeDMR/DMR+ style masters take talkgroup options in RPTO. TGIF output
+    # stays byte-identical to the pre-#123 renderer.
+    options = str(s.get("options") or "")
+    options_line = f"Options={options}\n" if options else ""
     return f"""[General]
 Callsign={s['callsign']}
 Id={plan['dmrNetworkId']}
@@ -117,7 +126,7 @@ Port={p['mmdvm_local']}
 Jitter=720
 Local={p['mmdvm_remote']}
 Password=__DMR_MASTER_PASSWORD__
-Slot1={slot1}
+{options_line}Slot1={slot1}
 Slot2={slot2}
 Debug=0
 [System Fusion Network]
@@ -136,6 +145,8 @@ def run_mmdvm(plan: dict[str, Any]) -> str:
     # controller; a Standard bridge keeps its fixed talkgroup.
     target = plan.get("resources", {}).get("netTarget")
     net_target = f"export TGIF_TARGET_FILE={target}\n" if target else ""
+    provider = network_key(plan)
+    provider_env = f"export DMR_PROVIDER={provider}\n" if provider != "tgif" else ""
     return f"""#!/usr/bin/env bash
 set -euo pipefail
 umask 077
@@ -156,7 +167,7 @@ PY
 export DMR_ID={s['dmr_id']} DMR_NETWORK_ID={plan['dmrNetworkId']}
 export CALLSIGN={s['callsign']} TGIF_HOST={s['master_host']} TGIF_PORT={s['master_port']} TGIF_TG={s['talkgroup']}
 export LOCAL_PORT={p['mmdvm_local']} MMDVM_PORT={p['mmdvm_remote']}
-{net_target}export HEALTH_DIR="$runtime" DMR_ROSTER_FILE="$runtime/dmr-clients.json" DMR_CONTROL_FILE="$runtime/dmr-admin.json"
+{net_target}{provider_env}export HEALTH_DIR="$runtime" DMR_ROSTER_FILE="$runtime/dmr-clients.json" DMR_CONTROL_FILE="$runtime/dmr-admin.json"
 export DMR_EVIDENCE_FILE="$runtime/dmr-admin-enforcement.json"
 export DMR_DYNAMIC_DISCONNECT_FILE="$runtime/dynamic-disconnect.json"
 export DMR_ID_LOOKUP_FILE={root}/mmdvm/DMRIds.dat
@@ -183,6 +194,8 @@ def unit_texts(plan: dict[str, Any], owner_marker: str = "") -> dict[str, str]:
     bridge_id, root, p = plan["settings"]["bridge_id"], plan["resources"]["root"], plan["ports"]
     marker = f"# ASR-BRIDGE-OWNER: {bridge_id} {owner_marker}\n" if owner_marker else ""
     vocoder, mmdvm, analog, admin = plan["services"]
+    network_name = "TGIF" if network_key(plan) == "tgif" else str(
+        plan.get("network", {}).get("label") or network_key(plan)).replace("\n", " ")
     # Unified node 1999 uses a permanent loopback USRP channel. All three
     # media workers must share Asterisk's namespace on container hosts.
     # Leave already-working standard bridge provisioning unchanged.
@@ -217,7 +230,7 @@ ExecStart={media_exec(f"{root}/vocoder/qemu-arm-static", f"{root}/vocoder/md380-
 WantedBy=multi-user.target
 """,
         f"/etc/systemd/system/{mmdvm}": marker + f"""[Unit]
-Description=ASR direct TGIF MMDVM bridge ({bridge_id})
+Description=ASR direct {network_name} MMDVM bridge ({bridge_id})
 After=network-online.target {vocoder}
 Requires={vocoder}
 Wants=network-online.target
