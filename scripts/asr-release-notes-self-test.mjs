@@ -66,7 +66,7 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
   const originLabel = / \(Beta (\d+\.\d+(?:\.\d+)*)\)$/
   const withoutVersion = item => item.replace(originLabel, '')
   const labelVersion = pkg.version.replace('1.0.0-beta.','')
-  const requireVersionLabels = ['8.9.3','8.9.4'].includes(labelVersion)
+  const requireVersionLabels = ['8.9.3','8.9.4','8.9.5'].includes(labelVersion)
   const firstPublished = new Map()
   for (const row of files) {
     const prior = parseReleaseCategories(read('../release-notes/'+row.name))
