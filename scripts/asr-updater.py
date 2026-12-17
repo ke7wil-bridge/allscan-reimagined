@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import fcntl
 import grp
@@ -43,6 +44,17 @@ STATES = {"queued", "preflight", "downloading", "verifying", "staging",
           "backup", "installing", "health", "restoring", "complete", "failed"}
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_EXPANDED = 768 * 1024 * 1024
+# Public keys that may sign the .tar.gz.sha256 release asset. The canonical
+# copies are release-signing/*.pub.pem in the repository, sorted by file name;
+# the updater self-test keeps this tuple and bootstrap.sh identical to them.
+# A signature valid under any listed key is accepted, which allows rotation.
+RELEASE_SIGNING_KEYS: tuple[str, ...] = (
+)
+SIGNATURE_SIZE = 64
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+UNSIGNED_RELEASE = "This update isn't signed by the ASR release key."
+NO_RELEASE_KEY = "No valid ASR release key is installed, so this update can't be checked."
+OPENSSL_TOO_OLD = "This system's OpenSSL can't check ASR release signatures; OpenSSL 3.0 or newer is required."
 
 
 class UpdateError(Exception):
@@ -177,6 +189,9 @@ def safe_failure_reason(error: Exception, job: str) -> str:
             return installer_failure_reason(job)
         known = {
             "Release checksum mismatch": "The downloaded release failed checksum verification.",
+            UNSIGNED_RELEASE: UNSIGNED_RELEASE,
+            NO_RELEASE_KEY: NO_RELEASE_KEY,
+            OPENSSL_TOO_OLD: OPENSSL_TOO_OLD,
             "Update offer changed; check again before installing": "The offered version or package changed. Check for updates again before installing.",
             "Installed application health check failed": "The installed application failed its health check.",
             "Installed stock AllScan version is unavailable": "The installed AllScan version could not be verified.",
@@ -355,18 +370,89 @@ def release_for_update(installed: str) -> dict:
     if not isinstance(assets, list):
         raise UpdateError("Invalid release assets")
     urls = {}
+    signature_name = name + ".sha256.sig"
     for asset in assets:
-        if isinstance(asset, dict) and asset.get("name") in (name, name + ".sha256"):
+        if isinstance(asset, dict) and asset.get("name") in (name, name + ".sha256", signature_name):
             expected = prefix + asset["name"]
             if asset.get("browser_download_url") == expected:
                 urls[asset["name"]] = expected
-    if len(urls) != 2:
+    if name not in urls or name + ".sha256" not in urls:
         raise UpdateError("Verified release assets unavailable")
-    checksum = fetch(urls[name + ".sha256"], "text/plain", 65536).decode("ascii")
+    if signature_name not in urls:
+        raise UpdateError(UNSIGNED_RELEASE)
+    checksum_bytes = fetch(urls[name + ".sha256"], "text/plain", 65536)
+    try:
+        signature = fetch(urls[signature_name], "application/octet-stream", SIGNATURE_SIZE)
+    except UpdateError as exc:
+        raise UpdateError(UNSIGNED_RELEASE) from exc
+    # The checksum is trusted only after its exact bytes verify.
+    verify_release_signature(checksum_bytes, signature)
+    checksum = checksum_bytes.decode("ascii")
     match = re.fullmatch(r"\s*([a-fA-F0-9]{64})\s+\*?" + re.escape(name) + r"\s*", checksum)
     if not match:
         raise UpdateError("Invalid release checksum")
     return {"version": version, "url": urls[name], "sha256": match.group(1).lower()}
+
+
+def pinned_release_key(pem: str) -> str:
+    """Return a canonical Ed25519 public-key PEM, refusing any other key type."""
+    lines = pem.strip().splitlines() if isinstance(pem, str) else []
+    if (len(lines) != 3 or lines[0] != "-----BEGIN PUBLIC KEY-----"
+            or lines[2] != "-----END PUBLIC KEY-----"):
+        raise UpdateError(NO_RELEASE_KEY)
+    try:
+        der = base64.b64decode(lines[1], validate=True)
+    except ValueError as exc:
+        raise UpdateError(NO_RELEASE_KEY) from exc
+    if len(der) != len(ED25519_SPKI_PREFIX) + 32 or not der.startswith(ED25519_SPKI_PREFIX):
+        raise UpdateError(NO_RELEASE_KEY)
+    return "\n".join(lines) + "\n"
+
+
+def openssl_command() -> str:
+    command = shutil.which("openssl")
+    if command is None:
+        raise UpdateError(OPENSSL_TOO_OLD)
+    try:
+        result = subprocess.run([command, "version"], capture_output=True, text=True,
+                                timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UpdateError(OPENSSL_TOO_OLD) from exc
+    # Ed25519 through pkeyutl -rawin first shipped in OpenSSL 3.0.
+    match = re.match(r"OpenSSL ([0-9]+)\.", result.stdout)
+    if result.returncode or not match or int(match.group(1)) < 3:
+        raise UpdateError(OPENSSL_TOO_OLD)
+    return command
+
+
+def verify_release_signature(message: bytes, signature: bytes, keys=None) -> None:
+    """Accept only a raw Ed25519 signature over message by a pinned key."""
+    keys = RELEASE_SIGNING_KEYS if keys is None else keys
+    if not keys:
+        raise UpdateError(NO_RELEASE_KEY)
+    pems = [pinned_release_key(key) for key in keys]
+    if not isinstance(signature, bytes) or len(signature) != SIGNATURE_SIZE:
+        raise UpdateError(UNSIGNED_RELEASE)
+    if not isinstance(message, bytes) or not 0 < len(message) <= 65536:
+        raise UpdateError(UNSIGNED_RELEASE)
+    command = openssl_command()
+    with tempfile.TemporaryDirectory(prefix="asr-release-signature-") as temporary:
+        folder = Path(temporary)
+        (folder / "checksum").write_bytes(message)
+        (folder / "signature").write_bytes(signature)
+        for index, pem in enumerate(pems):
+            key = folder / f"key-{index}.pem"
+            key.write_text(pem)
+            try:
+                result = subprocess.run(
+                    [command, "pkeyutl", "-verify", "-pubin", "-inkey", str(key), "-rawin",
+                     "-in", str(folder / "checksum"), "-sigfile", str(folder / "signature")],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if result.returncode == 0 and b"Signature Verified Successfully" in result.stdout:
+                return
+    raise UpdateError(UNSIGNED_RELEASE)
 
 
 def version_key(version: str) -> tuple:

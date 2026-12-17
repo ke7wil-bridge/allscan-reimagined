@@ -25,5 +25,11 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
 - [ ] Before publishing, run the read-only Docker updater preflight on 641890 against the candidate; a refusal (for example the manual EchoLink host service) blocks publishing until resolved.
 - [ ] Merge to `main`, then build the package from that exact commit.
-- [ ] GitHub pre-release `v<version>` with the `.tar.gz` and `.tar.gz.sha256`.
+- [ ] Sign it on the build laptop (Josh's owner-only key; see `release-signing/README.md`):
+      `bash scripts/asr-sign-release.sh release/`
+      It must print `Signed ... with the key pinned as ...`. Any error blocks publishing.
+      `bootstrap.sh` on `main` installs only signed releases, so publish promptly after the merge.
+- [ ] GitHub pre-release `v<version>` with the `.tar.gz`, `.tar.gz.sha256` and `.tar.gz.sha256.sig`:
+      `gh release upload v<version> release/allscan-reimagined-<version>.tar.gz release/allscan-reimagined-<version>.tar.gz.sha256 release/allscan-reimagined-<version>.tar.gz.sha256.sig`
+      Updaters and `bootstrap.sh` refuse a release without a valid `.sig` ("This update isn't signed by the ASR release key").
 - [ ] Verify the download checksum and that `bootstrap.sh` and the update dialog offer it.

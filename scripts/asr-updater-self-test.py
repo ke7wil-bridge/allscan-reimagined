@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Non-destructive tests for the managed updater. All paths are temporary."""
 
+import ast
 import gzip
 import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import re
+import stat
+import subprocess
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -50,6 +55,184 @@ def fails(call):
     except up.UpdateError:
         return
     raise AssertionError("Unsafe input was accepted")
+
+
+def refused(call, message):
+    try:
+        call()
+    except up.UpdateError as exc:
+        assert str(exc) == message, str(exc)
+        return
+    raise AssertionError("Unsigned or mis-signed release was accepted")
+
+
+def keypair(folder, name):
+    """Throwaway Ed25519 key made with the same openssl CLI the updater uses."""
+    key = folder / (name + ".key")
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)],
+                   check=True, capture_output=True)
+    public = subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout"],
+                            check=True, capture_output=True, text=True).stdout
+    return key, public
+
+
+def sign(key, data):
+    with tempfile.TemporaryDirectory(prefix="asr-sign-test-") as temporary:
+        source, signature = Path(temporary) / "data", Path(temporary) / "sig"
+        source.write_bytes(data)
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(key), "-rawin",
+                        "-in", str(source), "-out", str(signature)], check=True, capture_output=True)
+        return signature.read_bytes()
+
+
+class Response(io.BytesIO):
+    def __init__(self, body, length=True):
+        super().__init__(body)
+        self.headers = {"Content-Length": str(len(body))} if length else {}
+
+
+def signature_self_test(root):
+    """Release signatures gate the checksum on every release_for_update caller."""
+    project = Path(__file__).resolve().parent.parent
+    # The pinned keys are embedded in the single-file updater and bootstrap;
+    # both must equal release-signing/*.pub.pem exactly, in file-name order.
+    pinned = tuple(path.read_text() for path in sorted((project / "release-signing").glob("*.pub.pem")))
+    assert tuple(key.strip() for key in up.RELEASE_SIGNING_KEYS) == tuple(key.strip() for key in pinned), \
+        "asr-updater.py RELEASE_SIGNING_KEYS differ from release-signing/*.pub.pem"
+    bootstrap = (project / "bootstrap.sh").read_text()
+    literal = re.search(r"(?m)^RELEASE_SIGNING_KEYS = (\([^)]*\))$", bootstrap)
+    assert literal, "bootstrap.sh has no RELEASE_SIGNING_KEYS tuple"
+    assert tuple(key.strip() for key in ast.literal_eval(literal.group(1))) == tuple(key.strip() for key in pinned), \
+        "bootstrap.sh RELEASE_SIGNING_KEYS differ from release-signing/*.pub.pem"
+    for key in up.RELEASE_SIGNING_KEYS:
+        up.pinned_release_key(key)
+
+    folder = root / "signing"
+    folder.mkdir(mode=0o700)
+    old_key, old_public = keypair(folder, "old")
+    new_key, new_public = keypair(folder, "new")
+    rogue_key, rogue_public = keypair(folder, "rogue")
+    assert up.pinned_release_key(old_public) == old_public
+    rsa = folder / "rsa.key"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                    "-out", str(rsa)], check=True, capture_output=True)
+    rsa_public = subprocess.run(["openssl", "pkey", "-in", str(rsa), "-pubout"], check=True,
+                                capture_output=True, text=True).stdout
+
+    version = "1.0.0-beta.8"
+    name = "allscan-reimagined-" + version + ".tar.gz"
+    base = "https://github.com/ke7wil-bridge/allscan-reimagined/releases/download/v" + version + "/"
+    digest = hashlib.sha256(package()).hexdigest()
+    checksum = (digest + "  " + name + "\n").encode()
+    other_checksum = (hashlib.sha256(package(notes=b"x")).hexdigest() + "  " + name + "\n").encode()
+
+    def scenario(keys, signature, *, served=checksum, listed=True, sig_url=None, length=True):
+        assets = [{"name": name, "browser_download_url": base + name},
+                  {"name": name + ".sha256", "browser_download_url": base + name + ".sha256"}]
+        if listed:
+            assets.append({"name": name + ".sha256.sig",
+                           "browser_download_url": sig_url or base + name + ".sha256.sig"})
+        bodies = {up.API: json.dumps([{"tag_name": "v" + version, "draft": False, "assets": assets}]).encode(),
+                  base + name + ".sha256": served, base + name + ".sha256.sig": signature}
+        def urlopen(request, timeout):
+            assert request.full_url in bodies, request.full_url
+            return Response(bodies[request.full_url], length=length)
+        with mock.patch.object(up, "RELEASE_SIGNING_KEYS", tuple(keys)), \
+                mock.patch.object(up.urllib.request, "urlopen", side_effect=urlopen):
+            return up.release_for_update("1.0.0-beta.7.5")
+
+    good = sign(old_key, checksum)
+    assert len(good) == up.SIGNATURE_SIZE
+    chosen = scenario([old_public], good)
+    assert chosen == {"version": version, "url": base + name, "sha256": digest}
+    # Rotation: a signature by any pinned key is accepted.
+    assert scenario([old_public, new_public], good)["sha256"] == digest
+    assert scenario([old_public, new_public], sign(new_key, checksum))["sha256"] == digest
+    unsigned = up.UNSIGNED_RELEASE
+    refused(lambda: scenario([old_public], b"", listed=False), unsigned)
+    refused(lambda: scenario([old_public], good, sig_url="https://example.invalid/" + name + ".sha256.sig"), unsigned)
+    refused(lambda: scenario([old_public], sign(rogue_key, checksum)), unsigned)
+    refused(lambda: scenario([old_public, new_public], sign(rogue_key, checksum)), unsigned)
+    refused(lambda: scenario([old_public], good, served=checksum.replace(b"  ", b" *")), unsigned)
+    refused(lambda: scenario([old_public], good, served=("0" * 64 + "  " + name + "\n").encode()), unsigned)
+    refused(lambda: scenario([old_public], sign(old_key, other_checksum)), unsigned)
+    refused(lambda: scenario([old_public], good[:-1]), unsigned)
+    refused(lambda: scenario([old_public], bytes([good[0] ^ 1]) + good[1:]), unsigned)
+    refused(lambda: scenario([old_public], good + b"\0"), unsigned)
+    refused(lambda: scenario([old_public], good + b"\0", length=False), unsigned)
+    refused(lambda: scenario([old_public], good * 4096), unsigned)
+    # No pinned key, or a pinned key that is not Ed25519, refuses rather than skips.
+    refused(lambda: scenario([], good), up.NO_RELEASE_KEY)
+    refused(lambda: scenario([rsa_public], good), up.NO_RELEASE_KEY)
+    refused(lambda: scenario([old_public.replace("A", "B", 1)], good), up.NO_RELEASE_KEY)
+    # Verification runs before the checksum is parsed or trusted.
+    with mock.patch.object(up, "verify_release_signature", side_effect=up.UpdateError(unsigned)) as verify:
+        refused(lambda: scenario([old_public], good), unsigned)
+        verify.assert_called_once_with(checksum, good)
+    # An openssl without Ed25519 -rawin support (before 3.0) is refused.
+    with mock.patch.object(up.subprocess, "run", return_value=SimpleNamespace(
+            returncode=0, stdout="OpenSSL 1.1.1n  15 Mar 2022\n")):
+        refused(lambda: up.verify_release_signature(checksum, good, [old_public]), up.OPENSSL_TOO_OLD)
+    with mock.patch.object(up.shutil, "which", return_value=None):
+        refused(lambda: up.verify_release_signature(checksum, good, [old_public]), up.OPENSSL_TOO_OLD)
+    for message in (up.UNSIGNED_RELEASE, up.NO_RELEASE_KEY, up.OPENSSL_TOO_OLD):
+        assert up.safe_failure_reason(up.UpdateError(message), "20260924-120000-aabbccdd") == message
+        assert len(message) <= 240 and "\n" not in message
+
+    # Owner tools: keygen makes an owner-only key and never overwrites it;
+    # signing refuses a readable key or an unpinned key and writes a .sig the
+    # updater accepts.
+    home = folder / "home"
+    home.mkdir()
+    environment = dict(os.environ, HOME=str(home))
+    environment.pop("ASR_RELEASE_SIGNING_KEY", None)
+    keygen = subprocess.run(["bash", str(project / "scripts/asr-release-keygen.sh")],
+                            env=environment, capture_output=True, text=True)
+    assert keygen.returncode == 0, keygen.stderr
+    owner_key = home / ".config/asr-release-signing/asr-release-ed25519.key"
+    assert stat.S_IMODE(owner_key.stat().st_mode) == 0o600
+    assert stat.S_IMODE(owner_key.parent.stat().st_mode) == 0o700
+    assert up.pinned_release_key(keygen.stdout) == keygen.stdout
+    original = owner_key.read_bytes()
+    again = subprocess.run(["bash", str(project / "scripts/asr-release-keygen.sh")],
+                           env=environment, capture_output=True, text=True)
+    assert again.returncode != 0 and "Refusing to overwrite" in again.stderr
+    assert owner_key.read_bytes() == original
+
+    release = folder / "release"
+    release.mkdir()
+    (release / name).write_bytes(package())
+    (release / (name + ".sha256")).write_bytes(checksum)
+    pins = folder / "pins"
+    pins.mkdir()
+    def sign_tool(target=None):
+        return subprocess.run(["bash", str(project / "scripts/asr-sign-release.sh"),
+                               str(target or release / (name + ".sha256"))],
+                              env=dict(environment, ASR_RELEASE_PINNED_KEYS_DIR=str(pins)),
+                              capture_output=True, text=True)
+    signature_file = release / (name + ".sha256.sig")
+    result = sign_tool()
+    assert result.returncode != 0 and "No pinned public key" in result.stderr, result.stderr
+    (pins / "rogue.pub.pem").write_text(rogue_public)
+    result = sign_tool()
+    assert result.returncode != 0 and "not pinned" in result.stderr, result.stderr
+    assert not signature_file.exists()
+    (pins / "owner.pub.pem").write_text(keygen.stdout)
+    owner_key.chmod(0o640)
+    result = sign_tool()
+    assert result.returncode != 0 and "owner-only" in result.stderr, result.stderr
+    owner_key.chmod(0o600)
+    (release / name).write_bytes(package(notes=b"tampered"))
+    result = sign_tool()
+    assert result.returncode != 0 and "does not match" in result.stderr, result.stderr
+    (release / name).write_bytes(package())
+    result = sign_tool()
+    assert result.returncode == 0, result.stderr
+    signature = signature_file.read_bytes()
+    assert len(signature) == 64 and not list(release.glob(".*"))
+    up.verify_release_signature(checksum, signature, [rogue_public, keygen.stdout])
+    refused(lambda: up.verify_release_signature(checksum, signature, [rogue_public]), unsigned)
+    assert scenario([keygen.stdout], signature)["sha256"] == digest
 
 
 def stock_manifest(version="v1.02"):
@@ -158,18 +341,27 @@ def self_test():
         base = "https://github.com/ke7wil-bridge/allscan-reimagined/releases/download/v" + version + "/"
         release = {"tag_name": "v" + version, "draft": False, "assets": [
             {"name": name, "browser_download_url": base + name},
-            {"name": name + ".sha256", "browser_download_url": base + name + ".sha256"}]}
+            {"name": name + ".sha256", "browser_download_url": base + name + ".sha256"},
+            {"name": name + ".sha256.sig", "browser_download_url": base + name + ".sha256.sig"}]}
+        fixture_key, fixture_public = keypair(root, "fixture")
+        fixture_checksum = (hashlib.sha256(package()).hexdigest() + "  " + name + "\n").encode()
+        fixture_signature = sign(fixture_key, fixture_checksum)
         def fetch(url, _accept, _limit):
             if url == up.API:
                 return json.dumps([release]).encode()
-            return (hashlib.sha256(package()).hexdigest() + "  " + name + "\n").encode()
-        with mock.patch.object(up, "fetch", side_effect=fetch):
+            if url == base + name + ".sha256.sig":
+                return fixture_signature
+            return fixture_checksum
+        with mock.patch.object(up, "fetch", side_effect=fetch), \
+                mock.patch.object(up, "RELEASE_SIGNING_KEYS", (fixture_public,)):
             chosen = up.release_for_update("1.0.0-beta.7.5")
             assert chosen["version"] == version
             assert chosen["url"] == base + name
             assert chosen["sha256"] == hashlib.sha256(package()).hexdigest()
             release["assets"][0]["browser_download_url"] = "https://example.invalid/" + name
             fails(lambda: up.release_for_update("1.0.0-beta.7.5"))
+
+        signature_self_test(root)
 
         with mock.patch.object(up, "current_version", return_value="1.0.0-beta.7.5"), mock.patch.object(
                 up, "release_for_update", side_effect=up.UpdateError("ASR is up to date")):

@@ -11,6 +11,15 @@ for command in python3 bash; do
   command -v "$command" >/dev/null || { echo "Missing $command." >&2; exit 1; }
 done
 
+# Release signatures are checked with the openssl command (Ed25519 needs
+# OpenSSL 3.0 or newer, as shipped by Debian 12 and later).
+if ! command -v openssl >/dev/null 2>&1; then
+  command -v apt-get >/dev/null 2>&1 || { echo "Missing openssl and apt-get; install openssl and retry." >&2; exit 1; }
+  echo "Installing required package: openssl"
+  DEBIAN_FRONTEND=noninteractive apt-get update || { echo "Could not refresh package metadata required to install openssl." >&2; exit 1; }
+  DEBIAN_FRONTEND=noninteractive apt-get install -y openssl || { echo "Could not install required package: openssl." >&2; exit 1; }
+fi
+
 # The upstream AllScan installer requires unzip on a clean node. Install it here
 # so the documented one-command ASR bootstrap remains sufficient on ASL3.
 if ! command -v unzip >/dev/null 2>&1; then
@@ -52,18 +61,62 @@ export ASR_STAGE_DIR TMPDIR
 stage=$(mktemp -d "$ASR_STAGE_DIR/asr-bootstrap.XXXXXXXX")
 chmod 700 "$stage"
 trap 'rm -rf -- "$stage"' EXIT
-# Only fixed GitHub repository release assets are accepted. The package SHA-256
-# must match the companion release asset before any installer code runs.
+# Only fixed GitHub repository release assets are accepted. The companion
+# SHA-256 asset must carry a valid signature by a pinned ASR release key, and the
+# package must match that checksum, before any installer code runs.
 version=$(python3 - "$stage" <<'PY'
+import base64
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.error
 import urllib.request
+
+# Same keys as RELEASE_SIGNING_KEYS in scripts/asr-updater.py and the
+# repository's release-signing/*.pub.pem files (checked by the self-tests).
+RELEASE_SIGNING_KEYS = (
+)
+UNSIGNED_RELEASE = "This release isn't signed by the ASR release key."
+
+def verify_release_signature(message, signature):
+    if not RELEASE_SIGNING_KEYS:
+        raise ValueError("No ASR release key is pinned in this bootstrap, so the release can't be checked.")
+    pems = []
+    for pem in RELEASE_SIGNING_KEYS:
+        lines = pem.strip().splitlines()
+        der = base64.b64decode(lines[1], validate=True) if len(lines) == 3 else b""
+        if (lines[:1] != ["-----BEGIN PUBLIC KEY-----"] or lines[2:] != ["-----END PUBLIC KEY-----"]
+                or len(der) != 44 or not der.startswith(bytes.fromhex("302a300506032b6570032100"))):
+            raise ValueError("Invalid pinned ASR release key")
+        pems.append("\n".join(lines) + "\n")
+    if len(signature) != 64:
+        raise ValueError(UNSIGNED_RELEASE)
+    openssl = shutil.which("openssl")
+    version = subprocess.run([openssl, "version"], capture_output=True, text=True, timeout=15,
+                             check=False).stdout if openssl else ""
+    major = re.match(r"OpenSSL ([0-9]+)\.", version)
+    if not major or int(major.group(1)) < 3:
+        raise ValueError("This system's OpenSSL can't check ASR release signatures; OpenSSL 3.0 or newer is required.")
+    with tempfile.TemporaryDirectory(prefix="asr-release-signature-") as temporary:
+        folder = Path(temporary)
+        (folder / "checksum").write_bytes(message)
+        (folder / "signature").write_bytes(signature)
+        for index, pem in enumerate(pems):
+            key = folder / f"key-{index}.pem"
+            key.write_text(pem)
+            result = subprocess.run(
+                [openssl, "pkeyutl", "-verify", "-pubin", "-inkey", str(key), "-rawin",
+                 "-in", str(folder / "checksum"), "-sigfile", str(folder / "signature")],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False)
+            if result.returncode == 0 and b"Signature Verified Successfully" in result.stdout:
+                return
+    raise ValueError(UNSIGNED_RELEASE)
 
 stage = Path(sys.argv[1])
 api = "https://api.github.com/repos/ke7wil-bridge/allscan-reimagined/releases?per_page=20"
@@ -118,15 +171,28 @@ name = f"allscan-reimagined-{version}.tar.gz"
 prefix = f"https://github.com/ke7wil-bridge/allscan-reimagined/releases/download/{tag}/"
 assets = release.get("assets", [])
 urls = {}
+signature_name = name + ".sha256.sig"
 for asset in assets if isinstance(assets, list) else []:
-    if isinstance(asset, dict) and asset.get("name") in (name, name + ".sha256"):
+    if isinstance(asset, dict) and asset.get("name") in (name, name + ".sha256", signature_name):
         expected = prefix + asset["name"]
         if asset.get("browser_download_url") == expected:
             urls[asset["name"]] = expected
-if len(urls) != 2:
+if name not in urls or name + ".sha256" not in urls:
     raise ValueError("Release archive and checksum are not available")
+if signature_name not in urls:
+    raise ValueError(UNSIGNED_RELEASE)
 with open_url(urls[name + ".sha256"], "text/plain", 65536) as response:
-    checksum_text = response.read(65537).decode("ascii")
+    checksum_bytes = response.read(65537)
+if len(checksum_bytes) > 65536:
+    raise ValueError("Invalid release checksum")
+try:
+    with open_url(urls[signature_name], "application/octet-stream", 64) as response:
+        signature = response.read(65)
+except ValueError as error:
+    raise ValueError(UNSIGNED_RELEASE) from error
+# The checksum is trusted only after its exact bytes verify.
+verify_release_signature(checksum_bytes, signature)
+checksum_text = checksum_bytes.decode("ascii")
 match = re.fullmatch(r"\s*([a-fA-F0-9]{64})\s+\*?" + re.escape(name) + r"\s*", checksum_text)
 if not match:
     raise ValueError("Invalid release checksum")
