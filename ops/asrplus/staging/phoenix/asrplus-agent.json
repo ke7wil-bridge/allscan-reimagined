@@ -1,16 +1,16 @@
 {
   "hub": "phoenix",
   "node": "641894",
-  "server": "root@44.30.157.21",
-  "key": "/root/.ssh/asl3_kentucky_state_pull",
-  "knownHosts": "/root/.ssh/known_hosts_asl3_kentucky",
+  "server": "root@192.0.2.21",
+  "key": "/root/.ssh/asrplus-agent-key",
+  "knownHosts": "/root/.ssh/asrplus-agent-known-hosts",
   "astdb": "/var/lib/asterisk/astdb.txt",
   "publicStatus": "/var/www/html/allscan/public-status.json",
   "eventPublishMode": "outbound",
   "talkerHeartbeatSeconds": 5,
   "commandIntegrity": {
     "mode": "optional",
-    "keyId": "phoenix-2026-01",
+    "keyId": "phoenix-example-1",
     "keyFile": "/etc/asrplus/command-keys/phoenix.key"
   },
   "commandLedger": "/var/lib/asrplus-agent/executed-commands.json"

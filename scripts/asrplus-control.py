@@ -26,6 +26,27 @@ AUDIT_PATH = Path("/var/log/asrplus-control.jsonl")
 INTEGRITY_CONFIG = Path(os.environ.get(
     "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
 MAX_QUEUE_DEPTH = 100
+NOTIFY_CONFIG = Path(os.environ.get("ASRPLUS_NOTIFY_CONFIG", "/etc/asrplus/notify.json"))
+NOTIFY_SERVER = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9.:-]{1,253}$")
+
+
+def notify_target(hub: str) -> tuple[str, str] | None:
+    """Return the site-local SSH notification target for a remote hub.
+
+    Host addresses and SSH identities are deployment configuration, not
+    source. A missing or invalid entry skips the immediate notification;
+    the remote hub's polling timer remains the fallback.
+    """
+    try:
+        entry = json.loads(NOTIFY_CONFIG.read_text(encoding="utf-8")).get(hub)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(entry, dict):
+        return None
+    server, key = str(entry.get("server", "")), str(entry.get("key", ""))
+    if not NOTIFY_SERVER.fullmatch(server) or not key.startswith("/") or "\x00" in key:
+        return None
+    return server, key
 
 
 def utc_now() -> str:
@@ -175,15 +196,15 @@ def main() -> int:
                 atomic_json(queue / f"{command_id}.json", command)
             # Notify Kentucky immediately; the existing timer remains a
             # fallback if the restricted SSH notification is unavailable.
-            if remote_hub == "ky2":
+            if remote_hub == "ky2" and (target := notify_target(remote_hub)):
                 try:
                     subprocess.Popen(
-                        ["/usr/bin/ssh", "-i", "/root/.ssh/asrplus-notify-ky2",
+                        ["/usr/bin/ssh", "-i", target[1],
                          "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                          "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=2",
                          "-o", "ConnectionAttempts=1",
-                         "root@44.30.157.22", "notify"],
+                         target[0], "notify"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, start_new_session=True)
                 except OSError:

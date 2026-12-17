@@ -130,6 +130,10 @@ def real_queue_tests() -> None:
 
         control.load_central_hub = integrity
         control.sign_command = lambda command, key, key_id: command | {"signature": "test", "keyId": key_id}
+        # The notification target is site configuration; use documentation values.
+        control.NOTIFY_CONFIG = Path(directory) / "notify.json"
+        control.NOTIFY_CONFIG.write_text(json.dumps(
+            {"ky2": {"server": "root@192.0.2.22", "key": "/etc/asrplus/ssh/notify-ky2"}}))
         popen_calls = []
         real_popen = subprocess.Popen
         subprocess.Popen = lambda *args, **kwargs: popen_calls.append(args)
@@ -141,8 +145,24 @@ def real_queue_tests() -> None:
             assert len(files) == 1 and files[0].stem == hubs[hub]["id"], (hub, files)
             queued = json.loads(files[0].read_text())
             assert queued["action"] == "ban" and queued["value"] == "N0QA291" and queued["hub"] == hub
-        subprocess.Popen = real_popen
         assert len(popen_calls) == 1, "ky2 notification should fire once"
+        argv = popen_calls[0][0]
+        assert argv[:3] == ["/usr/bin/ssh", "-i", "/etc/asrplus/ssh/notify-ky2"], argv
+        assert argv[-2:] == ["root@192.0.2.22", "notify"], argv
+        assert "StrictHostKeyChecking=yes" in argv and "BatchMode=yes" in argv, argv
+        # A missing or unsafe notification target never runs ssh; the KY2
+        # timer remains the fallback and the command stays queued.
+        for config in (None, {"ky2": {"server": "-oProxyCommand=x", "key": "/k"}},
+                       {"ky2": {"server": "root@192.0.2.22", "key": "relative"}}, []):
+            if config is None:
+                control.NOTIFY_CONFIG.unlink()
+            else:
+                control.NOTIFY_CONFIG.write_text(json.dumps(config))
+            popen_calls.clear()
+            result = control.fan_out("ban", "allstar-call", "N0QA292", "15m", "", "test", "fanout")
+            assert result["ky2"]["ok"] and result["ky2"]["queued"], result
+            assert not popen_calls, (config, popen_calls)
+        subprocess.Popen = real_popen
     sys.path.remove(str(MASTER))
 
 

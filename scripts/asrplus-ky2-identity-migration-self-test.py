@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as directory:
     central = json.loads((output / "masterhub/command-integrity.json").read_text())
     agent = json.loads((output / "ky2/asrplus-ky-control.json").read_text())
     assert set(central["hubs"]) == {"phoenix", "ky2"}
-    assert central["hubs"]["ky2"]["keyId"] == agent["commandIntegrity"]["keyId"] == "ky2-2026-01"
+    assert central["hubs"]["ky2"]["keyId"] == agent["commandIntegrity"]["keyId"] == "ky2-example-1"
     assert central["hubs"]["ky2"]["keyFile"] == agent["commandIntegrity"]["keyFile"] == "/etc/asrplus/command-keys/ky2.key"
     assert agent["hub"] == "ky2" and agent["node"] == "674980"
     assert not (output / "phoenix").exists()
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as directory:
     committed_central = json.loads((repo / "ops/asrplus/staging/masterhub/command-integrity.json").read_text())
     committed_agent = json.loads((repo / "ops/asrplus/staging/ky2/asrplus-ky-control.json").read_text())
     assert set(committed_central["hubs"]) == {"phoenix", "ky2"}
-    assert committed_central["hubs"]["ky2"]["keyId"] == committed_agent["commandIntegrity"]["keyId"] == "ky2-2026-01"
+    assert committed_central["hubs"]["ky2"]["keyId"] == committed_agent["commandIntegrity"]["keyId"] == "ky2-example-1"
     assert committed_agent["hub"] == "ky2" and committed_agent["node"] == "674980"
     sys.path.insert(0, str(output / "masterhub"))
     try:
@@ -133,22 +133,32 @@ with tempfile.TemporaryDirectory() as directory:
 
     keys = root / "authorized_keys"
     keys.write_text(
-        'restrict,from="44.30.157.22",command="/usr/local/sbin/asrplus-remote-endpoint georgia" ssh-ed25519 KY2\n'
-        'restrict,from="45.76.255.39",command="/usr/local/sbin/asrplus-remote-endpoint georgia" ssh-ed25519 RETIRED\n'
-        'restrict,from="45.76.255.39",command="/opt/asl3-geo-monitor/georgia_telemetry_receiver.py" ssh-ed25519 OLD asl3-georgia-telemetry\n'
-        'restrict,from="72.222.219.41",command="/usr/local/sbin/asrplus-remote-endpoint phoenix" ssh-ed25519 PHX\n')
+        'restrict,from="192.0.2.22",command="/usr/local/sbin/asrplus-remote-endpoint georgia" ssh-ed25519 KY2\n'
+        'restrict,from="198.51.100.39",command="/usr/local/sbin/asrplus-remote-endpoint georgia" ssh-ed25519 RETIRED\n'
+        'restrict,from="198.51.100.39",command="/opt/asl3-geo-monitor/georgia_telemetry_receiver.py" ssh-ed25519 OLD asl3-georgia-telemetry\n'
+        'restrict,from="203.0.113.41",command="/usr/local/sbin/asrplus-remote-endpoint phoenix" ssh-ed25519 PHX\n')
     os.chmod(keys, 0o600)
     keys_new = root / "authorized_keys.new"
+    # Host addresses come from the operator (documentation addresses here).
+    addresses = ["--ky2-source", "192.0.2.22", "--retired-source", "198.51.100.39"]
+    missing = subprocess.run([sys.executable, str(tool), "authorized-keys", "--input", str(keys),
+                              "--output", str(keys_new)], capture_output=True, text=True)
+    assert missing.returncode != 0 and not keys_new.exists()
+    for invalid in (["--ky2-source", "192.0.2.22", "--retired-source", "192.0.2.22"],
+                    ["--ky2-source", "not-an-address", "--retired-source", "198.51.100.39"]):
+        refused = subprocess.run([sys.executable, str(tool), "authorized-keys", "--input", str(keys),
+                                  "--output", str(keys_new), *invalid], capture_output=True, text=True)
+        assert refused.returncode != 0 and not keys_new.exists(), invalid
     subprocess.run([sys.executable, str(tool), "authorized-keys", "--input", str(keys),
-                    "--output", str(keys_new)], check=True, capture_output=True, text=True)
+                    "--output", str(keys_new), *addresses], check=True, capture_output=True, text=True)
     changed = keys_new.read_text()
-    assert '44.30.157.22' in changed and 'endpoint ky2' in changed
-    assert '45.76.255.39' in changed and 'endpoint retired' in changed
+    assert '192.0.2.22' in changed and 'endpoint ky2' in changed
+    assert '198.51.100.39' in changed and 'endpoint retired' in changed
     assert 'retired_telemetry_receiver.py' in changed
     assert 'endpoint phoenix' in changed and 'georgia' not in changed.lower()
     keys_restored = root / "authorized_keys.restored"
     subprocess.run([sys.executable, str(tool), "authorized-keys", "--input", str(keys_new),
-                    "--output", str(keys_restored), "--reverse"],
+                    "--output", str(keys_restored), "--reverse", *addresses],
                    check=True, capture_output=True, text=True)
     assert keys_restored.read_text() == keys.read_text()
 
