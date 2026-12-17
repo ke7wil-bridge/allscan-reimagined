@@ -60,12 +60,38 @@ It rolls back on failed verification and retains a pending marker
 if recovery cannot be confirmed. Never bundle or redistribute the runtime.
 
 Automatic application uses scripts/asr-beacon-automatic-update.py. It accepts
-only a changed-artifact cache no more than ten minutes old and an exact root-owned
-/etc/allscan-reimagined/beacon-update-approval.json containing schema 1,
-architecture, checksum, version, positive binary-swap and release-note review,
-and explicit false values for Asterisk restart and configuration change.
-The checksum must match the freshly retrieved official manifest result exactly. The installed binary must still match the discovery digest. The driver shares ASR's installation and native bridge lifecycle locks and refuses pending manual lifecycle operations. A changed digest
-without this review remains notification-only.
+only a changed-artifact cache no more than ten minutes old whose checksum still
+matches a freshly retrieved official manifest, and an installed binary that
+still matches the discovery digest. The driver shares ASR's installation and
+native bridge lifecycle locks and refuses pending manual lifecycle operations.
+
+## Keyless vendor update (QSO One beacon-link 1.2.4+)
+
+QSO One's official keyless update (`install.sh ... update`, or
+`beacon-link update` on 1.2.4 and later) updates an enrolled link without
+the link key and leaves key, room, ports, panel, levels and Asterisk lines
+as they are. The vendor installer's `update` mode only downloads the
+architecture artifact, checks it against SHA256SUMS and runs that artifact's
+own `update`. ASR does the same step inside its guarded transaction
+(`vendor_apply` in `scripts/asr-beacon-runtime-update.py`), so it works from
+any installed version and never pipes a remote script into a root shell:
+
+1. stage the official artifact and verify its SHA-256 against the manifest;
+2. require an idle, connected, unheld link and a verified backup of the
+   current binary, then write the pending recovery marker (schema 3);
+3. re-check fresh maintenance admission, then run `<staged artifact> update`
+   with output discarded (nothing the vendor prints reaches ASR logs);
+4. accept only the official digest installed and a newer version reconnected
+   with a new Beacon PID on the same room and target, with Asterisk's PID
+   unchanged.
+
+Any other result restores the previous binary and verifies the old link, and
+that release is not retried for 24 hours (`retry_deferred`). If restoration
+cannot be verified the pending marker stays and the normal recovery path
+applies. The per-release approval file
+(/etc/allscan-reimagined/beacon-update-approval.json) is no longer required:
+QSO One's keyless update is the authorized path. ASR never reads
+/etc/beacon-link.conf or the link key.
 
 Immediately before each safety-sensitive phase the driver invokes the fixed
 local helper /usr/local/sbin/allscan-reimagined-beacon-update-admission.

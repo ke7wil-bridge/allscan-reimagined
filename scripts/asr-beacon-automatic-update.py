@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Fail-closed automatic Beacon binary update entry point.
+"""Fail-closed automatic Beacon update entry point.
 
-The updater acts only on a fresh changed-artifact result, an exact root-owned
-compatibility approval, and a fresh positive answer from the local maintenance
-admission helper. It never reads Beacon enrollment configuration.
+The updater acts only on a fresh changed-artifact result that still matches
+the official manifest, and a fresh positive answer from the local maintenance
+admission helper. It then runs QSO One's keyless update (no link key) inside
+ASR's guarded, rollback-protected transaction. It never reads Beacon
+enrollment configuration or the link key.
 """
 import argparse
 import importlib.util
@@ -32,7 +34,6 @@ CHECKER = importlib.util.module_from_spec(CHECK_SPEC)
 CHECK_SPEC.loader.exec_module(CHECKER)
 
 CHECK = Path("/run/allscan-reimagined-beacon-update-check/status.json")
-APPROVAL = Path("/etc/allscan-reimagined/beacon-update-approval.json")
 ADMISSION = Path("/usr/local/sbin/allscan-reimagined-beacon-update-admission")
 BINARY = Path("/usr/local/bin/beacon-link")
 STATE = Path("/var/lib/allscan-reimagined-beacon-runtime-update")
@@ -86,23 +87,6 @@ def candidate(record, now, machine=None):
     if local == checksum:
         return "no_candidate", None
     return "candidate", {"arch": mapped, "sha256": checksum}
-
-
-def compatible(approval, offer):
-    required = {"schema", "arch", "sha256", "version", "binary_swap_reviewed",
-                "release_notes_reviewed", "requires_asterisk_restart",
-                "requires_configuration_change"}
-    return (set(approval) == required and approval.get("schema") == 1
-            and approval.get("arch") == offer["arch"]
-            and approval.get("sha256") == offer["sha256"]
-            and approval.get("binary_swap_reviewed") is True
-            and approval.get("release_notes_reviewed") is True
-            and approval.get("requires_asterisk_restart") is False
-            and approval.get("requires_configuration_change") is False
-            and UPDATER.release_ok(offer["arch"], offer["sha256"],
-                                   approval.get("version"), {
-                "arch": approval.get("arch"), "sha256": approval.get("sha256"),
-                "version": approval.get("version"), "binary_swap_reviewed": True}))
 
 
 def admission(digest, command=ADMISSION, now=None):
@@ -161,12 +145,12 @@ def write_result(status, path=RESULT, *, offer=None, version=None, sha256=None):
     return row
 
 
-def execute(check, approval, binary, state, runtime, guard, *, fetch=UPDATER.download,
-            now=None):
+def execute(check, binary, state, runtime, guard, *, fetch=UPDATER.download,
+            update=UPDATER.run_vendor_update, now=None):
     now = datetime.now(timezone.utc) if now is None else now
     pending = state / "pending.json"
     if pending.exists() or pending.is_symlink():
-        # Recovery must not depend on the latest discovery or approval file.
+        # Recovery must not depend on the latest discovery result.
         recovered = UPDATER.recover(binary, state, guard, runtime)
         return ("recovered_old" if recovered in ("rolled_back", "reconciled_old")
                 else recovered), None, None
@@ -175,29 +159,25 @@ def execute(check, approval, binary, state, runtime, guard, *, fetch=UPDATER.dow
         if status == "current" and UPDATER.digest(binary) != check["installed_sha256"]:
             return "no_candidate", None, None
         return status, offer, None
-    if not compatible(approval, offer):
-        return "release_review_required", offer, None
     if UPDATER.digest(binary) != check["installed_sha256"]:
         return "no_candidate", offer, None
-    outcome = UPDATER.apply(binary, state, offer["arch"], offer["sha256"],
-                            approval["version"], {
-        "arch": offer["arch"], "sha256": offer["sha256"],
-        "version": approval["version"], "binary_swap_reviewed": True},
-        guard, runtime, fetch)
-    return outcome, offer, approval["version"]
+    outcome = UPDATER.vendor_apply(binary, state, offer["arch"], offer["sha256"],
+                                   guard, runtime, fetch, update)
+    return outcome, offer, None
 
 
 COORDINATOR_MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
 COORDINATOR_DIR = Path("/usr/local/libexec/allscan-reimagined")
-NO_RUNTIME_CHANGE = frozenset({"current", "no_candidate", "release_review_required",
+NO_RUNTIME_CHANGE = frozenset({"current", "no_candidate", "retry_deferred",
                                "maintenance_blocked", "checksum_failed",
                                "health_or_version_blocked", "backup_failed",
                                "preflight_failed", "busy"})
 
 
-def coordinated_execute(coordinator, blocked, check, approval, binary, state,
-                        runtime, guard, *, fetch=UPDATER.download, now=None):
-    """Admit only a reviewed candidate or an existing exact pending record.
+def coordinated_execute(coordinator, blocked, check, binary, state,
+                        runtime, guard, *, fetch=UPDATER.download,
+                        update=UPDATER.run_vendor_update, now=None):
+    """Admit only a fresh official candidate or an existing exact pending record.
 
     Existing lifecycle locks are held by the caller. Coordinator admission
     is nonblocking, so contention with an updater cannot deadlock. Keep the
@@ -215,10 +195,10 @@ def coordinated_execute(coordinator, blocked, check, approval, binary, state,
             return "recovery_required", None, None
     else:
         status, offer = candidate(check, now)
-        if status != "candidate" or not compatible(approval, offer):
-            # Pure discovery/no reviewed candidate never consumes history.
-            return execute(check, approval, binary, state, runtime, guard,
-                           fetch=fetch, now=now)
+        if status != "candidate":
+            # Pure discovery/no candidate never consumes history.
+            return execute(check, binary, state, runtime, guard,
+                           fetch=fetch, update=update, now=now)
         expected = offer["sha256"]
         old = check["installed_sha256"]
         if UPDATER.digest(binary) != old:
@@ -234,8 +214,8 @@ def coordinated_execute(coordinator, blocked, check, approval, binary, state,
                                reference="beacon-"+expected) as op:
             op.start()
             started = True
-            result = execute(check, approval, binary, state, runtime, guard,
-                             fetch=fetch, now=now)
+            result = execute(check, binary, state, runtime, guard,
+                             fetch=fetch, update=update, now=now)
             outcome = result[0]
             if os.path.lexists(pending):
                 return "recovery_required", result[1], result[2]
@@ -258,9 +238,9 @@ def coordinated_execute(coordinator, blocked, check, approval, binary, state,
         return "recovery_required", None, None
 
 
-def dispatch(check, approval, binary, state, runtime, guard):
+def dispatch(check, binary, state, runtime, guard):
     if not os.path.lexists(COORDINATOR_MARKER):
-        return execute(check, approval, binary, state, runtime, guard)
+        return execute(check, binary, state, runtime, guard)
     try:
         for name in ("asr-maintenance-writer.py", "asr-maintenance-coordinator.py"):
             path = COORDINATOR_DIR / name
@@ -275,7 +255,7 @@ def dispatch(check, approval, binary, state, runtime, guard):
             raise RuntimeError("Maintenance enrollment changed")
         core = runpy.run_path(str(COORDINATOR_DIR / "asr-maintenance-coordinator.py"))
         return coordinated_execute(core["Coordinator"](), core["Blocked"],
-                                   check, approval, binary, state, runtime, guard)
+                                   check, binary, state, runtime, guard)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return "recovery_required", None, None
 
@@ -309,11 +289,7 @@ def bridge_lifecycle_execute():
             check = read_secure_json(CHECK, owner=pwd.getpwnam("asr-beacon-check").pw_uid)
         except (OSError, ValueError, KeyError):
             check = {}
-        try:
-            approval = read_secure_json(APPROVAL, owner=0)
-        except (OSError, ValueError):
-            approval = {}
-        # Re-fetch official manifest before staging an approved new artifact.
+        # Re-fetch the official manifest before staging a new artifact.
         status, offer = candidate(check, datetime.now(timezone.utc))
         if status == "candidate" and not (STATE / "pending.json").exists():
             try:
@@ -331,7 +307,7 @@ def bridge_lifecycle_execute():
                 digest = UPDATER.read_pending(pending)["new_sha256"]
             except (OSError, ValueError, KeyError):
                 return "recovery_required", None, None
-        return dispatch(check, approval, BINARY, STATE, UPDATER.Runtime(),
+        return dispatch(check, BINARY, STATE, UPDATER.Runtime(),
                         lambda: admission(digest))
     finally:
         os.close(fd)
