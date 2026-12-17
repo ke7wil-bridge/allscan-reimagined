@@ -251,6 +251,15 @@ function asr_require_same_origin(): void {
     if ($origin === '' && $referer !== '' && asr_origin_host($referer) !== $requestHost) {
         asr_error('Cross-site control request rejected.', 403);
     }
+
+    // Control POSTs must carry proof they came from an ASR page: a matching
+    // Origin (all current browsers send it on POST) or ASR's request header,
+    // which a cross-site form cannot set.
+    $isPost = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+    $asrHeader = (string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '');
+    if ($isPost && $origin === '' && $asrHeader === '') {
+        asr_error('Cross-site control request rejected.', 403);
+    }
 }
 
 function asr_require_post(): void {
@@ -3526,8 +3535,11 @@ function asr_parse_label(string $label, string $node): array {
         break;
     }
 
+    $name = trim(implode(' ', $words)) ?: $text;
+    // A blank or punctuation-only label (for example ",") shows the node number.
+    if (!preg_match('/[A-Za-z0-9]/', $name)) $name = $node;
     return [
-        'name' => trim(implode(' ', $words)) ?: $text,
+        'name' => $name,
         'desc' => trim(implode(' ', $descTokens)),
         'location' => $location,
     ];
@@ -3535,6 +3547,8 @@ function asr_parse_label(string $label, string $node): array {
 
 function asr_format_favorite_label(array $record, string $node): string {
     $prefix = trim((string) ($record['name'] ?? '') . ' ' . (string) ($record['desc'] ?? ''));
+    // New Favorites always get a name: fall back to the node number.
+    if (!preg_match('/[A-Za-z0-9]/', $prefix)) $prefix = $node;
     $location = trim((string) ($record['location'] ?? ''));
     return trim($prefix . ($location !== '' ? ', ' . $location : '') . ' ' . $node);
 }

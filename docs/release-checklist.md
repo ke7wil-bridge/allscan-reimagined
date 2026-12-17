@@ -12,6 +12,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
       `~/.local/bin/dev-qa-run -- bash build-release.sh`
 - [ ] A test that only passes on rerun is recorded as flaky, and the full suite is run again.
 - [ ] CI release gate green. After Josh approves the change in chat, Claude posts `approve-design-lock <full head SHA>` for each new head.
+- [ ] Pre-release UX audit gate passes (part of the suite: `python3 scripts/asr-dashboard-auth-gate-self-test.py`).
 - [ ] `cd release && sha256sum --check *.tar.gz.sha256`
 
 ## 3. Install test (assigned test node only, with Josh's go-ahead)
@@ -19,6 +20,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Install the exact package; check version, health, failed units and node links.
 - [ ] Roll back, check again (including the reapply service), then reinstall.
 - [ ] Reboot persistence and two-way audio where the release touches them.
+- [ ] Run the [pre-publish visual review](pre-publish-visual-review.md) on the test node. Any failure blocks publishing.
 - [ ] Save evidence under `~/qa-evidence/<issue-date>/`.
 
 ## 4. Publish (ask Josh first)

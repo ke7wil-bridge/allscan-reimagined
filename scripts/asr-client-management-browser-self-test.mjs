@@ -38,6 +38,9 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     await waitFor(appUrl)
     browser = await chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {})})
     page = await browser.newPage({viewport:{width:1440,height:1000}})
+    // #589/#593: Kick, Ban and Disconnect ask first; accept and record each confirmation.
+    const confirms = []
+    page.on('dialog', dialog => { if (dialog.type() !== 'confirm') return; confirms.push(dialog.message()); void dialog.accept() })
     const evaluate = expression => page.evaluate(expression)
     const waitUntil = async (expression, message, timeout = 8000) => {
       const deadline = Date.now() + timeout
