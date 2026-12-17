@@ -131,7 +131,7 @@ with TemporaryDirectory() as temp:
         if cmd[-1]=='core show uptime':
             return subprocess.CompletedProcess(cmd,0,'System uptime: 1 minute','')
         assert cmd[0]=='/usr/bin/curl' and '--noproxy' in cmd and cmd[-1].startswith('http://127.0.0.1/')
-        return subprocess.CompletedProcess(cmd,0,'{"ok":true,"loggedIn":false}','')
+        return subprocess.CompletedProcess(cmd,0,'{"ok":true,"loggedIn":false}\n200\n','')
     with patch.object(h,'asterisk_container',return_value='test-container'):
         checks=h.local_runtime_checks(probe_runtime,Path(__file__).parent,Path(temp))
         assert len(checks)==2 and all(c['ok'] for c in checks)
