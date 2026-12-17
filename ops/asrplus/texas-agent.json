@@ -1,14 +1,14 @@
 {
   "hub": "texas",
   "node": "674984",
-  "server": "root@44.30.157.21",
+  "server": "root@192.0.2.21",
   "key": "/etc/asrplus/ssh/texas-to-kentucky",
   "knownHosts": "/etc/asrplus/ssh/known_hosts_kentucky",
   "controlPolling": false,
   "controlHelper": "/usr/local/sbin/asrplus-texas-control",
   "commandIntegrity": {
     "mode": "required",
-    "keyId": "texas-2026-01",
+    "keyId": "texas-example-1",
     "keyFile": "/etc/asrplus/command-keys/texas.key"
   },
   "commandLedger": "/var/lib/asrplus-agent/executed-commands.json",
