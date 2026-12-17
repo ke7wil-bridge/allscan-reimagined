@@ -13,6 +13,16 @@ const live = read('src/lib/allscanLive.ts')
 const api = read('asr-api.php')
 const serverApi = read('server/asr-api.php')
 const installer = read('install.sh')
+{
+  // Terminal installs must use the release-pinned stock AllScan, never whatever upstream main is today.
+  const branch = installer.slice(installer.indexOf('Official AllScan will be installed or upgraded'), installer.indexOf('Official AllScan is already current'))
+  const official = branch.indexOf("Run David Gleason's official AllScan installer now?")
+  const pinned = branch.indexOf('elif [ -d "$STOCK_ALLSCAN_DIR" ]; then')
+  check(installer.includes('install_pinned_stock() {') && pinned > 0 && official > pinned
+      && branch.slice(pinned, official).includes('install_pinned_stock')
+      && /official_version" != "\$latest_version" \]; then[\s\S]{0,200}install_pinned_stock/.test(branch),
+    'Terminal installs must pin stock AllScan to the release manifest version.')
+}
 const dockerfile = read('Dockerfile.layered')
 const build = read('build-release.sh')
 const stockManifest = JSON.parse(read('stock-allscan.json'))
