@@ -961,7 +961,7 @@ def main() -> int:
                           "bridgeId": bridges[args.mode]["id"],
                           "usrpRx": rx, "usrpTx": tx}))
         return 0
-    marker=Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")
     try:
         if os.path.lexists(marker):
             if not CONTAINERIZED or profile.web_container!="allscan-reimagined-layered-allscan-1" or profile.asterisk_container!="allstarlink3":

@@ -279,7 +279,7 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
             raise BrokerError("host helper response exceeds size limit")
         if (request["kind"] == "setup" and request["command"].endswith("-install")
                 and result.returncode == 0
-                and not os.path.lexists(Path("/etc/allscan-reimagined/maintenance-writers-enrolled"))):
+                and not os.path.lexists(Path("/etc/asr-maintenance/maintenance-writers-enrolled"))):
             backend.refresh_watch_snapshots(profile)
         return {"schema": 1, "exitCode": result.returncode,
                 "stdout": stdout, "stderr": stderr}
@@ -288,7 +288,7 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
     # The marker is an explicit coordinated cutover, not auto-enrollment.
     if request["kind"] == "control" and request["program"] in {"asterisk-read","service-status"}:
         return invoke()
-    marker = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    marker = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
     if not os.path.lexists(marker):
         return invoke()
     path = HERE / "asr-maintenance-writer.py"

@@ -104,10 +104,11 @@ def test(directory, exit_code):
             raise RuntimeError("Worker did not reach terminal state")
         invocation = state["InvocationID"]
         if exit_code:
-            expect_blocked(lambda: restarted.recover_verified({"backup": supervisor.recover}, only_kind="backup"))
-            if restarted.receipt(rid)["state"] != "running":
-                raise RuntimeError("Failed worker lost recovery requirement")
-            print("Interrupted supervisor + failed worker remains blocked: PASS", flush=True)
+            if restarted.recover_verified({"backup": supervisor.recover}, only_kind="backup") != "recovered":
+                raise RuntimeError("Failed worker was not released")
+            if restarted.receipt(rid)["state"] != "recovered":
+                raise RuntimeError("Failed worker recorded incorrectly")
+            print("Interrupted supervisor + failed worker released without success: PASS", flush=True)
         else:
             if restarted.recover_verified({"backup": supervisor.recover}, only_kind="backup") != "succeeded":
                 raise RuntimeError("Completed worker did not recover")

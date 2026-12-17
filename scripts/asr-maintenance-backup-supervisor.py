@@ -250,6 +250,20 @@ def is_root():
     return os.geteuid() == 0
 
 
+def terminated(reference):
+    """This exact worker failed or no longer exists, with nothing left running.
+
+    A successful exit that still lacks proof (active/exited) is not included;
+    it stays held so the proof can still be reconciled. Callers hold the coordinator guard, so no supervisor can be about to start
+    it. A backup only reads sources and writes a new snapshot or archive, so a
+    worker that has ended without proof leaves nothing to restore. It is
+    released as "recovered", never recorded as success and never replayed.
+    """
+    unit = unit_name(reference)
+    state = properties(unit)
+    return state["ActiveState"] in ("failed", "inactive") and worker_idle(unit, state)
+
+
 def supervise(coordinator, adapters, reference):
     """Root-only caller, fixed template and UUID; no client-provided commands."""
     if not is_root():
@@ -266,11 +280,21 @@ def supervise(coordinator, adapters, reference):
             operation.cancel_before_start()
             raise RuntimeError("Backup worker is not a new idle invocation")
         operation.start()
-        run("/usr/bin/systemctl", "start", unit, timeout=7260)
-        proof = completed(reference)
-        if proof is None:
-            raise RuntimeError("Backup completion could not be verified")
-        persist_completed(reference, proof)
+        try:
+            run("/usr/bin/systemctl", "start", unit, timeout=7260)
+            proof = completed(reference)
+            if proof is None:
+                raise RuntimeError("Backup completion could not be verified")
+            persist_completed(reference, proof)
+        except Exception:
+            # A finished failure must not block every later backup. An
+            # unfinished or unreadable worker stays held.
+            try:
+                if terminated(reference):
+                    operation.finish_recovered()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass
+            raise
         operation.finish_verified()
     # Cleanup cannot change the already verified result. Preserve the root
     # proof for reconciliation if stopping a terminal unit fails.
@@ -307,9 +331,18 @@ def recover(reference):
         return "succeeded"
     proof = completed(reference)
     if proof is None:
-        return None
+        return "recovered" if terminated(reference) else None
     persist_completed(reference, proof)
     return "succeeded"
+
+
+def release_ended(coordinator, blocked):
+    """Before a new attempt, close an earlier backup whose worker has ended."""
+    try:
+        coordinator.recover_verified({"backup": recover}, only_kind="backup")
+    except (blocked, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass  # Still busy or unprovable: normal admission will defer.
+
 
 def trusted_module(filename):
     path=Path(__file__).resolve().with_name(filename)
@@ -381,6 +414,7 @@ def main():
                     pass
             print(json.dumps(result, separators=(",", ":")))
             return 0
+        release_ended(coordinator, core["Blocked"])
         if sys.argv[1:] == ["--manual-source"]:
             invocation = os.environ.get("INVOCATION_ID", "")
             if not REFERENCE.fullmatch(invocation):

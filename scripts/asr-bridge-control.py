@@ -1278,7 +1278,7 @@ NODE      PEER                RECONNECTS  DIRECTION  CONNECT TIME        CONNECT
 
 
 
-def require_native_mutation_unenrolled(marker=Path("/etc/allscan-reimagined/maintenance-writers-enrolled")):
+def require_native_mutation_unenrolled(marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")):
     # Native CLI cannot bypass the coordinated Virtual broker. Read-only
     # status and the existing activity watcher retain their original paths.
     if os.path.lexists(marker):

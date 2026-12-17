@@ -132,7 +132,7 @@ def recover_periodic(profile):
 
 
 def coordinated_manual_link(profile, verb, identity, execute):
-    marker = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    marker = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
     if not os.path.lexists(marker):
         return execute()
     if (profile.web_container != "allscan-reimagined-layered-allscan-1"

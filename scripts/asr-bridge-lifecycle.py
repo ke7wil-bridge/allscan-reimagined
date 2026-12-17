@@ -1884,7 +1884,7 @@ def main() -> int:
         # This native CLI uses native configuration paths. Container setup
         # calls its reviewed functions within the fixed local setup receipt.
         # Do not let a native CLI mutate an enrolled Virtual host.
-        if os.path.lexists(Path("/etc/allscan-reimagined/maintenance-writers-enrolled")):
+        if os.path.lexists(Path("/etc/asr-maintenance/maintenance-writers-enrolled")):
             raise LifecycleError("Native lifecycle CLI is not available on an enrolled Virtual host.")
         LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
         with LOCK_PATH.open("a+", encoding="utf-8") as lock:

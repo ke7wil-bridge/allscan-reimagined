@@ -1328,7 +1328,7 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
 
 
 
-def require_native_recovery_unenrolled(marker=Path("/etc/allscan-reimagined/maintenance-writers-enrolled")):
+def require_native_recovery_unenrolled(marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")):
     # The container host timer and fixed host manual-link helper own their
     # respective admissions. Native CLI must not provide a second route.
     if os.path.lexists(marker):

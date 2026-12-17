@@ -13,7 +13,7 @@ import stat
 import uuid
 from contextlib import contextmanager
 
-MARKER = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
 MARKER_CONTENT = b"asr-maintenance-writers-v1\n"
 
 

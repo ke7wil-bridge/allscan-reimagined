@@ -891,7 +891,7 @@ def queue_command(
     return command
 
 
-MAINTENANCE_MARKER = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+MAINTENANCE_MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
 MAINTENANCE_DIR = Path("/usr/local/libexec/allscan-reimagined")
 
 

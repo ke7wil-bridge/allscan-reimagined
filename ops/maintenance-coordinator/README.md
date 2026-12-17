@@ -12,8 +12,11 @@ behavior. The worker does not receive root privileges. The worker emits
 an invocation-bound, full-snapshot verification receipt only after existing
 restore and repository checks. The root supervisor requires an exact
 systemd invocation, matching trusted journal metadata, successful exit,
-and empty cgroup before releasing admission. Uncertain or interrupted
-operations remain held; recovery never launches the backup a second time.
+and empty cgroup before releasing admission. A backup worker that failed,
+or no longer exists after an interruption, with no process left, is released
+as "recovered" (never as success) so one failed night cannot block later
+backups. A running or unproven-success worker remains held. Recovery never
+launches the backup a second time.
 
 Companion source changes are in the development-control-center worktree
 branch integration/asr568-backup-reboot. The optional coordinated weekly
@@ -261,3 +264,8 @@ root-owned staged coordinator passed; production units and schedules were
 unchanged. The interactive PTY fixture was not rerun (passed 2026-12-16;
 unchanged). Evidence: /home/josh/qa-evidence/asr-568-root-20261217/.
 This is fixture evidence, not cutover.
+
+Enrollment markers live in the root-only directory /etc/asr-maintenance
+(0755). The previous /etc/allscan-reimagined location is group-writable by
+the web server, so the path safety check would have rejected every marker
+and refused every enrolled operation, including backups.

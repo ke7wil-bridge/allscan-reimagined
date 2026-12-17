@@ -146,9 +146,15 @@ class AdapterTests(unittest.TestCase):
         ref,inv,boot,unit,result,row=self.backup_evidence()
         initial={"ActiveState":"inactive","SubState":"dead","InvocationID":"0"*32,
                  "User":"josh","FragmentPath":b.TEMPLATE,"DropInPaths":""}
+        # Once started, a successful worker remains active/exited.
+        exited=dict(initial,ActiveState="active",SubState="exited")
+        current=[initial]
+        def submit(*args,**kw):
+            current[0]=exited
+            return ""
         with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
-                b,"properties",return_value=initial),mock.patch.object(
-                b,"worker_idle",return_value=True),mock.patch.object(b,"run",return_value="") as start,mock.patch.object(
+                b,"properties",side_effect=lambda _:current[0]),mock.patch.object(
+                b,"worker_idle",return_value=True),mock.patch.object(b,"run",side_effect=submit) as start,mock.patch.object(
                 b,"completed",return_value=None),mock.patch.object(b,"persisted_proof",return_value=None):
             with self.assertRaises(RuntimeError):
                 b.supervise(self.c,a,ref)
@@ -160,6 +166,44 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(self.c.recover_verified({"backup":b.recover}),"succeeded")
             start.assert_not_called()
             persist.assert_called_once_with(ref,result)
+
+    def test_failed_backup_does_not_block_later_backups(self):
+        initial={"ActiveState":"inactive","SubState":"dead","InvocationID":"0"*32,
+                 "User":"josh","FragmentPath":b.TEMPLATE,"DropInPaths":""}
+        failed=dict(initial,ActiveState="failed",SubState="failed")
+        current=[initial]
+        def submit(*args,**kw):
+            current[0]=failed
+            raise b.subprocess.CalledProcessError(1,args)
+        with mock.patch.object(b,"is_root",return_value=True),mock.patch.object(
+                b,"properties",side_effect=lambda _:current[0]),mock.patch.object(
+                b,"worker_idle",return_value=True),mock.patch.object(b,"run",side_effect=submit):
+            with self.assertRaises(b.subprocess.CalledProcessError):
+                b.supervise(self.c,a,"a"*32)
+        self.assertEqual(self.c.status()["state"],"ready")
+        # Recorded as released, never as a success, and never replayed.
+        self.assertEqual(self.c.receipt(a.request_id("backup","a"*32))["state"],"recovered")
+        with self.assertRaises(core.Blocked):
+            with self.c.admit("backup",a.request_id("backup","a"*32),reference="a"*32):
+                pass
+
+    def test_ended_or_live_interrupted_backup_release(self):
+        ref="b"*32
+        with self.c.admit("backup",a.request_id("backup",ref),reference=ref) as op:
+            op.start()
+        state={"ActiveState":"activating","InvocationID":"c"*32}
+        with mock.patch.object(b,"properties",return_value=state),mock.patch.object(
+                b,"worker_idle",return_value=False),mock.patch.object(
+                b,"completed",return_value=None),mock.patch.object(b,"persisted_proof",return_value=None):
+            b.release_ended(self.c,core.Blocked)
+            self.assertEqual(self.c.status()["state"],"recovery_required")
+        state["ActiveState"]="failed"
+        with mock.patch.object(b,"properties",return_value=state),mock.patch.object(
+                b,"worker_idle",return_value=True),mock.patch.object(
+                b,"completed",return_value=None),mock.patch.object(b,"persisted_proof",return_value=None):
+            b.release_ended(self.c,core.Blocked)
+        self.assertEqual(self.c.status()["state"],"ready")
+        self.assertEqual(self.c.receipt(a.request_id("backup",ref))["state"],"recovered")
 
     def test_manual_source_uses_separate_fixed_template(self):
         ref="manual-source-"+"a"*32

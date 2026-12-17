@@ -187,7 +187,7 @@ def execute(check, approval, binary, state, runtime, guard, *, fetch=UPDATER.dow
     return outcome, offer, approval["version"]
 
 
-COORDINATOR_MARKER = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+COORDINATOR_MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
 COORDINATOR_DIR = Path("/usr/local/libexec/allscan-reimagined")
 NO_RUNTIME_CHANGE = frozenset({"current", "no_candidate", "release_review_required",
                                "maintenance_blocked", "checksum_failed",

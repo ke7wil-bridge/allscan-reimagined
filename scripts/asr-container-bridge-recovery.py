@@ -154,7 +154,7 @@ def main() -> int:
     # The timer retains its existing 15-second cadence. On an enrolled host,
     # idempotent runtime repair shares exclusion without writing a receipt
     # every tick. No enrollment flag is accepted from the caller.
-    marker = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    marker = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
     if not os.path.lexists(marker):
         return repair_main()
     try:

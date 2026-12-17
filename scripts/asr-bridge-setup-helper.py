@@ -1235,7 +1235,7 @@ def parser() -> argparse.ArgumentParser:
 
 @contextmanager
 def coordinated_setup(args,payload):
-    marker=Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+    marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")
     if not os.path.lexists(marker):
         yield lambda result:None
         return

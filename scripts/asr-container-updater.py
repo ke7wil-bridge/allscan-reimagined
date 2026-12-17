@@ -1220,7 +1220,7 @@ def host_inventory(host_files=HOST_FILES, control_files=CONTROL_FILES, support_f
     offered_maintenance = maintenance_hosts.intersection(host_files)
     if offered_maintenance and offered_maintenance != maintenance_hosts:
         raise UpdateError("Release has an incomplete maintenance helper set")
-    if os.path.lexists(Path("/etc/allscan-reimagined/maintenance-writers-enrolled")) and offered_maintenance != maintenance_hosts:
+    if os.path.lexists(Path("/etc/asr-maintenance/maintenance-writers-enrolled")) and offered_maintenance != maintenance_hosts:
         raise UpdateError("Enrolled host requires the complete maintenance helper set")
     required_hosts = tuple(name for name in HOST_FILES
                            if name != "asr-host-bridge-clients.py" and name not in maintenance_hosts)
@@ -2368,7 +2368,7 @@ def maintenance_module(filename: str):
     return module
 
 
-WRITER_ENROLLMENT = Path("/etc/allscan-reimagined/maintenance-writers-enrolled")
+WRITER_ENROLLMENT = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
 
 
 def coordinator_enrolled():
