@@ -49,7 +49,7 @@ async function waitForJson(url, timeoutMs = 10000) {
 async function waitForApp(server, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (server?.exitCode !== null) throw new Error(`Vite exited before serving ${APP_URL}`)
+    if (server && server.exitCode !== null) throw new Error(`Vite exited before serving ${APP_URL}`)
     try {
       const response = await fetch(APP_URL)
       if (response.ok) return
