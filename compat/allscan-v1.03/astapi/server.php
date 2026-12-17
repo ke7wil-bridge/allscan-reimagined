@@ -55,7 +55,7 @@ $astdb = readAstDb2();
 $asrAstDbState = [];
 
 $node = $passedNodes[0];
-if($node != $amicfg->node) {
+if((string) $node !== (string) $amicfg->node) {
 	statErr("Node $node not in AMI Configs");
 	exit();
 }
