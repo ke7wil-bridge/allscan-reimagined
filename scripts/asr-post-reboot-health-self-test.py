@@ -98,6 +98,145 @@ with _tempfile.TemporaryDirectory() as d:
     assert _json.loads(target.read_text())['ok'] is True
     assert oct(target.stat().st_mode & 0o777) == '0o644'
     assert not [p for p in target.parent.iterdir() if p.name.startswith('.post-reboot-health.')]
+# #570: HTTP/HTTPS-only dashboard health. No implicit redirect following,
+# no proxy, credentials, curl config, certificate bypass or remote requests.
+from unittest.mock import patch
+GOOD = '{"ok":true,"loggedIn":false}'
+HTTP, HTTPS = module.DASHBOARD_HTTP, module.DASHBOARD_HTTPS
+
+def api_case(replies, expected, urls, host=""):
+    observed = []
+    def runner(command, **kwargs):
+        observed.append(command)
+        assert command[:2] == ["/usr/bin/curl", "-q"]
+        assert "--noproxy" in command and "--max-time" in command
+        assert not any(opt in command for opt in ("-k", "--insecure", "-L", "--location", "--user", "--cookie"))
+        if host:
+            assert command[command.index("--connect-to")+1] == "::127.0.0.1:443"
+        assert kwargs["timeout"] == 5
+        rc, body, status, location = replies[len(observed)-1]
+        return subprocess.CompletedProcess(command, rc, body+"\n"+status+"\n"+location, "")
+    with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host}):
+        check = module.dashboard_api_check(runner)
+    assert check["state"] == expected, check
+    assert check["ok"] == (expected == "responsive")
+    assert check["detail"] and (check["ok"] or check["action"])
+    assert [c[-1] for c in observed] == urls
+    assert len(observed) == len(replies)
+
+def reply(body=GOOD, status="200", location="", rc=0):
+    return rc, body, status, location
+
+api_case([reply()], "responsive", [HTTP])
+for status in ("301", "302", "303", "307", "308"):
+    api_case([reply("<html>redirect</html>", status, HTTPS), reply()], "responsive", [HTTP, HTTPS])
+api_case([reply("", "301", "https://127.0.0.1:443"+module.DASHBOARD_API_PATH), reply()], "responsive", [HTTP, HTTPS])
+for unsafe in ("https://example.com"+module.DASHBOARD_API_PATH, HTTP,
+               "https://127.0.0.1:444"+module.DASHBOARD_API_PATH, HTTPS+"&other=1",
+               "https://user@127.0.0.1"+module.DASHBOARD_API_PATH, "file:///etc/passwd"):
+    api_case([reply("", "301", unsafe)], "local-api-redirect-unverified", [HTTP])
+api_case([reply("", "301", HTTPS), reply("", "302", HTTP)], "local-api-redirect-unverified", [HTTP, HTTPS])
+api_case([reply("", "301", HTTPS), reply("", "000", rc=60)], "local-api-tls-unverified", [HTTP, HTTPS])
+api_case([reply("", "301", HTTPS), reply("", "000", rc=35)], "local-api-tls-failed", [HTTP, HTTPS])
+api_case([reply("", "000", rc=28)], "local-api-unavailable", [HTTP])
+api_case([reply(GOOD, "503")], "local-api-http-error", [HTTP])
+for invalid in ("<html>OK</html>", "[]", '{"ok":true,"loggedIn":0}', '{"ok":false,"loggedIn":false}'):
+    api_case([reply(invalid)], "local-api-invalid-response", [HTTP])
+host = "radio.example.test"
+named = "https://"+host+module.DASHBOARD_API_PATH
+api_case([reply()], "responsive", [named], host)
+api_case([reply("", "000", rc=60)], "local-api-tls-unverified", [named], host)
+api_case([reply("", "301", HTTPS)], "local-api-redirect-unverified", [named], host)
+for invalid_host in ("https://example.com", "bad:443", "foo..bar", "user@host", "bad/host"):
+    api_case([], "local-api-config-invalid", [], invalid_host)
+print("PASS dashboard API HTTP, HTTPS redirect, configured hostname, TLS and unsafe redirect cases")
+
+# Real loopback HTTP/TLS fixture, with ephemeral ports (no installed services).
+# The runner changes only the test socket destination and trusted CA bundle.
+import http.server
+import ssl
+import sys
+import threading
+
+with _tempfile.TemporaryDirectory() as d:
+    cert = Path(d) / "cert.pem"
+    key = Path(d) / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-days", "1", "-subj", "/CN=radio.example.test",
+                    "-addext", "subjectAltName=DNS:radio.example.test,IP:127.0.0.1",
+                    "-keyout", str(key), "-out", str(cert)],
+                   check=True, capture_output=True, timeout=15)
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_GET(self):
+            assert self.path == module.DASHBOARD_API_PATH
+            if self.server.redirect:
+                self.send_response(301)
+                self.send_header("Location", self.server.redirect)
+                self.send_header("Content-Length", str(len(b"<html>redirect</html>")))
+                self.end_headers()
+                self.wfile.write(b"<html>redirect</html>")
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(GOOD.encode())))
+                self.end_headers()
+                self.wfile.write(GOOD.encode())
+    class FixtureServer(http.server.HTTPServer):
+        def handle_error(self, request, client_address):
+            # A client rejecting the certificate can reset the TLS socket.
+            if not isinstance(sys.exc_info()[1], ConnectionResetError):
+                super().handle_error(request, client_address)
+    httpd = FixtureServer(("127.0.0.1", 0), Handler)
+    httpsd = FixtureServer(("127.0.0.1", 0), Handler)
+    httpd.redirect = ""
+    httpsd.redirect = ""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    httpsd.socket = tls.wrap_socket(httpsd.socket, server_side=True)
+    threads = [threading.Thread(target=server.serve_forever, daemon=True)
+               for server in (httpd, httpsd)]
+    for thread in threads:
+        thread.start()
+
+    def real_case(expected, host="", trust=True):
+        calls = []
+        def runner(command, **kwargs):
+            calls.append(command[-1])
+            args = command[:-1]
+            if "--connect-to" in args:
+                i = args.index("--connect-to")
+                assert args[i+1] == "::127.0.0.1:443"
+                del args[i:i+2]
+            server = httpsd if command[-1].startswith("https:") else httpd
+            args += ["--connect-to", "::127.0.0.1:"+str(server.server_port)]
+            if trust:
+                args += ["--cacert", str(cert)]
+            response = subprocess.run(args+["--show-error", command[-1]], **kwargs)
+            return response
+        with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host}):
+            check = module.dashboard_api_check(runner)
+        assert check["state"] == expected, (check, calls)
+        return calls
+    try:
+        assert real_case("responsive") == [HTTP]
+        httpd.redirect = HTTPS
+        assert real_case("responsive") == [HTTP, HTTPS]
+        assert real_case("local-api-tls-unverified", trust=False) == [HTTP, HTTPS]
+        assert real_case("responsive", host="radio.example.test") == [named]
+        assert real_case("local-api-tls-unverified", host="wrong.example.test") == [
+            "https://wrong.example.test"+module.DASHBOARD_API_PATH]
+        httpd.redirect = "https://example.test"+module.DASHBOARD_API_PATH
+        assert real_case("local-api-redirect-unverified") == [HTTP]
+    finally:
+        for server in (httpd, httpsd):
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join(timeout=3)
+print("PASS real curl loopback HTTP, trusted HTTPS, untrusted CA, wrong hostname and external redirect")
+
 print('ASR post-reboot read-only health self-test: PASS')
 
 
