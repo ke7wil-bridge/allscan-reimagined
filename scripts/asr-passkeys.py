@@ -62,14 +62,24 @@ def read_config(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def write_config(path: Path, data: dict) -> None:
+def write_config(path: Path, data: dict, web_user: str) -> None:
+    # Readable by root and the web server group only. If the web user is
+    # missing, keep the file root-only: PHP then treats passkeys as off.
+    try:
+        web_gid = pwd.getpwnam(web_user).pw_gid
+    except KeyError:
+        web_gid = None
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=".passkeys.", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
             handle.write("\n")
-        os.chmod(temp, 0o644)
+        if web_gid is None:
+            os.chmod(temp, 0o600)
+        else:
+            os.chown(temp, -1, web_gid)
+            os.chmod(temp, 0o640)
         os.replace(temp, path)
     except BaseException:
         if os.path.exists(temp):
@@ -131,7 +141,7 @@ def cmd_enable(args: argparse.Namespace) -> int:
     prepare_store(args.store, args.web_user)
     config = read_config(args.config)
     config.update({"enabled": True, "origin": origin, "rpName": rp_name})
-    write_config(args.config, config)
+    write_config(args.config, config, args.web_user)
     print(f"Passkeys enabled for {origin}. Password login is unchanged.")
     return 0
 
@@ -139,7 +149,7 @@ def cmd_enable(args: argparse.Namespace) -> int:
 def cmd_disable(args: argparse.Namespace) -> int:
     config = read_config(args.config)
     config["enabled"] = False
-    write_config(args.config, config)
+    write_config(args.config, config, args.web_user)
     print("Passkeys disabled. Passkey sessions no longer work; users sign in with their password.")
     return 0
 
@@ -204,7 +214,8 @@ def main(argv: list[str] | None = None) -> int:
     enable.add_argument("--origin", required=True)
     enable.add_argument("--rp-name")
     enable.add_argument("--web-user", default="www-data")
-    commands.add_parser("disable")
+    disable = commands.add_parser("disable")
+    disable.add_argument("--web-user", default="www-data")
     listing = commands.add_parser("list")
     listing.add_argument("--user")
     revoke = commands.add_parser("revoke")
