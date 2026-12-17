@@ -227,9 +227,12 @@ cutover, actual backup, reboot, or audio qualification.
 
 ### Remaining cutover review
 
-- Direct standard-link, managed DMR, YSF, P25 and NXDN control entry points
-  must share exclusion with broker and nested setup/Net Bridge calls; the
-  broker wrapper alone does not establish complete direct-writer coverage.
+- Done in source (2026-12-16, commits 8081a319, 9fef2ae8): direct
+  standard-link, managed DMR, YSF, P25 and NXDN control entry points own one
+  admission each and the broker passes them through, so direct, timer and
+  broker calls share exclusion. Read-only input validation runs before
+  admission, so a rejected request does not leave recovery pending.
+  Installed qualification of these paths is still required.
 - Updater queue/recovery and asynchronous M17 browser mutations are still
   intentionally rejected under enrollment. Qualify complete call paths
   before allowing these routes; never use a queued response as completion.
@@ -241,3 +244,14 @@ cutover, actual backup, reboot, or audio qualification.
 
 Do not create enrollment markers, replace production services or start an
 actual update on the strength of the v2 fixture result alone.
+
+## Root-owned v3 rehearsal result — 2026-12-17
+
+Owner ran stage-qualification.py (v3 destination), qualify-crash-recovery.py
+and qualify-systemd-fixture.py --system from source commit
+`0f844d664ff1bba5fa98b6e65f434d22407e2339`. All staged unit tests passed;
+crash recovery (4 checks), system-manager fixture (3 checks) and the
+root-owned staged coordinator passed; production units and schedules were
+unchanged. The interactive PTY fixture was not rerun (passed 2026-12-16;
+unchanged). Evidence: /home/josh/qa-evidence/asr-568-root-20261217/.
+This is fixture evidence, not cutover.
