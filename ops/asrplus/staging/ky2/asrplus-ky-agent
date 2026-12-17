@@ -34,7 +34,7 @@ def run_ssh(config: dict, command: str, stdin: str = "") -> subprocess.Completed
         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={config['knownHosts']}",
         "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no",
         "-o", "ControlMaster=auto", "-o", "ControlPersist=15", "-o", f"ControlPath={control_path}",
-        "-o", "ConnectTimeout=6", config.get("server", "root@44.30.157.21"), command,
+        "-o", "ConnectTimeout=6", config["server"], command,
     ], input=stdin, capture_output=True, text=True, timeout=12, check=False)
 
 

@@ -30,6 +30,16 @@ ASSIGNMENT = re.compile(r"^\s*(label|cmd)\s*\[\]\s*=\s*(.*?)\s*$", re.I)
 MAX_BYTES = 2 * 1024 * 1024
 
 
+def open_lock(path: Path) -> int:
+    """Open the shared lock without following a link in the runtime directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise ValueError("Favorites lock is not a regular file.")
+    return descriptor
+
+
 def decode_ini_value(raw: str) -> str:
     raw = raw.strip()
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
@@ -334,14 +344,29 @@ def render(rows: list[dict[str, str]]) -> str:
     return "\n\n".join(blocks).rstrip() + "\n"
 
 
-def discover_supermon(explicit: str = "") -> Path | None:
-    paths = (Path(explicit),) if explicit else SUPERM0N_CANDIDATES
+def discover_supermon(explicit: str = "", candidates: tuple[Path, ...] = SUPERM0N_CANDIDATES) -> Path | None:
+    # This helper runs as root for the web user. Import only from the known
+    # Supermon locations, never from an arbitrary caller-supplied path.
+    if explicit and Path(explicit) not in candidates:
+        raise ValueError("Supermon import source must be a known Supermon Favorites file.")
+    paths = (Path(explicit),) if explicit else candidates
     for path in paths:
-        if path.is_file() and path.stat().st_size <= MAX_BYTES:
+        if not path.is_symlink() and path.is_file() and path.stat().st_size <= MAX_BYTES:
             return path
     return None
+
+
+def read_import_source(path: Path) -> str:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Supermon import source is not a regular file.")
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("Supermon import source is unexpectedly large.")
+    return data.decode("utf-8", errors="replace")
 def preview_import(favorites: Path, source: Path) -> dict[str, Any]:
-    incoming = parse_supermon(source.read_text(encoding="utf-8", errors="replace"))
+    incoming = parse_supermon(read_import_source(source))
     existing = parse_allscan(favorites.read_text(encoding="utf-8", errors="replace"))
     existing_nodes = {row["node"] for row in existing}
     additions = [row for row in incoming if row["node"] not in existing_nodes]
@@ -723,6 +748,38 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("Inter-record comment was silently reordered")
+
+        # Import reads only the known Supermon files, never a caller path.
+        private = root / "private.conf"
+        private.write_text("[secret]\n12345 = private\n", encoding="utf-8")
+        for requested in (str(private), "/etc/asterisk/iax.conf", str(source)):
+            try:
+                discover_supermon(requested)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"Unlisted Supermon import source was accepted: {requested}")
+        linked_candidate = root / "linked-supermon.ini"
+        linked_candidate.symlink_to(private)
+        assert discover_supermon("", (linked_candidate,)) is None
+        assert discover_supermon(str(linked_candidate), (linked_candidate,)) is None
+        assert discover_supermon(str(source), (linked_candidate, source)) == source
+        try:
+            read_import_source(linked_candidate)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Supermon import source followed a symlink.")
+        linked_lock = root / "linked.lock"
+        linked_lock.symlink_to(root / "lock-created-through-link")
+        try:
+            open_lock(linked_lock)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Favorites lock followed a symlink.")
+        assert not (root / "lock-created-through-link").exists()
+        os.close(open_lock(root / "regular.lock"))
     print("Favorites metadata and Supermon import self-test: ok")
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -767,8 +824,7 @@ def main() -> int:
         else:
             print(json.dumps({"available": True, **preview_import(favorites, source)}))
         return 0
-    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with LOCK_FILE.open("a+", encoding="utf-8") as lock:
+    with os.fdopen(open_lock(LOCK_FILE), "rb") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         print(json.dumps(manage(args)))
     return 0

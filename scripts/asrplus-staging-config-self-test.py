@@ -25,7 +25,7 @@ assert phoenix['eventPublishMode']=='outbound' and phoenix['talkerHeartbeatSecon
 assert ky['hub']=='ky2' and ky['node']=='674980'
 assert ky['eventPublishMode']=='masterhub-pull' and ky['talkerHeartbeatSeconds']==1
 assert ky['controlPath'] and ky['key'] and ky['knownHosts']
-assert ky['commandIntegrity']['keyId']=='ky2-2026-01'
+assert ky['commandIntegrity']['keyId']=='ky2-example-1'
 assert ky['commandIntegrity']['keyFile']=='/etc/asrplus/command-keys/ky2.key'
 assert set(watch)=={'node','talkerEvent','talkerStatus'}
 assert 'commandIntegrity' not in watch and 'commandLedger' not in watch

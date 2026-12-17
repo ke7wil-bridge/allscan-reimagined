@@ -289,6 +289,109 @@ def exercise_public_candidate(up, root: Path) -> None:
         assert check()["hold"]["sha256"]==offer["sha256"]
 
 
+def exercise_public_admission(up, root):
+    """Preflight admission: True only when every reviewed precondition holds."""
+    import hashlib
+    from contextlib import ExitStack
+    base = root / "admission"
+    unit_dir = base / "system"; wants = unit_dir / "multi-user.target.wants"
+    producer = base / "producer"; installed = base / "installed"
+    for d in (wants, producer, installed):
+        d.mkdir(parents=True)
+    unit = unit_dir / up.ECHOLINK_DOCKER_UNIT
+    unit_bytes = (ROOT / "ops/talker-authority" / up.ECHOLINK_DOCKER_UNIT).read_bytes()
+    unit.write_bytes(unit_bytes)
+    link = wants / up.ECHOLINK_DOCKER_UNIT; link.symlink_to(unit)
+    for name in up.ECHOLINK_DOCKER_FILES:
+        (producer / name).write_bytes(b"producer")
+    worker = Path(up.__file__).resolve()
+    (installed / worker.name).write_bytes(worker.read_bytes())
+    for f in (unit, installed / worker.name, *producer.iterdir()):
+        f.chmod(0o644)
+    paths = (producer, unit, link, *up.ECHOLINK_HOST_MARKERS)
+    selected = SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1", asterisk_container="allstarlink3")
+    markers = {n: hashlib.sha256(b"1\n").hexdigest() for n in up.PRIVATE_CONSUMER_MARKERS}
+    state = {"ActiveState": "active", "SubState": "running", "UnitFileState": "enabled",
+             "Result": "success", "NRestarts": "0"}
+    with ExitStack() as stack:
+        def patch(name, **kw):
+            return stack.enter_context(mock.patch.object(up, name, **kw))
+        patch("ECHOLINK_DOCKER_SERVICE_PATHS", new=paths); patch("ECHOLINK_DOCKER_UNIT_PATH", new=unit)
+        patch("ECHOLINK_DOCKER_DEST", new=producer); patch("HOST_DEST", new=installed)
+        marker = patch("trusted_marker", return_value=markers[next(iter(markers))])
+        interlock = patch("require_public_boot_interlock")
+        hold = patch("read_public_authority_hold", return_value=None)
+        svc = patch("systemd_properties", return_value=state)
+        snapshot = patch("public_consumer_snapshot", return_value=markers)
+        consumer = patch("require_persistent_echolink_consumer", return_value=markers)
+        idle = patch("require_public_radio_idle")
+        removed = patch("require_echolink_service_removed")
+
+        def admit(sel=selected):
+            return up.public_authority_admission(sel, {"c": 1}, {"m": 1})
+
+        def refuse(label, sel=selected):
+            try:
+                admit(sel)
+            except up.UpdateError:
+                return
+            raise AssertionError("public admission accepted: " + label)
+
+        assert admit() is True
+        removed.assert_not_called(); idle.assert_called_once_with(selected)
+        consumer.assert_called_once_with({"c": 1}, {"m": 1}, markers)
+        # Other containers and hosts without the producer keep the old gate.
+        other = SimpleNamespace(web_container="different-web", asterisk_container="allstarlink3")
+        assert admit(other) is False; removed.assert_called_with("different-web")
+        with mock.patch.object(up, "ECHOLINK_DOCKER_SERVICE_PATHS", (base / "absent",)):
+            assert admit() is False
+        refuse("wrong asterisk peer", SimpleNamespace(web_container=selected.web_container, asterisk_container="other"))
+        # Legacy (pre stop-policy) or edited unit needs the reviewed migration.
+        unit.write_bytes(unit_bytes.replace(up.PUBLIC_ECHOLINK_STOP_POLICY, b"", 1)); refuse("legacy unit")
+        unit.write_bytes(unit_bytes + b"#"); refuse("edited unit"); unit.write_bytes(unit_bytes)
+        first = producer / up.ECHOLINK_DOCKER_FILES[0]; first.unlink(); refuse("missing producer")
+        first.write_bytes(b"producer"); first.chmod(0o644)
+        link.unlink(); link.symlink_to(base / "elsewhere"); refuse("foreign enablement")
+        link.unlink(); refuse("missing enablement"); link.symlink_to(unit)
+        for target, error in ((marker, up.UpdateError("marker")), (interlock, up.UpdateError("interlock")),
+                              (snapshot, up.UpdateError("consumer")), (consumer, up.UpdateError("bind")),
+                              (idle, up.UpdateError("busy"))):
+            target.side_effect = error; refuse(str(error)); target.side_effect = None
+        hold.return_value = {"jobId": "x"}; refuse("existing hold"); hold.return_value = None
+        for key, value in (("ActiveState", "inactive"), ("SubState", "exited"), ("UnitFileState", "disabled"),
+                           ("Result", "exit-code"), ("NRestarts", "1")):
+            svc.return_value = dict(state, **{key: value}); refuse("producer " + key)
+        svc.return_value = state
+        (installed / worker.name).write_bytes(b"older worker"); refuse("worker differs")
+        (installed / worker.name).write_bytes(worker.read_bytes())
+        assert admit() is True
+
+    # preflight reports qualification only to the update job, never to the UI.
+    container = {"HostConfig": {}}
+    with ExitStack() as stack:
+        def patch(name, **kw):
+            return stack.enter_context(mock.patch.object(up, name, **kw))
+        patch("profile", return_value=selected); patch("backend"); patch("inspect", return_value=container)
+        patch("compose_metadata", return_value={}); patch("approved_compose", return_value={})
+        patch("validate_restart_policy"); patch("persistent_mounts", return_value=[])
+        patch("run", return_value=completed())
+        patch("release_check", return_value={"installedVersion": "1.0.0-beta.8.8.3", "availableVersion": "1.0.0-beta.8.9.5",
+                                              "updateAvailable": True, "release": {"version": "1.0.0-beta.8.9.5"}})
+        patch("shutil", new=SimpleNamespace(disk_usage=lambda _p: SimpleNamespace(free=10 * 1024 ** 3)))
+        gate = patch("public_authority_admission", return_value=True)
+        assert up.preflight(include_release=True)["publicAuthorityQualified"] is True
+        assert "publicAuthorityQualified" not in up.preflight()
+        gate.return_value = False
+        assert "publicAuthorityQualified" not in up.preflight(include_release=True)
+        gate.side_effect = up.UpdateError("refused")
+        try:
+            up.preflight(include_release=True)
+        except up.UpdateError:
+            pass
+        else:
+            raise AssertionError("refused admission did not stop preflight")
+
+
 def exercise_public_activity(up):
     selected=SimpleNamespace(web_container="allscan-reimagined-layered-allscan-1",asterisk_container="allstarlink3")
     names=("RPT_TXKEYED","RPT_ETXKEYED","RPT_RXKEYED","RPT_AUTOPATCHUP")
@@ -322,6 +425,7 @@ def main() -> int:
         exercise_public_candidate(up,root)
         exercise_public_completion(up)
         exercise_public_activity(up)
+        exercise_public_admission(up,root)
 
         class FakeUpdateError(RuntimeError):
             pass

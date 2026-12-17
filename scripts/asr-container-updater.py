@@ -345,10 +345,10 @@ PUBLIC_ECHOLINK_STOP_POLICY = (b"# Signal the producer first; let its bounded Do
 
 
 def reviewed_public_echolink_unit(installed: bytes, target: bytes) -> str:
-    """Read-only prerequisite for a future public authority migration.
+    """Read-only prerequisite for the public authority migration.
 
-    This is not execution permission; the current public preflight veto stays
-    in force until durable quiescence, rollback and boot recovery are qualified.
+    This is not execution permission; preflight admission
+    (public_authority_admission) and the staged-candidate checks decide that.
     """
     target_sha = hashlib.sha256(target).hexdigest()
     installed_sha = hashlib.sha256(installed).hexdigest()
@@ -711,6 +711,53 @@ def require_public_radio_idle(selected) -> None:
         raise UpdateError("Virtual radio activity is present or cannot be verified; retry when idle")
 
 
+def public_authority_admission(selected, container: dict, meta: dict) -> bool:
+    """Read-only preflight admission for the reviewed 641890 authority migration.
+
+    Returns False when no host producer is installed: the ordinary path, which
+    still refuses residual consumer authorization. Returns True only when every
+    reviewed precondition holds; any other state refuses before downtime.
+    Nothing here changes host state. The hold, producer stop and marker
+    revocation happen later, under the updater gate, after the exact release
+    has been staged and verified by public_authority_candidate.
+    """
+    web = selected.web_container
+    if (web != "allscan-reimagined-layered-allscan-1"
+            or not any(os.path.lexists(path) for path in ECHOLINK_DOCKER_SERVICE_PATHS)):
+        require_echolink_service_removed(web)
+        return False
+    if getattr(selected, "asterisk_container", None) != "allstarlink3":
+        raise UpdateError("Public authority activity scope is not the reviewed Virtual node")
+    unit = ECHOLINK_DOCKER_UNIT_PATH
+    if (not host_existing(unit)
+            or hashlib.sha256(unit.read_bytes()).hexdigest() != PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA):
+        raise UpdateError("The 641890 EchoLink host service needs the reviewed update migration first")
+    for name in ECHOLINK_DOCKER_FILES:
+        if not host_existing(ECHOLINK_DOCKER_DEST / name):
+            raise UpdateError("Public authority producer is incomplete")
+    link = ECHOLINK_DOCKER_SERVICE_PATHS[2]
+    if not link.is_symlink() or link.resolve() != unit:
+        raise UpdateError("Public authority boot enablement is not the reviewed unit")
+    for path in ECHOLINK_HOST_MARKERS:
+        trusted_marker(path)
+    require_public_boot_interlock()
+    if read_public_authority_hold() is not None:
+        raise UpdateError("Unresolved public authority hold; administrator review required")
+    state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+    if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
+            or state.get("UnitFileState") != "enabled"
+            or state.get("Result") != "success" or state.get("NRestarts") != "0"):
+        raise UpdateError("Public authority producer is not healthy")
+    require_persistent_echolink_consumer(container, meta, public_consumer_snapshot())
+    # Recovery must run the same reviewed worker that is installed on the host.
+    worker = Path(__file__).resolve()
+    installed = HOST_DEST / worker.name
+    if not host_existing(installed) or worker.read_bytes() != installed.read_bytes():
+        raise UpdateError("Public authority recovery worker is not the installed updater")
+    require_public_radio_idle(selected)
+    return True
+
+
 def public_authority_candidate(staged: Path, job: str, release: dict, meta: dict,
                                pinned_offer: dict, host_files: dict[str, bytes]) -> dict:
     """Validate the exact downloaded target before preparing any public change.
@@ -992,13 +1039,14 @@ def preflight(include_release: bool = False, *, private: dict[str, Any] | None =
     selected = profile()
     backend().validate_active_profile(selected)
     private_record = validate_private_candidate(private) if private is not None else None
-    if private_record is None:
-        require_echolink_service_removed(selected.web_container)
-    elif staged is None:
+    if private_record is not None and staged is None:
         raise UpdateError("Private candidate staging is unavailable")
     container = inspect(selected.web_container)
     meta = compose_metadata(container)
     meta = approved_compose(meta)
+    public_admitted = False
+    if private_record is None:
+        public_admitted = public_authority_admission(selected, container, meta)
     # A manually stopped service must stay stopped across a daemon/host reboot
     # while its helpers are being replaced. Do not support "always" policies.
     validate_restart_policy(container, meta)
@@ -1033,6 +1081,8 @@ def preflight(include_release: bool = False, *, private: dict[str, Any] | None =
         result.update({"release": check["release"], "compose": meta, "mounts": mounts})
         if private_record is not None:
             result.update({"privateCandidate": private_record, "echoLinkAuthority": authority})
+        if public_admitted:
+            result["publicAuthorityQualified"] = True
     return result
 
 
@@ -1973,9 +2023,8 @@ def run_job(job: str) -> int:
             public_target_id = None
             web_container = profile().web_container
             if public_requested is True:
-                # Preflight admission stays closed pending installed activity,
-                # backup, systemd and host migration qualification. The
-                # transaction branch is exercised with isolated fixtures.
+                # Admitted read-only by preflight; re-verify against the exact
+                # staged release before any host change.
                 public_authority = public_authority_candidate(staged, job, release, meta, expected, host_files)
                 public_target_id = image_identity(target_image)
                 require_public_radio_idle(profile())

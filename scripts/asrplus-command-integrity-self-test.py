@@ -404,6 +404,20 @@ with tempfile.TemporaryDirectory() as directory:
         assert control.main() == 1
     assert "queue is full" in json.loads(output.getvalue())["error"]
 
+# The KY2 notification target is site configuration, not a source constant;
+# missing or unsafe entries skip the notification (the KY2 timer is the fallback).
+with tempfile.TemporaryDirectory() as directory:
+    control.NOTIFY_CONFIG = Path(directory) / "notify.json"
+    assert control.notify_target("ky2") is None
+    control.NOTIFY_CONFIG.write_text(json.dumps(
+        {"ky2": {"server": "root@192.0.2.22", "key": "/etc/asrplus/ssh/notify-ky2"}}))
+    assert control.notify_target("ky2") == ("root@192.0.2.22", "/etc/asrplus/ssh/notify-ky2")
+    assert control.notify_target("phoenix") is None
+    for unsafe in ({"ky2": {"server": "-oProxyCommand=x", "key": "/k"}},
+                   {"ky2": {"server": "root@192.0.2.22", "key": "relative"}}, [], "ky2"):
+        control.NOTIFY_CONFIG.write_text(json.dumps(unsafe))
+        assert control.notify_target("ky2") is None, unsafe
+
 # Existing token/API negative authorization coverage remains part of the gate.
 subprocess.run([sys.executable, str(SCRIPTS / "asrplus-token-self-test.py")], check=True)
 

@@ -1,0 +1,23 @@
+# Security updates only: open-pull-requests-limit 0 disables routine version
+# bumps, while Dependabot security updates still open fix PRs for alerts.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /docker
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
