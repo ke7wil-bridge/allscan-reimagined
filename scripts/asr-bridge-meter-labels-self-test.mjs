@@ -82,7 +82,7 @@ for (const [mode, name] of [['dmr', 'DMR'], ['ysf', 'YSF'], ['p25', 'P25'], ['nx
   check(inHint.split('. ').length <= 2 && outHint.split('. ').length <= 2, `${mode}: help stays within two sentences`)
 }
 // The in-app instructions explain the same behaviour in every Settings compatibility copy.
-for (const version of ['1.02', '1.03', '1.04', '1.05', '1.06', '1.07', '1.08', '1.09', '1.10']) {
+for (const version of ['1.02', '1.03', '1.04', '1.05', '1.06', '1.07', '1.08', '1.09', '1.10', '1.14']) {
   const help = readFileSync(new URL(`../compat/allscan-v${version}/asr-instructions/index.php`, import.meta.url), 'utf8')
   check(help.includes('<dt>Live Audio Meters</dt>'), `${version}: instructions list the live audio meters`)
   check(help.includes('stays still while you key the same mode, because AllStar does not echo a station back to its own bridge, so test it by keying AllStar or a different mode'), `${version}: instructions explain the AllStar meter test`)

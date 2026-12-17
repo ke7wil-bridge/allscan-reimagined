@@ -1,0 +1,8 @@
+[Unit]
+Description=ASR coordinated daily encrypted backup
+[Timer]
+OnCalendar=*-*-* 03:00:00 America/Phoenix
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target

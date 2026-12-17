@@ -1,10 +1,10 @@
 [Unit]
-Description=Daily ASR Beacon artifact update discovery
+Description=Frequent ASR Beacon artifact update discovery
 
 [Timer]
-OnCalendar=*-*-* 03:35:00
+OnCalendar=*-*-* *:00/5:00
 Persistent=false
-AccuracySec=1min
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

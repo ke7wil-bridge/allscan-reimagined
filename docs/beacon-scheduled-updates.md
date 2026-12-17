@@ -18,10 +18,13 @@ present and Netoholics does not own the schedule. New ASR-owned timers
 are enabled by default. Existing timer settings, including disabled and
 masked timers, are preserved during reapply. Use the Admin timer manager
 to disable and stop a timer, or enable and start it again.
-The default schedule is 03:35 local time. On MasterHub
-use an explicit America/Phoenix override, within its 03:00–03:45 slot.
-Do not enable a persistent catch-up timer for a future disruptive update.
-No global maintenance override is needed for read-only discovery.
+The default discovery and guarded evaluation cadence is every five minutes,
+throughout the day. Evaluation orders itself after the discovery service; it
+may proceed on the first safe opportunity once the exact artifact is reviewed
+and fresh site admission is granted. No overnight wait is imposed by ASR.
+Active traffic, protected nets, backup activity, other maintenance, unknown
+evidence or an opt-out still prevent application. Do not use persistent
+catch-up timers. Discovery remains read-only.
 
 The unit requires the dedicated non-login account declared in
 `scripts/systemd/asr-beacon-update-check.sysusers.conf`; install that
@@ -29,7 +32,8 @@ declaration under /etc/sysusers.d and apply systemd-sysusers before
 enabling it. Its public, non-secret runtime cache is written atomically
 to /run/allscan-reimagined-beacon-update-check/status.json. The Settings
 panel displays an allowlisted status and last-check time; results older
-than 26 hours are marked stale. The service has no privileges to modify
+than 26 hours are marked stale in the UI; automatic application still requires
+its stricter ten-minute discovery freshness gate. The service has no privileges to modify
 the runtime or restart bridges.
 
 Netoholics pilot (#197): use the Netoholics-owned unit names, dedicated

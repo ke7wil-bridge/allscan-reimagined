@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import secrets
+import sys
+import time
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
 import os
+import pwd
+import grp
 from pathlib import Path
 import re
 import stat
@@ -72,19 +78,44 @@ def release_version(master: Path):
     return version if isinstance(version, str) and VERSION_RE.fullmatch(version) else None
 
 
+def trusted_config_owner(info, directory_info, expected_uid=0):
+    """Settings saves atomically replace config.json as the installed web user.
+    Only that named service account, in the root-owned ASR configuration
+    directory's approved web group, may substitute for root ownership.
+    Approval records and tickets never use this exception.
+    """
+    if directory_info.st_uid != expected_uid or directory_info.st_mode & 0o002:
+        return False
+    if info.st_uid == expected_uid:
+        return True
+    if expected_uid != 0:
+        return False
+    try:
+        group = grp.getgrgid(directory_info.st_gid).gr_name
+        if group not in {"www-data", "apache", "http"}:
+            return False
+        account = pwd.getpwnam(group)
+        return (account.pw_uid != 0 and account.pw_uid == info.st_uid
+                and account.pw_gid == directory_info.st_gid == info.st_gid)
+    except KeyError:
+        return False
+
+
 def config_baseline_checks(config: Path, baseline: Path, expected_uid=0) -> list:
     """Compare a reviewed root-owned baseline; never enroll or rewrite automatically."""
     def row(ok, detail, action=""):
         return {"name": "managed-config", "ok": ok, "detail": detail, "action": action}
     try:
-        with os.fdopen(os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
-            meta = os.fstat(handle.fileno())
-            if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1
-                    or meta.st_uid != expected_uid or meta.st_mode & 0o002):
-                raise ValueError("unsafe configuration")
-            raw = handle.read(4 * 1024 * 1024 + 1)
-        if len(raw) > 4 * 1024 * 1024 or not isinstance(json.loads(raw), dict):
+        directory = os.open(config.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            raw = review_read(directory, config.name, 4 * 1024 * 1024, expected_uid, allow_web=True)
+        finally:
+            os.close(directory)
+        if not isinstance(json.loads(raw), dict):
             raise ValueError("invalid configuration")
+    except BlockingIOError:
+        return [{**row(False, "settings are being saved", "Wait for the next automatic report."), "state": "settings-save-in-progress"}]
     except (OSError, ValueError):
         return [row(False, "configuration missing, unsafe or invalid", "Review configuration and use supported backup recovery.")]
     try:
@@ -272,7 +303,155 @@ def audit(master: Path, web: Path, runner=None, config=None, baseline=None, runt
             "checks": checks}
 
 
+# Explicit owner approval is deliberately separate from the automatic audit.
+# The browser never receives the digest, configuration credentials or raw JSON.
+# No approval changes the node settings or restarts a service.
+def review_read(directory, name, limit, uid, private=False, allow_web=False):
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as handle:
+        meta = os.fstat(handle.fileno())
+        owner_ok = (trusted_config_owner(meta, os.fstat(directory), uid)
+                    if allow_web and not private else meta.st_uid == uid)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or not owner_ok
+                or (stat.S_IMODE(meta.st_mode) != 0o600 if private else bool(meta.st_mode & 0o002))):
+            raise ValueError("untrusted file")
+        raw = handle.read(limit + 1)
+        after = os.fstat(handle.fileno())
+        if (len(raw) > limit or len(raw) != meta.st_size
+                or (meta.st_mtime_ns, meta.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
+            raise ValueError("oversized or changed file")
+        return raw
+
+
+def review_write(directory, name, raw):
+    temp = ".review-" + secrets.token_hex(16)
+    try:
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def review_settings(config_dir, review_dir, helper, operation, request, now=None, uid=0):
+    """Bound review to exact current bytes, previous approval, and one session."""
+    if operation not in {"preview", "approve"}:
+        raise ValueError("invalid operation")
+    if not isinstance(request, dict):
+        raise ValueError("invalid request")
+    if set(request) != ({"session"} if operation == "preview" else {"session", "ticket", "confirm"}):
+        raise ValueError("invalid request fields")
+    session = request["session"]
+    if not isinstance(session, str) or not re.fullmatch(r"[a-f0-9]{64}", session):
+        raise ValueError("invalid session")
+    now = time.time() if now is None else now
+    # The ticket directory is independent from the group-writable configuration
+    # directory and cannot be changed by the web server.
+    review_dir.mkdir(mode=0o700, exist_ok=True)
+    state_dir = os.open(review_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        meta = os.fstat(state_dir)
+        if meta.st_uid != uid or stat.S_IMODE(meta.st_mode) != 0o700:
+            raise ValueError("untrusted review directory")
+        fcntl.flock(state_dir, fcntl.LOCK_EX)
+        directory = os.open(config_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            meta = os.fstat(directory)
+            if meta.st_uid != uid or meta.st_mode & 0o002:
+                raise ValueError("untrusted configuration directory")
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raw = review_read(directory, "config.json", 4 * 1024 * 1024, uid, allow_web=True)
+            config = json.loads(raw)
+            if not isinstance(config, dict):
+                raise ValueError("invalid settings")
+            spec = importlib.util.spec_from_file_location("asr_config_review_layout", helper)
+            if spec is None or spec.loader is None:
+                raise ValueError("layout validation unavailable")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            config = module.strict_object(raw)
+            primary, _, issues = module.node_layout(config)
+            if issues:
+                raise ValueError("invalid node assignments")
+            digest = hashlib.sha256(raw).hexdigest()
+            try:
+                previous = review_read(directory, "health-config.sha256", 128, uid, private=True).decode("ascii").strip()
+                if not re.fullmatch(r"[a-f0-9]{64}", previous):
+                    raise ValueError("invalid previous approval")
+            except FileNotFoundError:
+                previous = None
+            if operation == "preview":
+                # A digest-only approval from an older release cannot produce a
+                # historical diff. Show safe current settings, never guess.
+                if previous == digest:
+                    return {"ok": True, "alreadyApproved": True}
+                modes = {"dmr", "ysf", "m17", "p25", "nxdn", "beacon", "zello", "echolink", "allstar", "asl", "net", "broadcastify"}
+                bridges = [{"mode": b.get("mode", "").upper() if isinstance(b.get("mode"), str) and b["mode"].lower() in modes else "Other",
+                            "node": str(module.node_number(b.get("node"))),
+                            "managed": b.get("backendMode") == "managed",
+                            "disconnected": b.get("manualDisconnect") is True}
+                           for b in config.get("bridges", [])]
+                if len(bridges) > 500:
+                    raise ValueError("too many bridge entries")
+                ticket = secrets.token_hex(32)
+                review_write(state_dir, "pending.json", json.dumps({"ticket": ticket, "session": session,
+                    "digest": digest, "previous": previous, "expires": now + 600}).encode())
+                options = {label: config[key] for key, label in (
+                    ("requireLogin", "Require sign-in"),
+                    ("maintainFriendlyNames", "Maintain friendly node names"),
+                    ("announceStartupBridgeSummary", "Announce bridges at startup"),
+                    ("announceNoConnectedBridges", "Announce when no bridges are connected"),
+                    ("lowPowerMode", "Low power mode")) if type(config.get(key)) is bool}
+                return {"ok": True, "ticket": ticket, "firstApproval": previous is None,
+                        "node": str(primary), "bridges": bridges, "options": options}
+            if request.get("confirm") is not True or not isinstance(request.get("ticket"), str):
+                raise ValueError("confirmation required")
+            pending = json.loads(review_read(state_dir, "pending.json", 4096, uid, private=True))
+            if (not secrets.compare_digest(pending["session"], session)
+                    or not secrets.compare_digest(pending["ticket"], request["ticket"])
+                    or pending["expires"] < now or pending["digest"] != digest or pending["previous"] != previous):
+                raise ValueError("review expired or settings changed")
+            # Only the protected approval record changes. A settings write that
+            # occurs afterward will still be detected by the normal audit.
+            review_write(directory, "health-config.sha256", (digest + "\n").encode())
+            os.unlink("pending.json", dir_fd=state_dir)
+            os.fsync(state_dir)
+            return {"ok": True, "approved": True}
+        finally:
+            os.close(directory)
+    finally:
+        os.close(state_dir)
+
+
+def review_command(operation):
+    try:
+        if os.geteuid() != 0:
+            raise ValueError("root required")
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("request too large")
+        result = review_settings(Path("/etc/allscan-reimagined"), Path("/run/allscan-reimagined-config-review"),
+                                 Path("/opt/allscan-reimagined/current/scripts/asr-config-export.py"),
+                                 operation, json.loads(raw))
+        print(json.dumps(result))
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, ImportError, AttributeError):
+        print(json.dumps({"ok": False, "error": "Settings could not be approved or reviewed. Open a fresh review; if the problem continues, contact your administrator."}))
+        return 1
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--review-preview"]:
+        return review_command("preview")
+    if sys.argv[1:] == ["--review-approve"]:
+        return review_command("approve")
     parser = argparse.ArgumentParser()
     parser.add_argument("--master", type=Path, default=Path("/opt/allscan-reimagined/current"))
     parser.add_argument("--web", type=Path, default=Path("/var/www/html/asr"))

@@ -17,6 +17,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import runpy
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -185,6 +187,99 @@ def execute(check, approval, binary, state, runtime, guard, *, fetch=UPDATER.dow
     return outcome, offer, approval["version"]
 
 
+COORDINATOR_MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
+COORDINATOR_DIR = Path("/usr/local/libexec/allscan-reimagined")
+NO_RUNTIME_CHANGE = frozenset({"current", "no_candidate", "release_review_required",
+                               "maintenance_blocked", "checksum_failed",
+                               "health_or_version_blocked", "backup_failed",
+                               "preflight_failed", "busy"})
+
+
+def coordinated_execute(coordinator, blocked, check, approval, binary, state,
+                        runtime, guard, *, fetch=UPDATER.download, now=None):
+    """Admit only a reviewed candidate or an existing exact pending record.
+
+    Existing lifecycle locks are held by the caller. Coordinator admission
+    is nonblocking, so contention with an updater cannot deadlock. Keep the
+    existing digest-bound quiet/net/backup permission checks intact.
+    """
+    now = datetime.now(timezone.utc) if now is None else now
+    pending = state / "pending.json"
+    recovery = os.path.lexists(pending)
+    if recovery:
+        try:
+            record = UPDATER.read_pending(pending)
+            expected = record["new_sha256"]
+            old = record["old_sha256"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return "recovery_required", None, None
+    else:
+        status, offer = candidate(check, now)
+        if status != "candidate" or not compatible(approval, offer):
+            # Pure discovery/no reviewed candidate never consumes history.
+            return execute(check, approval, binary, state, runtime, guard,
+                           fetch=fetch, now=now)
+        expected = offer["sha256"]
+        old = check["installed_sha256"]
+        if UPDATER.digest(binary) != old:
+            return "no_candidate", None, None
+        if not guard():
+            return "maintenance_blocked", offer, None
+    if not UPDATER.private_regular(binary, 0o755):
+        return "unsafe_path", None, None
+    request = str(uuid.uuid4())
+    started = False
+    try:
+        with coordinator.admit("system_maintenance", request,
+                               reference="beacon-"+expected) as op:
+            op.start()
+            started = True
+            result = execute(check, approval, binary, state, runtime, guard,
+                             fetch=fetch, now=now)
+            outcome = result[0]
+            if os.path.lexists(pending):
+                return "recovery_required", result[1], result[2]
+            if outcome == "updated" and UPDATER.digest(binary) == expected:
+                op.finish_verified()
+            elif outcome in {"rolled_back", "recovered_old"} and UPDATER.digest(binary) == old:
+                op.finish_recovered()
+            elif not recovery and outcome in NO_RUNTIME_CHANGE and UPDATER.digest(binary) == old:
+                # No runtime swap was attempted for these documented outcomes.
+                op.finish_recovered()
+            else:
+                return "recovery_required", result[1], result[2]
+            return result
+    except blocked as exc:
+        if started:
+            raise
+        if str(exc) in ("Another maintenance operation is in progress.",
+                        "An interrupted operation needs verification before maintenance can continue."):
+            return "maintenance_blocked", None, None
+        return "recovery_required", None, None
+
+
+def dispatch(check, approval, binary, state, runtime, guard):
+    if not os.path.lexists(COORDINATOR_MARKER):
+        return execute(check, approval, binary, state, runtime, guard)
+    try:
+        for name in ("asr-maintenance-writer.py", "asr-maintenance-coordinator.py"):
+            path = COORDINATOR_DIR / name
+            for item in (path, *path.parents):
+                info = item.lstat()
+                expected = stat.S_ISREG if item == path else stat.S_ISDIR
+                if (not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                        or (item == path and info.st_nlink != 1)):
+                    raise PermissionError("Untrusted coordinator source")
+        writer = runpy.run_path(str(COORDINATOR_DIR / "asr-maintenance-writer.py"))
+        if not writer["enrolled"]():
+            raise RuntimeError("Maintenance enrollment changed")
+        core = runpy.run_path(str(COORDINATOR_DIR / "asr-maintenance-coordinator.py"))
+        return coordinated_execute(core["Coordinator"](), core["Blocked"],
+                                   check, approval, binary, state, runtime, guard)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return "recovery_required", None, None
+
+
 def lifecycle_execute():
     # Acquire in the same order as installation/reapply (install, then lifecycle).
     fd = os.open(INSTALL_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -236,8 +331,8 @@ def bridge_lifecycle_execute():
                 digest = UPDATER.read_pending(pending)["new_sha256"]
             except (OSError, ValueError, KeyError):
                 return "recovery_required", None, None
-        return execute(check, approval, BINARY, STATE, UPDATER.Runtime(),
-                       lambda: admission(digest))
+        return dispatch(check, approval, BINARY, STATE, UPDATER.Runtime(),
+                        lambda: admission(digest))
     finally:
         os.close(fd)
 

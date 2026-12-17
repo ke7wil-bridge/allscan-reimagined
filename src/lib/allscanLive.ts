@@ -76,7 +76,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.2'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.4'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',

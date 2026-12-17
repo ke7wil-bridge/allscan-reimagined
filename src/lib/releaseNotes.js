@@ -84,7 +84,7 @@ export function resolveOfferedNotes(check) {
     const categories = parseReleaseCategories(notes.markdown)
     const complete = parseReleaseChanges(notes.markdown)
     if (JSON.stringify(categories.flatMap(c => c.items)) !== JSON.stringify(complete)) return null
-    return {version: offer.version, label: 'ASR ' + offer.version, summary: 'Complete changes in the offered update:',
+    return {version: offer.version, label: 'ASR ' + offer.version, summary: complete.every(item => / \(Beta \d+\.\d+(?:\.\d+)*\)$/.test(item)) ? 'Complete changes in the offered update, with the version that introduced each change:' : 'Complete changes in the offered update:',
       categories, upgradeNotes: parseReleaseUpgradeNotes(notes.markdown), markdown: notes.markdown, offer: {version: offer.version, sha256: offer.sha256}}
   } catch { return null }
 }
