@@ -1,0 +1,5 @@
+# Only public keys and documentation belong here. Never commit a private key.
+*
+!.gitignore
+!README.md
+!*.pub.pem

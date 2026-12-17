@@ -485,6 +485,60 @@ def exercise_public_activity(up):
         else:raise AssertionError("Wrong Asterisk peer accepted")
 
 
+def exercise_release_signature(up, root: Path) -> None:
+    verifier = load("asr_native_signature_verifier", "asr-updater.py")
+    keys = root / "signature-keys"
+    keys.mkdir(mode=0o700)
+    def keypair(name):
+        key = keys / (name + ".key")
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)],
+                       check=True, capture_output=True)
+        return key, subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout"],
+                                   check=True, capture_output=True, text=True).stdout
+    def sign(key, data):
+        (keys / "data").write_bytes(data)
+        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(key), "-rawin", "-in",
+                        str(keys / "data"), "-out", str(keys / "sig")], check=True, capture_output=True)
+        return (keys / "sig").read_bytes()
+    release_key, release_public = keypair("release")
+    rogue_key, _rogue_public = keypair("rogue")
+    version = "1.0.0-beta.8.9.5"
+    name = f"allscan-reimagined-{version}.tar.gz"
+    base = f"https://github.com/ke7wil-bridge/allscan-reimagined/releases/download/v{version}/"
+    checksum = ("a" * 64 + "  " + name + "\n").encode()
+    def check(signature, *, listed=True, pinned=None):
+        assets = [{"name": name, "browser_download_url": base + name},
+                  {"name": name + ".sha256", "browser_download_url": base + name + ".sha256"}]
+        if listed:
+            assets.append({"name": name + ".sha256.sig", "browser_download_url": base + name + ".sha256.sig"})
+        bodies = {verifier.API: json.dumps([{"tag_name": "v" + version, "draft": False, "assets": assets}]).encode(),
+                  base + name + ".sha256": checksum, base + name + ".sha256.sig": signature}
+        def fetch(url, _accept, limit):
+            if len(bodies[url]) > limit:
+                raise verifier.UpdateError("Release exceeds size limit")
+            return bodies[url]
+        with mock.patch.object(verifier, "fetch", side_effect=fetch), mock.patch.object(
+                verifier, "RELEASE_SIGNING_KEYS", (release_public,) if pinned is None else pinned), mock.patch.object(
+                up, "native_updater", return_value=verifier), mock.patch.object(
+                up, "installed_version", return_value="1.0.0-beta.8.9.4"):
+            return up.release_check("asr-web")
+    offered = check(sign(release_key, checksum))
+    assert offered["updateAvailable"] and offered["release"]["sha256"] == "a" * 64
+    good = sign(release_key, checksum)
+    for signature, listed, pinned, message in (
+            (b"", False, None, verifier.UNSIGNED_RELEASE),
+            (sign(rogue_key, checksum), True, None, verifier.UNSIGNED_RELEASE),
+            (sign(release_key, checksum.replace(b"a", b"b")), True, None, verifier.UNSIGNED_RELEASE),
+            (good + b"\0", True, None, verifier.UNSIGNED_RELEASE),
+            (good, True, (), verifier.NO_RELEASE_KEY)):
+        try:
+            check(signature, listed=listed, pinned=pinned)
+        except up.UpdateError as exc:
+            assert str(exc) == message, str(exc)
+        else:
+            raise AssertionError("container updater offered an unsigned release")
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -519,6 +573,10 @@ def main() -> int:
                     release_for_update=lambda _version: (_ for _ in ()).throw(FakeUpdateError("ASR is up to date")))):
             current = up.release_check("asr-web")
             assert not current["updateAvailable"] and current["availableVersion"] == "1.0.0-beta.8.7"
+
+        # The host updater reuses the native verifier unchanged: a public
+        # release is offered only when its checksum carries a pinned signature.
+        exercise_release_signature(up, root)
 
         with mock.patch.object(up.os, "geteuid", return_value=0):
             try:

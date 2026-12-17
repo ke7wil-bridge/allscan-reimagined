@@ -66,7 +66,7 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
   const originLabel = / \(Beta (\d+\.\d+(?:\.\d+)*)\)$/
   const withoutVersion = item => item.replace(originLabel, '')
   const labelVersion = pkg.version.replace('1.0.0-beta.','')
-  const requireVersionLabels = ['8.9.3','8.9.4','8.9.5'].includes(labelVersion)
+  const requireVersionLabels = ['8.9.3','8.9.4','8.9.5','8.9.6'].includes(labelVersion)
   const firstPublished = new Map()
   for (const row of files) {
     const prior = parseReleaseCategories(read('../release-notes/'+row.name))
@@ -96,7 +96,7 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
       const expected = firstPublished.get(key) ?? (newIn892.has(original.split(' — ')[0]) ? '8.9.2' : labelVersion)
       assert.equal(item.match(originLabel)?.[1], expected, 'Missing or incorrect version attribution: '+original)
     }
-    assert.equal(new Set(realChanges.map(item => item.match(originLabel)?.[1])).size,({'8.9.3':4,'8.9.4':5,'8.9.5':6})[labelVersion])
+    assert.equal(new Set(realChanges.map(item => item.match(originLabel)?.[1])).size,({'8.9.3':4,'8.9.4':5,'8.9.5':6,'8.9.6':7})[labelVersion])
     assert.ok(config.includes('Beta 8.9 through Beta '+labelVersion))
   }
 }
