@@ -11,7 +11,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Full suite once, from a full (not sparse) checkout, with `umask 022`:
       `~/.local/bin/dev-qa-run -- bash build-release.sh`
 - [ ] A test that only passes on rerun is recorded as flaky, and the full suite is run again.
-- [ ] CI release gate green. Josh posts any `approve-design-lock` comment himself.
+- [ ] CI release gate green. After Josh approves the change in chat, Claude posts `approve-design-lock <full head SHA>` for each new head.
 - [ ] `cd release && sha256sum --check *.tar.gz.sha256`
 
 ## 3. Install test (assigned test node only, with Josh's go-ahead)
@@ -23,6 +23,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 
 ## 4. Publish (ask Josh first)
 - [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
+- [ ] Before publishing, run the read-only Docker updater preflight on 641890 against the candidate; a refusal (for example the manual EchoLink host service) blocks publishing until resolved.
 - [ ] Merge to `main`, then build the package from that exact commit.
 - [ ] GitHub pre-release `v<version>` with the `.tar.gz` and `.tar.gz.sha256`.
 - [ ] Verify the download checksum and that `bootstrap.sh` and the update dialog offer it.
