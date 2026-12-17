@@ -51,7 +51,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # Only DMR Kick reaches TGIF; other modes are unchanged.
 source = (ROOT / "scripts/asr-standalone-admin.py").read_text(encoding="utf-8")
-check('tgif_kick(client_id, identity) if bridge["_mode"] == "dmr" else None' in source, "DMR Kick does not call TGIF")
+check('tgif_kick(client_id, identity) if bridge["_mode"] == "dmr" and on_tgif else None' in source, "DMR Kick does not call TGIF")
+# #123: only a TGIF bridge's Kick reaches TGIF; other DMR networks stay local.
+check('on_tgif = str(bridge.get("dmrNetwork") or "tgif").strip().lower() == "tgif"' in source,
+      "DMR Kick on a non-TGIF network would call TGIF")
 ui = (ROOT / "src/App.tsx").read_text(encoding="utf-8")
 check("TGIF did not disconnect the station" in ui and "was disconnected from TGIF" in ui, "dashboard does not report the TGIF result")
 # Hotspot and some app sessions carry a 9-digit ID (radio ID + 2-digit suffix);
