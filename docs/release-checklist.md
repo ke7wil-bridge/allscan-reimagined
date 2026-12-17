@@ -1,0 +1,28 @@
+# ASR release checklist
+
+Use this for every release. Stop on any failure; never mark a skipped step passed.
+
+## 1. Prepare
+- [ ] Every issue in scope is merged into one candidate branch; held PRs stay out.
+- [ ] `package.json` version, `release-notes/v<version>.md` and the in-app What's New agree.
+- [ ] Release notes keep the terminal install command and list what was not tested (hardware, live radio).
+
+## 2. Build and test
+- [ ] Full suite once, from a full (not sparse) checkout, with `umask 022`:
+      `~/.local/bin/dev-qa-run -- bash build-release.sh`
+- [ ] A test that only passes on rerun is recorded as flaky, and the full suite is run again.
+- [ ] CI release gate green. Josh posts any `approve-design-lock` comment himself.
+- [ ] `cd release && sha256sum --check *.tar.gz.sha256`
+
+## 3. Install test (assigned test node only, with Josh's go-ahead)
+- [ ] Record version, failed units, node links and config checksums.
+- [ ] Install the exact package; check version, health, failed units and node links.
+- [ ] Roll back, check again (including the reapply service), then reinstall.
+- [ ] Reboot persistence and two-way audio where the release touches them.
+- [ ] Save evidence under `~/qa-evidence/<issue-date>/`.
+
+## 4. Publish (ask Josh first)
+- [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
+- [ ] Merge to `main`, then build the package from that exact commit.
+- [ ] GitHub pre-release `v<version>` with the `.tar.gz` and `.tar.gz.sha256`.
+- [ ] Verify the download checksum and that `bootstrap.sh` and the update dialog offer it.
