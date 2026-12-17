@@ -40,6 +40,9 @@ export type RuntimeBridgeConfig = {
   m17QualificationState?: 'not_qualified' | 'qualifying' | 'qualified' | 'failed' | ''
   backendMode?: 'display_only' | 'managed'
   adminCapabilities?: BridgeAdminCapabilities
+  /** DMR network key (#123); empty or absent on older payloads means TGIF. */
+  dmrNetwork?: string
+  dmrNetworkLabel?: string
 }
 
 export type RuntimeConfig = {

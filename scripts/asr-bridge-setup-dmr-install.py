@@ -215,6 +215,9 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
         "backendMode": "managed", "bridgePermission": "self_owned", "clientSource": "local_json",
         "clientUrl": f"/run/asr-direct-dmr-{identity}/dmr-clients.json",
         "fixedDestination": str(s["talkgroup"]), "dmrNetwork": s["network"],
+        "dmrNetworkLabel": planner.network_label(s["network"]),
+        "dmrCapabilities": planner.network_capabilities(s["network"]),
+        "dmrNetworkSchema": planner.NETWORK_SCHEMA,
         "dmrMasterHost": s["master_host"], "dmrMasterPort": s["master_port"],
         "dmrCallsign": s["callsign"],
         "dmrId": str(s["dmr_id"]), "dmrNetworkId": str(plan["dmrNetworkId"]),
@@ -227,6 +230,8 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
         "credentialRef": f"{plan['resources']['root']}/secrets/master-password",
         "fixedBridgeRecovery": True, "liveAudioVerified": False,
     }
+    if s.get("options"):
+        entry["dmrOptions"] = s["options"]
     net = is_net(plan)
     if net:
         entry.update({
@@ -339,7 +344,8 @@ def apply_services(plan: dict, restart_asterisk: bool) -> None:
         if health.is_file() and time.time() - health.stat().st_mtime < 15:
             return
         time.sleep(0.5)
-    raise InstallError("TGIF authentication did not become healthy")
+    label = planner.network_label(plan["settings"].get("network") or "tgif")
+    raise InstallError(f"{label} authentication did not become healthy")
 
 
 def stop_services(plan: dict) -> None:

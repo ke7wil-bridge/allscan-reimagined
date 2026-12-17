@@ -173,9 +173,31 @@ install -d -o root -g "$WEB_GROUP" -m 2770 "$HISTORY_DIR"
 
 install -d -o root -g root -m 700 /var/lib/allscan-reimagined/bridge-ownership /var/lib/allscan-reimagined/bridge-tombstones /var/lib/allscan-reimagined/bridge-deletion-queue /var/lib/allscan-reimagined/bridge-creation-intents
 
-chown "root:$WEB_GROUP" "$CONFIG_DIR" "$CONFIG_FILE"
+# The configuration directory is web-group writable. Change file ownership
+# and mode only through a descriptor opened without following symlinks, and
+# only for a singly linked regular file.
+secure_regular_file_metadata() {
+  python3 - "$@" <<'PY'
+import grp, os, pwd, stat, sys
+owner, mode, path = sys.argv[1:4]
+user, _, group = owner.partition(":")
+try:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except OSError as error:
+    sys.exit(f"Refusing unsafe file: {path}: {error.strerror}")
+try:
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        sys.exit(f"Refusing unsafe file: {path}")
+    os.fchown(descriptor, pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid)
+    os.fchmod(descriptor, int(mode, 8))
+finally:
+    os.close(descriptor)
+PY
+}
+chown "root:$WEB_GROUP" "$CONFIG_DIR"
 chmod 775 "$CONFIG_DIR"
-chmod 664 "$CONFIG_FILE"
+secure_regular_file_metadata "root:$WEB_GROUP" 664 "$CONFIG_FILE"
 if [ -e "$CONFIG_DIR/secrets.json" ]; then
   test -f "$CONFIG_DIR/secrets.json" && test ! -L "$CONFIG_DIR/secrets.json" || {
     echo "ASR secrets.json is unsafe." >&2
@@ -186,8 +208,7 @@ if [ -e "$CONFIG_DIR/secrets.json" ]; then
       echo "ASR secrets.json is invalid." >&2
       exit 1
     }
-  chown "root:$WEB_GROUP" "$CONFIG_DIR/secrets.json"
-  chmod 640 "$CONFIG_DIR/secrets.json"
+  secure_regular_file_metadata "root:$WEB_GROUP" 640 "$CONFIG_DIR/secrets.json"
 fi
 
 cat > /etc/sudoers.d/allscan-reimagined-docker <<EOF
@@ -271,6 +292,6 @@ config_hash=$(sha256sum "$CONFIG_FILE" | awk '{print $1}')
 printf '{"ok":true,"configSha256":"%s"}\n' "$config_hash" > "$tmp_marker"
 chown "root:$WEB_GROUP" "$tmp_marker"
 chmod 640 "$tmp_marker"
-mv "$tmp_marker" /run/allscan-reimagined/docker-reapply.json
+mv -Tf "$tmp_marker" /run/allscan-reimagined/docker-reapply.json
 
 echo "Docker ASR configuration reapplied successfully."

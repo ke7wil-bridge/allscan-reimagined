@@ -40,12 +40,14 @@ Worker URL; never put a GitHub token, private key, installation secret, or
 other sensitive value in the dashboard, JSON, or browser. Operators must use
 an HTTPS endpoint (localhost HTTP is allowed only for local development).
 
-**This repository does not currently provide a live Worker URL or GitHub App
-credentials.** Shipping the frontend patch alone does **not** make submission
-operational: the Worker, KV bindings, App installation and secrets must be
-provisioned by an authorized operator, and the public endpoint configured.
-Until then the UI gives an actionable, explicit failure and keeps the report
-unsent. Do not use an unverified endpoint or commit credentials to fix this.
+ASR ships with the public central service URL
+(`https://asr-support.ke7wil.workers.dev/`, in `src/config/support.ts`) as the
+fallback, so packaged releases can submit reports without any operator step.
+Precedence is: build-time `VITE_ASR_SUPPORT_ENDPOINT`, then an installed
+`support-config.json`, then the built-in public URL. Earlier release builds set
+none of these, so they showed "Reporting is not configured" on Submit. The URL
+is public and carries no credentials; the GitHub App and its secrets stay in the
+Worker only.
 
 ## QA for Issue #155
 

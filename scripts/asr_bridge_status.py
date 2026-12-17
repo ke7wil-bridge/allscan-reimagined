@@ -1942,7 +1942,10 @@ def standard_live_payload(
                 state["role"] = "idle"
                 state["active_start_epoch"] = 0
         mode = str(bridge.get("mode", "")).lower()
-        if mode == "dmr" and dmr_session_activity is not None:
+        # The TGIF session journal describes the TGIF talkgroup only; other
+        # DMR networks keep their own gateway roster (#123).
+        dmr_network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
+        if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:
             merge_tgif_session_activity(state, dmr_session_activity)
         elif client_snapshots is not None and bridge_id in client_snapshots:
             reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)

@@ -3,12 +3,12 @@
   "node": "674980",
   "eventPublishMode": "masterhub-pull",
   "talkerHeartbeatSeconds": 1,
-  "server": "root@44.30.157.21",
-  "key": "/root/.ssh/asl3_kentucky_state_pull",
-  "knownHosts": "/root/.ssh/known_hosts_asl3_kentucky",
+  "server": "root@192.0.2.21",
+  "key": "/root/.ssh/asrplus-agent-key",
+  "knownHosts": "/root/.ssh/asrplus-agent-known-hosts",
   "commandIntegrity": {
     "mode": "optional",
-    "keyId": "ky2-2026-01",
+    "keyId": "ky2-example-1",
     "keyFile": "/etc/asrplus/command-keys/ky2.key"
   },
   "commandLedger": "/var/lib/asrplus-agent/executed-commands.json",

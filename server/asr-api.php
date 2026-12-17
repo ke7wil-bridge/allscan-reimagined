@@ -207,6 +207,18 @@ function asr_tgif_node_command(string $verb, array $args = [], string $stdin = '
     return $payload;
 }
 
+/** DMR network of a bridge entry; entries made before #123 are TGIF. */
+function asr_dmr_network(array $bridge): string {
+    $network = strtolower(trim((string) ($bridge['dmrNetwork'] ?? '')));
+    return preg_match('/^[a-z][a-z0-9_-]{1,23}$/D', $network) ? $network : 'tgif';
+}
+
+function asr_dmr_network_label(array $bridge): string {
+    $label = trim((string) ($bridge['dmrNetworkLabel'] ?? ''));
+    if ($label !== '' && strlen($label) <= 40 && !preg_match('/[\x00-\x1F\x7F<>]/', $label)) return $label;
+    return asr_dmr_network($bridge) === 'tgif' ? 'TGIF' : strtoupper(asr_dmr_network($bridge));
+}
+
 function asr_tgif_node_status(): array {
     return asr_tgif_node_command('status');
 }
@@ -543,7 +555,9 @@ function asr_runtime_config(): array {
     foreach ($storedBridges as $candidate) {
         if (!is_array($candidate)) continue;
         $candidateMode = asr_bridge_mode($candidate);
-        if ($candidateMode === 'dmr' || (string) ($candidate['cardType'] ?? '') === 'dmr_net') {
+        // Only TGIF bridges need the node-wide TGIF sign-in (#123).
+        if (($candidateMode === 'dmr' || (string) ($candidate['cardType'] ?? '') === 'dmr_net')
+            && asr_dmr_network($candidate) === 'tgif') {
             $tgifSessionRequired = true;
             break;
         }
@@ -592,6 +606,8 @@ function asr_runtime_config(): array {
             'm17QualificationState' => $mode === 'm17' && in_array((string) ($bridge['m17QualificationState'] ?? ''), ['not_qualified', 'qualifying', 'qualified', 'failed'], true)
                 ? (string) $bridge['m17QualificationState'] : ($mode === 'm17' ? 'not_qualified' : ''),
             'adminCapabilities' => asr_bridge_admin_capabilities($bridge),
+            'dmrNetwork' => $mode === 'dmr' ? asr_dmr_network($bridge) : '',
+            'dmrNetworkLabel' => $mode === 'dmr' ? asr_dmr_network_label($bridge) : '',
         ];
     }
 
@@ -2899,14 +2915,22 @@ function asr_bridge_clients_state(): array {
     $tgifRows = is_array($tgif['clients'] ?? null) ? $tgif['clients'] : [];
     $tgifConfigured = !empty($tgif['configured']);
     $dmrStandardIds = [];
-    if (array_key_exists('dmr', $clients)) $dmrStandardIds['dmr'] = true;
+    if (array_key_exists('dmr', $clients)) {
+        $legacyDmr = null;
+        foreach ((array) (asr_runtime_config()['bridges'] ?? []) as $candidate)
+            if (is_array($candidate) && ($candidate['id'] ?? '') === 'dmr') $legacyDmr = $candidate;
+        if ($legacyDmr === null || asr_dmr_network($legacyDmr) === 'tgif') $dmrStandardIds['dmr'] = true;
+    }
     // Use the normalized dashboard cards so every Standard DMR card is covered.
     foreach ((array) (asr_runtime_config()['bridges'] ?? []) as $bridgeConfig) {
         if (!is_array($bridgeConfig)) continue;
         $id = (string) ($bridgeConfig['id'] ?? '');
         $mode = asr_bridge_mode($bridgeConfig);
         $cardType = (string) ($bridgeConfig['cardType'] ?? 'standard');
-        if ($mode === 'dmr' && $cardType === 'standard' && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) {
+        // The TGIF roster belongs to TGIF cards only; another DMR network keeps
+        // its own gateway roster so clients never cross networks (#123).
+        if ($mode === 'dmr' && $cardType === 'standard' && asr_dmr_network($bridgeConfig) === 'tgif'
+            && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) {
             $dmrStandardIds[$id] = true;
         }
     }
@@ -4355,6 +4379,7 @@ function asr_settings_user_save(): array {
     if ($editing && $id === (int) $user->user_id) asr_error('Use My Account to edit your own account.', 400);
     $target = $editing ? $userModel->getUserById($id, PERMISSION_NONE) : (object) ['last_login' => 0];
     if ($editing && !$target) asr_error('User not found.', 404);
+    if ($editing && !superUser() && userPermission() <= userPermission($target)) asr_error('You cannot edit an account at this permission level.', 403);
     $permission = (int) ($_POST['permission'] ?? PERMISSION_NONE);
     if ($permission < PERMISSION_NONE || $permission > userPermission() || (!superUser() && $permission >= userPermission())) asr_error('You cannot assign that permission level.', 403);
     if (!$editing && $permission <= PERMISSION_NONE) asr_error('A new user must have an enabled permission level.', 400);
@@ -4540,7 +4565,16 @@ if ($action === 'tgif-user-logout') {
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'tgif-user-session') asr_error('Invalid TGIF session request.', 403);
     asr_json(asr_tgif_node_command('logout'));
 }
-if ($action === 'runtime-config') asr_json(asr_runtime_config());
+if ($action === 'runtime-config') {
+    $runtimeConfig = asr_runtime_config();
+    // Without read access (private node, signed out) share branding only.
+    if (!readOk()) $runtimeConfig = array_merge($runtimeConfig, [
+        'storageWarning' => '', 'phpSecurityWarning' => '', 'resourceWarnings' => [],
+        'tgifSessionRequired' => false, 'protectedBanIdentities' => [],
+        'protectedDisconnectIdentities' => [], 'bridges' => [],
+    ]);
+    asr_json($runtimeConfig);
+}
 if ($action === 'node-diagnostics') {
     asr_require_read();
     asr_json(asr_node_diagnostics_payload());

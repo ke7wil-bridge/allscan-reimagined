@@ -1,6 +1,6 @@
 # ASR Plus signing activation staging bundle
 
-**STAGED ONLY — DO NOT COPY OVER PRODUCTION FILES YET.** No keys are included. The three production hosts were inspected read-only; the shared module and signing configuration are currently absent.
+**STAGED ONLY — DO NOT COPY OVER PRODUCTION FILES YET.** No keys are included. Host addresses, SSH identity paths and key IDs in this public copy are documentation placeholders; the host-specific bundle is kept in the private operations repository. The three production hosts were inspected read-only; the shared module and signing configuration are currently absent.
 
 ## Bundle map
 

@@ -182,7 +182,8 @@ restore_shared_backup() {
   install -d -o root -g "$WEB_GROUP" -m 775 /etc/allscan-reimagined
   for protected in config.json secrets.json station-map-cache.json; do
     if [ -f "$BACKUP_DIR/runtime/protected/$protected" ]; then
-      cp -p "$BACKUP_DIR/runtime/protected/$protected" "/etc/allscan-reimagined/$protected"
+      # Replace, never write through, a link in this web-writable directory.
+      cp -p --remove-destination "$BACKUP_DIR/runtime/protected/$protected" "/etc/allscan-reimagined/$protected"
     elif [ -f "$BACKUP_DIR/runtime/protected/$protected.absent" ]; then
       rm -f "/etc/allscan-reimagined/$protected"
     fi

@@ -482,7 +482,7 @@ def direct_dmr_command(payload: dict[str, Any], apply: bool, *, durable=False) -
         "bridgeNode", "bridgeRole", "planDigest", "tgifPassword", "network",
         "hotspotEssid", "host", "port", "timeslot", "colorCode",
         "dmrToAslGainDb", "aslToDmrGainDb", "authMode", "networkUsername",
-        "tgifStaticToken",
+        "tgifStaticToken", "dmrOptions",
     }
     if set(payload) - allowed:
         raise HelperError("direct DMR request contains unsupported fields")
@@ -504,12 +504,19 @@ def direct_dmr_settings(planner, payload: dict[str, Any]):
     role = str(payload.get("bridgeRole") or "standard")
     if role not in {"standard", "net"}:
         raise HelperError("DMR bridge role must be standard or net")
+    network = str(payload.get("network") or "tgif").strip().lower()
+    try:
+        profile = planner.network_profile(network)
+    except planner.PlanError as error:
+        raise HelperError(str(error)) from error
+    host = str(payload.get("host") or profile["host"] or "").strip()
+    if not host:
+        raise HelperError(f"enter the {profile['label']} master hostname")
     return planner.DmrSettings(
         bridge_id=str(payload["bridgeId"]), callsign=str(payload["callsign"]),
         dmr_id=int(payload["digitalId"]), talkgroup=int(payload.get("destination") or 0) if role == "net" else int(payload["destination"]),
-        network=str(payload.get("network") or "tgif"),
-        master_host=str(payload.get("host") or "tgif.network"),
-        master_port=int(payload.get("port") or 62031),
+        network=network, master_host=host,
+        master_port=int(payload.get("port") or profile["port"]),
         title=str(payload.get("title") or "DMR Bridge"),
         bridge_node=int(payload["bridgeNode"]) if payload.get("bridgeNode") else None,
         tgif_essid=int(payload["hotspotEssid"]) if payload.get("hotspotEssid") else None,
@@ -518,6 +525,7 @@ def direct_dmr_settings(planner, payload: dict[str, Any]):
         dmr_to_asl_gain_db=float(payload.get("dmrToAslGainDb") or 0),
         asl_to_dmr_gain_db=float(payload.get("aslToDmrGainDb") or 0),
         bridge_role=role,
+        options=str(payload.get("dmrOptions") or "").strip(),
     )
 
 
@@ -548,12 +556,21 @@ def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool, *, d
         config = json.loads(Path(planner.CONFIG).read_text(encoding="utf-8"))
         matches = [item for item in config.get("bridges", []) if isinstance(item, dict)
                    and item.get("id") == settings.bridge_id]
-        expected_network_id = planner.network_id(settings.dmr_id, settings.tgif_essid)
-        if (len(matches) != 1 or matches[0].get("architecture") != "direct-dvswitch"
-                or str(matches[0].get("dmrNetworkId")) != str(expected_network_id)):
-            raise HelperError("a TGIF hotspot security key is required for a new or changed DMR identity")
-        password = existing_managed_secret(current, str(matches[0].get("credentialRef") or ""),
-                                           "hotspot key")
+        expected_network_id = planner.network_id(settings.dmr_id, settings.tgif_essid, settings.network)
+        same_identity = (len(matches) == 1 and matches[0].get("architecture") == "direct-dvswitch"
+                         and str(matches[0].get("dmrNetworkId")) == str(expected_network_id)
+                         and planner.bridge_network(matches[0]) == settings.network)
+        if same_identity:
+            password = existing_managed_secret(current, str(matches[0].get("credentialRef") or ""),
+                                               "hotspot key")
+        else:
+            # FreeDMR and DMR+ masters publish a shared default password.
+            password = planner.default_password(settings.network)
+            if not password:
+                label = planner.network_label(settings.network)
+                raise HelperError("a TGIF hotspot security key is required for a new or changed DMR identity"
+                                  if settings.network == "tgif" else
+                                  f"a {label} hotspot password is required for a new or changed DMR identity")
     static_token = str(payload.get("tgifStaticToken") or "").strip()
     if net and not static_token:
         token_path = current["resources"]["staticToken"]
