@@ -857,6 +857,24 @@ def native_static_token_maintenance(bridge_id: str, token: str | None) -> dict |
         return {"ok":True,"bridgeId":bridge_id,"staticControlConfigured":bool(value)}
 
 
+def _admit_managed_dmr_mutation(action: str, bridge_id: str, execute):
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "asr_maintenance_writer_hook",
+            Path(__file__).resolve().with_name("asr-maintenance-writer.py"),
+        )
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if mod.enrolled():
+                return mod.run_digital_bridge(mod.trusted_core(), "dmr", action, bridge_id, execute)
+    except ControlError:
+        raise
+    except Exception as exc:
+        raise ControlError(str(exc)) from exc
+    return execute()
+
+
 def main() -> int:
     if sys.argv[1:2] == ["--emit-dynamic-disconnect"]:
         if os.geteuid() != 0 or len(sys.argv) != 5:
@@ -911,25 +929,31 @@ def main() -> int:
             path = target_path(bridge)
             token_path = static_token_path(bridge)
             if args.connect is not None:
-                require_no_pending_retirement(args.bridge)
-                result = connect(config, bridge, path, talkgroup)
+                def _run_connect():
+                    require_no_pending_retirement(args.bridge)
+                    return connect(config, bridge, path, talkgroup)
+                result = _admit_managed_dmr_mutation("connect", args.bridge, _run_connect)
             elif args.disconnect:
-                result = disconnect(config, bridge, path)
+                result = _admit_managed_dmr_mutation("disconnect", args.bridge, lambda: disconnect(config, bridge, path))
             elif args.verify_static_access:
                 verify_owner(config, bridge)
                 verify_static_access(bridge, token_path)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticAccessVerified": True}
             elif args.set_static_token:
-                write_static_token(token_path, replacement_token)
-                # Preserve confirmed membership evidence for cleanup retries.
-                result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
+                def _run_set_token():
+                    write_static_token(token_path, replacement_token)
+                    # Preserve confirmed membership evidence for cleanup retries.
+                    return {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": True}
+                result = _admit_managed_dmr_mutation("set-static-token", args.bridge, _run_set_token)
             elif args.clear_static_token:
-                if (read_target(path) is not None or confirmation_path(path).exists()
-                        or review_path(path).exists() or dynamic_pending_path(path).exists()
-                        or dynamic_pending_path(path).is_symlink()):
-                    raise ControlError("confirm DMR Net Bridge disconnect before removing its Static TG token")
-                token_path.unlink(missing_ok=True)
-                result = {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": False}
+                def _run_clear_token():
+                    if (read_target(path) is not None or confirmation_path(path).exists()
+                            or review_path(path).exists() or dynamic_pending_path(path).exists()
+                            or dynamic_pending_path(path).is_symlink()):
+                        raise ControlError("confirm DMR Net Bridge disconnect before removing its Static TG token")
+                    token_path.unlink(missing_ok=True)
+                    return {"ok": True, "bridgeId": bridge["id"], "staticControlConfigured": False}
+                result = _admit_managed_dmr_mutation("clear-static-token", args.bridge, _run_clear_token)
             else:
                 result = status_payload(config, bridge, path)
         print(json.dumps(result, separators=(",", ":")))

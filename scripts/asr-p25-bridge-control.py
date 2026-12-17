@@ -1871,7 +1871,29 @@ def watch(
     return last
 
 
+def _admit_digital_bridge_mutation(mode: str, action: str, bridge_id: str, execute):
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "asr_maintenance_writer_hook",
+            Path(__file__).resolve().with_name("asr-maintenance-writer.py"),
+        )
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if mod.enrolled():
+                return mod.run_digital_bridge(mod.trusted_core(), mode, action, bridge_id, execute)
+    except ControlError:
+        raise
+    except Exception as exc:
+        raise ControlError(str(exc)) from exc
+    return execute()
+
+
 def connect(bridge_id: str, target_value: object, user: str, path: Path, spec: ModeSpec, runner: Runner = default_runner, expected_uid: int = 0) -> dict:
+    return _admit_digital_bridge_mutation(spec.mode, "connect", bridge_id, lambda: _connect_impl(bridge_id, target_value, user, path, spec, runner, expected_uid))
+
+
+def _connect_impl(bridge_id: str, target_value: object, user: str, path: Path, spec: ModeSpec, runner: Runner = default_runner, expected_uid: int = 0) -> dict:
     bridge = bridge_config(bridge_id, path, spec, expected_uid)
     parse_ini(bridge, spec, expected_uid)
     credentials = load_mqtt_credentials(bridge)
@@ -1986,6 +2008,10 @@ def connect(bridge_id: str, target_value: object, user: str, path: Path, spec: M
 
 
 def disconnect(bridge_id: str, user: str, path: Path, spec: ModeSpec, runner: Runner = default_runner, expected_uid: int = 0) -> dict:
+    return _admit_digital_bridge_mutation(spec.mode, "disconnect", bridge_id, lambda: _disconnect_impl(bridge_id, user, path, spec, runner, expected_uid))
+
+
+def _disconnect_impl(bridge_id: str, user: str, path: Path, spec: ModeSpec, runner: Runner = default_runner, expected_uid: int = 0) -> dict:
     bridge = bridge_config(bridge_id, path, spec, expected_uid)
     ensure_runtime(spec, expected_uid)
     lock_path = spec.run_dir / f"{bridge_id}.lock"

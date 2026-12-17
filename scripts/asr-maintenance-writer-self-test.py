@@ -32,7 +32,11 @@ class Tests(unittest.TestCase):
         self.c.initialize()
 
     def run_writer(self,req,fn):
-        with mock.patch.object(writer,"enrolled",return_value=True):
+        # Generic broker-owned writer route; no current program uses it, but
+        # the fail-closed path stays qualified for future synchronous routes.
+        route = "writer" if req is SETUP else writer.classify(req)
+        with mock.patch.object(writer,"enrolled",return_value=True), \
+                mock.patch.object(writer,"classify",return_value=route):
             return writer.run(req,PROFILE,fn,coordinator=self.c)
 
     def test_legacy_route_unchanged(self):
@@ -130,6 +134,61 @@ class Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 writer.run(SETUP,SimpleNamespace(web_container="other",asterisk_container="other"),
                            lambda:self.fail("wrong profile executed"),coordinator=self.c)
+
+
+    def test_digital_bridge_admission_ysf_p25_nxdn_and_fail_closed(self):
+        for mode in ("ysf", "p25", "nxdn"):
+            def execute():
+                self.assertEqual(self.c.status()["state"], "busy")
+                return {"ok": True, "bridgeId": f"{mode}_net"}
+            res = writer.run_digital_bridge(self.c, mode, "connect", f"{mode}_net", execute)
+            self.assertEqual(res["ok"], True)
+            self.assertEqual(self.c.status()["state"], "ready")
+        with self.assertRaises(RuntimeError):
+            writer.run_digital_bridge(self.c, "ysf", "connect", "bad/id", lambda: self.fail("bad id"))
+        self.assertEqual(self.c.status()["state"], "ready")
+        with self.assertRaises(RuntimeError):
+            writer.run_digital_bridge(self.c, "p25", "connect", "p25_net", lambda: {"ok": True, "queued": True})
+        self.assertEqual(self.c.status()["state"], "recovery_required")
+
+
+    def test_digital_bridge_writes_helper_owned_and_status_read_only(self):
+        local = "digital-bridge-local"
+        cases = (
+            ({"kind": "control", "program": "managed-dmr", "args": ["--bridge", "dmr_net", "--status"]}, "read"),
+            ({"kind": "control", "program": "managed-dmr", "args": ["--bridge", "dmr_net", "--connect", "3100"]}, local),
+            ({"kind": "control", "program": "managed-dmr", "args": ["--bridge", "dmr_net", "--disconnect"]}, local),
+            ({"kind": "control", "program": "ysf", "args": ["--catalog-status"]}, "read"),
+            ({"kind": "control", "program": "ysf", "args": ["--connect", "ysf_net", "12345"]}, local),
+            ({"kind": "control", "program": "p25", "args": ["status", "p25_net"]}, "read"),
+            ({"kind": "control", "program": "nxdn", "args": ["connect", "nxdn_net", "65000"]}, local),
+        )
+        for req, route in cases:
+            self.assertEqual(writer.classify(req), route)
+
+    def test_digital_bridge_broker_and_direct_share_single_admission(self):
+        req = {"kind": "control", "program": "managed-dmr", "args": ["--bridge", "dmr_net", "--connect", "3100"]}
+        result = {"ok": True, "bridgeId": "dmr_net"}
+        def direct():
+            def execute():
+                self.assertEqual(self.c.status()["state"], "busy")
+                return result
+            return writer.run_digital_bridge(self.c, "dmr", "connect", "dmr_net", execute)
+        # Broker passes through; the helper's own admission must not be refused as busy.
+        self.assertEqual(self.run_writer(req, direct), result)
+        self.assertEqual(self.c.status()["state"], "ready")
+        for action in ("set-static-token", "clear-static-token"):
+            self.assertEqual(writer.run_digital_bridge(self.c, "dmr", action, "dmr_net", lambda: result), result)
+        for mode, action in (("dmr", "import-hosts"), ("p25", "set-static-token"), ("m17", "connect")):
+            with self.assertRaises(RuntimeError):
+                writer.run_digital_bridge(self.c, mode, action, "dmr_net", lambda: self.fail("invalid request ran"))
+        self.assertEqual(self.c.status()["state"], "ready")
+        import uuid
+        with self.c.admit("backup", str(uuid.uuid4())) as op:
+            op.start()
+            with self.assertRaises(core.Blocked):
+                direct()
+            op.finish_verified()
 
 
 if __name__=="__main__":

@@ -53,12 +53,14 @@ def classify(request):
         return "read"
     if program == "standard-link":
         return "read" if args == ["--plan-json"] else "standard-link-local"
+    # Digital bridge helpers own admission so direct, timer and broker calls
+    # share one durable operation; the broker must not admit them again.
     if program == "managed-dmr":
-        return "read" if args[-1] == "--status" else "writer"
+        return "read" if args[-1] == "--status" else "digital-bridge-local"
     if program == "ysf":
-        return "read" if args[0] == "--catalog-status" else "writer"
+        return "read" if args[0] == "--catalog-status" else "digital-bridge-local"
     if program in {"p25", "nxdn"}:
-        return "read" if args[0] == "status" else "writer"
+        return "read" if args[0] == "status" else "digital-bridge-local"
     if program == "m17":
         if args == ["catalog"] or args[-1] == "status":
             return "read"
@@ -151,6 +153,35 @@ def run_standard_link(coordinator, verb, identity, execute):
         return result
 
 
+def run_digital_bridge(coordinator, mode, action, identity, execute):
+    """Single admission owned by direct managed DMR, YSF, P25 and NXDN control calls."""
+    actions = {"connect", "disconnect"}
+    if mode == "ysf":
+        actions |= {"import-hosts", "sync-custom-hosts"}
+    elif mode == "dmr":
+        actions |= {"set-static-token", "clear-static-token"}
+    if mode not in {"dmr", "ysf", "p25", "nxdn"} or action not in actions:
+        raise RuntimeError("Invalid coordinated digital bridge request")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", str(identity or "")):
+        raise RuntimeError("Invalid coordinated digital bridge identity")
+    rid = str(uuid.uuid4())
+    with coordinator.admit("configuration_write", rid, reference=f"{mode}-{action}-{rid}") as op:
+        op.start()
+        result = execute()
+        if isinstance(result, list):
+            verified = all(isinstance(item, dict) and item.get("ok") is True for item in result)
+        else:
+            verified = (
+                isinstance(result, dict)
+                and result.get("ok") is True
+                and not any(result.get(k) for k in ("queued", "pending", "recoveryRequired", "manualInterventionRequired"))
+            )
+        if not verified:
+            raise RuntimeError("Digital bridge mutation completion not verified")
+        op.finish_verified()
+        return result
+
+
 def run(request, profile, execute, *, coordinator=None):
     if not enrolled():
         return execute()
@@ -160,7 +191,7 @@ def run(request, profile, execute, *, coordinator=None):
     route = classify(request)
     if route == "read":
         return execute()
-    if route in {"net-mode-local","setup-local","standard-link-local"}:
+    if route in {"net-mode-local","setup-local","standard-link-local","digital-bridge-local"}:
         # The fixed root helper owns admission and returns its original result.
         return execute()
     if route == "updater":
