@@ -12,4 +12,7 @@ assert(app.includes('SupportFeedbackDialog config={config}'),'Support & Feedback
 assert(dialog.includes('onClick={onClose}>Cancel</button>'),'Support & Feedback Cancel action missing')
 assert(app.includes('allscan-menu-support-row') && app.includes('<span>Donate to ASR</span>'),'approved Donate to ASR shared-menu action missing')
 assert(!app.includes('Support ASR</button>'),'obsolete standalone Support ASR menu label returned')
+const supportConfig=readFileSync(new URL('../src/config/support.ts',import.meta.url),'utf8')
+assert(/SUPPORT_FEEDBACK_ENDPOINT = 'https:\/\/[^']+'/.test(supportConfig),'Support & Feedback needs a built-in public HTTPS endpoint so release builds can submit reports')
+assert(dialog.includes('useState<string>(ENDPOINT || SUPPORT_FEEDBACK_ENDPOINT)'),'Support & Feedback must fall back to the built-in public endpoint')
 console.log('support/menu lock self-test: ok')

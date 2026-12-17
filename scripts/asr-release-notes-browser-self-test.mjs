@@ -68,7 +68,7 @@ try {
       assert.deepEqual(await page.locator('.asr-whats-new-category:not(.asr-whats-new-advisories) li').allTextContents(), categories.flatMap(c => c.items), `${name}: release text changed`);
       const emphasis = await page.locator('.asr-whats-new-topic').first().evaluate(el => ({weight: Number(getComputedStyle(el).fontWeight), bodyWeight: Number(getComputedStyle(el.parentElement).fontWeight)}));
       assert.ok(emphasis.weight >= 700 && emphasis.weight > emphasis.bodyWeight, `${name}: topic not bold`);
-      const colors = await page.locator('.asr-whats-new').evaluate(el => ({heading: getComputedStyle(el.querySelector('h3')).color, category: getComputedStyle(el.querySelector('h4')).color, shadow: getComputedStyle(document.querySelector('.asr-update-view-tabs button[aria-selected="true"]')).boxShadow}));
+      const colors = await page.locator('.asr-whats-new').evaluate(el => ({heading: getComputedStyle(el.querySelector('h3')).color, category: getComputedStyle(el.querySelector('.asr-whats-new-category > h4')).color, shadow: getComputedStyle(document.querySelector('.asr-update-view-tabs button[aria-selected="true"]')).boxShadow}));
       assert.equal(colors.heading, colors.category, `${name}: inconsistent accent`);
       assert.ok(colors.shadow.includes(colors.heading), `${name}: accent does not match tab`);
       if (theme !== 'lcars-frame') assert.equal(colors.heading, 'rgb(245, 201, 77)');
@@ -79,17 +79,18 @@ try {
         const close = dialog.querySelector('.asr-update-head button');
         const footer = dialog.querySelector('footer');
         const original = scroller.querySelectorAll('.asr-whats-new-category:not(.asr-whats-new-advisories) li').length;
-        const sections = [...scroller.querySelectorAll('.asr-whats-new-category, .asr-contributors-callout')];
+        const sections = [...scroller.querySelectorAll('.asr-whats-new-category, .asr-whats-new-callout')];
         const typography = sections.map(section => {
           const heading = section.querySelector('h4');
           const body = heading.nextElementSibling.matches('ul') ? heading.nextElementSibling.firstElementChild : heading.nextElementSibling;
+          // The first callout opens the panel, so it has no earlier section to be separated from.
           const previous = section.previousElementSibling;
-          const previousText = previous.querySelector('li:last-child') || previous;
+          const previousText = previous && (previous.querySelector('li:last-child') || previous);
           const titleStyle = getComputedStyle(heading);
           const bodyStyle = getComputedStyle(body);
           return {
             title: heading.textContent,
-            sectionGap: heading.getBoundingClientRect().top - previousText.getBoundingClientRect().bottom,
+            sectionGap: previousText ? heading.getBoundingClientRect().top - previousText.getBoundingClientRect().bottom : null,
             bodyGap: body.getBoundingClientRect().top - heading.getBoundingClientRect().bottom,
             titleSize: parseFloat(titleStyle.fontSize), bodySize: parseFloat(bodyStyle.fontSize),
             titleWeight: parseInt(titleStyle.fontWeight, 10), bodyWeight: parseInt(bodyStyle.fontWeight, 10),
@@ -113,8 +114,12 @@ try {
         };
       })()`)
       assert.ok(result.typography.length > 1, `${name}: expected multiple sections`)
+      assert.deepEqual(result.typography.slice(0, 2).map(style => style.title), ['🚀 Developers & Vibe Coders Wanted!', '💛 Help Keep ASR Growing'],
+        `${name}: help and donation callouts must open What's New`)
+      assert.equal(result.typography[0].sectionGap, null, `${name}: help callout is not first`)
+      assert.ok(result.typography.slice(1).every(style => style.sectionGap !== null), `${name}: only the first callout may lack a preceding section`)
       for (const style of result.typography) {
-        assert.ok(style.sectionGap >= 16 && style.bodyGap >= 0 && style.bodyGap < style.sectionGap,
+        assert.ok(style.bodyGap >= 0 && (style.sectionGap === null || (style.sectionGap >= 16 && style.bodyGap < style.sectionGap)),
           `${name}: insufficient section separation ${JSON.stringify(style)}`)
         assert.ok(style.titleSize >= style.bodySize * 1.1 && style.titleWeight >= 700 && style.titleWeight > style.bodyWeight,
           `${name}: heading is not larger and bolder ${JSON.stringify(style)}`)
