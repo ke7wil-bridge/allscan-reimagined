@@ -466,6 +466,10 @@ export type AuthStatus = {
   canModify: boolean
   canWrite: boolean
   isAdmin: boolean
+  /** Optional passkeys (issue #434) are enabled on this node. */
+  passkeysEnabled?: boolean
+  /** How the current session signed in: 'passkey', 'password' or '' when signed out. */
+  authMethod?: string
 }
 
 export type ReleaseStatus = {
