@@ -57,7 +57,6 @@ html[data-asr-theme="deep-ocean-animated"] .allscan-footer {
 
 html[data-asr-theme="deep-ocean-animated"] .allscan-action-button,
 html[data-asr-theme="deep-ocean-animated"] .allscan-lookup-main-button,
-html[data-asr-theme="deep-ocean-animated"] .allscan-favs-button,
 html[data-asr-theme="deep-ocean-animated"] .allscan-favorites-file-form select {
   background: #173d54;
   border-color: #2d6683;
@@ -120,7 +119,6 @@ html[data-asr-theme="matrix"] .allscan-footer {
 
 html[data-asr-theme="matrix"] .allscan-action-button,
 html[data-asr-theme="matrix"] .allscan-lookup-main-button,
-html[data-asr-theme="matrix"] .allscan-favs-button,
 html[data-asr-theme="matrix"] .allscan-favorites-file-form select {
   background: rgb(6, 59, 22);
   border-color: rgb(25, 230, 95);
@@ -725,36 +723,6 @@ html[data-asr-theme="lcars-frame"] .allscan-status-shell td {
 
 }
 
-/* Favorites button stays visibly active while its menu is open. */
-
-html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-favs-button.is-open,
-html[data-asr-theme]:not([data-asr-theme="lcars-frame"]) .allscan-favs-button:active {
-  color: var(--theme-favs-active-color);
-  background: var(--theme-panel-2);
-  border-color: var(--theme-favs-active-border);
-  filter: brightness(1.05);
-  box-shadow:
-    inset 0 2px 5px rgba(0, 0, 0, 0.3),
-    0 0 0 2px var(--theme-favs-active-ring),
-    0 0 15px var(--theme-favs-active-glow);
-}
-
-html[data-asr-theme="deep-ocean-animated"] .allscan-favs-button.is-open,
-html[data-asr-theme="deep-ocean-animated"] .allscan-favs-button:active {
-  box-shadow:
-    inset 0 2px 5px rgba(0, 0, 0, 0.32),
-    0 0 0 2px rgba(85, 199, 255, 0.88),
-    0 0 18px rgba(85, 199, 255, 0.66);
-}
-
-html[data-asr-theme="matrix"] .allscan-favs-button.is-open,
-html[data-asr-theme="matrix"] .allscan-favs-button:active {
-  box-shadow:
-    inset 0 2px 5px rgba(0, 0, 0, 0.34),
-    0 0 0 2px rgba(0, 255, 102, 0.88),
-    0 0 18px rgba(0, 255, 102, 0.64);
-}
-
 /* Keep table/grid outlines consistent with each theme's footer outline. */
 
 html[data-asr-theme] .allscan-status-shell th,
@@ -851,7 +819,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
 
 @media (max-width: 900px) and (orientation: portrait) {
 
-  .allscan-favorites-wrap,
   .allscan-connect-button,
   .allscan-disconnect-button {
     width: auto;
@@ -869,14 +836,8 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     grid-row: 1;
   }
 
-  .allscan-favorites-wrap {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
   .allscan-node-input,
-  .allscan-action-button,
-  .allscan-favs-button {
+  .allscan-action-button {
     width: auto;
     min-width: 0;
     max-width: none;
@@ -894,10 +855,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
   .allscan-disconnect-button {
     width: auto;
     min-width: 86px;
-  }
-
-  .allscan-favs-button {
-    min-width: 70px;
   }
 
   .allscan-node-input {
@@ -1422,11 +1379,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
   .allscan-disconnect-button {
     grid-column: 2;
     grid-row: 2;
-  }
-
-  .allscan-favorites-wrap {
-    grid-column: 1;
-    grid-row: 3;
   }
 }
 
