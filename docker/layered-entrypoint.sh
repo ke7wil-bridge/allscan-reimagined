@@ -204,7 +204,7 @@ fi
 mkdir -p /etc/allscan /etc/allscan-reimagined /etc/asterisk
 mkdir -p /var/log/asterisk
 
-if [ ! -f /etc/allscan/allscan.db ]; then
+if [ ! -f /etc/allscan/allscan.db ] && [ ! -L /etc/allscan/allscan.db ]; then
   sqlite3 /etc/allscan/allscan.db <<'SQL'
 CREATE TABLE IF NOT EXISTS user (
   user_id INTEGER PRIMARY KEY,
@@ -227,7 +227,7 @@ SQL
 fi
 
 # Seed personalization only on a fresh persistent volume. Existing user edits win.
-if [ ! -f /etc/allscan/favorites.ini ]; then
+if [ ! -f /etc/allscan/favorites.ini ] && [ ! -L /etc/allscan/favorites.ini ]; then
   if [ -f /opt/asr-source/personalization/favorites.ini ]; then
     install -o www-data -g www-data -m 664 /opt/asr-source/personalization/favorites.ini /etc/allscan/favorites.ini
   else
@@ -278,7 +278,9 @@ EOF
 # on restart; an empty rollback is trusted only with its original metadata.
 find /etc/allscan -name 'favorites*.ini.asr-backup-*' -prune -o -exec chown -h www-data:www-data {} +
 chown -R www-data:www-data /etc/allscan-reimagined "$ASR_DIR" "$STOCK_DIR"
-chmod 664 /etc/allscan/favorites.ini /etc/allscan/allscan.db /etc/allscan-reimagined/config.json || true
+# These persistent directories are web-writable; never follow a link there.
+find /etc/allscan/favorites.ini /etc/allscan/allscan.db /etc/allscan-reimagined/config.json \
+  -maxdepth 0 -type f -exec chmod 664 {} + 2>/dev/null || true
 # Do not place a root-managed key in the web-owned persistent Settings tree.
 BACKUP_TRANSPORT_DIR=/etc/allscan-reimagined-backup-transport
 BACKUP_TRANSPORT_KEY="$BACKUP_TRANSPORT_DIR/key.pem"

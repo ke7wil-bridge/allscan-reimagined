@@ -58,6 +58,37 @@ if (($argv[1] ?? '') === '--self-test') {
         unlink($fixture . '/canonical');
         rmdir($fixture);
     }
+    $fixture = sys_get_temp_dir() . '/asr-friendly-local-' . bin2hex(random_bytes(8));
+    mkdir($fixture);
+    try {
+        file_put_contents($fixture . '/private', "1|Private||\n");
+        chmod($fixture . '/private', 0600);
+        symlink($fixture . '/private', $fixture . '/asdb.txt');
+        symlink($fixture . '/created', $fixture . '/dangling.txt');
+        clearstatcache();
+        if (asrUpdateFriendlyNameFile($fixture . '/asdb.txt', ['2000' => 'Bridge'], true)
+            || !is_link($fixture . '/asdb.txt')
+            || file_get_contents($fixture . '/private') !== "1|Private||\n"
+            || (fileperms($fixture . '/private') & 0777) !== 0600) {
+            throw new RuntimeException('Local friendly-name override followed a symlink.');
+        }
+        if (asrUpdateFriendlyNameFile($fixture . '/dangling.txt', ['2000' => 'Bridge'], true)
+            || file_exists($fixture . '/created')) {
+            throw new RuntimeException('Local friendly-name override wrote through a dangling symlink.');
+        }
+        file_put_contents($fixture . '/regular.txt', "100|Existing||\n");
+        chmod($fixture . '/regular.txt', 0600);
+        clearstatcache();
+        if (!asrUpdateFriendlyNameFile($fixture . '/regular.txt', ['2000' => 'Bridge'], true)
+            || file_get_contents($fixture . '/regular.txt') !== "100|Existing||" . PHP_EOL . "2000|Bridge||" . PHP_EOL
+            || (fileperms($fixture . '/regular.txt') & 0777) !== 0664
+            || glob($fixture . '/*.asr-tmp.*')) {
+            throw new RuntimeException('Local friendly-name override was not replaced atomically.');
+        }
+    } finally {
+        foreach (array_merge(glob($fixture . '/*') ?: [], glob($fixture . '/.[!.]*') ?: []) as $path) unlink($path);
+        rmdir($fixture);
+    }
     echo "friendly-name stock-isolation self-test: ok" . PHP_EOL;
     exit(0);
 }
@@ -99,37 +130,71 @@ foreach (ASR_FRIENDLY_NAME_FILES as $file) {
     // Bridge names already live in the local override; replacing a symlink
     // with a merged copy freezes the public directory (especially in Docker).
     if (asrPreservePublicDbLink($file)) continue;
+    asrUpdateFriendlyNameFile($file, $bridges, $file === ASR_LOCAL_DB_FILE);
+}
+
+// The local override lives in a web-group writable directory. Never read or
+// write through a link there, read only the regular file that was checked,
+// and stage the replacement exclusively with its final metadata before rename.
+function asrUpdateFriendlyNameFile(string $file, array $bridges, bool $local): bool
+{
+    if (is_link($file)) return false;
+    $mode = 0664;
     if (!file_exists($file)) {
-        if ($file !== ASR_LOCAL_DB_FILE) continue;
-        if (!is_dir(dirname($file)) && !@mkdir(dirname($file), 0775, true)) continue;
+        if (!$local) return false;
+        if (!is_dir(dirname($file)) && !@mkdir(dirname($file), 0775, true)) return false;
         $raw = [];
     } else {
-        if (!is_readable($file)) continue;
-        $raw = file($file, FILE_IGNORE_NEW_LINES);
-        if ($raw === false) continue;
+        if (!is_readable($file)) return false;
+        $raw = asrReadRegularLines($file, $mode);
+        if ($raw === null) return false;
+        if ($local) $mode = 0664;
     }
 
     $lines = asrMergeFriendlyNameLines($raw, $bridges);
     $data = implode(PHP_EOL, $lines) . PHP_EOL;
     $existing = $raw ? implode(PHP_EOL, $raw) . PHP_EOL : '';
-    if ($data === $existing) continue;
-    $tmp = $file . '.asr-tmp.' . getmypid();
-    if (file_put_contents($tmp, $data) === false) {
+    if ($data === $existing) return false;
+    $tmp = $file . '.asr-tmp.' . bin2hex(random_bytes(8));
+    $mask = umask(0777 & ~$mode);
+    $handle = @fopen($tmp, 'xb');
+    umask($mask);
+    if ($handle === false) return false;
+    $written = fwrite($handle, $data) === strlen($data) && fflush($handle);
+    fclose($handle);
+    if ($written && $local) {
+        @lchown($tmp, 'root');
+        @lchgrp($tmp, webGroup());
+    }
+    if (!$written || !@rename($tmp, $file)) {
         @unlink($tmp);
-        continue;
+        return false;
     }
-    $perms = fileperms($file);
-    if ($perms !== false) @chmod($tmp, $perms & 0777);
-    else @chmod($tmp, 0664);
-    if (!@rename($tmp, $file)) {
-        @unlink($tmp);
-        continue;
+    return true;
+}
+
+function asrReadRegularLines(string $file, int &$mode): ?array
+{
+    $before = @lstat($file);
+    if ($before === false || ($before['mode'] & 0170000) !== 0100000) return null;
+    $handle = @fopen($file, 'rb');
+    if ($handle === false) return null;
+    $opened = fstat($handle);
+    if ($opened === false || $opened['dev'] !== $before['dev'] || $opened['ino'] !== $before['ino']) {
+        fclose($handle);
+        return null;
     }
-    if ($file === ASR_LOCAL_DB_FILE) {
-        @chown($file, 'root');
-        @chgrp($file, webGroup());
-        @chmod($file, 0664);
+    $mode = $opened['mode'] & 0777;
+    $raw = [];
+    while (($line = fgets($handle)) !== false) {
+        if (substr($line, -1) === "\n") {
+            $line = substr($line, 0, -1);
+            if (substr($line, -1) === "\r") $line = substr($line, 0, -1);
+        }
+        $raw[] = $line;
     }
+    fclose($handle);
+    return $raw;
 }
 
 function asrPreservePublicDbLink(string $file): bool
