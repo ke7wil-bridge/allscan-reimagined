@@ -406,8 +406,10 @@ echolink_setup_supported=0
 if [ -f "$MASTER_DIR/scripts/asr-echolink-setup.py" ]; then
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-echolink-setup.py" /usr/local/sbin/allscan-reimagined-echolink-setup
   echolink_setup_supported=1
-elif [ "$ROLLBACK_MODE" = "1" ] && ! grep -Fq 'ASR_ECHOLINK_SETUP_HELPER' "$MASTER_DIR/server/asr-api.php"; then
-  # Stable reapply may restore a release predating #160. Retire only the
+elif { [ "$ROLLBACK_MODE" = "1" ] || [[ "$(readlink -f -- "$MASTER_DIR")" == */releases/*.rollback-* ]]; } &&
+     ! grep -Fq 'ASR_ECHOLINK_SETUP_HELPER' "$MASTER_DIR/server/asr-api.php"; then
+  # Stable reapply may restore a release predating #160, both during the
+  # rollback and on later runs while that rollback stays current. Retire only the
   # managed helper, not the user's EchoLink configuration or backups.
   rm -f -- /usr/local/sbin/allscan-reimagined-echolink-setup
 else
