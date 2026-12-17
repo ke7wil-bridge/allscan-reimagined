@@ -273,6 +273,7 @@ def exercise_public_candidate(up, root: Path) -> None:
         stack.enter_context(mock.patch.object(up,"__file__",str(installed/worker.name)));stack.enter_context(mock.patch.object(up,"HOST_DEST",installed));stack.enter_context(mock.patch.object(up,"ECHOLINK_DOCKER_DEST",producer));stack.enter_context(mock.patch.object(up,"ECHOLINK_DOCKER_UNIT_PATH",unit))
         patch("public_consumer_snapshot",return_value=markers);patch("trusted_marker",return_value=hashlib.sha256(b"1\n").hexdigest())
         patch("verify_public_authority_files");hold=patch("read_public_authority_hold",return_value=None)
+        sandbox=patch("require_public_marker_writable")
         svc=patch("systemd_properties",return_value=state);patch("inspect");patch("require_persistent_echolink_consumer")
         def check(pinned=offer,files=None):
             return up.public_authority_candidate(staged,"20261215-220001-aabbccdd",offer,meta,pinned,{worker.name:worker_bytes} if files is None else files)
@@ -286,6 +287,7 @@ def exercise_public_candidate(up, root: Path) -> None:
         first=producer/up.ECHOLINK_DOCKER_FILES[0];original=first.read_bytes();first.write_bytes(b"modified");veto();first.write_bytes(original)
         hold.return_value={"foreign":True};veto();hold.return_value=None
         svc.return_value=dict(state,NRestarts="1");veto();svc.return_value=state
+        sandbox.side_effect=up.UpdateError("read-only");veto();sandbox.side_effect=None
         assert check()["hold"]["sha256"]==offer["sha256"]
 
 
@@ -320,6 +322,7 @@ def exercise_public_admission(up, root):
         patch("ECHOLINK_DOCKER_DEST", new=producer); patch("HOST_DEST", new=installed)
         marker = patch("trusted_marker", return_value=markers[next(iter(markers))])
         interlock = patch("require_public_boot_interlock")
+        writable = patch("require_public_job_write_access")
         hold = patch("read_public_authority_hold", return_value=None)
         svc = patch("systemd_properties", return_value=state)
         snapshot = patch("public_consumer_snapshot", return_value=markers)
@@ -354,6 +357,7 @@ def exercise_public_admission(up, root):
         link.unlink(); link.symlink_to(base / "elsewhere"); refuse("foreign enablement")
         link.unlink(); refuse("missing enablement"); link.symlink_to(unit)
         for target, error in ((marker, up.UpdateError("marker")), (interlock, up.UpdateError("interlock")),
+                              (writable, up.UpdateError("sandbox")),
                               (snapshot, up.UpdateError("consumer")), (consumer, up.UpdateError("bind")),
                               (idle, up.UpdateError("busy"))):
             target.side_effect = error; refuse(str(error)); target.side_effect = None
@@ -390,6 +394,78 @@ def exercise_public_admission(up, root):
             pass
         else:
             raise AssertionError("refused admission did not stop preflight")
+
+
+def exercise_clear_resolved_failed_units(up, root):
+    """Recovered/refused jobs must not leave a failed unit for health monitors."""
+    import types
+    state = root / "clear-failed"; state.mkdir()
+    jobs = {"20261217-190231-73e620c5": {"state": "failed", "manualInterventionRequired": False},
+            "20261217-191239-94d1adef": {"state": "complete"},
+            "20261217-200000-aaaaaaaa": {"state": "failed", "manualInterventionRequired": True},
+            "20261217-210000-bbbbbbbb": {"state": "failed", "manualInterventionRequired": False}}
+    for job, data in jobs.items():
+        (state / f"{job}.json").write_text(json.dumps({"jobId": job, **data}))
+    calls = []
+    def fake_run(argv, **_kw):
+        calls.append(argv)
+        unit = argv[-1]
+        out = "failed\n" if argv[1] == "show" and ("190231" in unit or "200000" in unit or "210000" in unit) else "inactive\n"
+        return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+    with mock.patch.object(up, "STATE", new=state), mock.patch.object(up, "run", side_effect=fake_run):
+        cleared = up.clear_resolved_failed_units("20261217-210000-bbbbbbbb")
+    resets = [a[-1] for a in calls if a[1] == "reset-failed"]
+    assert cleared == ["20261217-190231-73e620c5"], cleared
+    assert resets == ["allscan-reimagined-container-update@20261217-190231-73e620c5.service"], resets
+    with mock.patch.object(up, "STATE", new=state), mock.patch.object(up, "run", side_effect=OSError("no systemd")):
+        assert up.clear_resolved_failed_units() == []
+
+
+def exercise_public_write_access(up, root):
+    """The job sandbox must be able to change the consumer marker (live 8.9.5 failure)."""
+    from contextlib import ExitStack
+    base = root / "write-access"; consumer = base / "consumer"; state = base / "state"
+    consumer.mkdir(parents=True); state.mkdir()
+    units = base / "system"
+    with ExitStack() as stack:
+        def patch(name, **kw):
+            return stack.enter_context(mock.patch.object(up, name, **kw))
+        patch("ECHOLINK_CONSUMER_SOURCE", new=consumer)
+        patch("PUBLIC_AUTHORITY_HOLD", new=state / "hold.json")
+        up.require_public_marker_writable()
+        with mock.patch.object(up.os, "access", return_value=False):
+            try:
+                up.require_public_marker_writable()
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("read-only consumer directory accepted")
+        real_path = up.Path
+        def fake_path(value, *rest):
+            text = str(value)
+            if text == "/etc/systemd/system":
+                return real_path(units)
+            return real_path(value, *rest)
+        patch("Path", side_effect=fake_path)
+        for unit in up.PUBLIC_AUTHORITY_WRITE_UNITS:
+            d = units / (unit + ".d"); d.mkdir(parents=True)
+            f = d / up.PUBLIC_AUTHORITY_WRITE_DROPIN; f.write_bytes(up.PUBLIC_AUTHORITY_WRITE_CONFIG); f.chmod(0o644)
+        shown = completed(stdout="ReadWritePaths=/usr/local/libexec/allscan-reimagined " + str(consumer) + "\n")
+        command = patch("run", return_value=shown)
+        up.require_public_job_write_access()
+        assert command.call_count == 2
+        def refuse(label):
+            try:
+                up.require_public_job_write_access()
+            except up.UpdateError:
+                return
+            raise AssertionError("job write access accepted: " + label)
+        command.return_value = completed(stdout="ReadWritePaths=/usr/local/libexec/allscan-reimagined\n"); refuse("not loaded")
+        command.return_value = completed(1, shown.stdout); refuse("systemctl failed")
+        command.return_value = shown
+        f = units / (up.RECOVERY_UNIT + ".d") / up.PUBLIC_AUTHORITY_WRITE_DROPIN
+        f.write_bytes(b"[Service]\nReadWritePaths=/etc\n"); refuse("broad drop-in")
+        f.unlink(); refuse("missing drop-in")
 
 
 def exercise_public_activity(up):
@@ -480,6 +556,8 @@ def main() -> int:
         exercise_public_completion(up)
         exercise_public_activity(up)
         exercise_public_admission(up,root)
+        exercise_public_write_access(up,root)
+        exercise_clear_resolved_failed_units(up,root)
 
         class FakeUpdateError(RuntimeError):
             pass
@@ -1341,7 +1419,11 @@ def main() -> int:
                 up, "inspect", return_value={"Image": meta["imageId"]}), mock.patch.object(
                 up, "run", return_value=completed()), mock.patch.object(up, "healthy", return_value=True):
             assert up.recover()["status"] == "restored"
-            up.run.assert_called_once_with(["/usr/bin/docker", "start", "asr-web"], timeout=120)
+            # Exactly one container action; the only other calls are read-only
+            # unit-state checks for resolved jobs (clear_resolved_failed_units).
+            calls = up.run.call_args_list
+            assert calls[0] == mock.call(["/usr/bin/docker", "start", "asr-web"], timeout=120), calls
+            assert all(c.args[0][:2] == ["/usr/bin/systemctl", "show"] for c in calls[1:]), calls
         assert not up.active_jobs()
 
         private_recovery_job = "20261124-120009-aabbccdd"
