@@ -2,9 +2,9 @@
 
 AllScan Reimagined is a configurable interface and security layer for David
 Gleason's AllScan. Beta 8.9.3 carries compatibility overlays for AllScan
-v1.02–v1.10, uses the official backend at `/allscan/`, and installs the
+v1.02–v1.10 and v1.14, uses the official backend at `/allscan/`, and installs the
 Reimagined interface separately at `/asr/`. The exact installed AllScan
-version must have its matching overlay; v1.07–v1.10 remain release-candidate
+version must have its matching overlay; v1.07–v1.14 remain release-candidate
 scope pending final exact-head qualification.
 The two interfaces share the node's existing AllScan accounts and data without
 copying credentials between nodes.

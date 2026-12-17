@@ -324,7 +324,7 @@ def assert_installer_order(installer: Path) -> None:
     assert "reconcile_scheduler_crontab disable" in text
     # v1.07 keeps scheduler ownership and the original pre-upgrade DB baseline.
     scheduler_fn = text[text.index("stock_has_native_scheduler() {"):text.index("capture_official_shared_baseline() {")]
-    for version, expected in (("v1.05", 1), ("v1.06", 0), ("v1.07", 0), ("v1.08", 0), ("v1.09", 0), ("v1.10", 0), ("unknown", 1)):
+    for version, expected in (("v1.05", 1), ("v1.06", 0), ("v1.07", 0), ("v1.08", 0), ("v1.09", 0), ("v1.10", 0), ("v1.14", 0), ("unknown", 1)):
         result = subprocess.run(["bash", "-c", scheduler_fn + 'stock_has_native_scheduler "$1"', "_", version])
         assert result.returncode == expected, version
     assert 'if stock_has_native_scheduler "$latest_version"' in text
@@ -612,7 +612,7 @@ def assert_lifecycle_reapply_contract(reapply: Path, integrity: Path) -> None:
     assert '"root:$WEB_GROUP:2750"' in integrity_text
     assert "allscan-reimagined-reapply-delayed.timer" in integrity_text
     project_root = reapply.parents[1]
-    for backend_version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07", "v1.08", "v1.09", "v1.10"):
+    for backend_version in ("v1.02", "v1.03", "v1.04", "v1.05", "v1.06", "v1.07", "v1.08", "v1.09", "v1.10", "v1.14"):
         settings = (
             project_root
             / "compat"
@@ -1113,7 +1113,8 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
             (0, 0, "v1.07", True, True),
             (1, 0, "v1.08", True, True),
             (0, 0, "v1.09", True, True),
-            (0, 0, "v1.10", True, False),
+            (0, 0, "v1.10", True, True),
+            (0, 0, "v1.14", True, False),
             (0, 1, "v1.06", True, False),
             (0, 0, "not installed", False, False),
         ):
@@ -1133,7 +1134,7 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
                 "WEB_ROOT": str(web), "STOCK_ALLSCAN_DIR": str(stock),
                 "BACKUP_DIR": str(backup), "PAYLOAD_DIR": str(scripts_dir.parent),
                 "BROWSER_UPDATE": str(browser), "STOCK_OVERLAY_DETECTED": str(overlay),
-                "current_version": current, "latest_version": "v1.10",
+                "current_version": current, "latest_version": "v1.14",
             }
             env = {**os.environ, **env}
             subprocess.run(["bash", "-e", "-c", guard], env=env, check=True)
@@ -1147,13 +1148,13 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
             record = helper["artifact_record"](backup, archive.name, "stock")
             (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": record}}))
             common = stock / "include/common.php"
-            common.write_text('$AllScanVersion = "v1.10";')
+            common.write_text('$AllScanVersion = "v1.14";')
             if browser == 0:
                 # Corrupt the digest: the active tree must be untouched.
                 (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": {**record, "sha256": "0" * 64}}}))
                 failed = subprocess.run(["bash", "-c", recover + "restore_official_stock_upgrade"], env=env, capture_output=True)
                 assert failed.returncode != 0
-                assert '"v1.10"' in common.read_text()
+                assert '"v1.14"' in common.read_text()
                 (backup / "manifest.json").write_text(json.dumps({"artifacts": {"stock": record}}))
             else:
                 # The upstream installer may have removed the active tree.
