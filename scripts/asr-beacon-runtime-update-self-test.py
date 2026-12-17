@@ -115,7 +115,7 @@ class Tests(unittest.TestCase):
                 r=R()
                 def update(stage):
                     self.assertEqual(stage.read_bytes(), b"new")
-                    self.assertEqual(stage.stat().st_mode & 0o777, 0o755)
+                    self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
                     marker=json.loads((state/"pending.json").read_text())
                     markers.append(marker)
                     binary.write_bytes(vendor_writes)
