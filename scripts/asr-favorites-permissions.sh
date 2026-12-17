@@ -43,6 +43,48 @@ path_is_within() {
   esac
 }
 
+# The Favorites directory is writable by the web group. Apply ownership and
+# mode through a descriptor opened without following symlinks, and refuse
+# anything other than a singly linked regular file. With a source, first
+# create an absent target exclusively from that source, also never followed.
+secure_regular_file() {
+  python3 - "$@" <<'PY'
+import grp, os, pwd, shutil, stat, sys
+owner, mode, path = sys.argv[1:4]
+source = sys.argv[4] if len(sys.argv) > 4 else ""
+user, _, group = owner.partition(":")
+flags = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+def checked(descriptor, name):
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(descriptor)
+        sys.exit(f"Refusing unsafe Favorites file: {name}")
+    return descriptor
+try:
+    target = -1
+    if source:
+        source_fd = checked(os.open(source, os.O_RDONLY | flags), source)
+        with os.fdopen(source_fd, "rb") as reader:
+            try:
+                target = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | flags, 0o600)
+            except FileExistsError:
+                target = -1
+            if target >= 0:
+                with open(target, "wb", closefd=False) as writer:
+                    shutil.copyfileobj(reader, writer)
+    if target < 0:
+        target = os.open(path, os.O_RDONLY | flags)
+    checked(target, path)
+    try:
+        os.fchown(target, pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid)
+        os.fchmod(target, int(mode, 8))
+    finally:
+        os.close(target)
+except OSError as error:
+    sys.exit(f"Refusing unsafe Favorites file: {path}: {error.strerror}")
+PY
+}
+
 apply_favorites_permissions() {
   local requested_allscan_dir allscan_dir etc_dir data_dir owner owner_user owner_group web_favorite etc_favorite
   local migration_dir migration_backup favorite backup stock_candidate stock_root
@@ -91,11 +133,8 @@ apply_favorites_permissions() {
     [ -f "$favorite" ] || continue
     [ ! -L "$favorite" ] || continue
     backup="${favorite}.bak"
-    if [ ! -e "$backup" ]; then
-      install -o "$owner_user" -g "$owner_group" -m 664 "$favorite" "$backup"
-    fi
-    chown "$owner" "$favorite" "$backup"
-    chmod 664 "$favorite" "$backup"
+    secure_regular_file "$owner" 664 "$favorite" || continue
+    secure_regular_file "$owner" 664 "$backup" "$favorite" || true
   done
   shopt -u nullglob
 }
@@ -131,6 +170,26 @@ self_test() {
   [ -L "$tmp/web/favorites.ini" ] || { echo "self-test did not restore the Favorites symlink" >&2; return 1; }
   find "$tmp/data/migrations" -type f -name 'favorites-web-before-link-*.ini' -exec grep -q 'Different Web Favorite' {} \; -print -quit \
     | grep -q . || { echo "self-test did not preserve a differing web Favorites copy" >&2; return 1; }
+
+  printf '%s\n' 'private' > "$tmp/outside-private"
+  chmod 600 "$tmp/outside-private"
+  printf '%s\n' 'label[] = "Linked Backup 22222"' > "$tmp/etc/favorites-linked.ini"
+  printf '%s\n' 'label[] = "Dangling Backup 33333"' > "$tmp/etc/favorites-dangling.ini"
+  chmod 600 "$tmp/etc/favorites-linked.ini"
+  ln -s "$tmp/outside-private" "$tmp/etc/favorites-linked.ini.bak"
+  ln -s "$tmp/outside-created" "$tmp/etc/favorites-dangling.ini.bak"
+  ASR_ALLSCAN_DIR="$tmp/web" \
+  ASR_ETC_ALLSCAN_DIR="$tmp/etc" \
+  ASR_DATA_DIR="$tmp/data" \
+  ASR_OWNER="$owner" \
+    apply_favorites_permissions >/dev/null 2>&1 || { echo "self-test failed with a symlinked backup" >&2; return 1; }
+  [ "$(stat -c %a "$tmp/outside-private")" = 600 ] && grep -qx private "$tmp/outside-private" \
+    || { echo "self-test followed a symlinked Favorites backup" >&2; return 1; }
+  [ ! -e "$tmp/outside-created" ] || { echo "self-test created a file through a dangling backup link" >&2; return 1; }
+  [ -L "$tmp/etc/favorites-linked.ini.bak" ] && [ -L "$tmp/etc/favorites-dangling.ini.bak" ] \
+    || { echo "self-test replaced a refused backup link" >&2; return 1; }
+  [ "$(stat -c %a "$tmp/etc/favorites-linked.ini")" = 664 ] \
+    || { echo "self-test did not repair a regular Favorites file beside a refused backup" >&2; return 1; }
 
   mkdir -p "$tmp/allscan" "$tmp/asr"
   ln -s "$tmp/allscan" "$tmp/allscan-alias"

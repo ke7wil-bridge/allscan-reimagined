@@ -21,6 +21,16 @@ LABEL_LINE = re.compile(r"^\s*label\s*\[\]\s*=")
 MAX_FAVORITES_BYTES = 2 * 1024 * 1024
 
 
+def open_lock(path: Path) -> int:
+    """Open the shared lock without following a link in the runtime directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise ValueError("Favorites lock is not a regular file.")
+    return descriptor
+
+
 def validate_file(requested: str, allowed_directory: Path = ALLOWED_DIRECTORY) -> Path:
     path = Path(requested).resolve(strict=True)
     allowed = allowed_directory.resolve(strict=True)
@@ -97,8 +107,7 @@ def update_favorites(
     label: str,
     lock_file: Path = LOCK_FILE,
 ) -> bool:
-    lock_file.parent.mkdir(parents=True, exist_ok=True)
-    with lock_file.open("a+", encoding="utf-8") as lock:
+    with os.fdopen(open_lock(lock_file), "rb") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         metadata = path.stat()
         current = path.read_text(encoding="utf-8")
@@ -141,6 +150,26 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("Out-of-directory Favorites path was accepted.")
+
+        # The lock lives in a web-group writable runtime directory.
+        linked_lock = root / "run" / "linked.lock"
+        linked_lock.symlink_to(root / "lock-created-through-link")
+        try:
+            update_favorites(validated, "add", "23456", "N0TEST 23456", linked_lock)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Favorites lock followed a symlink.")
+        assert not (root / "lock-created-through-link").exists()
+        assert "23456" not in favorites.read_text(encoding="utf-8")
+        fifo_lock = root / "run" / "fifo.lock"
+        os.mkfifo(fifo_lock)
+        try:
+            update_favorites(validated, "add", "23456", "N0TEST 23456", fifo_lock)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Favorites lock accepted a non-regular file.")
     print("locked atomic Favorites update self-test: ok")
 
 
