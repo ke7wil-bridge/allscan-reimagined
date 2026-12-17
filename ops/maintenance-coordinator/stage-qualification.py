@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 SOURCE = Path(__file__).resolve().parents[2]
-DEST = Path("/opt/asr-maintenance-568-qualification-v2")
+DEST = Path("/opt/asr-maintenance-568-qualification-v3")
 MODULES = (
     "asr-maintenance-coordinator.py",
     "asr-maintenance-adapters.py",
