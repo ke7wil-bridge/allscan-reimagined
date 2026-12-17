@@ -1314,6 +1314,18 @@ def reconcile_version_drift_wiring(
     )
 
 
+def retire_health_review_grants(release_root: Path) -> None:
+    helper = release_root / "scripts/asr-version-drift.py"
+    if helper.is_file() and '["--review-approve"]' in helper.read_text(encoding="utf-8"):
+        return
+    rewrite_owned_policy_without(
+        Path("/etc/sudoers.d/allscan-reimagined"),
+        ("allscan-reimagined-version-drift --review-preview",
+         "allscan-reimagined-version-drift --review-approve"),
+        validate_sudoers=True,
+    )
+
+
 def reconcile_standard_bridge_status_wiring(
     release_root: Path,
     *,
@@ -1824,6 +1836,7 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
             reconcile_fixed_bridge_recovery_wiring(release_target)
             reconcile_post_reboot_health_wiring(release_target)
             reconcile_version_drift_wiring(release_target)
+            retire_health_review_grants(release_target)
             reconcile_standard_bridge_status_wiring(release_target)
             reconcile_bridge_lifecycle_wiring(release_target)
             # Older releases do not support the continuous ASTAPI collector.
@@ -1917,6 +1930,7 @@ def rollback(backup_id: str, *, confirm_legacy_overlay: bool = False) -> dict[st
             try:
                 reconcile_post_reboot_health_wiring(old_master)
                 reconcile_version_drift_wiring(old_master)
+                retire_health_review_grants(old_master)
                 if health_timers_before:
                     run_checked(["systemctl", "start", *health_timers_before])
                 ensure_manager_wiring()

@@ -42,8 +42,8 @@ const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
 const ASR_ECHOLINK_SETUP_HELPER = '/usr/local/sbin/allscan-reimagined-echolink-setup';
-const ASR_VERSION = '1.0.0-beta.8.9.2';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.2';
+const ASR_VERSION = '1.0.0-beta.8.9.3';
+const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.3';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
@@ -674,7 +674,8 @@ function asr_node_diagnostics_payload(): array {
 
 function asr_post_reboot_health_payload(): array {
     // Read-only view of the #131 health timer result.
-    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => []];
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => [],
+        'containerReportUnavailable' => is_executable('/usr/local/sbin/allscan-reimagined-docker-reapply')];
     $path = '/run/allscan-reimagined/post-reboot-health.json';
     if (!is_readable($path)) return $empty;
     $payload = json_decode((string) @file_get_contents($path), true);
@@ -687,14 +688,18 @@ function asr_post_reboot_health_payload(): array {
 
 function asr_version_drift_payload(): array {
     // Read-only view of the #132 drift timer result.
-    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => []];
+    $reviewAvailable = is_executable('/usr/local/sbin/allscan-reimagined-version-drift');
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [],
+        'containerReportUnavailable' => is_executable('/usr/local/sbin/allscan-reimagined-docker-reapply'),
+        'settingsReviewAvailable' => $reviewAvailable];
     $path = '/run/allscan-reimagined/version-drift.json';
     if (!is_readable($path)) return $empty;
     $payload = json_decode((string) @file_get_contents($path), true);
     if (!is_array($payload)) return $empty;
     $epoch = (int) ($payload['checkedEpoch'] ?? 0);
     $stale = $epoch <= 0 || abs(time() - $epoch) > 5400;
-    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null,
+        'settingsReviewAvailable' => $reviewAvailable, 'containerReportUnavailable' => false]
         + $payload + ['ok' => false, 'checks' => []];
 }
 
@@ -4547,6 +4552,39 @@ if ($action === 'post-reboot-health') {
 if ($action === 'version-drift') {
     asr_require_read();
     asr_json(asr_version_drift_payload());
+}
+if (in_array($action, ['health-settings-preview', 'health-settings-approve'], true)) {
+    header('Cache-Control: no-store');
+    asr_require_post();
+    asr_require_admin();
+    $origin = parse_url((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if (!is_array($origin) || !in_array($origin['scheme'] ?? '', ['http', 'https'], true)
+        || asr_origin_host((string) ($_SERVER['HTTP_ORIGIN'] ?? '')) !== asr_request_host()
+        || ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'health-settings-review'
+        || trim((string) ($_SERVER['HTTP_AUTHORIZATION'] ?? '')) !== '') asr_error('Invalid settings review request.', 403);
+    $cookie = $_COOKIE['cpass'] ?? '';
+    if (!is_string($cookie) || $cookie === '' || !is_string($user->hash ?? null)) asr_error('Sign in as an administrator again.', 403);
+    $raw = file_get_contents('php://input', false, null, 0, 1025);
+    $request = is_string($raw) && strlen($raw) <= 1024 ? json_decode($raw, true) : null;
+    $approve = $action === 'health-settings-approve';
+    if (!is_array($request) || (!$approve && $request !== [])
+        || ($approve && (count($request) !== 2 || ($request['confirm'] ?? false) !== true
+            || !is_string($request['ticket'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $request['ticket']))))
+        asr_error('Invalid settings approval confirmation.', 400);
+    $helper = '/usr/local/sbin/allscan-reimagined-version-drift';
+    if (!is_executable($helper)) asr_error('Settings approval is not available on this installation.', 503);
+    $request['session'] = hash('sha256', 'asr-health-review|' . $user->user_id . '|' . $user->hash . '|' . $cookie);
+    $process = @proc_open(['sudo', '-n', $helper, $approve ? '--review-approve' : '--review-preview'],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) asr_error('Settings review is unavailable.', 503);
+    fwrite($pipes[0], json_encode($request)); fclose($pipes[0]);
+    $output = stream_get_contents($pipes[1], 131072); fclose($pipes[1]);
+    stream_get_contents($pipes[2], 4096); fclose($pipes[2]);
+    $exit = proc_close($process);
+    $reply = json_decode((string) $output, true);
+    if ($exit !== 0 || !is_array($reply) || ($reply['ok'] ?? false) !== true)
+        asr_error('Settings review could not be completed. Open a new review; if the problem continues, contact your administrator.', 409);
+    asr_json($reply);
 }
 if ($action === 'release-status') {
     header('Cache-Control: no-store');

@@ -63,6 +63,10 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
     .filter(row => compare(row.point,currentPoint)<0)
     .sort((a,b)=>compare(a.point,b.point))
   assert.ok(files.some(row=>row.point.length===0),'Missing base release notes')
+  const originLabel = / \(Beta (\d+\.\d+(?:\.\d+)*)\)$/
+  const withoutVersion = item => item.replace(originLabel, '')
+  const requireVersionLabels = pkg.version === '1.0.0-beta.8.9.3'
+  const firstPublished = new Map()
   for (const row of files) {
     const prior = parseReleaseCategories(read('../release-notes/'+row.name))
     for (const category of prior) {
@@ -70,14 +74,30 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
       assert.ok(current,'Missing cumulative category: '+category.title)
       let index=-1
       for (const item of category.items) {
-        const next=current.items.indexOf(item,index+1)
+        const original = withoutVersion(item)
+        const key = category.title + '\n' + original
+        const introduced = item.match(originLabel)?.[1] ?? row.name.slice('v1.0.0-beta.'.length, -3)
+        if (!firstPublished.has(key)) firstPublished.set(key, introduced)
+        const next=current.items.findIndex((entry, i) => i > index && withoutVersion(entry) === original)
+        if (requireVersionLabels && next >= 0) assert.equal(current.items[next].match(originLabel)?.[1], firstPublished.get(key), 'Incorrect original version: '+original)
         assert.ok(next>index,'Missing or reordered cumulative change: '+item)
         index=next
       }
     }
     assert.deepEqual(categories.map(c=>c.title).filter(t=>prior.some(c=>c.title===t)),prior.map(c=>c.title))
   }
-  assert.equal(new Set(realChanges).size,realChanges.length,'Duplicate cumulative change')
+  assert.equal(new Set(realChanges.map(withoutVersion)).size,realChanges.length,'Duplicate cumulative change')
+  if (requireVersionLabels) {
+    const newIn892 = new Set(['Broadcastify Health','IAX Client Disconnect Safety','Health Check Rollback'])
+    for (const category of categories) for (const item of category.items) {
+      const original = withoutVersion(item)
+      const key = category.title + '\n' + original
+      const expected = firstPublished.get(key) ?? (newIn892.has(original.split(' — ')[0]) ? '8.9.2' : '8.9.3')
+      assert.equal(item.match(originLabel)?.[1], expected, 'Missing or incorrect version attribution: '+original)
+    }
+    assert.equal(new Set(realChanges.map(item => item.match(originLabel)?.[1])).size,4)
+    assert.match(config,/Beta 8\.9 through Beta 8\.9\.3/)
+  }
 }
 assert.ok(parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md')).length >= 3)
 // Preserve the exact Beta 8.7 regression requirements without falsely repeating old features in a maintenance release.
