@@ -11,6 +11,15 @@ account, at all times. Passkeys are never mandatory and cannot lock an administr
   shown first. Password sign-in uses the existing AllScan login page.
 - **Menu → Admin → Passkeys** (signed-in users): list passkeys, add one on this device,
   remove one. Adding or removing needs the account's current password.
+  Once an account has a passkey, adding another also needs one of the
+  existing passkeys, so someone who only knows the password cannot quietly
+  add their own. Removing still needs only the password, so a lost device
+  never locks anyone out.
+- When a passkey is added from another browser, each browser the owner uses
+  shows a one-time notice naming it, with **Review passkeys** and **I added
+  this**. The notice is remembered per browser, so another device cannot
+  dismiss it for you. The first time a browser looks, it records the
+  existing passkeys without a notice.
 - Anonymous read-only viewers (public permission) also get *Sign in with passkey* in the
   menu next to *Login*.
 
