@@ -1,0 +1,1940 @@
+#!/usr/bin/env python3
+"""Build the ASRPlus multi-hub dashboard snapshot on the network controller.
+
+The hub list comes from the network definition (asrplus-network.json). The
+optional dashboard settings file (asrplus-dashboard.json) adds per-hub feed
+paths and site options; a stock controller needs neither beyond the network.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import grp
+import fcntl
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+import tempfile
+import time
+import sys
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
+sys.path.insert(0, "/usr/local/lib/asrplus")
+import asrplus_network  # noqa: E402
+import asrplus_site  # noqa: E402
+
+
+BRIDGE_ORDER = ("dmr", "ysf", "p25", "m17", "nxdn", "beacon")
+BRIDGE_CONNECTION_NODES = {
+    "dmr": "1001",
+    "ysf": "1002",
+    "p25": "1003",
+    "m17": "1004",
+    "nxdn": "1005",
+}
+BRIDGE_LABELS = {
+    "dmr": "DMR TGIF Bridge",
+    "ysf": "YSF Bridge",
+    "p25": "P25 Bridge",
+    "m17": "M17 Bridge",
+    "nxdn": "NXDN Bridge",
+    "beacon": "Beacon Bridge",
+}
+# Site settings. A stock controller has no destination text, no IAX client
+# context and no external M17 relay; configure() fills these from the
+# dashboard settings file.
+BRIDGE_DESTINATIONS = {mode: "" for mode in ("dmr", "ysf", "p25", "m17", "nxdn", "beacon")}
+IAX_CLIENT_CONTEXT = ""
+EXTERNAL_M17 = None
+NETWORK_NODES = frozenset()
+SITE_HOOKS = None
+EXTRA_WATCHED_FILES = ()
+BRIDGE_RECENT_MAX_AGE_SECONDS = 24 * 60 * 60
+PENDING_STALE_SECONDS = 15
+
+
+def read_json_file(path: str) -> dict:
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def read_json_url(url: str) -> dict:
+    if not url.startswith(("http://", "https://")):
+        return {}
+    try:
+        request = Request(url, headers={"Accept": "application/json", "User-Agent": "ASRPlus/1.0"})
+        with urlopen(request, timeout=2.5) as response:
+            payload = json.loads(response.read(4 * 1024 * 1024))
+        return payload if isinstance(payload, dict) else {}
+    except Exception:
+        return {}
+
+
+def epoch(value: object) -> int:
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    if isinstance(value, str):
+        try:
+            return max(0, int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()))
+        except ValueError:
+            return 0
+    return 0
+
+
+def text(value: object, limit: int = 120) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def echo_connection_label(node: str, row: dict) -> str:
+    if not re.fullmatch(r"3[0-9]{6}", node) or int(node[1:]) <= 0:
+        return ""
+    number = str(int(node[1:]))
+    if row.get("identity_authority") != "asr_echolink_session_v1":
+        return ""
+    call = text(row.get("callsign"), 32)
+    valid = (row.get("source") == "EchoLink" and str(row.get("network_node")) == number
+             and row.get("identity_provenance") == "asr_echolink_session"
+             and str(row.get("direction", "")).upper() == "IN"
+             and re.fullmatch(r"[A-Z0-9*][A-Z0-9*/-]{1,11}", call)
+             and any(c.isalpha() for c in call) and call not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"})
+    return f"{call if valid else 'Unknown EchoLink'} [EchoLink {number}]"
+
+
+def native_connection_rows(raw):
+    """Keep the ASTAPI row index for the matching nodeTime evidence."""
+    pairs = raw.items() if isinstance(raw, dict) else enumerate(raw) if isinstance(raw, list) else ()
+    result, duplicate = {}, set()
+    for index, row in pairs:
+        if not isinstance(row, dict):
+            continue
+        node = str(row.get("node", index if isinstance(raw, dict) else ""))
+        if not re.fullmatch(r"3[0-9]{6}", node) or not int(node[1:]):
+            continue
+        if node in result:
+            duplicate.add(node)
+        result[node] = (index, row)
+    for node in duplicate:
+        result.pop(node, None)
+    return result, duplicate
+
+
+def echo_elapsed_seconds(value):
+    match = re.fullmatch(r"(?:(\d+)d )?(\d{1,6}):([0-5][0-9]):([0-5][0-9])", normalize_connection_duration(value))
+    if not match:
+        return None
+    return sum(int(n or 0)*m for n,m in zip(match.groups(), (86400,3600,60,1)))
+
+
+def master_echo_connection_label(node, row, native, timing, active, duplicates, fresh, cli_valid):
+    if not re.fullmatch(r"3[0-9]{6}", node) or not int(node[1:]):
+        return ""
+    unknown = f"Unknown EchoLink [EchoLink {int(node[1:])}]"
+    if node in duplicates:
+        return unknown
+    if node not in native:
+        return ""
+    index, evidence = native[node]
+    label = echo_connection_label(node, evidence)
+    if not label:
+        return ""
+    clock = timing.get(str(index), timing.get(index, {})) if isinstance(timing, dict) else timing[index] if isinstance(timing, list) and isinstance(index, int) and index < len(timing) else {}
+    a = echo_elapsed_seconds(row.get("elapsed"))
+    b = echo_elapsed_seconds(clock.get("elapsed")) if isinstance(clock, dict) and str(clock.get("node")) == node else None
+    valid = (fresh and cli_valid and row.get("direction") == "IN"
+             and str(evidence.get("link", "")).lower() == "established"
+             and len(active.get(node, [])) == 1 and a is not None and b is not None and abs(a-b) <= 4)
+    return label if valid else unknown
+
+
+def callsign_connection(value: object) -> bool:
+    node = text(value, 32).upper().removesuffix("-IAX")
+    return (any(character.isalpha() for character in node)
+        and re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]+)?", node) is not None)
+
+
+def iax_connection(node: object, label: object, active_iax: set[str] | None = None) -> bool:
+    normalized = text(node, 32).upper()
+    return (normalized in (active_iax or set())
+        or text(label, 140).lower() == "iaxrpt / web transceiver client"
+        or callsign_connection(normalized))
+
+
+def authoritative_talker_identity(row: dict) -> tuple[str, str, str, str]:
+    raw_node = text(row.get("node"), 32)
+    display = text(row.get("network_node") or raw_node, 32)
+    call = text(row.get("info") or row.get("callsign"), 140)
+    description = text(row.get("description"), 80)
+    source = text(row.get("source"), 32)
+    generic = re.compile(r"^(?:IAX(?:RPT)?(?:\s|/|$)|WEB\s*TRANSCEIVER(?:\s|$))", re.I)
+    if source.lower() in ("", "allstar", "iax", "iaxrpt", "voip app") and (
+            generic.match(call) or generic.match(text(row.get("info"), 140))
+            or source.lower() in ("iax", "iaxrpt", "voip app")):
+        def station(value):
+            value = re.sub(r"-IAX$", "", value, flags=re.I)
+            # The literal lowercase iax suffix is an Asterisk account marker.
+            if value.endswith("iax"):
+                value = value[:-3]
+            value = value.upper()
+            return value if callsign_connection(value) else ""
+        call = station(text(row.get("callsign"), 32)) or station(call) or station(raw_node)
+        display = station(display) or call
+        source = "VoIP App"
+        if not description or generic.match(description):
+            description = "Web Transceiver client"
+    return display, call, description, source
+
+
+def is_local(hub: dict) -> bool:
+    """True for the controller's own hub, whose feeds are read locally."""
+    return hub.get("local") is True
+
+
+def talker_hub_label(hub: dict) -> str:
+    explicit = text(hub.get("talkerLabel"), 80)
+    if explicit:
+        return explicit
+    name = text(hub.get("name"), 80)
+    if is_local(hub) and not name:
+        return "Controller"
+    return re.sub(r"\s+Hub$", "", name, flags=re.I) or text(hub.get("location"), 80)
+
+
+def admission_capacity(raw: object, node: str, now: int) -> dict:
+    """Consume the strict, identity-free admission summary.
+
+    Admission telemetry is a site feature: without a site hook that sanitizes
+    it, every hub reports capacity as not configured."""
+    if SITE_HOOKS is None or not hasattr(SITE_HOOKS, "admission_sanitize"):
+        return {"available": False, "reason": "not_configured"}
+    r = SITE_HOOKS.admission_sanitize(node, raw, now)
+    if r["available"] is not True:
+        return {"available": False, "reason": r["reason"]}
+    return {"available": True, "observedEpoch": r["observed_epoch"],
+            "ordinary": r["admission_count"], "ordinaryLimit": r["capacity"],
+            "ordinaryOverLimit": r["ordinary_over_limit"],
+            "whitelist": sum(r["classes"]["whitelist"].values()),
+            "infrastructure": sum(r["classes"]["infrastructure"].values()),
+            "physicalTotal": r["physical_total"], "capacityRejections": r["capacity_rejections"],
+            "capacityRejections24h": r["capacity_rejections_24h"],
+            "runtimeGeneration": r["runtime_generation"], "policyRevision": r["policy_revision"],
+            "policyDegraded": r["synchronization"]["degraded"],
+            "transmitterCoverage": r["station_event_coverage_verified"]}
+
+
+def bridge_client_entry(row: dict, now: int) -> dict:
+    # Preserve ASR native/observed session timestamps with the same validity rules.
+    client = {"callsign": text(row.get("callsign") or row.get("name"), 32)}
+    # Retain the exact ASR DMR session identity; never derive it from a callsign.
+    client_id = str(row.get("dmrid") or row.get("dmr_id") or row.get("id") or "")
+    if re.fullmatch(r"[0-9]{1,9}", client_id) and int(client_id) > 0:
+        client["clientId"] = client_id
+    source = row.get("connection_time_source")
+    try:
+        since = int(row.get("connected_since_epoch") or 0)
+        seen = int(row.get("connection_observed_epoch") or 0)
+    except (ValueError, TypeError, OverflowError):
+        return client
+    valid = (source == "native" and 0 < since <= now + 300
+             or source == "observed" and 0 < since <= seen <= now and now - seen <= 45)
+    if valid:
+        client.update(connectedSinceEpoch=since, connectionTimeSource=source)
+        if seen > 0:
+            client["connectionObservedEpoch"] = seen
+    return client
+
+
+def bridge_recent_activity(runtime: dict, now: int, mode: str) -> list[dict]:
+    """Use the same authenticated connection and incoming-TX evidence as ASR."""
+    rows = []
+    sources = ((runtime.get("tx_events"), "transmit"),
+               (runtime.get("client_events"), "client"))
+    for source, expected in sources:
+        for item in source if isinstance(source, list) else []:
+            if not isinstance(item, dict):
+                continue
+            event = text(item.get("event"), 16).lower()
+            if expected == "transmit":
+                if str(item.get("direction") or "").lower() != "incoming":
+                    continue
+                source_protocol = re.sub(r"[^a-z0-9]", "", str(item.get("source_protocol") or "").lower())
+                if source_protocol and source_protocol != mode:
+                    continue
+                event = "transmit"
+            elif event not in {"connect", "disconnect"}:
+                continue
+            event_epoch = epoch(item.get("epoch"))
+            callsign = text(item.get("callsign") or item.get("name"), 32)
+            if mode == "m17":
+                callsign = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", callsign, flags=re.I)
+            if (not callsign or event_epoch <= 0 or event_epoch > now + 300
+                    or now - event_epoch > BRIDGE_RECENT_MAX_AGE_SECONDS):
+                continue
+            row = {"callsign": callsign, "event": event, "epoch": event_epoch}
+            if event == "transmit":
+                try:
+                    duration = float(item.get("duration_seconds") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if duration < (1.0 if mode == "dmr" else 0.000001):
+                    continue
+                row["startEpoch"] = epoch(item.get("start_epoch")) or event_epoch
+                row["durationSeconds"] = duration
+                row["direction"] = "incoming"
+            rows.append(row)
+    rows.sort(key=lambda item: int(item["epoch"]), reverse=True)
+    return rows[:100]
+
+
+def normalize_connection_duration(value: object) -> str:
+    raw = text(value, 32)
+    if not raw:
+        return ""
+    parts = raw.split(":")
+    if len(parts) not in {3, 4, 5} or not all(part.isdigit() for part in parts):
+        return raw
+    if len(parts) == 3:
+        hours, minutes, seconds = map(int, parts)
+        days = 0
+    elif len(parts) == 4:
+        hours, minutes, seconds = map(int, parts[:3])
+        days = 0  # Installed app_rpt emits H:MM:SS:subseconds.
+    else:
+        days, hours, minutes, seconds = map(int, parts[:4])
+        if hours >= 24:
+            return raw
+    if minutes >= 60 or seconds >= 60:
+        return raw
+    days += hours // 24
+    hours %= 24
+    clock = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"{days}d {clock}" if days else clock
+
+
+def connection_duration_seconds(value: object) -> int | None:
+    normalized = normalize_connection_duration(value)
+    match = re.fullmatch(r"(?:(\d+)d )?(\d{2}):(\d{2}):(\d{2})", normalized)
+    if not match:
+        return None
+    days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
+def pending_connection(row: dict, astdb: dict[str, str]) -> dict:
+    node = text(row.get("node"), 16)
+    elapsed = normalize_connection_duration(row.get("elapsed") or row.get("connected"))
+    raw = text(row.get("state") or row.get("link") or "unknown", 24).upper()
+    age = connection_duration_seconds(elapsed)
+    state = ("stale" if raw == "CONNECTING" and age is not None and age >= PENDING_STALE_SECONDS
+             else "connecting" if raw == "CONNECTING" else "unknown")
+    return {"node": node,
+            "label": text(row.get("label") or astdb.get(node) or f"AllStar node {node}", 140),
+            "direction": text(row.get("direction"), 12),
+            "mode": text(row.get("mode") or "T", 12),
+            "elapsed": elapsed, "state": state, "nativeState": raw.lower()}
+
+
+def read_astdb(path: str) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split("|")
+            if len(parts) >= 4 and parts[0].isdigit():
+                labels[parts[0]] = " ".join(" ".join(parts[1:4]).split())[:140]
+    except OSError:
+        pass
+    return labels
+
+
+
+class LabelCache:
+    """Process-local cache of directory labels; never cache live radio state."""
+    def __init__(self):
+        self.entries = {}
+
+    @staticmethod
+    def signature(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    def read(self, path):
+        # Bound memory even when configuration paths change repeatedly.
+        path = os.path.realpath(path)
+        try:
+            before = self.signature(os.stat(path))
+            cached = self.entries.get(path)
+            if cached is not None and cached[0] == before:
+                return cached[1].copy()
+            labels = read_astdb(path)
+            after = self.signature(os.stat(path))
+            if before == after and labels:
+                if len(self.entries) >= 8:
+                    self.entries.clear()
+                self.entries[path] = (after, labels.copy())
+            else:
+                self.entries.pop(path, None)
+            return labels
+        except OSError:
+            self.entries.pop(path, None)
+            return {}
+
+def read_astdb_details(path: str) -> dict[str, dict[str, str]]:
+    details: dict[str, dict[str, str]] = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split("|")
+            if len(parts) >= 4 and parts[0].isdigit():
+                details[parts[0]] = {"description": text(parts[2], 80), "location": text(parts[3], 80)}
+    except OSError:
+        pass
+    return details
+
+
+def talker_entry(row: dict, connection_labels: dict[str, str], astdb: dict[str, str],
+                 astdb_details: dict[str, dict[str, str]], current: bool) -> dict:
+    node = text(row.get("node") or row.get("id"), 16)
+    label = text(connection_labels.get(node) or astdb.get(node) or row.get("label") or f"Node {node}", 140)
+    pieces = label.split(" ", 1)
+    # Live IAX clients have a generic connection label; their authenticated
+    # station identity is carried in info/callsign, not in that label.
+    # Never put the generic IaxRpt text in the prominent callsign field.
+    source = text(row.get("source"), 32)
+    digital = source.upper() in {"DMR", "NXDN", "YSF", "P25", "M17", "BEACON"}
+    # ASR's validated bridge identity is carried as `info`, while the
+    # node database names the transport (DMR, NXDN, etc.). Prefer the
+    # validated identity; never substitute the transport as a callsign.
+    candidate = text(row.get("info") or row.get("callsign"), 32).upper() if digital else text(row.get("callsign") or row.get("info"), 32).upper()
+    if source.upper() == "M17":
+        candidate = re.sub(r"-[0-9]{1,2}$", "", candidate)
+    if digital and row.get("identity_provenance") == "asr_incoming":
+        candidate = text(row.get("info") or row.get("callsign"), 80)
+    elif not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]+)?", candidate):
+        candidate = ""
+    node_call = node.upper().removesuffix("-IAX")
+    iax = ("iaxrpt" in label.lower() or node.upper().endswith("-IAX")
+           or source.lower() in {"iax", "iaxrpt"})
+    if iax and not candidate and re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]+)?", node_call):
+        candidate = node_call
+    fallback = pieces[0].upper() if pieces else ""
+    if not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[A-Z0-9]+)?", fallback):
+        fallback = ""
+    callsign = candidate or ("" if iax or digital else fallback)
+    details = astdb_details.get(node, {})
+    description = text(row.get("description"), 80) or text(details.get("description"), 80) or ("IaxRpt / Web Transceiver client" if iax else (pieces[1] if len(pieces) > 1 else ""))
+    location = text(row.get("location"), 80) or text(details.get("location"), 80)
+    seconds = max(0, int(row.get("duration_seconds") or 0))
+    duration = text(row.get("last_keyed"), 24)
+    if not current and seconds:
+        duration = f"{seconds // 60:02d}:{seconds % 60:02d}"
+    event_epoch = epoch(row.get("event_epoch"))
+    started_epoch = epoch(row.get("keyed_started_epoch"))
+    if not current and not started_epoch and event_epoch and seconds:
+        started_epoch = max(0, event_epoch - seconds)
+    return {
+        "node": node,
+        "callsign": callsign,
+        "description": description,
+        "location": location,
+        "source": source.upper() if digital else ("IAX" if iax else "AllStar"),
+        "duration": duration or "—",
+        "eventEpoch": event_epoch,
+        "startedEpoch": started_epoch,
+        "current": current,
+        "originatedLocally": row.get("originated_locally") is True,
+    }
+
+
+def asr_talker_row(row: dict) -> dict:
+    result = dict(row)
+    result["keyed_started_epoch"] = epoch(row.get("started_epoch")) or epoch(row.get("keyed_started_epoch"))
+    if isinstance(row.get("duration"), (int, float)):
+        result["duration_seconds"] = row["duration"]
+        seconds = int(result["duration_seconds"])
+        result["last_keyed"] = f"{seconds // 60:02d}:{seconds % 60:02d}"
+    return result
+
+
+def authoritative_digital_talkers(runtime: dict, now: int, observed: dict | None = None) -> tuple[list[dict], list[dict]]:
+    # The very same incoming TX events and source role consumed by ASR.
+    current, history = [], []
+    entries = runtime.get("bridges", {}) if isinstance(runtime.get("bridges"), dict) else {}
+    fresh = 0 <= now - epoch(runtime.get("updated_epoch")) <= 10
+    for mode, node in BRIDGE_CONNECTION_NODES.items():
+        bridge = entries.get("ysf_net" if mode == "ysf" else mode, {})
+        mode_fresh = fresh
+        if not isinstance(bridge, dict):
+            continue
+        def identity(value):
+            name = text(value, 80)
+            if mode == "m17":
+                name = re.sub(r"-(?:[0-9]{1,2}|[A-Z])$", "", name, flags=re.I)
+            if not name or name.lower() in {"-", "unknown", "idle", "relay", "unidentified talker", "none"}:
+                return ""
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\/-]{0,31}", name):
+                return ""
+            return name
+        if mode_fresh and bridge.get("active") is True and bridge.get("role") == "source":
+            name = identity(bridge.get("current_user"))
+            started = epoch(bridge.get("active_start_epoch"))
+            if not started and observed and str(observed.get("node")) == node:
+                started = epoch(observed.get("keyed_started_epoch"))
+            if name:
+                current.append({"node":node,"info":name,"callsign":name,"source":mode.upper(),
+                                "description":BRIDGE_LABELS[mode],"keyed_started_epoch":started,
+                                "event_epoch":started or now,"identity_provenance":"asr_incoming"})
+        for item in bridge.get("tx_events", []) if isinstance(bridge.get("tx_events"), list) else []:
+            if not isinstance(item, dict) or item.get("direction") != "incoming" or item.get("identity_available") is False:
+                continue
+            if str(item.get("source_protocol") or "").upper() != mode.upper():
+                continue
+            name = identity(item.get("callsign"))
+            ended = epoch(item.get("epoch"))
+            try:
+                seconds = float(item.get("duration_seconds") or 0)
+            except (ValueError, TypeError):
+                continue
+            if not name or not 0 <= now - ended <= BRIDGE_RECENT_MAX_AGE_SECONDS or not (0 < seconds <= 86400):
+                continue
+            started = epoch(item.get("start_epoch")) or max(0, ended - int(seconds))
+            history.append({"node":node,"info":name,"callsign":name,"source":mode.upper(),
+                            "description":BRIDGE_LABELS[mode],"keyed_started_epoch":started,
+                            "event_epoch":ended,"duration_seconds":seconds,
+                            "last_keyed":f"{int(seconds)//60:02d}:{int(seconds)%60:02d}",
+                            "identity_provenance":"asr_incoming"})
+    return current, history
+
+
+def same_transmission(left: dict, right: dict) -> bool:
+    if left.get("node") != right.get("node") or not left.get("node"):
+        return False
+    if left.get("callsign") and right.get("callsign") and left["callsign"].upper() != right["callsign"].upper():
+        return False
+    left_start, right_start = int(left.get("startedEpoch") or 0), int(right.get("startedEpoch") or 0)
+    left_end, right_end = int(left.get("eventEpoch") or 0), int(right.get("eventEpoch") or 0)
+    if left_start and right_start:
+        if abs(left_start - right_start) > 2:
+            return False
+        if left.get("current") and right.get("current"):
+            return True
+        if not left_end or not right_end or abs(left_end - right_end) > 2:
+            return False
+        overlap = min(left_end, right_end) - max(left_start, right_start)
+        shortest = min(max(0, left_end - left_start), max(0, right_end - right_start))
+        return (shortest == 0 and left_start == right_start and left_end == right_end) or overlap >= max(1, shortest // 2)
+    return False
+
+
+def same_active_transmission(left: dict, right: dict) -> bool:
+    left_start = int(left.get("startedEpoch") or left.get("eventEpoch") or 0)
+    right_start = int(right.get("startedEpoch") or right.get("eventEpoch") or 0)
+    return bool(left_start and right_start and abs(left_start - right_start) <= 3)
+
+
+def authoritative_relay_origins(active: dict, hubs: list[dict],
+                                current_candidates: list[dict]) -> list[dict]:
+    """Trace fresh ASR hub-current rows to their authoritative origin."""
+    hubs_by_node = {str(hub.get("node", "")): hub for hub in hubs
+        if not hub.get("stale") and hub.get("node")}
+    upstream_node = str(active.get("node", ""))
+    visited = set()
+    while upstream_node in hubs_by_node and upstream_node not in visited:
+        visited.add(upstream_node)
+        upstream = hubs_by_node[upstream_node]
+        upstream_active = next((row for row in upstream.get("talkers", [])
+            if isinstance(row, dict) and row.get("current")), None)
+        if not upstream_active:
+            return []
+        direct = [candidate for candidate in current_candidates
+            if candidate.get("hubId") == upstream.get("id")
+            and str(candidate.get("node", "")) == str(upstream_active.get("node", ""))]
+        if direct:
+            return direct
+        upstream_node = str(upstream_active.get("node", ""))
+    return []
+
+
+def aggregate_talkers(hubs: list[dict], now: int) -> list[dict]:
+    hub_nodes = {str(hub.get("node", "")) for hub in hubs}
+    verified, relays = [], []
+    for hub in hubs:
+        if hub.get("stale"):
+            continue
+        for source in hub.get("talkers", []):
+            if not isinstance(source, dict):
+                continue
+            talker = dict(source)
+            talker.update({"hubId": hub.get("id", ""), "hubName": hub.get("name", ""),
+                "hubNode": hub.get("node", ""), "heardOn": talker_hub_label(hub)})
+            # ASR's authoritative local COS talker is represented by the
+            # configured node itself, including older feeds without a flag.
+            # A different hub's node is still strictly a relay.
+            if str(talker.get("node", "")) == str(hub.get("node", "")) and talker.get("node"):
+                talker["originatedLocally"] = True
+            if str(talker.get("node", "")) in hub_nodes and not talker.get("originatedLocally"):
+                relays.append(talker)
+            else:
+                verified.append(talker)
+    current_candidates = sorted((row for row in verified if row.get("current")),
+        key=lambda row: int(row.get("startedEpoch") or row.get("eventEpoch") or 0), reverse=True)
+    current = current_candidates[0] if current_candidates else None
+    completed = [row for row in verified if not row.get("current")]
+    relay_current = sorted((row for row in relays if row.get("current")),
+        key=lambda row: int(row.get("startedEpoch") or row.get("eventEpoch") or 0), reverse=True)
+    # A completed earlier transmission must never suppress a newly keyed
+    # transmission merely because their start times are 1-3 seconds apart.
+    suppressed_relays = []
+    ambiguous_relays = []
+    # Suppress a downstream relay only when its observed upstream hub is
+    # already known to have completed this same transmission. Propagate that
+    # evidence along the observed relay chain (Phoenix -> Kentucky -> Georgia)
+    # rather than matching unrelated stations solely by nearby timestamps.
+    # If multiple completed upstream events fit the same relay window, retain
+    # the activity as ambiguous instead of guessing which one ended.
+    upstream_completed = list(completed)
+    while True:
+        newly_suppressed = []
+        for row in relay_current:
+            if row in suppressed_relays:
+                continue
+            matches = [ended for ended in upstream_completed
+                if str(row.get("node", "")) == str(ended.get("hubNode") or "")
+                and same_active_transmission(row, ended)
+                and int(ended.get("eventEpoch") or 0) >= int(row.get("startedEpoch") or 0)]
+            if len(matches) == 1:
+                newly_suppressed.append(row)
+            elif len(matches) > 1:
+                ambiguous_relays.append(row)
+        if not newly_suppressed:
+            break
+        suppressed_relays.extend(newly_suppressed)
+        upstream_completed.extend(newly_suppressed)
+    unmatched_relays = [row for row in relay_current if row not in suppressed_relays]
+    # A relay may arrive before the source hub's verified station event.
+    # Keep the UI visibly ACTIVE for a short, bounded identity-resolution
+    # window, but never invent a callsign or station node for that interval.
+    pending_until = 0
+    if current is None and unmatched_relays:
+        first_relay = unmatched_relays[0]
+        relay_started = int(first_relay.get("startedEpoch") or first_relay.get("eventEpoch") or now)
+        pending_until = (relay_started + 2) * 1000
+        if pending_until > now * 1000:
+            current = {"node": "", "callsign": "", "description": "Origin not yet verified",
+                "location": "", "source": "AllStar", "duration": first_relay.get("duration", "—"),
+                "eventEpoch": first_relay.get("eventEpoch", now), "startedEpoch": relay_started,
+                "current": True, "hubId": first_relay.get("hubId", ""),
+                "hubName": first_relay.get("hubName", ""), "hubNode": first_relay.get("hubNode", ""),
+                "heardOn": first_relay.get("heardOn", ""),
+                "identityPendingUntilEpochMs": pending_until}
+    for hub in hubs:
+        hub["txState"] = "idle"
+        hub["txLabel"] = "Idle"
+        hub["currentTalker"] = ""
+        hub["relayOrigin"] = None
+        hub["relayUpstream"] = None
+        if hub.get("stale"):
+            hub["txState"], hub["txLabel"] = "unknown", "Unavailable"
+            continue
+        active = next((row for row in hub.get("talkers", []) if row.get("current")), None)
+        if not active:
+            if hub.get("talkerDataAvailable") is False:
+                hub["txState"], hub["txLabel"] = "unknown", "Talker status unavailable"
+            continue
+        chain_matches = authoritative_relay_origins(active, hubs, current_candidates)
+        if (str(active.get("node", "")) != str(hub.get("node", ""))
+                and not active.get("originatedLocally")
+                and not chain_matches and any(same_active_transmission(active, relay)
+               and str(active.get("node")) == str(relay.get("node"))
+               for relay in suppressed_relays)):
+            continue
+        # Neighboring hub key events can lag the source by several seconds.
+        # A live keyed hub-link is stronger evidence than a 3-second timestamp
+        # coincidence; only inherit identity when exactly one origin is active.
+        matches = [candidate for candidate in current_candidates
+                   if same_active_transmission(active, candidate)
+                   and (hub.get("id") == candidate.get("hubId")
+                        or str(active.get("node", "")) in hub_nodes)]
+        if not matches and len(chain_matches) == 1:
+            matches = chain_matches
+        if not matches and str(active.get("node", "")) in hub_nodes and len(current_candidates) == 1:
+            candidate = current_candidates[0]
+            if abs(int(active.get("startedEpoch") or 0) - int(candidate.get("startedEpoch") or 0)) <= 12:
+                matches = [candidate]
+        # Relay watchers report the neighboring hub's node, not the actual
+        # remote caller. Use the verified originating talker while it is live.
+        if (not matches and current and not current.get("identityPendingUntilEpochMs")
+                and str(active.get("node", "")) in hub_nodes):
+            if same_active_transmission(active, current):
+                matches = [current]
+        # Live inter-hub relay streams may begin well after the originating
+        # transmission (e.g. 50 seconds). Match the active upstream node to
+        # its currently verified originating hub, not its start timestamp.
+        # Never infer origin when multiple source stations are simultaneously
+        # active on that upstream hub.
+        if not matches and str(active.get("node", "")) in hub_nodes:
+            upstream_sources = [candidate for candidate in current_candidates
+                if str(candidate.get("hubNode", "")) == str(active.get("node", ""))]
+            if len(upstream_sources) == 1:
+                matches = upstream_sources
+        origin = next((candidate for candidate in matches
+            if hub.get("id") == candidate.get("hubId") and active.get("node") == candidate.get("node")), None)
+        matched = origin or (matches[0] if len(matches) == 1 else None)
+        if matched:
+            mode = str(matched.get("source") or "").strip().lower()
+            bridge_mode = {"dmr": "DMR", "ysf": "YSF", "p25": "P25", "m17": "M17", "nxdn": "NXDN", "beacon": "Beacon"}.get(mode)
+            call = str(matched.get("callsign") or "").strip()
+            if bridge_mode:
+                # A numeric subscriber/transport ID is not a verified callsign.
+                identity = f"{call} / {bridge_mode}" if any(c.isalpha() for c in call) and any(c.isdigit() for c in call) else f"Unknown callsign / {bridge_mode}"
+            elif mode == "echolink":
+                identity = f"{call or 'Unknown EchoLink'} / EchoLink"
+            else:
+                identity = " / ".join(value for value in (matched.get("callsign"), matched.get("node")) if value)
+            if hub.get("id") == matched.get("hubId") and str(active.get("node")) == str(matched.get("node")):
+                hub["txState"], hub["txLabel"] = "origin", f"TX · {identity}"
+            else:
+                # Relay pill identifies the *upstream hub* consistently;
+                # station identity belongs in the verified current talker card.
+                upstream = next((item for item in hubs if str(item.get("node", "")) == str(active.get("node", ""))), None)
+                source_name = upstream.get("name", "Hub") if upstream else matched.get("hubName", "Hub")
+                source_node = str(active.get("node", "")) if upstream else str(matched.get("hubNode", ""))
+                # Public pill describes the transmission origin, not the
+                # immediate transport hop. Preserve hop separately in metadata.
+                origin_hub_name = matched.get("hubName") or "Hub"
+                origin_hub_node = str(matched.get("hubNode") or "")
+                hub["txState"], hub["txLabel"] = "relay", f"RELAY · {identity}" if bridge_mode else f"RELAY · {origin_hub_name} ({origin_hub_node})"
+            if hub["txState"] == "relay":
+                hub["relayOrigin"] = {"hubId": matched.get("hubId"), "hubNode": matched.get("hubNode"),
+                                      "station": matched.get("node"), "callsign": matched.get("callsign")}
+                hub["relayUpstream"] = {"hubId": upstream.get("id") if upstream else None,
+                                        "hubNode": source_node, "hubName": source_name}
+            hub["currentTalker"] = hub["txLabel"]
+        else:
+            relay_node = str(active.get("node", ""))
+            relay_hub = next((item for item in hubs if str(item.get("node", "")) == relay_node), None)
+            relay_is_ambiguous = any(
+                row.get("hubId") == hub.get("id")
+                and str(row.get("node", "")) == str(active.get("node", ""))
+                and same_active_transmission(row, active)
+                for row in ambiguous_relays)
+            if relay_is_ambiguous or len(matches) > 1:
+                # Concurrent origins overlap this relay's timing window. We
+                # know activity exists, but cannot safely attribute its source.
+                hub["txState"] = "unknown"
+                hub["txLabel"] = "RELAY · Origin ambiguous"
+                hub["currentTalker"] = hub["txLabel"]
+            elif relay_hub and not active.get("originatedLocally"):
+                if pending_until > now * 1000:
+                    hub["txState"] = "pending"
+                    hub["txLabel"] = "ACTIVE · Origin not yet verified"
+                    hub["identityPendingUntilEpochMs"] = pending_until
+                else:
+                    hub["txState"] = "relay"
+                    # Without verified origin, show a neutral relay indicator
+                    # rather than misrepresenting the immediate hop as source.
+                    hub["txLabel"] = "RELAY · Origin pending"
+                hub["relayUpstream"] = {"hubId": relay_hub.get("id"), "hubNode": relay_node,
+                                        "hubName": relay_hub.get("name")}
+                hub["currentTalker"] = hub["txLabel"]
+            else:
+                hub["txState"] = "unknown"
+                hub["txLabel"] = "TX · Unidentified Station"
+                hub["currentTalker"] = hub["txLabel"]
+    # Use a single coherent event for the current card, hub pill and row.
+    # A hub may have an event ahead of its neighbors by 1-3 seconds.
+    if current:
+        pending_current = int(current.get("identityPendingUntilEpochMs") or 0) > now * 1000
+        origin_hub = next((hub for hub in hubs if hub.get("id") == current.get("hubId")), None)
+        if not pending_current and (not origin_hub or origin_hub.get("txState") != "origin"):
+            current = None
+    for hub in hubs:
+        if hub.get("txState") == "idle" or (hub.get("txState") == "unknown" and (hub.get("stale") or hub.get("talkerDataAvailable") is False)):
+            for connection in hub.get("connections", []):
+                connection["keyed"] = False
+        elif hub.get("txState") == "origin" and current:
+            for connection in hub.get("connections", []):
+                connection["keyed"] = str(connection.get("node")) == str(current.get("node"))
+        elif hub.get("txState") == "relay":
+            active = next((row for row in hub.get("talkers", []) if row.get("current")), None)
+            for connection in hub.get("connections", []):
+                connection["keyed"] = bool(active and str(connection.get("node")) == str(active.get("node")))
+    # Beacon's fresh native source role is authoritative for its transport.
+    # Network talker reconciliation may otherwise overwrite its keyed state.
+    for hub in hubs:
+        for connection in hub.get("connections", []):
+            if "beaconTxUntilEpoch" in connection:
+                connection["keyed"] = not hub.get("stale") and now <= connection["beaconTxUntilEpoch"] and connection["beaconTxUntilEpoch"] > 0
+    recent = sorted((row for row in completed if row.get("callsign")),
+        key=lambda row: int(row.get("eventEpoch") or 0), reverse=True)
+    deduplicated = []
+    for candidate in recent:
+        if current and same_active_transmission(candidate, current) and int(candidate.get("eventEpoch") or 0) <= int(current.get("startedEpoch") or 0):
+            continue
+        duplicate = next((existing for existing in deduplicated if same_transmission(candidate, existing)), None)
+        if duplicate is None:
+            deduplicated.append(candidate)
+        elif not duplicate.get("location") and candidate.get("location"):
+            duplicate.update(candidate)
+    return ([current] if current else []) + deduplicated[:5]
+
+
+
+# EchoLink relay servers can assign temporary node numbers belonging to other
+# directory users. Trust the driver's actual session event, not node lookup.
+ECHO_EVENT_LOG = Path("/var/log/asterisk/asr-echolink-identity.log")
+ECHO_STATE = Path("/var/lib/asrplus/echo-identity/sessions.json")
+ECHO_CALL_RE = re.compile(r"^[A-Z0-9*][A-Z0-9*\/-]{1,11}$")
+ECHO_EVENT_RE = re.compile(r"^\[([^\]]+)\]\s+DEBUG\[\d+\](?:\[[^\]]+\])?:?\s+chan_echolink\.c(?::\d+\s+do_new_call:)?\s*:\s*New Call - Callsign ([A-Z0-9*\/-]{2,12}), IP Address [^,]+, Node ([0-9]{1,6}), Name ", re.I)
+# Asterisk file logs omit the source function and sometimes the extra colon.
+ECHO_EVENT_SIMPLE = re.compile(r"^\[([^\]]+)\]\s+DEBUG\[\d+\](?:\[[^\]]+\])?:?\s+chan_echolink\.c:\s+New Call - Callsign ([A-Z0-9*\/-]{2,12}), IP Address [^,]+, Node ([0-9]{1,6}), Name ", re.I)
+ECHO_EVENT_DETAIL = re.compile(r"^\[([^\]]+)\]\s+DEBUG\[\d+\](?:\[[^\]]+\])?:?\s+chan_echolink\.c:\d+\s+do_new_call:\s+New Call - Callsign ([A-Z0-9*\/-]{2,12}), IP Address [^,]+, Node ([0-9]{1,6}), Name ", re.I)
+
+def echo_valid_call(call):
+    # chan_echolink emits the literal OUTBOUND as a connection direction,
+    # not a station callsign. Never persist or present such placeholders.
+    return bool(isinstance(call, str) and ECHO_CALL_RE.fullmatch(call)
+                and call.upper() not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"}
+                and any(c.isalpha() or c == "*" for c in call))
+
+def echo_parse_events(lines):
+    events = []
+    for line in lines:
+        match = ECHO_EVENT_SIMPLE.match(line) or ECHO_EVENT_DETAIL.match(line) or ECHO_EVENT_RE.match(line)
+        if not match:
+            continue
+        stamp, call, number = match.groups()
+        call = call.upper()
+        if not echo_valid_call(call) or not 0 < int(number) <= 999999:
+            continue
+        try:
+            when = datetime.fromisoformat(stamp).timestamp()
+        except ValueError:
+            continue
+        events.append({"node": f"3{int(number):06d}", "call": call, "time": when})
+    return events
+
+def echo_recent_events():
+    events = []
+    for path in (ECHO_EVENT_LOG.with_name(ECHO_EVENT_LOG.name+".1"), ECHO_EVENT_LOG):
+        try:
+            with path.open("rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 131072))
+                content = f.read(131072).decode("utf-8", "replace")
+            events.extend(echo_parse_events(content.splitlines()))
+        except OSError:
+            continue
+    return events
+
+def echo_reconcile(active, events, previous, now):
+    # active maps transport node to every observed channel unique ID.
+    # Duplicate transport IDs or conflicting evidence remain unverified.
+    sessions = {k: v for k,v in previous.items() if isinstance(v,dict)
+                and isinstance(v.get("last"),(int,float)) and now-86400 <= v["last"] <= now+3
+                and echo_valid_call(v.get("call"))}
+    current = {}
+    for node, uids in active.items():
+        if len(uids) != 1:
+            continue
+        uid = uids[0]
+        try:
+            created = int(uid.split(".", 1)[0]) if re.fullmatch(r"[0-9]+\.[0-9]+", uid) else 0
+        except (ValueError, TypeError, AttributeError):
+            continue
+        # Asterisk uniqueid is epoch.sequence, not fractional epoch.
+        if not 0 < created <= now+1:
+            continue
+        key = node+":"+uid
+        saved = sessions.get(key)
+        if saved is None:
+            matches = [e for e in events if e["node"] == node and abs(e["time"]-created) <= 3 and e["time"] <= now+1]
+            calls = {e["call"] for e in matches if echo_valid_call(e.get("call"))}
+            if len(calls) != 1:
+                continue
+            saved = {"node":node,"uid":uid,"start":created,"call":next(iter(calls)),"last":now}
+            sessions[key] = saved
+        saved["last"] = now
+        current[node] = saved
+    # Bounded persistent session evidence, never keyed by number alone.
+    return current, dict(sorted(sessions.items(),key=lambda kv:kv[1]["last"],reverse=True)[:2000])
+
+def echo_history_call(node, started, ended, current, sessions, observed):
+    if not started:
+        return ""
+    if current:
+        candidate = observed.get(node)
+        if not candidate or not echo_valid_call(candidate.get("call")) or candidate["start"] > started:
+            return ""
+        seen = candidate.setdefault("talkStarts", [])
+        if started not in seen:
+            seen.append(started)
+            candidate["talkStarts"] = seen[-100:]
+        return candidate["call"]
+    matches = [v for v in sessions.values() if echo_valid_call(v.get("call")) and v["node"] == node and v["start"] <= started
+               and ended >= started and (ended <= int(v["last"])
+               or (started in v.get("talkStarts", []) and ended <= int(v["last"])+3))]
+    return matches[0]["call"] if len(matches)==1 else ""
+
+
+def echo_save_state(sessions, path=None):
+    path = ECHO_STATE if path is None else path
+    try:
+        old = read_json_file(str(path))
+        if old == sessions:
+            return
+        fd, tmp = tempfile.mkstemp(prefix=".echo-",dir=path.parent)
+        try:
+            with os.fdopen(fd,"w") as handle:
+                json.dump(sessions,handle,separators=(",",":"))
+            os.chmod(tmp,0o600)
+            os.replace(tmp,path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    except OSError:
+        pass
+
+def select_fast_talkers(status, connection_status, frame, now_ms, expected_node):
+    """Prefer an optional fixed-node trusted talker feed, never its topology.
+
+    A fresh full snapshot known to be newer may take precedence. When a
+    previously accepted stream stops, do not resurrect an older talker from
+    the slow snapshot. Preserve the full snapshot's independent availability.
+    """
+    slow_epoch = epoch(status.get("talker_source_epoch"))
+    slow_fresh = (status.get("talker_authority") == "asr"
+                  and 0 < slow_epoch <= now_ms // 1000
+                  and now_ms // 1000 - slow_epoch <= 15)
+    slow = (connection_status if slow_fresh else {}, slow_fresh)
+    if not isinstance(frame, dict) or frame.get("schema") != 1 or frame.get("node") != expected_node:
+        return slow
+    observed, source = frame.get("observed_epoch_ms"), frame.get("talker_source_epoch")
+    if type(observed) is not int or type(source) is not int or not 0 < observed <= now_ms:
+        return slow
+    # A newer transport envelope alone cannot establish newer talker evidence.
+    # On explicit unavailability, require evidence newer than the observation.
+    if now_ms - observed > 3000:
+        boundary = source if frame.get("talker_authority") == "asr" and 0 < source <= observed // 1000 else observed // 1000
+        return slow if (slow_fresh and slow_epoch > boundary
+                        and epoch(status.get("generated_epoch")) * 1000 > observed) else ({}, False)
+    current, history = frame.get("current_talker"), frame.get("last_talkers")
+    if (not isinstance(current, dict) or not isinstance(history, list)
+            or len(history) > 50 or any(not isinstance(row, dict) for row in history)):
+        return {}, False
+    if frame.get("talker_authority") == "unavailable":
+        return {}, False
+    if frame.get("talker_authority") != "asr" or not 0 < source <= observed // 1000 or now_ms // 1000 - source > 15:
+        return {}, False
+    if slow_fresh and slow_epoch > source:
+        return slow
+    timing = frame.get("timing", {})
+    timing_fields = {"asterisk_event_epoch_ms", "watcher_detected_epoch_ms",
+        "state_published_epoch_ms", "agent_started_epoch_ms", "agent_transmit_epoch_ms",
+        "kentucky_received_epoch_ms", "talker_sequence", "receiver_received_epoch_ms"}
+    if (not isinstance(timing, dict) or set(timing) - timing_fields
+            or any(type(value) is not int or value < 0 for value in timing.values())
+            or any(key.endswith("_epoch_ms") and value > now_ms + 3000
+                   for key, value in timing.items())):
+        return {}, False
+    return {"current_talker": current, "last_talkers": history,
+            "_transport_timing": timing,
+            "_talker_observed_epoch_ms": observed}, True
+
+
+def build_hub(hub: dict, state: dict, astdb: dict[str, str],
+              astdb_details: dict[str, dict[str, str]], now: int,
+              display_policy: dict | None = None, *, clock=None, persist_echo=True, probe_cache=None, echo_state=None) -> dict:
+    display_policy = display_policy or {}
+    # A fixed clock remains available for deterministic offline fixtures.
+    # Production evaluates each source after the actual snapshot read.
+    read_clock = (lambda: now) if clock is None else (lambda: int(clock()))
+    key = text(hub.get("stateKey"), 32)
+    status = read_json_file(text(hub.get("statusFile"), 512)) if hub.get("statusFile") else read_json_url(text(hub.get("statusUrl"), 1024))
+    now = read_clock()
+    connection_status = status.get("connection_status") if isinstance(status.get("connection_status"), dict) else {}
+    # ASR is the sole talker authority. Remote snapshots must explicitly
+    # identify the ASR collector as their source.
+    local_node_id = str(hub.get("node", ""))
+    echo_native, echo_duplicates, echo_timing = {}, set(), {}
+    if is_local(hub):
+        cache = read_json_file(f"/run/allscan-reimagined/astapi-{local_node_id}.json")
+        now = read_clock()
+        link_source_epoch = epoch(cache.get("updated"))
+        link_ttl = 10
+        live_fresh = 0 <= now - link_source_epoch <= link_ttl
+        authoritative = cache.get("current", {}).get(local_node_id, {}) if live_fresh else {}
+        row_authority, row_fresh = authoritative, live_fresh
+        if probe_cache is not None:
+            probe_cache.observe_topology(authoritative.get("remote_nodes") if live_fresh else None)
+        # Stale native markers suppress legacy guesses, never establish identity.
+        echo_native, echo_duplicates = native_connection_rows(cache.get("current", {}).get(local_node_id, {}).get("remote_nodes"))
+        echo_timing = cache.get("nodeTime", {}).get(local_node_id, {}).get("remote_nodes", {})
+        echo_native_fresh = live_fresh
+        if hub.get("fastTalkerStatusFile"):
+            frame = read_json_file(text(hub["fastTalkerStatusFile"], 512))
+            now_ms = int(clock() * 1000) if clock is not None else now * 1000
+            cache_epoch = epoch(cache.get("updated"))
+            authoritative, live_fresh = select_fast_talkers(
+                {"talker_authority": "asr" if live_fresh else "unavailable",
+                 "talker_source_epoch": cache_epoch, "generated_epoch": cache_epoch},
+                authoritative, frame, now_ms, local_node_id)
+    else:
+        link_source_epoch = epoch(status.get("talker_source_epoch"))
+        link_ttl = 15
+        live_fresh = status.get("talker_authority") == "asr" and 0 <= now - link_source_epoch <= link_ttl
+        authoritative = connection_status if live_fresh else {}
+        row_authority, row_fresh = authoritative, live_fresh
+        if live_fresh:
+            echo_native, echo_duplicates = native_connection_rows(connection_status.get("nodes"))
+        # Explicit opt-in; existing hubs and installations keep their source.
+        if local_node_id in NETWORK_NODES and hub.get("fastTalkerStatusFile"):
+            frame = read_json_file(text(hub["fastTalkerStatusFile"], 512))
+            now_ms = int(clock() * 1000) if clock is not None else now * 1000
+            authoritative, live_fresh = select_fast_talkers(
+                status, connection_status, frame, now_ms, local_node_id)
+    live_path = "asr"
+    live = {}
+    # Master native ASTAPI publishes a list; regional ASR feeds use nodes.
+    # Accept legacy keyed dictionaries too, but reject duplicate identities.
+    native_rows = row_authority.get("remote_nodes")
+    if native_rows is None and not is_local(hub):
+        native_rows = row_authority.get("nodes")
+    live_nodes, duplicate_nodes = {}, set()
+    if isinstance(native_rows, dict):
+        native_rows = [dict(value, node=value.get("node", key))
+                       for key, value in native_rows.items() if isinstance(value, dict)]
+    if isinstance(native_rows, list):
+        for item in native_rows:
+            if not isinstance(item, dict) or not item.get("node"):
+                continue
+            ident = str(item["node"])
+            if ident in live_nodes:
+                duplicate_nodes.add(ident)
+            live_nodes[ident] = item
+        for ident in duplicate_nodes:
+            live_nodes.pop(ident, None)
+    fast_selected = live_fresh and "_talker_observed_epoch_ms" in authoritative
+    # The accepted fast sample may override the slow keyed bit (including
+    # explicit idle), but only for a fresh, exact existing native link.
+    # A failed/stopped stream must not resurrect the slow TX.
+    fast_current = authoritative.get("current_talker", {}) if fast_selected else {}
+    fast_until = min(link_source_epoch + link_ttl,
+                     frame["talker_source_epoch"] + 15,
+                     (authoritative["_talker_observed_epoch_ms"] + 3000) // 1000) if fast_selected else 0
+    state_links = state.get(f"{key}_links") if isinstance(state.get(f"{key}_links"), list) else []
+    source_rows = connection_status.get("nodes") if isinstance(connection_status.get("nodes"), list) else []
+    pending_rows = connection_status.get("pending_nodes") if isinstance(connection_status.get("pending_nodes"), list) else []
+    run_probe = subprocess.run if probe_cache is None else probe_cache.run
+    live_cli_valid = False
+    if is_local(hub):
+        # ASR public-status can lag behind local Asterisk link transitions.
+        # Read the authoritative live link table for control confirmation.
+        try:
+            probe = run_probe(
+                ["/usr/sbin/asterisk", "-rx", f"rpt lstats {hub['node']}"],
+                capture_output=True, text=True, timeout=1.5, check=False)
+            if probe.returncode == 0 and "CONNECT STATE" in probe.stdout:
+                live_rows = []
+                live_pending = []
+                for line in probe.stdout.splitlines()[2:]:
+                    fields = line.split()
+                    # Local pseudo-nodes such as BCSTFY have no PEER address,
+                    # leaving five columns instead of the usual six.
+                    if len(fields) in (5, 6) and fields[-4].isdecimal():
+                        node = fields[0]
+                        if node == str(hub["node"]):
+                            continue
+                        prior = next((row for row in source_rows + pending_rows if str(row.get("node")) == node), {})
+                        projected = {"node": node, "label": prior.get("label") or astdb.get(node, f"AllStar node {node}"),
+                                     "direction": fields[-3], "mode": prior.get("mode", "T"),
+                                     "elapsed": fields[-2], "last_keyed": prior.get("last_keyed", ""),
+                                     "state": fields[-1]}
+                        (live_rows if fields[-1] == "ESTABLISHED" else live_pending).append(projected)
+                source_rows = live_rows
+                pending_rows = live_pending
+                live_cli_valid = True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    regional_verified = not is_local(hub) and isinstance(connection_status.get("pending_nodes"), list)
+    if not source_rows and not live_cli_valid and not regional_verified:
+        source_rows = [{"node": value, "label": astdb.get(str(value), f"AllStar node {value}"), "mode": "T"} for value in state_links]
+    # Identify live IAX sessions directly, rather than relying on the
+    # eventually consistent public-status label (which briefly goes generic).
+    active_iax = set()
+    active_echo_sessions = {}
+    if is_local(hub):
+        try:
+            probe = run_probe(["/usr/sbin/asterisk", "-rx", "core show channels concise"],
+                                   capture_output=True, text=True, timeout=1.5, check=False)
+            if probe.returncode == 0:
+                for line in probe.stdout.splitlines():
+                    fields = line.split("!")
+                    if len(fields) > 13 and fields[0].lower().startswith("echolink/") and fields[4] == "Up" and re.fullmatch(r"3[0-9]{6}", fields[7]):
+                        active_echo_sessions.setdefault(fields[7], []).append(fields[-1])
+                    if len(fields) > 6 and fields[0].startswith("IAX2/") and IAX_CLIENT_CONTEXT and fields[1] == IAX_CLIENT_CONTEXT and fields[4] == "Up" and fields[5] == "Rpt":
+                        match = re.fullmatch(re.escape(local_node_id) + r",X,([A-Za-z0-9_-]{2,32})", fields[6])
+                        if match:
+                            active_iax.add(match.group(1).upper())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    local_node = text(hub.get("node"), 16)
+    # Beacon may legitimately reuse the former Zello node 1006, or be
+    # installed on another private node. Never infer ownership from a number.
+    beacon_node = ""
+    beacon_label = ""
+    if is_local(hub):
+        config = read_json_file("/etc/allscan-reimagined/config.json")
+        configured = config.get("bridges", [])
+        if isinstance(configured, list):
+            matches = [b for b in configured if isinstance(b, dict) and b.get("id") == "beacon"
+                       and b.get("mode") == "beacon" and b.get("cardType", "standard") == "standard"]
+            if len(matches) == 1:
+                candidate = str(matches[0].get("node", ""))
+                if (re.fullmatch(r"[0-9]{4}", candidate) and 1001 <= int(candidate) <= 1998
+                        and sum(str(b.get("node", "")) == candidate for b in configured if isinstance(b, dict)) == 1
+                        and candidate not in BRIDGE_CONNECTION_NODES.values()):
+                    beacon_node = candidate
+                    beacon_label = text(matches[0].get("friendlyName") or matches[0].get("title"), 140)
+    raw_capacity = status.get("admission_capacity", status.get("maintenance_capacity"))
+    if is_local(hub):
+        if SITE_HOOKS is not None and hasattr(SITE_HOOKS, "admission_summary"):
+            raw_capacity = SITE_HOOKS.admission_summary(local_node, now=now)
+    capacity = admission_capacity(raw_capacity, local_node, now)
+    connections = []
+    for row in source_rows[:150]:
+        if not isinstance(row, dict):
+            continue
+        node = text(row.get("node"), 16)
+        if not node or node in {"1", local_node} or (node == "1006" and beacon_node != node):
+            continue
+        live_node = live_nodes.get(node) if isinstance(live_nodes.get(node), dict) else {}
+        # IAX display suffix is not part of the Asterisk talker identity.
+        # Match TX against the underlying callsign before formatting the row.
+        # Do not reuse old keyed flags from the slower connection snapshot.
+        # Only a fresh event watcher may mark a connection as transmitting.
+        # This is receive activity on the exact local link, not the global
+        # originating station nor the connection initiator (IN/OUT).
+        flag = live_node.get("keyed")
+        established = bool(live_node) and str(live_node.get("link", "established")).lower() == "established"
+        keyed = (row_fresh and live_fresh and established and
+                 (str(fast_current.get("node", "")) == node
+                  and fast_current.get("originated_locally") is not True
+                  if fast_selected else flag is True or isinstance(flag, str) and flag.lower() == "yes"))
+        iax_client = iax_connection(node, row.get("label"), active_iax)
+        if is_local(hub):
+            echo_label = master_echo_connection_label(node, row, echo_native, echo_timing, active_echo_sessions, echo_duplicates, echo_native_fresh, live_cli_valid)
+        else:
+            echo_label = echo_connection_label(node, echo_native.get(node, (None, {}))[1])
+            if node in echo_duplicates:
+                echo_label = f"Unknown EchoLink [EchoLink {int(node[1:])}]"
+        if not echo_label and row.get("identity_authority") == "asr_echolink_session_v1":
+            echo_label = echo_connection_label(node, dict(row, callsign="", identity_provenance="echolink_transport"))
+        connections.append({
+            "node": node,
+            "label": echo_label or ((beacon_label or BRIDGE_LABELS["beacon"]) if beacon_node and node == beacon_node else "IaxRpt / Web Transceiver client" if iax_client else text(
+                (astdb.get(node) if node in astdb and
+                 (node in {"1001", "1002", "1003", "1004", "1005", "BCSTFY"}
+                  or text(row.get("label"), 140).strip().lower().startswith(("allstar node ", "node "))
+                  or not text(row.get("label"), 140).strip()
+                  or node in NETWORK_NODES)
+                 else row.get("label")) or row.get("info") or astdb.get(node) or f"AllStar node {node}", 140)),
+            "direction": text(row.get("direction"), 12),
+            "mode": ("RX" if display_policy.get("modeOverrides", {}).get(node) == "R" else
+                     ("IAX" if iax_client else text(row.get("mode"), 12))),
+            "keyed": keyed,
+            "gridLinkTxUntilEpoch": (fast_until if fast_selected else link_source_epoch + link_ttl) if keyed else 0,
+            "connected": normalize_connection_duration(row.get("elapsed")),
+            "received": text(row.get("last_keyed"), 24),
+        })
+    pending_connections = [pending_connection(row, astdb) for row in pending_rows[:150]
+                           if isinstance(row, dict) and text(row.get("node"), 16)
+                           not in {"", "1", local_node}]
+    echo_observed, echo_sessions = {}, {}
+    if is_local(hub):
+        echo_observed, echo_sessions = echo_reconcile(active_echo_sessions, echo_recent_events(),
+            echo_state.read() if echo_state is not None else read_json_file(str(ECHO_STATE)), read_clock())
+        for connection in connections:
+            node = connection["node"]
+            if re.fullmatch(r"3[0-9]{6}", node):
+                if node in echo_duplicates or (node in echo_native and echo_native[node][1].get("identity_authority") == "asr_echolink_session_v1"):
+                    continue
+                entry = echo_observed.get(node)
+                call = entry["call"] if entry else "Unknown EchoLink"
+                connection["label"] = f"{call} [EchoLink {int(node[1:])}]"
+    connection_labels = {connection["node"]: connection["label"] for connection in connections}
+    talkers = []
+    current_talker = authoritative.get("current_talker")
+    history = authoritative.get("last_talkers") or []
+    def retired_talker(row):
+        source = str(row.get("source", "")).lower()
+        nodes = {str(row.get("node")), str(row.get("network_node"))}
+        if source == "zello":
+            return True
+        if source == "beacon":
+            return is_local(hub) and (not beacon_node or beacon_node not in nodes)
+        return "1006" in nodes and beacon_node != "1006"
+    def render_asr(row, current):
+        raw_duration = row.get("duration")
+        if type(raw_duration) not in (int, float):
+            raw_duration = row.get("duration_seconds")
+        seconds = int(raw_duration) if type(raw_duration) in (int, float) and 0 <= raw_duration <= 86400 else 0
+        display, call, description, source = authoritative_talker_identity(row)
+        node = text(row.get("node"), 16)
+        authority = text(row.get("identity_authority"), 64)
+        provenance = text(row.get("identity_provenance"), 64)
+        origin_node = text(row.get("origin_node"), 16)
+        origin_bridge = text(row.get("origin_bridge"), 16)
+        external_m17 = (source == "M17" and authority == "asr_m17_external_v1" and EXTERNAL_M17 is not None
+                        and (node, origin_node, origin_bridge) == (EXTERNAL_M17["relay"], EXTERNAL_M17["origin"], EXTERNAL_M17["bridge"]))
+        if ((authority == "asr_echolink_session_v1" and source.lower() != "echolink")
+                or (authority == "asr_m17_ingress_v1" and source != "M17")
+                or (authority == "asr_m17_external_v1" and not external_m17)):
+            authority = ""
+        if source.lower() == "echolink":
+            if authority == "asr_echolink_session_v1":
+                native_call = row.get("callsign", "")
+                # Retain the deployed session evidence requirements; final
+                # provenance is valid only for completed history, never TX.
+                valid = (re.fullmatch(r"3[0-9]{6}", node) and int(node[1:]) > 0
+                         and str(row.get("network_node")) == str(int(node[1:]))
+                         and provenance in ({"asr_echolink_session"} if current else
+                                            {"asr_echolink_session", "asr_echolink_session_final"})
+                         and echo_valid_call(native_call) and row.get("info") == native_call)
+                call = native_call if valid else "Unknown EchoLink"
+            elif is_local(hub) and not row.get("identity_authority"):
+                started = epoch(row.get("started_epoch") or row.get("keyed_started_epoch"))
+                ended = epoch(row.get("event_epoch"))
+                call = echo_history_call(node, started, ended, current, echo_sessions, echo_observed) or "Unknown EchoLink"
+                if not current:
+                    for correction in display_policy.get("echolinkHistoryCorrections", []):
+                        if (isinstance(correction, dict) and correction.get("node") == node
+                                and correction.get("startedEpoch") == started and correction.get("eventEpoch") == ended
+                                and echo_valid_call(correction.get("callsign"))):
+                            call = correction["callsign"]
+                            break
+            elif call.split(" ", 1)[0].upper() in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"}:
+                call = "Unknown EchoLink"
+        elif source == "M17" and (authority == "asr_m17_ingress_v1" or external_m17):
+            native_call = text(row.get("callsign"), 32).upper()
+            call = native_call if re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}", native_call) else "Unknown M17"
+            description = description or "M17 Bridge"
+            if external_m17:
+                display = f"{origin_node}/{origin_bridge}"
+        return {"node": node,
+                "identityAuthority": authority,
+                "identityProvenance": provenance,
+                "originNode": origin_node if external_m17 else "",
+                "originBridge": origin_bridge if external_m17 else "",
+                "displayNode": display,
+                "callsign": call,
+                "description": description,
+                "location": text(row.get("location"), 80),
+                "source": source,
+                "duration": f"{seconds // 60:02d}:{seconds % 60:02d}",
+                "eventEpoch": epoch(row.get("event_epoch")),
+                "startedEpoch": epoch(row.get("started_epoch") or row.get("keyed_started_epoch")),
+                "current": current, "originatedLocally": row.get("originated_locally") is True}
+    if isinstance(current_talker, dict) and current_talker.get("node") and not retired_talker(current_talker):
+        talkers.append(render_asr(current_talker, True))
+        for connection in connections:
+            if connection["node"] == str(current_talker["node"]):
+                connection["keyed"] = True
+                connection["receivedStartedEpoch"] = talkers[0]["startedEpoch"]
+                observed = live_nodes.get(connection["node"], {})
+                if (not fast_selected and row_fresh and live_fresh and observed and connection["node"] not in duplicate_nodes
+                        and observed.get("keyed") is None
+                        and str(observed.get("link", "established")).lower() == "established"
+                        and current_talker.get("originated_locally") is not True):
+                    connection["gridLinkTxUntilEpoch"] = link_source_epoch + link_ttl
+    for row in history[:50]:
+        if isinstance(row, dict) and row.get("node") and not retired_talker(row):
+            talkers.append(render_asr(row, False))
+    if is_local(hub):
+        if echo_state is not None:
+            echo_state.update(echo_sessions)
+        elif persist_echo:
+            echo_save_state(echo_sessions)
+    bridges = []
+    connected_nodes = {connection["node"] for connection in connections}
+    source_bridges = status.get("bridges") if is_local(hub) and isinstance(status.get("bridges"), dict) else {}
+    source_bridges = {key: value for key, value in source_bridges.items() if str(key).lower() != "beacon"}
+    if beacon_node:
+        source_bridges["beacon"] = {}
+    ordered_bridges = sorted(
+        source_bridges.items(),
+        key=lambda item: BRIDGE_ORDER.index(str(item[0]).lower()) if str(item[0]).lower() in BRIDGE_ORDER else len(BRIDGE_ORDER),
+    )
+    # Standard ASR reads the protocol-aware managed roster, while the
+    # public-status snapshot may omit it. Use the same current-session feed
+    # on the local master only; never promote recent talkers to clients.
+    managed_clients = {}
+    if is_local(hub):
+        managed_path = "/var/www/html/asr/asr-connected-clients.json"
+        try:
+            import os
+            managed_mtime = int(os.path.getmtime(managed_path))
+            if 0 <= read_clock() - managed_mtime <= 90:
+                managed = read_json_file(managed_path)
+                now = read_clock()
+                if not 0 <= now - managed_mtime <= 90:
+                    managed = {}
+                meta = managed.get("_asr_meta", {})
+                for mode in BRIDGE_ORDER:
+                    roster_key = "ysf_net" if mode == "ysf" else mode
+                    rows = managed.get(roster_key)
+                    mode_meta = meta.get(roster_key, {}) if isinstance(meta, dict) else {}
+                    if (isinstance(rows, list) and isinstance(mode_meta, dict)
+                            and mode_meta.get("kind") == "current"):
+                        managed_clients[mode] = [row for row in rows
+                            if isinstance(row, dict) and row.get("connected") is not False
+                            and text(row.get("callsign") or row.get("name"), 32)]
+        except (OSError, ValueError, TypeError):
+            pass
+    # Use the same protocol-aware source/relay classification as standard ASR.
+    bridge_runtime = read_json_file("/run/allscan-reimagined-standard-bridge-status/bridge-live.json") if is_local(hub) else {}
+    now = read_clock()
+    bridge_runtime_fresh = 0 <= now - epoch(bridge_runtime.get("updated_epoch")) <= 10
+    runtime_bridges = bridge_runtime.get("bridges", {}) if bridge_runtime_fresh else {}
+    # Public bridge IDs are not always runtime IDs (YSF is ysf_net).
+    runtime_bridge_aliases = {"ysf": "ysf_net"}
+
+    for bridge_id, bridge in ordered_bridges[:32]:
+        if not isinstance(bridge, dict):
+            continue
+        bridge_id = text(bridge_id, 32).lower()
+        if bridge_id not in BRIDGE_ORDER:
+            continue
+        bridge_status = text(bridge.get("status") or "unknown", 12).lower()
+        if bridge_status not in {"online", "offline", "unknown"}:
+            bridge_status = "unknown"
+        if not 0 <= now - epoch(status.get("generated_epoch")) <= 15:
+            bridge_status = "unknown"
+        clients = []
+        if bridge_id in managed_clients:
+            clients = [bridge_client_entry(row, now) for row in managed_clients[bridge_id]]
+        recent_users = []
+        for recent in bridge.get("recent_users", []) if isinstance(bridge.get("recent_users"), list) else []:
+            if isinstance(recent, dict):
+                recent_users.append({"callsign": text(recent.get("callsign") or recent.get("name"), 32)})
+        last_user = text(bridge.get("last_user"), 32)
+        if last_user and last_user != "-" and not any(row["callsign"] == last_user for row in recent_users):
+            recent_users.insert(0, {"callsign": last_user})
+        destination = text(bridge.get("channel") or bridge.get("destination"), 80)
+        if not destination or destination == "-":
+            destination = BRIDGE_DESTINATIONS[bridge_id]
+        runtime_key = runtime_bridge_aliases.get(bridge_id, bridge_id)
+        runtime = runtime_bridges.get(runtime_key, {}) if isinstance(runtime_bridges, dict) else {}
+        activity_events = []
+        if bridge_id == "beacon":
+            bridge_status = "unknown"
+            clients = []
+            managed_clients.pop("beacon", None)
+            if not isinstance(runtime, dict) or str(runtime.get("node", "")) != beacon_node or runtime.get("beacon_control_ready") is not True:
+                runtime = {}
+            elif runtime.get("roster_authoritative") is True and runtime.get("linked") is True:
+                seen = set()
+                for participant in runtime.get("beacon_participants", []) if isinstance(runtime.get("beacon_participants"), list) else []:
+                    if not isinstance(participant, dict):
+                        continue
+                    call = text(participant.get("callsign"), 32)
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/.-]{1,31}", call) or call.upper() in seen:
+                        continue
+                    seen.add(call.upper())
+                    clients.append(bridge_client_entry({"callsign": call,
+                        "connected_since_epoch": participant.get("joined_epoch"),
+                        "connection_time_source": "native"}, now))
+                managed_clients["beacon"] = clients
+            destination = text(runtime.get("room_name"), 80)
+        if isinstance(runtime, dict) and runtime:
+            if isinstance(runtime.get("online"), bool):
+                bridge_status = "online" if runtime["online"] else "offline"
+            last_user = text(runtime.get("last_user"), 32)
+            recent_users = [{"callsign": last_user}] if last_user and last_user != "-" else []
+            role = str(runtime.get("role") or "idle")
+            active = runtime.get("active") is True
+            current_user = str(runtime.get("current_user") or "") if role == "source" else ""
+            if bridge_id == "m17":
+                current_user = re.sub(r"-[0-9]{1,2}$", "", current_user)
+            bridge_state = "TX" if active and role == "source" else "RELAY" if active and role == "relay" else "Idle"
+            activity_events = bridge_recent_activity(runtime, now, bridge_id)
+        else:
+            role = "idle"
+            active = False
+            current_user = ""
+            bridge_state = "Idle"
+        bridges.append({
+            "id": bridge_id,
+            "label": BRIDGE_LABELS[bridge_id],
+            "status": bridge_status,
+            "destination": destination,
+            "clientCount": len(clients) if bridge_id in managed_clients else None if bridge_id == "beacon" else 0,
+            **({"rosterAuthoritative": bridge_id in managed_clients,
+                "controlReady": runtime.get("beacon_control_ready") is True,
+                "digitalLinked": runtime.get("linked") is True,
+                "held": runtime.get("beacon_held") is True} if bridge_id == "beacon" else {}),
+            "currentUser": text(current_user, 80),
+            "activeStartEpoch": epoch(runtime.get("active_start_epoch")) if isinstance(runtime,dict) and runtime else 0,
+            "gridTxUntilEpoch": (epoch(bridge_runtime.get("updated_epoch")) + 10
+                if bridge_id != "beacon" and bridge_runtime_fresh and bridge_status == "online"
+                and isinstance(runtime, dict) and str(runtime.get("node")) == BRIDGE_CONNECTION_NODES[bridge_id]
+                and runtime.get("online") is True and runtime.get("linked") is not False
+                and active and role == "source" else 0),
+            "bridgeState": bridge_state,
+            "node": beacon_node if bridge_id == "beacon" else BRIDGE_CONNECTION_NODES[bridge_id],
+            "active": active and role == "source",
+            "relay": active and role == "relay",
+            # Preserve the entire authoritative Beacon roster for publication.
+            "clients": clients if bridge_id == "beacon" else clients[:50],
+            "recentUsers": recent_users[:30],
+            "activityEvents": activity_events,
+        })
+    generated = epoch(status.get("generated_epoch")) or (0 if hub.get("requireGeneratedEpoch") is True else epoch(state.get("utc")))
+    # Never turn a future source timestamp into an apparently fresh snapshot.
+    age = read_clock() - generated if generated else -1
+    talker_age = 0 if live_fresh else 86401
+    # Hub telemetry availability is independent of geo-admission readiness.
+    # Admission requires a live inter-hub link, but an isolated hub can be online.
+    stale_after = max(10, min(600, int(hub.get("staleAfterSeconds") or 180)))
+    available = generated > 0 and 0 <= age <= stale_after
+    talker_stale_after = max(5, min(30, int(hub.get("talkerStaleAfterSeconds") or 15)))
+    if talker_age < 0 or talker_age > talker_stale_after:
+        talkers = [talker for talker in talkers if not talker.get("current")]
+    # Row-level authority is independent from network talker reconciliation.
+    row_counts = {}
+    for connection in connections:
+        ident = connection["node"]
+        row_counts[ident] = row_counts.get(ident, 0) + 1
+    for connection in connections:
+        if (not available or row_counts[connection["node"]] != 1
+                or connection["gridLinkTxUntilEpoch"] < read_clock()):
+            connection["gridLinkTxUntilEpoch"] = 0
+    # Do not infer Beacon direction from the watcher keyed bit or last talker.
+    # Use the exact configured native bridge and the same source role as its card.
+    if beacon_node:
+        beacon = next((b for b in bridges if b["id"] == "beacon"), {})
+        source = runtime_bridges.get("beacon", {}) if isinstance(runtime_bridges, dict) else {}
+        linked = (available and isinstance(source, dict) and beacon.get("status") == "online"
+                  and beacon.get("controlReady") is True and beacon.get("digitalLinked") is True
+                  and not beacon.get("held") and beacon_node in connected_nodes)
+        deadline = epoch(bridge_runtime.get("updated_epoch")) + 10
+        incoming = bool(linked and beacon.get("active") and read_clock() <= deadline)
+        for connection in connections:
+            if connection["node"] == beacon_node:
+                connection["beaconTxUntilEpoch"] = deadline if incoming else 0
+                connection["keyed"] = incoming
+    count = len(connections)
+    if live_path:
+        current = next((row for row in talkers if row.get("current")), {})
+    else:
+        current = connection_status.get("current_talker") if isinstance(connection_status.get("current_talker"), dict) else {}
+    if talker_age < 0 or talker_age > talker_stale_after:
+        current = {}
+    fast_timing = authoritative.get("_transport_timing", {}) if isinstance(authoritative, dict) else {}
+    def timing_value(stream_key, status_key):
+        value = fast_timing[stream_key] if stream_key in fast_timing else status.get(status_key)
+        return max(0, int(value or 0))
+    return {
+        "id": text(hub.get("id"), 32), "name": text(hub.get("name"), 80),
+        "location": text(hub.get("location"), 80), "node": local_node, "local": is_local(hub),
+        "available": available, "stale": not available or age < 0 or age > stale_after,
+        "ageSeconds": age, "capacity": max(1, min(500, int(hub.get("capacity") or 75))),
+        "connectionCount": count,
+        "pendingConnections": pending_connections if available else [],
+        "connectionStateAuthority": "verified" if available and (live_cli_valid or regional_verified) else "unknown",
+        "directLinks": len(source_rows) if live_cli_valid or regional_verified else max(0, int(connection_status.get("direct_link_count") or len(state_links))),
+        "adjacentLinks": max(0, int(connection_status.get("adjacent_link_count") or 0)),
+        "currentTalker": text(current.get("person") or current.get("callsign") or current.get("info") or current.get("description"), 80),
+        "txState": ("tx" if current.get("originatedLocally") else "relay") if current else ("idle" if live_fresh else "unknown"),
+        "txLabel": (("TX · " if current.get("originatedLocally") else "RELAY · ") + text(current.get("callsign") or current.get("description") or current.get("node"), 80)) if current else ("Idle" if live_fresh else "Unavailable"),
+        "talkerDataAvailable": live_fresh,
+        "statusGeneratedEpoch": generated,
+        "talkerSequence": timing_value("talker_sequence", "talker_sequence"),
+        "watcherInstance": text(status.get("watcher_instance"), 64),
+        "asteriskEventEpochMs": timing_value("asterisk_event_epoch_ms", "asterisk_event_epoch_ms"),
+        "watcherDetectedEpochMs": timing_value("watcher_detected_epoch_ms", "watcher_detected_epoch_ms"),
+        "statePublishedEpochMs": timing_value("state_published_epoch_ms", "state_published_epoch_ms"),
+        "agentStartedEpochMs": timing_value("agent_started_epoch_ms", "agent_started_epoch_ms"),
+        "agentTransmitEpochMs": timing_value("agent_transmit_epoch_ms", "agent_transmit_epoch_ms"),
+        "controllerReceivedEpochMs": timing_value("kentucky_received_epoch_ms", "kentucky_received_epoch_ms"),
+        "talkerObservedEpochMs": max(0, int(authoritative.get("_talker_observed_epoch_ms") or 0)),
+        "streamReceivedEpochMs": max(0, int(fast_timing.get("receiver_received_epoch_ms") or 0)),
+        "connections": connections, "talkers": talkers, "bridges": bridges,
+        "admissionCapacity": capacity,
+        "controlsAvailable": hub.get("controlsAvailable", True),
+        "moderationAvailable": hub.get("controlsAvailable", True) is True and hub.get("moderationAvailable", True) is True,
+    }
+
+
+def write_atomic(path: Path, payload: dict, group: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.chmod(temporary, 0o640)
+        os.chown(temporary, 0, grp.getgrnam(group).gr_gid)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def reconcile_local_m17(hubs, now):
+    """Use the same fresh source evidence that drives the controller's M17 card."""
+    h=next((h for h in hubs if h.get("local") is True and not h.get("stale")),None)
+    if not h:return False
+    b=next((b for b in h.get("bridges",[]) if b.get("id")=="m17" and b.get("node")=="1004" and b.get("status")=="online" and b.get("active") is True),None)
+    if not b or not any(str(c.get("node"))=="1004" for c in h.get("connections",[])):return False
+    who=re.sub(r"-(?:[0-9]{1,2}|[A-Z])$","",str(b.get("currentUser") or "").strip().upper())
+    start=epoch(b.get("activeStartEpoch"))
+    if not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}",who) or not 0<start<=now:return False
+    existing=next((t for t in h.get("talkers",[]) if t.get("current")),None)
+    peers={str(x.get("node")) for x in hubs if x is not h}
+    if existing:
+        node=str(existing.get("node"))
+        # An independently identified local station or a corroborated external
+        # M17 origin must not be overwritten by another simultaneous source.
+        if node!="1004" and not (node in peers and not existing.get("originatedLocally") and abs(epoch(existing.get("startedEpoch"))-start)<=3):return False
+    sec=now-start
+    t=dict(node="1004",displayNode="1004",callsign=who,source="M17",description="M17 Bridge",location="",
+           duration=f"{sec//60:02d}:{sec%60:02d}",startedEpoch=start,eventEpoch=now,current=True,originatedLocally=False)
+    h["talkers"]=[t]+[r for r in h.get("talkers",[]) if not r.get("current")]
+    return True
+
+def reconcile_external_m17(hubs, now, evidence=None):
+    """Translate a verified relay-node ingress into its upstream M17 identity.
+
+    Only used when the dashboard settings name an external M17 relay
+    (relay node, origin node, origin bridge and evidence file)."""
+    site = EXTERNAL_M17
+    if site is None:return 0
+    relay,origin,bridge=site["relay"],site["origin"],site["bridge"]
+    if evidence is None:
+        try:
+            fd=os.open(site["evidence"],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,"rb") as handle:
+                raw=handle.read(32769)
+            if len(raw)>32768:return 0
+            evidence=json.loads(raw)
+        except (OSError,ValueError):return 0
+    if not isinstance(evidence,dict) or evidence.get("schema")!=1:return 0
+    if (evidence.get("origin"),evidence.get("bridge"),evidence.get("relay"))!=(origin,bridge,relay):return 0
+    stamp=evidence.get("generated")
+    if type(stamp) is not int or not -2<=now-stamp<=8:return 0
+    events=evidence.get("events")
+    if not isinstance(events,list) or len(events)>51:return 0
+    hub=next((h for h in hubs if h.get("local") is True and not h.get("stale")),None)
+    if not hub or not any(str(c.get("node"))==relay for c in hub.get("connections",[])):return 0
+    def match(row,e):
+        if not isinstance(e,dict) or type(e.get("current")) is not bool:return False
+        if bool(row.get("current"))!=e["current"]:return False
+        call=e.get("callsign")
+        if not isinstance(call,str) or not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}",call):return False
+        s,e0,rs,re0=(e.get(k) for k in ("start","end","relayStart","relayEnd"))
+        if any(type(v) is not int for v in (s,e0,rs,re0)):return False
+        if not 0<s<=now+2 or now-s>43200 or abs(s-rs)>2:return False
+        bs=epoch(row.get("startedEpoch"));be=epoch(row.get("eventEpoch"))
+        if not bs or abs(bs-rs)>2:return False
+        if e["current"]:return e0==re0==0
+        return bool(s<e0<=now+2 and rs<re0<=now+2 and abs(e0-re0)<=2 and be and abs(be-re0)<=2 and min(be,re0)>max(bs,rs))
+    count=0
+    for row in hub.get("talkers",[]):
+        if str(row.get("node"))!=relay or row.get("source")!="AllStar" or row.get("originatedLocally"):continue
+        candidates=[e for e in events if match(row,e)]
+        if len(candidates)!=1:continue
+        e=candidates[0]
+        # Preserve transport node for aggregate relay tracing and row highlighting.
+        # Display the verified external bridge instead of claiming a local bridge.
+        row.update(callsign=e["callsign"],source="M17",displayNode=f"{origin}/{bridge}",description="M17 Bridge · Virtual Node",location="",
+                   identityProvenance="authenticated_external_m17",originNode=origin,originBridge=bridge)
+        count+=1
+    return count
+
+def build_snapshot(config: dict, label_cache=None, *, persist_echo=True, probe_cache=None, echo_state=None) -> dict:
+    # Keep one-shot behavior and all existing radio authority checks.
+    started = time.monotonic_ns()
+    get_labels = label_cache.read if label_cache is not None else read_astdb
+    state = read_json_file(text(config.get("stateFile"), 512))
+    astdb_path = text(config.get("astdbFile"), 512)
+    # ASR's node database and display policy are authoritative for ASRPlus.
+    web_astdb = "/var/www/html/asr/astdb.txt"
+    astdb = get_labels(web_astdb)
+    if os.path.realpath(web_astdb) != os.path.realpath(astdb_path):
+        astdb.update(get_labels(astdb_path))
+    display_policy = read_json_file("/etc/allscan/asr-connection-display.json")
+    astdb.update(display_policy.get("labelOverrides", {}))
+    # ASR maintains programmed bridge descriptions separately from Asterisk's
+    # astdb. Respect these for 1001-1005; refreshable node labels stay in astdb.
+    programmed_labels = get_labels("/etc/allscan/asdb.txt")
+    for bridge_node in ("1001", "1002", "1003", "1004", "1005"):
+        if programmed_labels.get(bridge_node):
+            astdb[bridge_node] = programmed_labels[bridge_node]
+    # BCSTFY is an alphanumeric pseudo-node, excluded by numeric astdb parsing.
+    # Pseudo-node descriptions come from the shared ASR policy above.
+    astdb_details = {}  # build_hub consumes authoritative ASR identity metadata directly.
+    labels_finished = time.monotonic_ns()
+    now = int(time.time())
+    hubs = [build_hub(hub, state, astdb, astdb_details, now, display_policy, clock=time.time, persist_echo=persist_echo, probe_cache=probe_cache, echo_state=echo_state) for hub in config.get("hubs", []) if isinstance(hub, dict)]
+    hubs_finished = time.monotonic_ns()
+    now = int(time.time())
+    reconcile_external_m17(hubs, now)
+    reconcile_local_m17(hubs, now)
+    talkers = aggregate_talkers(hubs, now)
+    current = next((row for row in talkers if row.get("current")), None)
+    selected = current or (talkers[0] if talkers else None)
+    origin = next((hub for hub in hubs if selected and hub.get("id") == selected.get("hubId")), {})
+    telemetry = {"aggregatedEpochMs": time.time_ns() // 1_000_000,
+                 "labelsBuildMs": (labels_finished - started) // 1_000_000,
+                 "hubsBuildMs": (hubs_finished - labels_finished) // 1_000_000,
+                 "snapshotBuildMs": (time.monotonic_ns() - started) // 1_000_000}
+    timing_keys = ("asteriskEventEpochMs", "watcherDetectedEpochMs", "statePublishedEpochMs",
+        "agentStartedEpochMs", "agentTransmitEpochMs", "controllerReceivedEpochMs",
+        "talkerObservedEpochMs", "streamReceivedEpochMs", "talkerSequence")
+    for key in timing_keys:
+        telemetry[key] = origin.get(key, 0)
+    telemetry["hubTimings"] = {hub.get("id", ""): {
+        "node": hub.get("node", ""), "txState": hub.get("txState", "unknown"),
+        **{key: hub.get(key, 0) for key in timing_keys}}
+        for hub in hubs if hub.get("id")}
+    return {"ok": True, "generatedEpoch": now, "hubs": hubs,
+            "talkers": talkers, "telemetry": telemetry}
+
+
+# Experimental persistent collector: polling only file metadata between
+# builds. Never install/enable alongside the existing one-shot writer.
+LOOP_CHECK_SECONDS = 0.25
+LOOP_MIN_BUILD_SECONDS = 0.5
+LOOP_HEARTBEAT_SECONDS = 2.0
+
+
+def watched_files(config: dict, config_path: Path) -> tuple:
+    paths = {str(config_path), "/var/www/html/asr/astdb.txt",
+             "/etc/allscan/asdb.txt", "/etc/allscan/asr-connection-display.json",
+             "/etc/allscan-reimagined/config.json",
+             "/var/www/html/asr/asr-connected-clients.json",
+             "/run/allscan-reimagined-standard-bridge-status/bridge-live.json",
+             "/var/lib/asrplus/status-event", *EXTRA_WATCHED_FILES}
+    paths.update(str(path) for path in config.get("sourceFiles", ()))
+    for key in ("stateFile", "astdbFile"):
+        if config.get(key):
+            paths.add(str(config[key]))
+    for hub in config.get("hubs", []):
+        if not isinstance(hub, dict):
+            continue
+        for key in ("statusFile", "talkerStatusFile", "fastTalkerStatusFile"):
+            if hub.get(key):
+                paths.add(str(hub[key]))
+        if is_local(hub):
+            paths.add(f"/run/allscan-reimagined/astapi-{hub.get('node')}.json")
+    return tuple(sorted(paths))
+
+
+def source_fingerprint(paths) -> tuple:
+    result = []
+    for path in paths:
+        try:
+            sig = LabelCache.signature(os.stat(path))
+        except OSError:
+            sig = None
+        result.append((path, sig))
+    return tuple(result)
+
+
+class ProbeCache:
+    """Experimental in-memory CLI coalescing, never used by one-shot mode.
+
+    Cache only successful output for a bounded time measured from the start
+    of the probe. Failed or timed-out probes cannot resurrect old data.
+    Suppress repeated calls during a brief failure cooldown; existing callers
+    follow their ordinary failure/fallback path. This is display evidence,
+    not a cache for command execution or admission/moderation decisions.
+    """
+    def __init__(self, ttl=2.0, clock=time.monotonic):
+        self.ttl = ttl
+        self.clock = clock
+        self.entries = {}
+        self.attempts = 0
+        self.reuses = 0
+        self.topology = None
+
+    def observe_topology(self, rows):
+        # Only membership/direction/link changes invalidate, never elapsed
+        # duration, heartbeat or TX changes. Preserve failure cooldown.
+        if isinstance(rows, dict):
+            entries = rows.items()
+        elif isinstance(rows, list):
+            entries = ((row.get("node"), row) for row in rows if isinstance(row, dict))
+        else:
+            entries = None
+        signature = None if entries is None else tuple(sorted(
+            (str(node), str(row.get("direction", "")), str(row.get("link", "")))
+            for node, row in entries if node and isinstance(row, dict)))
+        if signature != self.topology:
+            self.topology = signature
+            self.entries = {key: value for key, value in self.entries.items() if value[1] is None}
+
+    def run(self, argv, **kwargs):
+        key = tuple(argv)
+        now = self.clock()
+        entry = self.entries.get(key)
+        if entry is not None and now < entry[0]:
+            self.reuses += 1
+            result = entry[1]
+            if result is None:
+                raise OSError("CLI probe unavailable during bounded cooldown")
+            return result
+        self.entries.pop(key, None)
+        self.attempts += 1
+        try:
+            result = subprocess.run(argv, **kwargs)
+        except (OSError, subprocess.TimeoutExpired):
+            self.entries[key] = (self.clock() + self.ttl, None)
+            raise
+        if result.returncode != 0:
+            self.entries[key] = (self.clock() + self.ttl, None)
+            return result
+        # An EchoLink transport number can be reused without a topology
+        # change. Never extend session evidence from a cached channel list.
+        active_echo = (argv[-1] == "core show channels concise" and
+                       any(line.lower().startswith("echolink/")
+                           for line in (result.stdout or "").splitlines()))
+        if not active_echo:
+            self.entries[key] = (now + self.ttl, result)
+        return result
+
+
+class ExperimentalEchoState:
+    """Private in-memory session continuity; never write the live session file."""
+    def __init__(self, seed=None, checkpoint=None):
+        import copy
+        self.checkpoint = checkpoint
+        if checkpoint is not None:
+            if checkpoint.resolve() == ECHO_STATE.resolve():
+                raise ValueError("experimental checkpoint cannot target live EchoLink state")
+            if checkpoint.exists() and ECHO_STATE.exists() and os.path.samefile(checkpoint, ECHO_STATE):
+                raise ValueError("experimental checkpoint aliases live EchoLink state")
+        self.sessions = copy.deepcopy(read_json_file(str(checkpoint))
+            if checkpoint is not None and checkpoint.exists() else seed or {})
+
+    def read(self):
+        import copy
+        return copy.deepcopy(self.sessions)
+
+    def update(self, sessions):
+        import copy
+        self.sessions = copy.deepcopy(sessions)
+        if self.checkpoint is not None:
+            echo_save_state(self.sessions, self.checkpoint)
+
+
+class BuildSchedule:
+    """Coalesce changes and bound full collector work; heartbeat expires stale data."""
+    def __init__(self):
+        self.last_started = None
+        self.last_inputs = None
+
+    def due(self, now, inputs):
+        if self.last_started is None:
+            return True
+        elapsed = now - self.last_started
+        return elapsed >= LOOP_MIN_BUILD_SECONDS and (
+            inputs != self.last_inputs or elapsed >= LOOP_HEARTBEAT_SECONDS)
+
+    def started(self, now, inputs):
+        self.last_started = now
+        self.last_inputs = inputs
+
+
+def run_loop(config_path, output, group, checkpoint=None, *, live=False):
+    cache = LabelCache()
+    schedule = BuildSchedule()
+    probes = ProbeCache()
+    echo_state = None if live else ExperimentalEchoState(read_json_file(str(ECHO_STATE)), checkpoint)
+    while True:
+        config = load_config(config_path)
+        inputs = source_fingerprint(watched_files(config, config_path))
+        now = time.monotonic()
+        if schedule.due(now, inputs):
+            # Changes during a build remain visible at the next check.
+            schedule.started(now, inputs)
+            write_atomic(output, build_snapshot(config, cache, persist_echo=live, probe_cache=probes, echo_state=echo_state), group)
+        time.sleep(LOOP_CHECK_SECONDS)
+
+
+# Network-derived collector configuration.
+STATUS_ROOT = Path("/var/lib/asrplus/remote-status")
+DEFAULT_ASTDB_FILE = "/var/www/html/asr/astdb.txt"
+DEFAULT_COLLECTOR_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_collector_hooks.py"
+SITE_HOOKS_OWNER = 0
+HUB_SETTING_KEYS = {
+    "statusFile": str, "statusUrl": str, "fastTalkerStatusFile": str, "talkerStatusFile": str,
+    "stateKey": str, "talkerLabel": str, "location": str, "staleAfterSeconds": int,
+    "requireGeneratedEpoch": bool, "controlsAvailable": bool, "moderationAvailable": bool,
+}
+SETTING_KEYS = {"stateFile", "astdbFile", "hubs", "bridgeDestinations", "iaxClientContext",
+                "externalM17", "siteHooks", "extraWatchedFiles"}
+NODE_RE = re.compile(r"[0-9]{3,10}")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _absolute(value, field):
+    if not isinstance(value, str) or not value.startswith("/") or "\0" in value or len(value) > 512:
+        raise ConfigError(f"{field} must be an absolute path")
+    return value
+
+
+def read_settings(path: Path) -> dict:
+    """Dashboard settings are optional; a malformed file fails closed."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    settings = json.loads(raw)
+    if not isinstance(settings, dict) or set(settings) - SETTING_KEYS:
+        raise ConfigError("unknown dashboard setting")
+    return settings
+
+
+def collector_config(network, settings: dict) -> dict:
+    """Build the per-hub collector configuration from the network definition."""
+    hub_settings = settings.get("hubs", {})
+    if not isinstance(hub_settings, dict):
+        raise ConfigError("hubs must be an object")
+    unknown = set(hub_settings) - {hub.id for hub in network.hubs}
+    if unknown:
+        raise ConfigError(f"dashboard settings name unknown hub: {sorted(unknown)[0]}")
+    hubs = []
+    for hub in [network.controller, *network.members()]:
+        extra = hub_settings.get(hub.id, {})
+        if not isinstance(extra, dict) or set(extra) - set(HUB_SETTING_KEYS):
+            raise ConfigError(f"unknown setting for hub {hub.id}")
+        for key, kind in HUB_SETTING_KEYS.items():
+            if key in extra and type(extra[key]) is not kind:
+                raise ConfigError(f"{hub.id}.{key} has the wrong type")
+        for key in ("statusFile", "fastTalkerStatusFile", "talkerStatusFile"):
+            if key in extra:
+                _absolute(extra[key], f"{hub.id}.{key}")
+        entry = {"id": hub.id, "name": hub.label, "node": hub.node, "local": hub.controller}
+        if not hub.controller and "statusUrl" not in extra:
+            entry["statusFile"] = str(STATUS_ROOT / f"{hub.id}.json")
+        # A restricted hub without drop-client cannot be moderated from the
+        # dashboard; the dispatcher enforces the same rule.
+        if hub.restricted and "drop-client" not in hub.actions:
+            entry["moderationAvailable"] = False
+        entry.update(extra)
+        if hub.controller and "statusFile" not in entry and "statusUrl" not in entry:
+            raise ConfigError("the controller hub needs a statusFile or statusUrl setting")
+        hubs.append(entry)
+    # The legacy local state file (hub links before ASTAPI) is optional.
+    return {"stateFile": _absolute(settings["stateFile"], "stateFile") if "stateFile" in settings else "",
+            "astdbFile": _absolute(settings.get("astdbFile", DEFAULT_ASTDB_FILE), "astdbFile"),
+            "hubs": hubs}
+
+
+def configure(network, settings: dict) -> None:
+    """Apply site settings to the module before a build."""
+    global BRIDGE_DESTINATIONS, IAX_CLIENT_CONTEXT, EXTERNAL_M17, NETWORK_NODES, SITE_HOOKS, EXTRA_WATCHED_FILES
+    destinations = settings.get("bridgeDestinations", {})
+    if (not isinstance(destinations, dict) or set(destinations) - set(BRIDGE_ORDER)
+            or not all(isinstance(value, str) and len(value) <= 80 for value in destinations.values())):
+        raise ConfigError("bridgeDestinations must map bridge modes to short text")
+    context = settings.get("iaxClientContext", "")
+    if not isinstance(context, str) or (context and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", context)):
+        raise ConfigError("iaxClientContext is invalid")
+    external = settings.get("externalM17")
+    if external is not None:
+        if (not isinstance(external, dict) or set(external) != {"relay", "origin", "bridge", "evidence"}
+                or not all(isinstance(external[key], str) and NODE_RE.fullmatch(external[key])
+                           for key in ("relay", "origin"))
+                or not isinstance(external["bridge"], str) or not re.fullmatch(r"[0-9]{4}", external["bridge"])):
+            raise ConfigError("externalM17 needs relay, origin, bridge and evidence")
+        _absolute(external["evidence"], "externalM17.evidence")
+    watched = settings.get("extraWatchedFiles", [])
+    if not isinstance(watched, list) or len(watched) > 16:
+        raise ConfigError("extraWatchedFiles must be a short list")
+    hooks_path = Path(_absolute(settings.get("siteHooks", str(DEFAULT_COLLECTOR_HOOKS)), "siteHooks"))
+    BRIDGE_DESTINATIONS = {mode: destinations.get(mode, "") for mode in BRIDGE_ORDER}
+    IAX_CLIENT_CONTEXT = context
+    EXTERNAL_M17 = dict(external) if external is not None else None
+    NETWORK_NODES = frozenset(hub.node for hub in network.hubs)
+    EXTRA_WATCHED_FILES = tuple(_absolute(path, "extraWatchedFiles") for path in watched)
+    SITE_HOOKS = asrplus_site.load_hooks(hooks_path, "asrplus_collector_hooks", owner=SITE_HOOKS_OWNER)
+
+
+def load_config(settings_path: Path, network_path: Path | None = None) -> dict:
+    network = asrplus_network.load(network_path) if network_path else asrplus_network.load()
+    settings = read_settings(settings_path)
+    configure(network, settings)
+    config = collector_config(network, settings)
+    config["sourceFiles"] = [str(settings_path), str(network_path or asrplus_network.DEFAULT_PATH)]
+    return config
+
+
+LIVE_OUTPUT = Path("/run/allscan-reimagined/asrplus-status.json")
+LIVE_CONFIG = Path("/etc/allscan-reimagined/asrplus-dashboard.json")
+LIVE_WRITER_LOCK = LIVE_OUTPUT.with_name(".asrplus-status-writer.lock")
+
+
+def acquire_writer_lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, default=LIVE_CONFIG,
+                        help="dashboard settings (optional file); hubs come from the network definition")
+    parser.add_argument("--output", type=Path, default=Path("/run/allscan-reimagined/asrplus-status.json"))
+    parser.add_argument("--group", default="www-data")
+    parser.add_argument("--service-loop", action="store_true", help="bounded persistent live collector")
+    parser.add_argument("--experimental-loop", action="store_true",
+                        help="isolated persistent collector candidate; not for concurrent live use")
+    parser.add_argument("--experimental-echo-checkpoint", type=Path,
+                        help="private experimental checkpoint, not the live EchoLink state")
+    args = parser.parse_args()
+    if args.service_loop and (args.experimental_loop or args.experimental_echo_checkpoint):
+        parser.error("service loop cannot use experimental mode")
+    if args.service_loop:
+        if args.output.resolve() != LIVE_OUTPUT or args.config.resolve() != LIVE_CONFIG:
+            parser.error("service loop requires the installed configuration and output")
+        fd = acquire_writer_lock(LIVE_WRITER_LOCK)
+        try:
+            run_loop(args.config, args.output, args.group, live=True)
+        finally:
+            os.close(fd)
+        return 0
+    if args.experimental_echo_checkpoint and not args.experimental_loop:
+        parser.error("checkpoint requires experimental loop")
+    if args.experimental_loop:
+        if args.output.resolve() == Path("/run/allscan-reimagined/asrplus-status.json"):
+            parser.error("experimental loop requires a separate output path")
+        if args.experimental_echo_checkpoint and args.experimental_echo_checkpoint.resolve() == args.output.resolve():
+            parser.error("checkpoint and snapshot must be separate")
+        run_loop(args.config, args.output, args.group, args.experimental_echo_checkpoint)
+        return 0
+    fd = acquire_writer_lock(LIVE_WRITER_LOCK) if args.output.resolve() == LIVE_OUTPUT else None
+    try:
+        config = load_config(args.config)
+        write_atomic(args.output, build_snapshot(config), args.group)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
