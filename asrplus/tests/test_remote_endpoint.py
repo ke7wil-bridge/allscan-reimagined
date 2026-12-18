@@ -49,6 +49,20 @@ def load_endpoint():
     return module
 
 
+def writable_by_others(target: Path):
+    """Report target as group/other-writable to the trust check, without chmod."""
+    real_lstat = Path.lstat
+
+    def fake_lstat(self):
+        info = real_lstat(self)
+        if self == target:
+            values = list(info)
+            values[0] |= 0o022
+            return os.stat_result(values)
+        return info
+    return mock.patch.object(Path, "lstat", fake_lstat)
+
+
 class EndpointTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -165,8 +179,8 @@ class EndpointTests(unittest.TestCase):
         site.write_text(
             "COMMANDS = {'state': lambda: b'{\"state\": 1}', 'site-ping': lambda hub, payload: {'ok': True, 'hub': hub}}\n"
             "def status_extra(hub, node, payload):\n    return {'site_extra': node}\n")
-        os.chmod(site.parent, 0o755)
-        os.chmod(site, 0o644)
+        os.chmod(site.parent, 0o700)
+        os.chmod(site, 0o600)
         self.endpoint.SITE_HOOKS_OWNER = os.geteuid()
         code, response = self.call("hub-b", "site-ping", {})
         self.assertEqual(response, {"ok": True, "hub": "hub-b"})
@@ -175,11 +189,10 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(stored["site_extra"], "1998")
         code, response = self.call("hub-c", "site-ping", {})
         self.assertIn("does not accept site-ping", response["error"])
-        os.chmod(site, 0o666)
-        code, response = self.call("hub-b", "site-ping", {})
+        with writable_by_others(site):
+            code, response = self.call("hub-b", "site-ping", {})
         self.assertEqual(code, 1)
         self.assertIn("untrusted site hooks", response["error"])
-        os.chmod(site, 0o644)
         self.endpoint.SITE_HOOKS_OWNER = os.geteuid() + 1
         code, response = self.call("hub-b", "site-ping", {})
         self.assertIn("untrusted site hooks", response["error"])
