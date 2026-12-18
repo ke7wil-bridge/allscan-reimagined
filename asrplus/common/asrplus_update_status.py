@@ -148,7 +148,7 @@ def export_status(path=EXPORT):
     try:
         with os.fdopen(fd,'w') as out:
             json.dump(data,out,separators=(',',':'));out.flush();os.fsync(out.fileno())
-        os.chmod(name,0o640);os.replace(name,path)  # root-local readers only (fleet guard)
+        os.chmod(name,0o600);os.replace(name,path)  # root-local readers only (fleet guard)
     finally:
         if os.path.exists(name):os.unlink(name)
 
