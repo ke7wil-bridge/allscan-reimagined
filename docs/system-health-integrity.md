@@ -45,7 +45,14 @@ HTTP-only nodes continue to work. If the local HTTP endpoint redirects to the
 same loopback HTTPS endpoint, the probe tries HTTPS once and requires a valid
 certificate and the expected JSON response. It never follows other redirects.
 
-For HTTPS virtual hosts whose certificate identifies a DNS hostname rather
+If that loopback HTTPS certificate names the node's DNS name rather than
+127.0.0.1, or HTTP redirects to the node's named HTTPS site, ASR checks the
+node's enabled Apache HTTPS sites by itself. It still connects only to
+127.0.0.1:443, first with normal certificate trust and then with the exact
+root-owned certificate Apache is configured to serve. Most self-signed and
+named HTTPS nodes need no setting.
+
+To override that, for HTTPS virtual hosts whose certificate identifies a DNS hostname rather
 than 127.0.0.1, an administrator may set the actual certificate hostname via
 a systemd drop-in for `allscan-reimagined-post-reboot-health.service`:
 
@@ -141,3 +148,13 @@ Rollback restores the selected release’s two managed health service and timer
 definitions together with the helpers. This prevents older helpers from
 receiving newer unsupported flags. Existing administrator drop-ins remain
 untouched, and incompatible reports are removed before timers resume.
+
+## HTTPS through Tailscale Serve or another local proxy
+
+Settings saves and browser rollback only accept requests that come from the
+node's own address. When Tailscale Serve publishes the dashboard over HTTPS
+and forwards to Apache on `http://127.0.0.1:80`, ASR adds that node's own
+Serve name to `/etc/allscan-reimagined-trusted-loopback-tls-hosts` during
+install and update. Other names already in the file are kept. For a different
+local HTTPS proxy, an administrator adds the exact public hostname to that
+root-owned file, one per line.
