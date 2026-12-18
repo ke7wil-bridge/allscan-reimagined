@@ -101,6 +101,33 @@ def atomic_bytes(path: Path, content: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def refresh_dmr_bridge_proxies(runtime_root: Path, source: Path) -> list[str]:
+    """Replace stale per-bridge TGIF proxy copies with the shipped proxy.
+
+    The DMR installer copies the proxy into each bridge when it is created, so
+    without this an update never reaches existing bridges (Beta 8.9.6: Net
+    Bridge Disconnect could not be confirmed by a proxy that predated 8.9.1).
+    Owner, group and mode are kept; running proxies pick it up on restart.
+    Returns the bridge IDs whose copy changed."""
+    data = source.read_bytes()
+    changed = []
+    if not runtime_root.is_dir() or runtime_root.is_symlink():
+        return changed
+    for bridge_dir in sorted(runtime_root.iterdir()):
+        mmdvm = bridge_dir / "mmdvm"
+        target = mmdvm / "asr-tgif-dmr-proxy.py"
+        if (bridge_dir.is_symlink() or mmdvm.is_symlink() or target.is_symlink()
+                or not target.is_file()):
+            continue
+        if target.read_bytes() == data:
+            continue
+        info = target.stat()
+        atomic_bytes(target, data, info.st_mode & 0o7777)
+        os.chown(target, info.st_uid, info.st_gid)
+        changed.append(bridge_dir.name)
+    return changed
+
+
 def profile_json(profile) -> str:
     return json.dumps({
         "schema": 1, "backend": "container-host",
@@ -566,6 +593,9 @@ def install(profile, *, preserve_bridge_runtime: bool = False,
             raise RuntimeError(f"unsafe or missing DMR runtime source: {source.name}")
         target.parent.mkdir(mode=0o755, exist_ok=True)
         atomic_bytes(target, source.read_bytes(), 0o755)
+    refreshed = refresh_dmr_bridge_proxies(profile.runtime_host_root, DEST / "asr-tgif-dmr-proxy.py")
+    if refreshed:
+        print("refreshed DMR proxy for: " + ", ".join(refreshed), file=sys.stderr)
     bin_dir = DEST / "container-host-bin"
     bin_dir.mkdir(mode=0o755, exist_ok=True)
     for name, source in (("systemctl", "asr-container-systemctl.py"),
