@@ -7,33 +7,37 @@ import { ASR_WHATS_NEW } from '../config/whatsNew'
 import { resolveOfferedNotes } from '../lib/releaseNotes'
 
 import { useBrowserUpdateJob } from '../lib/browserUpdateJob'
+import UpdateProgress from './UpdateProgress'
 const LABELS: Record<string, string> = {
-  queued: 'Waiting to start…', preflight: 'Checking update compatibility…',
-  downloading: 'Downloading the release…', verifying: 'Verifying SHA-256…',
-  staging: 'Staging the verified release…', backup: 'Creating a rollback backup…',
-  building: 'Building the verified container image…',
-  installing: 'Installing the verified AllScan and ASR update…', restoring: 'Restoring configuration…',
-  health: 'Running health checks…', complete: 'Update complete',
+  queued: 'Getting ready…', preflight: 'Making sure this update can be installed…',
+  downloading: 'Downloading the update…', verifying: 'Checking the download is genuine…',
+  staging: 'Preparing the install…', backup: 'Backing up your current setup…',
+  building: 'Preparing the new container…', 'authority-stopping': 'Pausing services for the backup…',
+  installing: 'Installing the update…', 'authority-restoring': 'Starting services again…',
+  restoring: 'Undoing the update…',
+  health: 'Testing that everything works…', complete: 'Update complete',
   failed: 'Update needs attention',
 }
 
 const STAGE_DETAILS: Record<string, string> = {
-  queued: 'The update is waiting to start.',
-  preflight: 'ASR is checking whether this update can be installed safely.',
-  downloading: 'ASR is retrieving the release files.',
-  verifying: 'ASR is checking the integrity of the downloaded files.',
-  staging: 'ASR is preparing the verified files for installation.',
-  backup: 'ASR is saving a backup so the previous installation can be restored if needed.',
-  building: 'ASR is preparing the replacement container image.',
-  installing: 'ASR is installing the update. Services may briefly become unavailable.',
-  restoring: 'ASR is restoring configuration as part of the update or recovery process.',
-  health: 'ASR is checking that the installation and required services are working.',
+  queued: 'The update will start in a moment.',
+  preflight: 'ASR is checking that this node can take the update safely.',
+  downloading: 'ASR is downloading the new version.',
+  verifying: 'ASR is making sure the download is complete and has not been changed.',
+  staging: 'ASR is getting the new files ready to install.',
+  backup: 'ASR is saving a backup so your current version can be put back if anything goes wrong.',
+  building: 'ASR is building the new container.',
+  'authority-stopping': 'Some services pause briefly so the backup is complete.',
+  installing: 'ASR is installing the update. The page may lose its connection for a moment.',
+  'authority-restoring': 'Paused services are starting again.',
+  restoring: 'Something went wrong, so ASR is putting your previous version back.',
+  health: 'ASR is checking that the node and its services are working.',
 }
 
 function ActiveUpdateNotice() {
   return <>
-    <p className="asr-update-warning">Please do not close this window while the update is in progress.</p>
-    <p>This may take several minutes. Avoid refreshing the page or restarting the node. ASR may briefly lose its connection while services restart; it will keep checking for status. A success or failure message will appear when the outcome is confirmed.</p>
+    <p className="asr-update-warning">Keep this window open until the update finishes.</p>
+    <p>This usually takes a few minutes. Don’t refresh the page or restart the node. If the page loses its connection while services restart, it reconnects on its own and shows the result when it is confirmed.</p>
   </>
 }
 
@@ -169,6 +173,7 @@ export default function UpdateAsrDialog({
             : 'Check for supported AllScan and ASR updates, then install them here in the browser. ASR verifies pinned release files and creates a rollback backup automatically.'}</p>
         {job ? <div className="asr-update-job" role="status" aria-live="polite">
           <strong className={job.state === 'complete' && !running ? 'asr-update-success' : undefined}>{job.state === 'complete' && !running ? 'Update Successful' : running && (connectionMessage || job.state === 'complete' || job.state === 'failed') ? 'Checking update status…' : LABELS[job.state] || 'Checking update status…'}</strong>
+          <UpdateProgress jobId={job.jobId} state={job.state} running={running} />
           {running && <p>{connectionMessage ? 'Waiting to reconnect and confirm the latest update status.' : STAGE_DETAILS[job.state] || 'Waiting for confirmed update status.'}</p>}
           {!connectionMessage && job.message && job.state !== 'complete' && job.state !== 'failed' ? <p>{job.message}</p> : null}
           {running ? <ActiveUpdateNotice /> : null}

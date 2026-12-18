@@ -586,6 +586,26 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-release-detail-actions > a:hover { background: #3276ad; }
 
 .asr-update-preflight, .asr-update-job { margin: 14px 0; }
+.asr-update-progress { margin: 10px 0 12px; }
+.asr-update-progress-summary { display: flex; justify-content: space-between; gap: 12px; font-weight: 700; font-size: .95rem; }
+.asr-update-progress-bar { height: 10px; margin: 8px 0 12px; border-radius: 999px; background: rgba(255,255,255,.14); overflow: hidden; }
+.asr-update-progress-bar > span { display: block; height: 100%; background: var(--asr-update-accent); border-radius: inherit; transition: width .4s ease; }
+.asr-update-progress.is-complete .asr-update-progress-bar > span { background: #86efac; }
+.asr-update-progress.is-failed .asr-update-progress-bar > span, .asr-update-progress.is-restoring .asr-update-progress-bar > span { background: #ff9292; }
+.asr-update-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.asr-update-steps li { display: flex; align-items: center; gap: 10px; font-size: 1rem; opacity: .6; }
+.asr-update-steps li.is-done, .asr-update-steps li.is-current, .asr-update-steps li.is-stopped { opacity: 1; }
+.asr-update-steps li.is-current { font-weight: 700; }
+.asr-update-steps li.is-stopped { color: #ff9292; font-weight: 700; }
+.asr-update-step-mark { flex: 0 0 auto; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid currentColor; font-size: .8rem; font-weight: 700; line-height: 1; }
+.asr-update-steps li.is-done .asr-update-step-mark { border-color: #86efac; background: #86efac; color: #0b1a10; }
+.asr-update-steps li.is-current .asr-update-step-mark { border-color: var(--asr-update-accent); border-right-color: transparent; animation: asr-update-spin 1s linear infinite; }
+.asr-update-step-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@keyframes asr-update-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .asr-update-steps li.is-current .asr-update-step-mark { animation: none; border-right-color: var(--asr-update-accent); }
+  .asr-update-progress-bar > span { transition: none; }
+}
 .asr-update-warning, .asr-update-success {
   font-size: 1.2rem;
   font-weight: 700;
