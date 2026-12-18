@@ -21,9 +21,12 @@ Schema 1:
   ]
 }
 
-`actions` defaults to every control action; `permanentLinks` defaults to true.
-`notify` is optional: an immediate forced-command wake-up for a member whose
-agent otherwise polls on a timer.
+`actions` defaults to every control action; listing them marks the member as
+restricted, and its endpoint then refuses any other queued action except
+signed updates. `permanentLinks` defaults to true. `notify` is optional: an
+immediate forced-command wake-up for a member whose agent otherwise polls on
+a timer. `endpointCommands` optionally limits which forced-command requests a
+member's key may make (default: all; see asrplus-remote-endpoint).
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ LABEL = re.compile(r"^[^\x00-\x1f\x7f]{1,48}$")
 SSH_TARGET = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9.:-]{1,253}$")
 HOST_ALIAS = re.compile(r"^[A-Za-z0-9.:-]{1,253}$")
 CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
+ENDPOINT_COMMAND = re.compile(r"^[a-z][a-z-]{1,31}$")
 
 
 class NetworkError(ValueError):
@@ -67,6 +71,11 @@ class Hub:
     actions: frozenset[str] = CONTROL_ACTIONS
     permanent_links: bool = True
     notify: Notify | None = None
+    restricted: bool = False
+    endpoint_commands: frozenset[str] | None = None
+
+    def endpoint_allows(self, command: str) -> bool:
+        return self.endpoint_commands is None or command in self.endpoint_commands
 
     def allows(self, action: str, permanent: bool = False) -> bool:
         """Whether this hub accepts a control action (ban-result is a read)."""
@@ -110,7 +119,7 @@ def _hub(entry: Any, index: int) -> Hub:
     if not isinstance(entry, dict):
         raise NetworkError(f"hub {index} must be an object")
     unknown = set(entry) - {"id", "node", "label", "controller", "aliases", "actions",
-                            "permanentLinks", "notify"}
+                            "permanentLinks", "notify", "endpointCommands"}
     if unknown:
         raise NetworkError(f"hub {index} has unknown keys: {', '.join(sorted(unknown))}")
     hub_id, node = entry.get("id"), entry.get("node")
@@ -134,6 +143,11 @@ def _hub(entry: Any, index: int) -> Hub:
     if not actions <= CONTROL_ACTIONS:
         raise NetworkError(f"hub {hub_id} has unknown actions: "
                            + ", ".join(sorted(actions - CONTROL_ACTIONS)))
+    endpoint = None
+    if "endpointCommands" in entry:
+        endpoint = frozenset(_strings(entry["endpointCommands"], f"hub {hub_id} endpointCommands"))
+        if controller or not all(ENDPOINT_COMMAND.fullmatch(name) for name in endpoint):
+            raise NetworkError(f"hub {hub_id} endpointCommands is invalid")
     notify = None
     if entry.get("notify") is not None:
         raw = entry["notify"]
@@ -145,7 +159,8 @@ def _hub(entry: Any, index: int) -> Hub:
                 or not HOST_ALIAS.fullmatch(raw["hostKeyAlias"])):
             raise NetworkError(f"hub {hub_id} notify is invalid")
         notify = Notify(raw["identity"], raw["target"], raw["hostKeyAlias"])
-    return Hub(hub_id, node, label, controller, aliases, actions, permanent, notify)
+    return Hub(hub_id, node, label, controller, aliases, actions, permanent, notify,
+               "actions" in entry, endpoint)
 
 
 def parse(payload: Any) -> Network:

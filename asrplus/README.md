@@ -13,6 +13,13 @@ moved into ASR, one tested piece at a time.
 - `controller/asrplus-control`: authorizes, signs and queues control requests.
   The controller node runs its own commands directly, and each ban reaches
   every node that allows bans.
+- `controller/asrplus-remote-endpoint`: the forced command behind each
+  member's pinned SSH key. It stores member status, hands out queued signed
+  commands and records signed acknowledgments. Optional site extensions load
+  only from a root-owned `/opt/asrplus-site/asrplus_site_hooks.py`.
+- `common/asrplus_update_status.py`, `common/asrplus_release_check_request.py`:
+  update projection helpers used by the endpoint (to be re-synced when the
+  Update Manager moves over).
 - `tests/`: offline tests using documentation node numbers.
 
 The older copies under `scripts/asrplus-*` and `ops/asrplus/` stay in place

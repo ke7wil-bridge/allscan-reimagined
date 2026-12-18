@@ -67,6 +67,17 @@ class NetworkTests(unittest.TestCase):
         self.assertTrue(d.allows("ban-result"))
         self.assertFalse(network.controller.allows("ban-result"))
 
+    def test_restricted_and_endpoint_commands(self):
+        network = asrplus_network.parse(EXAMPLE)
+        self.assertTrue(network.resolve("hub-c").restricted)
+        self.assertFalse(network.resolve("hub-b").restricted)
+        self.assertTrue(network.resolve("hub-b").endpoint_allows("anything"))
+        payload = json.loads(json.dumps(EXAMPLE))
+        payload["hubs"][2]["endpointCommands"] = ["poll", "ack"]
+        hub = asrplus_network.parse(payload).resolve("hub-c")
+        self.assertTrue(hub.endpoint_allows("poll"))
+        self.assertFalse(hub.endpoint_allows("status"))
+
     def test_rejects_bad_definitions(self):
         def broken(mutate):
             payload = json.loads(json.dumps(EXAMPLE))
@@ -87,6 +98,8 @@ class NetworkTests(unittest.TestCase):
         broken(lambda p: p["hubs"][1]["notify"].update(identity="relative/key"))
         broken(lambda p: p["hubs"][0].update(notify=p["hubs"][1]["notify"]))
         broken(lambda p: p.update(hubs=[]))
+        broken(lambda p: p["hubs"][1].update(endpointCommands=["poll", "Bad Cmd"]))
+        broken(lambda p: p["hubs"][0].update(endpointCommands=["poll"]))
 
     def test_missing_file_fails_closed(self):
         with self.assertRaises(asrplus_network.NetworkError):
