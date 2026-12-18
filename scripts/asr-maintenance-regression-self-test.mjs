@@ -32,7 +32,7 @@ check(
   app.includes('const TALKER_HISTORY_MAX_AGE_SECONDS = 24 * 60 * 60')
     && app.includes('.filter((entry) => entry.eventEpoch >= cutoff)')
     && app.includes('Math.max(activeCandidate.eventEpoch, activeCandidate.startedEpoch) >= cutoff')
-    && app.includes('[clock, currentTalker, recentTalkers, bridgeState.cards, enrichBridgeTalker]'),
+    && app.includes('[clock, currentTalker, recentTalkers, bridgeState.cards, enrichBridgeTalker, config.hiddenStations, config.node]'),
   'Talker cards are not capped and re-evaluated at the 24-hour boundary.',
 )
 check(
