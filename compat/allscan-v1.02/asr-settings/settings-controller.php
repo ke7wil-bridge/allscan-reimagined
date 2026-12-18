@@ -2409,7 +2409,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 	if($isolatedZello || $mode === 'beacon') $ownershipState = 'unknown';
 	$deletePreviewJson = json_encode($lifecyclePreview, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	if(!is_string($deletePreviewJson)) $deletePreviewJson = '{}';
-	$directDmrEdit = ['bridgeId'=>$id,'title'=>(string)($bridge['title']??''),'bridgeNode'=>(string)($bridge['node']??''),'callsign'=>(string)($bridge['dmrCallsign']??''),'digitalId'=>(string)($bridge['dmrId']??''),'destination'=>(string)($bridge['fixedDestination']??''),'network'=>(string)($bridge['dmrNetwork']??'tgif'),'host'=>(string)($bridge['dmrMasterHost']??'tgif.network'),'port'=>(string)($bridge['dmrMasterPort']??'62031'),'essid'=>(string)($bridge['tgifEssid']??''),'timeslot'=>(string)($bridge['dmrTimeslot']??'2'),'colorCode'=>(string)($bridge['dmrColorCode']??'1'),'dmrToAslGainDb'=>(string)($bridge['dmrToAslGainDb']??'0'),'aslToDmrGainDb'=>(string)($bridge['aslToDmrGainDb']??'0')];
+	$directDmrEdit = ['bridgeId'=>$id,'title'=>(string)($bridge['title']??''),'bridgeNode'=>(string)($bridge['node']??''),'callsign'=>(string)($bridge['dmrCallsign']??''),'digitalId'=>(string)($bridge['dmrId']??''),'destination'=>(string)($bridge['fixedDestination']??''),'network'=>(string)($bridge['dmrNetwork']??'tgif'),'host'=>(string)($bridge['dmrMasterHost']??'tgif.network'),'port'=>(string)($bridge['dmrMasterPort']??'62031'),'essid'=>(string)($bridge['tgifEssid']??''),'timeslot'=>(string)($bridge['dmrTimeslot']??'2'),'dmrToAslGainDb'=>(string)($bridge['dmrToAslGainDb']??'0'),'aslToDmrGainDb'=>(string)($bridge['aslToDmrGainDb']??'0')];
 	$directDmrEditJson = json_encode($directDmrEdit, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE); if(!is_string($directDmrEditJson)) $directDmrEditJson = '{}';
 	if($panelTitle === '') $panelTitle = $id !== '' ? strtoupper($id) . ' Bridge' : 'New Digital Bridge';
 	$modeLabel = $mode === 'beacon' ? 'Beacon' : ($mode === 'zello' ? 'Zello' : ($mode === 'dstar' ? 'D-Star' : strtoupper($mode)));
@@ -2590,7 +2590,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		</div>
 
 
-		<div class="asr-bridge-panel-section asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Sessions"<?php echo ($cardType === 'standard' && $mode === 'dmr') ? '' : ' hidden'; ?>><?php if(($bridge['architecture'] ?? '') === 'direct-dvswitch' && $backendMode === 'managed' && $isAsrOwned): ?><div class="asr-bridge-section-copy"><strong>Managed direct DMR runtime</strong><span>Edit TGIF identity, talkgroup, timeslot, color code, gains, or endpoint through validated preview and rollback.</span></div><button type="button" data-edit-direct-dmr="<?php echo asrSettingsH($directDmrEditJson); ?>">Edit managed DMR runtime</button><p class="asr-bridge-section-note">Leave the key blank to keep it when DMR ID and ESSID are unchanged. Identity changes require the matching replacement key.</p><?php endif; ?><?php asrSettingsRenderTgifAccount(); ?></div>
+		<div class="asr-bridge-panel-section asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Sessions"<?php echo ($cardType === 'standard' && $mode === 'dmr') ? '' : ' hidden'; ?>><?php if(($bridge['architecture'] ?? '') === 'direct-dvswitch' && $backendMode === 'managed' && $isAsrOwned): ?><div class="asr-bridge-section-copy"><strong>Managed direct DMR runtime</strong><span>Edit TGIF identity, talkgroup, timeslot, gains, or endpoint through validated preview and rollback.</span></div><button type="button" data-edit-direct-dmr="<?php echo asrSettingsH($directDmrEditJson); ?>">Edit managed DMR runtime</button><p class="asr-bridge-section-note">Leave the key blank to keep it when DMR ID and ESSID are unchanged. Identity changes require the matching replacement key.</p><?php endif; ?><?php asrSettingsRenderTgifAccount(); ?></div>
 
 
 		<div class="asr-bridge-panel-section asr-standard-bridge-settings" data-bridge-tab-label="Link Recovery"<?php echo $cardType === 'standard' ? '' : ' hidden'; ?>>
@@ -2916,7 +2916,7 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 		'host' => asrSettingsCleanText($_POST['setupHost'] ?? 'tgif.network', 253),
 		'port' => (int)($_POST['setupPort'] ?? 62031),
 		'timeslot' => (int)($_POST['setupDmrTimeslot'] ?? 2),
-		'colorCode' => (int)($_POST['setupDmrColorCode'] ?? 1),
+		'colorCode' => 1, // fixed: color code only matters on RF, not on a network bridge
 		'dmrToAslGainDb' => (float)($_POST['setupDmrToAslGainDb'] ?? asrSettingsSavedDmrGains(asrSettingsCleanBridgeId($_POST['setupBridgeId'] ?? ''))[0]),
 		'aslToDmrGainDb' => (float)($_POST['setupAslToDmrGainDb'] ?? asrSettingsSavedDmrGains(asrSettingsCleanBridgeId($_POST['setupBridgeId'] ?? ''))[1]),
 		'authMode' => $authMode,
@@ -2940,7 +2940,6 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 	elseif($payload['bridgePath'] === 'standard' && ($payload['host'] === '' || preg_match('/\s/', $payload['host']))) $error = 'Enter a valid TGIF master hostname.';
 	elseif($payload['bridgePath'] === 'standard' && ($payload['port'] < 1 || $payload['port'] > 65535)) $error = 'Enter a valid TGIF master port.';
 	elseif($payload['bridgePath'] === 'standard' && !in_array($payload['timeslot'], [1,2], true)) $error = 'DMR timeslot must be 1 or 2.';
-	elseif($payload['bridgePath'] === 'standard' && ($payload['colorCode'] < 0 || $payload['colorCode'] > 15)) $error = 'DMR color code must be 0-15.';
 	elseif($payload['bridgePath'] === 'standard' && (!is_finite($payload['dmrToAslGainDb']) || $payload['dmrToAslGainDb'] < -20 || $payload['dmrToAslGainDb'] > 12 || !is_finite($payload['aslToDmrGainDb']) || $payload['aslToDmrGainDb'] < -20 || $payload['aslToDmrGainDb'] > 12)) $error = 'DMR audio gains must be between -20 and +12 dB.';
 	elseif($requireSecret && $authMode === 'secured' && ((!$managedEdit && $password === '') || strlen($password) > 128 || preg_match('/[\x00-\x1F\x7F]/', $password))) $error = 'Enter a valid TGIF hotspot key (1-128 characters; control characters are not allowed).';
 	$planDigest = strtolower(asrSettingsCleanText($_POST['setupPlanDigest'] ?? '', 64));
@@ -3837,7 +3836,6 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-tgif-auth hidden><span>TGIF DMR Connection</span><select form="asrBridgeSetupControls" data-bridge-setup-tgif-auth-mode><option value="secured">Secured (recommended; hotspot key)</option><option value="legacy">Legacy (limited; shared password)</option></select><small>Use Secured for normal operation, secure-only talkgroups, and TGIF static talkgroups. Sign in at tgif.network, open your callsign menu → User Security, and copy the key for your DMR ID. This is not your TGIF website password or a Static TG API token.</small></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth hidden><span>TGIF Hotspot ESSID <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic"><small>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID. Each bridge on this node needs its own ESSID; 99 is the common choice for a Standard Bridge.</small></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Timeslot</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-timeslot><option value="2">TS2</option><option value="1">TS1</option></select></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Color Code</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-color-code type="number" min="0" max="15" value="1"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>DMR → ASL Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-to-asl-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
@@ -4160,7 +4158,6 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		setupTgifAuthMode: document.querySelector('[data-bridge-setup-tgif-auth-mode]'),
 		setupTgifEssid: document.querySelector('[data-bridge-setup-tgif-essid]'),
 		setupDmrTimeslot: document.querySelector('[data-bridge-setup-dmr-timeslot]'),
-		setupDmrColorCode: document.querySelector('[data-bridge-setup-dmr-color-code]'),
 		setupDmrToAslGainDb: document.querySelector('[data-bridge-setup-dmr-to-asl-gain]'),
 		setupAslToDmrGainDb: document.querySelector('[data-bridge-setup-asl-to-dmr-gain]'),
 		setupDmrUsername: document.querySelector('[data-bridge-setup-dmr-username]'),
@@ -5020,7 +5017,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var values; try { values=JSON.parse(button.getAttribute('data-edit-direct-dmr')||'{}'); } catch(_error) { return; }
 			setupMode.value='dmr'; setupPath.value='standard'; if(setupDmrNetwork) setupDmrNetwork.value=values.network||'tgif'; if(setupTgifAuthMode) setupTgifAuthMode.value='secured';
 			if(setupTitle) delete setupTitle.dataset.userEdited; updateSetupMode();
-			var editable={setupBridgeId:'bridgeId',setupTitle:'title',setupBridgeNode:'bridgeNode',setupCallsign:'callsign',setupDigitalId:'digitalId',setupDestination:'destination',setupHost:'host',setupPort:'port',setupTgifEssid:'essid',setupDmrTimeslot:'timeslot',setupDmrColorCode:'colorCode',setupDmrToAslGainDb:'dmrToAslGainDb',setupAslToDmrGainDb:'aslToDmrGainDb'};
+			var editable={setupBridgeId:'bridgeId',setupTitle:'title',setupBridgeNode:'bridgeNode',setupCallsign:'callsign',setupDigitalId:'digitalId',setupDestination:'destination',setupHost:'host',setupPort:'port',setupTgifEssid:'essid',setupDmrTimeslot:'timeslot',setupDmrToAslGainDb:'dmrToAslGainDb',setupAslToDmrGainDb:'aslToDmrGainDb'};
 			Object.keys(editable).forEach(function(key){if(setupFields[key]&&values[editable[key]]!==undefined) setupFields[key].value=values[editable[key]];});
 			if(setupFields.setupTgifPassword) setupFields.setupTgifPassword.value=''; if(setupTitle) setupTitle.dataset.userEdited='1';
 			setupPanel.dataset.editingManagedDmr='1'; setupPanel.hidden=false; if(setupPreview) setupPreview.textContent='Check Changes';
