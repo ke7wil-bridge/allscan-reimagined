@@ -467,11 +467,13 @@ def rewrite_outbound_target(packet):
         return packet
     if len(packet) < 11:
         return None
+    # Disconnect writes target 4000 before it transmits, so TG 4000 must pass
+    # even though 4000 is not a media destination (Beta 8.9.6.1).
+    if destination_id(packet) == 4000:
+        return packet
     target = active_tgif_tg()
     if target is None:
         return None
-    if destination_id(packet) == 4000:
-        return packet
     return rewrite_dst(packet, target)
 
 
@@ -754,6 +756,8 @@ def self_test():
             assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
             with open(globals()["TARGET_FILE"], "w", encoding="ascii") as handle:
                 handle.write("4000\n")
+            # Managed Disconnect: the target is 4000 while the burst is sent.
+            assert destination_id(rewrite_outbound_target(bytes(outbound))) == 4000
             # Disconnect, invalid and missing target all fail closed for media.
             for idle_value in ("4000", "", "invalid", "0", "16777216", None):
                 target_path = globals()["TARGET_FILE"]
@@ -769,7 +773,10 @@ def self_test():
                     idle_packet[15] = 0x40 if destination == DMR_ID else 0
                     assert not inbound_matches_active_tg(bytes(idle_packet))
                     assert rewrite_outbound_target(bytes(idle_packet)) is None
-                assert rewrite_outbound_target(bytes(outbound)) is None
+                # Media fails closed, but the TG 4000 disconnect command still
+                # reaches TGIF: managed Disconnect sets target 4000 first and
+                # requires the proxy's receipt for this frame.
+                assert destination_id(rewrite_outbound_target(bytes(outbound))) == 4000
                 assert rewrite_outbound_target(b"DMRD") is None
                 assert rewrite_outbound_target(b"RPTPING-control") == b"RPTPING-control"
                 assert inbound_matches_active_tg(b"MSTPONG")
