@@ -73,7 +73,6 @@ class CollectorTests(unittest.TestCase):
 
     def test_settings_fail_closed(self):
         bad = [
-            {},  # the controller hub needs a local feed
             {"hubs": {"hub-z": {}, **self.settings["hubs"]}},
             {"hubs": {"hub-a": {"statusFile": "relative.json"}}},
             {"hubs": {"hub-a": {"statusFile": "/x", "unknown": 1}}},
@@ -88,6 +87,13 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(self.collector.ConfigError):
             self.collector.read_settings(path)
         self.assertEqual(self.collector.read_settings(self.base / "absent.json"), {})
+
+    def test_stock_controller_needs_no_settings(self):
+        # A stock controller reads its own links from ASR's live cache.
+        hubs = self.collector.collector_config(self.network, {})["hubs"]
+        self.assertTrue(hubs[0]["local"])
+        self.assertNotIn("statusFile", hubs[0])
+        self.assertNotIn("statusUrl", hubs[0])
 
     def test_stock_site_settings(self):
         self.collector.configure(self.network, {})

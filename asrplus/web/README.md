@@ -1,0 +1,66 @@
+# ASRPlus web dashboard
+
+A live page for your own ASRPlus network: one card per hub with its
+connections, the current and recent talkers, Connect / Disconnect, and an
+AllStarLink network map. It is off until ASRPlus is set up on the node.
+
+Open it at `https://<your node>/asr/asrplus/`.
+
+## Who can use it
+
+Only someone signed in to ASR on that node with an **administrator** account.
+Anyone else gets "Sign in needed" and no network data. It uses ASR's own
+sign-in, whichever way you sign in to ASR; ASRPlus has no separate login.
+
+Control requests must come from the page itself: the server checks the
+browser's Origin against the page's host and requires the
+`X-ASRPlus-Requested-With: control` header, so a link or form on another site
+cannot run a command.
+
+## Where the files go
+
+Install the files in a folder **outside** ASR's web folder and link it in:
+
+```
+/var/www/html/asrplus/            real files (below)
+/var/www/html/asr/asrplus  ->  /var/www/html/asrplus   (symbolic link)
+```
+
+Why: ASR replaces `/var/www/html/asr` as a whole every time it is installed,
+updated or repaired (`scripts/asr-reapply.sh` builds a new folder and swaps it
+in). Files copied straight into `/var/www/html/asr/asrplus` are lost then.
+ASR's installer keeps exactly this one link, `asr/asrplus ->
+/var/www/html/asrplus` (see `allowed_webroot_symlink` in
+`scripts/asr-rollback.py`), and puts it back after an update. A repair that
+runs `asr-reapply.sh` on its own does not, so the ASRPlus setup tool should
+re-create the link if it is missing. The page must stay under `/asr/`,
+because ASR's sign-in cookie is only sent to `/asr/` pages.
+
+| File | Goes to | Mode |
+|---|---|---|
+| `index.php`, `api.php`, `asrplus-common.php`, `network-graph.php`, `node-info.php`, `asrplus.js`, `asrplus.css` | `/var/www/html/asrplus/` | 0644 root:root |
+| `asrplus-web.sudoers` | `/etc/sudoers.d/asrplus-web` (check with `visudo -cf` first) | 0440 root:root |
+| `README.md` | not installed | |
+
+## What it reads and runs
+
+| What | Path | Notes |
+|---|---|---|
+| ASR | `/var/www/html/asr/include/common.php` | ASR must be installed. |
+| Network file | `/etc/allscan-reimagined/asrplus-network.json` | Hub ids, names and nodes. Missing means "not set up". Must be readable by the web server (the setup tool writes it 0644). |
+| Live status | `/run/allscan-reimagined/asrplus-status.json` | Written by `asrplus-status`. Older than 10 seconds is shown as out of date. |
+| Control | `sudo -n /usr/local/sbin/asrplus-control` | JSON on stdin: `{hub, action, node, permanent, actor}`. |
+| Map lookups | `https://stats.allstarlink.org/api/stats/<node>` | Public data only, cached 5 minutes, at most 12 lookups a minute. Cache in `/var/cache/asrplus-web` when the web server can write there, else its temp folder. |
+
+Hub names come from each hub's `label` and the page title from the network
+`name` in the network file. Nothing about any particular network is built in.
+
+## What this build can do
+
+- Connect and Disconnect (and Perm connect where the network file allows it).
+- Drop a web/IaxRpt client from a hub, where the hub allows `drop-client`.
+- Each hub's `actions` and `permanentLinks` in the network file turn these on
+  or off per hub; `asrplus-control` enforces the same rules.
+
+Not in this build: bans, favorites, custom commands, digital bridge controls,
+updates.
