@@ -10,7 +10,8 @@ const label = readFileSync(new URL('../src/lib/allscanLive.ts', import.meta.url)
 const offeredVersion = '1.0.0-beta.99'
 const offer = {version:offeredVersion,sha256:'a'.repeat(64)}
 const releaseNotes = {...offer,markdown:'# Offered release\n## Changes — General Improvements\n- Fixture change\n## Upgrade Notes\n- Fixture advisory'}
-const jobId = '20261206-120000-abcdef12'
+// Job IDs start with the UTC start time; a current one lets the elapsed clock show.
+const jobId = new Date().toISOString().replace(/[-:]/g,'').replace('T','-').slice(0,15) + '-abcdef12'
 const listener = createServer()
 await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve) })
 const port = listener.address().port
@@ -57,22 +58,31 @@ try {
     await page.getByText('Checking update status…',{exact:true}).waitFor()
     await refresh.waitFor({state:'hidden'})
     queueResponse()
-    await page.getByText('Installing the verified AllScan and ASR update…',{exact:true}).waitFor()
+    await page.getByText('Installing the update…',{exact:true}).waitFor()
+    // #629: progress window shows the step list, bar and elapsed time.
+    const bar = page.getByRole('progressbar',{name:'Update progress'})
+    assert.equal(await bar.getAttribute('aria-valuenow'),'71')
+    await page.getByText('Step 6 of 7',{exact:true}).waitFor()
+    await page.getByText(/^Time: \d+:\d{2}$/).waitFor()
+    assert.equal(await page.locator('.asr-update-steps li.is-done').count(),5)
+    assert.match(await page.locator('.asr-update-steps li.is-current').innerText(),/Install/)
     assert.equal(await page.evaluate(() => localStorage.getItem('asrUpdateJobId.v1')), jobId)
     installed = 'v1.0.0 Beta 99'
     state = 'restoring'
-    await page.getByText('Restoring configuration…',{exact:true}).waitFor()
-    await page.getByText('Please do not close this window while the update is in progress.',{exact:true}).waitFor()
+    await page.getByText('Undoing the update…',{exact:true}).waitFor()
+    await page.getByText('Undo: restoring the previous version',{exact:true}).waitFor()
+    assert.match(await page.locator('.asr-update-steps li.is-stopped').innerText(),/Install/)
+    await page.getByText('Keep this window open until the update finishes.',{exact:true}).waitFor()
     assert.equal(await refresh.count(),0,'refresh appeared during restoration')
     // Active updates must keep the progress dialog visible.
     const dialog = page.getByRole('dialog',{name:'Update ASR'})
     const close = page.getByRole('button',{name:'Close Update ASR'})
     assert.equal(await close.count(),0,'close control visible during update')
     assert.ok(await page.getByRole('tab',{name:'What’s New'}).isDisabled())
-    const warning = dialog.getByText('Please do not close this window while the update is in progress.',{exact:true})
+    const warning = dialog.getByText('Keep this window open until the update finishes.',{exact:true})
     assert.equal(await warning.evaluate(el => getComputedStyle(el).color),'rgb(255, 146, 146)')
     assert.ok(await warning.evaluate(el => parseFloat(getComputedStyle(el).fontSize) > parseFloat(getComputedStyle(el.parentElement).fontSize)))
-    await dialog.getByText(/A success or failure message will appear/).waitFor()
+    await dialog.getByText(/shows the result when it is confirmed/).waitFor()
     await page.keyboard.press('Escape')
     assert.ok(await dialog.isVisible(),'Escape dismissed active update')
     await page.locator('.asr-update-overlay').dispatchEvent('mousedown')
@@ -90,7 +100,8 @@ try {
     assert.equal(await page.evaluate(() => localStorage.getItem('asrUpdateJobId.v1')),jobId)
     unavailable = false
     state = 'health'
-    await page.getByText('Running health checks…',{exact:true}).waitFor()
+    await page.getByText('Testing that everything works…',{exact:true}).waitFor()
+    await page.getByText('Step 7 of 7',{exact:true}).waitFor()
     assert.equal(await refresh.count(),0)
     if(outcome === 'failed') installed = label
     state = outcome
@@ -100,11 +111,14 @@ try {
       assert.equal(await success.evaluate(el => getComputedStyle(el).color),'rgb(134, 239, 172)')
       await page.getByText(/It is safe to close this window/).waitFor()
       await page.getByRole('button',{name:'Reload ASR',exact:true}).waitFor()
+      assert.equal(await bar.getAttribute('aria-valuenow'),'100')
+      await page.getByText('All steps done',{exact:true}).waitFor()
       await refresh.waitFor()
     } else {
       await page.getByText('Update needs attention',{exact:true}).waitFor()
       await page.getByText(/The previous installation was restored successfully./).waitFor()
       await page.getByRole('button',{name:'Download Error Log'}).waitFor()
+      assert.match(await page.locator('.asr-update-steps li.is-stopped').innerText(),/Test/)
       assert.equal(await refresh.count(),0,'rollback must not display stale refresh prompt')
     }
     await close.waitFor()
