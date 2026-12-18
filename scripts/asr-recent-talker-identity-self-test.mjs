@@ -38,3 +38,5 @@ for (let i=0;i<10000;i++) {
   count++
 }
 console.log('PASS', count, 'event-scoped identity equivalence, boundary and stable-tie cases')
+// Display-only hidden stations (#608) share this run.
+await import('./asr-hidden-stations-self-test.mjs')
