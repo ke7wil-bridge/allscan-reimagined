@@ -116,7 +116,8 @@ def api_case(replies, expected, urls, host=""):
         assert kwargs["timeout"] == 5
         rc, body, status, location = replies[len(observed)-1]
         return subprocess.CompletedProcess(command, rc, body+"\n"+status+"\n"+location, "")
-    with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host}):
+    with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host}), \
+            patch.object(module, "apache_tls_sites", return_value=[]):
         check = module.dashboard_api_check(runner)
     assert check["state"] == expected, check
     assert check["ok"] == (expected == "responsive")
@@ -149,6 +150,63 @@ api_case([reply("", "000", rc=60)], "local-api-tls-unverified", [named], host)
 api_case([reply("", "301", HTTPS)], "local-api-redirect-unverified", [named], host)
 for invalid_host in ("https://example.com", "bad:443", "foo..bar", "user@host", "bad/host"):
     api_case([], "local-api-config-invalid", [], invalid_host)
+# #570 field case: loopback HTTPS certificate names only the node's DNS name.
+# With no setting, ASR tries the enabled Apache HTTPS site: system trust, then
+# the exact root-owned certificate Apache serves. Never -k, always loopback.
+def auto_case(replies, trusted, sites=(("n7xak-qth.local", "/etc/ssl/certs/node.pem"),)):
+    observed = []
+    def runner(command, **kwargs):
+        observed.append(command)
+        assert not any(opt in command for opt in ("-k", "--insecure", "-L", "--location"))
+        if command[-1].startswith("https://n7xak"):
+            assert command[command.index("--connect-to")+1] == "::127.0.0.1:443"
+        rc, body, status, location = replies[len(observed)-1]
+        return subprocess.CompletedProcess(command, rc, body+"\n"+status+"\n"+location, "")
+    with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": "", "ASR_HEALTH_HTTPS_CAFILE": ""}), \
+            patch.object(module, "apache_tls_sites", return_value=list(sites)), \
+            patch.object(module, "trusted_https_cafile", return_value=trusted):
+        check = module.dashboard_api_check(runner)
+    assert len(observed) == len(replies), observed
+    return check, observed
+site = "https://n7xak-qth.local"+module.DASHBOARD_API_PATH
+check, calls = auto_case([reply("", "301", HTTPS), reply("", "000", rc=60), reply("", "000", rc=60), reply()], True)
+assert check["state"] == "responsive" and "n7xak-qth.local" in check["detail"], check
+assert [c[-1] for c in calls] == [HTTP, HTTPS, site, site]
+assert "--cacert" not in calls[2] and calls[3][calls[3].index("--cacert")+1] == "/etc/ssl/certs/node.pem"
+check, calls = auto_case([reply("", "301", HTTPS), reply("", "000", rc=60), reply()], True)
+assert check["state"] == "responsive" and "--cacert" not in calls[2]
+check, calls = auto_case([reply("", "301", HTTPS), reply("", "000", rc=60), reply("", "000", rc=60)], False)
+assert check["state"] == "local-api-tls-unverified" and "certificate" in check["action"], check
+check, calls = auto_case([reply("", "301", site), reply()], False)
+assert check["state"] == "responsive" and [c[-1] for c in calls] == [HTTP, site]
+check, calls = auto_case([reply("", "301", HTTPS), reply("", "000", rc=60)], True, sites=())
+assert check["state"] == "local-api-tls-unverified"
+check, calls = auto_case([reply("", "503")], True)
+assert check["state"] == "local-api-http-error" and len(calls) == 1
+with _tempfile.TemporaryDirectory() as d:
+    enabled = Path(d) / "sites-enabled"
+    enabled.mkdir()
+    (enabled / "000-default.conf").write_text("<VirtualHost *:80>\n ServerName plain.test\n</VirtualHost>\n")
+    (enabled / "default-ssl.conf").write_text("""<IfModule mod_ssl.c>
+<VirtualHost _default_:443>
+  # ServerName commented.test
+  ServerName https://radio.example.test:443
+  SSLEngine on
+  SSLCertificateFile "/etc/ssl/certs/radio.pem"
+</VirtualHost>
+<VirtualHost *:443>
+  SSLCertificateFile /etc/ssl/certs/snakeoil.pem
+</VirtualHost>
+<VirtualHost *:443>
+  ServerName no-cert.test
+</VirtualHost>
+</IfModule>
+""")
+    names = {"/etc/ssl/certs/snakeoil.pem": ["n7xak-qth.local", "*.bad", "n7xak-qth"]}
+    found = module.apache_tls_sites(Path(d), lambda cert: names.get(cert, []))
+    assert found == [("radio.example.test", "/etc/ssl/certs/radio.pem"), ("n7xak-qth.local", "/etc/ssl/certs/snakeoil.pem")], found
+    assert module.apache_tls_sites(Path(d) / "missing") == []
+print("ASR #570 HTTPS site auto-detection self-test: PASS")
 # Adam (N7XAK) follow-up: explicit local certificate for a self-signed HTTPS host.
 def cafile_case(trusted, host, expected, cafile="/etc/ssl/certs/ssl-cert-snakeoil.pem"):
     observed = []
@@ -233,7 +291,7 @@ with _tempfile.TemporaryDirectory() as d:
     for thread in threads:
         thread.start()
 
-    def real_case(expected, host="", trust=True):
+    def real_case(expected, host="", trust=True, sites=()):
         calls = []
         def runner(command, **kwargs):
             calls.append(command[-1])
@@ -248,7 +306,8 @@ with _tempfile.TemporaryDirectory() as d:
                 args += ["--cacert", str(cert)]
             response = subprocess.run(args+["--show-error", command[-1]], **kwargs)
             return response
-        with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host}):
+        with patch.dict(os.environ, {"ASR_HEALTH_HTTPS_HOST": host}), \
+                patch.object(module, "apache_tls_sites", return_value=sites):
             check = module.dashboard_api_check(runner)
         assert check["state"] == expected, (check, calls)
         return calls
@@ -257,6 +316,12 @@ with _tempfile.TemporaryDirectory() as d:
         httpd.redirect = HTTPS
         assert real_case("responsive") == [HTTP, HTTPS]
         assert real_case("local-api-tls-unverified", trust=False) == [HTTP, HTTPS]
+        # #570: real curl, no setting: the node's own Apache HTTPS site and its
+        # exact certificate verify; a different certificate still fails.
+        with patch.object(module, "trusted_https_cafile", return_value=True):
+            assert real_case("responsive", trust=False, sites=[("radio.example.test", str(cert))]) == [HTTP, HTTPS, named, named]
+            assert real_case("local-api-tls-unverified", trust=False, sites=[("wrong.example.test", str(cert))]) == [
+                HTTP, HTTPS] + ["https://wrong.example.test"+module.DASHBOARD_API_PATH] * 2
         assert real_case("responsive", host="radio.example.test") == [named]
         # Configured local certificate trusts only that certificate (no default bundle).
         with patch.object(module, "trusted_https_cafile", return_value=True):
