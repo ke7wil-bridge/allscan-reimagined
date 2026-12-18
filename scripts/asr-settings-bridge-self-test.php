@@ -765,6 +765,11 @@ check(strpos($settingsSource, "[data-bridge-setup-tgif-password], [data-net-tgif
 check(strpos($settingsSource, "'p25-plan', 'p25-install'") !== false, 'P25 helper actions are unavailable.');
 check(strpos($settingsSource, "'nxdn-plan', 'nxdn-install'") !== false, 'NXDN helper actions are unavailable.');
 check(strpos($settingsSource, "'ysf-plan', 'ysf-install'") !== false, 'YSF helper actions are unavailable.');
+check(strpos($settingsSource, "'dstar-plan', 'dstar-install', 'ambe-sticks',") !== false, 'D-Star helper actions are unavailable.');
+check(strpos($settingsSource, "asrSettingsRunBridgeSetup('ambe-sticks'") !== false, 'Docker installs cannot list the host USB AMBE sticks.');
+foreach(['asr-container-host-client.py', 'asr-container-host-broker.py'] as $brokerFile) {
+	check(strpos((string)file_get_contents(__DIR__ . '/' . $brokerFile), '"dstar-plan", "dstar-install", "ambe-sticks",') !== false, "Docker broker path lacks D-Star setup: $brokerFile");
+}
 check(substr_count($settingsSource, "'dstar-plan', 'dstar-install'") === 2, 'D-Star helper actions are unavailable.');
 check(str_contains($settingsSource, '<option value="dstar">D-Star (USB AMBE stick)</option>'), 'Add Bridge has no D-Star choice.');
 check(is_string($reapplySource) && str_contains($reapplySource, 'asr-bridge-setup-helper.py dstar-plan')

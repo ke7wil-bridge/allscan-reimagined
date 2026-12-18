@@ -95,8 +95,8 @@ def completed(response):
                         ("queued", "pending", "manualInterventionRequired", "recoveryRequired")))
 
 
-SETUP_ROUTES = frozenset({"backup","m17-plan","p25-plan","nxdn-plan","ysf-plan","dmr-plan",
-                         "p25-install","nxdn-install","ysf-install","dmr-install","dmr-diagnose",
+SETUP_ROUTES = frozenset({"backup","m17-plan","p25-plan","nxdn-plan","ysf-plan","dstar-plan","dmr-plan",
+                         "p25-install","nxdn-install","ysf-install","dstar-install","dmr-install","dmr-diagnose",
                          "dmr-security-update","net-bridge-plan"})
 
 

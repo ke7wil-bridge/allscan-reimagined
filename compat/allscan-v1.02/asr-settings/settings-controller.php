@@ -2790,14 +2790,27 @@ function asrSettingsM17SetupPayload(&$error) {
 
 // USB AMBE sticks a D-Star bridge can use: stable /dev/serial/by-id names.
 function asrSettingsAmbeSticks() {
+	static $cached = null;
+	if(is_array($cached)) return $cached;
 	$sticks = [];
 	$directory = '/dev/serial/by-id';
-	$names = @scandir($directory);
-	if(!is_array($names)) return $sticks;
+	$names = [];
+	if(@filetype('/run/allscan-reimagined-host/bridge-setup.sock') === 'socket') {
+		// Docker: the stick is plugged into the host, where the bridge runs.
+		$listError = '';
+		$listed = asrSettingsRunBridgeSetup('ambe-sticks', new stdClass(), $listError);
+		foreach((is_array($listed) && is_array($listed['sticks'] ?? null)) ? $listed['sticks'] : [] as $path) {
+			if(is_string($path) && strpos($path, $directory . '/') === 0) $names[] = substr($path, strlen($directory) + 1);
+		}
+	} else {
+		$names = @scandir($directory);
+		if(!is_array($names)) $names = [];
+	}
 	foreach($names as $name) {
 		if(!preg_match('/^[A-Za-z0-9_.:+-]{1,200}$/D', $name)) continue;
 		$sticks[] = $directory . '/' . $name;
 	}
+	$cached = $sticks;
 	return $sticks;
 }
 
@@ -3099,7 +3112,7 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'ambe-sticks', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
