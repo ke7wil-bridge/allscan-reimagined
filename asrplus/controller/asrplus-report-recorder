@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""ASRPlus Reports recorder: turn the controller's live network status into reports.
+
+Runs on the controller next to asrplus-status. Every few seconds it reads the
+dashboard snapshot (/run/allscan-reimagined/asrplus-status.json) and keeps
+running totals for the current local day and hour: which stations were
+connected to each node and for how long, key-ups, airtime, peak concurrent
+connections and node outages. At each hour and at local midnight it stores
+the finished period in an SQLite database that the Reports page reads. A live
+report for the day so far is written every 30 seconds.
+
+Nothing here is site-specific: nodes and names come from the snapshot, which
+comes from the network definition. Times are the controller's local time.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import grp
+import json
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import tempfile
+import time
+
+STATUS = Path("/run/allscan-reimagined/asrplus-status.json")
+ROOT = Path("/var/lib/asrplus/reports")
+SAMPLE_SECONDS = 2.0
+GAP_SECONDS = 30          # longer than this without a fresh snapshot is a coverage gap
+LIVE_EVERY_SECONDS = 30
+STATE_EVERY_SECONDS = 60
+RETENTION_DAYS = 400
+WEB_GROUP = "www-data"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS reports (
+  day TEXT PRIMARY KEY CHECK(day GLOB '????-??-??'), generated_at TEXT NOT NULL,
+  timezone TEXT NOT NULL, coverage_complete INTEGER NOT NULL,
+  unique_connections INTEGER, peak INTEGER, keyups INTEGER,
+  airtime_seconds REAL, critical_errors INTEGER, raw_json TEXT NOT NULL,
+  imported_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hubs (
+  day TEXT NOT NULL REFERENCES reports(day) ON DELETE CASCADE,
+  name TEXT NOT NULL, node TEXT NOT NULL, available INTEGER NOT NULL,
+  coverage_complete INTEGER NOT NULL, health TEXT, peak INTEGER,
+  keyups INTEGER, airtime_seconds REAL, failures_json TEXT NOT NULL,
+  PRIMARY KEY(day,node));
+CREATE TABLE IF NOT EXISTS stations (
+  day TEXT NOT NULL REFERENCES reports(day) ON DELETE CASCADE,
+  hub TEXT NOT NULL, callsign TEXT NOT NULL, node_id TEXT NOT NULL,
+  mode TEXT NOT NULL, direction TEXT NOT NULL, location TEXT,
+  connected_seconds REAL, keyups INTEGER, airtime_seconds REAL);
+CREATE TABLE IF NOT EXISTS digital (
+  day TEXT NOT NULL REFERENCES reports(day) ON DELETE CASCADE,
+  mode TEXT NOT NULL, coverage TEXT NOT NULL, unique_stations INTEGER,
+  keyups INTEGER, airtime_seconds REAL, PRIMARY KEY(day,mode));
+CREATE TABLE IF NOT EXISTS coverage (
+  day TEXT NOT NULL REFERENCES reports(day) ON DELETE CASCADE,
+  note TEXT NOT NULL, PRIMARY KEY(day,note));
+CREATE TABLE IF NOT EXISTS hourly_network (
+  hour_start TEXT PRIMARY KEY, hour_local TEXT NOT NULL, timezone TEXT NOT NULL,
+  coverage_complete INTEGER NOT NULL, unique_connections INTEGER, peak INTEGER,
+  keyups INTEGER, airtime_seconds REAL, connected_seconds REAL,
+  collected_at TEXT NOT NULL, raw_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hourly_hubs (
+  hour_start TEXT NOT NULL REFERENCES hourly_network(hour_start) ON DELETE CASCADE,
+  name TEXT NOT NULL, node TEXT NOT NULL, available INTEGER NOT NULL,
+  coverage_complete INTEGER NOT NULL, unique_connections INTEGER, peak INTEGER,
+  keyups INTEGER, airtime_seconds REAL, connected_seconds REAL,
+  PRIMARY KEY(hour_start,node));
+CREATE TABLE IF NOT EXISTS hourly_stations (
+  hour_start TEXT NOT NULL REFERENCES hourly_network(hour_start) ON DELETE CASCADE,
+  hub TEXT NOT NULL, callsign TEXT NOT NULL, node_id TEXT NOT NULL,
+  mode TEXT NOT NULL, connected_seconds REAL, keyups INTEGER, airtime_seconds REAL,
+  PRIMARY KEY(hour_start,hub,callsign,node_id,mode));
+CREATE TABLE IF NOT EXISTS hourly_digital (
+  hour_start TEXT NOT NULL REFERENCES hourly_network(hour_start) ON DELETE CASCADE,
+  mode TEXT NOT NULL, coverage TEXT NOT NULL, unique_stations INTEGER,
+  keyups INTEGER, airtime_seconds REAL, PRIMARY KEY(hour_start,mode));
+"""
+
+
+def local_zone_name() -> str:
+    try:
+        target = os.readlink("/etc/localtime")
+        if "zoneinfo/" in target:
+            return target.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    try:
+        return Path("/etc/timezone").read_text(encoding="utf-8").strip() or "UTC"
+    except OSError:
+        return time.tzname[0] or "UTC"
+
+
+def iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def local_day(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(epoch))
+
+
+def local_hour(epoch: float) -> int:
+    """Epoch of the start of the local hour containing epoch."""
+    t = time.localtime(epoch)
+    return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, 0, 0, 0, 0, -1)))
+
+
+def day_start(day: str) -> int:
+    y, m, d = map(int, day.split("-"))
+    return int(time.mktime((y, m, d, 0, 0, 0, 0, 0, -1)))
+
+
+def is_callsign(value: str) -> bool:
+    return any(ch.isalpha() for ch in value)
+
+
+class Period:
+    """Running totals for one reporting period (a day or an hour)."""
+
+    def __init__(self, start: float, hubs: dict | None = None):
+        self.start = start
+        self.covered = 0.0
+        self.gaps: list[list[float]] = []
+        self.hubs: dict[str, dict] = hubs or {}
+        self.stations: dict[str, dict] = {}
+        self.peak = 0
+        self.breakdown = {key: {"keyups": 0, "airtime_seconds": 0.0}
+                          for key in ("incoming", "outgoing", "unclassified", "total")}
+        self.health: list[str] = []
+
+    def to_json(self) -> dict:
+        return {"start": self.start, "covered": self.covered, "gaps": self.gaps, "hubs": self.hubs,
+                "stations": self.stations, "peak": self.peak, "breakdown": self.breakdown,
+                "health": self.health}
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Period":
+        period = cls(float(data["start"]))
+        period.covered = float(data.get("covered", 0))
+        period.gaps = list(data.get("gaps", []))
+        period.hubs = dict(data.get("hubs", {}))
+        period.stations = dict(data.get("stations", {}))
+        period.peak = int(data.get("peak", 0))
+        period.breakdown.update(data.get("breakdown", {}))
+        period.health = list(data.get("health", []))
+        return period
+
+    def hub(self, hub: dict) -> dict:
+        entry = self.hubs.setdefault(str(hub["node"]), {
+            "name": str(hub.get("name") or hub.get("label") or hub["node"]), "node": str(hub["node"]),
+            "available_seconds": 0.0, "seen_seconds": 0.0, "peak": 0, "keyups": 0, "airtime_seconds": 0.0,
+            "connected_seconds": 0.0, "outages": []})
+        entry["name"] = str(hub.get("name") or entry["name"])
+        return entry
+
+    def station(self, hub_name: str, node_id: str, callsign: str, mode: str, direction: str,
+                location: str = "") -> dict:
+        key = "|".join((hub_name, node_id, callsign, mode))
+        entry = self.stations.setdefault(key, {
+            "hub": hub_name, "callsign": callsign, "node_id": node_id, "mode": mode,
+            "direction": direction, "location": location, "connected_seconds": 0.0,
+            "keyups": 0, "airtime_seconds": 0.0})
+        if direction and entry["direction"] in ("", "?"):
+            entry["direction"] = direction
+        if location and not entry["location"]:
+            entry["location"] = location
+        return entry
+
+    def add_talk(self, hub_name: str, station: dict, seconds: float, direction: str) -> None:
+        station["keyups"] += 1
+        station["airtime_seconds"] += seconds
+        key = {"IN": "incoming", "OUT": "outgoing"}.get(direction, "unclassified")
+        for bucket in (key, "total"):
+            self.breakdown[bucket]["keyups"] += 1
+            self.breakdown[bucket]["airtime_seconds"] += seconds
+        hub = next((h for h in self.hubs.values() if h["name"] == hub_name), None)
+        if hub is not None:
+            hub["keyups"] += 1
+            hub["airtime_seconds"] += seconds
+
+    def summary(self, span: float) -> dict:
+        # Links between this network's own nodes are not "connections" to it.
+        connected = [s for s in self.stations.values()
+                     if (s["connected_seconds"] > 0 or s["keyups"]) and not s.get("network_link")]
+        unique = {s["callsign"] or s["node_id"] for s in connected}
+        complete = self.covered >= span - GAP_SECONDS and not self.gaps
+        return {"coverage_complete": complete, "unique_connections": len(unique), "peak": self.peak,
+                "keyups": self.breakdown["total"]["keyups"],
+                "airtime_seconds": round(self.breakdown["total"]["airtime_seconds"], 1),
+                "connected_seconds": round(sum(s["connected_seconds"] for s in self.stations.values()), 1),
+                "critical_errors": 0,
+                "transmission_breakdown": {k: {"keyups": v["keyups"], "airtime_seconds": round(v["airtime_seconds"], 1)}
+                                           for k, v in self.breakdown.items()}}
+
+    def coverage_notes(self, span: float) -> list[str]:
+        notes = []
+        if self.covered < span - GAP_SECONDS:
+            missing = span - self.covered
+            notes.append(f"Recorder was not running for about {round(missing / 60)} minutes of this period.")
+        for start, end in self.gaps[:20]:
+            notes.append(f"No network status from {time.strftime('%H:%M', time.localtime(start))} "
+                         f"to {time.strftime('%H:%M', time.localtime(end))}.")
+        return notes
+
+    def hub_rows(self, span: float) -> list[dict]:
+        rows = []
+        for hub in sorted(self.hubs.values(), key=lambda h: h["name"].lower()):
+            seen = hub["seen_seconds"] or 1
+            share = hub["available_seconds"] / seen
+            rows.append({"name": hub["name"], "node": hub["node"], "available": hub["available_seconds"] > 0,
+                         "coverage_complete": share > 0.98 and self.covered >= span - GAP_SECONDS,
+                         "health": "Available" if share > 0.98 else f"Available {round(share * 100)}% of the time",
+                         "peak": hub["peak"], "keyups": hub["keyups"],
+                         "airtime_seconds": round(hub["airtime_seconds"], 1),
+                         "connected_seconds": round(hub["connected_seconds"], 1),
+                         "failures": hub["outages"][:50]})
+        return rows
+
+    def station_rows(self) -> list[dict]:
+        return [dict(s, connected_seconds=round(s["connected_seconds"], 1), airtime_seconds=round(s["airtime_seconds"], 1))
+                for s in self.stations.values() if s["connected_seconds"] > 0 or s["keyups"]]
+
+
+class Recorder:
+    def __init__(self, root: Path = ROOT, status: Path = STATUS, zone: str | None = None):
+        self.root, self.status_path = root, status
+        self.zone = zone or local_zone_name()
+        self.day: Period | None = None
+        self.hour: Period | None = None
+        self.last_sample = 0.0
+        self.last_fresh = 0.0
+        self.talking: dict[str, dict] = {}
+        self.outage: dict[str, float] = {}
+        self.last_live = self.last_state = 0.0
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(self.root / "analytics.sqlite3"))
+        self.db.executescript(SCHEMA)
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.share(self.root / "analytics.sqlite3")
+        self.load_state()
+
+    # ---- persistence -------------------------------------------------------------
+    def share(self, path: Path) -> None:
+        try:
+            os.chown(path, 0, grp.getgrnam(WEB_GROUP).gr_gid)
+            os.chmod(path, 0o640)
+        except (KeyError, PermissionError, OSError):
+            pass
+
+    def write_json(self, name: str, payload: dict) -> None:
+        target = self.root / name
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=self.root)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, separators=(",", ":"))
+            self.share(Path(temporary))
+            os.replace(temporary, target)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def load_state(self) -> None:
+        try:
+            data = json.loads((self.root / "state.json").read_text(encoding="utf-8"))
+            self.day = Period.from_json(data["day"])
+            self.hour = Period.from_json(data["hour"])
+            self.last_fresh = self.last_sample = float(data.get("last_sample", 0))
+            self.talking = dict(data.get("talking", {}))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def save_state(self) -> None:
+        if self.day and self.hour:
+            self.write_json("state.json", {"day": self.day.to_json(), "hour": self.hour.to_json(),
+                                           "last_sample": self.last_sample, "talking": self.talking})
+
+    # ---- periods -----------------------------------------------------------------
+    def roll(self, now: float) -> None:
+        if self.day is None:
+            self.day = Period(day_start(local_day(now)))
+        if self.hour is None:
+            self.hour = Period(local_hour(now))
+        while local_hour(now) != self.hour.start:
+            end = self.hour.start + 3600
+            self.store_hour(self.hour)
+            self.hour = Period(local_hour(end) if end <= now else local_hour(now))
+        today = day_start(local_day(now))
+        while today != self.day.start:
+            self.store_day(self.day)
+            self.day = Period(today)
+
+    def report(self, period: Period, end: float, live: bool = False) -> dict:
+        span = end - period.start
+        day = local_day(period.start)
+        report = {"day": day, "timezone": self.zone, "generated_at": iso(time.time()),
+                  "summary": period.summary(span), "coverage_notes": period.coverage_notes(span),
+                  "digital": [], "hubs": period.hub_rows(span), "stations": period.station_rows(),
+                  "health_events": period.health[:200]}
+        if live:
+            previous = self.db.execute("SELECT day,generated_at FROM reports ORDER BY day DESC LIMIT 1").fetchone()
+            report.update(window_start=iso(period.start), window_end=iso(end),
+                          boundary_basis="local midnight",
+                          previous_report_day=previous[0] if previous else None,
+                          previous_report_generated_at=previous[1] if previous else None)
+        return report
+
+    def store_day(self, period: Period) -> None:
+        end = day_start(local_day(period.start + 86400 + 3600))  # next local midnight, DST-safe
+        report = self.report(period, end)
+        s = report["summary"]
+        now = iso(time.time())
+        with self.db:
+            self.db.execute("DELETE FROM reports WHERE day=?", (report["day"],))
+            self.db.execute("INSERT INTO reports VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+                report["day"], report["generated_at"], self.zone, int(s["coverage_complete"]),
+                s["unique_connections"], s["peak"], s["keyups"], s["airtime_seconds"], 0,
+                json.dumps(report, separators=(",", ":")), now))
+            for hub in report["hubs"]:
+                self.db.execute("INSERT INTO hubs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                    report["day"], hub["name"], hub["node"], int(hub["available"]), int(hub["coverage_complete"]),
+                    hub["health"], hub["peak"], hub["keyups"], hub["airtime_seconds"], json.dumps(hub["failures"])))
+            for st in report["stations"]:
+                self.db.execute("INSERT INTO stations VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                    report["day"], st["hub"], st["callsign"], st["node_id"], st["mode"], st["direction"],
+                    st["location"], st["connected_seconds"], st["keyups"], st["airtime_seconds"]))
+            for note in report["coverage_notes"]:
+                self.db.execute("INSERT OR IGNORE INTO coverage VALUES (?,?)", (report["day"], note))
+            cutoff = local_day(period.start - RETENTION_DAYS * 86400)
+            self.db.execute("DELETE FROM reports WHERE day<?", (cutoff,))
+            self.db.execute("DELETE FROM hourly_network WHERE hour_start<?", (iso(day_start(cutoff)),))
+
+    def store_hour(self, period: Period) -> None:
+        end = period.start + 3600
+        s = period.summary(3600)
+        start = iso(period.start)
+        with self.db:
+            self.db.execute("DELETE FROM hourly_network WHERE hour_start=?", (start,))
+            self.db.execute("INSERT INTO hourly_network VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+                start, time.strftime("%Y-%m-%dT%H:00", time.localtime(period.start)), self.zone,
+                int(s["coverage_complete"]), s["unique_connections"], s["peak"], s["keyups"],
+                s["airtime_seconds"], s["connected_seconds"], iso(time.time()),
+                json.dumps(self.report(period, end), separators=(",", ":"))))
+            for hub in period.hub_rows(3600):
+                unique = len({st["callsign"] or st["node_id"] for st in period.station_rows()
+                              if st["hub"] == hub["name"] and not st.get("network_link")})
+                self.db.execute("INSERT INTO hourly_hubs VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                    start, hub["name"], hub["node"], int(hub["available"]), int(hub["coverage_complete"]),
+                    unique, hub["peak"], hub["keyups"], hub["airtime_seconds"], hub["connected_seconds"]))
+            for st in period.station_rows():
+                self.db.execute("INSERT OR REPLACE INTO hourly_stations VALUES (?,?,?,?,?,?,?,?)", (
+                    start, st["hub"], st["callsign"], st["node_id"], st["mode"],
+                    st["connected_seconds"], st["keyups"], st["airtime_seconds"]))
+
+    # ---- sampling ----------------------------------------------------------------
+    def sample(self, snapshot: dict | None, now: float) -> None:
+        self.roll(now)
+        periods = (self.day, self.hour)
+        generated = float((snapshot or {}).get("generatedEpoch") or 0)
+        fresh = snapshot is not None and snapshot.get("ok") is not False and 0 <= now - generated <= GAP_SECONDS
+        if not fresh:
+            return
+        # Coverage counts only time between fresh snapshots; a longer silence
+        # (recorder stopped, or no network status) is recorded as a gap.
+        dt = now - self.last_fresh if self.last_fresh else 0.0
+        if dt > GAP_SECONDS:
+            for period in periods:
+                period.gaps.append([max(self.last_fresh, period.start), now])
+            dt = 0.0
+        self.last_fresh = self.last_sample = now
+        for period in periods:
+            period.covered += dt
+        hubs = [h for h in snapshot.get("hubs", []) if isinstance(h, dict) and h.get("node")]
+        network_nodes = {str(h["node"]) for h in hubs}
+        names = {str(h.get("id")): str(h.get("name") or h["node"]) for h in hubs}
+        remote_now: set[tuple] = set()
+        for hub in hubs:
+            up = hub.get("available") is True and hub.get("stale") is not True
+            node = str(hub["node"])
+            if not up and node not in self.outage:
+                self.outage[node] = now
+            elif up and node in self.outage:
+                started = self.outage.pop(node)
+                text = (f"{names.get(str(hub.get('id')), node)} (node {node}) was offline from "
+                        f"{time.strftime('%H:%M', time.localtime(started))} to {time.strftime('%H:%M', time.localtime(now))}.")
+                for period in periods:
+                    period.health.append(text)
+                    period.hub(hub)["outages"].append(text)
+            rows = [r for r in hub.get("connections", []) if isinstance(r, dict) and r.get("node")]
+            for period in periods:
+                entry = period.hub(hub)
+                entry["seen_seconds"] += dt
+                if up:
+                    entry["available_seconds"] += dt
+                entry["peak"] = max(entry["peak"], len(rows))
+            if not up:
+                continue
+            for row in rows:
+                value = str(row["node"])
+                callsign = str(row.get("callsign") or (value if is_callsign(value) else "")).upper()[:16]
+                node_id = "" if value == callsign and callsign else value
+                mode = str(row.get("source") or row.get("mode") or "AllStar")[:24]
+                direction = str(row.get("direction") or "")[:8]
+                label = str(row.get("label") or "")[:120]
+                network_link = value in network_nodes
+                if not network_link:
+                    remote_now.add(callsign or node_id)
+                for period in periods:
+                    station = period.station(names.get(str(hub.get("id")), node), node_id, callsign, mode, direction, label)
+                    station["connected_seconds"] += dt
+                    station["network_link"] = network_link
+                    period.hub(hub)["connected_seconds"] += dt
+        for period in periods:
+            period.peak = max(period.peak, len(remote_now))
+        self.talkers(snapshot, hubs, names, now)
+
+    def talkers(self, snapshot: dict, hubs: list[dict], names: dict, now: float) -> None:
+        current: dict[str, dict] = {}
+        for row in snapshot.get("talkers", []):
+            if not isinstance(row, dict) or row.get("current") is not True:
+                continue
+            hub_id = str(row.get("hubId") or "")
+            callsign = str(row.get("callsign") or "").upper()[:16]
+            node = str(row.get("node") or "")[:16]
+            if not hub_id or not (callsign or node):
+                continue
+            started = float(row.get("startedEpoch") or now)
+            key = f"{hub_id}|{callsign}|{node}|{int(started)}"
+            current[key] = {"hub": hub_id, "callsign": callsign, "node": node, "started": started,
+                            "mode": str(row.get("source") or "AllStar")[:24],
+                            "location": str(row.get("location") or "")[:120]}
+        for key, talk in list(self.talking.items()):
+            if key in current:
+                continue
+            del self.talking[key]
+            self.finish_talk(talk, hubs, names, now)
+        for key, talk in current.items():
+            self.talking.setdefault(key, talk)
+
+    def finish_talk(self, talk: dict, hubs: list[dict], names: dict, now: float) -> None:
+        seconds = max(0.0, min(now - float(talk["started"]), 3600.0))
+        hub = next((h for h in hubs if str(h.get("id")) == talk["hub"]), None)
+        hub_name = names.get(talk["hub"], talk["hub"])
+        direction = ""
+        if hub is not None:
+            row = next((r for r in hub.get("connections", []) if str(r.get("node")) in (talk["node"], talk["callsign"])), None)
+            direction = str((row or {}).get("direction") or "")
+        node_id = "" if talk["node"] == talk["callsign"] else talk["node"]
+        for period in (self.day, self.hour):
+            # Credit the talk to the connected station it came through, when known.
+            station = next((st for st in period.stations.values() if st["hub"] == hub_name and (
+                (node_id and st["node_id"] == node_id) or (talk["callsign"] and st["callsign"] == talk["callsign"]))), None)
+            if station is None:
+                station = period.station(hub_name, node_id, talk["callsign"], talk["mode"], direction, talk["location"])
+            if hub is not None:
+                period.hub(hub)
+            period.add_talk(hub_name, station, seconds, direction)
+
+    def tick(self, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        try:
+            snapshot = json.loads(self.status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            snapshot = None
+        self.sample(snapshot if isinstance(snapshot, dict) else None, now)
+        if now - self.last_live >= LIVE_EVERY_SECONDS:
+            self.last_live = now
+            self.write_json("live-report.json", self.report(self.day, now, live=True))
+        if now - self.last_state >= STATE_EVERY_SECONDS:
+            self.last_state = now
+            self.save_state()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--once", action="store_true", help="take one sample and exit (for checks)")
+    args = parser.parse_args()
+    recorder = Recorder()
+    stopping = []
+    signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
+    try:
+        while True:
+            recorder.tick()
+            if args.once or stopping:
+                break
+            time.sleep(SAMPLE_SECONDS)
+    finally:
+        recorder.save_state()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
