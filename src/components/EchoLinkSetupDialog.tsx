@@ -119,6 +119,11 @@ export default function EchoLinkSetupDialog({ onClose }: Props) {
       setPending({ verb, body, action, message: 'This reloads EchoLink and drops any active EchoLink connections. AllStar links stay up.' })
       return
     }
+    // Docker: EchoLink set up by hand before ASR. Never change it silently.
+    if (verb === 'apply' && status?.config.origin === 'hand-made') {
+      setPending({ verb, body, action, message: 'EchoLink was set up on this node outside ASR. ASR backs that setup up first and changes only the fields you edited.' })
+      return
+    }
     void run(verb, body, label)
   }
 

@@ -47,4 +47,7 @@ Forward UDP 5198-5199 to the node and allow outbound TCP 5200.
   and errors never contain it.
 - Backups are root-only (`0700` directory, `0600` files) under
   `/var/lib/allscan-reimagined/echolink-backups`.
-- Docker installs are refused; this needs native ASL3.
+- Docker installs work through the ASR host service: ASR edits the Asterisk configuration folder that is mounted
+  into the Asterisk container and reloads EchoLink inside that container. Backups and the audit log stay on the
+  Docker host. If EchoLink was already set up by hand, ASR shows it as configured, backs it up before the first
+  change, and asks before changing it.

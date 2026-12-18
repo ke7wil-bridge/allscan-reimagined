@@ -40,7 +40,19 @@ assert "exec(" not in helper_fn and "shell_exec" not in helper_fn and "escapeshe
 argv_lines = [line for line in helper_fn.splitlines() if "$argv" in line]
 assert not any("request" in line or "pwd" in line for line in argv_lines), "no request data in argv"
 assert "error_log" not in helper_fn and "file_put_contents" not in helper_fn, "nothing logged"
-assert "/.dockerenv" in helper_fn, "container installs refused"
+# Docker installs relay through the host-service client: no sudo, socket required.
+assert "$container = is_file('/.dockerenv');" in helper_fn, "Docker install detected"
+assert "@filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket'" in helper_fn, "host service required on Docker"
+assert "$argv = $container ? [ASR_ECHOLINK_SETUP_HELPER, $verb] : ['sudo', '-n', ASR_ECHOLINK_SETUP_HELPER, $verb];" in helper_fn, \
+    "native path keeps sudo; Docker path never uses sudo"
+assert "requires a native ASL3 installation" not in helper_fn, "Docker installs no longer refused"
+layered = read("docker/layered-reapply.sh")
+helpers = layered[layered.index("for control_helper in"):layered.index("done", layered.index("for control_helper in"))]
+assert "allscan-reimagined-echolink-setup" in helpers, "Docker web tier gets the host-service client"
+host_install = read("scripts/asr-container-host-install.py")
+assert '"asr-echolink-setup.py",' in host_install, "host installer ships the EchoLink helper"
+dialog = read("src/components/EchoLinkSetupDialog.tsx")
+assert "status?.config.origin === 'hand-made'" in dialog, "hand-made setup needs confirm in the UI"
 
 request_fn = api[api.index("function asr_echolink_setup_request("):]
 request_fn = request_fn[:request_fn.index("\n}\n") + 3]

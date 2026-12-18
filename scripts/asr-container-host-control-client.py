@@ -22,7 +22,9 @@ NAMES = {
     "allscan-reimagined-m17-bridge-control": "m17",
     "allscan-reimagined-net-bridge-mode-control": "net-mode",
     "allscan-reimagined-fixed-bridge-recovery": "standard-link",
+    "allscan-reimagined-echolink-setup": "echolink-setup",
 }
+MAX_ECHOLINK_STDIN = 16 * 1024
 
 
 def main() -> int:
@@ -41,6 +43,12 @@ def main() -> int:
             print('{"ok":false,"error":"YSFHosts.txt exceeds the 2 MB safety limit"}', file=sys.stderr)
             return 2
         request_object["stdinBase64"] = base64.b64encode(content).decode("ascii")
+    if program == "echolink-setup" and "--actor" in arguments:
+        # Change requests arrive as JSON on stdin (never argv); forward them.
+        content = sys.stdin.buffer.read(MAX_ECHOLINK_STDIN + 1)
+        if len(content) > MAX_ECHOLINK_STDIN:
+            print('{"ok":false,"error":"Request is too large."}'); return 2
+        request_object["stdinBase64"] = base64.b64encode(content or b"{}").decode("ascii")
     request = json.dumps(request_object, separators=(",", ":")).encode()
     path = os.environ.get("ASR_CONTAINER_HOST_SOCKET", SOCKET)
     if path != SOCKET and os.environ.get("ASR_BROKER_TESTING") != "1":
