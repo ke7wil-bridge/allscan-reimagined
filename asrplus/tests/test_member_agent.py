@@ -17,6 +17,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from site_trust import writable_by_others  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "common"))
 
@@ -33,19 +36,6 @@ def load_agent():
     loader.exec_module(module)
     return module
 
-
-def writable_by_others(target: Path):
-    """Report target as group/other-writable to the trust check, without chmod."""
-    real_lstat = Path.lstat
-
-    def fake_lstat(self):
-        info = real_lstat(self)
-        if self == target:
-            values = list(info)
-            values[0] |= 0o022
-            return os.stat_result(values)
-        return info
-    return mock.patch.object(Path, "lstat", fake_lstat)
 
 
 class AgentTests(unittest.TestCase):
