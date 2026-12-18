@@ -26,8 +26,10 @@ spec.loader.exec_module(control)
 
 class FakeRunner:
     def __init__(self, *, linked: bool = False, fail_link: bool = False,
-                 channel: str = "usrp/127.0.0.1:52000:52001") -> None:
+                 channel: str = "usrp/127.0.0.1:52000:52001",
+                 runtime_active: bool = True) -> None:
         self.linked = linked
+        self.runtime_active = runtime_active
         self.fail_link = fail_link
         self.channel = channel
         self.commands: list[list[str]] = []
@@ -57,7 +59,7 @@ class FakeRunner:
             self.linked = False
             return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[0] == control.SYSTEMCTL and argv[1:3] == ["is-active", "--quiet"]:
-            return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 0 if self.runtime_active else 3, "", "")
         return subprocess.CompletedProcess(argv, 1, "", "unexpected command")
 
 
@@ -295,6 +297,20 @@ def main() -> None:
             control.STATIC_OPENER.open = fake_urlopen
             control.verify_retirement_ready(loaded, bridge, target, runner)
             assert [request.get_method() for request in requests] == ["GET"]
+            # A stopped DMR runtime holds no TGIF login: removal is allowed
+            # once the same link and membership checks pass (#612), while
+            # live control still requires the runtime.
+            stopped = FakeRunner(runtime_active=False)
+            rejected(control.verify_owner, loaded, bridge, stopped)
+            replies = iter([{"ok":True,"device":322493904,"memberships":[]}])
+            control.verify_retirement_ready(loaded, bridge, target, stopped)
+            replies = iter([{"ok":True,"device":322493904,"memberships":[{"slot":2,"talkgroup":67498}]}])
+            rejected(control.verify_retirement_ready, loaded, bridge, target, stopped)
+            rejected(control.verify_retirement_ready, loaded, bridge, target,
+                     FakeRunner(linked=True, runtime_active=False))
+            requests.clear()
+            replies = iter([{"ok":True,"device":322493904,"memberships":[]}])
+            control.verify_retirement_ready(loaded, bridge, target, runner)
             # An unresolved dynamic disconnect must prevent retirement even
             # when the static membership list is empty.
             pending = control.dynamic_pending_path(target)

@@ -621,7 +621,8 @@ def set_direct_link(local_node: str, linked: bool, runner: Runner = run) -> None
     )
 
 
-def verify_owner(config: dict, bridge: dict, runner: Runner = run) -> None:
+def verify_owner(config: dict, bridge: dict, runner: Runner = run,
+                 require_runtime: bool = True) -> None:
     if str(config.get("netBridgeMode", "")).lower() != "dmr":
         raise ControlError("DMR is not the selected Unified Net Bridge owner")
     channels = checked_output(
@@ -634,7 +635,7 @@ def verify_owner(config: dict, bridge: dict, runner: Runner = run) -> None:
         raise ControlError("Asterisk node 1999 does not own the unified DMR USRP endpoint")
     # The direct DVSwitch/TGIF runtime runs as host units on native and
     # container-backed installs alike.
-    if any(runner([SYSTEMCTL, "is-active", "--quiet", unit]).returncode
+    if require_runtime and any(runner([SYSTEMCTL, "is-active", "--quiet", unit]).returncode
            for unit in runtime_units(str(bridge["id"]))):
         raise ControlError("managed DMR runtime is not ready")
 
@@ -653,7 +654,10 @@ def require_no_pending_retirement(bridge_id: str, root: Path = Path("/var/lib/al
 
 
 def verify_retirement_ready(config: dict, bridge: dict, path: Path, runner: Runner = run) -> None:
-    verify_owner(config, bridge, runner)
+    # A stopped DMR runtime holds no TGIF login, so it never blocks removal
+    # (#612).  What could keep traffic flowing is still checked: a recorded or
+    # unconfirmed talkgroup, the AllStar link, and TGIF static memberships.
+    verify_owner(config, bridge, runner, require_runtime=False)
     if (path.exists() or path.is_symlink() or confirmation_path(path).exists()
             or confirmation_path(path).is_symlink() or review_path(path).exists()
             or review_path(path).is_symlink() or dynamic_pending_path(path).exists()
