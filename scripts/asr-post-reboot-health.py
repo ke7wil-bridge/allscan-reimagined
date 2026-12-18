@@ -189,8 +189,8 @@ def apache_log_storage_check(path=Path("/var/log/apache2"), statvfs=None) -> dic
     detail = f"{used_pct}% of usable filesystem space occupied; {available / 1048576:.1f} MiB available."
     if inode_pct is not None:
         detail += f" {inode_pct}% of file entries occupied."
-    action = ("Ask an administrator to preserve and move verified old logs to approved persistent storage, "
-              "then check log rotation. Do not delete active logs or increase RAM storage blindly.")
+    action = ("Move verified old web server logs to permanent storage, "
+              "then check log rotation. Do not delete the active log.")
     if pressure >= 90:
         return dict(item, ok=False, state="storage-critical", detail=detail, action=action)
     if pressure >= 75:

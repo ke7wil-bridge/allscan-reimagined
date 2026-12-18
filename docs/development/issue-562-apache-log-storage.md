@@ -15,3 +15,9 @@ Read-only filesystem capacity/inode check on /var/log/apache2 during the existin
 
 ## Remaining qualification
 Obtain tester mount source/options and fstab provenance, platform/image/package versions, effective Apache logrotate configuration, timer/cron schedule, failure journal and timestamped sizes/growth (metadata only). Evaluate polling-generated access traffic versus other writers without collecting IPs, URLs, or credentials. Check available space for compression, retention/rotation cadence and persistent archive policy with platform owner. Compare other supported appliance and ordinary Debian configurations. Do not edit package-owned policy until ownership and backup/recovery plan are verified. Test Debian 13 packaged logrotate, real Apache graceful reload and low-memory representative existing QA target before release; do not change production or create VMs. Keep separate from 8.9.3 unless evidence establishes release-blocking regression.
+
+## Outcome for rc.1, 2026-12-18
+- Cause on the ASR side: one open dashboard tab polled four fast activity feeds every 250 ms. Test node 641893's access log shows about 7,300 lines (2.1 MB) an hour while a tab was open and about 12 lines an hour without one; the four fast feeds were 95% of the lines.
+- Fixed in #615: fast feeds run only for configured bridge kinds, and stop while the tab is hidden (#591). A node without bridges no longer polls them.
+- This PR adds the read-only "Web log storage" health check with plain-language guidance.
+- Still open: a node with bridges and a dashboard tab left open all day can still fill a 32 MiB tmpfs. Field confirmation from the original reporter after updating is requested on #562.
