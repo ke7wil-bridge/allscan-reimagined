@@ -2448,15 +2448,24 @@ def watch_standard_status(
     health_config = None
     health_snapshot: dict[str, Any] = {}
     next_health = 0.0
+    last_good_config: dict[str, Any] = {}
     while True:
         # Settings intentionally maintains config.json as root:<web-group>
         # 0664. Its root ownership and single-link regular-file contract make
         # that bounded group write acceptable; world write remains forbidden.
-        config = _safe_json(
+        loaded = _safe_json(
             config_path,
             required_uid=0 if os.geteuid() == 0 else None,
             forbidden_write_mask=0o002,
-        ) or {}
+        )
+        if loaded is not None:
+            last_good_config = loaded
+        elif not config_path.exists():
+            last_good_config = {}
+        # A Settings write briefly leaves config.json owned by the web user
+        # until reapply restores root ownership. Keep the last config that
+        # passed the checks instead of dropping every Standard Bridge card.
+        config = last_good_config
         now = int(time.time())
         if health_pool is not None:
             if health_future is not None and health_future.done():

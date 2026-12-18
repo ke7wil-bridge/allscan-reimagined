@@ -1170,6 +1170,52 @@ def test_health_sweep_recovers_without_stopping_activity() -> None:
         assert payloads[-1]["bridges"]["dmr"]["repair_available"]
 
 
+def test_rejected_config_keeps_last_good_bridges() -> None:
+    # A Settings write leaves config.json owned by the web user until reapply
+    # restores root ownership. The watcher rejects it (here: world-writable,
+    # the same rejection path) and must keep publishing the last good cards
+    # instead of an empty feed, then pick up the corrected file.
+    class EndTest(BaseException):
+        pass
+
+    with tempfile.TemporaryDirectory(prefix="asr-watcher-config-") as raw:
+        root = Path(raw)
+        cfg = root / "config.json"
+        good = {"node": "123456", "bridges": [
+            {"id": "dmr", "mode": "dmr", "cardType": "standard", "node": "1111"}]}
+        cfg.write_text(json.dumps(good))
+        cfg.chmod(0o644)
+        log_dir = root / "logs"
+        log_dir.mkdir()
+        output = root / "run/bridge-live.json"
+        payloads = []
+
+        def tick(_):
+            payloads.append(json.loads(output.read_text()))
+            if len(payloads) == 1:
+                good["bridges"].append(
+                    {"id": "dmr_tgif", "mode": "dmr", "cardType": "standard", "node": "1001"})
+                cfg.write_text(json.dumps(good))
+                cfg.chmod(0o666)
+            elif len(payloads) == 2:
+                cfg.chmod(0o644)
+            else:
+                raise EndTest()
+
+        with patch.object(status, "ThreadPoolExecutor") as pool, \
+             patch.object(status.time, "sleep", side_effect=tick), \
+             patch.object(status, "authoritative_client_snapshots", return_value={}), \
+             patch.object(status, "tgif_session_activity", return_value=None):
+            pool.return_value.submit.return_value.done.return_value = False
+            try:
+                status.watch_standard_status(cfg, output, log_dir, docker_host_activity=False)
+            except EndTest:
+                pass
+        assert sorted(payloads[0]["bridges"]) == ["dmr"]
+        assert sorted(payloads[1]["bridges"]) == ["dmr"]
+        assert sorted(payloads[2]["bridges"]) == ["dmr", "dmr_tgif"]
+
+
 def test_net_helpers() -> None:
     dmr = load_script("asr_dmr_net", "asr-bridge-control.py")
     state = dmr.initial_live_state()
@@ -1305,6 +1351,7 @@ def main() -> None:
     test_native_managed_dmr_path()
     test_standard_once_writer()
     test_health_sweep_recovers_without_stopping_activity()
+    test_rejected_config_keeps_last_good_bridges()
     test_net_helpers()
     test_wiring_contracts()
     # A managed YSF card whose log is the plain MMDVM_Bridge file (Kentucky)

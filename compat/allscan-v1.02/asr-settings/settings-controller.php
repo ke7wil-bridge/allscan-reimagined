@@ -3359,6 +3359,18 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 			$persistConfig['dmrId'] = (int)$payload['digitalId'];
 			$persistError = '';
 			if(!asrSettingsWriteConfig($persistConfig, $persistError)) { $error = 'Bridge installed, but ASR could not remember the DMR ID: ' . $persistError; $result = null; }
+			else {
+				// The rewrite above leaves config.json owned by the web user.
+				// Root bridge helpers (the Standard bridge status collector
+				// among them) ignore a non-root config, so every standard card
+				// showed "monitoring temporarily unavailable" until some later
+				// reapply. Queue the same reapply a Settings save uses; it
+				// restores root ownership within seconds.
+				$dockerReapply = '/usr/local/sbin/allscan-reimagined-docker-reapply';
+				@exec(is_executable($dockerReapply)
+					? 'sudo -n ' . escapeshellarg($dockerReapply) . ' >/dev/null 2>&1'
+					: 'sudo -n /usr/bin/systemctl restart allscan-reimagined-reapply-delayed.timer >/dev/null 2>&1');
+			}
 		}
 
 	}
