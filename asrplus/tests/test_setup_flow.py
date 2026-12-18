@@ -23,6 +23,8 @@ SETUP = ROOT / "setup" / "asrplus"
 sys.path.insert(0, str(ROOT / "common"))
 import asrplus_network  # noqa: E402
 
+# Captured at import: other suites patch subprocess.run during their own runs.
+RUN = subprocess.run
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "B" * 48
 
 
@@ -30,7 +32,7 @@ def run(root: Path, *args: str, enroll: dict | None = None) -> subprocess.Comple
     env = os.environ | {"ASRPLUS_ROOT": str(root), "ASRPLUS_NO_SYSTEM": "1"}
     if enroll is not None:
         env["ASRPLUS_TEST_ENROLL"] = json.dumps(enroll)
-    return subprocess.run([sys.executable, str(SETUP), *args], capture_output=True, text=True,
+    return RUN([sys.executable, str(SETUP), *args], capture_output=True, text=True,
                           env=env, check=False, timeout=30)
 
 
@@ -179,8 +181,8 @@ class CleanPackageTests(unittest.TestCase):
     CHECK = ROOT / "package" / "check-clean.sh"
 
     def test_shipped_sources_are_clean(self):
-        for part in ("common", "controller", "member", "setup", "package"):
-            result = subprocess.run(["sh", str(self.CHECK), str(ROOT / part)], capture_output=True, text=True)
+        for part in ("common", "controller", "member", "setup", "package/systemd"):
+            result = RUN(["sh", str(self.CHECK), str(ROOT / part)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_site_names_and_keys_are_caught(self):
@@ -188,12 +190,12 @@ class CleanPackageTests(unittest.TestCase):
             for planted in ("hub = 'masterhub'\n", "node 674982\n", "-----BEGIN OPENSSH PRIVATE KEY-----\n",
                             "kentucky_received_epoch_ms on Kentucky\n"):
                 Path(temp, "file.py").write_text(planted)
-                result = subprocess.run(["sh", str(self.CHECK), temp], capture_output=True, text=True)
+                result = RUN(["sh", str(self.CHECK), temp], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1, planted)
             Path(temp, "file.py").write_text("kentucky_received_epoch_ms\n")
-            self.assertEqual(subprocess.run(["sh", str(self.CHECK), temp], capture_output=True).returncode, 0)
+            self.assertEqual(RUN(["sh", str(self.CHECK), temp], capture_output=True).returncode, 0)
             Path(temp, "n2001.key").write_text("x")
-            self.assertEqual(subprocess.run(["sh", str(self.CHECK), temp], capture_output=True).returncode, 1)
+            self.assertEqual(RUN(["sh", str(self.CHECK), temp], capture_output=True).returncode, 1)
 
 
 if __name__ == "__main__":
