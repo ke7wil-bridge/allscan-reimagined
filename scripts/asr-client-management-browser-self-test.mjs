@@ -453,7 +453,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     await waitUntil("document.querySelector('.allscan-connection-ban-list')?.innerText.includes('Q9QA129')", 'saved partial rule missing from list')
     await dialog.getByRole('button',{name:'Close Manage Kicks & Bans'}).click()
     console.log('PASS: partial Global Ban mutation and saved-list scope')
-    assert.deepEqual(confirms, [], 'Kick, Ban and Disconnect must not ask for confirmation')
+    assert(confirms.length === 0, 'Kick, Ban and Disconnect must not ask for confirmation: ' + JSON.stringify(confirms))
 
   } finally {
     // Drain active intercepted requests before destroying the context.
