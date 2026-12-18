@@ -1,0 +1,89 @@
+name: Bug report
+description: Something in AllScan Reimagined (ASR) or ASRPlus is not working as expected.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing. Plain language is fine.
+
+        **Using an AI assistant to file this?** Paste this whole form into it and have it fill in each field. Ask it to quote real messages and logs exactly, and to say "unknown" instead of guessing.
+
+        **Never paste secrets.** Remove passwords, API keys, DMR/hotspot passwords, AllStar node passwords, private keys, tokens, and cookies from logs and screenshots before posting. This page is public.
+  - type: input
+    id: version
+    attributes:
+      label: ASR version
+      description: Shown in ASR under Help or What's New, for example "Beta 8.9.6".
+      placeholder: Beta 8.9.6
+    validations:
+      required: true
+  - type: dropdown
+    id: product
+    attributes:
+      label: Which part?
+      options:
+        - ASR (single node)
+        - ASRPlus (my own network of nodes)
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Node setup
+      description: Hardware and system, for example "Raspberry Pi 4, ASL3 on Debian 12" or "VM, Debian 13". Add how many nodes if it involves more than one.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Describe the problem. Quote any message shown on screen exactly.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Open ASR and go to ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often?
+      options:
+        - Every time
+        - Sometimes
+        - Happened once
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error text (secrets removed)
+      description: Optional. Paste relevant lines only. It is formatted as code automatically.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or anything else
+      description: Optional. Drag images here. Blur or crop out passwords and keys.
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Check before posting
+      options:
+        - label: I removed all passwords, keys, and tokens from this report.
+          required: true
