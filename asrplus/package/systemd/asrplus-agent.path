@@ -1,0 +1,10 @@
+[Unit]
+Description=ASRPlus member: report talker changes right away
+ConditionPathExists=/etc/asrplus-agent.json
+
+[Path]
+PathChanged=/run/asrplus/talker-event
+Unit=asrplus-agent.service
+
+[Install]
+WantedBy=multi-user.target

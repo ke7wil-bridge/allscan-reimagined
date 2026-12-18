@@ -1,0 +1,27 @@
+[Unit]
+Description=ASRPlus controller: build the network dashboard status
+After=asterisk.service network-online.target
+ConditionPathExists=/etc/allscan-reimagined/asrplus-network.json
+
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p /run/allscan-reimagined
+ExecStart=/usr/local/sbin/asrplus-status --service-loop
+Restart=always
+RestartSec=2
+User=root
+Group=root
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0027
+ProtectHome=read-only
+ProtectSystem=full
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target
