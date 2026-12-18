@@ -446,7 +446,7 @@ with tempfile.TemporaryDirectory() as tmp:
     host_dir = root / "libexec"; host_dir.mkdir()
     conf = root / "docker-volumes" / "asterisk-config"; (conf / "custom").mkdir(parents=True)
     (conf / "echolink.conf").write_text(HAND_MADE)
-    os.chmod(conf / "echolink.conf", 0o640)
+    os.chmod(conf / "echolink.conf", 0o600)
     (conf / "modules.conf").write_text(LOADED_MODULES)
     (conf / "rpt.conf").write_text(STOCK_RPT)
     profile = root / "container-provisioning.json"
