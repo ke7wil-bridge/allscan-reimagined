@@ -123,6 +123,8 @@ def dstar_self_test():
             "/etc/systemd/system/analog-bridge-dstar_test.service"]
         assert "dstargateway /opt/DStarGateway_dstar_test/dstargateway.cfg" in units[
             "/etc/systemd/system/dstargateway-dstar_test.service"]
+        assert "ExecStartPre=/bin/mkdir -p /var/log/mmdvm/DStarGateway_dstar_test\n" in units[
+            "/etc/systemd/system/dstargateway-dstar_test.service"]
 
         # Installer file set from a fake verified stage (no host mutation).
         stage = root / "stage"
@@ -151,6 +153,7 @@ def dstar_self_test():
             "dstar", "D-Star Bridge", "standard", "XLX307 C")
         assert card["ambeDevice"] == stick and card["ambeService"] == "asr-ambe-dstar_test.service"
         assert card["ambeStatusPath"] == "/run/asr-ambe-dstar_test/status.json"
+        assert card["dstarLogDirectory"] == "/var/log/mmdvm/DStarGateway_dstar_test"
         assert card["clientSource"] == "disabled" and "mqttHost" not in card and "emulatorService" not in card
         rpt = outputs[module.RPT][0].decode()
         assert "D-Star" not in rpt or "[1001]" in rpt

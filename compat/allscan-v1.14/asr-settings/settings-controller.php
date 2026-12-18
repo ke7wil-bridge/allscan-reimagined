@@ -179,7 +179,7 @@ function asrSettingsCleanBridgeId($value) {
 }
 
 function asrSettingsSupportedBridgeModes() {
-	return ['dmr', 'ysf', 'zello', 'p25', 'nxdn', 'm17', 'beacon'];
+	return ['dmr', 'ysf', 'zello', 'p25', 'nxdn', 'm17', 'beacon', 'dstar'];
 }
 
 function asrSettingsBridgeMode($bridge) {
@@ -414,6 +414,7 @@ function asrSettingsDefaultBridgeTitle($id) {
 		case 'p25': return 'P25 Bridge';
 		case 'm17': return 'M17 Bridge';
 		case 'nxdn': return 'NXDN Bridge';
+		case 'dstar': return 'D-Star Bridge';
 	}
 	return strtoupper(substr($id, 0, 1)) . substr($id, 1) . ' Bridge';
 }
@@ -422,6 +423,7 @@ function asrSettingsDefaultModeTitle($mode, $cardType) {
 	$label = strtoupper($mode);
 	if($mode === 'zello') $label = 'Zello';
 	if($mode === 'beacon') $label = 'Beacon';
+	if($mode === 'dstar') $label = 'D-Star';
 	return $label . ($cardType === 'standard' ? ' Bridge' : ' Net Bridge');
 }
 
@@ -514,6 +516,7 @@ function asrSettingsBridgeGainValue($bridge, $direction) {
         'nxdn' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
         'ysf' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
         'm17' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
+        'dstar' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
         'zello' => ['zelloToAslGainDb', 'aslToZelloGainDb'],
     ];
     $keys = [];
@@ -656,13 +659,13 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 			continue;
 
 		if(!in_array($rawMode, asrSettingsSupportedBridgeModes(), true)) {
-			$error = 'Choose a supported Digital Mode: DMR, YSF, Zello, P25, NXDN, M17, or Beacon.';
+			$error = 'Choose a supported Digital Mode: DMR, YSF, Zello, P25, NXDN, M17, D-Star, or Beacon.';
 			return [];
 		}
 		if(!in_array($rawCardType, ['standard', 'net', 'dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net'], true))
 			$rawCardType = 'standard';
 		$rawCardType = $rawCardType === 'standard' ? 'standard' : $rawMode . '_net';
-		if(in_array($rawMode, ['zello','beacon'], true) && $rawCardType !== 'standard') {
+		if(in_array($rawMode, ['zello','beacon','dstar'], true) && $rawCardType !== 'standard') {
 			$error = 'This mode supports a Standard Bridge card only.';
 			return [];
 		}
@@ -690,6 +693,12 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 		if($rawMode === 'beacon' && ($id !== 'beacon' || ($priorNode['mode'] ?? '') !== 'beacon'
 			|| (string)($priorNode['node'] ?? '') !== $rawNode)) {
 			$error = 'Use the Beacon setup wizard to install or change its private transport.';
+			return [];
+		}
+		// D-Star needs the stick relay, gateway and node the wizard installs.
+		if($rawMode === 'dstar' && (($priorNode['mode'] ?? '') !== 'dstar'
+			|| (string)($priorNode['node'] ?? '') !== $rawNode)) {
+			$error = 'Use + Add Bridge to install a D-Star bridge or change its node.';
 			return [];
 		}
 		if(ltrim($rawNode, '0') === '1999' && $rawCardType === 'standard'
@@ -1082,6 +1091,7 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
                 'nxdn' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
                 'ysf' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
                 'm17' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
+                'dstar' => ['digitalToAslGainDb', 'aslToDigitalGainDb'],
                 'zello' => ['zelloToAslGainDb', 'aslToZelloGainDb'],
             ];
             if(isset($mapping[$rawMode])) {
@@ -2458,7 +2468,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 	$directDmrEditJson = json_encode($directDmrEdit, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	if(!is_string($directDmrEditJson)) $directDmrEditJson = '{}';
 	if($panelTitle === '') $panelTitle = $id !== '' ? strtoupper($id) . ' Bridge' : 'New Digital Bridge';
-	$modeLabel = $mode === 'beacon' ? 'Beacon' : ($mode === 'zello' ? 'Zello' : strtoupper($mode));
+	$modeLabel = $mode === 'beacon' ? 'Beacon' : ($mode === 'zello' ? 'Zello' : ($mode === 'dstar' ? 'D-Star' : strtoupper($mode)));
 	$modePurpose = [
 		'dmr' => 'Connects an AllStar bridge node to DMR. A Standard bridge normally uses a fixed destination; a Net Bridge lets authorized operators change talkgroups.',
 		'ysf' => 'Connects an AllStar bridge node to YSF. A Standard bridge stays on its configured reflector; a Net Bridge provides controlled reflector selection.',
@@ -2466,6 +2476,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		'nxdn' => 'Connects an AllStar bridge node to an NXDN reflector or talkgroup. Managed control requires an installed NXDN gateway backend.',
 		'm17' => 'Connects an AllStar bridge node to an M17 reflector and module. Managed control requires a qualified M17 audio path.',
 		'zello' => 'Displays the installed Zello bridge and recent or currently transmitting Zello identities. ASR does not manage Zello account sign-in here.',
+		'dstar' => 'Connects an AllStar bridge node to a D-Star reflector through a USB AMBE stick. To change the reflector or stick, run + Add Bridge again with the same D-Star choice.',
 	][$mode] ?? 'Connects a private AllStar bridge node to a digital network.';
 	$clientTabLabel = $mode === 'zello' ? 'Recent Talkers' : ($mode === 'dmr' ? 'TGIF Sessions' : 'Client Data');
 ?>
@@ -2569,6 +2580,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php echo asrSettingsSourceOption($mode, 'p25', 'P25'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'nxdn', 'NXDN'); ?>
 					<?php echo asrSettingsSourceOption($mode, 'm17', 'M17'); ?>
+					<?php if($mode === 'dstar') echo asrSettingsSourceOption($mode, 'dstar', 'D-Star'); ?>
 				</select><small>The radio network or digital protocol used by this bridge.</small></label>
 				<?php if($lockLifecycleShape): ?><input name="bridgeCardType[]" type="hidden" value="<?php echo asrSettingsH($cardRole); ?>"><?php endif; ?>
 				<label><span>Bridge Role <small class="asr-field-requirement">Required</small></span><select name="bridgeCardType[]"<?php echo $lockLifecycleShape ? ' disabled title="Delete and save this managed bridge before changing its role."' : ''; ?>>
@@ -2834,6 +2846,54 @@ function asrSettingsM17SetupPayload(&$error) {
 	$planDigest = strtolower(asrSettingsCleanText($_POST['setupPlanDigest'] ?? '', 64));
 	if($planDigest !== '') {
 		if(!preg_match('/^[a-f0-9]{64}$/D', $planDigest)) $error = 'The M17 installation preview is invalid; preview again.';
+		else $payload['planDigest'] = $planDigest;
+	}
+	return $payload;
+}
+
+// USB AMBE sticks a D-Star bridge can use: stable /dev/serial/by-id names.
+function asrSettingsAmbeSticks() {
+	$sticks = [];
+	$directory = '/dev/serial/by-id';
+	$names = @scandir($directory);
+	if(!is_array($names)) return $sticks;
+	foreach($names as $name) {
+		if(!preg_match('/^[A-Za-z0-9_.:+-]{1,200}$/D', $name)) continue;
+		$sticks[] = $directory . '/' . $name;
+	}
+	return $sticks;
+}
+
+function asrSettingsDStarSetupPayload(&$error) {
+	$error = '';
+	$payload = [
+		'bridgeId' => asrSettingsCleanBridgeId($_POST['setupBridgeId'] ?? ''),
+		'title' => asrSettingsCleanText($_POST['setupTitle'] ?? '', 80),
+		'bridgeNode' => trim((string)($_POST['setupBridgeNode'] ?? '')),
+		'callsign' => strtoupper(asrSettingsCleanText($_POST['setupCallsign'] ?? '', 10)),
+		'module' => strtoupper(asrSettingsCleanText($_POST['setupDstarModule'] ?? 'B', 1)),
+		'reflector' => strtoupper(asrSettingsCleanText($_POST['setupReflector'] ?? '', 9)),
+		'reflectorModule' => strtoupper(asrSettingsCleanText($_POST['setupModule'] ?? '', 1)),
+		'host' => asrSettingsCleanText($_POST['setupHost'] ?? '', 253),
+		'ambeDevice' => asrSettingsCleanText($_POST['setupAmbeDevice'] ?? '', 230),
+		'ambeSpeed' => asrSettingsCleanText($_POST['setupAmbeSpeed'] ?? 'auto', 6),
+	];
+	[$gainIn, $gainOut] = asrSettingsSavedBridgeGains($payload['bridgeId']);
+	$payload['digitalToAslGainDb'] = $gainIn;
+	$payload['aslToDigitalGainDb'] = $gainOut;
+	if($payload['bridgeNode'] === '') unset($payload['bridgeNode']);
+	if($payload['bridgeId'] === '') $error = 'Bridge ID must begin with a letter and use only lowercase letters, numbers, _ or -.';
+	elseif($payload['title'] === '') $error = 'Bridge title is required.';
+	elseif(!preg_match('/^[A-Z0-9]{3,7}$/D', $payload['callsign']) || !preg_match('/[A-Z]/', $payload['callsign']) || !preg_match('/[0-9]/', $payload['callsign'])) $error = 'Set your station callsign (3 to 7 letters and digits) in Settings first.';
+	elseif(!preg_match('/^(XRF|XLX|DCS|REF)[0-9A-Z]{3}$/D', $payload['reflector'])) $error = 'Enter a D-Star reflector such as XLX307, XRF757, DCS006 or REF030.';
+	elseif(!preg_match('/^[A-Z]$/D', $payload['reflectorModule'])) $error = 'Enter the reflector module as one letter, such as C.';
+	elseif(!preg_match('/^[A-FH-Z]$/D', $payload['module'])) $error = 'The bridge module must be one letter other than G.';
+	elseif($payload['host'] === '' || preg_match('/\s/', $payload['host'])) $error = "Enter the reflector's address (host name or IP).";
+	elseif(!in_array($payload['ambeDevice'], asrSettingsAmbeSticks(), true)) $error = 'Plug in the USB AMBE stick and pick it from the list.';
+	elseif(!in_array($payload['ambeSpeed'], ['auto', '460800', '230400'], true)) $error = 'Choose the AMBE stick speed.';
+	$planDigest = strtolower(asrSettingsCleanText($_POST['setupPlanDigest'] ?? '', 64));
+	if($planDigest !== '') {
+		if(!preg_match('/^[a-f0-9]{64}$/D', $planDigest)) $error = 'The installation preview is invalid; preview again.';
 		else $payload['planDigest'] = $planDigest;
 	}
 	return $payload;
@@ -3114,7 +3174,7 @@ function asrSettingsNetBridgeResetPayload(&$error) {
 function asrSettingsRunBridgeSetup($action, $payload, &$error, &$diagnostic = null) {
 	$error = '';
 	$diagnostic = ['stage' => 'privileged_helper_not_executed'];
-	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
+	$allowed = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];	if(!in_array($action, $allowed, true)) { $error = 'Unsupported bridge setup action.'; return null; }
 	if(!function_exists('proc_open') || !is_executable(ASR_BRIDGE_SETUP_HELPER)) { $error = 'Bridge setup helper is not installed.'; return null; }
 	$hostSocket = '/run/allscan-reimagined-host/bridge-setup.sock';
 	$command = @filetype($hostSocket) === 'socket'
@@ -3527,7 +3587,7 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'preview-display-backup', '
 }
 
 
-$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
+$bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nxdn-plan', 'nxdn-install', 'ysf-plan', 'ysf-install', 'dstar-plan', 'dstar-install', 'dmr-plan', 'dmr-install', 'dmr-diagnose', 'zello-plan', 'zello-install', 'zello-retire-plan', 'zello-retire', 'beacon-plan', 'beacon-install', 'beacon-lifecycle', 'net-bridge-plan', 'net-bridge-install', 'net-bridge-reset', 'dmr-security-update'];if(in_array($asrAction, $bridgeSetupActions, true)) {
 	header('Content-Type: application/json; charset=utf-8');
 	if(str_starts_with((string)$asrAction, 'beacon-')) header('Cache-Control: no-store');
 	$postedToken = (string)($_POST['settingsSaveCsrf'] ?? '');
@@ -3566,6 +3626,7 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
             }
 		}
 		elseif($mode === 'beacon') $payload = asrSettingsBeaconSetupPayload($asrAction === 'beacon-install', $error);
+		elseif($mode === 'dstar') $payload = asrSettingsDStarSetupPayload($error);
 		else $payload = asrSettingsDigitalSetupPayload($mode, $error);
 		$helperDiagnostic = null;
 		$payload['_requestId'] = $requestId;
@@ -4171,7 +4232,7 @@ if($asrTimerSelected !== '') {
 			<strong>Bridge Setup Wizard</strong>
 			<p class="asr-settings-inline-note">Guided ASL3 provisioning uses Detect → Plan → Validate → Backup → Apply → Verify → Commit. Existing Asterisk configuration is protected and failed changes are rolled back.</p>
 			<div class="asr-bridge-fields-grid">
-				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select form="asrBridgeSetupControls" data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
+				<label class="asr-setup-field asr-setup-field-short"><span>Bridge</span><select form="asrBridgeSetupControls" data-bridge-setup-mode><option value="net_bridge">Net Bridge</option><option value="m17">M17</option><option value="p25">P25</option><option value="nxdn">NXDN</option><option value="ysf">YSF</option><option value="dmr">DMR</option><option value="dstar">D-Star (USB AMBE stick)</option><option value="zello">Zello</option><option value="beacon">Beacon (QSO One)</option></select></label>
 				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-path-field><span>Bridge Type</span><select form="asrBridgeSetupControls" data-bridge-setup-path><option value="standard">Standard Bridge</option></select></label>				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-dmr hidden><span>DMR Network</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-network><option value="tgif">TGIF</option><option value="systemx">System X (FreeSTAR)</option><option value="amcomm">AmComm</option><option value="vkdmr">VKDMR</option><option value="freedmr">FreeDMR</option><option value="dmrplus">DMR+ / IPSC2</option><option value="custom">Custom DMR Network</option></select></label>
 				<label class="asr-setup-field asr-setup-field-wide"><span>Card Title <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-title type="text" maxlength="80" placeholder="Generated automatically"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-node-field hidden><span>Private Bridge Node <small>(advanced override)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-node type="text" inputmode="numeric" pattern="[0-9]+" maxlength="7" placeholder="Automatic"><small>Leave blank and ASR allocates an unused private node automatically.</small></label>
@@ -4202,7 +4263,12 @@ if($asrTimerSelected !== '') {
 				<label data-bridge-setup-zello hidden><span>Developer Private Key (PEM)</span><textarea form="asrBridgeSetupControls" data-bridge-setup-zello-private-key rows="5" maxlength="16384" autocomplete="off"></textarea></label>
 				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-network><span>Server / Host (Advanced)</span><input form="asrBridgeSetupControls" data-bridge-setup-host type="text" maxlength="253" placeholder="127.0.0.1"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-network><span>Port (Advanced)</span><input form="asrBridgeSetupControls" data-bridge-setup-port type="number" min="1" max="65535" value="17000"></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-module-field><span>Module</span><input form="asrBridgeSetupControls" data-bridge-setup-module type="text" maxlength="1" value="A"></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-module-field><span data-bridge-setup-module-label>Module</span><input form="asrBridgeSetupControls" data-bridge-setup-module type="text" maxlength="1" value="A"></label>
+				<?php $setupAmbeSticks = asrSettingsAmbeSticks(); ?>
+				<p class="asr-settings-inline-note asr-setup-field-wide" data-bridge-setup-dstar hidden>D-Star needs a USB AMBE vocoder stick, such as a DVMEGA DVstick-30 or ThumbDV, plugged into this node. Enter the reflector and module to link, for example XLX307 module C, and the reflector's address. ASR links to that reflector only; it does not join ircDDB or APRS.</p>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-dstar hidden><span>AMBE Stick</span><select form="asrBridgeSetupControls" data-bridge-setup-ambe-device><?php if(!$setupAmbeSticks): ?><option value="">No USB stick found. Plug it in and reload this page.</option><?php endif; ?><?php foreach($setupAmbeSticks as $stick): ?><option value="<?php echo asrSettingsH($stick); ?>"><?php echo asrSettingsH(basename($stick)); ?></option><?php endforeach; ?></select><small>One stick serves one bridge.</small></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-dstar hidden><span>Stick Speed</span><select form="asrBridgeSetupControls" data-bridge-setup-ambe-speed><option value="auto">Auto</option><option value="460800">460800 (DVstick-30, ThumbDV)</option><option value="230400">230400 (older sticks)</option></select></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-dstar hidden><span>This Bridge's Module</span><input form="asrBridgeSetupControls" data-bridge-setup-dstar-module type="text" maxlength="1" value="B"><small>The module letter others see after your callsign. B is usual.</small></label>
 				<input form="asrBridgeSetupControls" data-net-main-node type="hidden" value="<?php echo asrSettingsH($setupMainNodeDefault); ?>">
 				<div class="asr-net-bridge-setup-fields" data-net-bridge-setup hidden>
 					<p><strong>Unified Net Bridge</strong><br>Select only the modes this bridge will use. ASR reserves shared private transport node 1999, runs one selected mode at a time, and keeps each installed mode’s destination separate.</p>
@@ -4261,7 +4327,7 @@ if($asrTimerSelected !== '') {
 		<div class="asr-setup-help-grid">
 			<section>
 				<h2>Before Adding a Card</h2>
-				<p>Use Add Bridge for guided installation of M17, P25, NXDN, YSF, DMR (TGIF and other networks), Zello, or QSO One Beacon on a supported ASL3 host. The wizard detects the host, allocates a private bridge node and ports, previews the exact changes, installs the required runtime, verifies startup, and rolls back a failed apply. Add Existing Bridge Card is only for a bridge that is already installed and working.</p>
+				<p>Use Add Bridge for guided installation of M17, P25, NXDN, YSF, DMR (TGIF and other networks), D-Star (with a USB AMBE stick), Zello, or QSO One Beacon on a supported ASL3 host. The wizard detects the host, allocates a private bridge node and ports, previews the exact changes, installs the required runtime, verifies startup, and rolls back a failed apply. Add Existing Bridge Card is only for a bridge that is already installed and working.</p>
 			</section>
 			<section>
 				<h2>Card Basics</h2>
@@ -4425,7 +4491,7 @@ if($asrTimerSelected !== '') {
 	<div class="asr-settings-modal-card asr-bridge-editor-modal-card"><header><div><span class="asr-settings-eyebrow">Bridge configuration</span><h2 id="asrBridgeEditorTitle">Configure Bridge</h2></div><button type="button" class="asr-modal-close" aria-label="Close bridge editor">×</button></header><div class="asr-settings-modal-body" data-bridge-editor-host></div><footer><span class="asr-modal-save-scope">Saves every unsaved change on the Bridges page.</span><button type="button" data-bridge-cancel>Cancel</button><button type="submit" form="asrReimaginedSettingsForm" name="Submit" value="<?php echo SAVE_REIMAGINED_SETTINGS; ?>" class="asr-primary-action">Save All Bridge Changes</button></footer></div>
 </div>
 <div id="asrBridgeHelpDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrBridgeHelpTitle" hidden>
-	<div class="asr-settings-modal-card"><header><h2 id="asrBridgeHelpTitle">Bridge Setup Help</h2><button type="button" class="asr-modal-close" aria-label="Close bridge setup help">×</button></header><div class="asr-settings-modal-body asr-help-modal-content"><section><h3>Before adding a bridge</h3><p>Use Add Bridge for a guided managed installation; ASR allocates the private node and ports, previews the changes, installs the runtime, verifies it, and rolls back a failed apply. Add Existing Bridge Card is only for software that is already installed and working.</p></section><div class="asr-mode-help-grid"><section><h3>DMR</h3><p>Pick the DMR network in the guided setup (TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ or custom). Each DMR bridge keeps its own network, server and password. Enter the actual audio talkgroup in the guided DMR setup. Rerun Standard DMR/TGIF setup to change it; Session Talkgroup changes only the displayed TGIF roster.</p></section><section><h3>YSF</h3><p>You need the exact published reflector name, five-digit ID, host, and port, such as US-KE7WIL-YSF. Import a host list only for a tunable YSF Net Bridge.</p></section><section><h3>P25 and NXDN</h3><p>You need the numeric destination or talkgroup assigned by that network. ASR manages controls only when the gateway backend is installed and verified.</p></section><section><h3>M17</h3><p>You need a reflector such as M17-WIL and its one-letter module. Host and port normally come from the reflector operator or installer.</p></section><section><h3>QSO One Beacon</h3><p>Use an authorized QSO One link key or official installer command. ASR runs the official installer, never retains the key, and asks separately before activation or an Asterisk restart.</p></section><section><h3>Zello</h3><p>ASR can manage an authorized external Zello runtime using a dedicated account and developer credentials. The runtime is not bundled. Never use the same account in two active clients.</p></section></div><section><h3>Standard, Net, and display-only</h3><p>A Standard bridge stays on one destination. A Net Bridge lets you select only the modes you need and switch among those installed modes; only one runs at a time. Display-only means ASR monitors an externally installed service but does not operate it.</p></section><p><a href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>" target="_blank" rel="noopener noreferrer">Open detailed setup reference in a new tab</a></p></div></div>
+	<div class="asr-settings-modal-card"><header><h2 id="asrBridgeHelpTitle">Bridge Setup Help</h2><button type="button" class="asr-modal-close" aria-label="Close bridge setup help">×</button></header><div class="asr-settings-modal-body asr-help-modal-content"><section><h3>Before adding a bridge</h3><p>Use Add Bridge for a guided managed installation; ASR allocates the private node and ports, previews the changes, installs the runtime, verifies it, and rolls back a failed apply. Add Existing Bridge Card is only for software that is already installed and working.</p></section><div class="asr-mode-help-grid"><section><h3>DMR</h3><p>Pick the DMR network in the guided setup (TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ or custom). Each DMR bridge keeps its own network, server and password. Enter the actual audio talkgroup in the guided DMR setup. Rerun Standard DMR/TGIF setup to change it; Session Talkgroup changes only the displayed TGIF roster.</p></section><section><h3>YSF</h3><p>You need the exact published reflector name, five-digit ID, host, and port, such as US-KE7WIL-YSF. Import a host list only for a tunable YSF Net Bridge.</p></section><section><h3>P25 and NXDN</h3><p>You need the numeric destination or talkgroup assigned by that network. ASR manages controls only when the gateway backend is installed and verified.</p></section><section><h3>M17</h3><p>You need a reflector such as M17-WIL and its one-letter module. Host and port normally come from the reflector operator or installer.</p></section><section><h3>D-Star</h3><p>You need a USB AMBE stick (for example a DVMEGA DVstick-30 or ThumbDV) plugged into this node, a reflector such as XLX307, XRF757, DCS006 or REF030, its module letter and its address. REF reflectors also need a callsign registered for D-Star. If the stick is unplugged, the bridge card says so and audio resumes when it is plugged back in.</p></section><section><h3>QSO One Beacon</h3><p>Use an authorized QSO One link key or official installer command. ASR runs the official installer, never retains the key, and asks separately before activation or an Asterisk restart.</p></section><section><h3>Zello</h3><p>ASR can manage an authorized external Zello runtime using a dedicated account and developer credentials. The runtime is not bundled. Never use the same account in two active clients.</p></section></div><section><h3>Standard, Net, and display-only</h3><p>A Standard bridge stays on one destination. A Net Bridge lets you select only the modes you need and switch among those installed modes; only one runs at a time. Display-only means ASR monitors an externally installed service but does not operate it.</p></section><p><a href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-setup')); ?>" target="_blank" rel="noopener noreferrer">Open detailed setup reference in a new tab</a></p></div></div>
 </div>
 <div id="asrAdminDialog" class="asr-settings-modal" role="dialog" aria-modal="true" aria-labelledby="asrAdminDialogTitle" hidden>
 	<div class="asr-settings-modal-card asr-admin-modal-card"><header><h2 id="asrAdminDialogTitle">Administrator Tool</h2><button type="button" class="asr-modal-close" aria-label="Close administrator tool">×</button></header><div class="asr-settings-modal-body" data-admin-modal-body></div></div>
@@ -4523,6 +4589,9 @@ if($asrTimerSelected !== '') {
 		setupHost: document.querySelector('[data-bridge-setup-host]'),
 		setupPort: document.querySelector('[data-bridge-setup-port]'),
 		setupModule: document.querySelector('[data-bridge-setup-module]'),
+		setupDstarModule: document.querySelector('[data-bridge-setup-dstar-module]'),
+		setupAmbeDevice: document.querySelector('[data-bridge-setup-ambe-device]'),
+		setupAmbeSpeed: document.querySelector('[data-bridge-setup-ambe-speed]'),
 		setupMainNode: document.querySelector('[data-net-main-node]'),
 		setupNetCallsign: document.querySelector('[data-net-callsign]'),
 		setupNetDigitalId: document.querySelector('[data-net-digital-id]'),
@@ -5263,7 +5332,7 @@ if($asrTimerSelected !== '') {
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : mode.toUpperCase() + ' Bridge'));		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
 			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
@@ -5272,17 +5341,23 @@ if($asrTimerSelected !== '') {
 		var isDmr = mode === 'dmr';
 		var isZello = mode === 'zello';
 		var isBeacon = mode === 'beacon';
+		var isDStar = mode === 'dstar';
 		var isDigital = ['p25','nxdn','ysf','dmr'].indexOf(mode) !== -1;
 		var defaults = {
 			m17: {port: '17000', destination: '', host: ''},
 			p25: {port: '41000', destination: '64189', host: 'p25-reflector.example.net'},
 			nxdn: {port: '41400', destination: '64189', host: 'nxdn-reflector.example.net'},
-			ysf: {port: '42000', destination: '64189', host: 'ysf-reflector.example.net'},			dmr: {port: '62031', destination: '', host: 'tgif.network'},
+			ysf: {port: '42000', destination: '64189', host: 'ysf-reflector.example.net'},
+			dstar: {port: '', destination: '', host: 'xlx307.example.net'},			dmr: {port: '62031', destination: '', host: 'tgif.network'},
 			zello: {port: '', destination: '', host: ''}
 		};
 		var selected = defaults[mode] || defaults.m17;
-		document.querySelectorAll('[data-bridge-setup-reflector-field]').forEach(function(field) { field.hidden = !isM17; });
-		document.querySelectorAll('[data-bridge-setup-module-field]').forEach(function(field) { field.hidden = !isM17; });
+		document.querySelectorAll('[data-bridge-setup-reflector-field]').forEach(function(field) { field.hidden = !(isM17 || isDStar); });
+		document.querySelectorAll('[data-bridge-setup-module-field]').forEach(function(field) { field.hidden = !(isM17 || isDStar); });
+		document.querySelectorAll('[data-bridge-setup-dstar]').forEach(function(field) { field.hidden = !isDStar; });
+		var moduleLabel = document.querySelector('[data-bridge-setup-module-label]');
+		if(moduleLabel) moduleLabel.textContent = isDStar ? 'Reflector Module' : 'Module';
+		if(setupFields.setupModule) setupFields.setupModule.value = isDStar ? 'C' : 'A';
 		var setupNodeField = setupFields.setupBridgeNode ? setupFields.setupBridgeNode.closest('label') : null;
 		if(setupNodeField) setupNodeField.hidden = isUnifiedNet;
 		if(setupFields.setupBridgeNode) {
@@ -5308,6 +5383,10 @@ if($asrTimerSelected !== '') {
 		document.querySelectorAll('[data-bridge-setup-beacon]').forEach(function(field) { field.hidden = !isBeacon; });
 		if(!isBeacon && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 		document.querySelectorAll('[data-bridge-setup-network]').forEach(function(field) { field.hidden = isZello || isBeacon; });
+		// D-Star reflector ports are fixed by protocol; only the address is asked.
+		if(setupFields.setupPort && setupFields.setupPort.closest('label')) setupFields.setupPort.closest('label').hidden = isZello || isBeacon || isDStar;
+		var hostLabel = setupFields.setupHost && setupFields.setupHost.closest('label') ? setupFields.setupHost.closest('label').querySelector('span') : null;
+		if(hostLabel) hostLabel.textContent = isDStar ? 'Reflector Address' : 'Server / Host (Advanced)';
 		var label = document.querySelector('[data-bridge-setup-callsign-label]');
 		var digitalLabel = document.querySelector('[data-bridge-setup-digital-label]');
 		var destinationLabel = document.querySelector('[data-bridge-setup-destination-label]');
@@ -5315,8 +5394,8 @@ if($asrTimerSelected !== '') {
 		if(setupFields.setupCallsign && setupFields.setupCallsign.closest('label')) setupFields.setupCallsign.closest('label').hidden = isZello || isBeacon;
 		if(digitalLabel) digitalLabel.textContent = isDmr ? 'DMR ID' : 'Digital ID';
 		var reflectorLabel = document.querySelector('[data-bridge-setup-reflector-label]');
-		if(reflectorLabel) reflectorLabel.textContent = mode.toUpperCase() + ' Reflector Name';
-		if(setupFields.setupReflector) setupFields.setupReflector.placeholder = 'M17-WIL';
+		if(reflectorLabel) reflectorLabel.textContent = isDStar ? 'D-Star Reflector' : mode.toUpperCase() + ' Reflector Name';
+		if(setupFields.setupReflector) setupFields.setupReflector.placeholder = isDStar ? 'XLX307' : 'M17-WIL';
 		if(destinationLabel) destinationLabel.textContent = isDmr ? (dmrNetwork === 'tgif' ? 'TGIF Talkgroup' : 'Talkgroup') : 'Destination / Reflector';
 		if(setupPreview) setupPreview.textContent = 'Check Setup'; if(setupInstall) { setupInstall.textContent = 'Install Bridge'; setupInstall.hidden = true; }
 		if(setupFields.setupHost) setupFields.setupHost.placeholder = isDmr && dmrNetwork !== 'tgif' ? 'Required: network master hostname' : selected.host;
@@ -5608,7 +5687,7 @@ if($asrTimerSelected !== '') {
 		setupPreview.disabled = true;
 		if(setupInstall) setupInstall.disabled = true;
 		if(setupOutput) setupOutput.hidden = false;
-		var modeLabel = currentSetupMode().toUpperCase();
+		var modeLabel = currentSetupMode() === 'dstar' ? 'D-Star' : currentSetupMode().toUpperCase();
 		setupOutput.removeAttribute('role');
 		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else if(action === 'beacon-install') setupOutput.textContent = beaconPreview && beaconPreview.vendorActivationPending ? 'Activating Beacon and verifying AllStar transport…' : 'Downloading and installing the authorized Beacon runtime…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
 		requestDispatched = true;

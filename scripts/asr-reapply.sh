@@ -744,7 +744,7 @@ except (OSError, ValueError):
 raise SystemExit(0 if any(
     isinstance(item, dict)
     and item.get("cardType", "standard") == "standard"
-    and re.sub(r"[^a-z0-9]", "", str(item.get("mode", item.get("id", ""))).lower()).startswith(("dmr", "ysf", "p25", "nxdn", "m17", "beacon"))
+    and re.sub(r"[^a-z0-9]", "", str(item.get("mode", item.get("id", ""))).lower()).startswith(("dmr", "ysf", "p25", "nxdn", "m17", "beacon", "dstar"))
     for item in payload.get("bridges", [])
 ) else 1)
 PY

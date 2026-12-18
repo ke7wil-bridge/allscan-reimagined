@@ -93,6 +93,18 @@ P25_SOURCE_RE = re.compile(LINE_PREFIX + r"P25,\s+received network transmission 
 P25_END_RE = re.compile(LINE_PREFIX + r"P25,\s+network end of transmission\b.*$", re.I)
 NXDN_SOURCE_RE = re.compile(LINE_PREFIX + r"NXDN,\s+received network transmission from\s+(.+?)\s+to TG\s+\d+\b.*$", re.I)
 NXDN_END_RE = re.compile(LINE_PREFIX + r"NXDN,\s+received network end of transmission\b.*$", re.I)
+# D-Star: MMDVM_Bridge logs only its own TX edges; DStarGateway's Headers.log
+# (UTC) names each network caller; Links.log holds the current link.
+DSTAR_TX_ON_RE = re.compile(LINE_PREFIX + r"D-Star,\s+TX state\s*=\s*ON\b.*$", re.I)
+DSTAR_TX_OFF_RE = re.compile(LINE_PREFIX + r"D-Star,\s+TX state\s*=\s*OFF\b.*$", re.I)
+DSTAR_SOURCE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}):\s+(?:DCS|DExtra|DPlus|G2)\s+header\s+-\s+"
+    r"My:\s+([A-Z0-9]{3,8})\s*/[A-Z0-9 ]{0,4}\s+Your:.*$", re.I)
+DSTAR_LINK_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}:\s+(DCS|DExtra|DPlus)\s+link\s+-\s+Type:\s+Repeater\s+"
+    r"Rptr:\s+[A-Z0-9 ]{1,8}\s+Refl:\s+([A-Z0-9]{3,7})\s+([A-Z])\s+Dir:\s+Outgoing\s*$", re.I)
+DSTAR_LOG_DIR_RE = re.compile(r"/var/log/mmdvm/DStarGateway_[a-z0-9][a-z0-9_-]{0,31}")
+DSTAR_PROTOCOL_LABELS = {"dcs": "DCS", "dextra": "DExtra", "dplus": "DPlus"}
 NXDN_RF_HEADER_RE = re.compile(LINE_PREFIX + r"NXDN,\s+received RF header from\s+.+?\s+to TG\s+\d+\b.*$", re.I)
 NXDN_RF_END_RE = re.compile(LINE_PREFIX + r"NXDN,\s+received RF end of transmission\b.*$", re.I)
 M17_START_RE = re.compile(LINE_PREFIX + r"USRP voice received as first frame\s*$", re.I)
@@ -531,6 +543,11 @@ def apply_activity_line(
         end = YSF_END_RE.fullmatch(text)
         tx_on = YSF_TX_ON_RE.fullmatch(text)
         tx_off = YSF_TX_OFF_RE.fullmatch(text)
+    elif mode == "dstar":
+        source = DSTAR_SOURCE_RE.fullmatch(text)
+        end = None
+        tx_on = DSTAR_TX_ON_RE.fullmatch(text)
+        tx_off = DSTAR_TX_OFF_RE.fullmatch(text)
     elif mode in ("p25", "nxdn"):
         source = (P25_SOURCE_RE if mode == "p25" else NXDN_SOURCE_RE).fullmatch(text)
         end = (P25_END_RE if mode == "p25" else NXDN_END_RE).fullmatch(text)
@@ -582,7 +599,7 @@ def apply_activity_line(
             # Repeated network headers for one source are activity, not a
             # new transmission. Keep the actual stream start for completion.
             "active_start_epoch": int(state.get("source_stream_epoch") or epoch)
-                if mode in ("ysf", "p25", "nxdn") and not local_relay else epoch,
+                if mode in ("ysf", "p25", "nxdn", "dstar") and not local_relay else epoch,
             "activity_epoch": epoch,
             "last_event_epoch": epoch,
             "source_slot": int(source.group(3)) if mode == "dmr" else 0,
@@ -979,6 +996,7 @@ def all_configured_standard_bridges(config: dict[str, Any]) -> list[dict[str, An
             else "ysf" if compact.startswith("ysf")
             else "p25" if compact.startswith("p25")
             else "nxdn" if compact.startswith("nxdn")
+            else "dstar" if compact.startswith("dstar")
             else ""
         )
         # Every supported standard digital card requires an explicit status
@@ -995,7 +1013,7 @@ def all_configured_standard_bridges(config: dict[str, Any]) -> list[dict[str, An
 
 
 def configured_standard_bridges(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    by_mode: dict[str, list[dict[str, Any]]] = {m: [] for m in ("dmr", "ysf", "p25", "nxdn")}
+    by_mode: dict[str, list[dict[str, Any]]] = {m: [] for m in ("dmr", "ysf", "p25", "nxdn", "dstar")}
     for bridge in all_configured_standard_bridges(config):
         bridge_id = str(bridge.get("id", ""))
         mode = str(bridge.get("mode", bridge_id)).strip().lower()
@@ -1005,6 +1023,7 @@ def configured_standard_bridges(config: dict[str, Any]) -> dict[str, dict[str, A
             else "ysf" if compact.startswith("ysf")
             else "p25" if compact.startswith("p25")
             else "nxdn" if compact.startswith("nxdn")
+            else "dstar" if compact.startswith("dstar")
             else ""
         )
         if mode in by_mode:
@@ -1284,7 +1303,7 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
         if bridge.get("backendMode") == "managed":
             fields = ("gatewayService", "ysfGatewayService", "vocoderService", "mmdvmService",
                       "analogBridgeService", "emulatorService", "adminService",
-                      "mqttService")
+                      "mqttService", "ambeService")
             units = [str(bridge[key]).strip() for key in fields if bridge.get(key)]
     units = list(dict.fromkeys(unit for unit in units if UNIT_RE.fullmatch(unit)))[:8]
     issues = []
@@ -1505,6 +1524,65 @@ def managed_m17_activity(bridge: dict[str, Any], state: dict[str, Any], now: int
             and now-start <= ACTIVE_STATE_MAX_AGE_SECONDS):
         state.update(role="source", current_user=identity, active_start_epoch=int(start),
                      activity_epoch=int(seen), observed=True)
+
+
+def dstar_stick_issue(bridge: dict[str, Any], now: int) -> str:
+    """The USB AMBE stick server's own plain-language status, when not ready."""
+    path = str(bridge.get("ambeStatusPath", ""))
+    if not re.fullmatch(r"/run/asr-ambe-[a-z0-9][a-z0-9_-]{0,31}/status\.json", path):
+        return ""
+    data = _safe_json(Path(path), 16384)
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        return ""
+    updated = data.get("updatedAt")
+    if not isinstance(updated, (int, float)) or updated > now + 10:
+        return ""
+    state, message = data.get("state"), data.get("message")
+    if state == "ready" or not isinstance(message, str):
+        return ""
+    if state == "starting" and now - updated <= 30:
+        return ""
+    return clean_caller(message, 200)
+
+
+def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
+                     local_identities: frozenset[str] = frozenset()) -> list[str]:
+    """Apply D-Star link, caller and stick evidence; return health issues."""
+    state.update({"linked": None, "reflector": "", "module": "", "link_protocol": ""})
+    directory = str(bridge.get("dstarLogDirectory", ""))
+    if DSTAR_LOG_DIR_RE.fullmatch(directory):
+        try:
+            text = Path(directory, "Links.log").read_text(encoding="utf-8", errors="replace")[:8192]
+            links = [m for row in text.splitlines() if (m := DSTAR_LINK_RE.fullmatch(row.strip()))]
+            if links:
+                protocol, reflector, module = links[-1].groups()
+                state.update({"linked": True, "reflector": reflector.upper(), "module": module.upper(),
+                              "link_protocol": DSTAR_PROTOCOL_LABELS[protocol.lower()]})
+            else:
+                state["linked"] = False
+        except OSError:
+            pass
+        headers = Path(directory, "Headers.log")
+        try:
+            st = headers.lstat()
+            if stat.S_ISREG(st.st_mode):
+                inode, offset = state.get("dstar_headers") or (0, 0)
+                if inode != st.st_ino or offset > st.st_size:
+                    offset = max(0, st.st_size - 16384)
+                with headers.open(encoding="utf-8", errors="replace") as handle:
+                    handle.seek(offset)
+                    if offset and inode != st.st_ino:
+                        handle.readline()
+                    rows = handle.readlines()[-200:]
+                    state["dstar_headers"] = [st.st_ino, handle.tell()]
+                for row in rows:
+                    epoch_ok = DSTAR_SOURCE_RE.fullmatch(row.rstrip("\r\n"))
+                    if epoch_ok and now - match_epoch(epoch_ok, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS:
+                        apply_activity_line(state, row, "dstar", now, local_identities)
+        except OSError:
+            pass
+    issue = dstar_stick_issue(bridge, now)
+    return [issue] if issue else []
 
 
 def confirmed_m17_state(bridge: dict[str, Any], now: int, runtime_dir: Path = Path("/run/allscan-reimagined-m17")) -> dict[str, Any]:
@@ -1878,7 +1956,7 @@ def standard_live_payload(
         stem, sep, message = tagged.partition("\t")
         if not sep:
             continue
-        for mode in ("dmr", "ysf", "p25", "nxdn"):
+        for mode in ("dmr", "ysf", "p25", "nxdn", "dstar"):
             bridge = bridges.get(mode)
             if bridge is None:
                 continue
@@ -1895,7 +1973,7 @@ def standard_live_payload(
         bridge = visible.get(bridge_id)
         if sep and bridge is not None:
             mode = str(bridge.get("mode", "")).lower()
-            if mode in ("dmr", "ysf", "p25", "nxdn"):
+            if mode in ("dmr", "ysf", "p25", "nxdn", "dstar"):
                 apply_activity_line(
                     states.setdefault(bridge_id, initial_activity_state()),
                     message, mode, now, local_identities, relay_identity,
@@ -2031,9 +2109,13 @@ def standard_live_payload(
             state.update(runtime)
             if managed_m17_bridge(bridge):
                 managed_m17_activity(bridge, state, now)
+        dstar_issues: list[str] = []
+        if str(bridge.get("mode", "")).lower() == "dstar":
+            dstar_issues = dstar_card_state(bridge, state, now, local_identities)
         # Publish explicit Idle even before the first log event. Otherwise
         # configured standard bridges disappear from the live-status feed.
-        entries[bridge_id] = public_entry(bridge, state, list(cached.get("units", [])), list(cached.get("issues", [])))
+        entries[bridge_id] = public_entry(bridge, state, list(cached.get("units", [])),
+                                          dstar_issues + list(cached.get("issues", [])))
     valid_ids = set(visible)
     for bridge_id in set(states) - valid_ids - {"__service_health__"}:
         states.pop(bridge_id, None)

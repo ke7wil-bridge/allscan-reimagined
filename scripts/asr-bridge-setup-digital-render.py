@@ -136,7 +136,7 @@ enabled=false
 enabled=false
 
 [Log]
-path=/var/log/mmdvm/
+path=/var/log/mmdvm/DStarGateway_{settings['bridge_id']}/
 fileRoot=DStarGateway_{settings['bridge_id']}
 fileRotate=false
 fileLevel=info
@@ -413,7 +413,9 @@ ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
         return {
             f"/etc/systemd/system/{names[0]}": unit(
                 f"ASR D-Star gateway ({identity})", gateway_after,
-                root["gateway"], f"{root['gateway']}/dstargateway {root['gateway']}/dstargateway.cfg"),
+                root["gateway"], f"{root['gateway']}/dstargateway {root['gateway']}/dstargateway.cfg",
+                # Links.log and Headers.log feed the dashboard card.
+                extra=f"ExecStartPre=/bin/mkdir -p /var/log/mmdvm/DStarGateway_{identity}\n"),
             f"/etc/systemd/system/{names[1]}": unit(
                 f"ASR MMDVM bridge ({identity})", names[0],
                 root["mmdvm"], f"{root['mmdvm']}/MMDVM_Bridge {root['mmdvm']}/MMDVM_Bridge.ini"),

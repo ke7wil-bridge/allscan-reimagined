@@ -194,6 +194,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             "ambeSpeed": plan["settings"]["ambe_speed"],
             "ambeService": units[3],
             "ambeStatusPath": f"/run/asr-ambe-{identity}/status.json",
+            "dstarLogDirectory": f"/var/log/mmdvm/DStarGateway_{identity}",
             "allowTune": False, "approvedDestinations": [],
         })
     elif mode != "p25":
