@@ -286,7 +286,7 @@
     notice();
     $("#daily-report").innerHTML = '<div class="panel"><h2>Today\'s activity</h2><p>Loading…</p></div>';
     show("latest");
-    loadLive();
+    void loadLive();
   }
   function renderDates() {
     const list = state.dates
@@ -777,8 +777,8 @@
         else { ++state.navToken; show(view); }
       }),
     );
-    setInterval(() => { if (state.active === "latest" && !document.hidden) loadLive(); }, 15000);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden && state.active === "latest") loadLive(); });
+    setInterval(() => { if (state.active === "latest" && !document.hidden) void loadLive(); }, 15000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && state.active === "latest") void loadLive(); });
     $("#menu-button").addEventListener("click", (e) => {
       const open = $("#nav").classList.toggle("open");
       e.currentTarget.setAttribute("aria-expanded", String(open));
