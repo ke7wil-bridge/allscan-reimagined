@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { fetchDiagnosticsReport, type RuntimeConfig } from '../lib/allscanLive'
+import { SUPPORT_FEEDBACK_ENDPOINT } from '../config/support'
 
 type Kind = 'bug' | 'question' | 'feature'
 type Screenshot = { id: string; name: string; type: string; data: string }
@@ -41,7 +42,7 @@ export default function SupportFeedbackDialog({ config, isAdmin, onClose }: Prop
   const [status, setStatus] = useState('')
   const [website, setWebsite] = useState('')
   const [screenshots, setScreenshots] = useState<Screenshot[]>([])
-  const [endpoint, setEndpoint] = useState(ENDPOINT)
+  const [endpoint, setEndpoint] = useState<string>(ENDPOINT || SUPPORT_FEEDBACK_ENDPOINT)
   const [submittedIssue, setSubmittedIssue] = useState<SubmittedIssue | null>(null)
   const fileReadingRef = useRef(false)
   const submittingRef = useRef(false)
@@ -56,9 +57,9 @@ export default function SupportFeedbackDialog({ config, isAdmin, onClose }: Prop
       .then((response) => response.ok ? response.json() : null)
       .then((settings: unknown) => {
         if (!cancelled && settings && typeof settings === 'object' && 'endpoint' in settings &&
-          typeof settings.endpoint === 'string') setEndpoint(settings.endpoint.trim())
+          typeof settings.endpoint === 'string' && settings.endpoint.trim()) setEndpoint(settings.endpoint.trim())
       })
-      .catch(() => { /* No runtime override; the form will explain how to get help. */ })
+      .catch(() => { /* No runtime override; keep the built-in public service. */ })
     return () => { cancelled = true }
   }, [])
 

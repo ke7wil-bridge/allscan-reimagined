@@ -10,6 +10,7 @@ $loop = null;
 foreach($versions as $version) {
     $common = file_get_contents("$version/include/common.php");
     $server = file_get_contents("$version/astapi/server.php");
+    checkReload(str_contains($server, 'if((string) $node !== (string) $amicfg->node) {') && !str_contains($server, '$node != $amicfg->node'), "Loose node match in $version");
     $start = strpos($common, 'function asrRefreshAstDb(');
     $end = strpos($common, '// Below reads a local database file', $start);
     checkReload($start !== false && $end !== false, "Missing reload in $version");

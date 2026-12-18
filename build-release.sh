@@ -56,7 +56,7 @@ grep -Fqx "$TERMINAL_UPDATE_COMMAND" "$RELEASE_NOTES" || {
   exit 1
 }
 
-COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10"
+COMPAT_VERSIONS="v1.02 v1.03 v1.04 v1.05 v1.06 v1.07 v1.08 v1.09 v1.10 v1.14"
 COMPAT_FILES=$(cat <<'EOF'
 LICENSE
 asr-instructions/index.php
@@ -77,6 +77,7 @@ include/asrBridgeStatus.php
 include/asrCpuTemperature.php
 include/asrFavorites.php
 include/asrLinkState.php
+include/asrPasskeys.php
 include/asrPerformanceContract.php
 include/asrRuntime.php
 include/common.php
@@ -94,11 +95,11 @@ COMPAT_MANIFEST=$(
     while IFS= read -r compat_file; do
       printf 'allscan-%s/%s\n' "$compat_version" "$compat_file"
     done <<< "$COMPAT_FILES"
-    if [ "$compat_version" = "v1.05" ] || [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ]; then
+    if [ "$compat_version" = "v1.05" ] || [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ] || [ "$compat_version" = "v1.14" ]; then
       printf 'allscan-%s/lookup/network-graph.php\n' "$compat_version"
       printf 'allscan-%s/lookup/node-info.php\n' "$compat_version"
     fi
-    if [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ]; then
+    if [ "$compat_version" = "v1.06" ] || [ "$compat_version" = "v1.07" ] || [ "$compat_version" = "v1.08" ] || [ "$compat_version" = "v1.09" ] || [ "$compat_version" = "v1.10" ] || [ "$compat_version" = "v1.14" ]; then
       printf 'allscan-%s/_tools/runSchedule.php\n' "$compat_version"
       printf 'allscan-%s/include/scheduleUtils.php\n' "$compat_version"
     fi
@@ -124,7 +125,8 @@ for file in asr-api.php src/lib/allscanLive.ts \
   compat/allscan-v1.07/include/common.php \
   compat/allscan-v1.08/include/common.php \
   compat/allscan-v1.09/include/common.php \
-  compat/allscan-v1.10/include/common.php; do
+  compat/allscan-v1.10/include/common.php \
+  compat/allscan-v1.14/include/common.php; do
   if ! grep -Fq "$VERSION_LABEL" "$ROOT/$file"; then
     echo "$file does not contain expected version label: $VERSION_LABEL" >&2
     exit 1
@@ -162,6 +164,13 @@ pnpm lint
 python3 "$ROOT/scripts/asr-ci-shards-self-test.py"
 python3 "$ROOT/scripts/asr-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asr-updater-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-coordinator-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-adapters-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-writer-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-interactive-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-apt-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-m17-proof-self-test.py"
+python3 -I "$ROOT/scripts/asr-maintenance-m17-adapter-self-test.py"
 python3 "$ROOT/scripts/asr-updater-api-self-test.py"
 python3 "$ROOT/scripts/asr-stock-allscan.py" self-test
 python3 "$ROOT/scripts/asr-packaged-allscan-self-test.py"
@@ -188,12 +197,13 @@ python3 "$ROOT/scripts/asr-beacon-status-self-test.py"
 python3 "$ROOT/scripts/asr-beacon-control-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-net-self-test.py"
+python3 "$ROOT/scripts/asr-dmr-network-self-test.py"
 python3 "$ROOT/scripts/asr-retired-reflector-absence-self-test.py"
 python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
 node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs"
 # Exercise both Beacon activation paths on every supported Settings controller.
-for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09 1.10; do
+for compat in 1.02 1.03 1.04 1.05 1.06 1.07 1.08 1.09 1.10 1.14; do
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --compat="$compat"
   node "$ROOT/scripts/asr-bridge-install-browser-self-test.mjs" --beacon --auto-activate --compat="$compat"
 done
@@ -374,6 +384,7 @@ node "$ROOT/scripts/asr-st-asl-parity-browser-self-test.mjs"
 run_commands() (
 node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
 node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
+node "$ROOT/scripts/asr-passkeys-browser-self-test.mjs"
 
 )
 
@@ -396,6 +407,13 @@ if command -v php >/dev/null 2>&1; then
 	for compat_version in $COMPAT_VERSIONS; do
 		php -d zend.assertions=1 -d assert.exception=1 "$ROOT/scripts/asr-link-state-self-test.php" "$ROOT/compat/allscan-$compat_version/include/asrLinkState.php"
 	done
+	# Optional passkey sign-in (issue #434): one shared module in every layer.
+	for compat_version in $COMPAT_VERSIONS; do
+		cmp -s "$ROOT/compat/allscan-v1.07/include/asrPasskeys.php" "$ROOT/compat/allscan-$compat_version/include/asrPasskeys.php" \
+			|| { echo "asrPasskeys.php differs in allscan-$compat_version." >&2; exit 1; }
+		php -l "$ROOT/compat/allscan-$compat_version/include/asrPasskeys.php" >/dev/null
+	done
+	python3 "$ROOT/scripts/asr-passkeys-self-test.py" "$ROOT/compat/allscan-v1.07/include"
 	php "$ROOT/scripts/asr-bridge-clients.php" --self-test
   php "$ROOT/scripts/asr-settings-bridge-self-test.php"
   for compat_version in $COMPAT_VERSIONS; do
@@ -523,13 +541,14 @@ install -m 755 scripts/asr-patch-allscan-index.py "$STAGE/payload/scripts/asr-pa
 install -m 755 scripts/asr-patch-html-nullability.py "$STAGE/payload/scripts/asr-patch-html-nullability.py"
 install -m 755 scripts/asr-release-check.py "$STAGE/payload/scripts/asr-release-check.py"
 install -m 755 scripts/asr-rollback.py "$STAGE/payload/scripts/asr-rollback.py"
+install -m 755 scripts/asr-passkeys.py "$STAGE/payload/scripts/asr-passkeys.py"
 install -m 755 scripts/asr-performance-contract-self-test.php "$STAGE/payload/scripts/asr-performance-contract-self-test.php"
 install -m 755 scripts/asr-cpu-temperature-self-test.php "$STAGE/payload/scripts/asr-cpu-temperature-self-test.php"
 install -m 755 scripts/asr-installer-rollback-self-test.py "$STAGE/payload/scripts/asr-installer-rollback-self-test.py"
 install -m 755 scripts/asr-reapply-apache-self-test.py "$STAGE/payload/scripts/asr-reapply-apache-self-test.py"
 install -m 755 scripts/asr-bridge-control.py "$STAGE/payload/scripts/asr-bridge-control.py"
 install -m 755 scripts/asr-managed-dmr-net-control.py "$STAGE/payload/scripts/asr-managed-dmr-net-control.py"
-for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-beacon-control.py asr-beacon-global-ban.py; do
+for setup_script in asr-bridge-endpoint-collisions.py asr-bridge-setup-core.py asr-m17-hosts-update.py asr-bridge-setup-m17.py asr-bridge-setup-helper.py asr-provisioning-backend.py asr-bridge-runtime-sources.py asr-bridge-setup-digital.py asr-bridge-setup-digital-render.py asr-bridge-setup-digital-install.py asr-bridge-setup-dmr.py asr-bridge-setup-dmr-render.py asr-bridge-setup-dmr-install.py asr-bridge-setup-dmr-self-test.py asr-bridge-setup-dmr-net-self-test.py asr-dmr-network-migrate.py asr-dmr-network-self-test.py asr-dmr-standalone-admin-adapter.py asr-bridge-setup-zello.py asr-bridge-setup-zello-install.py asr-bridge-setup-zello-isolated.py asr-bridge-setup-beacon.py asr-bridge-setup-beacon-install.py asr-native-install-journal.py asr-beacon-control.py asr-beacon-global-ban.py; do
   install -m 755 "scripts/$setup_script" "$STAGE/payload/scripts/$setup_script"
 done
 # ASR-owned isolated runtime support only; no third-party images or source.
@@ -543,7 +562,7 @@ done
 for beacon_unit in allscan-reimagined-beacon-update-check.service allscan-reimagined-beacon-update-check.timer allscan-reimagined-beacon-runtime-update.service allscan-reimagined-beacon-runtime-update.timer allscan-reimagined-beacon-update-notify.service asr-beacon-update-check.sysusers.conf; do
   install -D -m 644 "scripts/systemd/$beacon_unit" "$STAGE/payload/scripts/systemd/$beacon_unit"
 done
-for container_script in asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
+for container_script in asr-maintenance-coordinator.py asr-maintenance-adapters.py asr-maintenance-writer.py asr-maintenance-reboot-proof.py asr-maintenance-m17-adapter.py asr-maintenance-m17-proof.py asr-maintenance-status.py asr-provisioning-detect.py asr-container-host-client.py asr-container-host-control-client.py asr-container-update-client.py asr-container-updater.py asr-container-host-broker.py asr-container-host-install.py asr-container-netns-exec.py asr-container-systemctl.py asr-container-asterisk.py asr-container-bridge-recovery.py asr-container-standard-link.py asr-net-bridge-mode-control.py asr_bridge_status.py; do
   install -m 755 "scripts/$container_script" "$STAGE/payload/scripts/$container_script"
 done
 install -m 755 scripts/asr-container-provisioning-self-test.py "$STAGE/payload/scripts/asr-container-provisioning-self-test.py"
@@ -630,6 +649,7 @@ install -m 644 ATTRIBUTION.md "$STAGE/ATTRIBUTION.md"
 install -m 644 docs/lookup-map.md "$STAGE/docs/lookup-map.md"
 install -m 644 docs/issue-200-admin-scheduling.md "$STAGE/docs/issue-200-admin-scheduling.md"
 install -m 644 docs/private-asrplus-login.md "$STAGE/docs/private-asrplus-login.md"
+install -m 644 docs/passkeys.md "$STAGE/docs/passkeys.md"
 python3 - "$STAGE" "$ROOT/install.sh" <<'PY'
 from pathlib import Path
 import re
@@ -688,7 +708,7 @@ if command -v php >/dev/null 2>&1; then
       astapi/AMI.php astapi/asrAmiGuard.php astapi/cmd.php astapi/server.php \
       astapi/asrEchoLink.php astapi/asrTalkerIdentity.php \
       include/asrBridgeStatus.php include/asrCpuTemperature.php \
-      include/asrLinkState.php include/asrPerformanceContract.php; do
+      include/asrLinkState.php include/asrPasskeys.php include/asrPerformanceContract.php; do
       php -l "$STAGE/payload/compat/allscan-$compat_version/$compat_file" >/dev/null
     done
   done
@@ -699,14 +719,17 @@ if command -v php >/dev/null 2>&1; then
   php -l "$STAGE/payload/compat/allscan-v1.08/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.09/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.10/asr-settings/settings-controller.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.14/asr-settings/settings-controller.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.08/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.09/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.10/include/scheduleUtils.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.14/include/scheduleUtils.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.07/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.08/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.09/_tools/runSchedule.php" >/dev/null
   php -l "$STAGE/payload/compat/allscan-v1.10/_tools/runSchedule.php" >/dev/null
+  php -l "$STAGE/payload/compat/allscan-v1.14/_tools/runSchedule.php" >/dev/null
   php "$STAGE/payload/scripts/asr-schedule-integration-self-test.php"
   php "$STAGE/payload/scripts/asr-bridge-status-privacy-self-test.php"
   php "$STAGE/payload/scripts/asr-settings-bridge-self-test.php"

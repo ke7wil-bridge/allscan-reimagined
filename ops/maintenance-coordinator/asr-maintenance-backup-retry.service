@@ -1,0 +1,15 @@
+[Unit]
+Description=ASR encrypted backup retry candidate
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/allscan-reimagined/asr-maintenance-backup-supervisor.py --retry
+TimeoutStartSec=2h 2min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=full

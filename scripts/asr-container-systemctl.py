@@ -47,11 +47,30 @@ def allowed_runtime_operation(args: list[str]) -> bool:
     return len(filtered) == 2 and filtered[0] in verbs and SERVICE.fullmatch(filtered[1]) is not None
 
 
+def batch_show_command(args: list[str]) -> list[str] | None:
+    """Bounded read-only operation; no caller-supplied systemctl options."""
+    if args[:1] != ["show-batch"]:
+        return None
+    units = args[1:]
+    if not (2 <= len(units) <= 8 and len(set(units)) == len(units)
+            and all(SERVICE.fullmatch(unit) for unit in units)):
+        raise ValueError("invalid service status batch")
+    return ["/usr/bin/systemctl", "show", "--no-pager",
+            "-p", "Id", "-p", "ActiveState", "-p", "NRestarts",
+            "-p", "ActiveEnterTimestampMonotonic", "--", *units]
+
+
 def main() -> int:
     args = sys.argv[1:]
     profile = backend().load_profile()
     if profile is None:
         raise SystemExit("container profile unavailable")
+    try:
+        batch = batch_show_command(args)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if batch is not None:
+        return subprocess.run(batch).returncode
     if args == ["restart", "asterisk.service"]:
         return subprocess.run(["/usr/bin/docker", "restart", profile.asterisk_container]).returncode
     if args == ["daemon-reload"]:

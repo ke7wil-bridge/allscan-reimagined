@@ -17,6 +17,9 @@ try {
   browser=await chromium.launch({headless:true})
   for(const width of [390,1440]){
     const page=await browser.newPage({viewport:{width,height:900}})
+    // Disconnect is immediate: no confirmation dialog may appear (2026-12-18).
+    const confirms=[]
+    page.on('dialog',dialog=>{confirms.push(dialog.message());void dialog.dismiss()})
     const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
     await page.addInitScript(version=>{
       localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
@@ -46,7 +49,7 @@ try {
     clients=[other,{label:'k1abc (Web Transceiver)',channel:target}]
     await button.click()
     await page.waitForFunction(()=>document.querySelector('.allscan-row-disconnect')?.disabled===false)
-    assert.deepEqual(drops,[target])
+    assert.deepEqual([drops,confirms],[[target],[]],'Disconnect must run on one click with no confirmation')
     assert.equal(await dialog.count(),0)
     clients=[{label:'K1ABC',channel:'IAX2/K1ABC-1'}]
     await button.click()

@@ -38,6 +38,9 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     await waitFor(appUrl)
     browser = await chromium.launch({headless:true, ...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {})})
     page = await browser.newPage({viewport:{width:1440,height:1000}})
+    // Kick, Ban and Disconnect are immediate; any confirm dialog is recorded and fails the test.
+    const confirms = []
+    page.on('dialog', dialog => { if (dialog.type() !== 'confirm') return; confirms.push(dialog.message()); void dialog.accept() })
     const evaluate = expression => page.evaluate(expression)
     const waitUntil = async (expression, message, timeout = 8000) => {
       const deadline = Date.now() + timeout
@@ -450,6 +453,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     await waitUntil("document.querySelector('.allscan-connection-ban-list')?.innerText.includes('Q9QA129')", 'saved partial rule missing from list')
     await dialog.getByRole('button',{name:'Close Manage Kicks & Bans'}).click()
     console.log('PASS: partial Global Ban mutation and saved-list scope')
+    assert(confirms.length === 0, 'Kick, Ban and Disconnect must not ask for confirmation: ' + JSON.stringify(confirms))
 
   } finally {
     // Drain active intercepted requests before destroying the context.

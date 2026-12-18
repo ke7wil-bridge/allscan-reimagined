@@ -17,7 +17,7 @@ ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]
 UNIT = "allscan-reimagined-beacon-runtime-update.service"
 EVENTS = {
     "invocation_failed": ("failed", "The Beacon update service failed without a verified outcome for this run. Check the local recovery state before retrying."),
-    "updated": ("completed", "The reviewed Beacon binary update completed and runtime recovery was verified."),
+    "updated": ("completed", "The Beacon update completed and the link reconnected to the same room."),
     "rolled_back": ("rolled back", "The Beacon candidate failed verification. The previous binary was restored and runtime recovery was verified."),
     "recovered_old": ("recovered", "An interrupted Beacon update was recovered to the previous verified binary."),
     "recovery_required": ("needs recovery", "Beacon update recovery could not be verified. Automatic work is stopped; preserve the pending marker for review."),

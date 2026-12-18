@@ -1,0 +1,14 @@
+[Unit]
+Description=ASR coordinated monitoring copy supervisor candidate
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/allscan-reimagined/asr-maintenance-backup-supervisor.py --monitoring-copy
+TimeoutStartSec=300
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=full

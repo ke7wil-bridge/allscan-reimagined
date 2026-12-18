@@ -51,3 +51,16 @@ html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-
 }
 .asr-health-menu-dot[data-attention="yellow"] { background: #ffcf35; }
 .asr-health-menu-dot[data-attention="red"] { background: #ff3535; }
+
+.asr-health-operation { font-weight: 600; padding: .65rem; border: 1px solid var(--theme-border-strong, #777); border-radius: .35rem; }
+.asr-health-grid { grid-template-columns: minmax(0, 1fr); }
+.asr-health-report > summary, .asr-health-technical > summary, .asr-health-review > summary { min-height: 44px; padding-block: .6rem; box-sizing: border-box; }
+.asr-health-technical, .asr-health-review { margin-block: .35rem; padding-inline: .35rem; border: 1px solid var(--theme-border-strong, #777); border-radius: .3rem; }
+.asr-health-technical > summary, .asr-health-review > summary { font-weight: 600; cursor: pointer; }
+.asr-health-review ol { padding-inline-start: 1.5rem; }
+.asr-health-review li { display: list-item; border: 0; }
+.asr-health-review button { min-height: 44px; padding: .5rem .75rem; color: inherit; border: 1px solid var(--theme-border-strong, #777); border-radius: .35rem; cursor: pointer; }
+.asr-health-review button:disabled { opacity: .6; cursor: not-allowed; }
+.asr-health-confirm { display: flex; align-items: flex-start; gap: .5rem; margin-block: .75rem; }
+.asr-health-confirm input { flex: none; width: 20px; height: 20px; margin: .2rem 0 0; }
+.asr-health-review-actions { display: flex; flex-wrap: wrap; gap: .5rem; }

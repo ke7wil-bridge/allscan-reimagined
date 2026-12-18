@@ -52,12 +52,14 @@ export default function UpdateAsrDialog({
   initialView = 'update',
   releaseStatus = null,
   onRemind,
+  onChecked,
 }: {
   onClose: () => void
   initialUpdate?: UpdateCheck | null
   initialView?: UpdateDialogView
   releaseStatus?: ReleaseStatus | null
-  onRemind?: () => void
+  onRemind?: (version: string) => void
+  onChecked?: (status: UpdateCheck) => void
 }) {
   const [view, setView] = useState<UpdateDialogView>(initialView)
   const [installedNotes, setInstalledNotes] = useState(initialView === 'whats-new')
@@ -84,13 +86,13 @@ export default function UpdateAsrDialog({
     if (jobId) return
     let cancelled = false
     void checkAsrUpdate()
-      .then((next) => { if (!cancelled) setAvailable(next) })
+      .then((next) => { if (!cancelled) { setAvailable(next); onChecked?.(next) } })
       .catch((cause) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : 'ASR update request failed.')
       })
       .finally(() => { if (!cancelled) setBusy(false) })
     return () => { cancelled = true }
-  }, [jobId])
+  }, [jobId, onChecked])
 
   const run = async (request: () => Promise<void>) => {
     setBusy(true)
@@ -103,7 +105,9 @@ export default function UpdateAsrDialog({
     setAvailable(null)
     setInstalledNotes(false)
     void run(async () => {
-      setAvailable(await checkAsrUpdate())
+      const next = await checkAsrUpdate()
+      setAvailable(next)
+      onChecked?.(next)
     })
   }
   const targetNotes = resolveOfferedNotes(available)
@@ -131,6 +135,23 @@ export default function UpdateAsrDialog({
         </div>
         {activeView === 'whats-new' ? (
           <section className="asr-whats-new" role="tabpanel" tabIndex={0} aria-label={notes ? `All ${notes.categories.reduce((total, category) => total + category.items.length, 0)} changes in ${notes.label}; scroll for the full list` : "Release notes status"}>
+            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Contribute to ASR">
+              <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
+              <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
+              <p>We're especially interested in PHP, JavaScript, Python, Linux, digital bridges, dashboards, and testing.</p>
+              <p><strong>Interested in contributing?</strong> <a href="https://github.com/ke7wil-bridge/allscan-reimagined" target="_blank" rel="noopener noreferrer">Visit our GitHub project</a> and get involved!</p>
+              <p>Together, we can make ASR better, faster, and more reliable.</p>
+            </aside>
+            <aside className="asr-whats-new-callout asr-donate-callout" aria-label="Donate to ASR">
+              <h4>💛 Help Keep ASR Growing</h4>
+              <p>ASR is developed independently by Josh (KE7WIL). His overhead is only about $100 a month, so a donation of any size goes a long way toward ASR's continued development.</p>
+              <p>Donations are optional and never required to use any ASR feature.</p>
+              <ul>
+                <li><strong>PayPal:</strong> ke7wil@gmail.com</li>
+                <li><strong>Zelle:</strong> ke7wil@gmail.com</li>
+              </ul>
+            </aside>
+            <p className="asr-whats-new-feedback">Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
             <p>{notes.summary}</p>
@@ -138,13 +159,6 @@ export default function UpdateAsrDialog({
             {notes.upgradeNotes.length > 0 && <div className="asr-whats-new-category asr-whats-new-advisories"><h4>Upgrade Notes</h4><ul>{notes.upgradeNotes.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}
             {notes === targetNotes && targetNotes && <details className="asr-whats-new-category asr-whats-new-full-document"><summary>Complete release document (including installation instructions)</summary><pre>{targetNotes.markdown}</pre></details>}
             </> : <><h3>{available?.updateAvailable ? `What’s New in ASR ${available.availableVersion}` : 'What’s New'}</h3><p role="status">{busy ? 'Checking the offered release…' : 'Verified notes for the offered package are unavailable. Check for Update again; installed release notes will not be substituted.'}</p></>}
-            <aside className="asr-contributors-callout" aria-label="Contribute to ASR">
-              <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
-              <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
-              <p>We're especially interested in PHP, JavaScript, Python, Linux, digital bridges, dashboards, and testing.</p>
-              <p><strong>Interested in contributing?</strong> <a href="https://github.com/ke7wil-bridge/allscan-reimagined" target="_blank" rel="noopener noreferrer">Visit our GitHub project</a> and get involved!</p>
-              <p>Together, we can make ASR better, faster, and more reliable.</p>
-            </aside>
             <p>If you’re using AllScan Reimagined, Josh (KE7WIL) would appreciate a quick email letting him know you’re running it. <a href="mailto:ke7wil@gmail.com">ke7wil@gmail.com</a>.</p>
           </section>
         ) : <>
@@ -190,10 +204,10 @@ export default function UpdateAsrDialog({
             {hasUpdate && !externallyManaged ? <button type="button" disabled={busy || !targetNotes} onClick={apply}>Update Now</button> : null}
           </div>
           {hasUpdate && !targetNotes ? <p role="status">Verified release notes are unavailable for this package. Check for Update again before installing.</p> : null}
-          {offeredRelease ? <section className="asr-release-details" aria-label="Release information">
+          {hasUpdate && !busy ? <section className="asr-release-details" aria-label="Release information">
             <h3>Release information</h3>
-            <p className="asr-release-version-transition"><span>{offeredRelease.installedLabel || offeredRelease.installedVersion}</span> <span aria-label="to">→</span> <strong>{offeredRelease.availableLabel || offeredRelease.availableVersion}</strong></p>
-            {!matchingRelease && <p>The last scheduled release check has not been matched to the live package. Refresh the release information before downloading.</p>}
+            <p className="asr-release-version-transition"><span>{matchingRelease?.installedLabel || available.installedVersion}</span> <span aria-label="to">→</span> <strong>{matchingRelease?.availableLabel || available.availableVersion}</strong></p>
+            {!matchingRelease && <p>The scheduled release details do not match this checked update. Archive links are hidden until the version and checksum match.</p>}
             {matchingRelease && <>
               {matchingRelease.package.name ? <details className="asr-release-package"><summary>Package and SHA-256</summary><p>{matchingRelease.package.name}</p>{matchingRelease.package.sha256 && <code>{matchingRelease.package.sha256}</code>}</details> : null}
               <div className="asr-release-detail-actions">
@@ -201,7 +215,7 @@ export default function UpdateAsrDialog({
                 {matchingRelease.package.url && <a href={matchingRelease.package.url}>Download archive (advanced)</a>}
               </div>
             </>}
-            {onRemind && <button type="button" onClick={onRemind}>Remind me with the next version</button>}
+            {onRemind && <button type="button" onClick={() => onRemind(available.availableVersion)}>Remind me with the next version</button>}
           </section> : null}
           {hasUpdate && externallyManaged ? <p><strong>Update available.</strong> Ask the container host administrator to apply the verified release using the documented Compose workflow.</p> : null}
           {available && !hasUpdate && available.checkStatus !== 'pending' ? <p>ASR is up to date.</p> : null}

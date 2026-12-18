@@ -434,7 +434,10 @@ def secure_dir(path: Path, mode: int) -> None:
 def backup(reason: str) -> str:
     secure_dir(BACKUP_ROOT, 0o700)
     while True:
-        backup_id = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000_000:09d}"
+        # Derive both fields from one clock sample. Two samples can straddle
+        # a second boundary and sort a new backup before the original set.
+        seconds, nanos = divmod(time.time_ns(), 1_000_000_000)
+        backup_id = time.strftime("%Y%m%d-%H%M%S", time.localtime(seconds)) + f"-{nanos:09d}"
         target = BACKUP_ROOT / backup_id
         try:
             target.mkdir(mode=0o700)

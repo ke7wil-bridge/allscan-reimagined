@@ -1,0 +1,23 @@
+[Unit]
+Description=ASR coordinated manual source backup candidate %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=josh
+Group=josh
+Slice=system.slice
+Environment=HOME=/home/josh
+Environment=ASR_MAINTENANCE_REFERENCE=%i
+ExecStart=/usr/bin/python3 /home/josh/repos/ke7wil-dev-control-center/scripts/encrypted-source-backup.py
+TimeoutStartSec=2h
+Nice=19
+CPUQuota=50%
+IOWeight=10
+MemoryHigh=384M
+MemoryMax=640M
+UMask=0077
+KillMode=control-group
+RemainAfterExit=yes
+StandardOutput=journal
+StandardError=journal

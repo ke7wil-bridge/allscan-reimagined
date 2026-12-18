@@ -108,7 +108,6 @@ html[data-asr-theme] .allscan-favorite-drag-ghost > td.allscan-fav-cell-source {
 .allscan-favorite-actions-cell:has(.allscan-favorite-color-popover),
 .allscan-favorite-actions:has(.allscan-favorite-color-popover),
 .allscan-favorite-color-control:has(.allscan-favorite-color-popover) { position:relative; z-index:300; overflow:visible !important; }
-.allscan-favorite-color-popover.opens-up { top:auto; bottom:0; right:calc(100% + 7px); }
 
 /* Talker cards: authoritative dashboard-native mini bridge modules. */
 .allscan-talker-card:nth-child(6) { --lcars-talker-edge: var(--lcars-blue); --lcars-talker-card-color: var(--lcars-blue); }
@@ -176,8 +175,6 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-talker-card.is-em
   color: currentColor;
   stroke-width: 2;
 }
-.allscan-favorite-color-dot,
-.allscan-favorite-color-icon { display: none !important; }
 /* Talker typography: inherit each ASR theme's typeface, with reference-style hierarchy. */
 .allscan-talker-card {
   font-family: inherit;
@@ -238,10 +235,7 @@ html[data-asr-theme="lcars-frame"] { --theme-talker-live: #ff9f40; }
 html[data-asr-theme="standard"][data-asr-mode="light"] {
   --theme-fav-rx-busy: #1f7a3a;
 }
-html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-fav-rx,
-html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorite-rx,
-html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorites-legend .is-rx,
-html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorites-legend-rx {
+html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorite-rx {
   color: var(--theme-fav-rx-busy) !important;
 }
 html[data-asr-theme="standard"][data-asr-mode="light"] .allscan-favorite-rx {
@@ -537,9 +531,11 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-whats-new h3 { margin: 0 0 8px; font-size: 1.2rem; color: var(--asr-update-accent); }
 /* Separate release-note sections without separating their headings from the text. */
 .asr-whats-new > .asr-whats-new-category,
-.asr-whats-new > .asr-contributors-callout { margin-top: 20px; }
+.asr-whats-new > .asr-whats-new-callout,
+.asr-whats-new > .asr-whats-new-feedback + h3 { margin-top: 20px; }
+.asr-whats-new > .asr-whats-new-callout:first-child { margin-top: 0; }
 .asr-whats-new > .asr-whats-new-category > h4,
-.asr-whats-new > .asr-contributors-callout > h4 {
+.asr-whats-new > .asr-whats-new-callout > h4 {
   margin: 0 0 6px;
   font-size: 1.15em;
   font-weight: 700;
@@ -548,7 +544,8 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-whats-new > .asr-whats-new-category > h4 { color: var(--asr-update-accent); }
 .asr-whats-new-topic { font-weight: 700; }
 .asr-whats-new ul { margin: 0; padding-left: 22px; }
-.asr-whats-new > .asr-contributors-callout > h4 + p { margin-top: 6px; }
+.asr-whats-new > .asr-whats-new-callout > h4 + p { margin-top: 6px; }
+.asr-whats-new > .asr-donate-callout > ul { padding-left: 0; list-style: none; }
 .asr-whats-new li + li { margin-top: 9px; }
 .asr-update-dialog button {
   min-height: 38px;
@@ -569,7 +566,7 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
   gap: 10px;
   margin: 18px 0;
 }
-.asr-update-versions div, .asr-update-preflight, .asr-update-job, .asr-update-confirm {
+.asr-update-versions div, .asr-update-preflight, .asr-update-job {
   padding: 12px;
   border: 1px solid #456783;
   border-radius: 8px;
@@ -588,7 +585,7 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-release-detail-actions > a { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 6px 12px; border: 1px solid #77b5ed; border-radius: 6px; background: #214b70; color: #fff; text-align: center; text-decoration: none; }
 .asr-release-detail-actions > a:hover { background: #3276ad; }
 
-.asr-update-preflight, .asr-update-job, .asr-update-confirm { margin: 14px 0; }
+.asr-update-preflight, .asr-update-job { margin: 14px 0; }
 .asr-update-warning, .asr-update-success {
   font-size: 1.2rem;
   font-weight: 700;

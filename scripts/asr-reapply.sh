@@ -102,24 +102,27 @@ if [ "$WEB_ONLY" != "1" ] && [ ! -e /.dockerenv ]; then
   fi
 fi
 
-safe_chown_files() {
-  local owner="$1"
-  shift
-  [ "$#" -gt 0 ] || return 0
-  for file in "$@"; do
-    [ -e "$file" ] || continue
-    chown "$owner" "$file" 2>/dev/null || true
-  done
-}
-
-safe_chmod_files() {
-  local mode="$1"
-  shift
-  [ "$#" -gt 0 ] || return 0
-  for file in "$@"; do
-    [ -e "$file" ] || continue
-    chmod "$mode" "$file" 2>/dev/null || true
-  done
+# Several runtime files live in web-group writable directories. Change their
+# ownership and mode only through a descriptor opened without following
+# symlinks, and only for a singly linked regular file.
+secure_regular_file_metadata() {
+  python3 - "$@" <<'PY'
+import grp, os, pwd, stat, sys
+owner, mode, path = sys.argv[1:4]
+user, _, group = owner.partition(":")
+try:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+except OSError as error:
+    sys.exit(f"Refusing unsafe file: {path}: {error.strerror}")
+try:
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        sys.exit(f"Refusing unsafe file: {path}")
+    os.fchown(descriptor, pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid)
+    os.fchmod(descriptor, int(mode, 8))
+finally:
+    os.close(descriptor)
+PY
 }
 
 is_stock_status_artifact() {
@@ -373,6 +376,13 @@ install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-favorites-permissions.sh
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-patch-connected-clients.py" /usr/local/sbin/allscan-reimagined-patch-connected-clients
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-migrate-tgif-environment.py" /usr/local/sbin/allscan-reimagined-migrate-tgif-environment
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-tgif-user-session.py" /usr/local/sbin/allscan-reimagined-tgif-user-session
+# Record the DMR network profile on DMR bridges made before #123. Config
+# fields only; existing TGIF runtimes are not touched. Exit 3 = current.
+if [ -f "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" ] && [ -f "$CONFIG_DIR/config.json" ]; then
+  dmr_network_status=0
+  python3 "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" --config "$CONFIG_DIR/config.json" || dmr_network_status=$?
+  [ "$dmr_network_status" -eq 0 ] || [ "$dmr_network_status" -eq 3 ] || echo "WARNING: DMR network profile migration failed; DMR bridges keep working as TGIF" >&2
+fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-apache-listeners.py" /usr/local/sbin/allscan-reimagined-apache-listeners
 [ -f "$MASTER_DIR/scripts/asr-standard-bridge-repair.py" ] && \
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-standard-bridge-repair.py" /usr/local/sbin/allscan-reimagined-standard-bridge-repair
@@ -406,8 +416,10 @@ echolink_setup_supported=0
 if [ -f "$MASTER_DIR/scripts/asr-echolink-setup.py" ]; then
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-echolink-setup.py" /usr/local/sbin/allscan-reimagined-echolink-setup
   echolink_setup_supported=1
-elif [ "$ROLLBACK_MODE" = "1" ] && ! grep -Fq 'ASR_ECHOLINK_SETUP_HELPER' "$MASTER_DIR/server/asr-api.php"; then
-  # Stable reapply may restore a release predating #160. Retire only the
+elif { [ "$ROLLBACK_MODE" = "1" ] || [[ "$(readlink -f -- "$MASTER_DIR")" == */releases/*.rollback-* ]]; } &&
+     ! grep -Fq 'ASR_ECHOLINK_SETUP_HELPER' "$MASTER_DIR/server/asr-api.php"; then
+  # Stable reapply may restore a release predating #160, both during the
+  # rollback and on later runs while that rollback stays current. Retire only the
   # managed helper, not the user's EchoLink configuration or backups.
   rm -f -- /usr/local/sbin/allscan-reimagined-echolink-setup
 else
@@ -497,7 +509,11 @@ if [ -f "$DMR_ADAPTER_SRC" ]; then
     if [ "$dmr_adapter_changed" = "1" ] || [ "$(cat "$marker" 2>/dev/null)" != "$adapter_sum:$started" ]; then
       systemctl try-restart "$unit" >/dev/null 2>&1 || true
       install -d -m 755 /run/allscan-reimagined
-      printf '%s:%s\n' "$adapter_sum" "$(systemctl show -p ExecMainStartTimestampMonotonic --value "$unit" 2>/dev/null)" > "$marker"
+      # The runtime directory is web-group writable; never write through a
+      # planted link. Replace the marker atomically with a root-only file.
+      marker_tmp=$(mktemp /run/allscan-reimagined/.dmr-adapter.XXXXXX)
+      printf '%s:%s\n' "$adapter_sum" "$(systemctl show -p ExecMainStartTimestampMonotonic --value "$unit" 2>/dev/null)" > "$marker_tmp"
+      mv -Tf "$marker_tmp" "$marker"
     fi
   done
 fi
@@ -1447,6 +1463,8 @@ fi
 cat > /etc/sudoers.d/allscan-reimagined <<EOF
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/bin/allscan_wt_clients.sh
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asterisk-read
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-version-drift --review-preview
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-version-drift --review-approve
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-friendly-names
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-clients
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-global-ban list --actor [A-Za-z0-9_.@+-]*
@@ -1539,15 +1557,17 @@ EOF
 chmod 440 /etc/sudoers.d/allscan-reimagined
 visudo -cf /etc/sudoers.d/allscan-reimagined >/dev/null
 
-find "$ALLSCAN_DIR" ! -name '*.tmp' -exec sh -c 'for file; do [ -e "$file" ] && chown root:root "$file" 2>/dev/null || true; done' sh {} +
+find "$ALLSCAN_DIR" ! -name '*.tmp' -exec sh -c 'for file; do [ -e "$file" ] && chown -h root:root "$file" 2>/dev/null || true; done' sh {} +
 find "$ALLSCAN_DIR" -type d -exec chmod 755 {} + || true
 find "$ALLSCAN_DIR" -type f ! -name '*.tmp' -exec sh -c 'for file; do [ -e "$file" ] && chmod 644 "$file" 2>/dev/null || true; done' sh {} +
 # The native scheduler runner is executed directly from the web user's
 # crontab and must stay executable after the blanket 644 above (#200).
 [ -f "$ALLSCAN_DIR/_tools/runSchedule.php" ] && chmod 755 "$ALLSCAN_DIR/_tools/runSchedule.php"
 install -d -o root -g "$WEB_GROUP" -m 775 "$ALLSCAN_DIR/asr-user-content"
-find "$ALLSCAN_DIR/asr-user-content" -type f ! -name '*.tmp' -exec sh -c 'owner="$1"; shift; for file; do [ -e "$file" ] && chown "$owner" "$file" 2>/dev/null || true; done' sh "root:$WEB_GROUP" {} +
-find "$ALLSCAN_DIR/asr-user-content" -type f ! -name '*.tmp' -exec sh -c 'for file; do [ -e "$file" ] && chmod 664 "$file" 2>/dev/null || true; done' sh {} +
+# This upload directory is web-group writable; never follow a link there.
+while IFS= read -r -d '' user_content_file; do
+  secure_regular_file_metadata "root:$WEB_GROUP" 664 "$user_content_file" 2>/dev/null || true
+done < <(find "$ALLSCAN_DIR/asr-user-content" -type f ! -name '*.tmp' -print0)
 
 [ -e "$STOCK_ALLSCAN_DIR/bridge-live.json" ] || printf '%s\n' '{"updated":""}' > "$STOCK_ALLSCAN_DIR/bridge-live.json"
 if [ ! -L "$ALLSCAN_DIR/bridge-live.json" ] \
@@ -1564,8 +1584,17 @@ for runtime_file in "$ALLSCAN_DIR"/favorites*.ini \
   "$ALLSCAN_DIR/asr-connected-clients.json" \
   "$ALLSCAN_DIR/zello-status-data.json"; do
   [ -f "$runtime_file" ] || continue
-  safe_chown_files "root:$WEB_GROUP" "$runtime_file"
-  safe_chmod_files 664 "$runtime_file"
+  # Follow only the root-created link in this root-owned web tree; its target
+  # may sit in a web-writable directory and must itself be a regular file.
+  runtime_target=$runtime_file
+  if [ -L "$runtime_file" ]; then
+    runtime_target=$(readlink -- "$runtime_file") || continue
+    case "$runtime_target" in
+      /*) ;;
+      *) runtime_target="$(dirname -- "$runtime_file")/$runtime_target" ;;
+    esac
+  fi
+  secure_regular_file_metadata "root:$WEB_GROUP" 664 "$runtime_target" || true
 done
 ASR_ALLSCAN_DIR="$ASR_WEB_DIR" ASR_WEB_GROUP="$WEB_GROUP" \
   /usr/local/sbin/allscan-reimagined-favorites-permissions --apply
@@ -1574,12 +1603,12 @@ ASR_ALLSCAN_DIR="$ASR_WEB_DIR" ASR_WEB_GROUP="$WEB_GROUP" \
 [ -f "$ALLSCAN_DIR/docs/extensions.conf" ] && chmod 600 "$ALLSCAN_DIR/docs/extensions.conf"
 [ -f "$ALLSCAN_DIR/docs/rpt.conf" ] && chmod 600 "$ALLSCAN_DIR/docs/rpt.conf"
 if [ -f /etc/allscan/allscan.db ]; then
-  chown "$WEB_GROUP:$WEB_GROUP" /etc/allscan/allscan.db
-  chmod 660 /etc/allscan/allscan.db
+  secure_regular_file_metadata "$WEB_GROUP:$WEB_GROUP" 660 /etc/allscan/allscan.db || true
 fi
 /usr/local/sbin/allscan-reimagined-friendly-names --once >/dev/null 2>&1 || true
-[ -f /etc/allscan/asdb.txt ] && chown "root:$WEB_GROUP" /etc/allscan/asdb.txt
-[ -f /etc/allscan/asdb.txt ] && chmod 664 /etc/allscan/asdb.txt
+if [ -f /etc/allscan/asdb.txt ]; then
+  secure_regular_file_metadata "root:$WEB_GROUP" 664 /etc/allscan/asdb.txt || true
+fi
 /usr/local/sbin/allscan-reimagined-manager-perms >/dev/null 2>&1 || true
 if [ "$ROLLBACK_MODE" != "1" ]; then
   if [ "$bridge_client_source_count" -gt 0 ]; then

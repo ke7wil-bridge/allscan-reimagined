@@ -943,6 +943,16 @@ def load_plan(config_path: Path, rpt_path: Path,
 
 
 def self_test() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        marker = Path(directory) / "enrolled"
+        require_native_recovery_unenrolled(marker)
+        marker.symlink_to(Path(directory) / "missing")
+        try:
+            require_native_recovery_unenrolled(marker)
+        except RecoveryError:
+            pass
+        else:
+            raise AssertionError("Unsafe enrollment marker permitted native recovery")
     config = {
         "node": "600000",
         "bridges": [
@@ -1317,11 +1327,19 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
     print("ASR fixed-bridge recovery self-test: ok")
 
 
+
+def require_native_recovery_unenrolled(marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")):
+    # The container host timer and fixed host manual-link helper own their
+    # respective admissions. Native CLI must not provide a second route.
+    if os.path.lexists(marker):
+        raise RecoveryError("Use the coordinated Virtual Standard Bridge recovery path.")
+
 def main() -> int:
     if sys.argv[1:2] == ["--manual-link"]:
         try:
             if len(sys.argv) != 4 or os.geteuid() != 0 or Path("/.dockerenv").exists():
                 raise RecoveryError("Native Standard Bridge control is unavailable.")
+            require_native_recovery_unenrolled()
             with config_writer_guard(), recovery_lock():
                 result = manual_link(DEFAULT_CONFIG, DEFAULT_RPT_CONFIG, sys.argv[3], sys.argv[2])
             print(json.dumps(result)); return 0
@@ -1348,6 +1366,7 @@ def main() -> int:
             plan.update(inspect_native_holds(read_json_object(args.config), args.rpt_config))
             print(json.dumps(plan, indent=2, sort_keys=True))
             return 0
+        require_native_recovery_unenrolled()
         if plan["nativeManualHoldConflicts"]:
             print("Manual bridge hold conflicts with native Asterisk permanent startup links: "
                   + ", ".join(plan["nativeManualHoldConflicts"])

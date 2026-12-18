@@ -46,4 +46,44 @@ if os.geteuid() == 0:
         (directory / 'config.json.tmp.test').unlink()
         os.chmod(directory, 0o755)
         assert attempt() != 0, 'test must detect missing web-group write permission'
+# Root maintenance must not follow links planted in the web-writable
+# /etc/allscan, /etc/allscan-reimagined or /run/allscan-reimagined trees.
+layered = (root / 'docker/layered-reapply.sh').read_text()
+assert 'chown "$WEB_GROUP:$WEB_GROUP" /etc/allscan/allscan.db' not in reapply
+assert 'chown "root:$WEB_GROUP" /etc/allscan/asdb.txt' not in reapply
+assert 'secure_regular_file_metadata "$WEB_GROUP:$WEB_GROUP" 660 /etc/allscan/allscan.db' in reapply
+assert 'secure_regular_file_metadata "root:$WEB_GROUP" 664 /etc/allscan/asdb.txt' in reapply
+assert '> "$marker"\n' not in reapply and 'mv -Tf "$marker_tmp" "$marker"' in reapply
+assert 'secure_regular_file_metadata "root:$WEB_GROUP" 664 "$user_content_file"' in reapply
+assert 'secure_regular_file_metadata "root:$WEB_GROUP" 664 "$runtime_target"' in reapply
+assert 'chown root:root "$file"' not in reapply and 'chown -h root:root "$file"' in reapply
+assert 'chmod 664 "$CONFIG_FILE"' not in layered and 'chmod 640 "$CONFIG_DIR/secrets.json"' not in layered
+assert 'secure_regular_file_metadata "root:$WEB_GROUP" 664 "$CONFIG_FILE"' in layered
+assert 'secure_regular_file_metadata "root:$WEB_GROUP" 640 "$CONFIG_DIR/secrets.json"' in layered
+assert 'mv -Tf "$tmp_marker" /run/allscan-reimagined/docker-reapply.json' in layered
+import grp
+import pwd
+owner = f'{pwd.getpwuid(os.getuid()).pw_name}:{grp.getgrgid(os.getgid()).gr_name}'
+for shell, source in (('bash', reapply), ('sh', layered)):
+    start = source.index('secure_regular_file_metadata() {')
+    helper = source[start:source.index('\nPY\n}\n', start) + len('\nPY\n}\n')]
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        private = directory / 'private'
+        private.write_text('private\n')
+        private.chmod(0o600)
+        regular = directory / 'allscan.db'
+        regular.write_text('db\n')
+        regular.chmod(0o600)
+        (directory / 'asdb.txt').symlink_to(private)
+        os.link(private, directory / 'hardlinked')
+        def apply(name, mode):
+            return subprocess.run([shell, '-c', helper + '\nsecure_regular_file_metadata "$1" "$2" "$3"',
+                                   '_', owner, mode, str(directory / name)], capture_output=True).returncode
+        assert apply('allscan.db', '660') == 0, shell
+        assert regular.stat().st_mode & 0o777 == 0o660, shell
+        assert apply('asdb.txt', '664') != 0, shell
+        assert apply('hardlinked', '664') != 0, shell
+        assert apply('missing', '664') != 0, shell
+        assert private.stat().st_mode & 0o777 == 0o600, f'{shell} helper followed a link'
 print('Issue #154 settings permission and atomic-write regression guards: PASS')

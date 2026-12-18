@@ -1222,6 +1222,53 @@ def service_status_invocation(unit: str) -> tuple[list[str], Any]:
     return command, drop_privileges
 
 
+def parse_service_batch(text: str, units: list[str]) -> dict[str, dict[str, str]]:
+    """Accept exactly one complete, identity-bound record per requested unit."""
+    expected = set(units)
+    rows: dict[str, dict[str, str]] = {}
+    keys = {"Id", "ActiveState", "NRestarts", "ActiveEnterTimestampMonotonic"}
+    for block in re.split(r"\n\s*\n", text.strip()):
+        row: dict[str, str] = {}
+        for line in block.splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key not in keys or key in row:
+                raise ValueError("invalid service batch field")
+            row[key] = value
+        unit = row.get("Id", "")
+        if (set(row) != keys or unit not in expected or unit in rows
+                or not row["ActiveState"]
+                or not re.fullmatch(r"[0-9]+", row["NRestarts"])
+                or not re.fullmatch(r"[0-9]+", row["ActiveEnterTimestampMonotonic"])):
+            raise ValueError("invalid service batch record")
+        rows[unit] = row
+    if set(rows) != expected:
+        raise ValueError("incomplete service batch")
+    return rows
+
+
+def container_service_batch(units: list[str]) -> dict[str, dict[str, str]] | None:
+    command, drop_privileges = service_status_invocation(units[0])
+    result = subprocess.run(
+        [command[0], "show-batch", *units], text=True, capture_output=True,
+        timeout=3, **(drop_privileges or {}),
+    )
+    if result.returncode != 0:
+        # A legacy broker explicitly rejects the new argument shape. Retain
+        # compatibility during a mixed-version update/rollback by using the
+        # original, independently authorized single-unit reads. Never retry
+        # on timeout, malformed successful output, or other broker failures.
+        try:
+            error = json.loads(result.stderr)
+        except (ValueError, TypeError):
+            error = None
+        if result.returncode == 1 and error == {
+            "ok": False, "error": "broker control arguments are not allowed",
+        }:
+            return None
+        raise ValueError("service batch unavailable")
+    return parse_service_batch(result.stdout, units)
+
+
 def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[str], list[str]]:
     mapping = config.get("bridgeHealthServices") if isinstance(config.get("bridgeHealthServices"), dict) else {}
     configured = mapping.get(bridge_id)
@@ -1242,18 +1289,29 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
     units = list(dict.fromkeys(unit for unit in units if UNIT_RE.fullmatch(unit)))[:8]
     issues = []
     active_epochs: dict[str, int] = {}
-    for unit in units:
+    batch = None
+    if len(units) > 1 and CONTAINER_SERVICE_STATUS.is_file():
         try:
-            command, drop_privileges = service_status_invocation(unit)
-            result = subprocess.run(
-                command, text=True, capture_output=True, timeout=3,
-                **(drop_privileges or {}),
-            )
-        except (KeyError, OSError, subprocess.TimeoutExpired):
-            issues.append(unit + " service status could not be checked.")
-            continue
-        details = parse_service_properties(result.stdout)
-        if result.returncode != 0 or details.get("ActiveState") != "active":
+            batch = container_service_batch(units)
+        except (KeyError, OSError, ValueError, subprocess.TimeoutExpired):
+            return units, [unit + " service status could not be checked." for unit in units]
+    for unit in units:
+        if batch is not None:
+            details = batch[unit]
+            returncode = 0
+        else:
+            try:
+                command, drop_privileges = service_status_invocation(unit)
+                result = subprocess.run(
+                    command, text=True, capture_output=True, timeout=3,
+                    **(drop_privileges or {}),
+                )
+            except (KeyError, OSError, subprocess.TimeoutExpired):
+                issues.append(unit + " service status could not be checked.")
+                continue
+            details = parse_service_properties(result.stdout)
+            returncode = result.returncode
+        if returncode != 0 or details.get("ActiveState") != "active":
             issues.append(unit + " is not active or could not be checked.")
             continue
         try:
@@ -1884,7 +1942,10 @@ def standard_live_payload(
                 state["role"] = "idle"
                 state["active_start_epoch"] = 0
         mode = str(bridge.get("mode", "")).lower()
-        if mode == "dmr" and dmr_session_activity is not None:
+        # The TGIF session journal describes the TGIF talkgroup only; other
+        # DMR networks keep their own gateway roster (#123).
+        dmr_network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
+        if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:
             merge_tgif_session_activity(state, dmr_session_activity)
         elif client_snapshots is not None and bridge_id in client_snapshots:
             reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)

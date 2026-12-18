@@ -169,23 +169,6 @@
   padding-inline: 8px;
 }
 
-.allscan-favs-button {
-  @apply inline-flex min-h-[30px] min-w-[70px] items-center justify-center gap-1 rounded-[6px] border px-[8px] py-[4px] text-[14px] leading-[1.1] font-semibold transition hover:text-[#ffffff];
-  border-color: rgba(255, 255, 255, 0.18);
-  background: rgba(28, 28, 30, 0.96);
-  color: rgb(230, 242, 247);
-  font-weight: 900;
-  line-height: 15.4px;
-  box-shadow: none;
-}
-
-.allscan-favs-button.is-open {
-  background: #f7fbff;
-  color: rgb(5, 11, 16);
-  border-color: rgb(85, 199, 255);
-  box-shadow: 0 0 0 1px rgba(85, 199, 255, 0.24);
-}
-
 .allscan-node-messages {
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgb(5, 5, 5);
@@ -566,6 +549,11 @@
   margin-top: 14px;
 }
 
+/* Ban: one button per duration; a click applies the ban at once. */
+.allscan-connection-ban-dialog .allscan-drop-client-actions {
+  flex-wrap: wrap;
+}
+
 /* ==========================================================================
    Theme Tokens
 
@@ -859,8 +847,7 @@ html[data-asr-theme] .allscan-meta-label,
 html[data-asr-theme] .allscan-status-label,
 html[data-asr-theme] .allscan-section-subtitle,
 html[data-asr-theme] .allscan-favorites-legend,
-html[data-asr-theme] .allscan-favorites-file-form,
-html[data-asr-theme] .allscan-favorites-placement {
+html[data-asr-theme] .allscan-favorites-file-form {
   color: var(--theme-muted);
 }
 
@@ -871,7 +858,6 @@ html[data-asr-theme] .allscan-submenu button.is-selected::after {
 
 html[data-asr-theme] .allscan-menu-button,
 html[data-asr-theme] .allscan-action-button,
-html[data-asr-theme] .allscan-favs-button,
 html[data-asr-theme] .allscan-node-input,
 html[data-asr-theme] .allscan-favorites-file-form select {
   background: var(--theme-control);

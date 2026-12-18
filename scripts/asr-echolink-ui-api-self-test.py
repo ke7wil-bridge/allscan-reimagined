@@ -84,6 +84,14 @@ with tempfile.TemporaryDirectory(prefix="asr-echolink-rollback-") as directory:
         else:
             assert result.returncode == 0 and result.stdout.splitlines()[0] == expected, result
             assert result.stdout.count("NOPASSWD:") == (7 if expected == "install" else 0), result
+    # Later scheduled reapply runs on a rolled-back release (no ROLLBACK_MODE).
+    restored = root / "releases/1.0.0-beta.8.9.1.rollback-20261216-001220"
+    (restored / "server").mkdir(parents=True)
+    (restored / "scripts").mkdir()
+    (restored / "server/asr-api.php").write_text("legacy API")
+    shell = 'set -Eeuo pipefail\nMASTER_DIR="$1"; ROLLBACK_MODE=0; WEB_GROUP=www-data\ninstall(){ echo install; }\nrm(){ echo retire; }\n' + selection
+    result = subprocess.run(["bash", "-c", shell, "fixture", str(restored)], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0 and result.stdout.strip() == "retire", result
 assert reapply.count('$echolink_setup_sudoers\n') == 1
 
 integrity = read("scripts/asr-integrity-check.sh")
@@ -103,7 +111,7 @@ assert "SECRET_KEYS" in helper and "confirmDisrupt" in helper
 app = read("src/App.tsx")
 entry = next(line for line in app.splitlines() if "setEchoLinkSetupOpen(true)" in line)
 assert entry.strip().startswith("{authStatus.isAdmin ?"), "menu entry is admin-only"
-assert "{echoLinkSetupOpen && authStatus.isAdmin ? <EchoLinkSetupDialog" in app
+assert "{echoLinkSetupOpen && authStatus.isAdmin ? <SectionErrorBoundary section=\"EchoLink Setup\" onClose={() => setEchoLinkSetupOpen(false)}><EchoLinkSetupDialog" in app
 
 dialog = read("src/components/EchoLinkSetupDialog.tsx")
 lib = read("src/lib/echolinkSetup.ts")

@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply an explicitly reviewed Beacon binary update under maintenance guard
+Description=Apply the keyless QSO One Beacon update under maintenance guard
 After=network-online.target beacon-link.service allscan-reimagined-beacon-update-check.service
 Wants=network-online.target allscan-reimagined-beacon-update-check.service
 ConditionFileIsExecutable=/usr/local/bin/beacon-link

@@ -18,11 +18,11 @@ for hub, agent in agents.items():
 agent = agents["texas"]
 texas = central["hubs"]["texas"]
 assert agent["hub"] == "texas" and agent["node"] == "674984"
-assert agent["server"] == "root@44.30.157.21"  # Kentucky MasterHub forced-command endpoint
+assert agent["server"] == "root@192.0.2.21"  # MasterHub forced-command endpoint (documentation address)
 assert agent["key"] == "/etc/asrplus/ssh/texas-to-kentucky"
 assert agent["knownHosts"] == "/etc/asrplus/ssh/known_hosts_kentucky"
 assert agent["commandIntegrity"]["mode"] == texas["mode"] == "required"
-assert agent["commandIntegrity"]["keyId"] == texas["keyId"] == "texas-2026-01"
+assert agent["commandIntegrity"]["keyId"] == texas["keyId"] == "texas-example-1"
 assert agent["commandIntegrity"]["keyFile"] == texas["keyFile"] == "/etc/asrplus/command-keys/texas.key"
 assert agent["controlPolling"] is False
 assert agent["controlHelper"] == "/usr/local/sbin/asrplus-texas-control"

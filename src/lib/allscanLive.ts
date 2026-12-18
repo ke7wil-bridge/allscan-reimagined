@@ -40,6 +40,9 @@ export type RuntimeBridgeConfig = {
   m17QualificationState?: 'not_qualified' | 'qualifying' | 'qualified' | 'failed' | ''
   backendMode?: 'display_only' | 'managed'
   adminCapabilities?: BridgeAdminCapabilities
+  /** DMR network key (#123); empty or absent on older payloads means TGIF. */
+  dmrNetwork?: string
+  dmrNetworkLabel?: string
 }
 
 export type RuntimeConfig = {
@@ -76,7 +79,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.2'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.6'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -463,6 +466,10 @@ export type AuthStatus = {
   canModify: boolean
   canWrite: boolean
   isAdmin: boolean
+  /** Optional passkeys (issue #434) are enabled on this node. */
+  passkeysEnabled?: boolean
+  /** How the current session signed in: 'passkey', 'password' or '' when signed out. */
+  authMethod?: string
 }
 
 export type ReleaseStatus = {
@@ -496,19 +503,6 @@ export type UpdateCheck = {
   checkStatus?: 'checked' | 'pending'
   offer?: UpdateOffer
   releaseNotes?: VerifiedReleaseNotes | null
-}
-
-export type UpdatePreflight = {
-  ok: boolean
-  installedVersion: string
-  availableVersion: string
-  compatible: boolean
-  diskSpace: string
-  services: string
-  configuration: string
-  backup: string
-  restartRequired: boolean
-  rebootRequired: boolean
 }
 
 export type UpdateJob = {
@@ -548,9 +542,7 @@ async function updateRequest<T>(action: string, method: 'GET' | 'POST' = 'GET', 
 }
 
 export const checkAsrUpdate = () => updateRequest<UpdateCheck>('update-check')
-export const preflightAsrUpdate = () => updateRequest<UpdatePreflight>('update-preflight', 'POST')
 export const queueAsrUpdate = (offer: UpdateOffer) => updateRequest<UpdateJob>('update-queue', 'POST', '', offer)
-export const recoverAsrUpdate = () => updateRequest<{ ok: boolean; status: string }>('update-recover', 'POST')
 export const fetchAsrUpdateJob = (jobId: string) =>
   updateRequest<UpdateJob>('update-job-status', 'GET', jobId)
 export const updateJobReportUrl = (jobId: string) => {
@@ -1594,6 +1586,25 @@ export function normalizedBridgeMode(mode: string | undefined, id: string) {
   const known = ['dmr', 'ysf', 'zello', 'p25', 'm17', 'nxdn']
     .find((value) => compact.startsWith(value))
   return known || candidate.match(/^([a-z][a-z0-9]*)(?:[_-]|$)/)?.[1] || 'unknown'
+}
+
+export type FastActivityFeeds = { standard: boolean; ysfNet: boolean; nextMode: boolean; zello: boolean }
+
+// Each fast feed exists only to speed up one kind of bridge card. Polling a
+// feed with no matching bridge only adds Apache access-log lines, which filled
+// the 32 MiB log tmpfs on ASL3 Pi images (#562). Matching is deliberately
+// broad: an unneeded poll is harmless, a missing one would slow a card.
+export function fastActivityFeeds(bridges: Pick<RuntimeBridgeConfig, 'id' | 'mode' | 'cardType'>[]): FastActivityFeeds {
+  const feeds: FastActivityFeeds = { standard: false, ysfNet: false, nextMode: false, zello: false }
+  const netCardTypes: Array<BridgeCardType | undefined> = ['dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net']
+  for (const bridge of bridges) {
+    const mode = normalizedBridgeMode(bridge.mode, bridge.id)
+    if (!netCardTypes.includes(bridge.cardType)) feeds.standard = true
+    if (mode === 'ysf' || bridge.cardType === 'ysf_net') feeds.ysfNet = true
+    if (mode === 'p25' || mode === 'nxdn' || bridge.cardType === 'p25_net' || bridge.cardType === 'nxdn_net') feeds.nextMode = true
+    if (mode === 'zello' || normalizedBridgeMode(undefined, bridge.id) === 'zello') feeds.zello = true
+  }
+  return feeds
 }
 
 type BridgeCountCard = Pick<BridgeCardView, 'mode' | 'connectedClientCount'> & Partial<Pick<

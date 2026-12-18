@@ -31,50 +31,129 @@ class Runtime:
     def verify(self, old, version):
         self.calls.append(version)
         return self.verify_result
+    def verify_upgrade(self, old):
+        self.calls.append("verify_upgrade")
+        return self.verify_result
+
+
+def vendor(binary, payload=b"new"):
+    """Fake keyless vendor update: the staged artifact installs itself."""
+    def update(stage):
+        binary.write_bytes(payload)
+    return update
 
 
 class Tests(unittest.TestCase):
-    def approval(self, sha):
-        return {"schema": 1, "arch": "amd64", "sha256": sha,
-                "version": "1.1.12", "binary_swap_reviewed": True,
-                "release_notes_reviewed": True,
-                "requires_asterisk_restart": False,
-                "requires_configuration_change": False}
-
     def check(self, sha, now):
         return {"status": "artifact_changed", "automatic_install": False,
                 "checked_at": now.isoformat(), "installed_sha256": hashlib.sha256(b"old").hexdigest(),
                 "upstream_sha256": sha}
 
-    def test_exact_compatibility_and_transaction(self):
+    def test_keyless_vendor_transaction(self):
         now = datetime.now(timezone.utc)
         sha = hashlib.sha256(b"new").hexdigest()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); binary = root / "beacon"; state = root / "state"
             binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
             runtime = Runtime(binary)
-            result = a.execute(self.check(sha, now), self.approval(sha), binary,
-                               state, runtime, lambda: True,
-                               fetch=lambda path, arch: path.write_bytes(b"new"), now=now)
+            ran = []
+            def update(stage):
+                ran.append(stage.read_bytes())
+                binary.write_bytes(b"new")
+            result = a.execute(self.check(sha, now), binary, state, runtime, lambda: True,
+                               fetch=lambda path, arch: path.write_bytes(b"new"),
+                               update=update, now=now)
             self.assertEqual(result[0], "updated")
+            self.assertEqual(ran, [b"new"])
             self.assertEqual(binary.read_bytes(), b"new")
+            self.assertFalse((state / "pending.json").exists())
 
     def test_fail_closed_gates(self):
         now = datetime.now(timezone.utc)
         sha = hashlib.sha256(b"new").hexdigest()
         base = self.check(sha, now)
-        for name, record, approval, permit, expected in (
-            ("stale", dict(base, checked_at=(now-timedelta(hours=27)).isoformat()), self.approval(sha), True, "no_candidate"),
-            ("not reviewed", base, dict(self.approval(sha), release_notes_reviewed=False), True, "release_review_required"),
-            ("restart", base, dict(self.approval(sha), requires_asterisk_restart=True), True, "release_review_required"),
-            ("no admission", base, self.approval(sha), False, "maintenance_blocked")):
+        for name, record, permit, payload, expected in (
+            ("stale", dict(base, checked_at=(now-timedelta(hours=27)).isoformat()), True, b"new", "no_candidate"),
+            ("no admission", base, False, b"new", "maintenance_blocked"),
+            ("bad download", base, True, b"wrong", "checksum_failed")):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root=Path(directory); binary=root/"beacon"; state=root/"state"
                 binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
-                result=a.execute(record,approval,binary,state,Runtime(binary),lambda:permit,
-                                 fetch=lambda p,arch:p.write_bytes(b"new"),now=now)
+                ran=[]
+                result=a.execute(record,binary,state,Runtime(binary),lambda:permit,
+                                 fetch=lambda p,arch:p.write_bytes(payload),
+                                 update=lambda stage: ran.append(stage),now=now)
                 self.assertEqual(result[0],expected)
+                self.assertEqual(ran,[])
                 self.assertEqual(binary.read_bytes(),b"old")
+
+    def test_vendor_failure_rolls_back_and_defers(self):
+        now = datetime.now(timezone.utc)
+        sha = hashlib.sha256(b"new").hexdigest()
+        for name, update in (
+            ("nonzero exit", lambda stage: (_ for _ in ()).throw(subprocess.CalledProcessError(1, "update"))),
+            ("wrong artifact", None)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); binary=root/"beacon"; state=root/"state"
+                binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+                runtime=Runtime(binary)
+                result=a.execute(self.check(sha,now),binary,state,runtime,lambda:True,
+                                 fetch=lambda p,arch:p.write_bytes(b"new"),
+                                 update=update or vendor(binary,b"other"),now=now)
+                self.assertEqual(result[0],"rolled_back")
+                self.assertEqual(binary.read_bytes(),b"old")
+                self.assertFalse((state/"pending.json").exists())
+                again=a.execute(self.check(sha,now),binary,state,runtime,lambda:True,
+                                fetch=lambda p,arch:self.fail("retried too soon"),now=now)
+                self.assertEqual(again[0],"retry_deferred")
+
+    def test_coordinated_beacon_exact_update_and_contention(self):
+        import runpy
+        import uuid
+        core=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-coordinator.py")))
+        now=datetime.now(timezone.utc)
+        sha=hashlib.sha256(b"new").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+            c=core["Coordinator"](root/"journal"); c.initialize()
+            runtime=Runtime(binary)
+            def fetch(path,arch):
+                self.assertEqual(c.status()["state"],"busy")
+                path.write_bytes(b"new")
+            def invoke(record=None):
+                return a.coordinated_execute(c,core["Blocked"],
+                    self.check(sha,now) if record is None else record,binary,state,
+                    runtime,lambda:True,fetch=fetch,update=vendor(binary),now=now)
+            self.assertEqual(invoke({})[0],"no_candidate")
+            with c._guard(), c._connect(read_only=True) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM operations").fetchone()[0],0)
+            with c.admit("backup",str(uuid.uuid4())) as op:
+                op.start()
+                self.assertEqual(invoke()[0],"maintenance_blocked")
+                self.assertEqual(runtime.calls,[])
+                op.finish_verified()
+            self.assertEqual(invoke()[0],"updated")
+            self.assertEqual(c.status()["state"],"ready")
+            self.assertEqual(binary.read_bytes(),b"new")
+
+    def test_coordinated_beacon_unverified_swap_retains_receipt(self):
+        import runpy
+        core=runpy.run_path(str(Path(__file__).with_name("asr-maintenance-coordinator.py")))
+        now=datetime.now(timezone.utc)
+        sha=hashlib.sha256(b"new").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); binary=root/"beacon"; state=root/"state"
+            binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
+            c=core["Coordinator"](root/"journal"); c.initialize()
+            runtime=Runtime(binary,verify=False)
+            result=a.coordinated_execute(c,core["Blocked"],self.check(sha,now),
+                binary,state,runtime,lambda:True,
+                fetch=lambda path,arch:path.write_bytes(b"new"),update=vendor(binary),now=now)
+            self.assertEqual(result[0],"recovery_required")
+            self.assertTrue((state/"pending.json").exists())
+            self.assertEqual(c.status()["state"],"recovery_required")
+            self.assertEqual(c.status()["operation"],"system_maintenance")
 
     def test_lifecycle_lock_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -93,7 +172,7 @@ class Tests(unittest.TestCase):
             sha=hashlib.sha256(b"new").hexdigest()
             record=self.check(sha,now)
             runtime=Runtime(binary)
-            self.assertEqual(a.execute(record,self.approval(sha),binary,state,runtime,lambda:True,now=now)[0],"no_candidate")
+            self.assertEqual(a.execute(record,binary,state,runtime,lambda:True,now=now)[0],"no_candidate")
             self.assertFalse(runtime.calls)
 
     def test_recovery_without_offer(self):
@@ -102,7 +181,7 @@ class Tests(unittest.TestCase):
             binary.write_bytes(b"old"); binary.chmod(0o755); state.mkdir(mode=0o700)
             (state/"pending.json").touch()
             with patch.object(a.UPDATER,"recover",return_value="reconciled_old") as recovery:
-                result=a.execute({}, {}, binary, state, Runtime(binary), lambda:False)
+                result=a.execute({}, binary, state, Runtime(binary), lambda:False)
                 self.assertEqual(result[0],"recovered_old")
                 recovery.assert_called_once()
 
@@ -119,6 +198,19 @@ class Tests(unittest.TestCase):
             self.assertEqual(json.loads((root/"result.json").read_text())["invocation_id"],"b"*32)
             self.assertEqual(row["sha256"],digest)
             self.assertNotIn("sha256",a.write_result("recovery_required",root/"result.json",sha256="invalid"))
+
+    def test_discovery_and_guarded_evaluation_share_daytime_cadence(self):
+        units=Path(__file__).resolve().parent/"systemd"
+        for stem in ("allscan-reimagined-beacon-update-check",
+                     "allscan-reimagined-beacon-runtime-update"):
+            timer=(units/(stem+".timer")).read_text()
+            self.assertIn("OnCalendar=*-*-* *:00/5:00",timer)
+            self.assertIn("Persistent=false",timer)
+        service=(units/"allscan-reimagined-beacon-runtime-update.service").read_text()
+        for relationship in ("After=", "Wants="):
+            self.assertTrue(any(line.startswith(relationship) and
+                                "allscan-reimagined-beacon-update-check.service" in line
+                                for line in service.splitlines()))
 
     def test_default_timer_policy(self):
         # Exercise the actual reapply block with a disposable filesystem and

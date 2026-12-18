@@ -1,0 +1,37 @@
+# ASR release checklist
+
+Use this for every release. Stop on any failure; never mark a skipped step passed.
+
+## 1. Prepare
+- [ ] Every issue in scope is merged into one candidate branch; held PRs stay out.
+- [ ] `package.json` version, `release-notes/v<version>.md` and the in-app What's New agree.
+- [ ] Release notes keep the terminal install command and list what was not tested (hardware, live radio).
+
+## 2. Build and test
+- [ ] Full suite once, from a full (not sparse) checkout, with `umask 022`:
+      `~/.local/bin/dev-qa-run -- bash build-release.sh`
+- [ ] A test that only passes on rerun is recorded as flaky, and the full suite is run again.
+- [ ] CI release gate green. After Josh approves the change in chat, Claude posts `approve-design-lock <full head SHA>` for each new head.
+- [ ] Pre-release UX audit gate passes (part of the suite: `python3 scripts/asr-dashboard-auth-gate-self-test.py`).
+- [ ] `cd release && sha256sum --check *.tar.gz.sha256`
+
+## 3. Install test (assigned test node only, with Josh's go-ahead)
+- [ ] Record version, failed units, node links and config checksums.
+- [ ] Install the exact package; check version, health, failed units and node links.
+- [ ] Roll back, check again (including the reapply service), then reinstall.
+- [ ] Reboot persistence and two-way audio where the release touches them.
+- [ ] Run the [pre-publish visual review](pre-publish-visual-review.md) on the test node. Any failure blocks publishing.
+- [ ] Save evidence under `~/qa-evidence/<issue-date>/`.
+
+## 4. Publish (ask Josh first)
+- [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
+- [ ] Before publishing, run the read-only Docker updater preflight on 641890 against the candidate; a refusal (for example the manual EchoLink host service) blocks publishing until resolved.
+- [ ] Merge to `main`, then build the package from that exact commit.
+- [ ] Sign it on the build laptop (Josh's owner-only key; see `release-signing/README.md`):
+      `bash scripts/asr-sign-release.sh release/`
+      It must print `Signed ... with the key pinned as ...`. Any error blocks publishing.
+      `bootstrap.sh` on `main` installs only signed releases, so publish promptly after the merge.
+- [ ] GitHub pre-release `v<version>` with the `.tar.gz`, `.tar.gz.sha256` and `.tar.gz.sha256.sig`:
+      `gh release upload v<version> release/allscan-reimagined-<version>.tar.gz release/allscan-reimagined-<version>.tar.gz.sha256 release/allscan-reimagined-<version>.tar.gz.sha256.sig`
+      Updaters and `bootstrap.sh` refuse a release without a valid `.sig` ("This update isn't signed by the ASR release key").
+- [ ] Verify the download checksum and that `bootstrap.sh` and the update dialog offer it.

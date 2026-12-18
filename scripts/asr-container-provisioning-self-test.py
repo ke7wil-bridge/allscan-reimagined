@@ -483,6 +483,16 @@ def test_broker(broker) -> None:
     ):
         rejected(broker.validate_control, program, args)
 
+    units = ["asr-dmr-vocoder-qa_dmr.service", "asr-dmr-admin-qa_dmr.service"]
+    assert request(broker, {"schema": 1, "program": "service-status",
+                            "args": ["show-batch", *units]})["kind"] == "control"
+    for args in (["show-batch"], ["show-batch", units[0]],
+                 ["show-batch", units[0], units[0]],
+                 ["show-batch", units[0], "docker.service"],
+                 ["show-batch", units[0], "--all"],
+                 ["show-batch", *[f"asr-mqtt-qa_{i}.service" for i in range(9)]]):
+        rejected(broker.validate_control, "service-status", args)
+
     original_backend, original_peer, original_helper = broker.load_backend, broker.peer_uid, broker.HELPER
     with tempfile.TemporaryDirectory(prefix="asr-broker-") as temporary:
         helper = Path(temporary) / "helper"
@@ -527,6 +537,8 @@ def test_host_broker_read_validation(broker) -> None:
                 "show", "p25gateway-qa_p25.service", "--no-pager",
                 "-p", "ActiveState", "-p", "NRestarts", "-p", "ActiveEnterTimestampMonotonic"]},
         ]
+        reads.append({"schema": 1, "program": "service-status",
+                      "args": ["show-batch", "asr-mqtt-qa_p25.service", "p25gateway-qa_p25.service"]})
         for value in reads:
             events.clear()
             result = broker.execute(request(broker, value))
@@ -1523,7 +1535,7 @@ def test_recovery(recovery) -> None:
         assert not recovery.m17_in_current_namespace("asr-dmr-admin-qa_dmr.service", 10, execute=process(20), proc_root=root)
     # Recovery must refresh volatile watcher inputs before the namespace-change gate.
     import inspect
-    source = inspect.getsource(recovery.main)
+    source = inspect.getsource(recovery.repair_main)
     assert source.index("refresh_watch_snapshots(profile)") < source.index("if args.restart_owned or changed:")
     assert '"try-restart", *units' in source
     assert 'for unit in recovery_units(profile)' not in source
@@ -1603,6 +1615,22 @@ def test_adapter_allowlists(systemctl) -> None:
         "asr-mqtt-qa_p25.service",
     )
     assert all(systemctl.SERVICE.fullmatch(unit) for unit in allowed)
+    cmd = systemctl.batch_show_command(["show-batch", *allowed[:8]])
+    assert cmd == ["/usr/bin/systemctl", "show", "--no-pager", "-p", "Id",
+                   "-p", "ActiveState", "-p", "NRestarts",
+                   "-p", "ActiveEnterTimestampMonotonic", "--", *allowed[:8]]
+    assert systemctl.batch_show_command(["restart", allowed[0]]) is None
+    for args in (["show-batch", allowed[0]], ["show-batch", *allowed[:9]],
+                 ["show-batch", allowed[0], allowed[0]],
+                 ["show-batch", allowed[0], "docker.service"],
+                 ["show-batch", allowed[0], "--all"]):
+        try:
+            systemctl.batch_show_command(args)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe batch accepted")
+
     assert not any(systemctl.SERVICE.fullmatch(unit) for unit in (
         "asterisk.service", "docker.service", "unrelated.service",
         "p25gateway-qa.service;id", "p25gateway-../qa.service",

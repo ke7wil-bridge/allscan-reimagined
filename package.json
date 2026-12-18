@@ -1,7 +1,7 @@
 {
   "name": "allscan-new",
   "private": true,
-  "version": "1.0.0-beta.8.9.2",
+  "version": "1.0.0-beta.8.9.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -33,6 +33,6 @@
     "tailwindcss": "^4.3.1",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.59.2",
-    "vite": "^8.0.12"
+    "vite": "^8.4.4"
   }
 }

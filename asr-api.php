@@ -42,8 +42,8 @@ const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
 const ASR_ECHOLINK_SETUP_HELPER = '/usr/local/sbin/allscan-reimagined-echolink-setup';
-const ASR_VERSION = '1.0.0-beta.8.9.2';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.2';
+const ASR_VERSION = '1.0.0-beta.8.9.6';
+const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.6';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
@@ -161,6 +161,10 @@ function asr_auth_payload(): array {
         'canModify' => $loggedIn && modifyOk(),
         'canWrite' => $loggedIn && writeOk(),
         'isAdmin' => $loggedIn && adminUser(),
+        // Optional passkeys (issue #434): the dashboard offers passkey sign-in
+        // only when enabled; password login is always available.
+        'passkeysEnabled' => function_exists('asrPasskeyConfig') && asrPasskeyConfig() !== null,
+        'authMethod' => $loggedIn ? (asrPasskeyCookieToken() !== null ? 'passkey' : 'password') : '',
     ];
 }
 
@@ -207,6 +211,18 @@ function asr_tgif_node_command(string $verb, array $args = [], string $stdin = '
     return $payload;
 }
 
+/** DMR network of a bridge entry; entries made before #123 are TGIF. */
+function asr_dmr_network(array $bridge): string {
+    $network = strtolower(trim((string) ($bridge['dmrNetwork'] ?? '')));
+    return preg_match('/^[a-z][a-z0-9_-]{1,23}$/D', $network) ? $network : 'tgif';
+}
+
+function asr_dmr_network_label(array $bridge): string {
+    $label = trim((string) ($bridge['dmrNetworkLabel'] ?? ''));
+    if ($label !== '' && strlen($label) <= 40 && !preg_match('/[\x00-\x1F\x7F<>]/', $label)) return $label;
+    return asr_dmr_network($bridge) === 'tgif' ? 'TGIF' : strtoupper(asr_dmr_network($bridge));
+}
+
 function asr_tgif_node_status(): array {
     return asr_tgif_node_command('status');
 }
@@ -233,6 +249,15 @@ function asr_require_same_origin(): void {
     }
 
     if ($origin === '' && $referer !== '' && asr_origin_host($referer) !== $requestHost) {
+        asr_error('Cross-site control request rejected.', 403);
+    }
+
+    // Control POSTs must carry proof they came from an ASR page: a matching
+    // Origin (all current browsers send it on POST) or ASR's request header,
+    // which a cross-site form cannot set.
+    $isPost = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+    $asrHeader = (string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '');
+    if ($isPost && $origin === '' && $asrHeader === '') {
         asr_error('Cross-site control request rejected.', 403);
     }
 }
@@ -543,7 +568,9 @@ function asr_runtime_config(): array {
     foreach ($storedBridges as $candidate) {
         if (!is_array($candidate)) continue;
         $candidateMode = asr_bridge_mode($candidate);
-        if ($candidateMode === 'dmr' || (string) ($candidate['cardType'] ?? '') === 'dmr_net') {
+        // Only TGIF bridges need the node-wide TGIF sign-in (#123).
+        if (($candidateMode === 'dmr' || (string) ($candidate['cardType'] ?? '') === 'dmr_net')
+            && asr_dmr_network($candidate) === 'tgif') {
             $tgifSessionRequired = true;
             break;
         }
@@ -592,6 +619,8 @@ function asr_runtime_config(): array {
             'm17QualificationState' => $mode === 'm17' && in_array((string) ($bridge['m17QualificationState'] ?? ''), ['not_qualified', 'qualifying', 'qualified', 'failed'], true)
                 ? (string) $bridge['m17QualificationState'] : ($mode === 'm17' ? 'not_qualified' : ''),
             'adminCapabilities' => asr_bridge_admin_capabilities($bridge),
+            'dmrNetwork' => $mode === 'dmr' ? asr_dmr_network($bridge) : '',
+            'dmrNetworkLabel' => $mode === 'dmr' ? asr_dmr_network_label($bridge) : '',
         ];
     }
 
@@ -674,7 +703,8 @@ function asr_node_diagnostics_payload(): array {
 
 function asr_post_reboot_health_payload(): array {
     // Read-only view of the #131 health timer result.
-    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => []];
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [], 'warnings' => [],
+        'containerReportUnavailable' => is_executable('/usr/local/sbin/allscan-reimagined-docker-reapply')];
     $path = '/run/allscan-reimagined/post-reboot-health.json';
     if (!is_readable($path)) return $empty;
     $payload = json_decode((string) @file_get_contents($path), true);
@@ -687,14 +717,18 @@ function asr_post_reboot_health_payload(): array {
 
 function asr_version_drift_payload(): array {
     // Read-only view of the #132 drift timer result.
-    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => []];
+    $reviewAvailable = is_executable('/usr/local/sbin/allscan-reimagined-version-drift');
+    $empty = ['ok' => false, 'available' => false, 'stale' => true, 'checks' => [],
+        'containerReportUnavailable' => is_executable('/usr/local/sbin/allscan-reimagined-docker-reapply'),
+        'settingsReviewAvailable' => $reviewAvailable];
     $path = '/run/allscan-reimagined/version-drift.json';
     if (!is_readable($path)) return $empty;
     $payload = json_decode((string) @file_get_contents($path), true);
     if (!is_array($payload)) return $empty;
     $epoch = (int) ($payload['checkedEpoch'] ?? 0);
     $stale = $epoch <= 0 || abs(time() - $epoch) > 5400;
-    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null]
+    return ['available' => true, 'stale' => $stale, 'ageSeconds' => $epoch > 0 ? max(0, time() - $epoch) : null,
+        'settingsReviewAvailable' => $reviewAvailable, 'containerReportUnavailable' => false]
         + $payload + ['ok' => false, 'checks' => []];
 }
 
@@ -2894,14 +2928,22 @@ function asr_bridge_clients_state(): array {
     $tgifRows = is_array($tgif['clients'] ?? null) ? $tgif['clients'] : [];
     $tgifConfigured = !empty($tgif['configured']);
     $dmrStandardIds = [];
-    if (array_key_exists('dmr', $clients)) $dmrStandardIds['dmr'] = true;
+    if (array_key_exists('dmr', $clients)) {
+        $legacyDmr = null;
+        foreach ((array) (asr_runtime_config()['bridges'] ?? []) as $candidate)
+            if (is_array($candidate) && ($candidate['id'] ?? '') === 'dmr') $legacyDmr = $candidate;
+        if ($legacyDmr === null || asr_dmr_network($legacyDmr) === 'tgif') $dmrStandardIds['dmr'] = true;
+    }
     // Use the normalized dashboard cards so every Standard DMR card is covered.
     foreach ((array) (asr_runtime_config()['bridges'] ?? []) as $bridgeConfig) {
         if (!is_array($bridgeConfig)) continue;
         $id = (string) ($bridgeConfig['id'] ?? '');
         $mode = asr_bridge_mode($bridgeConfig);
         $cardType = (string) ($bridgeConfig['cardType'] ?? 'standard');
-        if ($mode === 'dmr' && $cardType === 'standard' && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) {
+        // The TGIF roster belongs to TGIF cards only; another DMR network keeps
+        // its own gateway roster so clients never cross networks (#123).
+        if ($mode === 'dmr' && $cardType === 'standard' && asr_dmr_network($bridgeConfig) === 'tgif'
+            && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) {
             $dmrStandardIds[$id] = true;
         }
     }
@@ -3493,8 +3535,11 @@ function asr_parse_label(string $label, string $node): array {
         break;
     }
 
+    $name = trim(implode(' ', $words)) ?: $text;
+    // A blank or punctuation-only label (for example ",") shows the node number.
+    if (!preg_match('/[A-Za-z0-9]/', $name)) $name = $node;
     return [
-        'name' => trim(implode(' ', $words)) ?: $text,
+        'name' => $name,
         'desc' => trim(implode(' ', $descTokens)),
         'location' => $location,
     ];
@@ -3502,6 +3547,8 @@ function asr_parse_label(string $label, string $node): array {
 
 function asr_format_favorite_label(array $record, string $node): string {
     $prefix = trim((string) ($record['name'] ?? '') . ' ' . (string) ($record['desc'] ?? ''));
+    // New Favorites always get a name: fall back to the node number.
+    if (!preg_match('/[A-Za-z0-9]/', $prefix)) $prefix = $node;
     $location = trim((string) ($record['location'] ?? ''));
     return trim($prefix . ($location !== '' ? ', ' . $location : '') . ' ' . $node);
 }
@@ -4350,6 +4397,7 @@ function asr_settings_user_save(): array {
     if ($editing && $id === (int) $user->user_id) asr_error('Use My Account to edit your own account.', 400);
     $target = $editing ? $userModel->getUserById($id, PERMISSION_NONE) : (object) ['last_login' => 0];
     if ($editing && !$target) asr_error('User not found.', 404);
+    if ($editing && !superUser() && userPermission() <= userPermission($target)) asr_error('You cannot edit an account at this permission level.', 403);
     $permission = (int) ($_POST['permission'] ?? PERMISSION_NONE);
     if ($permission < PERMISSION_NONE || $permission > userPermission() || (!superUser() && $permission >= userPermission())) asr_error('You cannot assign that permission level.', 403);
     if (!$editing && $permission <= PERMISSION_NONE) asr_error('A new user must have an enabled permission level.', 400);
@@ -4491,6 +4539,11 @@ if ($action === 'sticky-header') {
     asr_json($payload,$status);
 }
 if ($action === 'auth-status') { header('Cache-Control: no-store'); asr_json(asr_auth_payload()); }
+if (function_exists('asrPasskeyHandle') && in_array($action, ['passkey-status', 'passkey-login-options', 'passkey-login', 'passkey-register-options', 'passkey-register', 'passkey-revoke'], true)) {
+    header('Cache-Control: no-store');
+    [$passkeyPayload, $passkeyStatus] = asrPasskeyHandle($action, $userModel, $user);
+    asr_json($passkeyPayload, $passkeyStatus);
+}
 if ($action === 'custom-commands') {
     asr_require_read();
     asr_json(asr_custom_commands_payload());
@@ -4535,7 +4588,16 @@ if ($action === 'tgif-user-logout') {
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'tgif-user-session') asr_error('Invalid TGIF session request.', 403);
     asr_json(asr_tgif_node_command('logout'));
 }
-if ($action === 'runtime-config') asr_json(asr_runtime_config());
+if ($action === 'runtime-config') {
+    $runtimeConfig = asr_runtime_config();
+    // Without read access (private node, signed out) share branding only.
+    if (!readOk()) $runtimeConfig = array_merge($runtimeConfig, [
+        'storageWarning' => '', 'phpSecurityWarning' => '', 'resourceWarnings' => [],
+        'tgifSessionRequired' => false, 'protectedBanIdentities' => [],
+        'protectedDisconnectIdentities' => [], 'bridges' => [],
+    ]);
+    asr_json($runtimeConfig);
+}
 if ($action === 'node-diagnostics') {
     asr_require_read();
     asr_json(asr_node_diagnostics_payload());
@@ -4547,6 +4609,39 @@ if ($action === 'post-reboot-health') {
 if ($action === 'version-drift') {
     asr_require_read();
     asr_json(asr_version_drift_payload());
+}
+if (in_array($action, ['health-settings-preview', 'health-settings-approve'], true)) {
+    header('Cache-Control: no-store');
+    asr_require_post();
+    asr_require_admin();
+    $origin = parse_url((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if (!is_array($origin) || !in_array($origin['scheme'] ?? '', ['http', 'https'], true)
+        || asr_origin_host((string) ($_SERVER['HTTP_ORIGIN'] ?? '')) !== asr_request_host()
+        || ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'health-settings-review'
+        || trim((string) ($_SERVER['HTTP_AUTHORIZATION'] ?? '')) !== '') asr_error('Invalid settings review request.', 403);
+    $cookie = $_COOKIE['cpass'] ?? '';
+    if (!is_string($cookie) || $cookie === '' || !is_string($user->hash ?? null)) asr_error('Sign in as an administrator again.', 403);
+    $raw = file_get_contents('php://input', false, null, 0, 1025);
+    $request = is_string($raw) && strlen($raw) <= 1024 ? json_decode($raw, true) : null;
+    $approve = $action === 'health-settings-approve';
+    if (!is_array($request) || (!$approve && $request !== [])
+        || ($approve && (count($request) !== 2 || ($request['confirm'] ?? false) !== true
+            || !is_string($request['ticket'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $request['ticket']))))
+        asr_error('Invalid settings approval confirmation.', 400);
+    $helper = '/usr/local/sbin/allscan-reimagined-version-drift';
+    if (!is_executable($helper)) asr_error('Settings approval is not available on this installation.', 503);
+    $request['session'] = hash('sha256', 'asr-health-review|' . $user->user_id . '|' . $user->hash . '|' . $cookie);
+    $process = @proc_open(['sudo', '-n', $helper, $approve ? '--review-approve' : '--review-preview'],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) asr_error('Settings review is unavailable.', 503);
+    fwrite($pipes[0], json_encode($request)); fclose($pipes[0]);
+    $output = stream_get_contents($pipes[1], 131072); fclose($pipes[1]);
+    stream_get_contents($pipes[2], 4096); fclose($pipes[2]);
+    $exit = proc_close($process);
+    $reply = json_decode((string) $output, true);
+    if ($exit !== 0 || !is_array($reply) || ($reply['ok'] ?? false) !== true)
+        asr_error('Settings review could not be completed. Open a new review; if the problem continues, contact your administrator.', 409);
+    asr_json($reply);
 }
 if ($action === 'release-status') {
     header('Cache-Control: no-store');

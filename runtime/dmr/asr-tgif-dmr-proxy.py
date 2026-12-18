@@ -13,6 +13,8 @@ import time
 
 DMR_ID = int(os.environ.get("DMR_ID", "3224939"))
 DMR_NETWORK_ID = int(os.environ.get("DMR_NETWORK_ID", str(DMR_ID)))
+# Any MMDVM Homebrew master (#123); TGIF_* names are kept for existing units.
+DMR_PROVIDER = os.environ.get("DMR_PROVIDER", "tgif").strip().lower() or "tgif"
 TGIF_HOST = os.environ.get("TGIF_HOST", "tgif.network")
 TGIF_PORT = int(os.environ.get("TGIF_PORT", "62031"))
 LOCAL_PORT = int(os.environ.get("LOCAL_PORT", "62040"))
@@ -507,8 +509,10 @@ def main():
     tgif = None
 
     print(
-        f"TGIF DMR proxy active: TGIF={TGIF_HOST}:{TGIF_PORT} TGIF_TG={TGIF_TG}"
-        f"{' (Net Bridge target file)' if TARGET_FILE else ''}",
+        (f"TGIF DMR proxy active: TGIF={TGIF_HOST}:{TGIF_PORT} TGIF_TG={TGIF_TG}"
+         if DMR_PROVIDER == "tgif" else
+         f"DMR proxy active: network={DMR_PROVIDER} master={TGIF_HOST}:{TGIF_PORT} TG={TGIF_TG}")
+        + f"{' (Net Bridge target file)' if TARGET_FILE else ''}",
         flush=True,
     )
     last_tgif_ping = 0.0

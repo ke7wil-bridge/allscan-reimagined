@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import secrets
 import shutil
 import stat
@@ -481,7 +482,7 @@ def direct_dmr_command(payload: dict[str, Any], apply: bool, *, durable=False) -
         "bridgeNode", "bridgeRole", "planDigest", "tgifPassword", "network",
         "hotspotEssid", "host", "port", "timeslot", "colorCode",
         "dmrToAslGainDb", "aslToDmrGainDb", "authMode", "networkUsername",
-        "tgifStaticToken",
+        "tgifStaticToken", "dmrOptions",
     }
     if set(payload) - allowed:
         raise HelperError("direct DMR request contains unsupported fields")
@@ -503,12 +504,19 @@ def direct_dmr_settings(planner, payload: dict[str, Any]):
     role = str(payload.get("bridgeRole") or "standard")
     if role not in {"standard", "net"}:
         raise HelperError("DMR bridge role must be standard or net")
+    network = str(payload.get("network") or "tgif").strip().lower()
+    try:
+        profile = planner.network_profile(network)
+    except planner.PlanError as error:
+        raise HelperError(str(error)) from error
+    host = str(payload.get("host") or profile["host"] or "").strip()
+    if not host:
+        raise HelperError(f"enter the {profile['label']} master hostname")
     return planner.DmrSettings(
         bridge_id=str(payload["bridgeId"]), callsign=str(payload["callsign"]),
         dmr_id=int(payload["digitalId"]), talkgroup=int(payload.get("destination") or 0) if role == "net" else int(payload["destination"]),
-        network=str(payload.get("network") or "tgif"),
-        master_host=str(payload.get("host") or "tgif.network"),
-        master_port=int(payload.get("port") or 62031),
+        network=network, master_host=host,
+        master_port=int(payload.get("port") or profile["port"]),
         title=str(payload.get("title") or "DMR Bridge"),
         bridge_node=int(payload["bridgeNode"]) if payload.get("bridgeNode") else None,
         tgif_essid=int(payload["hotspotEssid"]) if payload.get("hotspotEssid") else None,
@@ -517,6 +525,7 @@ def direct_dmr_settings(planner, payload: dict[str, Any]):
         dmr_to_asl_gain_db=float(payload.get("dmrToAslGainDb") or 0),
         asl_to_dmr_gain_db=float(payload.get("aslToDmrGainDb") or 0),
         bridge_role=role,
+        options=str(payload.get("dmrOptions") or "").strip(),
     )
 
 
@@ -547,12 +556,21 @@ def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool, *, d
         config = json.loads(Path(planner.CONFIG).read_text(encoding="utf-8"))
         matches = [item for item in config.get("bridges", []) if isinstance(item, dict)
                    and item.get("id") == settings.bridge_id]
-        expected_network_id = planner.network_id(settings.dmr_id, settings.tgif_essid)
-        if (len(matches) != 1 or matches[0].get("architecture") != "direct-dvswitch"
-                or str(matches[0].get("dmrNetworkId")) != str(expected_network_id)):
-            raise HelperError("a TGIF hotspot security key is required for a new or changed DMR identity")
-        password = existing_managed_secret(current, str(matches[0].get("credentialRef") or ""),
-                                           "hotspot key")
+        expected_network_id = planner.network_id(settings.dmr_id, settings.tgif_essid, settings.network)
+        same_identity = (len(matches) == 1 and matches[0].get("architecture") == "direct-dvswitch"
+                         and str(matches[0].get("dmrNetworkId")) == str(expected_network_id)
+                         and planner.bridge_network(matches[0]) == settings.network)
+        if same_identity:
+            password = existing_managed_secret(current, str(matches[0].get("credentialRef") or ""),
+                                               "hotspot key")
+        else:
+            # FreeDMR and DMR+ masters publish a shared default password.
+            password = planner.default_password(settings.network)
+            if not password:
+                label = planner.network_label(settings.network)
+                raise HelperError("a TGIF hotspot security key is required for a new or changed DMR identity"
+                                  if settings.network == "tgif" else
+                                  f"a {label} hotspot password is required for a new or changed DMR identity")
     static_token = str(payload.get("tgifStaticToken") or "").strip()
     if net and not static_token:
         token_path = current["resources"]["staticToken"]
@@ -1232,6 +1250,40 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+@contextmanager
+def coordinated_setup(args,payload):
+    marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")
+    if not os.path.lexists(marker):
+        yield lambda result:None
+        return
+    fixed=Path("/etc/allscan-reimagined/container-provisioning.json")
+    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE")!=str(fixed) or args.native_recovery:
+        raise HelperError("Direct setup requires the fixed enrolled Virtual profile")
+    for name in ("asr-maintenance-writer.py","asr-provisioning-backend.py"):
+        path=HERE/name
+        for item in (path,*path.parents):
+            info=item.lstat()
+            expected=stat.S_ISREG if item==path else stat.S_ISDIR
+            if (not expected(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022
+                    or (item==path and info.st_nlink!=1)):
+                raise HelperError("Untrusted setup maintenance module")
+    writer=runpy.run_path(str(HERE/"asr-maintenance-writer.py"))
+    if not writer["enrolled"]():
+        raise HelperError("Setup maintenance enrollment changed")
+    backend=load_module("asr_setup_enrolled_backend",HERE/"asr-provisioning-backend.py")
+    profile=backend.load_profile(fixed)
+    if (profile is None or profile.web_container!="allscan-reimagined-layered-allscan-1"
+            or profile.asterisk_container!="allstarlink3"):
+        raise HelperError("Unexpected setup maintenance profile")
+    backend.validate_active_profile(profile)
+    with writer["setup_admission"](writer["trusted_core"](),args.command,payload) as finish:
+        def verify(result):
+            if args.command.endswith("-install") and result.get("ok") is True:
+                backend.refresh_watch_snapshots(profile)
+            finish(result)
+        yield verify
+
+
 def main() -> int:
     args = parser().parse_args()
     try:
@@ -1258,7 +1310,7 @@ def main() -> int:
         else:
             require_root()
             LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with setup_lock():
+            with coordinated_setup(args,payload) as verify, setup_lock():
                 if not container_recovery_context():
                     journal_module = load_module("asr_native_setup_journal", HERE / "asr-native-install-journal.py")
                     if journal_module.pending():
@@ -1322,6 +1374,7 @@ def main() -> int:
                 else:
                     mode, operation = args.command.split("-", 1)
                     result = digital_command(payload, mode, operation == "install", durable=args.native_recovery)
+                verify(result)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (HelperError, OSError, ValueError, Exception) as exc:

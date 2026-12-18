@@ -12,7 +12,6 @@ no deployment.
 - `asrplus-agent.sysusers`: non-login account and Asterisk group membership.
 - `authorized_keys.template`: Kentucky-side source-restricted forced endpoint.
 
-Use `scripts/asrplus-texas-install.py` and follow
-`docs/texas-674984-install-runbook.md`. Live activation is prohibited until the
-ten gates in `docs/texas-674984-activation-checklist.md` are individually
-approved and recorded.
+Use `scripts/asrplus-texas-install.py` with the install runbook kept in the
+private operations repository. Live activation is prohibited until the ten
+activation gates recorded there are individually approved and recorded.

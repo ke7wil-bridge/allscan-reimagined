@@ -38,7 +38,7 @@ $filtered = asrSettingsFilterRollbackCandidates(['current_version'=>'1.0.0-beta.
 check(array_column($filtered, 'id') === ['20261214-134833','20261214-134829'], 'Settings hides the same-version stock rollback or allows duplicates.');
 check(str_contains($filtered[0]['label'], 'AllScan v1.07'), 'Settings loses the stock rollback label.');
 
-foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10'] as $compatVersion) {
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10', 'v1.14'] as $compatVersion) {
 	$controllerSource = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
 	// Unified Net setup uses attribute-based input styling; implicit text inputs
@@ -115,7 +115,7 @@ foreach([['node'=>'1003'], ['mode'=>'dmr'], ['cardType'=>'ysf_net'], ['id'=>'oth
     check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($changed, $held)['bridges'][0]), 'Manual hold moved to a different bridge identity.');
 }
 check(!array_key_exists('manualDisconnect', asrSettingsPreserveManualHolds($held, ['bridges'=>[]])['bridges'][0]), 'Deleted bridge hold was resurrected.');
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $compatVersion) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $compatVersion) {
     $controller = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
     check(str_contains($controller, 'asrSettingsPreserveManualHolds($config, $current)') && str_contains($controller, 'flock($lock, LOCK_EX | LOCK_NB)'), "$compatVersion missing synchronized Settings hold preservation.");
 }
@@ -137,7 +137,7 @@ foreach(['m17Callsign'=>'N1TEST','m17UsrpRxPort'=>50001,'m17Module'=>'B','digita
     $result = asrSettingsPreserveM17Qualification($changed,$current)['bridges'][0];
     check($result['m17AudioQualified'] === false && $result['m17QualificationState'] === 'not_qualified' && !isset($result['m17QualificationEvidence']), "M17 qualification survived changed $key.");
 }
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $version) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $version) {
     $source = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
     check(str_contains($source, '$config = asrSettingsPreserveM17Qualification($config, $current);'), "$version missing locked M17 qualification preservation.");
 }
@@ -652,7 +652,7 @@ $_COOKIE = ['cpass'=>'different-fixture-session'];
 check(!asrSettingsAccountPostValid($account), 'Stale account session token accepted.');
 $_COOKIE = [];
 check(!asrSettingsAccountPostValid($account), 'Missing account session accepted.');
-foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10'] as $version) {
+foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10', 'v1.14'] as $version) {
     $accountSource = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
     check(substr_count($accountSource, 'name="asrAccountCsrf"') === 2
         && str_contains($accountSource, '&& !asrSettingsAccountPostValid($user)')
@@ -848,12 +848,65 @@ check(!str_contains($markup,'class="asr-bridge-delete"')
     && str_contains($markup,'data-zello-retire-preview')
     && str_contains($markup,'data-zello-retire-apply hidden disabled'),
     'Isolated Zello Settings did not expose separate guarded retirement controls.');
-foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'] as $version) {
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $version) {
     $source=file_get_contents($root.'/compat/allscan-'.$version.'/asr-settings/settings-controller.php');
     check(str_contains($source,'function asrSettingsProtectIsolatedZello(')
         && str_contains($source,"asrSettingsProtectIsolatedZello(\$current['bridges']")
         && str_contains($source,'asrSettingsProtectIsolatedZello($existingBridges, $nextBridges, $error)'),
         "$version missing isolated Zello save guard.");
 }
+
+// Admins may edit only accounts below their own permission level, and a
+// signed-out visitor on a private node receives branding-only runtime config.
+$apiSource = file_get_contents($apiPath);
+$saveStart = strpos($apiSource, 'function asr_settings_user_save(): array {');
+$saveEnd = $saveStart === false ? false : strpos($apiSource, "\n}\n", $saveStart);
+check($saveStart !== false && $saveEnd !== false, 'User save handler is missing from the API.');
+final class AsrUserSaveStop extends RuntimeException {}
+final class AsrUserSaveModelFixture {
+    public array $saved = [];
+    public string $error = '';
+    public function __construct(private array $users) {}
+    public function getUserById(int $id, int $permission): ?object { return isset($this->users[$id]) ? clone $this->users[$id] : null; }
+    public function validateFields(object $user): bool { return true; }
+    public function validatePassword(string $password): bool { return true; }
+    public function update(object $user): bool { $this->saved[] = $user; return true; }
+    public function add(object $user): bool { $this->saved[] = $user; return true; }
+}
+if (!defined('PERMISSION_NONE')) define('PERMISSION_NONE', 0);
+$asrUserSaveSuper = false;
+$asrUserSavePermission = 10;
+function superUser(): bool { global $asrUserSaveSuper; return $asrUserSaveSuper; }
+function userPermission($target = null): int { global $asrUserSavePermission; return $target === null ? $asrUserSavePermission : (int) $target->permission; }
+function parseIntList(string $value): array { return []; }
+function asr_error(string $message, int $status = 400): void { throw new AsrUserSaveStop($message, $status); }
+function asr_settings_users_payload(): array { return ['ok' => true]; }
+eval(substr($apiSource, $saveStart, $saveEnd - $saveStart + 2));
+$userSaveAttempt = static function (int $actorPermission, bool $super, int $targetId, int $newPermission) use (&$asrUserSaveSuper, &$asrUserSavePermission): int {
+    global $userModel, $user;
+    $asrUserSaveSuper = $super;
+    $asrUserSavePermission = $actorPermission;
+    $user = (object) ['user_id' => 1, 'permission' => $actorPermission];
+    $userModel = new AsrUserSaveModelFixture([
+        2 => (object) ['user_id' => 2, 'permission' => 12, 'last_login' => 0],
+        3 => (object) ['user_id' => 3, 'permission' => 10, 'last_login' => 0],
+        4 => (object) ['user_id' => 4, 'permission' => 8, 'last_login' => 0],
+    ]);
+    $_POST = ['userId' => (string) $targetId, 'permission' => (string) $newPermission, 'name' => 'N0CALL', 'password' => 'changed'];
+    try { asr_settings_user_save(); } catch (AsrUserSaveStop $stop) { return $stop->getCode(); }
+    return 200;
+};
+$GLOBALS['asrUserSaveSuper'] = &$asrUserSaveSuper;
+$GLOBALS['asrUserSavePermission'] = &$asrUserSavePermission;
+check($userSaveAttempt(10, false, 2, 8) === 403, 'Admin could edit a Superuser account.');
+check($userSaveAttempt(10, false, 3, 8) === 403, 'Admin could edit another Admin account.');
+check($userSaveAttempt(10, false, 4, 2) === 200, 'Admin could not edit a lower-level account.');
+check($userSaveAttempt(12, true, 3, 8) === 200, 'Superuser could not edit an Admin account.');
+$runtimeStart = strpos($apiSource, "if (\$action === 'runtime-config') {");
+$runtimeEnd = $runtimeStart === false ? false : strpos($apiSource, "\n}\n", $runtimeStart);
+$runtimeBlock = $runtimeStart === false || $runtimeEnd === false ? '' : substr($apiSource, $runtimeStart, $runtimeEnd - $runtimeStart);
+check(str_contains($runtimeBlock, 'if (!readOk())') && str_contains($runtimeBlock, "'bridges' => []")
+    && str_contains($runtimeBlock, "'protectedBanIdentities' => []") && str_contains($runtimeBlock, "'resourceWarnings' => []"),
+    'Signed-out runtime config on a private node is not limited to branding.');
 
 echo "ASR bridge Settings self-test passed\n";

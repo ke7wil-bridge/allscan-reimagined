@@ -1,0 +1,15 @@
+[Unit]
+Description=ASR coordinated reboot verification candidate
+After=network-online.target docker.service libvirtd.service allscan-reimagined-container-update-recovery.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/allscan-reimagined/asr-container-updater.py recover-coordinated-reboot
+TimeoutStartSec=3min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=full

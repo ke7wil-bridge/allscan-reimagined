@@ -10,7 +10,10 @@ import ConnectionActionMenu from './components/ConnectionActionMenu'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
+import SectionErrorBoundary from './components/SectionErrorBoundary'
 import EchoLinkSetupDialog from './components/EchoLinkSetupDialog'
+import { PasskeyManagerDialog, PasskeySignIn } from './components/PasskeyDialogs'
+import { clearPasskeyTab, passkeyTabActive, passkeysSupported } from './lib/passkeys'
 import AllStarBubbleDialog from './components/AllStarBubbleDialog'
 import { nextSort, hslToFavoriteHex, pickFavoriteHex, type SortDirection } from './lib/dashboardInteraction'
 import { canPopulateNodeControl } from './lib/nodeNumbers'
@@ -18,7 +21,7 @@ import { canPreviewFavoriteBackup } from './lib/favoritesRecovery'
 import { favoriteConnectionNames, connectionDisplayName } from './lib/favoriteConnectionNames'
 import { replaceDashboardQuery } from './lib/dashboardQuery'
 import { startReadRefresh } from './lib/readRefresh'
-import { startFastCardPoll } from './lib/fastCardPoll'
+import { pollWhileVisible, startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
 import { exactNamedClientMatches, identityFromConnection, isBannableConnection, namedDisconnectIdentity, namedDisconnectMatches } from './lib/participantIdentity'
 import {
@@ -56,6 +59,7 @@ import {
   fetchReleaseStatus,
   isNodeMessageAuthNotice,
   normalizedBridgeMode,
+  fastActivityFeeds,
   netBridgeTalkerDestinationLabel,
   orderedVisibleBridgeCards,
   fetchGlobalBans,
@@ -96,6 +100,7 @@ import {
   talkerCardDescription,
   type RuntimeConfig,
   type ReleaseStatus,
+  type UpdateCheck,
   type GlobalBan,
   type GlobalBanAuditEvent,
   type AslBan,
@@ -130,6 +135,13 @@ const GLOBAL_BAN_DURATIONS = [
   { value: '30d', label: '30 days' },
   { value: 'permanent', label: 'Permanent' },
 ] as const
+
+// Only Restart Asterisk asks first (#589). Disconnect, Kick and Drop run on
+// one click, and Ban runs as soon as a duration is picked (Josh, 2026-12-18).
+// The pre-release gate checks both rules.
+function confirmDestructive(message: string) {
+  return window.confirm(message)
+}
 
 function zelloRulesWithAliases(result: Pick<GlobalBanList, 'rules' | 'zelloAliases'>): string[] {
   const aliases = result.zelloAliases || {}
@@ -721,7 +733,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const [aslExternal, setAslExternal] = useState<{ allstar: string[]; echolink: string[] }>({ allstar: [], echolink: [] })
   const [aslBans, setAslBans] = useState<AslBan[]>([])
   const [banDialog, setBanDialog] = useState<{ row?: LiveConnectionRow; callsign: string; value: string; aslKind?: AslBanKind } | null>(null)
-  const [banDuration, setBanDuration] = useState<GlobalBanDuration>('1h')
   const [banStatus, setBanStatus] = useState('')
   const [banBusy, setBanBusy] = useState(false)
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
@@ -754,6 +765,8 @@ function App({ config }: { config: RuntimeConfig }) {
   const [busy, setBusy] = useState(false)
   const [authStatus, setAuthStatus] = useState<AuthStatus>(loggedOutAuth)
   const [authChecked, setAuthChecked] = useState(false)
+  const [passkeySignInOpen, setPasskeySignInOpen] = useState(false)
+  const [passkeyManagerOpen, setPasskeyManagerOpen] = useState(false)
   const [tgifUserStatus, setTgifUserStatus] = useState<TgifUserStatus | null>(null)
   const [banAdminOpen, setBanAdminOpen] = useState(false)
   const [globalBanEnforcement, setGlobalBanEnforcement] = useState<Pick<GlobalBanList, 'verified' | 'skippedBridges' | 'asl' | 'zelloAliases'> | null>(null)
@@ -769,6 +782,15 @@ function App({ config }: { config: RuntimeConfig }) {
   const [banAdminStatus, setBanAdminStatus] = useState('')
   const [releaseResult, setReleaseResult] = useState<{ username: string; status: ReleaseStatus } | null>(null)
   const releaseStatus = authChecked && authStatus.isAdmin && releaseResult?.username === authStatus.username ? releaseResult.status : null
+  // A live compatibility check supersedes the daily cached announcement for this account.
+  const [liveUpdateResult, setLiveUpdateResult] = useState<{ username: string; status: UpdateCheck } | null>(null)
+  const liveUpdate = authChecked && authStatus.isAdmin && liveUpdateResult?.username === authStatus.username ? liveUpdateResult.status : null
+  const noticeVersion = liveUpdate
+    ? (liveUpdate.updateAvailable ? liveUpdate.availableVersion : '')
+    : (releaseStatus?.updateAvailable ? releaseStatus.availableVersion : '')
+  const recordLiveUpdate = useCallback((status: UpdateCheck) => {
+    if (status.ok === true && status.checkStatus !== 'pending') setLiveUpdateResult({ username: authStatus.username, status })
+  }, [authStatus.username])
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [systemHealthOpen, setSystemHealthOpen] = useState(false)
@@ -1516,6 +1538,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
   const restartAsterisk = () => {
     if (!authStatus.canWrite) return
+    if (!confirmDestructive('Restart Asterisk now? Active connections will drop.')) return
     setMenuOpen(false)
     setOpenSubmenu(null)
     void restartAsteriskCommand(config.node)
@@ -1529,6 +1552,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const logoutAllScan = async () => {
     setMenuOpen(false)
     setOpenSubmenu(null)
+    clearPasskeyTab()
     try {
       await fetch(asrPath('user/?logout=1'), { credentials: 'same-origin' })
     } finally {
@@ -1558,13 +1582,16 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.permission === next.permission && current.publicPermission === next.publicPermission
             && current.canRead === next.canRead && current.canModify === next.canModify
             && current.canWrite === next.canWrite && current.isAdmin === next.isAdmin
+            && current.passkeysEnabled === next.passkeysEnabled && current.authMethod === next.authMethod
               ? current : next
           ))
-          if (!next.isAdmin) { setReleaseResult(null); setSystemHealthOpen(false) }
+          if (!next.isAdmin) { setReleaseResult(null); setLiveUpdateResult(null); setSystemHealthOpen(false) }
           setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
-          if (!next.canRead) window.location.assign(asrPath('user/'))
+          // With passkeys enabled the dashboard shows its own sign-in choice;
+          // otherwise the existing password login page is used unchanged.
+          if (!next.canRead && !(next.passkeysEnabled && passkeysSupported())) window.location.assign(asrPath('user/'))
         }
       } catch {
         if (!cancelled) {
@@ -1572,6 +1599,7 @@ function App({ config }: { config: RuntimeConfig }) {
           setAuthStatus(loggedOutAuth)
           setSystemHealthOpen(false)
           setReleaseResult(null)
+          setLiveUpdateResult(null)
           setStickyHeader(true)
           setAuthChecked(false)
           consecutiveFailures += 1
@@ -1783,27 +1811,29 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }, [config, applyBridgeConnectionOverrides, acceptBridgeSnapshot, effectiveThemeSettings.reduceBrowserActivity])
 
-  useEffect(() => startFastCardPoll(
+  // Poll a fast feed only when a bridge of its kind is configured (#562).
+  const fastFeeds = useMemo(() => fastActivityFeeds(config.bridges), [config.bridges])
+
+  useEffect(() => (fastFeeds.nextMode ? startFastCardPoll(
     fetchFastNextModeActivity,
     fastNextModeActivityRef,
     () => setBridgeState((current) => applyBridgeConnectionOverrides(current)),
     FAST_ACTIVITY_POLL_MS,
-  ), [config, applyBridgeConnectionOverrides])
+  ) : undefined), [config, applyBridgeConnectionOverrides, fastFeeds.nextMode])
 
-  useEffect(() => startFastCardPoll(
+  useEffect(() => (fastFeeds.ysfNet ? startFastCardPoll(
     fetchFastYsfNetActivity,
     fastYsfNetActivityRef,
     () => setBridgeState((current) => applyBridgeConnectionOverrides(current)),
     FAST_ACTIVITY_POLL_MS,
-  ), [config, applyBridgeConnectionOverrides])
+  ) : undefined), [config, applyBridgeConnectionOverrides, fastFeeds.ysfNet])
 
   useEffect(() => {
+    if (!fastFeeds.zello) return undefined
     let cancelled = false
     let previous = false
     let appliedEpochMs = 0
-    let timer: number | undefined
-    const tick = async () => {
-      const started = performance.now()
+    const stop = pollWhileVisible(async () => {
       try {
         const relay = await fetchZelloFastRelay()
         // This poll is single-flight because the producer timestamp has
@@ -1826,23 +1856,19 @@ function App({ config }: { config: RuntimeConfig }) {
         zelloFastRelayRef.current = active
         setBridgeState((current) => applyBridgeConnectionOverrides(current))
       } catch { /* full bridge status remains available */ }
-      finally {
-        if (!cancelled) timer = window.setTimeout(() => void tick(), document.hidden ? 1000 : Math.max(0, FAST_ACTIVITY_POLL_MS - (performance.now() - started)))
-      }
-    }
-    void tick()
+    }, (started) => FAST_ACTIVITY_POLL_MS - (performance.now() - started))
     return () => {
       cancelled = true
-      if (timer !== undefined) window.clearTimeout(timer)
+      stop()
     }
-  }, [config, applyBridgeConnectionOverrides])
+  }, [config, applyBridgeConnectionOverrides, fastFeeds.zello])
 
-  useEffect(() => startFastCardPoll(
+  useEffect(() => (fastFeeds.standard ? startFastCardPoll(
     fetchFastStandardActivity,
     fastStandardActivityRef,
     () => setBridgeState((current) => applyBridgeConnectionOverrides(current)),
     FAST_ACTIVITY_POLL_MS,
-  ), [config, applyBridgeConnectionOverrides])
+  ) : undefined), [config, applyBridgeConnectionOverrides, fastFeeds.standard])
 
 
   useEffect(() => {
@@ -2512,7 +2538,6 @@ function App({ config }: { config: RuntimeConfig }) {
       return
     }
     setBanDialog({ row, callsign, value, aslKind })
-    setBanDuration('1h')
     setBanStatus('')
   }
 
@@ -2539,14 +2564,14 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function submitParticipantBan() {
+  async function submitParticipantBan(duration: GlobalBanDuration) {
     if (!authStatus.isAdmin || !banDialog || banBusy) return
     const value = banDialog.value.trim().toUpperCase()
     try {
       setBanBusy(true)
       setBanStatus(banDialog.aslKind ? 'Applying native connection ban…' : 'Applying Global Ban…')
       if (banDialog.aslKind) {
-        const result = await changeAslBan('ban', banDialog.aslKind, value, banDuration)
+        const result = await changeAslBan('ban', banDialog.aslKind, value, duration)
         setAslBans(result.bans)
         setAslExternal({ allstar: result.applied.externalAst || [], echolink: result.applied.externalEcho || [] })
         let disconnectStatus = ''
@@ -2575,7 +2600,7 @@ function App({ config }: { config: RuntimeConfig }) {
       }
       if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(value)) throw new Error('Enter a valid callsign. Every ASR ban is global.')
       if (banDialog.row && isProtectedBanConnection(banDialog.row)) throw new Error('This installed service bridge is protected and cannot be banned.')
-      const result = await updateGlobalBan('ban', value, banDuration)
+      const result = await updateGlobalBan('ban', value, duration)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
       setZelloSavedBanRules(zelloRulesWithAliases(result))
@@ -2606,7 +2631,7 @@ function App({ config }: { config: RuntimeConfig }) {
         }
       }
       setBanDialog(null)
-      setBanStatus(`Saved Global Ban for ${value}; supported backend enforcement verified for ${GLOBAL_BAN_DURATIONS.find((option) => option.value === banDuration)?.label || banDuration}.${disconnectStatus}`)
+      setBanStatus(`Saved Global Ban for ${value}; supported backend enforcement verified for ${GLOBAL_BAN_DURATIONS.find((option) => option.value === duration)?.label || duration}.${disconnectStatus}`)
     } catch (error) {
       setBanStatus(error instanceof Error ? error.message : 'Global Ban could not be applied.')
     } finally {
@@ -2866,7 +2891,8 @@ function App({ config }: { config: RuntimeConfig }) {
 
   async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}) {
     const owner = 'beacon-control'
-    if (!authStatus.canModify || (!['connect','disconnect'].includes(verb) && !authStatus.isAdmin) || !beginBridgeControl(owner)) return
+    if (!authStatus.canModify || (!['connect','disconnect'].includes(verb) && !authStatus.isAdmin)) return
+    if (!beginBridgeControl(owner)) return
     try {
       const result = await controlBeacon(verb, fields)
       appendNodeMessage(result.message)
@@ -3201,9 +3227,9 @@ function App({ config }: { config: RuntimeConfig }) {
     if (!authStatus.isAdmin || banAdminBusy) return
     const bridge = config.bridges.find((item) => item.id === bridgeId)
     if (!bridge) { setBanAdminStatus('Bridge configuration is unavailable.'); return }
+    const zelloMute = mode.toUpperCase() === 'ZELLO'
     try {
       setBanAdminBusy(true)
-      const zelloMute = mode.toUpperCase() === 'ZELLO'
       setBanAdminStatus(zelloMute ? `Muting ${callsign} on this Zello bridge…` : `Kicking ${callsign} from ${mode.toUpperCase()}…`)
       const result: { verified: boolean; removed: number; tgif?: TgifKickResult } = zelloMute
         ? await kickZelloClient(callsign)
@@ -3553,10 +3579,11 @@ function App({ config }: { config: RuntimeConfig }) {
                   {favoriteEditing === favorite.node ? (
                     <form className="allscan-favorite-description-editor" onSubmit={(event) => {
                       event.preventDefault()
+                      if (!favoriteDescription.trim()) return
                       void favoriteOperation('update-description', { node: favorite.node, value: favoriteDescription }).then(() => setFavoriteEditing(null))
                     }}>
                       <input autoFocus value={favoriteDescription} onChange={(event) => setFavoriteDescription(event.target.value)} maxLength={200} aria-label={`Friendly description for ${favorite.node}`} />
-                      <button type="submit" disabled={busy}>Save</button>
+                      <button type="submit" disabled={busy || !favoriteDescription.trim()} title={favoriteDescription.trim() ? undefined : 'Enter a name, or use Reset to show the node\'s listed name'}>Save</button>
                       <button type="button" onClick={() => setFavoriteEditing(null)}>Cancel</button>
                     </form>
                   ) : (
@@ -3674,6 +3701,34 @@ function App({ config }: { config: RuntimeConfig }) {
     </section>
   ) : null
 
+  // Optional passkey sign-in (issue #434). Shown only when the node enables
+  // passkeys; the username/password page stays one click away at all times.
+  if (authChecked && authStatus.passkeysEnabled && passkeysSupported()
+    && (passkeySignInOpen || !authStatus.canRead)) {
+    return (
+      <PasskeySignIn
+        mode="signin"
+        passwordHref={asrPath('user/')}
+        onSignedIn={() => window.location.reload()}
+        onSignOut={() => void logoutAllScan()}
+        onCancel={authStatus.canRead ? () => setPasskeySignInOpen(false) : undefined}
+      />
+    )
+  }
+  // A passkey session is tied to the tab that signed in. A genuinely new tab
+  // asks for the passkey again; reloads and restored tabs keep their session.
+  if (authChecked && authStatus.authMethod === 'passkey' && !passkeyTabActive()) {
+    return (
+      <PasskeySignIn
+        mode="confirm"
+        username={authStatus.username}
+        passwordHref={asrPath('user/?logout=1')}
+        onSignedIn={() => window.location.reload()}
+        onSignOut={() => void logoutAllScan()}
+      />
+    )
+  }
+
   // Do not render protected dashboard content while authentication is unknown
   // or a login redirect is pending (issue #111).
   if (!authChecked || !authStatus.canRead) {
@@ -3705,7 +3760,7 @@ function App({ config }: { config: RuntimeConfig }) {
                 {config.brandByline ? <span className="allscan-byline">{config.brandByline}</span> : null}
               </div>
             </a>
-            {authChecked && authStatus.isAdmin && releaseStatus?.updateAvailable && releaseStatus.availableVersion !== dismissedUpdateVersion ? (
+            {authChecked && authStatus.isAdmin && noticeVersion && noticeVersion !== dismissedUpdateVersion ? (
               <div className="allscan-update-notice" role="status" aria-live="polite">
                 <span>Update available</span>
                 <button type="button" onClick={() => { setUpdateDialogView('update'); setUpdateDialogOpen(true) }} aria-haspopup="dialog" aria-expanded={updateDialogOpen}>Details</button>
@@ -3887,7 +3942,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   <a role="menuitem" href="https://github.com/ke7wil-bridge/allscan-reimagined#updates" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>Updates</a>
                   <a role="menuitem" href="https://github.com/davidgsd/AllScan#allscan" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>Original AllScan</a>
                   <a role="menuitem" href="https://www.allstarlink.org/" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>AllStarLink.org</a>
-                  <a role="menuitem" href="http://stats.allstarlink.org/stats/keyed" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>Keyed Nodes</a>
+                  <a role="menuitem" href="https://stats.allstarlink.org/stats/keyed" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>Keyed Nodes</a>
                   <a role="menuitem" href="https://community.allstarlink.org/" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>ASL Forum</a>
                   <a role="menuitem" href="https://www.facebook.com/groups/allscan" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>AllScan FB</a>
                   <a role="menuitem" href="https://www.eham.net/" target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>eHam.net</a>
@@ -3901,10 +3956,16 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity<HealthMenuDot attention={systemHealthAttention} /></button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
-                  <a role="menuitem" href={`http://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
+                  <a role="menuitem" href={`https://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
+                  {authStatus.loggedIn && authStatus.passkeysEnabled ? (
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setPasskeyManagerOpen(true) }}>Passkeys</button>
+                  ) : null}
                   {!authStatus.loggedIn ? (
                     <a role="menuitem" href={asrPath('user/')} onClick={() => setMenuOpen(false)}>Login</a>
+                  ) : null}
+                  {!authStatus.loggedIn && authStatus.passkeysEnabled && passkeysSupported() ? (
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setPasskeySignInOpen(true) }}>Sign in with passkey</button>
                   ) : null}
                 </div>
 
@@ -4279,7 +4340,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     <button type="button" disabled={banAdminBusy || !globalBanRule.trim()} onClick={() => void changeGlobalBan('ban', globalBanRule, globalBanDuration)}>Ban</button>
                   </div>
                   <button type="button" className="allscan-action-button" disabled={busy || !authStatus.canModify} onClick={() => { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() }}>Named Client Channels</button>
-                  <div className="allscan-ban-admin-clients"><b>AllStar / EchoLink connections</b>{sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row) && row.node !== config.node && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node) && (!banClientFilter.trim() || `${row.node} ${row.info} ${row.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase()))).map((row, index) => <span key={`${row.node}-${row.mode}-${index}`}><code>{row.node}</code><small>{row.info} · {row.mode}</small><span className="allscan-bridge-client-admin-actions"><button type="button" onClick={() => { if (/^[0-9]{3,10}$/.test(row.node)) void runCommandForNode('disconnect', row.node); else { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() } }}>{/^[0-9]{3,10}$/.test(row.node) ? 'Disconnect' : 'Drop Client…'}</button>{isBannableConnection(row) && !isProtectedBanConnection(row) ? <button type="button" onClick={() => { setBanAdminOpen(false); openParticipantBan(row) }}>Ban…</button> : null}</span></span>)}</div>
+                  <div className="allscan-ban-admin-clients"><b>AllStar / EchoLink connections</b>{sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row) && row.node !== config.node && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node) && (!banClientFilter.trim() || `${row.node} ${row.info} ${row.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase()))).map((row, index) => <span key={`${row.node}-${row.mode}-${index}`}><code>{row.node}</code><small>{row.info} · {row.mode}</small><span className="allscan-bridge-client-admin-actions"><button type="button" onClick={() => { if (/^[0-9]{3,10}$/.test(row.node)) { void runCommandForNode('disconnect', row.node) } else { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() } }}>{/^[0-9]{3,10}$/.test(row.node) ? 'Disconnect' : 'Drop Client…'}</button>{isBannableConnection(row) && !isProtectedBanConnection(row) ? <button type="button" onClick={() => { setBanAdminOpen(false); openParticipantBan(row) }}>Ban…</button> : null}</span></span>)}</div>
                   <div className="allscan-ban-admin-clients"><b>Digital bridge clients</b>{managedConnectedCards.filter((managedCard) => managedCard.mode.toUpperCase() !== 'ZELLO').flatMap((managedCard) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === managedCard.id); const clientAdmin = bridgeConfig?.adminCapabilities?.clientAdmin || []; const canKick = clientAdmin.includes('kickClient'); const canBan = clientAdmin.includes('banClient'); return managedCard.detailRows.filter((detail) => !detail.empty).map((detail) => ({ ...detail, mode: managedCard.mode, bridgeId: managedCard.id, canKick, canBan })) }).filter((detail) => !banClientFilter.trim() || `${detail.label} ${detail.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase())).map((detail) => { const callsign = detail.label.replace(/\s+[A-Z]$/i, '').trim().toUpperCase(); const banned = globalBanRules.some((rule) => rule.endsWith('*') ? callsign.startsWith(rule.slice(0, -1)) : callsign === rule); return <span key={`${detail.mode}-${detail.key}`}><code>{detail.label}</code><small>{detail.mode.toUpperCase()}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{detail.canKick ? <button type="button" disabled={banAdminBusy} onClick={() => void kickBridgeConnectedClient(callsign, detail.bridgeId, detail.mode, detail.clientId)}>Kick</button> : null}{detail.canBan && !banned ? globalBanDurationSelect(callsign) : null}</span></span> })}</div>
                   {zelloTalkers.length ? <div className="allscan-ban-admin-clients"><b>Recent Zello Talkers</b>{zelloTalkers.filter(({ identity }) => !banClientFilter.trim() || `${identity} ZELLO`.includes(banClientFilter.trim().toUpperCase())).map(({ card, identity, active }) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id); const canKick = bridgeConfig?.adminCapabilities?.clientAdmin.includes('kickClient') === true; const banned = (zelloSavedBanRules ?? globalBanRules).some((rule) => rule.endsWith('*') ? identity.startsWith(rule.slice(0, -1)) : identity === rule); return <span key={`zello-${card.id}-${identity}`}><code>{identity}</code><small>ZELLO · {active ? 'CURRENT TRANSMISSION' : 'RECENT TALKER'}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{canKick ? <button type="button" title="Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user" disabled={banAdminBusy || !/^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity)} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode)}>Mute</button> : null}{banned ? null : globalBanDurationSelect(identity, true)}</span></span> })}</div> : null}
                   </> : <div className="allscan-management-bans">
@@ -4660,7 +4721,7 @@ function App({ config }: { config: RuntimeConfig }) {
                               <button type="button" disabled={!card.beaconControlReady || Boolean(bridgeControlBusy) || !/^[A-Z0-9][A-Z0-9/.-]{1,31}$/.test(identity)} title="Kick from QSO One room; requires room moderation permission" onClick={() => void handleBeaconControl('kick',{callsign:identity})}>Kick</button>
                               {card.beaconControlReady && !bridgeControlBusy ? globalBanDurationSelect(identity, false, true) : null}
                             </div> : null}
-                            {!detail.empty && authStatus.isAdmin && card.mode !== 'beacon' && (supportsKick || supportsBan) ? <div className="allscan-bridge-inline-client-actions">{supportsKick ? <button type="button" title={card.mode.toUpperCase() === 'DMR' ? 'Disconnect this station from TGIF and mute it on this bridge for one minute' : (isZello ? 'Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user' : 'Disconnect this station and refuse it for one minute')} disabled={banAdminBusy || !kickAvailable} aria-label={isZello && !kickAvailable ? 'Mute unavailable for this Zello name' : undefined} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode, detail.clientId)}>{isZello ? 'Mute' : 'Kick'}</button> : null}{supportsBan ? (isZello && banned ? <span className="asr-zello-moderation-status" data-status="banned" title="Saved Global Ban policy; live enforcement is not verified by this read-only status">Ban saved</span> : isZello && !zelloBanSupported ? (exactZelloBanSelect(identity) ?? <span className="asr-zello-moderation-status" data-status="unavailable" title="Exact-name policy unavailable; no linked radio callsign">N/A</span>) : !banned ? globalBanDurationSelect(identity, isZello) : null) : null}</div> : null}
+                            {!detail.empty && authStatus.isAdmin && card.mode !== 'beacon' && (supportsKick || supportsBan) ? <div className="allscan-bridge-inline-client-actions">{supportsKick ? <button type="button" title={card.mode.toUpperCase() === 'DMR' ? ((bridgeConfig?.dmrNetwork || 'tgif') === 'tgif' ? 'Disconnect this station from TGIF and mute it on this bridge for one minute' : `Mute this station on this ${bridgeConfig?.dmrNetworkLabel || 'DMR'} bridge for one minute; the network itself is not changed`) : (isZello ? 'Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user' : 'Disconnect this station and refuse it for one minute')} disabled={banAdminBusy || !kickAvailable} aria-label={isZello && !kickAvailable ? 'Mute unavailable for this Zello name' : undefined} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode, detail.clientId)}>{isZello ? 'Mute' : 'Kick'}</button> : null}{supportsBan ? (isZello && banned ? <span className="asr-zello-moderation-status" data-status="banned" title="Saved Global Ban policy; live enforcement is not verified by this read-only status">Ban saved</span> : isZello && !zelloBanSupported ? (exactZelloBanSelect(identity) ?? <span className="asr-zello-moderation-status" data-status="unavailable" title="Exact-name policy unavailable; no linked radio callsign">N/A</span>) : !banned ? globalBanDurationSelect(identity, isZello) : null) : null}</div> : null}
                           </div>
                         })}
                       </div> : null}
@@ -4726,15 +4787,10 @@ function App({ config }: { config: RuntimeConfig }) {
             <label>{banDialog.aslKind === 'node' ? 'Node' : 'Callsign'}
               <input value={banDialog.value} maxLength={banDialog.aslKind === 'node' ? 10 : 12} readOnly={Boolean(banDialog.row && banDialog.aslKind)} onChange={(event) => setBanDialog({ ...banDialog, value: event.target.value.toUpperCase() })} />
             </label>
-            <label>Duration
-              <select value={banDuration} onChange={(event) => setBanDuration(event.target.value as GlobalBanDuration)}>
-                {GLOBAL_BAN_DURATIONS.map((duration) => <option key={duration.value} value={duration.value}>{duration.label}</option>)}
-              </select>
-            </label>
-            <p className="allscan-drop-client-help">{banDialog.aslKind === 'node' ? 'Blocks this AllStar node in Asterisk.' : banDialog.aslKind ? 'Applies to this native connection type.' : 'Applies everywhere ASR can enforce it.'}{banDialog.row ? ' ASR will disconnect this connection after applying the ban.' : ''}</p>
+            <p className="allscan-drop-client-help">Pick how long to ban. The ban applies at once. {banDialog.aslKind === 'node' ? 'Blocks this AllStar node in Asterisk.' : banDialog.aslKind ? 'Applies to this native connection type.' : 'Applies everywhere ASR can enforce it.'}{banDialog.row ? ' ASR will disconnect this connection after applying the ban.' : ''}</p>
             {banStatus ? <p role="status">{banStatus}</p> : null}
             <div className="allscan-drop-client-actions">
-              <button type="button" className="allscan-action-button" disabled={banBusy || !banDialog.value.trim()} onClick={() => void submitParticipantBan()}>{banBusy ? 'Applying…' : 'Ban'}</button>
+              {GLOBAL_BAN_DURATIONS.map((duration) => <button key={duration.value} type="button" className="allscan-action-button" disabled={banBusy || !banDialog.value.trim()} onClick={() => void submitParticipantBan(duration.value)}>{duration.label}</button>)}
               <button type="button" className="allscan-action-button" disabled={banBusy} onClick={() => setBanDialog(null)}>Cancel</button>
             </div>
           </div>
@@ -4781,20 +4837,21 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
       ) : null}
 
-      {systemHealthOpen && authStatus.isAdmin ? <SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /> : null}
+      {systemHealthOpen && authStatus.isAdmin ? <SectionErrorBoundary section="System Health" onClose={() => setSystemHealthOpen(false)}><SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /></SectionErrorBoundary> : null}
 
-      {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onRemind={() => {
-        if (!releaseStatus?.updateAvailable) return
-        writeDismissedUpdateVersion(releaseStatus.availableVersion)
-        setDismissedUpdateVersion(releaseStatus.availableVersion)
+      {updateDialogOpen && authStatus.isAdmin ? <SectionErrorBoundary section="Update ASR" onClose={() => setUpdateDialogOpen(false)}><UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} releaseStatus={releaseStatus} onChecked={recordLiveUpdate} onRemind={(version) => {
+        if (!version) return
+        writeDismissedUpdateVersion(version)
+        setDismissedUpdateVersion(version)
         setUpdateDialogOpen(false)
-      }} initialUpdate={releaseStatus ? { ok: true, installedVersion: releaseStatus.installedVersion, availableVersion: releaseStatus.availableVersion, updateAvailable: releaseStatus.updateAvailable } : null} /> : null}
+      }} initialUpdate={releaseStatus ? { ok: true, installedVersion: releaseStatus.installedVersion, availableVersion: releaseStatus.availableVersion, updateAvailable: releaseStatus.updateAvailable } : null} /></SectionErrorBoundary> : null}
 
-      {bubbleNode ? <AllStarBubbleDialog node={bubbleNode} localNode={config.node} onClose={() => setBubbleNode(null)} /> : null}
+      {bubbleNode ? <SectionErrorBoundary section="Node details" onClose={() => setBubbleNode(null)}><AllStarBubbleDialog node={bubbleNode} localNode={config.node} onClose={() => setBubbleNode(null)} /></SectionErrorBoundary> : null}
 
-      {supportFeedbackOpen ? <SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /> : null}
-      {donateAsrOpen ? <SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /> : null}
-      {echoLinkSetupOpen && authStatus.isAdmin ? <EchoLinkSetupDialog onClose={() => setEchoLinkSetupOpen(false)} /> : null}
+      {supportFeedbackOpen ? <SectionErrorBoundary section="Support & Feedback" onClose={() => setSupportFeedbackOpen(false)}><SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /></SectionErrorBoundary> : null}
+      {donateAsrOpen ? <SectionErrorBoundary section="Support ASR" onClose={() => setDonateAsrOpen(false)}><SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /></SectionErrorBoundary> : null}
+      {echoLinkSetupOpen && authStatus.isAdmin ? <SectionErrorBoundary section="EchoLink Setup" onClose={() => setEchoLinkSetupOpen(false)}><EchoLinkSetupDialog onClose={() => setEchoLinkSetupOpen(false)} /></SectionErrorBoundary> : null}
+      {passkeyManagerOpen && authStatus.loggedIn ? <SectionErrorBoundary section="Passkeys" onClose={() => setPasskeyManagerOpen(false)}><PasskeyManagerDialog username={authStatus.username} onClose={() => setPasskeyManagerOpen(false)} /></SectionErrorBoundary> : null}
     </div>
   )
 }

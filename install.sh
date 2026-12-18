@@ -182,7 +182,8 @@ restore_shared_backup() {
   install -d -o root -g "$WEB_GROUP" -m 775 /etc/allscan-reimagined
   for protected in config.json secrets.json station-map-cache.json; do
     if [ -f "$BACKUP_DIR/runtime/protected/$protected" ]; then
-      cp -p "$BACKUP_DIR/runtime/protected/$protected" "/etc/allscan-reimagined/$protected"
+      # Replace, never write through, a link in this web-writable directory.
+      cp -p --remove-destination "$BACKUP_DIR/runtime/protected/$protected" "/etc/allscan-reimagined/$protected"
     elif [ -f "$BACKUP_DIR/runtime/protected/$protected.absent" ]; then
       rm -f "/etc/allscan-reimagined/$protected"
     fi
@@ -252,7 +253,7 @@ reconcile_scheduler_crontab() {
 
 stock_has_native_scheduler() {
   case "$1" in
-    v1.06|v1.07|v1.08|v1.09|v1.10) return 0 ;;
+    v1.06|v1.07|v1.08|v1.09|v1.10|v1.14) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1202,6 +1203,33 @@ systemctl stop \
   allscan-reimagined-standard-bridge-status.service >/dev/null 2>&1 || true
 systemctl stop 'allscan-reimagined-m17-bridge@*.service' >/dev/null 2>&1 || true
 
+install_pinned_stock() {
+  echo "Preparing the release-pinned, checksum-verified stock AllScan tree."
+  STOCK_STAGE_PARENT=$(mktemp -d "$WEB_ROOT/.allscan-browser-upgrade.XXXXXX")
+  python3 "$STOCK_UPDATE_HELPER" prepare \
+    "$STOCK_MANIFEST" "$STOCK_STAGE_PARENT/allscan" \
+    || fail "The verified stock AllScan tree could not be prepared."
+  for user_ini in "$STOCK_ALLSCAN_DIR"/*.ini "$STOCK_ALLSCAN_DIR"/*.ini.bak; do
+    [ -f "$user_ini" ] || continue
+    cp -pn -- "$user_ini" "$STOCK_STAGE_PARENT/allscan/"
+  done
+  chgrp "$WEB_GROUP" "$STOCK_STAGE_PARENT/allscan"
+  chmod 775 "$STOCK_STAGE_PARENT/allscan"
+  for user_ini in "$STOCK_STAGE_PARENT/allscan"/*.ini "$STOCK_STAGE_PARENT/allscan"/*.ini.bak; do
+    [ -f "$user_ini" ] || continue
+    chgrp "$WEB_GROUP" "$user_ini"
+    chmod 664 "$user_ini"
+  done
+  STOCK_PREVIOUS_DIR="$WEB_ROOT/.allscan-browser-previous.$$"
+  [ ! -e "$STOCK_PREVIOUS_DIR" ] \
+    || fail "A previous stock AllScan staging directory still exists."
+  mv "$STOCK_ALLSCAN_DIR" "$STOCK_PREVIOUS_DIR"
+  STOCK_PREVIOUS_ARMED=1
+  mv "$STOCK_STAGE_PARENT/allscan" "$STOCK_ALLSCAN_DIR"
+  rmdir "$STOCK_STAGE_PARENT"
+  STOCK_STAGE_PARENT=""
+}
+
 echo "[2/8] Checking the official AllScan backend..."
 echo "Checking and preserving eligible legacy Favorites before any stock upgrade..."
 python3 "$PAYLOAD_DIR/scripts/asr-favorites-source.py" \
@@ -1223,30 +1251,12 @@ fi
 if [ "$current_version" != "$latest_version" ] || [ "$STOCK_OVERLAY_DETECTED" -eq 1 ]; then
   echo "Official AllScan will be installed or upgraded: $current_version -> $latest_version"
   if [ "$BROWSER_UPDATE" -eq 1 ]; then
-    echo "Preparing the release-pinned, checksum-verified stock AllScan tree."
-    STOCK_STAGE_PARENT=$(mktemp -d "$WEB_ROOT/.allscan-browser-upgrade.XXXXXX")
-    python3 "$STOCK_UPDATE_HELPER" prepare \
-      "$STOCK_MANIFEST" "$STOCK_STAGE_PARENT/allscan" \
-      || fail "The verified stock AllScan tree could not be prepared."
-    for user_ini in "$STOCK_ALLSCAN_DIR"/*.ini "$STOCK_ALLSCAN_DIR"/*.ini.bak; do
-      [ -f "$user_ini" ] || continue
-      cp -pn -- "$user_ini" "$STOCK_STAGE_PARENT/allscan/"
-    done
-    chgrp "$WEB_GROUP" "$STOCK_STAGE_PARENT/allscan"
-    chmod 775 "$STOCK_STAGE_PARENT/allscan"
-    for user_ini in "$STOCK_STAGE_PARENT/allscan"/*.ini "$STOCK_STAGE_PARENT/allscan"/*.ini.bak; do
-      [ -f "$user_ini" ] || continue
-      chgrp "$WEB_GROUP" "$user_ini"
-      chmod 664 "$user_ini"
-    done
-    STOCK_PREVIOUS_DIR="$WEB_ROOT/.allscan-browser-previous.$$"
-    [ ! -e "$STOCK_PREVIOUS_DIR" ] \
-      || fail "A previous stock AllScan staging directory still exists."
-    mv "$STOCK_ALLSCAN_DIR" "$STOCK_PREVIOUS_DIR"
-    STOCK_PREVIOUS_ARMED=1
-    mv "$STOCK_STAGE_PARENT/allscan" "$STOCK_ALLSCAN_DIR"
-    rmdir "$STOCK_STAGE_PARENT"
-    STOCK_STAGE_PARENT=""
+    install_pinned_stock
+  elif [ -d "$STOCK_ALLSCAN_DIR" ]; then
+    if ! ask "Upgrade stock AllScan to $latest_version, the exact version this ASR release was tested with? [Y/n]" y; then
+      fail "Official AllScan installation/update was declined."
+    fi
+    install_pinned_stock
   elif ask "Run David Gleason's official AllScan installer now? [Y/n]" y; then
     official_installer_dir=$(mktemp -d "${ASR_STAGE_DIR:-/var/tmp}/allscan-official-installer.XXXXXX")
     official_installer="$official_installer_dir/AllScanInstallUpdate.php"
@@ -1263,6 +1273,11 @@ if [ "$current_version" != "$latest_version" ] || [ "$STOCK_OVERLAY_DETECTED" -e
     fi
     rm -rf "$official_installer_dir"
     [ -d "$STOCK_ALLSCAN_DIR" ] || fail "The official installer did not create clean stock /allscan."
+    official_version=$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' "$STOCK_ALLSCAN_DIR/include/common.php" 2>/dev/null | head -1)
+    if [ "$official_version" != "$latest_version" ]; then
+      echo "The official installer provided AllScan ${official_version:-unknown}; installing the release-pinned $latest_version instead."
+      install_pinned_stock
+    fi
   else
     fail "Official AllScan installation/update was declined."
   fi
@@ -1305,6 +1320,7 @@ find "$RELEASE_STAGE" -type d -exec chmod 755 {} +
 find "$RELEASE_STAGE" -type f -exec chmod 644 {} +
 chmod 755 "$RELEASE_STAGE/scripts/asr-updater.py" "$RELEASE_STAGE/scripts/asr-stock-allscan.py" "$RELEASE_STAGE/bin/"*.sh "$RELEASE_STAGE/scripts/"*.sh "$RELEASE_STAGE/scripts/asr-apache-listeners.py" "$RELEASE_STAGE/scripts/asr-friendly-names.php" "$RELEASE_STAGE/scripts/asr-bridge-clients.php" "$RELEASE_STAGE/scripts/asr-settings-bridge-self-test.php" "$RELEASE_STAGE/scripts/asr-echolink-self-test.php" "$RELEASE_STAGE/scripts/asr-manager-perms.sh" "$RELEASE_STAGE/scripts/asr-patch-connected-clients.py" "$RELEASE_STAGE/scripts/asr-migrate-tgif-environment.py" "$RELEASE_STAGE/scripts/asr-tgif-user-session.py" "$RELEASE_STAGE/scripts/asr-standard-bridge-repair.py" "$RELEASE_STAGE/scripts/asr-patch-allscan-index.py" "$RELEASE_STAGE/scripts/asr-release-check.py" "$RELEASE_STAGE/scripts/asr-rollback.py" "$RELEASE_STAGE/scripts/asr-bridge-control.py"  "$RELEASE_STAGE/scripts/asr-managed-dmr-net-control.py" "$RELEASE_STAGE/scripts/asr-bridge-stale-status-self-test.py" "$RELEASE_STAGE/scripts/asr-ysf-bridge-control.py" "$RELEASE_STAGE/scripts/asr-p25-bridge-control.py" "$RELEASE_STAGE/scripts/asr-nxdn-bridge-control.py" "$RELEASE_STAGE/scripts/asr-m17-bridge-control.py" "$RELEASE_STAGE/scripts/asr-m17-usrp-connector.py" "$RELEASE_STAGE/scripts/asr-bridge-audio-telemetry.py" "$RELEASE_STAGE/scripts/asr-fixed-bridge-recovery.py" "$RELEASE_STAGE/scripts/asr-bridge-lifecycle.py" "$RELEASE_STAGE/scripts/asr-startup-bridge-summary.py" "$RELEASE_STAGE/scripts/asr-protected-config-metadata.py" "$RELEASE_STAGE/scripts/asr-favorites-update.py" "$RELEASE_STAGE/scripts/asr-favorites-manager.py" "$RELEASE_STAGE/scripts/asr-favorites-source.py" "$RELEASE_STAGE/scripts/asr-loopback-validate.py" "$RELEASE_STAGE/scripts/asr-stock-count-helper.py" "$RELEASE_STAGE/scripts/asr-lookup-map-self-test.php" "$RELEASE_STAGE/scripts/asr-lookup-map-browser-self-test.mjs" "$RELEASE_STAGE/scripts/asr-access-policy-self-test.php"
 chmod 755 "$RELEASE_STAGE/scripts/asr-allscan-v106-migrate.py"
+chmod 755 "$RELEASE_STAGE/scripts/asr-passkeys.py"
 chmod 755 "$RELEASE_STAGE/scripts/asr-systemd-timers.py" "$RELEASE_STAGE/scripts/asr-timer-control.py"
 RELEASE_PREVIOUS="${RELEASE_DIR}.previous.$$"
 rm -rf "$RELEASE_PREVIOUS"
@@ -1646,6 +1662,7 @@ validate_command "ASTAPI server PHP syntax" php -l "$ASR_WEB_DIR/astapi/server.p
 validate_command "EchoLink helper PHP syntax" php -l "$ASR_WEB_DIR/astapi/asrEchoLink.php" >/dev/null
 validate_command "Bridge-status privacy helper PHP syntax" php -l "$ASR_WEB_DIR/include/asrBridgeStatus.php" >/dev/null
 validate_command "CPU temperature helper PHP syntax" php -l "$ASR_WEB_DIR/include/asrCpuTemperature.php" >/dev/null
+validate_command "Passkey sign-in module PHP syntax" php -l "$ASR_WEB_DIR/include/asrPasskeys.php" >/dev/null
 validate_command "Bridge-status privacy self-test" php "$RELEASE_DIR/scripts/asr-bridge-status-privacy-self-test.php"
 validate_command "CPU temperature sensor-selection self-test" php "$RELEASE_DIR/scripts/asr-cpu-temperature-self-test.php"
 if command -v node >/dev/null 2>&1; then

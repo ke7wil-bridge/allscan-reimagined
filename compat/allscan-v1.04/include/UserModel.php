@@ -15,6 +15,14 @@ define('PERMISSION_FULL', 6);
 define('PERMISSION_ADMIN', 10);
 define('PERMISSION_SUPERUSER', 14);
 
+// Optional passkey sessions (issue #434). Inert unless explicitly enabled,
+// and absent when this model is used without the ASR include directory.
+if(is_file(__DIR__ . '/asrPasskeys.php'))
+	require_once(__DIR__ . '/asrPasskeys.php');
+function asrPasskeyCookieToken() {
+	return function_exists('asrPasskeyToken') ? asrPasskeyToken($_COOKIE['cpass'] ?? null) : null;
+}
+
 $cookieUseRootPath = false;
 $cookieSameSiteOpt = 'Lax'; // None/Lax/Strict
 $cookieHttpOnlyOpt = true;
@@ -186,6 +194,10 @@ function getCount($where=null) {
 function validate() {
 	if(asrPrivateLoginEnabled())
 		return $this->validatePrivateLogin();
+	// A passkey session token is only ever checked against its server-side
+	// record; it never falls through to the password cookie comparison.
+	if(asrPasskeyCookieToken() !== null)
+		return $this->validatePasskeySession();
 	$u = arrayToObj($_COOKIE, ['name', 'cpass', 'lexp']);
 	if(!isset($u->name) || !isset($u->cpass) || !$u->name || !$u->cpass)
 		return null;
@@ -463,6 +475,17 @@ private function validatePrivateLogin() {
 	return null;
 }
 
+private function validatePasskeySession() {
+	$user = asrPasskeySessionUser($this, $_COOKIE['cpass'] ?? null, $_COOKIE['name'] ?? '');
+	if(!$user)
+		return null;
+	$user->ip_addr = $_SERVER['REMOTE_ADDR'];
+	if(!validIpAddr($user->ip_addr))
+		$user->ip_addr = 'Unknown';
+	$this->updateUserStats($user);
+	return $user;
+}
+
 function setLoginCookies($name, $cpass, $remember) {
 	global $urlbase, $cookieSameSiteOpt, $cookieUseRootPath, $cookieHttpOnlyOpt;
 	// If 'remember me' set, set cookie for 45 days, otherwise 8 hours
@@ -470,13 +493,16 @@ function setLoginCookies($name, $cpass, $remember) {
 	$path = $cookieUseRootPath ? '/' : "$urlbase/"; // eg. /allscan/
 	// PHP setcookie only supports opts array in >= v7.3.0
 	if(PHP_VERSION_ID >= 70300) {
-		$opts = ['expires'=>$exp, 'path'=>$path, 'samesite'=>$cookieSameSiteOpt, 'httponly'=>$cookieHttpOnlyOpt];
+		// Secure only over HTTPS: on HTTP-only nodes it would stop the browser sending the cookie.
+		$opts = ['expires'=>$exp, 'path'=>$path, 'samesite'=>$cookieSameSiteOpt, 'httponly'=>$cookieHttpOnlyOpt,
+			'secure'=>strtolower((string)($_SERVER['HTTPS'] ?? '')) === 'on'];
 		setcookie("name", $name, $opts);
 		setcookie("cpass", $cpass, $opts);
 		setcookie("lexp", $exp, $opts);
 	} else {
 		// For < 7.3 PHP versions SameSite parm can be appended to the path parm
-		$path .= '; SameSite=' . $cookieSameSiteOpt . ($cookieHttpOnlyOpt ? '; HttpOnly' : '');
+		$path .= '; SameSite=' . $cookieSameSiteOpt . ($cookieHttpOnlyOpt ? '; HttpOnly' : '')
+			. (strtolower((string)($_SERVER['HTTPS'] ?? '')) === 'on' ? '; Secure' : '');
 		setcookie("name", $name, $exp, $path);
 		setcookie("cpass", $cpass, $exp, $path);
 		setcookie("lexp", $exp, $exp, $path);
@@ -484,6 +510,10 @@ function setLoginCookies($name, $cpass, $remember) {
 }
 
 function logout() {
+	if(asrPasskeyCookieToken() !== null) {
+		asrPasskeyEndSession($_COOKIE['cpass']);
+		return;
+	}
 	if(asrPrivateLoginEnabled()) {
 		global $urlbase;
 		if($token = $this->privateLoginToken()) {

@@ -10,6 +10,8 @@ import importlib.util
 import json
 import os
 import re
+import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -959,6 +961,38 @@ def main() -> int:
                           "bridgeId": bridges[args.mode]["id"],
                           "usrpRx": rx, "usrpTx": tx}))
         return 0
+    marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")
+    try:
+        if os.path.lexists(marker):
+            if not CONTAINERIZED or profile.web_container!="allscan-reimagined-layered-allscan-1" or profile.asterisk_container!="allstarlink3":
+                raise ModeError("Net Bridge maintenance enrollment requires Virtual")
+            path=Path("/usr/local/libexec/allscan-reimagined/asr-maintenance-writer.py")
+            for item in (path,*path.parents):
+                info=item.lstat()
+                expected=stat.S_ISREG if item==path else stat.S_ISDIR
+                if not expected(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022:
+                    raise ModeError("Untrusted maintenance writer")
+            writer=runpy.run_path(str(path))
+            if not writer["enrolled"]() or not args.mode:
+                raise ModeError("Direct Net Bridge migration/reset is not enrolled")
+            current=str(config.get("netBridgeMode","")).lower()
+            def execute():
+                # Revalidate the selected mode while holding admission.
+                fresh=json.loads((profile.asr_config/"config.json").read_text())
+                if str(fresh.get("netBridgeMode","")).lower()!=current:
+                    raise ModeError("Net Bridge selection changed; retry")
+                return mutate(args,profile)
+            result=writer["run_net_mode"](writer["trusted_core"](),current,args.mode,execute)
+        else:
+            result=mutate(args,profile)
+    except (RuntimeError,OSError,ValueError,subprocess.SubprocessError) as exc:
+        print(json.dumps({"ok":False,"error":str(exc)[:240]}))
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+def mutate(args,profile):
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     info = os.fstat(descriptor)
@@ -984,11 +1018,9 @@ def main() -> int:
             else:
                 with ownership_lock():
                     result = switch_mode(args.mode, profile)
-        except (ModeError, OSError, ValueError, subprocess.SubprocessError) as exc:
-            print(json.dumps({"ok": False, "error": str(exc)}))
-            return 1
-    print(json.dumps(result))
-    return 0
+        except (ModeError, OSError, ValueError, subprocess.SubprocessError):
+            raise
+    return result
 
 
 if __name__ == "__main__":
