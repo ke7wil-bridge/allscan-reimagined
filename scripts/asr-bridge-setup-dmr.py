@@ -221,6 +221,20 @@ def bridge_network(bridge: dict[str, Any]) -> str:
     return str(bridge.get("dmrNetwork") or "tgif").strip().lower()
 
 
+def configured_network_id(bridge: dict[str, Any]) -> str:
+    """DMR ID/ESSID a configured bridge logs in with; derived for old entries."""
+    raw = str(bridge.get("dmrNetworkId") or "").strip()
+    if raw:
+        return raw
+    try:
+        dmr_id = int(str(bridge.get("dmrId") or "").strip())
+        essid_text = str(bridge.get("tgifEssid") or "").strip()
+        essid = int(essid_text) if essid_text else None
+        return str(network_id(dmr_id, essid, bridge_network(bridge)))
+    except (PlanError, ValueError):
+        return ""
+
+
 def check_identity_collision(config: dict[str, Any], settings: DmrSettings) -> None:
     """Refuse a second session with the same DMR ID/ESSID on one master.
 
@@ -229,20 +243,25 @@ def check_identity_collision(config: dict[str, Any], settings: DmrSettings) -> N
     or different ESSIDs on one network, are independent.
     """
     wanted = str(network_id(settings.dmr_id, settings.tgif_essid, settings.network))
-    host, port = settings.master_host, int(settings.master_port)
+    host, port = str(settings.master_host).strip().lower(), int(settings.master_port)
     for item in config.get("bridges", []):
         if not isinstance(item, dict) or item.get("id") == settings.bridge_id:
             continue
         if str(item.get("mode") or "").lower() != "dmr" or item.get("architecture") != "direct-dvswitch":
             continue
+        profile = NETWORKS.get(bridge_network(item), {})
         try:
-            other_port = int(item.get("dmrMasterPort") or NETWORKS.get(bridge_network(item), {}).get("port") or 0)
+            other_port = int(item.get("dmrMasterPort") or profile.get("port") or 0)
         except (TypeError, ValueError):
             continue
-        other_host = str(item.get("dmrMasterHost") or "").strip().lower()
-        if other_host == host and other_port == port and str(item.get("dmrNetworkId") or "") == wanted:
+        # #611: entries saved before #123 carry no master host; use the
+        # network's default master so a legacy TGIF bridge still counts.
+        other_host = str(item.get("dmrMasterHost") or profile.get("host") or "").strip().lower()
+        if other_host == host and other_port == port and configured_network_id(item) == wanted:
             raise PlanError(f"DMR ID/ESSID {wanted} is already used by bridge {item.get('id')} on this "
-                            "network master; choose a different hotspot ESSID")
+                            "network master, so the network would reject one of them (MSTNAK, missing "
+                            "audio); choose a different hotspot ESSID. Common choice: 99 for a Standard "
+                            "Bridge, 98 for the Net Bridge")
 
 
 def port_block(bridge_id: str) -> dict[str, int]:

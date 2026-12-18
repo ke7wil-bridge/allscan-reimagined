@@ -182,6 +182,24 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     # Editing a bridge does not collide with itself.
     planner.plan(root, free)
 
+    # #611: the refusal names the cause and the 99/98 ESSID convention.
+    refused(settings("dmr_free2", "freedmr", master_host="free.example.net", talkgroup=91,
+                     bridge_node=1013), root, "Common choice: 99 for a Standard Bridge, 98 for the Net Bridge")
+    # #611: a pre-#123 TGIF entry (no host, no stored network ID) still counts.
+    legacy_cfg = {"bridges": [{"id": "dmr_old", "mode": "dmr", "architecture": "direct-dvswitch",
+                               "dmrId": "3135475", "tgifEssid": "99"}]}
+    wanted = settings("dmr_new", "tgif", tgif_essid=99)
+    try:
+        planner.check_identity_collision(legacy_cfg, wanted)
+        raise AssertionError("legacy TGIF duplicate accepted")
+    except PlanError as error:
+        assert "already used by bridge dmr_old" in str(error), str(error)
+    planner.check_identity_collision(legacy_cfg, settings("dmr_new", "tgif", tgif_essid=98))
+    planner.check_identity_collision(legacy_cfg, settings("dmr_new", "freedmr", master_host="free.example.net",
+                                                          tgif_essid=99))
+    assert planner.configured_network_id({"dmrId": "3135475"}) == "313547501"
+    assert planner.configured_network_id({"dmrId": "bad"}) == ""
+
     # --- Migration of a pre-#123 install --------------------------------------
     old = {"node": "623123", "bridges": [
         {"id": "dmr", "mode": "dmr", "node": "1001", "architecture": "direct-dvswitch",
