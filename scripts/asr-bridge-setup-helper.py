@@ -280,7 +280,35 @@ def load_module(name: str, path: Path):
     return module
 
 
+def dstar_settings(module, payload: dict[str, Any]):
+    allowed = {
+        "bridgeId", "callsign", "module", "reflector", "reflectorModule", "host",
+        "ambeDevice", "ambeSpeed", "title", "bridgeNode", "planDigest",
+        "digitalToAslGainDb", "aslToDigitalGainDb",
+    }
+    if set(payload) - allowed:
+        raise HelperError("D-Star request contains unsupported fields")
+    required = {"bridgeId", "callsign", "reflector", "reflectorModule", "host", "ambeDevice"}
+    if not required.issubset(payload):
+        raise HelperError("D-Star request is incomplete")
+    return module.DigitalSettings(
+        mode="dstar", bridge_id=str(payload["bridgeId"]), callsign=str(payload["callsign"]),
+        digital_id=0, destination=0, reflector_host=str(payload["host"]), reflector_port=0,
+        title=str(payload.get("title") or ""),
+        bridge_node=int(payload["bridgeNode"]) if payload.get("bridgeNode") else None,
+        reflector_name=str(payload["reflector"]),
+        dstar_module=str(payload.get("module") or "B"),
+        reflector_module=str(payload["reflectorModule"]),
+        ambe_device=str(payload["ambeDevice"]),
+        ambe_speed=str(payload.get("ambeSpeed") or "auto"),
+        digital_to_asl_gain_db=float(payload.get("digitalToAslGainDb") or 0),
+        asl_to_digital_gain_db=float(payload.get("aslToDigitalGainDb") or 0),
+    )
+
+
 def digital_settings(module, mode: str, payload: dict[str, Any]):
+    if mode == "dstar":
+        return dstar_settings(module, payload)
     allowed = {
         "bridgeId", "callsign", "digitalId", "destination", "host", "port",
         "title", "bridgeNode", "bridgeRole", "planDigest", "name", "identity",
@@ -310,6 +338,10 @@ def digital_settings(module, mode: str, payload: dict[str, Any]):
 def digital_credentials(mode: str, bridge_id: str) -> dict[str, str]:
     if mode == "ysf":
         return {}
+    if mode == "dstar":
+        # Local-only DStarGateway remote-control password; lives in the
+        # bridge's root-only gateway configuration.
+        return {"username": "", "password": secrets.token_urlsafe(32)}
     if MQTT_SECRETS_PATH.is_file() and not MQTT_SECRETS_PATH.is_symlink():
         info = MQTT_SECRETS_PATH.stat()
         if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
@@ -358,11 +390,11 @@ def prepare_digital_stage(source, mode: str) -> Path:
             shutil.rmtree(destination)
         else:
             if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
-                source.install_packages(build=False)
+                source.install_packages(build=False, mode=mode)
             return destination
     if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
         raise HelperError("container host runtime was not pre-staged by the administrator")
-    source.install_packages(build=True)
+    source.install_packages(build=True, mode=mode)
     with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir=DIGITAL_STAGE_ROOT) as temporary:
         staged = Path(temporary) / "runtime"
         source.prepare(mode, staged, False)
@@ -420,7 +452,7 @@ def recovery_stage(source, mode: str) -> Path:
         info=path.lstat()
         if info.st_uid!=0 or info.st_mode & 0o022:
             raise HelperError("Native recovery runtime cache contains a writable or unowned entry")
-    for package in source.runtime_packages():
+    for package in source.runtime_packages(mode):
         result=subprocess.run(["dpkg-query","-W","-f=${Status}",package],
                               capture_output=True,text=True)
         if result.returncode or result.stdout.strip()!="install ok installed":
@@ -1238,7 +1270,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("command", choices=(
         "validate", "backup", "m17-plan", "m17-install",
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
-        "ysf-plan", "ysf-install", "dmr-plan", "dmr-install",
+        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "dmr-plan", "dmr-install",
         "dmr-diagnose",
         "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
         "zello-retire-plan", "zello-retire",

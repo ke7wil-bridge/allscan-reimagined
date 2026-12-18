@@ -544,6 +544,12 @@ expectFailure(static function (): void {
 
 expectFailure(static function (): void {
 	postedBridge(['bridgeMode' => ['dstar'], 'bridgeCardType' => ['net']]);
+}, 'Standard Bridge card only');
+expectFailure(static function (): void {
+	postedBridge(['bridgeMode' => ['dstar'], 'bridgeNode' => ['1007']]);
+}, 'Use + Add Bridge to install a D-Star bridge');
+expectFailure(static function (): void {
+	postedBridge(['bridgeMode' => ['dstar9'], 'bridgeCardType' => ['standard']]);
 }, 'Choose a supported Digital Mode');
 
 expectFailure(static function (): void {
@@ -759,6 +765,29 @@ check(strpos($settingsSource, "[data-bridge-setup-tgif-password], [data-net-tgif
 check(strpos($settingsSource, "'p25-plan', 'p25-install'") !== false, 'P25 helper actions are unavailable.');
 check(strpos($settingsSource, "'nxdn-plan', 'nxdn-install'") !== false, 'NXDN helper actions are unavailable.');
 check(strpos($settingsSource, "'ysf-plan', 'ysf-install'") !== false, 'YSF helper actions are unavailable.');
+check(substr_count($settingsSource, "'dstar-plan', 'dstar-install'") === 2, 'D-Star helper actions are unavailable.');
+check(str_contains($settingsSource, '<option value="dstar">D-Star (USB AMBE stick)</option>'), 'Add Bridge has no D-Star choice.');
+check(is_string($reapplySource) && str_contains($reapplySource, 'asr-bridge-setup-helper.py dstar-plan')
+	&& str_contains($reapplySource, 'asr-bridge-setup-helper.py dstar-install'),
+	'Web provisioning lacks constrained sudo access to the D-Star helper.');
+$savedPost = $_POST;
+$_POST = ['setupBridgeId' => 'dstar', 'setupTitle' => 'D-Star Bridge', 'setupCallsign' => 'KE7WIL',
+	'setupDstarModule' => 'b', 'setupReflector' => 'xlx307', 'setupModule' => 'c', 'setupHost' => 'xlx307.example.org',
+	'setupAmbeDevice' => '/dev/serial/by-id/not-a-real-stick', 'setupAmbeSpeed' => 'auto'];
+$dstarError = '';
+$dstarPayload = asrSettingsDStarSetupPayload($dstarError);
+check($dstarPayload['reflector'] === 'XLX307' && $dstarPayload['reflectorModule'] === 'C' && $dstarPayload['module'] === 'B',
+	'D-Star setup did not normalize the reflector and modules.');
+check(str_contains($dstarError, 'USB AMBE stick'), 'D-Star setup accepted a stick that is not plugged in.');
+foreach ([['setupReflector', 'XYZ307', 'D-Star reflector'], ['setupModule', '', 'reflector module'],
+		['setupDstarModule', 'G', 'other than G'], ['setupCallsign', 'NOCALL', 'callsign']] as [$field, $value, $needle]) {
+	$bad = $_POST;
+	$_POST[$field] = $value;
+	asrSettingsDStarSetupPayload($dstarError);
+	check(str_contains($dstarError, $needle), "D-Star setup accepted an invalid $field.");
+	$_POST = $bad;
+}
+$_POST = $savedPost;
 check(strpos($settingsSource, "'dmr-plan', 'dmr-install'") !== false, 'DMR helper actions are unavailable.');
 check(strpos($settingsSource, "'dmr-security-update'") !== false
 	&& strpos($settingsSource, 'data-dmr-security-maintenance') !== false

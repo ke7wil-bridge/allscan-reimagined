@@ -26,7 +26,11 @@ for end in (1998, 1999):
     else:
         raise AssertionError('automatic assignment used reserved node 1999')
 
-cases = [(digital, digital.DigitalSettings(mode, mode + '_audit', 'N0CALL', 1234567, 15846, '127.0.0.1', 41400)) for mode in digital.MODES]
+cases = [(digital, digital.DigitalSettings(mode, mode + '_audit', 'N0CALL', 1234567, 15846, '127.0.0.1', 41400))
+         for mode in digital.MODES if mode != 'dstar']
+cases.append((digital, digital.DigitalSettings('dstar', 'dstar_audit', 'N0CALL', 0, 0, '127.0.0.1', 0,
+                                               reflector_name='XLX307', reflector_module='C',
+                                               ambe_device='/dev/serial/by-id/usb-test-stick')))
 cases += [(dmr, dmr.DmrSettings('dmr_audit', 'N0CALL', 1234567, 12345)),
           (m17, m17.M17Settings('m17_audit', 'N0CALL', 'M17-TST', '127.0.0.1', 17000, 'A')),
           (zello, zello.ZelloSettings('zello_audit', 'test', 'test', 'test'))]
@@ -74,6 +78,10 @@ with tempfile.TemporaryDirectory() as directory:
             assert updated['manualDisconnect'] is True and updated['fixedBridgeRecovery'] is False
             config.write_text(json.dumps({'node': '600000', 'bridges': []}))
         net = replace(settings, card_type='m17_net') if module is m17 else replace(settings, bridge_role='net')
+        if getattr(settings, 'mode', '') == 'dstar':
+            # D-Star is Standard-only; it never takes the Net Bridge node.
+            reject(lambda: module.plan(root, net), 'Net Bridge does not include D-Star')
+            continue
         assert module.plan(root, net)['bridgeNode'] == 1999
         # Intentional Net sharing cannot mask a legacy Standard occupying 1999.
         config.write_text(json.dumps({'node': '600000', 'bridges': [

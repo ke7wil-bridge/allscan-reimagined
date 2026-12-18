@@ -71,12 +71,22 @@ def file_spec(plan: dict, stage: Path, credentials: dict | None = None) -> dict[
     password = credential.get("password", "") if mode != "ysf" else ""
     outputs: dict[str, tuple[bytes, int]] = {}
     binaries = [
-        (base["gateway"], gateway),
+        (base["gateway"], "dstargateway" if mode == "dstar" else gateway),
         (base["analog"], "Analog_Bridge"),
         (base["mmdvm"], "MMDVM_Bridge"),
         (base["mmdvm"], "RemoteCommand"),
     ]
-    if mode != "p25":
+    if mode == "dstar":
+        # The stick relay ships with ASR; each bridge keeps its own copy so
+        # an ASR update cannot change a running bridge underneath it.
+        relay = HERE / "asr-ambe-usb-server.py"
+        if relay.is_symlink() or not relay.is_file():
+            raise InstallError("the ASR AMBE stick server is missing")
+        outputs[plan["resources"]["ambeServer"]] = relay.read_bytes(), 0o755
+        license_path = stage / "LICENCE.gateway"
+        if license_path.is_file() and not license_path.is_symlink():
+            outputs[f"{base['gateway']}/LICENCE"] = license_path.read_bytes(), 0o644
+    elif mode != "p25":
         binaries += [(base["emulator"], "md380-emu"),
                      (base["emulator"], "qemu-arm-static")]
     for parent, name in binaries:
@@ -103,8 +113,8 @@ def file_spec(plan: dict, stage: Path, credentials: dict | None = None) -> dict[
         plan["resources"]["mmdvm"]: renderer.mmdvm_ini(plan, stage),
         f"{base['mmdvm']}/DVSwitch.ini": renderer.dvswitch_ini(plan, stage),
         f"{base['mmdvm']}/DMRIds.dat": (
-            f"{plan['settings']['digital_id']} {plan['settings']['callsign']}\n"
-            f"{plan['settings']['digital_id'] * 100 + 1} {plan['settings']['callsign']}\n"
+            f"{plan['settings']['digital_id'] or 1} {plan['settings']['callsign']}\n"
+            f"{(plan['settings']['digital_id'] or 1) * 100 + 1} {plan['settings']['callsign']}\n"
         ),
         **renderer.hosts_files(plan),
     }
@@ -161,7 +171,9 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
         "clientSource": "disabled" if role == "standard" else "auto",
         "architecture": "direct-dvswitch",
         "bridgeType": f"direct-{mode}",
-        "fixedDestination": str(plan["settings"]["destination"]),
+        "fixedDestination": (
+            f"{plan['settings']['reflector_name']} {plan['settings']['reflector_module']}"
+            if mode == "dstar" else str(plan["settings"]["destination"])),
         "reflectorHost": str(plan["settings"]["reflector_host"]),
         "reflectorPort": int(plan["settings"]["reflector_port"]),
         "setupPorts": ports, "gatewayService": units[0],
@@ -169,7 +181,23 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
     }
     if role == "standard":
         entry.update({"fixedBridgeRecovery": True, "liveAudioVerified": False})
-    if mode != "p25":
+    if mode == "dstar":
+        entry.update({
+            "title": plan["settings"]["title"] or "D-Star Bridge",
+            "digitalMode": mode, "bridgeRole": role,
+            "gatewayConfig": plan["resources"]["gateway"],
+            "dstarCallsign": plan["settings"]["callsign"],
+            "dstarModule": plan["settings"]["dstar_module"],
+            "dstarReflector": plan["settings"]["reflector_name"],
+            "dstarReflectorModule": plan["settings"]["reflector_module"],
+            "ambeDevice": plan["settings"]["ambe_device"],
+            "ambeSpeed": plan["settings"]["ambe_speed"],
+            "ambeService": units[3],
+            "ambeStatusPath": f"/run/asr-ambe-{identity}/status.json",
+            "dstarLogDirectory": f"/var/log/mmdvm/DStarGateway_{identity}",
+            "allowTune": False, "approvedDestinations": [],
+        })
+    elif mode != "p25":
         entry["emulatorService"] = units[3]
     if mode in {"p25", "nxdn"}:
         entry["mqttService"] = units[-1]
@@ -193,7 +221,7 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             "allowTune": role == "net",
             "approvedDestinations": [str(plan["settings"]["destination"])] if role == "net" else [],
         })
-    else:
+    elif mode != "dstar":
         entry.update({
             "digitalMode": mode, "bridgeRole": role,
             "gatewayConfig": plan["resources"]["gateway"],

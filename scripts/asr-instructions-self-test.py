@@ -103,9 +103,14 @@ def main() -> int:
     )
     require(
         "D-Star Live Status" not in settings
-        and "'dstar' => ['D-Star Bridge'" not in api
-        and "D-Star" not in instructions,
-        "D-Star remains exposed in Beta 8 Settings, API, or help",
+        and "'dstar' => ['D-Star Bridge'" not in api,
+        "The retired Beta 8 D-Star status panel is exposed in Settings or API",
+    )
+    # rc.1 (#638): D-Star is a guided Standard Bridge that needs a USB AMBE stick.
+    require(
+        "<strong>D-Star:</strong> needs a USB AMBE stick" in instructions
+        and '<option value="dstar">D-Star (USB AMBE stick)</option>' in settings,
+        "D-Star setup with a USB AMBE stick is missing from Settings or help",
     )
     require(
         'name="bridgeFixedRecovery[]"' in settings
