@@ -57,8 +57,8 @@ export default function SystemHealthPanel({ onClose, reports, loading }: { onClo
       const status = loading ? 'Checking…' : reportStatus(report)
       return <details key={endpoints[index]} className="asr-health-report">
         <summary><strong>{labels[index]}</strong><span data-status={status}>{status}</span></summary>
-        <p>{loading ? 'Checking…' : report?.checkedEpoch ? `Last checked: ${new Date(report.checkedEpoch * 1000).toLocaleString()}` : 'No confirmed check time.'}</p>
-        {report?.stale && <p>These results are historical, not current health. Check again after the next automatic report.</p>}
+        {report?.containerReportUnavailable === true && !report.available ? null : <><p>{loading ? 'Checking…' : report?.checkedEpoch ? `Last checked: ${new Date(report.checkedEpoch * 1000).toLocaleString()}` : 'No confirmed check time.'}</p>
+        {report?.stale && <p>These results are historical, not current health. Check again after the next automatic report.</p>}</>}
         {report?.error && <div>ASR could not complete this report. <details><summary>Technical details</summary>{report.error}</details></div>}
         {!loading && !report?.available && (report?.containerReportUnavailable === true ? <p>This container installation does not have a host health report available in ASR. Use your host administrator’s monitoring tools to check the radio and services. Missing host reports do not mean the node is offline.</p> : <p>No report is available. This does not mean the node is offline. If it remains unavailable, ask your administrator to check the automatic reports.</p>)}
         {report?.checks.length ? <ul>{groupedChecks(report.checks).map((group, i) => <li key={i}>
