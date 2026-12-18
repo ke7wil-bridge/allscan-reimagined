@@ -26,7 +26,10 @@ function toBase64Url(buffer: ArrayBuffer | null): string {
   const bytes = new Uint8Array(buffer)
   let binary = ''
   for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const base64 = btoa(binary)
+  let end = base64.length
+  while (end > 0 && base64[end - 1] === '=') end--
+  return base64.slice(0, end).replace(/\+/g, '-').replace(/\//g, '_')
 }
 
 function fromBase64Url(value: string): ArrayBuffer {

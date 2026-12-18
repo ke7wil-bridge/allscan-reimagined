@@ -2,7 +2,7 @@
   "use strict";
   const $ = (s, p = document) => p.querySelector(s),
     $$ = (s, p = document) => [...p.querySelectorAll(s)];
-  const state = { dates: [], analytics: null, hourly: null, active: null, liveBusy: false, liveStamp: null, navToken: 0, zone: "", today: "", message: "" };
+  const state = { dates: [], analytics: null, hourly: null, active: "", liveBusy: false, liveStamp: null, navToken: 0, zone: "", today: "", message: "" };
   const networkName = document.body.dataset.networkName || "Network";
   const fileStem = networkName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "network";
   const zoneLabel = (z) => String(z || "").replaceAll("_", " ") || "this node's time zone";
@@ -352,14 +352,12 @@
   function completeDailySeries(rows, from, to) {
     const byDay = new Map(rows.map((row) => [row.day, row]));
     const series = [];
-    for (
-      let cursor = new Date(from + "T12:00:00Z"),
-        end = new Date(to + "T12:00:00Z");
-      cursor <= end;
-      cursor.setUTCDate(cursor.getUTCDate() + 1)
-    ) {
+    const end = Date.parse(to + "T12:00:00Z");
+    const cursor = new Date(from + "T12:00:00Z");
+    while (cursor.getTime() <= end) {
       const day = cursor.toISOString().slice(0, 10);
       series.push(byDay.get(day) || { day, coverage_complete: null });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
     }
     return series;
   }
@@ -446,7 +444,7 @@
     ctx.fillRect(0, 0, W, H);
     $("#chart-description").textContent =
       `${config.label} from ${niceDate($("#analytics-from").value)} through ${niceDate($("#analytics-to").value)}. ${config.detail} ${valid.length} ${active.unit}${valid.length === 1 ? "" : "s"} recorded${partial ? `, ${partial} of them only partly` : ""}${missing ? `; ${missing} ${active.unit}${missing === 1 ? " was" : "s were"} not recorded.` : "."}`;
-    canvas.setAttribute(
+    $("#analytics-figure").setAttribute(
       "aria-label",
       `${active.hourly ? "Hourly" : "Daily"} ${config.label.toLowerCase()} by activity period`,
     );

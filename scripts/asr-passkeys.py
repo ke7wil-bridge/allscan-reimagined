@@ -115,7 +115,7 @@ def user_filter(user: str | None) -> tuple[str, tuple]:
     return " WHERE user_name = ?", (user,)
 
 
-def cmd_status(args: argparse.Namespace) -> int:
+def cmd_status(args: argparse.Namespace) -> None:
     config = read_config(args.config)
     enabled = config.get("enabled") is True
     print(f"Passkeys: {'enabled' if enabled else 'disabled'}")
@@ -124,16 +124,15 @@ def cmd_status(args: argparse.Namespace) -> int:
     db = open_store(args.store)
     if db is None:
         print("Store: not created yet")
-        return 0
+        return
     with db:
         credentials = db.execute("SELECT COUNT(*) FROM credential").fetchone()[0]
         sessions = db.execute("SELECT COUNT(*) FROM session WHERE expires > strftime('%s','now')").fetchone()[0]
     print(f"Passkeys registered: {credentials}")
     print(f"Active passkey sessions: {sessions}")
-    return 0
 
 
-def cmd_enable(args: argparse.Namespace) -> int:
+def cmd_enable(args: argparse.Namespace) -> None:
     origin = validate_origin(args.origin)
     rp_name = args.rp_name or "AllScan Reimagined"
     if not RP_NAME_RE.match(rp_name):
@@ -143,22 +142,20 @@ def cmd_enable(args: argparse.Namespace) -> int:
     config.update({"enabled": True, "origin": origin, "rpName": rp_name})
     write_config(args.config, config, args.web_user)
     print(f"Passkeys enabled for {origin}. Password login is unchanged.")
-    return 0
 
 
-def cmd_disable(args: argparse.Namespace) -> int:
+def cmd_disable(args: argparse.Namespace) -> None:
     config = read_config(args.config)
     config["enabled"] = False
     write_config(args.config, config, args.web_user)
     print("Passkeys disabled. Passkey sessions no longer work; users sign in with their password.")
-    return 0
 
 
-def cmd_list(args: argparse.Namespace) -> int:
+def cmd_list(args: argparse.Namespace) -> None:
     db = open_store(args.store)
     if db is None:
         print("No passkeys registered.")
-        return 0
+        return
     where, params = user_filter(args.user)
     with db:
         rows = db.execute(
@@ -170,14 +167,13 @@ def cmd_list(args: argparse.Namespace) -> int:
         print("No passkeys registered.")
     for name, label, created, used in rows:
         print(f"{name}\t{label}\tadded {created}\tlast used {used}")
-    return 0
 
 
-def cmd_revoke(args: argparse.Namespace) -> int:
+def cmd_revoke(args: argparse.Namespace) -> None:
     db = open_store(args.store)
     if db is None:
         print("No passkeys registered.")
-        return 0
+        return
     where, params = user_filter(args.user)
     with db:
         sessions = db.execute(
@@ -185,14 +181,13 @@ def cmd_revoke(args: argparse.Namespace) -> int:
         ).rowcount
         removed = db.execute("DELETE FROM credential" + where, params).rowcount
     print(f"Removed {removed} passkey(s) and {sessions} session(s) for {args.user}.")
-    return 0
 
 
-def cmd_revoke_sessions(args: argparse.Namespace) -> int:
+def cmd_revoke_sessions(args: argparse.Namespace) -> None:
     db = open_store(args.store)
     if db is None:
         print("No passkey sessions.")
-        return 0
+        return
     if args.user is None:
         where, params = "", ()
     else:
@@ -201,7 +196,6 @@ def cmd_revoke_sessions(args: argparse.Namespace) -> int:
     with db:
         removed = db.execute("DELETE FROM session" + where, params).rowcount
     print(f"Ended {removed} passkey session(s).")
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -230,7 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         "status": cmd_status, "enable": cmd_enable, "disable": cmd_disable, "list": cmd_list,
         "revoke": cmd_revoke, "revoke-sessions": cmd_revoke_sessions,
     }[args.command]
-    return handler(args)
+    handler(args)
+    return 0
 
 
 if __name__ == "__main__":

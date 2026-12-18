@@ -4,14 +4,14 @@
 set -Eeuo pipefail
 umask 077
 
-[ "$#" -eq 0 ] || { echo "Usage: $0  (key path: ASR_RELEASE_SIGNING_KEY)" >&2; exit 2; }
+[[ "$#" -eq 0 ]] || { echo "Usage: $0  (key path: ASR_RELEASE_SIGNING_KEY)" >&2; exit 2; }
 KEY=${ASR_RELEASE_SIGNING_KEY:-$HOME/.config/asr-release-signing/asr-release-ed25519.key}
 command -v openssl >/dev/null 2>&1 || { echo "openssl is required." >&2; exit 1; }
 case "$(openssl version)" in
   "OpenSSL "[3-9].*|"OpenSSL "[1-9][0-9]*) ;;
   *) echo "OpenSSL 3.0 or newer is required for Ed25519 signing." >&2; exit 1 ;;
 esac
-if [ -e "$KEY" ] || [ -L "$KEY" ]; then
+if [[ -e "$KEY" ]] || [[ -L "$KEY" ]]; then
   echo "Refusing to overwrite existing signing key: $KEY" >&2
   exit 1
 fi

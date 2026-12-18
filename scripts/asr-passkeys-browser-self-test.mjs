@@ -14,6 +14,11 @@ const buildVersion = readFileSync('src/lib/allscanLive.ts', 'utf8').match(/ASR_B
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const b64u = (buffer) => Buffer.from(buffer).toString('base64url')
 let passed = 0
+const posted = (state, action) => {
+  const post = state.posts.find((entry) => entry.action === action)
+  if (!post) throw new Error(`no ${action} request was sent`)
+  return post
+}
 const pass = (label) => { passed += 1; console.log('PASS', label) }
 
 const listener = createServer()
@@ -114,8 +119,8 @@ try {
     pass('enabled: one sign-in screen offers password and passkey (password first on a new device)')
     await page.getByRole('button', { name: 'Sign in with passkey' }).click()
     await page.locator('.allscan-header').waitFor({ timeout: 15000 })
-    const login = state.posts.find((post) => post.action === 'passkey-login')
-    assert(login && login.body.id && ['clientDataJSON', 'authenticatorData', 'signature', 'userHandle'].every((key) => /^[A-Za-z0-9_-]+$/.test(login.body.response[key])), 'assertion payload')
+    const login = posted(state, 'passkey-login')
+    assert(login.body.id && ['clientDataJSON', 'authenticatorData', 'signature', 'userHandle'].every((key) => /^[A-Za-z0-9_-]+$/.test(login.body.response[key])), 'assertion payload')
     const clientData = JSON.parse(Buffer.from(login.body.response.clientDataJSON, 'base64url'))
     assert(clientData.type === 'webauthn.get' && clientData.origin === `http://localhost:${port}`, 'client data')
     pass('passkey sign-in sends a real WebAuthn assertion and opens the dashboard')
@@ -181,8 +186,8 @@ try {
     await page.getByLabel('Name for a new passkey').fill('QA laptop')
     await page.getByRole('button', { name: 'Add a passkey on this device' }).click()
     await page.getByText('Passkey added.').waitFor({ timeout: 15000 })
-    const options = state.posts.find((post) => post.action === 'passkey-register-options')
-    const registration = state.posts.find((post) => post.action === 'passkey-register')
+    const options = posted(state, 'passkey-register-options')
+    const registration = posted(state, 'passkey-register')
     assert(options.body.password === 'qa-pass1', 'password sent for fresh verification')
     assert(!('stepUp' in options.body), 'first passkey needs no step-up')
     assert(registration.body.label === 'QA laptop' && /^[A-Za-z0-9_-]+$/.test(registration.body.response.attestationObject), 'attestation payload')

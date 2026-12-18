@@ -33,7 +33,7 @@ fs.writeFileSync(networkPath, JSON.stringify({
 }))
 // Fourteen daily reports ending yesterday, hourly data for the last two days
 // and a live report for today, all in the fixture's time zone.
-execFileSync('python3', ['-c', `
+execFileSync('/usr/bin/python3', ['-c', `
 import sys, datetime, zoneinfo
 sys.path.insert(0, ${JSON.stringify(__dirname)})
 import test_web_reports as t
