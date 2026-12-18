@@ -290,7 +290,7 @@ Open **Menu → Admin → EchoLink Setup**. You can install and enable EchoLink,
 
 You can set the audio level in each direction (EchoLink to AllStar, and AllStar to EchoLink). Saving a level does not drop your links. Reloading the EchoLink driver does drop active EchoLink connections, so the page asks first.
 
-Your internet router must pass EchoLink's traffic to your node. Your administrator can set that up. EchoLink Setup is not available on Docker installs.
+Your internet router must pass EchoLink's traffic to your node. Your administrator can set that up. On Docker installs EchoLink Setup works through the ASR host service.
 
 ## 12. When something looks wrong
 
@@ -349,7 +349,7 @@ If the **Web log storage** check warns, move old web server logs to permanent st
 
 ### Docker installs
 
-Docker installs follow `docs/container-browser-updates.md`. The Docker control socket is never given to the web container. System Health cannot report host health there, and EchoLink Setup is not available.
+Docker installs follow `docs/container-browser-updates.md`. The Docker control socket is never given to the web container. System Health cannot report host health there. EchoLink Setup works through the ASR host service.
 
 ### Other references
 

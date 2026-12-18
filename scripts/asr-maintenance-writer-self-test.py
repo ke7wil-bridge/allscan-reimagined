@@ -171,6 +171,10 @@ class Tests(unittest.TestCase):
             ({"kind": "control", "program": "ysf", "args": ["--connect", "ysf_net", "12345"]}, local),
             ({"kind": "control", "program": "p25", "args": ["status", "p25_net"]}, "read"),
             ({"kind": "control", "program": "nxdn", "args": ["connect", "nxdn_net", "65000"]}, local),
+            ({"kind": "control", "program": "echolink-setup", "args": ["status"]}, "read"),
+            ({"kind": "control", "program": "echolink-setup", "args": ["diagnose"]}, "read"),
+            ({"kind": "control", "program": "echolink-setup", "args": ["apply", "--actor", "admin"]}, "echolink-local"),
+            ({"kind": "control", "program": "echolink-setup", "args": ["rollback", "--actor", "admin"]}, "echolink-local"),
         )
         for req, route in cases:
             self.assertEqual(writer.classify(req), route)

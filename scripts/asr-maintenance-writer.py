@@ -70,6 +70,10 @@ def classify(request):
         return "m17-local"
     if program == "net-mode":
         return "net-mode-local"
+    if program == "echolink-setup":
+        # The fixed EchoLink helper takes its own lock and a backup before
+        # every change and restores it on failure; reads change nothing.
+        return "read" if args[0] in {"status", "diagnose"} else "echolink-local"
     return "unsupported"
 
 
@@ -201,7 +205,7 @@ def run(request, profile, execute, *, coordinator=None):
     route = classify(request)
     if route == "read":
         return execute()
-    if route in {"net-mode-local","setup-local","standard-link-local","digital-bridge-local","m17-local"}:
+    if route in {"net-mode-local","setup-local","standard-link-local","digital-bridge-local","m17-local","echolink-local"}:
         # The fixed root helper owns admission and returns its original result.
         return execute()
     if route == "updater":

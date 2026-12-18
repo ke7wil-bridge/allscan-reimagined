@@ -51,6 +51,7 @@ HOST_FILES = (
     "asr-maintenance-m17-adapter.py",
     "asr-maintenance-m17-proof.py",
     "asr-maintenance-status.py",
+    "asr-echolink-setup.py",
 )
 CONTROL_FILES = (
     "asr-bridge-control.py",

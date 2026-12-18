@@ -1399,9 +1399,16 @@ function asr_echolink_setup_command(string $verb, array $request = []): array {
     global $user;
     $verbs = ['status', 'diagnose', 'apply', 'gain', 'enable', 'disable', 'rollback'];
     if (!in_array($verb, $verbs, true)) asr_error('Invalid EchoLink setup action.');
-    if (is_file('/.dockerenv')) asr_error('EchoLink setup requires a native ASL3 installation.', 503);
+    // Docker installs: Asterisk runs in its own container, so the web tier
+    // relays to the same helper through the narrow ASR host service (the
+    // installed path is its fixed-program client). Never sudo, never the
+    // Docker socket.
+    $container = is_file('/.dockerenv');
+    if ($container && @filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket') {
+        asr_error('EchoLink setup on Docker needs the ASR host service. Run the ASR updater on the Docker host, then try again.', 503);
+    }
     if (!is_executable(ASR_ECHOLINK_SETUP_HELPER)) asr_error('EchoLink setup helper is unavailable. Run the ASR updater to install it.', 503);
-    $argv = ['sudo', '-n', ASR_ECHOLINK_SETUP_HELPER, $verb];
+    $argv = $container ? [ASR_ECHOLINK_SETUP_HELPER, $verb] : ['sudo', '-n', ASR_ECHOLINK_SETUP_HELPER, $verb];
     if (!in_array($verb, ['status', 'diagnose'], true)) {
         $actor = substr(preg_replace('/[^A-Za-z0-9_.@+-]/', '_', (string) ($user->name ?? 'unknown')), 0, 80);
         $argv[] = '--actor';
@@ -1412,10 +1419,18 @@ function asr_echolink_setup_command(string $verb, array $request = []): array {
     fwrite($pipes[0], $request ? json_encode($request) : '');
     fclose($pipes[0]);
     $out = stream_get_contents($pipes[1], 262144); fclose($pipes[1]);
-    stream_get_contents($pipes[2], 16384); fclose($pipes[2]);
+    $err = stream_get_contents($pipes[2], 16384); fclose($pipes[2]);
     $exit = proc_close($process);
     $reply = json_decode((string) $out, true);
-    if (!is_array($reply)) asr_error('EchoLink setup did not return a result.', 502);
+    // The host-service client reports a failed helper on stderr.
+    if (!is_array($reply) && $container) $reply = json_decode((string) $err, true);
+    if (!is_array($reply)) {
+        asr_error($container ? 'EchoLink setup could not reach the ASR host service on this Docker host. Try again in a minute.'
+            : 'EchoLink setup did not return a result.', 502);
+    }
+    if ($container && str_starts_with((string) ($reply['error'] ?? ''), 'host control unavailable')) {
+        asr_error('EchoLink setup could not reach the ASR host service on this Docker host. Try again in a minute.', 502);
+    }
     if ($exit !== 0 || ($reply['ok'] ?? false) !== true) {
         asr_error(substr((string) ($reply['error'] ?? 'EchoLink setup failed.'), 0, 300), 409);
     }

@@ -367,4 +367,254 @@ with tempfile.TemporaryDirectory() as tmp:
     ok(SECRET not in run("status", actor="")[2] and SECRET not in run("backups", actor="")[2], "status/backups clean")
     ok(SECRET not in json.dumps(env.ast()), "password never passed to Asterisk CLI")
 
+
+# ======================================================================
+# Docker installs: the host broker runs this helper with the provisioning
+# profile in its environment. Files live in the bind-mounted Asterisk config
+# folder on the host; Asterisk commands go through `docker exec`.
+
+FAKE_DOCKER = r"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+log = os.environ["FAKE_DOCKER_LOG"]
+with open(log, "a") as fh: fh.write(json.dumps(sys.argv[1:]) + "\n")
+assert sys.argv[1] == "exec", sys.argv
+container, argv = sys.argv[2], sys.argv[3:]
+if container != "allstarlink3":
+    print("Error: No such container: " + container, file=sys.stderr); sys.exit(1)
+if argv[0] == "/usr/sbin/asterisk":
+    sys.exit(subprocess.run([os.environ["FAKE_AST_BIN"], *argv[1:]]).returncode)
+if argv[0] == "ls":   # module presence check: ls -d -- <fixed paths>
+    assert argv[1:3] == ["-d", "--"] and all(a.endswith("/chan_echolink.so") for a in argv[3:]), argv
+    if os.environ.get("FAKE_EL_MODULE") == "1": print(argv[-1])
+    sys.exit(2)   # like ls: other candidates are missing
+if argv[0] == "cat":
+    print("  sl  local_address rem_address   st\n   0: 00000000:144E 00000000:0000 07\n   1: 00000000:144F 00000000:0000 07")
+    sys.exit(0)
+if argv[0] == "tail":
+    print("[2026-12-18] WARNING[9] chan_echolink.c: lost contact with 198.51.100.4"); sys.exit(0)
+sys.exit(2)
+"""
+
+HAND_MADE = """; Set up by hand on this node before ASR
+[el0]
+call = KE7WIL-L
+pwd = HandMadeSecret9
+name = Hand Made
+qth = Somewhere, AZ
+email = owner@example.com
+node = 654321
+astnode = 1999
+maxstns = 5
+server1 = nasouth.echolink.org
+server2 = naeast.echolink.org
+server3 = servers.echolink.org
+context = radio-secure
+remote_custom_key = keep-me      ; hand-made extra
+"""
+LOADED_MODULES = "[modules]\nautoload = yes\nload = chan_echolink.so\n"
+
+
+def load_docker_helper(host_dir: Path):
+    """Copy the helper beside a stand-in provisioning backend, exactly as the
+    host installer places it beside the real one, and load that copy."""
+    (host_dir / "asr-echolink-setup.py").write_bytes(Path(__file__).with_name("asr-echolink-setup.py").read_bytes())
+    (host_dir / "asr-provisioning-backend.py").write_text(
+        "import json\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+        "def load_profile(path):\n"
+        "    data = json.loads(Path(path).read_text())\n"
+        "    return SimpleNamespace(asterisk_container=data['asteriskContainer'], asterisk_config=Path(data['asteriskConfig']))\n")
+    dspec = importlib.util.spec_from_file_location("echolink_setup_docker", host_dir / "asr-echolink-setup.py")
+    dmod = importlib.util.module_from_spec(dspec)
+    sys.modules[dspec.name] = dmod
+    dspec.loader.exec_module(dmod)
+    return dmod
+
+
+def drun(dmod, verb: str, payload: dict | None = None, actor: str = "qa_admin") -> tuple[int, dict, str]:
+    argv = [verb] + (["--actor", actor] if actor else [])
+    out = io.StringIO()
+    old_stdin = sys.stdin
+    sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps(payload or {}).encode()))
+    try:
+        with contextlib.redirect_stdout(out):
+            code = dmod.main(argv)
+    finally:
+        sys.stdin = old_stdin
+    return code, json.loads(out.getvalue()), out.getvalue()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    host_dir = root / "libexec"; host_dir.mkdir()
+    conf = root / "docker-volumes" / "asterisk-config"; (conf / "custom").mkdir(parents=True)
+    (conf / "echolink.conf").write_text(HAND_MADE)
+    os.chmod(conf / "echolink.conf", 0o600)
+    (conf / "modules.conf").write_text(LOADED_MODULES)
+    (conf / "rpt.conf").write_text(STOCK_RPT)
+    profile = root / "container-provisioning.json"
+    profile.write_text(json.dumps({"asteriskContainer": "allstarlink3", "asteriskConfig": str(conf)}))
+    fake_ast = root / "asterisk"; fake_ast.write_text(FAKE_ASTERISK); fake_ast.chmod(0o755)
+    fake_docker = root / "docker"; fake_docker.write_text(FAKE_DOCKER); fake_docker.chmod(0o755)
+    state = root / "ast-state.json"; state.write_text(json.dumps({"loaded": True, "running": True}))
+    docker_log = root / "docker.log"
+    os.environ.update({"FAKE_AST_STATE": str(state), "FAKE_EL_CONF": str(conf / "echolink.conf"),
+                       "FAKE_AST_BIN": str(fake_ast), "FAKE_DOCKER_LOG": str(docker_log), "FAKE_EL_MODULE": "1",
+                       "ASR_CONTAINER_PROVISIONING_PROFILE": str(profile)})
+    dmod = load_docker_helper(host_dir)
+    dmod.DOCKER = str(fake_docker)
+    dmod.BACKUP_ROOT = root / "host-backups"
+    dmod.AUDIT_LOG = root / "host-log" / "echolink-audit.jsonl"
+    dmod.LOCK_PATH = root / "host-lock" / "echolink.lock"
+    dmod.time.sleep = lambda _s: None
+    dmod.tcp_reachable = lambda host, port=5200, timeout=4.0: True
+    dmod.os.geteuid = lambda: 0
+    ast_state = lambda: json.loads(state.read_text())
+    docker_calls = lambda: [json.loads(line) for line in docker_log.read_text().splitlines()] if docker_log.exists() else []
+
+    # --- an existing hand-made setup is detected and shown as configured
+    code, res, text = drun(dmod, "status", actor="")
+    ok(code == 0 and dmod.CONTAINER == "allstarlink3" and dmod.ECHOLINK_CONF == conf / "echolink.conf", "docker: profile selects container config")
+    ok(res["state"] == "running" and res["config"]["configured"] and res["config"].get("origin") == "hand-made", "docker: hand-made setup shown as configured")
+    ok(any("outside ASR" in w for w in res["warnings"]), "docker: hand-made setup warned")
+    ok(res["installed"] and res["loaded"], "docker: driver checks run inside the container")
+    ok("HandMadeSecret9" not in text, "docker: status never returns the password")
+    ok(all(call[:2] == ["exec", "allstarlink3"] for call in docker_calls()), "docker: every Asterisk call is docker exec into the Asterisk container")
+    ok(not any("HandMadeSecret9" in json.dumps(call) for call in docker_calls()), "docker: password never passed to docker")
+
+    # --- it is never overwritten silently
+    code, res, _ = drun(dmod, "apply", {"name": "Changed Name"})
+    ok(code == 1 and "loaded" not in res and "drops active EchoLink" in res["error"], "docker: loaded driver change needs confirm")
+    state.write_text(json.dumps({"loaded": False, "running": True}))
+    code, res, _ = drun(dmod, "apply", {"name": "Changed Name"})
+    ok(code == 1 and "outside ASR" in res["error"], "docker: hand-made change needs explicit confirm even when stopped")
+    ok((conf / "echolink.conf").read_text() == HAND_MADE and not dmod.BACKUP_ROOT.exists(), "docker: refused change wrote nothing")
+
+    # --- restore on failure: the driver will not start with the new settings
+    state.write_text(json.dumps({"loaded": True, "running": True, "fail_load": True}))
+    code, res, _ = drun(dmod, "apply", {"name": "Changed Name", "confirmDisrupt": True})
+    ok(code == 1 and "previous configuration was restored" in res["error"], "docker: failed start reported in plain English")
+    ok((conf / "echolink.conf").read_text() == HAND_MADE, "docker: hand-made echolink.conf restored byte-for-byte")
+    ok((conf / "modules.conf").read_text() == LOADED_MODULES, "docker: modules.conf restored")
+    first = dmod.list_backups()[-1]
+    ok(first["reason"] == "original EchoLink setup (made outside ASR)" and "echolink.conf" in first["files"], "docker: original setup backed up first")
+    saved = dmod.BACKUP_ROOT / first["id"] / "echolink.conf"
+    ok(saved.read_text() == HAND_MADE and stat.S_IMODE(saved.stat().st_mode) == 0o600, "docker: backup is exact and root-only")
+    ok(drun(dmod, "status", actor="")[1]["config"].get("origin") == "hand-made", "docker: rolled-back apply does not count as ASR setup")
+
+    # --- confirmed change: only the edited field changes, hand-made keys kept
+    state.write_text(json.dumps({"loaded": True, "running": True}))
+    code, res, _ = drun(dmod, "apply", {"name": "Changed Name", "confirmDisrupt": True})
+    after = (conf / "echolink.conf").read_text()
+    ok(code == 0 and res["state"] == "running" and res["message"].startswith("EchoLink settings saved"), "docker: confirmed apply works")
+    ok("name = Changed Name" in after and "pwd = HandMadeSecret9" in after and "remote_custom_key = keep-me" in after
+       and "; Set up by hand" in after and "maxstns = 5" in after, "docker: hand-made keys, comments and password kept")
+    ok(stat.S_IMODE((conf / "echolink.conf").stat().st_mode) & 0o007 == 0, "docker: echolink.conf not world-readable")
+    cmds = [c[4] for c in docker_calls() if c[2] == "/usr/sbin/asterisk"]
+    ok("module unload chan_echolink.so" in cmds and "module load chan_echolink.so" in cmds, "docker: chan_echolink reloaded in the container")
+    ok(res["config"].get("origin") is None and not any("outside ASR" in w for w in res["warnings"]), "docker: ASR-saved setup no longer flagged")
+
+    # --- gain: app_rpt reloaded in the container; failed reload restores rpt.conf
+    code, res, _ = drun(dmod, "gain", {"node": "1999", "rx": -1.5, "tx": 2})
+    ok(code == 0 and res["gainApplied"]["live"] and "erxgain = -1.5" in (conf / "rpt.conf").read_text(), "docker: gain applied live")
+    rpt_before = (conf / "rpt.conf").read_text()
+    state.write_text(json.dumps({**ast_state(), "fail_reload": True}))
+    code, res, _ = drun(dmod, "gain", {"node": "1999", "rx": 4, "tx": 4})
+    ok(code == 1 and (conf / "rpt.conf").read_text() == rpt_before, "docker: failed app_rpt reload restores rpt.conf")
+    state.write_text(json.dumps({**ast_state(), "fail_reload": False}))
+
+    # --- rollback to the original hand-made setup
+    code, res, _ = drun(dmod, "rollback", {"backupId": first["id"], "confirmDisrupt": True})
+    ok(code == 0 and (conf / "echolink.conf").read_text() == HAND_MADE, "docker: rollback returns the hand-made setup")
+
+    # --- diagnostics read the container's sockets and log
+    code, diag, text = drun(dmod, "diagnose", actor="")
+    byid = {c["id"]: c for c in diag["checks"]}
+    ok(byid["udp"]["ok"] is True, "docker: UDP 5198/5199 seen in the container")
+    ok(any("lost contact" in line for line in diag["recentErrors"]) and "198.51.100.4" not in text, "docker: container log read, IPs hidden")
+    ok(dmod.udp_ports_from_proc("  sl local\n 0: 0100007F:1F90 00000000:0000 07\n") == {8080}, "docker: /proc/net/udp parsed")
+
+    # --- module missing inside the container
+    os.environ["FAKE_EL_MODULE"] = "0"
+    ok(drun(dmod, "status", actor="")[1]["state"] == "missing", "docker: missing driver detected in the container")
+    os.environ["FAKE_EL_MODULE"] = "1"
+
+    # --- never follow a link out of the shared config folder
+    (conf / "custom" / "echolink.conf").symlink_to("/etc/passwd")
+    code, res, _ = drun(dmod, "status", actor="")
+    ok(code == 1 and "not a plain file" in res["error"], "docker: symlinked config refused")
+    (conf / "custom" / "echolink.conf").unlink()
+
+    # --- a bad profile fails closed with a plain message
+    os.environ["ASR_CONTAINER_PROVISIONING_PROFILE"] = str(root / "missing.json")
+    code, res, _ = drun(dmod, "status", actor="")
+    ok(code == 1 and "Docker setup could not be read" in res["error"], "docker: unreadable profile refused")
+    del os.environ["ASR_CONTAINER_PROVISIONING_PROFILE"]
+
+# ---------------------------------------------------------------- broker and client
+bspec = importlib.util.spec_from_file_location("echolink_broker", Path(__file__).with_name("asr-container-host-broker.py"))
+broker = importlib.util.module_from_spec(bspec); bspec.loader.exec_module(broker)
+import base64
+def breq(obj):
+    return broker.read_request(io.BytesIO(json.dumps(obj).encode()))
+ok(broker.PROGRAMS["echolink-setup"].endswith("/asr-echolink-setup.py"), "broker: fixed EchoLink helper path")
+ok(breq({"schema": 1, "program": "echolink-setup", "args": ["status"]})["kind"] == "control", "broker: status allowed")
+change = breq({"schema": 1, "program": "echolink-setup", "args": ["apply", "--actor", "admin"],
+               "stdinBase64": base64.b64encode(b'{"name":"x"}').decode()})
+ok(change["controlStdin"] == b'{"name":"x"}', "broker: change request forwarded on stdin")
+for bad in ({"schema": 1, "program": "echolink-setup", "args": ["apply"]},
+            {"schema": 1, "program": "echolink-setup", "args": ["backups"]},
+            {"schema": 1, "program": "echolink-setup", "args": ["apply", "--actor", "a b;rm"]},
+            {"schema": 1, "program": "echolink-setup", "args": ["status", "--actor", "admin"]},
+            {"schema": 1, "program": "echolink-setup", "args": ["status"], "stdinBase64": "e30="},
+            {"schema": 1, "program": "echolink-setup", "args": ["apply", "--actor", "admin"],
+             "stdinBase64": base64.b64encode(b"x" * (16 * 1024 + 1)).decode()}):
+    try:
+        breq(bad)
+    except broker.BrokerError:
+        ok(True, "broker: invalid EchoLink request refused")
+    else:
+        raise AssertionError(f"broker accepted {bad}")
+
+cspec = importlib.util.spec_from_file_location("echolink_client", Path(__file__).with_name("asr-container-host-control-client.py"))
+client = importlib.util.module_from_spec(cspec); cspec.loader.exec_module(client)
+ok(client.NAMES["allscan-reimagined-echolink-setup"] == "echolink-setup", "client: installed name maps to EchoLink program")
+
+
+import socket, threading
+with tempfile.TemporaryDirectory() as tmp:
+    sock_path = str(Path(tmp) / "broker.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); server.bind(sock_path); server.listen(1)
+    seen = {}
+    def serve():
+        conn, _ = server.accept()
+        data = b""
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk: break
+            data += chunk
+        seen["request"] = json.loads(data)
+        conn.sendall(json.dumps({"schema": 1, "exitCode": 1, "stdout": '{"ok": false, "error": "Enter your EchoLink password."}', "stderr": ""}).encode())
+        conn.close()
+    thread = threading.Thread(target=serve); thread.start()
+    old = (sys.argv, sys.stdin, os.environ.get("ASR_CONTAINER_HOST_SOCKET"), os.environ.get("ASR_BROKER_TESTING"))
+    os.environ.update({"ASR_CONTAINER_HOST_SOCKET": sock_path, "ASR_BROKER_TESTING": "1"})
+    sys.argv = ["/usr/local/sbin/allscan-reimagined-echolink-setup", "enable", "--actor", "admin"]
+    sys.stdin = io.TextIOWrapper(io.BytesIO(b""))
+    err = io.StringIO()
+    real_geteuid = os.geteuid
+    client.os.geteuid = lambda: 33
+    try:
+        with contextlib.redirect_stderr(err):
+            code = client.main()
+    finally:
+        sys.argv, sys.stdin = old[0], old[1]
+        client.os.geteuid = real_geteuid
+        for key, value in (("ASR_CONTAINER_HOST_SOCKET", old[2]), ("ASR_BROKER_TESTING", old[3])):
+            if value is None: os.environ.pop(key, None)
+            else: os.environ[key] = value
+    thread.join(5); server.close()
+    ok(seen["request"] == {"schema": 1, "program": "echolink-setup", "args": ["enable", "--actor", "admin"], "stdinBase64": "e30="},
+       "client: change sent with stdin (empty becomes {})")
+    ok(code == 1 and json.loads(err.getvalue())["error"] == "Enter your EchoLink password.", "client: helper error relayed as JSON")
+
 print(f"EchoLink setup self-test: PASS ({checks} checks)")

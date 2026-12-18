@@ -11,6 +11,14 @@ Verbs (requests that carry data arrive as JSON on stdin, never in argv):
   rollback --actor NAME   restore a backup set taken before an earlier change
   backups                 list backup sets
 
+Docker installs: the host broker (asr-container-host-broker.py) runs this same
+helper as root on the Docker host with ASR_CONTAINER_PROVISIONING_PROFILE set.
+Files are then edited in the host directory bind-mounted at the Asterisk
+container's /etc/asterisk, and every Asterisk command runs inside that
+container with `docker exec`. Backups, the audit log and the lock stay on the
+host. Native installs never set the variable (sudo resets the environment), so
+their behaviour is unchanged.
+
 The EchoLink password is never printed, logged, audited or returned. Backups
 that contain it are root-only (0700 directory, 0600 files).
 
@@ -51,6 +59,10 @@ AUDIT_LOG = Path("/var/log/allscan-reimagined/echolink-audit.jsonl")
 LOCK_PATH = Path("/run/lock/allscan-reimagined-echolink.lock")
 MESSAGES_LOG = Path("/var/log/asterisk/messages.log")
 ASTERISK = "/usr/sbin/asterisk"
+DOCKER = "docker"
+PROFILE_ENV = "ASR_CONTAINER_PROVISIONING_PROFILE"
+# Docker installs only: name of the Asterisk container (None = native).
+CONTAINER: str | None = None
 MODULE = "chan_echolink.so"
 MAX_STDIN = 16 * 1024
 KEEP_BACKUPS = 12
@@ -361,9 +373,49 @@ def read_text(path: Path) -> str | None:
         return None
 
 
+def in_container(argv: list[str]) -> list[str]:
+    """Run argv inside the Asterisk container on Docker installs, else natively."""
+    return [DOCKER, "exec", CONTAINER, *argv] if CONTAINER else argv
+
+
+def configure_container(profile_path: str) -> None:
+    """Point every path and command at the Docker install described by the
+    root-owned provisioning profile. Refuse anything that is not a plain file."""
+    global CONTAINER, ECHOLINK_CONF, CUSTOM_ECHOLINK_CONF, MODULES_CONF, RPT_CONF, ASTERISK_CONF
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("asr_echolink_backend", Path(__file__).with_name("asr-provisioning-backend.py"))
+    if not spec or not spec.loader:
+        raise SetupError("The ASR host service is incomplete. Run the ASR updater on the Docker host.")
+    backend = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = backend
+    try:
+        spec.loader.exec_module(backend)
+        profile = backend.load_profile(Path(profile_path))
+    except Exception:
+        raise SetupError("The ASR Docker setup could not be read. Run the ASR updater on the Docker host.") from None
+    if profile is None:
+        raise SetupError("The ASR Docker setup could not be read. Run the ASR updater on the Docker host.")
+    root = Path(profile.asterisk_config)
+    CONTAINER = profile.asterisk_container
+    ECHOLINK_CONF = root / "echolink.conf"
+    CUSTOM_ECHOLINK_CONF = root / "custom" / "echolink.conf"
+    MODULES_CONF = root / "modules.conf"
+    RPT_CONF = root / "rpt.conf"
+    ASTERISK_CONF = root / "asterisk.conf"
+    check_container_files()
+
+
+def check_container_files() -> None:
+    # The config directory is shared with the container: never follow a link
+    # out of it, and never back up or edit anything but plain files.
+    for path in (ECHOLINK_CONF, CUSTOM_ECHOLINK_CONF, MODULES_CONF, RPT_CONF, ASTERISK_CONF):
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise SetupError(f"{path.name} in the Asterisk configuration folder is not a plain file, so ASR will not touch it.")
+
+
 def asterisk(command: str, timeout: int = 10) -> tuple[bool, str]:
     try:
-        proc = subprocess.run([ASTERISK, "-rx", command], capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(in_container([ASTERISK, "-rx", command]), capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return False, ""
     return proc.returncode == 0, proc.stdout
@@ -383,6 +435,22 @@ def module_path() -> Path:
 
 
 def module_installed() -> bool:
+    if CONTAINER and MODULE_PATH is None:
+        text = read_text(ASTERISK_CONF) or ""
+        match = re.search(r"(?m)^\s*astmoddir\s*=>?\s*(/[^\s;]+)", text)
+        # asterisk.conf is shared with the container: use its module folder
+        # only when it is a plain absolute path, and check one fixed file name.
+        configured = match.group(1) if match else ""
+        safe = re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", configured) and ".." not in configured.split("/")
+        dirs = ([configured] if safe else []) + list(MODULE_DIR_CANDIDATES)
+        candidates = [f"{directory.rstrip('/')}/{MODULE}" for directory in dirs]
+        try:
+            proc = subprocess.run(in_container(["ls", "-d", "--", *candidates]),
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        # ls exits non-zero when any candidate is missing; one listed is enough.
+        return any(line.endswith("/" + MODULE) for line in proc.stdout.splitlines())
     return module_path().is_file()
 
 
@@ -519,6 +587,34 @@ class Lock:
         os.close(self.fd)
 
 
+def asr_has_applied() -> bool:
+    """True once ASR itself has saved EchoLink settings on this node."""
+    try:
+        with AUDIT_LOG.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("action") == "apply" and row.get("result") == "ok":
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def hand_made(config: dict[str, Any]) -> bool:
+    """Docker installs: a working EchoLink setup that ASR did not write (made
+    by hand). ASR keeps it and asks before changing it."""
+    return bool(CONTAINER) and config.get("configured") is True and not asr_has_applied()
+
+
+HAND_MADE_WARNING = ("EchoLink was already set up on this node outside ASR. ASR keeps that setup as it is; "
+                     "saving changes here backs it up first.")
+HAND_MADE_CONFIRM = ("EchoLink is already set up on this node outside ASR. Confirm to change that setup; "
+                     "ASR backs it up first and only changes the fields you edited.")
+
+
 # ---------------------------------------------------------------- status
 
 def config_view(text: str | None, nodes: list[str]) -> dict[str, Any]:
@@ -578,6 +674,9 @@ def status() -> dict[str, Any]:
     else:
         state, reason = "running", "EchoLink driver is running. Use Diagnose to confirm directory registration."
     warnings = []
+    if hand_made(config):
+        config["origin"] = "hand-made"
+        warnings.append(HAND_MADE_WARNING)
     if custom_keys:
         warnings.append("custom/echolink.conf also sets: " + ", ".join(custom_keys) + ". ASR edits echolink.conf only.")
     if gains:
@@ -590,7 +689,28 @@ def status() -> dict[str, Any]:
             "warnings": warnings, "backups": list_backups()[:KEEP_BACKUPS]}
 
 
+def udp_ports_from_proc(text: str) -> set[int]:
+    """Local UDP ports from /proc/net/udp{,6} text (hex address:port column)."""
+    ports = set()
+    for line in text.splitlines():
+        cols = line.split()
+        if len(cols) > 2 and ":" in cols[1] and cols[0].endswith(":"):
+            try:
+                ports.add(int(cols[1].rsplit(":", 1)[1], 16))
+            except ValueError:
+                continue
+    return ports
+
+
 def port_listening(port: str) -> bool:
+    if CONTAINER:
+        # The container may not ship ss; its own /proc/net shows its sockets.
+        try:
+            proc = subprocess.run(in_container(["cat", "/proc/net/udp", "/proc/net/udp6"]),
+                                  capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return port.isdigit() and int(port) in udp_ports_from_proc(proc.stdout)
     try:
         out = subprocess.run(["ss", "-Hlun"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -611,13 +731,21 @@ def tcp_reachable(host: str, port: int = 5200, timeout: float = 4.0) -> bool:
 
 
 def recent_errors(limit: int = 6) -> list[str]:
-    try:
-        with MESSAGES_LOG.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - 512 * 1024))
-            tail = handle.read().decode("utf-8", "replace").splitlines()
-    except OSError:
-        return []
+    if CONTAINER:
+        try:
+            proc = subprocess.run(in_container(["tail", "-c", str(512 * 1024), str(MESSAGES_LOG)]),
+                                  capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        tail = proc.stdout.decode("utf-8", "replace").splitlines() if proc.returncode == 0 else []
+    else:
+        try:
+            with MESSAGES_LOG.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - 512 * 1024))
+                tail = handle.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
     hits = [line for line in tail if "chan_echolink" in line and re.search(r"\b(ERROR|WARNING)\b", line)]
     clean = []
     for line in hits[-limit:]:
@@ -697,8 +825,11 @@ def do_apply(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise SetupError("The ASL3 EchoLink driver (chan_echolink.so) is not installed. Update the asl3-asterisk package.")
     loaded = module_loaded()
     require_confirm(payload, loaded)
+    original = hand_made(config_view(current_text, nodes))
+    if original and payload.get("confirmDisrupt") is not True:
+        raise SetupError(HAND_MADE_CONFIRM)
     with Lock():
-        backup_id = backup("before EchoLink setup")
+        backup_id = backup("original EchoLink setup (made outside ASR)" if original else "before EchoLink setup")
         try:
             base = current_text if current_text is not None else ""
             if current_text is None or section is None:
@@ -867,6 +998,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     actor = args.actor
     try:
+        profile_path = os.environ.get(PROFILE_ENV, "")
+        if profile_path:
+            configure_container(profile_path)
         if args.verb in ("status", "diagnose", "backups"):
             if args.verb == "status":
                 result = status()

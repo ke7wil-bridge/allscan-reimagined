@@ -119,12 +119,13 @@ if [ "$UPDATE_MODE" = "container" ] || [ -S /run/allscan-reimagined-host/bridge-
     allscan-reimagined-nxdn-bridge-control \
     allscan-reimagined-m17-bridge-control \
     allscan-reimagined-net-bridge-mode-control \
-    allscan-reimagined-fixed-bridge-recovery; do
+    allscan-reimagined-fixed-bridge-recovery \
+    allscan-reimagined-echolink-setup; do
     install -o root -g root -m 755 "$SOURCE_DIR/scripts/asr-container-host-control-client.py" \
       "/usr/local/sbin/$control_helper"
   done
 else
-  rm -f /usr/local/sbin/allscan-reimagined-fixed-bridge-recovery
+  rm -f /usr/local/sbin/allscan-reimagined-fixed-bridge-recovery /usr/local/sbin/allscan-reimagined-echolink-setup
   rm -f /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py \
     /usr/local/libexec/allscan-reimagined/asr-provisioning-detect.py \
     /usr/local/libexec/allscan-reimagined/asr-container-host-control-client.py
