@@ -2,6 +2,10 @@
 <?php
 const ASR_CONFIG_FILE = '/etc/allscan-reimagined/config.json';
 const ASR_LOCAL_DB_FILE = '/etc/allscan/asdb.txt';
+// Names this helper wrote last time.  A removed bridge's line is deleted only
+// while it is still byte-for-byte the line ASR wrote (#612); anything else in
+// the node databases is never touched.
+const ASR_FRIENDLY_NAME_STATE = '/var/lib/allscan-reimagined/friendly-names-owned.json';
 const ASR_FRIENDLY_NAME_FILES = [
     ASR_LOCAL_DB_FILE,
     '/var/www/html/asr/astdb.txt',
@@ -89,6 +93,42 @@ if (($argv[1] ?? '') === '--self-test') {
         foreach (array_merge(glob($fixture . '/*') ?: [], glob($fixture . '/.[!.]*') ?: []) as $path) unlink($path);
         rmdir($fixture);
     }
+    // #612: a removed bridge's name leaves only while it is still ASR's exact line.
+    $retiredSample = ['100|Existing||', '1001|DMR Node/Bridge||', '1002|Operator renamed||', '1003|Zello||', '1003|Zello||'];
+    $retiredExpected = ['100|Existing||', '1002|Operator renamed||', '1004|Kept bridge||'];
+    $retired = asrMergeFriendlyNameLines($retiredSample, ['1004' => 'Kept bridge'], [
+        '1001' => 'DMR Node/Bridge', '1002' => 'Old bridge', '1003' => 'Zello',
+    ]);
+    if ($retired !== $retiredExpected
+        || asrMergeFriendlyNameLines($retired, ['1004' => 'Kept bridge'], ['1001' => 'DMR Node/Bridge']) !== $retiredExpected) {
+        throw new RuntimeException('Removed bridge names were not retired exactly.');
+    }
+    if (asrRetiredFriendlyNames(['1001' => 'A', '1002' => 'B'], ['1002' => 'B2']) !== ['1001' => 'A']
+        || asrRetiredFriendlyNames(null, ['1002' => 'B']) !== []) {
+        throw new RuntimeException('Friendly-name ownership did not select only removed bridges.');
+    }
+    $stateFixture = sys_get_temp_dir() . '/asr-friendly-state-' . bin2hex(random_bytes(8));
+    mkdir($stateFixture);
+    try {
+        $statePath = $stateFixture . '/owned.json';
+        if (asrReadOwnedFriendlyNames($statePath) !== null) throw new RuntimeException('Missing ownership record was not treated as unknown.');
+        if (!asrWriteOwnedFriendlyNames($statePath, ['1001' => 'DMR Node/Bridge'])
+            || asrReadOwnedFriendlyNames($statePath) !== ['1001' => 'DMR Node/Bridge']
+            || !asrWriteOwnedFriendlyNames($statePath, [])
+            || asrReadOwnedFriendlyNames($statePath) !== []) {
+            throw new RuntimeException('Friendly-name ownership record did not round-trip.');
+        }
+        file_put_contents($stateFixture . '/forged.json', '{"1001":"x"}');
+        symlink($stateFixture . '/forged.json', $stateFixture . '/linked.json');
+        file_put_contents($stateFixture . '/bad.json', '{"../1001":"x"}');
+        if (asrReadOwnedFriendlyNames($stateFixture . '/linked.json') !== null
+            || asrReadOwnedFriendlyNames($stateFixture . '/bad.json') !== null) {
+            throw new RuntimeException('Unsafe friendly-name ownership record was trusted.');
+        }
+    } finally {
+        foreach (glob($stateFixture . '/*') ?: [] as $path) unlink($path);
+        rmdir($stateFixture);
+    }
     echo "friendly-name stock-isolation self-test: ok" . PHP_EOL;
     exit(0);
 }
@@ -121,7 +161,12 @@ foreach ((array) ($config['bridges'] ?? []) as $bridge) {
     $bridges[$node] = $title;
 }
 
-if (!$bridges) {
+// Without an ownership record (first run after upgrade) nothing is retired;
+// the current bridge names become the record for later removals.
+$owned = asrReadOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE);
+$retired = asrRetiredFriendlyNames($owned, $bridges);
+if (!$bridges && !$retired) {
+    if ($owned === null) asrWriteOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE, []);
     exit(0);
 }
 
@@ -130,13 +175,60 @@ foreach (ASR_FRIENDLY_NAME_FILES as $file) {
     // Bridge names already live in the local override; replacing a symlink
     // with a merged copy freezes the public directory (especially in Docker).
     if (asrPreservePublicDbLink($file)) continue;
-    asrUpdateFriendlyNameFile($file, $bridges, $file === ASR_LOCAL_DB_FILE);
+    asrUpdateFriendlyNameFile($file, $bridges, $file === ASR_LOCAL_DB_FILE, $retired);
+}
+asrWriteOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE, $bridges);
+
+/** Bridges whose name ASR wrote before but which are no longer configured. */
+function asrRetiredFriendlyNames(?array $owned, array $bridges): array
+{
+    $retired = [];
+    foreach ((array) $owned as $node => $title) {
+        $node = (string) $node;
+        if (!isset($bridges[$node])) $retired[$node] = $title;
+    }
+    return $retired;
+}
+
+function asrReadOwnedFriendlyNames(string $path): ?array
+{
+    $before = @lstat($path);
+    if ($before === false || ($before['mode'] & 0170000) !== 0100000 || $before['size'] > 65536) return null;
+    $data = json_decode((string) @file_get_contents($path), true);
+    if (!is_array($data)) return null;
+    $owned = [];
+    foreach ($data as $node => $title) {
+        if (!preg_match('/^[0-9]{3,10}$/D', (string) $node) || !is_string($title)
+            || $title === '' || preg_match('/[\x00-\x1F\x7F|]/', $title)) return null;
+        $owned[(string) $node] = $title;
+    }
+    return $owned;
+}
+
+function asrWriteOwnedFriendlyNames(string $path, array $bridges): bool
+{
+    $dir = dirname($path);
+    if (is_link($path) || (!is_dir($dir) && !@mkdir($dir, 0755, true))) return false;
+    $data = json_encode((object) array_map('strval', $bridges), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    if (!is_string($data)) return false;
+    $tmp = $path . '.asr-tmp.' . bin2hex(random_bytes(8));
+    $mask = umask(0022);
+    $handle = @fopen($tmp, 'xb');
+    umask($mask);
+    if ($handle === false) return false;
+    $written = fwrite($handle, $data . "\n") === strlen($data) + 1 && fflush($handle);
+    fclose($handle);
+    if (!$written || !@rename($tmp, $path)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
 }
 
 // The local override lives in a web-group writable directory. Never read or
 // write through a link there, read only the regular file that was checked,
 // and stage the replacement exclusively with its final metadata before rename.
-function asrUpdateFriendlyNameFile(string $file, array $bridges, bool $local): bool
+function asrUpdateFriendlyNameFile(string $file, array $bridges, bool $local, array $retired = []): bool
 {
     if (is_link($file)) return false;
     $mode = 0664;
@@ -151,7 +243,7 @@ function asrUpdateFriendlyNameFile(string $file, array $bridges, bool $local): b
         if ($local) $mode = 0664;
     }
 
-    $lines = asrMergeFriendlyNameLines($raw, $bridges);
+    $lines = asrMergeFriendlyNameLines($raw, $bridges, $retired);
     $data = implode(PHP_EOL, $lines) . PHP_EOL;
     $existing = $raw ? implode(PHP_EOL, $raw) . PHP_EOL : '';
     if ($data === $existing) return false;
@@ -202,12 +294,14 @@ function asrPreservePublicDbLink(string $file): bool
     return $file !== ASR_LOCAL_DB_FILE && is_link($file);
 }
 
-function asrMergeFriendlyNameLines(array $raw, array $bridges): array
+function asrMergeFriendlyNameLines(array $raw, array $bridges, array $retired = []): array
 {
     $lines = [];
     $seen = [];
     foreach ($raw as $line) {
         $node = strtok($line, '|');
+        if ($node !== false && !isset($bridges[$node]) && isset($retired[$node])
+            && $line === "{$node}|{$retired[$node]}||") continue;
         if ($node === false || !isset($bridges[$node])) {
             $lines[] = $line;
             continue;

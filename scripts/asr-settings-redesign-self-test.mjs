@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const check = (condition, message) => { if (!condition) throw new Error(message) }
@@ -140,5 +140,14 @@ handlers.submit({defaultPrevented:true});check(warns(),'Blocked submit incorrect
 handlers.submit({defaultPrevented:false});check(!warns(),'Successful submit did not clear navigation warning.')
 title.value='New';handlers['asr:settings-discard-confirmed']();check(!warns(),'Explicit confirmed discard did not clear warning.')
 title.value='Another change';check(warns(),'Edits after confirmed discard are not protected.')
+
+// #612: a refused bridge removal says plainly that nothing was removed, in every AllScan version copy.
+const compatVersions = readdirSync(new URL('../compat/', import.meta.url)).filter((name) => /^allscan-v\d/.test(name))
+check(compatVersions.length >= 10, 'AllScan compatibility copies were not found.')
+for (const version of compatVersions) {
+  const controller = read(`compat/${version}/asr-settings/settings-controller.php`)
+  check(controller.includes("$error = 'The bridge was not removed, and nothing was changed.';") && !controller.includes('exact bridge deletion intent'),
+    `${version} Settings shows a technical bridge removal refusal.`)
+}
 
 console.log('ASR Settings redesign self-test passed')

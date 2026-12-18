@@ -940,6 +940,21 @@ def official_remove(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     return {"ok":True,"message":"Beacon removed and AllStar transport verified."}
 
 
+def plain_beacon_plan_error(exc: Exception) -> str:
+    """Settings shows this text: name what is wrong without file paths (#612)."""
+    labels = {STATE: "Beacon ownership record", planner.CONFIG: "ASR bridge settings",
+              planner.RPT: "AllStar node settings", planner.IAX: "AllStar network settings",
+              planner.MODULES: "AllStar module settings", planner.RUNTIME: "Beacon program",
+              planner.VENDOR_CONFIG: "Beacon connection settings", planner.UNIT: "Beacon startup settings"}
+    text = str(exc).strip()
+    for prefix in ("missing or unsafe file: ", "unsafe symbolic link: "):
+        if text.startswith(prefix):
+            label = labels.get(text[len(prefix):], "a required Beacon setup file")
+            return (f"ASR cannot manage Beacon because the {label} is missing or was changed outside ASR. "
+                    "Nothing was changed; Beacon was not updated or removed. Ask an administrator to review the installation.")
+    return f"Beacon was not updated or removed, and nothing was changed: {text.rstrip('.')}."
+
+
 def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = False,
               runtime_source: Callable[[], bytes] = fetch_runtime,
               fail_after: int | None = None) -> dict[str, Any]:
@@ -948,7 +963,10 @@ def lifecycle(root: Path, request: dict[str, Any], *, manage_services: bool = Fa
     if (root == Path("/")) != manage_services or (manage_services and os.geteuid() != 0):
         raise InstallError("Live lifecycle requires the native root helper.")
     operation = request.get("operation")
-    plan = lifecycle_plan(root)
+    try:
+        plan = lifecycle_plan(root)
+    except planner.PlanError as exc:
+        raise InstallError(plain_beacon_plan_error(exc)) from exc
     if operation != "update" and "linkKey" in request:
         raise InstallError("Beacon link key is accepted only for update.")
     if operation == "preview":

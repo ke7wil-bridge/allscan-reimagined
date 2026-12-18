@@ -3,6 +3,7 @@ import App from './App.tsx'
 import { BrowserUpdateJobProvider, readJobId, useBrowserUpdateJobState } from './lib/browserUpdateJob'
 import {
   ASR_BUILD_VERSION_LABEL,
+  bridgeConfigSignature,
   defaultRuntimeConfig,
   fetchRuntimeConfig,
   type RuntimeConfig,
@@ -29,6 +30,10 @@ export default function RuntimeBootstrap() {
       if (!verified) {
         setConfig(next)
         setVerified(true)
+      } else {
+        // A bridge removed or edited in Settings must not linger as a card,
+        // connection label or diagnostics row in a dashboard tab left open.
+        setConfig((current) => bridgeConfigSignature(current) === bridgeConfigSignature(next) ? current : next)
       }
     } catch {
       // Keep recovery/setup usable and retry when the tab becomes active.
@@ -55,6 +60,7 @@ export default function RuntimeBootstrap() {
     }
   }, [checkRuntime, verified, checkedRevision, updateJob.running, updateJob.terminalRevision])
 
+  const bridgeSignature = useMemo(() => bridgeConfigSignature(config), [config])
   const displayConfig = useMemo(() => ({
     ...config,
     versionLabel: verified ? ASR_BUILD_VERSION_LABEL : defaultRuntimeConfig.versionLabel,
@@ -73,6 +79,6 @@ export default function RuntimeBootstrap() {
       <span>This tab is running {ASR_BUILD_VERSION_LABEL}; the node has {installedVersion}.</span>
       <button type="button" onClick={refreshPage}>Refresh now</button>
     </div> : null}
-    {attempted ? <App key={`${displayConfig.node}:${displayConfig.versionLabel}`} config={displayConfig} /> : null}
+    {attempted ? <App key={`${displayConfig.node}:${displayConfig.versionLabel}:${bridgeSignature}`} config={displayConfig} /> : null}
   </BrowserUpdateJobProvider>
 }

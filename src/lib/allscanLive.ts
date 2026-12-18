@@ -705,6 +705,20 @@ export function bridgeActivityScope(config: RuntimeConfig): string {
     JSON.stringify([bridge.id, bridge.node, bridge.mode, bridge.cardType])).sort()])
 }
 
+/**
+ * Identity of the configured bridge set as the dashboard presents it. Status
+ * fields that change on their own (capabilities, readiness) and the server's
+ * Net Bridge mode ordering are excluded so a routine focus check never
+ * rebuilds the dashboard; adding, removing, renaming or renumbering a bridge
+ * does (#612).
+ */
+export function bridgeConfigSignature(config: Pick<RuntimeConfig, 'node' | 'bridges'>): string {
+  return JSON.stringify([config.node, config.bridges.map((bridge) => JSON.stringify([
+    bridge.id, bridge.node, bridge.mode, bridge.cardType || 'standard',
+    bridge.linkAlias || '', bridge.title, bridge.friendlyName || '',
+  ])).sort()])
+}
+
 export function retainBridgeActivity(previous: BridgeCardsSnapshot, next: BridgeCardsSnapshot): BridgeCardsSnapshot {
   // Scope to the current dashboard configuration; never carry a timestamp
   // across node/bridge changes. Missing history on a fresh page stays empty.

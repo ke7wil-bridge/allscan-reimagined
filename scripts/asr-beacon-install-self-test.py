@@ -161,6 +161,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "ownership record is missing" in str(exc)
     else:
         raise AssertionError("missing ownership accepted")
+# #612: an unsafe ownership record is reported in plain language, never as a file path.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    init(root)
+    m.install(root,request(root),runtime_source=fake)
+    record=root/m.STATE.lstrip("/")
+    os.link(record, record.with_name("beacon-copy.json"))
+    for operation in ("preview", "uninstall"):
+        try:
+            m.lifecycle(root, {"operation":operation,"planDigest":"0"*64,"allowRestart":True})
+        except m.InstallError as exc:
+            message=str(exc)
+            assert "Beacon ownership record" in message and "not updated or removed" in message, message
+            assert "beacon.json" not in message and "/var/lib" not in message and "unsafe file" not in message, message
+        else:
+            raise AssertionError("unsafe Beacon ownership record accepted")
+    assert record.exists() and (root/p.RUNTIME.lstrip("/")).exists()
+    assert m.plain_beacon_plan_error(p.PlanError("missing or unsafe file: /etc/asterisk/rpt.conf")).startswith("ASR cannot manage Beacon because the AllStar node settings")
 print("Beacon lifecycle: update, stale preview, six uninstall rollback points, explicit restart, external detach, stale removal and missing ownership PASS")
 
 # Native adoption fixture: no vendor files or radio configuration are managed.

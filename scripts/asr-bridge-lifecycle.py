@@ -1067,6 +1067,27 @@ def queue_deletion(
     }
 
 
+# Settings shows these to operators: say what blocked the removal in plain
+# language, without service, file or port names (#612).
+PLAIN_DMR_RETIREMENT_ERRORS = {
+    "managed DMR runtime is not ready":
+        "Its DMR connection software is not running, so ASR cannot confirm TGIF is disconnected. "
+        "Repair or restart the bridge, then remove it again.",
+    "DMR is not the selected Unified Net Bridge owner":
+        "DMR is not the active Net Bridge mode. Switch the Net Bridge to DMR, then remove it again.",
+    "Asterisk node 1999 does not own the unified DMR USRP endpoint":
+        "The Net Bridge audio link is not set up for DMR. Switch the Net Bridge to DMR, then remove it again.",
+    "Disconnect Net DMR before removing its managed resources":
+        "It is still connected. Disconnect the DMR Net Bridge, then remove it again.",
+    "TGIF still has static memberships; clear the device membership before retirement":
+        "TGIF still lists talkgroups for this bridge. Clear them in your TGIF account, then remove it again.",
+}
+
+
+def plain_dmr_retirement_error(message: str) -> str:
+    return PLAIN_DMR_RETIREMENT_ERRORS.get(message.strip(), message)
+
+
 def queue_live_deletion(request: dict[str, Any]) -> dict[str, Any]:
     """Validate the live DMR retirement before publishing its exact intent."""
     identity = require_bridge_id(request.get("bridgeId", ""))
@@ -1097,11 +1118,11 @@ def queue_live_deletion(request: dict[str, Any]) -> dict[str, Any]:
                    and (str(row.get("node")) == "1999" or row.get("cardType") in
                         {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})]
             if net != [bridge]:
-                raise LifecycleError("Select a qualified retirement path for the shared Net modes.")
+                raise LifecycleError("Other Net Bridge modes share this bridge, so ASR cannot remove DMR on its own.")
             verify_created_resources(manifest)
             control.verify_retirement_ready(config, bridge, control.target_path(bridge))
         except control.ControlError as exc:
-            raise LifecycleError(str(exc)) from exc
+            raise LifecycleError(plain_dmr_retirement_error(str(exc))) from exc
         return queue_deletion(request)
 
 
@@ -1505,6 +1526,12 @@ def register_created_manifest(
 
 
 def self_test() -> None:
+    # #612: every retirement refusal shown in Settings is plain language and
+    # short enough to survive the Settings message limit; unknown text passes through.
+    for raw, plain in PLAIN_DMR_RETIREMENT_ERRORS.items():
+        assert plain_dmr_retirement_error(raw) == plain and len(plain) <= 180, raw
+        assert not re.search(r"(?i)runtime|asterisk|usrp|1999|\.json|\bunit\b|daemon|port", plain), plain
+    assert plain_dmr_retirement_error("DMR control is busy; retry removal.") == "DMR control is busy; retry removal."
     with tempfile.TemporaryDirectory(prefix="asr-reserved-dmr-") as temporary:
         root = Path(temporary)
         identity = "dmr_tgif_net"
