@@ -9,7 +9,9 @@ export function unverified(check: Check) {
     'remote-ingest-unverified', 'remote-registration-unavailable', 'remote-status-stale',
     'remote-status-unavailable', 'link-state-unavailable', 'settings-save-in-progress'].includes(check.state || '')
 }
+export const NOT_APPLICABLE_DOCKER = 'Not applicable on Docker'
 export function reportStatus(report: Report | null): string {
+  if (report && !report.available && report.containerReportUnavailable === true) return NOT_APPLICABLE_DOCKER
   if (!report?.available) return 'Unavailable'
   if (report.stale !== false) return 'Stale'
   if (report.checks.some(c => c.ok !== true && !unverified(c))) return 'Needs attention'
@@ -21,7 +23,7 @@ export function reportStatus(report: Report | null): string {
 export function healthAttention(reports: (Report | null)[], loading: boolean): 'red' | 'yellow' | null {
   if (loading) return null
   const statuses = reports.map(reportStatus)
-  return statuses.includes('Needs attention') ? 'red' : statuses.some(s => s !== 'Healthy') ? 'yellow' : null
+  return statuses.includes('Needs attention') ? 'red' : statuses.some(s => s !== 'Healthy' && s !== NOT_APPLICABLE_DOCKER) ? 'yellow' : null
 }
 export function useSystemHealth(admin: boolean, username: string) {
   const identity = admin ? username : null

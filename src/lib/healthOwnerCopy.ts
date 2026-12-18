@@ -28,6 +28,7 @@ export function ownerTitle(c: Check): string {
 }
 export function operatingSummary(report: Report | null, loading: boolean): string {
   if (loading) return 'Checking whether the node is responding…'
+  if (report && !report.available && report.containerReportUnavailable === true) return 'Docker installations do not provide host health reports. Use your host monitoring tools; this does not mean the node is offline.'
   if (!report?.available || report.stale !== false) return 'Current node operation could not be verified. This does not mean the node is offline.'
   const checks = report.checks.filter(c => core.has(key(c)) || core.has(c.kind || ''))
   if (checks.some(c => c.ok !== true)) return 'A core node service is not responding. Radio or dashboard functions may be unavailable.'
