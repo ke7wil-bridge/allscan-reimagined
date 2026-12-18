@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for multiple DMR networks with independent bridges (#123).
 
-Covers provider profiles, side-by-side TGIF + FreeDMR + BrandMeister
+Covers provider profiles, side-by-side TGIF + FreeDMR + System X, BrandMeister refusal
 bridges (separate nodes, ports, services, credentials and policy files),
 identity collision refusal, unchanged TGIF rendering, the config migration
 for pre-#123 installs, and the network gates in status, Kick and the API.
@@ -73,12 +73,22 @@ except PlanError:
     pass
 assert planner.default_password("freedmr") == "passw0rd"
 assert planner.default_password("dmrplus") == "PASSWORD"
-assert planner.default_password("brandmeister") == "" and planner.default_password("tgif") == ""
+assert planner.default_password("systemx") == "" and planner.default_password("tgif") == ""
+assert "brandmeister" not in planner.NETWORKS
+try:
+    planner.network_profile("brandmeister")
+    raise AssertionError("BrandMeister profile accepted")
+except PlanError as error:
+    assert "does not allow bridging" in str(error)
+for bm_host in ("3103.master.brandmeister.network", "BrandMeister.Network", "x.brandmeister.network."):
+    assert planner.is_brandmeister_host(bm_host), bm_host
+for other in ("brandmeister.network.example.com", "notbrandmeister.network", "usa.freestar.network"):
+    assert not planner.is_brandmeister_host(other), other
 # ESSID: TGIF keeps its historic default 01; other networks use the bare ID.
 assert planner.network_id(3135475, None) == 313547501
 assert planner.network_id(3135475, None, "tgif") == 313547501
 assert planner.network_id(3135475, None, "freedmr") == 3135475
-assert planner.network_id(3135475, 7, "brandmeister") == 313547507
+assert planner.network_id(3135475, 7, "systemx") == 313547507
 assert planner.network_id(311000, None, "freedmr") == 311000
 
 with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
@@ -96,8 +106,12 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     # --- Validation ----------------------------------------------------------
     refused(settings("dmr_x", "urf", master_host="m.example.net"), root, "unsupported DMR network")
     refused(settings("dmr_free", "freedmr"), root, "FreeDMR master hostname")
-    refused(settings("dmr_bm", "brandmeister", master_host="bm.example.net", options="TS2=91"),
-            root, "does not accept MMDVM options")
+    refused(settings("dmr_bm", "brandmeister", master_host="bm.example.net"),
+            root, "does not allow bridging")
+    for network in ("custom", "freedmr", "systemx"):
+        refused(settings("dmr_bm", network, master_host="3103.master.brandmeister.network"),
+                root, "does not allow bridging")
+    refused(settings("dmr_tgif", "tgif", options="TS2=91"), root, "does not accept MMDVM options")
     refused(settings("dmr_free", "freedmr", master_host="free.example.net", options="TS2=91\nX=1"),
             root, "KEY=VALUE")
     refused(settings("dmr_free", "freedmr", master_host="free.example.net", options="Password=a b"),
@@ -109,18 +123,18 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     tgif = settings("dmr_tgif", "tgif", talkgroup=67498, bridge_node=1001)
     free = settings("dmr_freedmr", "freedmr", master_host="free.example.net", talkgroup=2350,
                     bridge_node=1011, options="TS2=2350;DIAL=0")
-    bm = settings("dmr_bm", "brandmeister", master_host="bm.example.net", talkgroup=3100,
+    sx = settings("dmr_sx", "systemx", master_host="sx.example.net", talkgroup=3100,
                   bridge_node=1012, tgif_essid=9)
     results = {}
     for value, password in ((tgif, "tgif-hotspot-key"), (free, planner.default_password("freedmr")),
-                            (bm, "bm-hotspot-password")):
+                            (sx, "sx-hotspot-password")):
         plan = planner.plan(root, value)
         assert plan["network"]["key"] == value.network
         results[value.bridge_id] = (plan, install.install(root, value, stage, password,
                                                          expected_digest=plan["digest"]))
     config = json.loads((root / planner.CONFIG.lstrip("/")).read_text())
     entries = {item["id"]: item for item in config["bridges"]}
-    assert set(entries) == {"dmr_tgif", "dmr_freedmr", "dmr_bm"}
+    assert set(entries) == {"dmr_tgif", "dmr_freedmr", "dmr_sx"}
     plans = {key: value[0] for key, value in results.items()}
     nodes = {plan["bridgeNode"] for plan in plans.values()}
     assert nodes == {1001, 1011, 1012}, nodes
@@ -136,12 +150,12 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     assert entries["dmr_tgif"]["dmrNetwork"] == "tgif" and entries["dmr_tgif"]["dmrNetworkLabel"] == "TGIF"
     assert entries["dmr_freedmr"]["dmrOptions"] == "TS2=2350;DIAL=0"
     assert entries["dmr_freedmr"]["dmrCapabilities"]["kick"] == "local"
-    assert "dmrOptions" not in entries["dmr_tgif"] and "dmrOptions" not in entries["dmr_bm"]
-    assert entries["dmr_bm"]["dmrNetworkId"] == "313547509"
+    assert "dmrOptions" not in entries["dmr_tgif"] and "dmrOptions" not in entries["dmr_sx"]
+    assert entries["dmr_sx"]["dmrNetworkId"] == "313547509"
     assert entries["dmr_freedmr"]["dmrNetworkId"] == "3135475"
     secrets = json.loads((root / install.SECRETS.lstrip("/")).read_text())["bridges"]
     assert secrets["dmr_freedmr"]["dmrMasterPassword"] == "passw0rd"
-    assert secrets["dmr_bm"]["dmrMasterPassword"] == "bm-hotspot-password"
+    assert secrets["dmr_sx"]["dmrMasterPassword"] == "sx-hotspot-password"
     rpt = (root / planner.RPT.lstrip("/")).read_text()
     for node in (1001, 1011, 1012):
         assert f"[{node}]" in rpt, node

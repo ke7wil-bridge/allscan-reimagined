@@ -57,7 +57,8 @@ class DmrSettings:
 NET_NODE = 1999
 NETWORK_SCHEMA = 1
 
-# Provider profiles (#123). Every listed network speaks the MMDVM
+# Provider profiles (#123). BrandMeister is intentionally absent: see
+# BRANDMEISTER_REFUSED.  Every listed network speaks the MMDVM
 # Homebrew protocol (RPTL/RPTK/RPTC, optional RPTO options), which
 # MMDVM_Bridge and the transparent ASR proxy already implement.  Profiles
 # differ in defaults, ESSID handling, options support and in which client
@@ -72,9 +73,6 @@ NETWORKS: dict[str, dict[str, Any]] = {
              "roles": ("standard", "net"),
              "capabilities": {"kick": "native", "ban": "native", "roster": "native",
                               "staticTalkgroups": "native", "netBridge": "supported"}},
-    "brandmeister": {"label": "BrandMeister", "host": None, "port": 62031,
-                     "defaultPassword": None, "options": False, "defaultEssid": None,
-                     "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "freedmr": {"label": "FreeDMR", "host": None, "port": 62031,
                 "defaultPassword": "passw0rd", "options": True, "defaultEssid": None,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
@@ -98,9 +96,26 @@ OPTIONS_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}"
                         r"(?:;[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}){0,15};?")
 
 
+# BrandMeister forbids bridging its talkgroups to AllStar or to any other
+# network or mode, and blocks the DMR IDs that do it.  Every ASR DMR bridge
+# is such a bridge, so ASR does not offer BrandMeister at all, including as
+# a Custom DMR Network master.
+BRANDMEISTER_REFUSED = (
+    "BrandMeister does not allow bridging to AllStar or to any other network, "
+    "and it can ban the DMR ID and callsign of anyone who does. ASR does not "
+    "support BrandMeister. Choose another DMR network.")
+
+
+def is_brandmeister_host(host: str) -> bool:
+    host = str(host or "").strip().lower().rstrip(".")
+    return host == "brandmeister.network" or host.endswith(".brandmeister.network")
+
+
 def network_profile(network: str) -> dict[str, Any]:
     """Return the profile for a DMR network key; legacy blank means TGIF."""
     key = str(network or "tgif").strip().lower()
+    if key == "brandmeister":
+        raise PlanError(BRANDMEISTER_REFUSED)
     if key not in NETWORKS:
         raise PlanError(f"unsupported DMR network: {key[:24]}")
     return {"key": key, **NETWORKS[key]}
@@ -190,6 +205,8 @@ def validate(value: DmrSettings) -> DmrSettings:
     network_id(value.dmr_id, value.tgif_essid, network)
     if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", host):
         raise PlanError("invalid DMR master hostname")
+    if is_brandmeister_host(host):
+        raise PlanError(BRANDMEISTER_REFUSED)
     if profile["key"] != "tgif" and host.endswith("tgif.network"):
         raise PlanError(f"enter the {profile['label']} master hostname; tgif.network is the TGIF master")
     if not isinstance(value.master_port, int) or not 1 <= value.master_port <= 65535:
