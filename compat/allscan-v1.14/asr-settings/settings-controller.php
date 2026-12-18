@@ -3283,7 +3283,7 @@ if($modernSettings && $modernSettingsSection === 'scheduling') {
                 if($asrOperation === 'add' && count($asrEntries) >= SCHED_MAX_ENTRIES) $asrScheduleError = 'Maximum schedules reached.';
                 else {
                     $asrInput = [];
-                    foreach(['action', 'node', 'time', 'days', 'perm', 'autodisc', 'duration'] as $field)
+                    foreach(['action', 'node', 'time', 'days', 'perm', 'autodisc', 'duration', 'clearblock'] as $field)
                         $asrInput[$field] = is_string($_POST[$field] ?? null) ? trim($_POST[$field]) : '';
                     // Retain scalar days for older clients; reject an empty or malformed weekday selection.
                     if(isset($_POST['scheduleDaysPresent'])) {
@@ -3974,9 +3974,11 @@ $asrScheduleFavorites = asrSettingsScheduleFavorites();
 <fieldset class="asr-schedule-days"><legend>Repeat on (select all for daily)</legend><input type="hidden" name="scheduleDaysPresent" value="1"><div class="asr-schedule-day-options"><?php foreach(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] as $dayIndex => $dayName): ?><label><input type="checkbox" name="scheduleDays[]" value="<?php echo $dayIndex; ?>" checked><?php echo $dayName; ?></label><?php endforeach; ?></div></fieldset>
 <label>Automatic disconnect after minutes <input name="duration" type="number" min="1" max="1440" placeholder="Optional"></label>
 <label><input type="checkbox" name="perm" value="true"> Permanent link</label>
+<label><input type="checkbox" name="clearblock" value="true"> Disconnect a blocking link first</label>
 <button class="asr-primary-action" type="submit">Add Schedule</button>
 </form></details>
 <p>Disconnect-all and disconnect-first are intentionally unavailable. If schedules for one node collide in the same minute, Disconnect wins; otherwise the lowest stable schedule ID wins and the skipped entry is recorded.</p>
+<p>Before a connect runs, ASR checks whether the node is already reachable through another link, which makes AllStar refuse the connection. The history then names the blocking link. With “Disconnect a blocking link first”, ASR disconnects only that link, and only when the AllStarLink stats service identifies it.</p>
 <div class="asr-settings-table-scroll" role="region" aria-label="Scheduled connections" tabindex="0"><table><thead><tr><th>Action</th><th>Node</th><th>Time</th><th>Days</th><th>Duration</th><th>Enabled</th><th>Manage</th></tr></thead><tbody>
 <?php if(!$asrScheduleRows): ?><tr><td colspan="7" class="asr-schedule-empty">No scheduled connections. Use Add a scheduled connection to create one.</td></tr><?php endif; ?>
 <?php foreach($asrScheduleRows as $entry): if(!is_array($entry)) continue; ?>
@@ -3991,6 +3993,7 @@ $asrScheduleFavorites = asrSettingsScheduleFavorites();
 <fieldset class="asr-schedule-days"><legend>Repeat on (select all for daily)</legend><input type="hidden" name="scheduleDaysPresent" value="1"><div class="asr-schedule-day-options"><?php foreach(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'] as $dayIndex => $dayName): ?><label><input type="checkbox" name="scheduleDays[]" value="<?php echo $dayIndex; ?>" <?php echo empty($entry['days']) || in_array($dayIndex, array_map('intval', (array)$entry['days']), true) ? 'checked' : ''; ?>><?php echo $dayName; ?></label><?php endforeach; ?></div></fieldset>
 <label>Automatic disconnect after minutes <input name="duration" type="number" min="1" max="1440" value="<?php echo !empty($entry['duration']) ? (int)$entry['duration'] : ''; ?>"></label>
 <label><input type="checkbox" name="perm" value="true"<?php echo !empty($entry['perm']) ? ' checked' : ''; ?>> Permanent</label>
+<label><input type="checkbox" name="clearblock" value="true"<?php echo !empty($entry['clearblock']) ? ' checked' : ''; ?>> Disconnect a blocking link first</label>
 <button class="asr-primary-action" name="asrScheduleOperation" value="edit" type="submit">Save Schedule</button></form>
 </details></td></tr>
 <?php endforeach; ?>

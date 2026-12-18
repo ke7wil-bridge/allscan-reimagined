@@ -10,6 +10,8 @@ ASR supports Connect, Monitor, Local Monitor, and single-node Disconnect; daily 
 
 Times use the node's configured system timezone. During the fall DST transition, an entry runs only once for a repeated local wall-clock minute. A time skipped by the spring DST transition does not run. The runner uses a nonblocking file lock. When multiple entries for the same node are due together, Disconnect wins; otherwise the lowest stable schedule ID wins, and skipped work is logged. Disconnect-all and upstream's disconnect-first option cannot be created or enabled through ASR.
 
+**Blocking links (#609).** Just before a Connect, Monitor or Local Monitor runs, the runner reads `rpt nodes` and `rpt lstats`. If the target is already reachable through another link, app_rpt would refuse the connect as "already connected". The runner then sends nothing and records an Error naming the blocking direct link. It finds that link by matching the target's adjacent links from the AllStarLink stats API against this node's direct links. When a schedule has **Disconnect a blocking link first**, only that identified link is disconnected (`ilink 11`), then the connect runs. If the blocker can't be identified, nothing is disconnected.
+
 **Dry Run Current Minute** invokes the native runner with `--dry-run`; it does not send AMI commands or modify scheduler claim state. Heartbeat and recent execution/error history appear on the same page.
 
 ## Systemd timers
