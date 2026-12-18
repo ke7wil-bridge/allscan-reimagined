@@ -6,6 +6,7 @@ ConditionPathExists=/etc/allscan-reimagined/asrplus-network.json
 [Service]
 Type=simple
 ExecStartPre=/bin/mkdir -p /run/allscan-reimagined
+ExecStartPre=/bin/sh -c 'if [ -d /var/www/html/asrplus ] && [ -d /var/www/html/asr ] && [ ! -e /var/www/html/asr/asrplus ]; then ln -s /var/www/html/asrplus /var/www/html/asr/asrplus; fi'
 ExecStart=/usr/local/sbin/asrplus-status --service-loop
 Restart=always
 RestartSec=2

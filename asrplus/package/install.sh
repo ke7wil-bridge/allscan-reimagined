@@ -4,7 +4,11 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 lib=/usr/local/lib/asrplus
-web=${ASRPLUS_WEB_DIR:-/var/www/html/asr/asrplus}
+# The page lives outside ASR's web folder (ASR replaces that folder on every
+# update) and is linked in, because ASR's sign-in only reaches /asr/ pages.
+# ASR's own updater keeps this link; asrplus-status.service restores it too.
+web=/var/www/html/asrplus
+link=/var/www/html/asr/asrplus
 units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service"
 tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status"
 
@@ -29,6 +33,7 @@ if [ "${1:-}" = "--remove" ]; then
   for unit in $units; do systemctl disable --now "$unit" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/$unit"; done
   systemctl daemon-reload
   for tool in $tools; do rm -f "/usr/local/sbin/$tool"; done
+  [ -L "$link" ] && rm -f "$link"
   rm -rf "$lib" "$web" /etc/sudoers.d/asrplus-web
   echo "ASRPlus is removed from this node."
   exit 0
@@ -50,6 +55,10 @@ for file in "$here"/web/*; do
   case "$file" in *.sudoers|*.md) continue ;; esac
   install -m 0644 -o root -g root "$file" "$web/"
 done
+if [ -e "$link" ] && [ ! -L "$link" ]; then
+  echo "$link already exists and is not this package's link. Stopping." >&2; exit 1
+fi
+ln -sfn "$web" "$link"
 sudoers=$(mktemp)
 cp "$here/web/asrplus-web.sudoers" "$sudoers"
 if visudo -cf "$sudoers" >/dev/null; then
