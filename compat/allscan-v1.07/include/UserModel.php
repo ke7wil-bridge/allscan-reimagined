@@ -493,13 +493,16 @@ function setLoginCookies($name, $cpass, $remember) {
 	$path = $cookieUseRootPath ? '/' : "$urlbase/"; // eg. /allscan/
 	// PHP setcookie only supports opts array in >= v7.3.0
 	if(PHP_VERSION_ID >= 70300) {
-		$opts = ['expires'=>$exp, 'path'=>$path, 'samesite'=>$cookieSameSiteOpt, 'httponly'=>$cookieHttpOnlyOpt];
+		// Secure only over HTTPS: on HTTP-only nodes it would stop the browser sending the cookie.
+		$opts = ['expires'=>$exp, 'path'=>$path, 'samesite'=>$cookieSameSiteOpt, 'httponly'=>$cookieHttpOnlyOpt,
+			'secure'=>strtolower((string)($_SERVER['HTTPS'] ?? '')) === 'on'];
 		setcookie("name", $name, $opts);
 		setcookie("cpass", $cpass, $opts);
 		setcookie("lexp", $exp, $opts);
 	} else {
 		// For < 7.3 PHP versions SameSite parm can be appended to the path parm
-		$path .= '; SameSite=' . $cookieSameSiteOpt . ($cookieHttpOnlyOpt ? '; HttpOnly' : '');
+		$path .= '; SameSite=' . $cookieSameSiteOpt . ($cookieHttpOnlyOpt ? '; HttpOnly' : '')
+			. (strtolower((string)($_SERVER['HTTPS'] ?? '')) === 'on' ? '; Secure' : '');
 		setcookie("name", $name, $exp, $path);
 		setcookie("cpass", $cpass, $exp, $path);
 		setcookie("lexp", $exp, $exp, $path);

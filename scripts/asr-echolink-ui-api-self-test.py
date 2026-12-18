@@ -111,7 +111,7 @@ assert "SECRET_KEYS" in helper and "confirmDisrupt" in helper
 app = read("src/App.tsx")
 entry = next(line for line in app.splitlines() if "setEchoLinkSetupOpen(true)" in line)
 assert entry.strip().startswith("{authStatus.isAdmin ?"), "menu entry is admin-only"
-assert "{echoLinkSetupOpen && authStatus.isAdmin ? <EchoLinkSetupDialog" in app
+assert "{echoLinkSetupOpen && authStatus.isAdmin ? <SectionErrorBoundary section=\"EchoLink Setup\" onClose={() => setEchoLinkSetupOpen(false)}><EchoLinkSetupDialog" in app
 
 dialog = read("src/components/EchoLinkSetupDialog.tsx")
 lib = read("src/lib/echolinkSetup.ts")
