@@ -21,7 +21,7 @@ import { canPreviewFavoriteBackup } from './lib/favoritesRecovery'
 import { favoriteConnectionNames, connectionDisplayName } from './lib/favoriteConnectionNames'
 import { replaceDashboardQuery } from './lib/dashboardQuery'
 import { startReadRefresh } from './lib/readRefresh'
-import { startFastCardPoll } from './lib/fastCardPoll'
+import { pollWhileVisible, startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
 import { exactNamedClientMatches, identityFromConnection, isBannableConnection, namedDisconnectIdentity, namedDisconnectMatches } from './lib/participantIdentity'
 import {
@@ -1828,9 +1828,7 @@ function App({ config }: { config: RuntimeConfig }) {
     let cancelled = false
     let previous = false
     let appliedEpochMs = 0
-    let timer: number | undefined
-    const tick = async () => {
-      const started = performance.now()
+    const stop = pollWhileVisible(async () => {
       try {
         const relay = await fetchZelloFastRelay()
         // This poll is single-flight because the producer timestamp has
@@ -1853,14 +1851,10 @@ function App({ config }: { config: RuntimeConfig }) {
         zelloFastRelayRef.current = active
         setBridgeState((current) => applyBridgeConnectionOverrides(current))
       } catch { /* full bridge status remains available */ }
-      finally {
-        if (!cancelled) timer = window.setTimeout(() => void tick(), document.hidden ? 1000 : Math.max(0, FAST_ACTIVITY_POLL_MS - (performance.now() - started)))
-      }
-    }
-    void tick()
+    }, (started) => FAST_ACTIVITY_POLL_MS - (performance.now() - started))
     return () => {
       cancelled = true
-      if (timer !== undefined) window.clearTimeout(timer)
+      stop()
     }
   }, [config, applyBridgeConnectionOverrides])
 
