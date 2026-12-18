@@ -716,7 +716,7 @@ export function bridgeConfigSignature(config: Pick<RuntimeConfig, 'node' | 'brid
   return JSON.stringify([config.node, config.bridges.map((bridge) => JSON.stringify([
     bridge.id, bridge.node, bridge.mode, bridge.cardType || 'standard',
     bridge.linkAlias || '', bridge.title, bridge.friendlyName || '',
-  ])).sort()])
+  ])).sort((a, b) => a.localeCompare(b))])
 }
 
 export function retainBridgeActivity(previous: BridgeCardsSnapshot, next: BridgeCardsSnapshot): BridgeCardsSnapshot {
