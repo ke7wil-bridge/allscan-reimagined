@@ -383,8 +383,10 @@ if container != "allstarlink3":
     print("Error: No such container: " + container, file=sys.stderr); sys.exit(1)
 if argv[0] == "/usr/sbin/asterisk":
     sys.exit(subprocess.run([os.environ["FAKE_AST_BIN"], *argv[1:]]).returncode)
-if argv[0] == "sh":   # module presence check
-    sys.exit(0 if os.environ.get("FAKE_EL_MODULE") == "1" else 1)
+if argv[0] == "ls":   # module presence check: ls -d -- <fixed paths>
+    assert argv[1:3] == ["-d", "--"] and all(a.endswith("/chan_echolink.so") for a in argv[3:]), argv
+    if os.environ.get("FAKE_EL_MODULE") == "1": print(argv[-1])
+    sys.exit(2)   # like ls: other candidates are missing
 if argv[0] == "cat":
     print("  sl  local_address rem_address   st\n   0: 00000000:144E 00000000:0000 07\n   1: 00000000:144F 00000000:0000 07")
     sys.exit(0)

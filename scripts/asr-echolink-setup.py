@@ -438,14 +438,19 @@ def module_installed() -> bool:
     if CONTAINER and MODULE_PATH is None:
         text = read_text(ASTERISK_CONF) or ""
         match = re.search(r"(?m)^\s*astmoddir\s*=>?\s*(/[^\s;]+)", text)
-        dirs = ([match.group(1)] if match else []) + list(MODULE_DIR_CANDIDATES)
-        script = 'for d in "$@"; do test -f "$d/chan_echolink.so" && exit 0; done; exit 1'
+        # asterisk.conf is shared with the container: use its module folder
+        # only when it is a plain absolute path, and check one fixed file name.
+        configured = match.group(1) if match else ""
+        safe = re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}", configured) and ".." not in configured.split("/")
+        dirs = ([configured] if safe else []) + list(MODULE_DIR_CANDIDATES)
+        candidates = [f"{directory.rstrip('/')}/{MODULE}" for directory in dirs]
         try:
-            proc = subprocess.run(in_container(["sh", "-c", script, "asr-echolink-module", *dirs]),
+            proc = subprocess.run(in_container(["ls", "-d", "--", *candidates]),
                                   capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
             return False
-        return proc.returncode == 0
+        # ls exits non-zero when any candidate is missing; one listed is enough.
+        return any(line.endswith("/" + MODULE) for line in proc.stdout.splitlines())
     return module_path().is_file()
 
 
