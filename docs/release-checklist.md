@@ -6,6 +6,10 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Every issue in scope is merged into one candidate branch; held PRs stay out.
 - [ ] `package.json` version, `release-notes/v<version>.md` and the in-app What's New agree.
 - [ ] Release notes keep the terminal install command and list what was not tested (hardware, live radio).
+- [ ] Deep CSS and JavaScript cleanup after feature freeze (standing rule for every ASR and ASRPlus release):
+      1. Take a visual baseline first: screenshots of the dashboard, Admin pages and dialogs on every theme at desktop and phone sizes.
+      2. Clean up: remove dead or duplicate CSS rules and selectors, unused JavaScript and leftover debug code, without changing behavior.
+      3. Re-capture and compare with the baseline. Any unintended visual or behavior change blocks the build until it is fixed. Locked UI must be identical.
 
 ## 2. Build and test
 - [ ] Full suite once, from a full (not sparse) checkout, with `umask 022`:
