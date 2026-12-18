@@ -110,3 +110,73 @@ module.apply_m17_activity(state, f'M: {end_stamp} USRP received end of voice tra
 assert state['role'] == 'idle' and len(state['tx_events']) == 1
 assert state['tx_events'][0]['callsign'] == ''
 print('M17 USRP activity: PASS')
+
+# D-Star: Headers.log names the network caller, MMDVM TX edges are outgoing,
+# Links.log is the link, and the stick server's own message is the health.
+import json
+with tempfile.TemporaryDirectory() as directory:
+    logs = Path(directory, 'DStarGateway_dstar')
+    logs.mkdir()
+    run = Path(directory, 'run')
+    run.mkdir()
+    original_dir_re = module.DSTAR_LOG_DIR_RE
+    original_issue = module.dstar_stick_issue
+    module.DSTAR_LOG_DIR_RE = re.compile(re.escape(str(logs)))
+    try:
+        bridge = dict(id='dstar', mode='dstar', node='1006', cardType='standard',
+                      backendMode='managed', dstarLogDirectory=str(logs),
+                      ambeService='asr-ambe-dstar.service', ambeStatusPath='/run/asr-ambe-dstar/status.json')
+        cfg = {'node': '623123', 'bridges': [bridge]}
+        assert set(module.configured_standard_bridges(cfg)) == {'dstar'}
+        day = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(now))
+        (logs / 'Links.log').write_text(
+            f'{day}: DCS link - Type: Repeater Rptr: KE7WIL B Refl: XLX307 C Dir: Outgoing\n')
+        (logs / 'Headers.log').write_text(
+            f'{day}: Repeater header - My: KE7WIL  /DVSW  Your: CQCQCQ    Rpt1: KE7WIL B  Rpt2: KE7WIL G  Flags: 00 00 00 (127.0.0.1:1)\n'
+            f'{day}: DCS header - My: N0CALL  /ID51  Your: CQCQCQ    Rpt1: KE7WIL B  Rpt2: DCS307 C  Flags: 00 00 00 (1.2.3.4:30051)\n')
+        state = module.initial_activity_state()
+        issues = module.dstar_card_state(bridge, state, now)
+        assert state['linked'] is True and state['reflector'] == 'XLX307' and state['module'] == 'C'
+        assert state['link_protocol'] == 'DCS'
+        assert state['role'] == 'source' and state['current_user'] == 'N0CALL'
+        assert state['last_source_user'] == 'N0CALL'
+        # Only new lines are read on the next poll.
+        state['role'] = 'idle'
+        module.dstar_card_state(bridge, state, now)
+        assert state['role'] == 'idle'
+        (logs / 'Links.log').write_text('')
+        module.dstar_card_state(bridge, state, now)
+        assert state['linked'] is False and state['reflector'] == ''
+        # Own MMDVM TX edges are outgoing relay, never a caller.
+        module.apply_activity_line(state, f'M: {day}.100 D-Star, TX state = ON', 'dstar', now)
+        assert state['role'] == 'relay' and state['current_user'] == ''
+        module.apply_activity_line(state, f'M: {day}.900 D-Star, TX state = OFF', 'dstar', now)
+        assert state['role'] == 'idle'
+        # Stick message.
+        status = run / 'status.json'
+        status.write_text(json.dumps({'schema': 1, 'state': 'missing', 'updatedAt': now,
+                                      'message': 'The AMBE stick is not plugged in. Plug it in; the bridge resumes by itself.'}))
+        status.chmod(0o644)
+        original_safe = module._safe_json
+        module._safe_json = lambda path, *a, **k: original_safe(status if str(path) == bridge['ambeStatusPath'] else path, *a, **k)
+        try:
+            assert module.dstar_stick_issue(bridge, now).startswith('The AMBE stick is not plugged in')
+            status.write_text(json.dumps({'schema': 1, 'state': 'ready', 'updatedAt': now, 'message': 'ok'}))
+            assert module.dstar_stick_issue(bridge, now) == ''
+            status.write_text(json.dumps({'schema': 1, 'state': 'missing', 'updatedAt': now,
+                                          'message': 'The AMBE stick is not plugged in.'}))
+            payload = module.standard_live_payload(cfg, {}, [], now, cache_dir=Path('/nonexistent'),
+                                                   health_snapshot={'dstar': {'units': ['asr-ambe-dstar.service'], 'issues': []}})
+            entry = payload['bridges']['dstar']
+            assert entry['warning'] == 'The AMBE stick is not plugged in.', entry
+            assert entry['linked'] is False
+        finally:
+            module._safe_json = original_safe
+        # A log directory outside the managed one is never read.
+        bad_state = module.initial_activity_state()
+        module.dstar_card_state(dict(bridge, dstarLogDirectory='/etc'), bad_state, now)
+        assert bad_state['linked'] is None and bad_state['role'] == 'idle'
+    finally:
+        module.DSTAR_LOG_DIR_RE = original_dir_re
+        module.dstar_stick_issue = original_issue
+print('D-Star link, caller and stick status: PASS')

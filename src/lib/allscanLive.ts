@@ -1589,6 +1589,7 @@ export function bridgeModeLabel(mode: string) {
     p25: 'P25',
     nxdn: 'NXDN',
     m17: 'M17',
+    dstar: 'D-Star',
     unknown: 'Other',
   }
   return labels[normalized] || normalized.toUpperCase()
@@ -1597,7 +1598,7 @@ export function bridgeModeLabel(mode: string) {
 export function normalizedBridgeMode(mode: string | undefined, id: string) {
   const candidate = String(mode || id || 'unknown').toLowerCase()
   const compact = candidate.replace(/[^a-z0-9]/g, '')
-  const known = ['dmr', 'ysf', 'zello', 'p25', 'm17', 'nxdn']
+  const known = ['dmr', 'ysf', 'zello', 'p25', 'm17', 'nxdn', 'dstar']
     .find((value) => compact.startsWith(value))
   return known || candidate.match(/^([a-z][a-z0-9]*)(?:[_-]|$)/)?.[1] || 'unknown'
 }

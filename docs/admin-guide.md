@@ -107,7 +107,7 @@ Good to know:
 
 ## 5. Digital bridges
 
-A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, Zello, QSO One Beacon and EchoLink-style paths. You do not need any bridge to use ASR.
+A bridge links your AllStar node to a digital mode: DMR, YSF, P25, NXDN, M17, D-Star, Zello, QSO One Beacon and EchoLink-style paths. D-Star needs a USB AMBE stick (such as a DVstick-30 or ThumbDV) plugged into the node; pick **D-Star (USB AMBE stick)** in **+ Add Bridge**. You do not need any bridge to use ASR.
 
 ![Digital Bridge Status cards](images/admin-guide/bridge-cards.png)
 
