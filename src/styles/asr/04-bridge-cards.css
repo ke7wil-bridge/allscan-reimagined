@@ -495,6 +495,20 @@ html[data-asr-theme="lcars-frame"] .allscan-ban-admin-clients > span { backgroun
   transform: none !important;
   overflow: hidden;
 }
+/* #643: Talking and Last Talker share one label column so both values
+   center on the same point. */
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body:has(> .allscan-bridge-last-talker-row) {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body:has(> .allscan-bridge-last-talker-row) > .allscan-bridge-row.allscan-bridge-status-row {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  transform: none !important;
+}
+.allscan-bridge-grid > .allscan-bridge-card > .allscan-bridge-body:has(> .allscan-bridge-last-talker-row) > .allscan-bridge-row.allscan-bridge-status-row > b:last-child {
+  transform: none !important;
+}
 html .allscan-bridge-card .allscan-bridge-last-talker-row > b > span {
   color: inherit;
   font-weight: inherit;
