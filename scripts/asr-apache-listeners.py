@@ -231,7 +231,7 @@ def self_test() -> None:
         serve = {"TCP": {"443": {"HTTPS": True}}, "Web": {
             "Node-A.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:80"}}},
             "node-b.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:80"}}},
-            "node-c.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://10.0.0.5:80"}}},
+            "node-c.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "https://example.org"}}},
             "node-d.example.org:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1"}}},
             "node-e.tail1.ts.net:443": {"Handlers": {"/api": {"Proxy": "http://127.0.0.1:80"}}}}}
         assert tailscale_serve_names(serve) == ["node-a.tail1.ts.net"]
