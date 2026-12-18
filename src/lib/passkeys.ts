@@ -109,32 +109,9 @@ export async function fetchPasskeyStatus(): Promise<PasskeyStatus> {
 }
 
 export async function signInWithPasskey(): Promise<string> {
-  const { publicKey } = await post<{ publicKey: { challenge: string; rpId: string; timeout: number; userVerification: UserVerificationRequirement } }>('passkey-login-options', {})
-  let credential: PublicKeyCredential | null
-  try {
-    credential = (await navigator.credentials.get({
-      publicKey: {
-        challenge: fromBase64Url(publicKey.challenge),
-        rpId: publicKey.rpId,
-        timeout: publicKey.timeout,
-        userVerification: publicKey.userVerification,
-        allowCredentials: [],
-      },
-    })) as PublicKeyCredential | null
-  } catch (error) {
-    throw describeBrowserError(error)
-  }
-  if (!credential) throw new Error('Passkey request was cancelled.')
-  const response = credential.response as AuthenticatorAssertionResponse
-  const result = await post<{ username: string }>('passkey-login', {
-    id: credential.id,
-    response: {
-      clientDataJSON: toBase64Url(response.clientDataJSON),
-      authenticatorData: toBase64Url(response.authenticatorData),
-      signature: toBase64Url(response.signature),
-      userHandle: toBase64Url(response.userHandle),
-    },
-  })
+  const { publicKey } = await post<{ publicKey: Omit<AssertionOptions, 'allowCredentials'> }>('passkey-login-options', {})
+  const assertion = await assert({ ...publicKey, allowCredentials: [] })
+  const result = await post<{ username: string }>('passkey-login', assertion)
   storageSet(() => window.localStorage, USED_KEY, '1')
   storageSet(() => window.sessionStorage, TAB_KEY, '1')
   return result.username
@@ -151,8 +128,55 @@ type CreationOptions = {
   excludeCredentials: { type: 'public-key'; id: string }[]
 }
 
-export async function addPasskey(password: string, label: string): Promise<PasskeyCredential[]> {
-  const { publicKey } = await post<{ publicKey: CreationOptions }>('passkey-register-options', { password })
+type AssertionOptions = {
+  challenge: string
+  rpId: string
+  timeout: number
+  userVerification: UserVerificationRequirement
+  allowCredentials: { type: 'public-key'; id: string }[]
+}
+
+async function assert(publicKey: AssertionOptions) {
+  let credential: PublicKeyCredential | null
+  try {
+    credential = (await navigator.credentials.get({
+      publicKey: {
+        challenge: fromBase64Url(publicKey.challenge),
+        rpId: publicKey.rpId,
+        timeout: publicKey.timeout,
+        userVerification: publicKey.userVerification,
+        allowCredentials: publicKey.allowCredentials.map((item) => ({ type: item.type, id: fromBase64Url(item.id) })),
+      },
+    })) as PublicKeyCredential | null
+  } catch (error) {
+    throw describeBrowserError(error)
+  }
+  if (!credential) throw new Error('Passkey request was cancelled.')
+  const response = credential.response as AuthenticatorAssertionResponse
+  return {
+    id: credential.id,
+    response: {
+      clientDataJSON: toBase64Url(response.clientDataJSON),
+      authenticatorData: toBase64Url(response.authenticatorData),
+      signature: toBase64Url(response.signature),
+      userHandle: toBase64Url(response.userHandle),
+    },
+  }
+}
+
+/**
+ * Adds a passkey. When the account already has one, the node first asks for
+ * one of the existing passkeys (#594); onStep tells the user which prompt is next.
+ */
+export async function addPasskey(password: string, label: string, onStep?: (step: 'confirm' | 'create') => void): Promise<PasskeyCredential[]> {
+  const stepUpOptions = await post<{ required: boolean; publicKey?: AssertionOptions }>('passkey-stepup-options', { password })
+  let stepUp: Awaited<ReturnType<typeof assert>> | undefined
+  if (stepUpOptions.required && stepUpOptions.publicKey) {
+    onStep?.('confirm')
+    stepUp = await assert(stepUpOptions.publicKey)
+  }
+  onStep?.('create')
+  const { publicKey } = await post<{ publicKey: CreationOptions }>('passkey-register-options', { password, ...(stepUp ? { stepUp } : {}) })
   let credential: PublicKeyCredential | null
   try {
     credential = (await navigator.credentials.create({
@@ -177,7 +201,50 @@ export async function addPasskey(password: string, label: string): Promise<Passk
     },
   })
   storageSet(() => window.localStorage, USED_KEY, '1')
+  markPasskeysSeen(publicKey.user.name, result.credentials, credential.id)
   return result.credentials
+}
+
+const SEEN_KEY = 'asr.passkey.seen'
+
+function seenKey(username: string) {
+  return `${SEEN_KEY}:${username}`
+}
+
+function readSeen(username: string): Set<string> | null {
+  const raw = storageGet(() => window.localStorage, seenKey(username))
+  if (raw === null) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return new Set(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+/**
+ * Records passkeys this browser has been told about (#594). With `only`, just
+ * that passkey is recorded, so one added elsewhere at the same time is still
+ * announced. Stored per browser, so another device cannot silence the notice.
+ */
+export function markPasskeysSeen(username: string, credentials: PasskeyCredential[], only?: string) {
+  const seen = readSeen(username) ?? new Set<string>()
+  for (const credential of credentials) if (only === undefined || credential.id === only) seen.add(credential.id)
+  const current = new Set(credentials.map((credential) => credential.id))
+  storageSet(() => window.localStorage, seenKey(username), JSON.stringify([...seen].filter((id) => current.has(id))))
+}
+
+/**
+ * Passkeys added to the account since this browser last looked (#594). The
+ * first look on a browser records the existing passkeys without a notice.
+ */
+export function unseenPasskeys(username: string, credentials: PasskeyCredential[]): PasskeyCredential[] {
+  const seen = readSeen(username)
+  if (seen === null) {
+    markPasskeysSeen(username, credentials)
+    return []
+  }
+  return credentials.filter((credential) => !seen.has(credential.id))
 }
 
 export async function removePasskey(password: string, credentialId: string): Promise<PasskeyCredential[]> {

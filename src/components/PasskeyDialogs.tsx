@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   addPasskey,
   fetchPasskeyStatus,
+  markPasskeysSeen,
   passkeyPreferred,
   passkeysSupported,
   removePasskey,
@@ -95,10 +96,11 @@ export function PasskeyManagerDialog({ username, onClose }: PasskeyManagerDialog
     try {
       const status = await fetchPasskeyStatus()
       setCredentials(status.credentials ?? [])
+      markPasskeysSeen(username, status.credentials ?? [])
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Passkeys could not be loaded.')
     }
-  }, [])
+  }, [username])
 
   useEffect(() => {
     closeButtonRef.current?.focus()
@@ -138,7 +140,7 @@ export function PasskeyManagerDialog({ username, onClose }: PasskeyManagerDialog
           <h2 id="asr-passkey-title">Passkeys for {username}</h2>
           <button ref={closeButtonRef} type="button" className="asr-support-close" aria-label="Close passkeys" onClick={onClose}>×</button>
         </header>
-        <p>Passkeys are optional. Your username and password always keep working and are how you recover a lost passkey.</p>
+        <p>Passkeys are optional. Your username and password always keep working and are how you recover a lost passkey. To add another passkey, you confirm with one you already have.</p>
         {credentials === null ? <p>Loading…</p> : credentials.length === 0 ? <p>No passkeys yet.</p> : (
           <ul className="asr-passkey-list">
             {credentials.map((credential) => (
@@ -167,11 +169,52 @@ export function PasskeyManagerDialog({ username, onClose }: PasskeyManagerDialog
         <p className="asr-passkey-message" role="status" aria-live="polite">{message}</p>
         <div className="asr-support-actions">
           {supported ? (
-            <button type="button" disabled={busy} onClick={() => void run(() => addPasskey(password, label), 'Passkey added.')}>
+            <button type="button" disabled={busy} onClick={() => void run(() => addPasskey(password, label, (step) => setMessage(step === 'confirm'
+              ? 'First confirm with one of your existing passkeys.'
+              : 'Now create the new passkey on this device.')), 'Passkey added.')}>
               {busy ? 'Working…' : 'Add a passkey on this device'}
             </button>
           ) : null}
           <button type="button" onClick={onClose}>Close</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+type NewPasskeyNoticeProps = {
+  credentials: PasskeyCredential[]
+  onReview: () => void
+  onDismiss: () => void
+}
+
+/** Tells the account owner, once per browser, that a passkey was added (#594). */
+export function NewPasskeyNotice({ credentials, onReview, onDismiss }: NewPasskeyNoticeProps) {
+  const reviewRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { reviewRef.current?.focus() }, [])
+  const many = credentials.length > 1
+  return (
+    <div className="asr-support-overlay" role="presentation">
+      <section className="asr-support-dialog asr-passkey-manager" role="alertdialog" aria-modal="true" aria-labelledby="asr-passkey-notice-title" aria-describedby="asr-passkey-notice-body">
+        <header className="asr-support-head">
+          <h2 id="asr-passkey-notice-title">{many ? 'New passkeys on your account' : 'New passkey on your account'}</h2>
+        </header>
+        <div id="asr-passkey-notice-body">
+          <ul className="asr-passkey-list">
+            {credentials.map((credential) => (
+              <li key={credential.id}>
+                <div>
+                  <strong>{credential.label}</strong>
+                  <small>Added {formatDate(credential.created)}</small>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p>If you did not add {many ? 'these' : 'this'}, remove {many ? 'them' : 'it'} now and change your password.</p>
+        </div>
+        <div className="asr-support-actions">
+          <button ref={reviewRef} type="button" onClick={onReview}>Review passkeys</button>
+          <button type="button" onClick={onDismiss}>{many ? 'I added these' : 'I added this'}</button>
         </div>
       </section>
     </div>

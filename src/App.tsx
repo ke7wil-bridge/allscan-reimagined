@@ -12,8 +12,8 @@ import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
 import SectionErrorBoundary from './components/SectionErrorBoundary'
 import EchoLinkSetupDialog from './components/EchoLinkSetupDialog'
-import { PasskeyManagerDialog, PasskeySignIn } from './components/PasskeyDialogs'
-import { clearPasskeyTab, passkeyTabActive, passkeysSupported } from './lib/passkeys'
+import { NewPasskeyNotice, PasskeyManagerDialog, PasskeySignIn } from './components/PasskeyDialogs'
+import { clearPasskeyTab, fetchPasskeyStatus, markPasskeysSeen, passkeyTabActive, passkeysSupported, unseenPasskeys, type PasskeyCredential } from './lib/passkeys'
 import AllStarBubbleDialog from './components/AllStarBubbleDialog'
 import { nextSort, hslToFavoriteHex, pickFavoriteHex, type SortDirection } from './lib/dashboardInteraction'
 import { canPopulateNodeControl } from './lib/nodeNumbers'
@@ -767,6 +767,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [authChecked, setAuthChecked] = useState(false)
   const [passkeySignInOpen, setPasskeySignInOpen] = useState(false)
   const [passkeyManagerOpen, setPasskeyManagerOpen] = useState(false)
+  const [passkeyNotice, setPasskeyNotice] = useState<{ unseen: PasskeyCredential[]; all: PasskeyCredential[] } | null>(null)
   const [tgifUserStatus, setTgifUserStatus] = useState<TgifUserStatus | null>(null)
   const [banAdminOpen, setBanAdminOpen] = useState(false)
   const [globalBanEnforcement, setGlobalBanEnforcement] = useState<Pick<GlobalBanList, 'verified' | 'skippedBridges' | 'asl' | 'zelloAliases'> | null>(null)
@@ -784,6 +785,18 @@ function App({ config }: { config: RuntimeConfig }) {
   const releaseStatus = authChecked && authStatus.isAdmin && releaseResult?.username === authStatus.username ? releaseResult.status : null
   // A live compatibility check supersedes the daily cached announcement for this account.
   const [liveUpdateResult, setLiveUpdateResult] = useState<{ username: string; status: UpdateCheck } | null>(null)
+  // #594: once per browser, tell the owner about passkeys added elsewhere.
+  useEffect(() => {
+    if (!authChecked || !authStatus.loggedIn || !authStatus.passkeysEnabled || !authStatus.username) return undefined
+    let cancelled = false
+    const username = authStatus.username
+    fetchPasskeyStatus().then((status) => {
+      const all = status.credentials ?? []
+      const unseen = unseenPasskeys(username, all)
+      if (!cancelled && unseen.length) setPasskeyNotice({ unseen, all })
+    }).catch(() => { /* the Passkeys dialog still lists every passkey */ })
+    return () => { cancelled = true }
+  }, [authChecked, authStatus.loggedIn, authStatus.passkeysEnabled, authStatus.username])
   const liveUpdate = authChecked && authStatus.isAdmin && liveUpdateResult?.username === authStatus.username ? liveUpdateResult.status : null
   const noticeVersion = liveUpdate
     ? (liveUpdate.updateAvailable ? liveUpdate.availableVersion : '')
@@ -4854,6 +4867,9 @@ function App({ config }: { config: RuntimeConfig }) {
       {supportFeedbackOpen ? <SectionErrorBoundary section="Support & Feedback" onClose={() => setSupportFeedbackOpen(false)}><SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /></SectionErrorBoundary> : null}
       {donateAsrOpen ? <SectionErrorBoundary section="Support ASR" onClose={() => setDonateAsrOpen(false)}><SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /></SectionErrorBoundary> : null}
       {echoLinkSetupOpen && authStatus.isAdmin ? <SectionErrorBoundary section="EchoLink Setup" onClose={() => setEchoLinkSetupOpen(false)}><EchoLinkSetupDialog onClose={() => setEchoLinkSetupOpen(false)} /></SectionErrorBoundary> : null}
+      {passkeyNotice && authStatus.loggedIn && !passkeyManagerOpen ? <NewPasskeyNotice credentials={passkeyNotice.unseen}
+        onReview={() => { markPasskeysSeen(authStatus.username, passkeyNotice.all); setPasskeyNotice(null); setPasskeyManagerOpen(true) }}
+        onDismiss={() => { markPasskeysSeen(authStatus.username, passkeyNotice.all); setPasskeyNotice(null) }} /> : null}
       {passkeyManagerOpen && authStatus.loggedIn ? <SectionErrorBoundary section="Passkeys" onClose={() => setPasskeyManagerOpen(false)}><PasskeyManagerDialog username={authStatus.username} onClose={() => setPasskeyManagerOpen(false)} /></SectionErrorBoundary> : null}
     </div>
   )

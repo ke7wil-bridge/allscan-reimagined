@@ -229,8 +229,16 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
     def authenticator(payload):
         return tool.request('/?route=authenticator', 'POST', payload)[1]
 
-    def register(browser, password, kind='ec', label='Test key', mutate=None):
-        status, options = browser.api('passkey-register-options', {'password': password})
+    def stepup(browser, password, key, **extra):
+        status, up = browser.api('passkey-stepup-options', {'password': password})
+        assert status == 200 and up['required'], (status, up)
+        return authenticator({'op': 'get', 'options': up['publicKey'], 'origin': ORIGIN, 'key': key, 'counter': 0, **extra})
+
+    def register(browser, password, kind='ec', label='Test key', mutate=None, confirm=None):
+        body = {'password': password}
+        if confirm is not None:
+            body['stepUp'] = stepup(browser, password, confirm)
+        status, options = browser.api('passkey-register-options', body)
         assert status == 200, (status, options)
         request = {'op': 'create', 'options': options['publicKey'], 'origin': ORIGIN, 'kind': kind}
         if mutate:
@@ -304,21 +312,43 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
         alice_key = alice_key_made['key']
         status, result = alice.api('passkey-register', {**alice_key_made['credential'], 'label': 'again'})
         check('registration response cannot be replayed', status == 400, result)
-        status, result, _ = register(alice, 'alice-pass1', mutate={'origin': 'https://evil.invalid'})
+        # --- #594: a second passkey needs one of the account's existing passkeys.
+        status, up = alice.api('passkey-stepup-options', {'password': 'wrong-pass'})
+        check('step-up options need the current password', status == 403, up)
+        status, up = alice.api('passkey-stepup-options', {'password': 'alice-pass1'})
+        check('step-up required once a passkey exists', status == 200 and up['required'] is True
+              and [c['id'] for c in up['publicKey']['allowCredentials']] == [alice_key_made['credential']['id']], up)
+        status, data = alice.api('passkey-register-options', {'password': 'alice-pass1'})
+        check('second passkey refused without step-up', status == 403 and 'existing passkeys' in data['error'], data)
+        status, data = alice.api('passkey-register-options', {'password': 'alice-pass1', 'stepUp': stepup(alice, 'alice-pass1', alice_key, corrupt=True)})
+        check('forged step-up signature refused', status == 400, data)
+        used = stepup(alice, 'alice-pass1', alice_key)
+        status, data = alice.api('passkey-register-options', {'password': 'alice-pass1', 'stepUp': used})
+        check('valid step-up admits enrollment', status == 200 and 'publicKey' in data, data)
+        status, data = alice.api('passkey-register-options', {'password': 'alice-pass1', 'stepUp': used})
+        check('step-up assertion cannot be replayed', status == 400, data)
+        status, login_options = Browser().api('passkey-login-options')
+        as_login = authenticator({'op': 'get', 'options': login_options['publicKey'], 'origin': ORIGIN, 'key': alice_key, 'counter': 0})
+        status, data = alice.api('passkey-register-options', {'password': 'alice-pass1', 'stepUp': as_login})
+        check('sign-in challenge is not a step-up', status == 400, data)
+        status, up = Browser().api('passkey-stepup-options', {'password': 'x'})
+        check('step-up needs sign-in', status == 403, up)
+        reset_failures()
+        status, result, _ = register(alice, 'alice-pass1', mutate={'origin': 'https://evil.invalid'}, confirm=alice_key)
         check('registration with foreign origin rejected', status == 400, result)
-        status, result, _ = register(alice, 'alice-pass1', mutate={'rpId': 'evil.invalid'})
+        status, result, _ = register(alice, 'alice-pass1', mutate={'rpId': 'evil.invalid'}, confirm=alice_key)
         check('registration with foreign RP ID rejected', status == 400, result)
-        status, result, _ = register(alice, 'alice-pass1', mutate={'flags': 0x41})
+        status, result, _ = register(alice, 'alice-pass1', mutate={'flags': 0x41}, confirm=alice_key)
         check('registration without user verification rejected', status == 400, result)
-        status, result, _ = register(alice, 'alice-pass1', mutate={'type': 'webauthn.get'})
+        status, result, _ = register(alice, 'alice-pass1', mutate={'type': 'webauthn.get'}, confirm=alice_key)
         check('registration with wrong ceremony type rejected', status == 400, result)
-        status, result, _ = register(alice, 'alice-pass1', label='<script>')
+        status, result, _ = register(alice, 'alice-pass1', label='<script>', confirm=alice_key)
         check('unsafe passkey label rejected', status == 400, result)
         reset_failures()
-        status, result, rsa_made = register(alice, 'alice-pass1', kind='rsa', label='Alice laptop')
+        status, result, rsa_made = register(alice, 'alice-pass1', kind='rsa', label='Alice laptop', confirm=alice_key)
         check('RS256 passkey enrolled (additional device)', status == 200 and len(result['credentials']) == 2, result)
         rsa_key = rsa_made['key']
-        status, options = alice.api('passkey-register-options', {'password': 'alice-pass1'})
+        status, options = alice.api('passkey-register-options', {'password': 'alice-pass1', 'stepUp': stepup(alice, 'alice-pass1', rsa_key)})
         check('existing passkeys excluded from new enrollment', len(options['publicKey']['excludeCredentials']) == 2, options)
 
         # --- Sign-in.
