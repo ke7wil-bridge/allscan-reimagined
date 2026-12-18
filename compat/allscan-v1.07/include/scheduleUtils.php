@@ -76,10 +76,13 @@ function schedValidate($in, &$err) {
 	$perm = ($in['perm'] ?? '') === 'true';
 	if($duration && $action === 'disconnect') { $err = 'Disconnect schedules cannot have a duration'; return false; }
 	if($duration && $perm) { $err = 'A permanent connection cannot also have automatic disconnect'; return false; }
+	$clearBlock = ($in['clearblock'] ?? '') === 'true';
+	if($clearBlock && $action === 'disconnect') { $err = 'Disconnect schedules cannot clear a blocking link'; return false; }
 	return [
 		'id' => bin2hex(random_bytes(4)), 'action' => $action, 'node' => (string)$node,
 		'time' => $time, 'days' => $days, 'perm' => $perm,
-		'autodisc' => ($in['autodisc'] ?? '') === 'true', 'duration' => $duration, 'enabled' => true
+		'autodisc' => ($in['autodisc'] ?? '') === 'true', 'duration' => $duration,
+		'clearblock' => $clearBlock, 'enabled' => true
 	];
 }
 
@@ -95,11 +98,71 @@ function schedDescribe($e) {
 	$d = count($days) == 7 ? 'Daily' : implode(',', array_map(function($i) use ($names) { return $names[$i] ?? '?'; }, $days));
 	$duration = !empty($e['duration']) ? ' for ' . (int)$e['duration'] . ' min' : '';
 	return ($schedActions[$e['action']] ?? 'Unknown') . ' ' . (($e['node'] ?? '') === '0' ? 'all' : ($e['node'] ?? ''))
-		. (!empty($e['perm']) ? ' (perm)' : '') . $duration . ' at ' . ($e['time'] ?? '') . ' ' . $d;
+		. (!empty($e['perm']) ? ' (perm)' : '') . (!empty($e['clearblock']) ? ' (clear blocking link)' : '')
+		. $duration . ' at ' . ($e['time'] ?? '') . ' ' . $d;
 }
 
-function schedExecute($ami, $fp, $localnode, $e) {
+// #609: app_rpt refuses a connect to a node that is already reachable through
+// another link ("already connected"; rpt_link.c checks the whole link tree).
+// Nodes from `rpt nodes` (whole tree, mode-prefixed, sorted).
+function schedParseLinkedNodes($output) {
+	$nodes = [];
+	if(!is_string($output) || stripos($output, '<NONE>') !== false) return $nodes;
+	foreach(preg_split('/[\s,]+/', $output) as $token)
+		if(preg_match('/^[A-Z]?([0-9]{1,7})$/D', $token, $m)) $nodes[$m[1]] = true;
+	return array_map('strval', array_keys($nodes));
+}
+
+// Direct links from `rpt lstats` (one row per link, node number first).
+function schedParseDirectLinks($output) {
+	$nodes = [];
+	if(!is_string($output)) return $nodes;
+	foreach(preg_split('/\r?\n/', $output) as $line)
+		if(preg_match('/^\s*([0-9]{1,7})\s+\S/', $line, $m)) $nodes[$m[1]] = true;
+	return array_map('strval', array_keys($nodes));
+}
+
+// Adjacent links the AllStarLink stats API reports for a node, or null.
+function schedStatsLinks($node) {
+	$ctx = stream_context_create(['http' => ['timeout' => 4, 'ignore_errors' => true,
+		'header' => "User-Agent: ASR-Scheduler/1.0\r\nAccept: application/json\r\n"]]);
+	$raw = @file_get_contents('https://stats.allstarlink.org/api/stats/' . rawurlencode((string)$node), false, $ctx);
+	$data = $raw !== false ? json_decode($raw, true) : null;
+	$links = $data['stats']['data']['links'] ?? null;
+	if(!is_array($links)) return null;
+	return array_values(array_filter(array_map('strval', $links), function($n) { return preg_match('/^[0-9]{1,7}$/D', $n); }));
+}
+
+// Returns null when nothing blocks the target, else
+// ['via' => identified blocking direct links, 'direct' => all direct links].
+function schedFindBlocker($ami, $fp, $localnode, $target, $statsLinks='schedStatsLinks') {
+	$target = (string)$target;
+	$tree = schedParseLinkedNodes($ami->command($fp, "rpt nodes $localnode"));
+	if(!in_array($target, $tree, true)) return null;
+	$direct = schedParseDirectLinks($ami->command($fp, "rpt lstats $localnode"));
+	if(in_array($target, $direct, true)) return null; // direct link: app_rpt handles mode changes
+	$via = [];
+	$targetLinks = $statsLinks ? $statsLinks($target) : null;
+	if(is_array($targetLinks)) $via = array_values(array_intersect($direct, $targetLinks));
+	return ['via' => $via, 'direct' => $direct];
+}
+
+function schedExecute($ami, $fp, $localnode, $e, $statsLinks='schedStatsLinks') {
 	$node = $e['node']; $out = [];
+	if(in_array($e['action'], ['connect', 'monitor', 'localmonitor'], true) && empty($e['autodisc'])) {
+		$block = schedFindBlocker($ami, $fp, $localnode, $node, $statsLinks);
+		if($block !== null) {
+			$where = $block['via'] ? 'link ' . implode(', ', $block['via']) : 'another link';
+			if(empty($e['clearblock']) || !$block['via'])
+				throw new RuntimeException("Blocked: node $node is already reachable through $where, so AllStar would refuse the link; connect not sent"
+					. (!empty($e['clearblock']) ? ' (the blocking link could not be identified, so nothing was disconnected)' : ''));
+			foreach($block['via'] as $blocker) {
+				$ami->command($fp, "rpt cmd $localnode ilink 11 $blocker");
+				$out[] = "Disconnected blocking link $blocker.";
+			}
+			usleep(1500000);
+		}
+	}
 	switch($e['action']) {
 		case 'connect':
 			if(!empty($e['autodisc'])) { $out[] = $ami->command($fp, "rpt cmd $localnode ilink 6 0"); usleep(500000); }

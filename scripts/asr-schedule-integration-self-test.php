@@ -64,4 +64,54 @@ foreach(['1.06','1.07','1.08','1.09','1.10','1.14'] as $version) {
     }
 }
 
+// #609: blocking-link check before a scheduled connect.
+class AsrFakeSchedAmi {
+	public $sent = []; public $nodes; public $lstats;
+	function __construct($nodes, $lstats) { $this->nodes = $nodes; $this->lstats = $lstats; }
+	function command($fp, $cmd) {
+		$this->sent[] = $cmd;
+		if(str_starts_with($cmd, 'rpt nodes ')) return $this->nodes;
+		if(str_starts_with($cmd, 'rpt lstats ')) return $this->lstats;
+		return 'OK';
+	}
+}
+$nodesOut = "\n************************* CONNECTED NODES *************************\n\nT2000, T45479, T55553, T623122\n";
+$lstatsOut = "NODE      PEER                                   RECONNECTS  DIRECTION  CONNECT TIME        CONNECT STATE\n----      ----                                   ----------  ---------  ------------        -------------\n2000      127.0.0.1                              0           OUT        00:10:00            ESTABLISHED\n55553     203.0.113.5                            0           IN         01:00:00            ESTABLISHED\n";
+must(schedParseLinkedNodes($nodesOut) === ['2000','45479','55553','623122'], 'linked node parse failed');
+must(schedParseLinkedNodes("\n*** CONNECTED NODES ***\n\n<NONE>\n") === [], 'NONE parse failed');
+must(schedParseDirectLinks($lstatsOut) === ['2000','55553'], 'direct link parse failed: ' . json_encode(schedParseDirectLinks($lstatsOut)));
+$stats = function($node) { return $node === '623122' ? ['55553', '99999'] : null; };
+$noStats = function($node) { return null; };
+$base = ['id'=>'00000001','action'=>'connect','node'=>'623122','time'=>'07:00','days'=>[1],'perm'=>false,'autodisc'=>false,'duration'=>0,'enabled'=>true];
+
+// Not in the tree: connect is sent, no stats lookup needed.
+$ami = new AsrFakeSchedAmi("T2000\n", $lstatsOut);
+schedExecute($ami, null, '641890', array_merge($base, ['node'=>'12345']), function() { throw new RuntimeException('stats must not be queried'); });
+must(end($ami->sent) === 'rpt cmd 641890 ilink 3 12345', 'unblocked connect not sent');
+// Already a direct link: left to app_rpt (mode change).
+$ami = new AsrFakeSchedAmi($nodesOut, $lstatsOut);
+schedExecute($ami, null, '641890', array_merge($base, ['node'=>'55553']), $stats);
+must(end($ami->sent) === 'rpt cmd 641890 ilink 3 55553', 'direct-link connect not sent');
+// Blocked, no opt-in: refused with the blocker named, nothing disconnected.
+$ami = new AsrFakeSchedAmi($nodesOut, $lstatsOut);
+try { schedExecute($ami, null, '641890', $base, $stats); must(false, 'blocked connect sent'); }
+catch(RuntimeException $error) { must(str_contains($error->getMessage(), 'Blocked: node 623122 is already reachable through link 55553'), $error->getMessage()); }
+must(!preg_grep('/ilink/', $ami->sent), 'blocked schedule sent an ilink command');
+// Blocked, opted in: only the identified blocker is disconnected, then connect.
+$ami = new AsrFakeSchedAmi($nodesOut, $lstatsOut);
+$result = schedExecute($ami, null, '641890', array_merge($base, ['clearblock'=>true]), $stats);
+must(array_values(preg_grep('/ilink/', $ami->sent)) === ['rpt cmd 641890 ilink 11 55553', 'rpt cmd 641890 ilink 3 623122'], json_encode($ami->sent));
+must(str_contains($result, 'Disconnected blocking link 55553.'), 'clear result missing');
+// Opted in but the blocker can't be identified: nothing is disconnected.
+$ami = new AsrFakeSchedAmi($nodesOut, $lstatsOut);
+try { schedExecute($ami, null, '641890', array_merge($base, ['clearblock'=>true]), $noStats); must(false, 'unidentified block connect sent'); }
+catch(RuntimeException $error) { must(str_contains($error->getMessage(), 'could not be identified'), $error->getMessage()); }
+must(!preg_grep('/ilink/', $ami->sent), 'unidentified block disconnected something');
+// Validation: opt-in stored for connect, refused for disconnect.
+$error = '';
+$entry = schedValidate(['action'=>'monitor','node'=>'623122','time'=>'07:00','days'=>'','clearblock'=>'true'], $error);
+must(is_array($entry) && $entry['clearblock'] === true && str_contains(schedDescribe($entry), '(clear blocking link)'), 'clearblock not stored');
+$error = '';
+must(schedValidate(['action'=>'disconnect','node'=>'1','time'=>'07:00','days'=>'','clearblock'=>'true'], $error) === false, 'disconnect clearblock accepted');
+
 echo "ASR schedule integration self-test: ok\n";
