@@ -212,7 +212,7 @@ function asrWriteOwnedFriendlyNames(string $path, array $bridges): bool
     $data = json_encode((object) array_map('strval', $bridges), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     if (!is_string($data)) return false;
     $tmp = $path . '.asr-tmp.' . bin2hex(random_bytes(8));
-    $mask = umask(0022);
+    $mask = umask(0077);
     $handle = @fopen($tmp, 'xb');
     umask($mask);
     if ($handle === false) return false;

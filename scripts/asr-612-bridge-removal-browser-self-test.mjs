@@ -46,11 +46,13 @@ try {
   const rowInfo = (node) => page.$$eval('.allscan-connection-row', (rows, wanted) => rows
     .map((row) => Array.from(row.querySelectorAll('td'), (cell) => (cell.textContent || '').trim()))
     .filter((cells) => cells.includes(wanted)), node)
+  // Read through a function: the count changes in a request handler.
+  const fetchCount = () => configFetches
   const refocusAfterThrottle = async () => {
-    const before = configFetches
+    const before = fetchCount()
     await page.waitForTimeout(15_500)
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    for (let i = 0; i < 50 && configFetches === before; i++) await page.waitForTimeout(100)
+    for (let i = 0; i < 50 && fetchCount() === before; i++) await page.waitForTimeout(100)
     assert(configFetches > before, 'dashboard did not re-check the runtime configuration on focus')
     await page.waitForTimeout(1500)
   }
