@@ -20,6 +20,8 @@ args = parser.parse_args()
 
 ORIGIN = 'https://asr.passkey-test.invalid'
 RP_ID = 'asr.passkey-test.invalid'
+# The same origin over plain HTTP: every check below expects it to be refused.
+PLAIN_HTTP_ORIGIN = ORIGIN.replace('https:', 'http:', 1)
 WEEK = 604800
 
 FIXTURE = r'''<?php
@@ -279,7 +281,7 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
         check('forged passkey token rejected while disabled', forged.whoami()['name'] is None)
 
         # --- Configuration must be complete and safe.
-        for bad in ('http://asr.passkey-test.invalid', 'https://192.0.2.10', 'https://Asr.Example', 'https://a.invalid/asr'):
+        for bad in (PLAIN_HTTP_ORIGIN, 'https://192.0.2.10', 'https://Asr.Example', 'https://a.invalid/asr'):
             enable(origin=bad)
             check(f'unsafe origin {bad} keeps passkeys off', alice.api('passkey-status', method='GET')[1]['enabled'] is False)
         enable()
@@ -299,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
         anon = Browser()
         check('missing Origin rejected', anon.api('passkey-login-options', origin=None)[0] == 403)
         check('foreign Origin rejected', anon.api('passkey-login-options', origin='https://evil.invalid')[0] == 403)
-        check('plain-HTTP Origin rejected', anon.api('passkey-login-options', origin='http://asr.passkey-test.invalid')[0] == 403)
+        check('plain-HTTP Origin rejected', anon.api('passkey-login-options', origin=PLAIN_HTTP_ORIGIN)[0] == 403)
         check('missing control header rejected', anon.api('passkey-login-options', requested=None)[0] == 403)
         check('GET to login rejected', anon.api('passkey-login-options', method='GET')[0] == 405)
 
@@ -475,7 +477,7 @@ with tempfile.TemporaryDirectory(prefix='asr-passkeys-') as directory:
         helper = [sys.executable, str(ROOT / 'scripts/asr-passkeys.py'), '--config', str(root / 'helper.json'), '--store', str(store_dir / 'passkeys.sqlite3')]
         out = subprocess.run(helper + ['status'], capture_output=True, text=True)
         check('helper reports disabled by default', out.returncode == 0 and 'Passkeys: disabled' in out.stdout, out)
-        out = subprocess.run(helper + ['enable', '--origin', 'http://bad.invalid'], capture_output=True, text=True)
+        out = subprocess.run(helper + ['enable', '--origin', PLAIN_HTTP_ORIGIN], capture_output=True, text=True)
         check('helper refuses non-HTTPS origin', out.returncode == 2, out)
         out = subprocess.run(helper + ['enable', '--origin', 'https://192.0.2.1'], capture_output=True, text=True)
         check('helper refuses IP origin', out.returncode == 2, out)

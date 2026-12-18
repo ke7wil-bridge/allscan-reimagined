@@ -378,10 +378,10 @@ install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-migrate-tgif-environment
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-tgif-user-session.py" /usr/local/sbin/allscan-reimagined-tgif-user-session
 # Record the DMR network profile on DMR bridges made before #123. Config
 # fields only; existing TGIF runtimes are not touched. Exit 3 = current.
-if [ -f "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" ] && [ -f "$CONFIG_DIR/config.json" ]; then
+if [[ -f "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" ]] && [[ -f "$CONFIG_DIR/config.json" ]]; then
   dmr_network_status=0
   python3 "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" --config "$CONFIG_DIR/config.json" || dmr_network_status=$?
-  [ "$dmr_network_status" -eq 0 ] || [ "$dmr_network_status" -eq 3 ] || echo "WARNING: DMR network profile migration failed; DMR bridges keep working as TGIF" >&2
+  [[ "$dmr_network_status" -eq 0 ]] || [[ "$dmr_network_status" -eq 3 ]] || echo "WARNING: DMR network profile migration failed; DMR bridges keep working as TGIF" >&2
 fi
 # #610: keep connect/disconnect voice announcements as set in ASR Admin
 # (bridge nodes off by default; main node untouched unless chosen). Exit 3 = current.
@@ -531,7 +531,7 @@ if [ -f "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" ]; then
   # copies or an update never reaches them (Beta 8.9.6: Net Bridge Disconnect
   # unconfirmed by a proxy that predated 8.9.1). Restart only running bridges.
   for proxy_copy in /opt/allscan-reimagined-bridges/*/mmdvm/asr-tgif-dmr-proxy.py; do
-    [ -f "$proxy_copy" ] && [ ! -L "$proxy_copy" ] || continue
+    [[ -f "$proxy_copy" ]] && [[ ! -L "$proxy_copy" ]] || continue
     cmp -s "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" "$proxy_copy" && continue
     install -m "$(stat -c %a "$proxy_copy")" -o "$(stat -c %u "$proxy_copy")" -g "$(stat -c %g "$proxy_copy")" \
       "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" "$proxy_copy"
@@ -1607,7 +1607,7 @@ for runtime_file in "$ALLSCAN_DIR"/favorites*.ini \
   # Follow only the root-created link in this root-owned web tree; its target
   # may sit in a web-writable directory and must itself be a regular file.
   runtime_target=$runtime_file
-  if [ -L "$runtime_file" ]; then
+  if [[ -L "$runtime_file" ]]; then
     runtime_target=$(readlink -- "$runtime_file") || continue
     case "$runtime_target" in
       /*) ;;
@@ -1626,7 +1626,7 @@ if [ -f /etc/allscan/allscan.db ]; then
   secure_regular_file_metadata "$WEB_GROUP:$WEB_GROUP" 660 /etc/allscan/allscan.db || true
 fi
 /usr/local/sbin/allscan-reimagined-friendly-names --once >/dev/null 2>&1 || true
-if [ -f /etc/allscan/asdb.txt ]; then
+if [[ -f /etc/allscan/asdb.txt ]]; then
   secure_regular_file_metadata "root:$WEB_GROUP" 664 /etc/allscan/asdb.txt || true
 fi
 /usr/local/sbin/allscan-reimagined-manager-perms >/dev/null 2>&1 || true
