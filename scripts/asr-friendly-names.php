@@ -6,6 +6,13 @@ const ASR_LOCAL_DB_FILE = '/etc/allscan/asdb.txt';
 // while it is still byte-for-byte the line ASR wrote (#612); anything else in
 // the node databases is never touched.
 const ASR_FRIENDLY_NAME_STATE = '/var/lib/allscan-reimagined/friendly-names-owned.json';
+// Bridges removed before the ownership record existed left their names
+// behind with no record (#612).  A one-time pass removes only lines that carry
+// ASR's own shape and whose node no longer exists anywhere on this system; the
+// record of what it removed stays here.
+const ASR_FRIENDLY_NAME_LEGACY = '/var/lib/allscan-reimagined/friendly-names-legacy-cleanup.json';
+const ASR_RPT_CONF_FILES = ['/etc/asterisk/rpt.conf', '/etc/asterisk/custom/rpt.conf'];
+const ASR_RPT_CONF_GLOB = '/etc/asterisk/custom/rpt/*.conf';
 const ASR_FRIENDLY_NAME_FILES = [
     ASR_LOCAL_DB_FILE,
     '/var/www/html/asr/astdb.txt',
@@ -129,6 +136,42 @@ if (($argv[1] ?? '') === '--self-test') {
         foreach (glob($stateFixture . '/*') ?: [] as $path) unlink($path);
         rmdir($stateFixture);
     }
+    // #612 legacy: only ASR-shaped bridge lines for nodes that exist nowhere.
+    $legacyLines = [
+        '1001|TGIF DMR Bridge||', '1010|ZELLO Bridge||', '1011|Beacon Test Bridge||',
+        '1999|Unified Net Bridge||', '1885|YSF Net Bridge||', '6749|P25 Bridge||',
+        '1890|Netoholics D-Star Bridge||', '1500|Club Bridge|N0CALL|', '1600|My hotspot||',
+        '641893|Home Bridge||', '1700|Bridge||', 'x12|Bad Bridge||', '1800|Two Bridge||', '1800|Two Bridge||',
+    ];
+    $legacy = asrLegacyFriendlyNames($legacyLines, ['1010' => 'ZELLO Bridge'], ['1890' => true, '641893' => true], '641893');
+    $legacyExpected = ['1001' => 'TGIF DMR Bridge', '1011' => 'Beacon Test Bridge', '1999' => 'Unified Net Bridge',
+        '1885' => 'YSF Net Bridge', '6749' => 'P25 Bridge', '1800' => 'Two Bridge'];
+    if ($legacy !== $legacyExpected) {
+        throw new RuntimeException('Legacy friendly-name cleanup selected the wrong lines: ' . json_encode($legacy));
+    }
+    if (asrMergeFriendlyNameLines($legacyLines, ['1010' => 'ZELLO Bridge'], $legacy) !== [
+        '1010|ZELLO Bridge||', '1890|Netoholics D-Star Bridge||', '1500|Club Bridge|N0CALL|',
+        '1600|My hotspot||', '641893|Home Bridge||', '1700|Bridge||', 'x12|Bad Bridge||',
+    ]) {
+        throw new RuntimeException('Legacy friendly-name cleanup removed or kept the wrong lines.');
+    }
+    $rptFixture = sys_get_temp_dir() . '/asr-friendly-rpt-' . bin2hex(random_bytes(8));
+    mkdir($rptFixture . '/custom/rpt', 0700, true);
+    try {
+        file_put_contents($rptFixture . '/rpt.conf', "[641893](node-main)\n[1010] ; Zello Bridge\n[nodes]\n1999 = radio@127.0.0.1:4574/1999,NONE\n1998 = radio@hub.example.org:4573/1998,NONE\n1997 = radio@localhost/1997,NONE\n[functions]\n1996 = radio@example.net/1996\n");
+        file_put_contents($rptFixture . '/custom/rpt/extra.conf', "[1890]\n");
+        if (asrRptNodeStanzas([$rptFixture . '/rpt.conf', $rptFixture . '/custom/rpt.conf'], $rptFixture . '/custom/rpt/*.conf')
+                !== ['641893' => true, '1010' => true, '1998' => true, '1890' => true]
+            || asrRptNodeStanzas([$rptFixture . '/missing.conf'], $rptFixture . '/custom/rpt/*.conf') !== null) {
+            throw new RuntimeException('Node stanza discovery is wrong or did not fail closed.');
+        }
+    } finally {
+        foreach (glob($rptFixture . '/custom/rpt/*') ?: [] as $path) unlink($path);
+        unlink($rptFixture . '/rpt.conf');
+        rmdir($rptFixture . '/custom/rpt');
+        rmdir($rptFixture . '/custom');
+        rmdir($rptFixture);
+    }
     echo "friendly-name stock-isolation self-test: ok" . PHP_EOL;
     exit(0);
 }
@@ -165,6 +208,17 @@ foreach ((array) ($config['bridges'] ?? []) as $bridge) {
 // the current bridge names become the record for later removals.
 $owned = asrReadOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE);
 $retired = asrRetiredFriendlyNames($owned, $bridges);
+$legacyPass = !file_exists(ASR_FRIENDLY_NAME_LEGACY) && !is_link(ASR_FRIENDLY_NAME_LEGACY);
+if ($legacyPass) {
+    $stanzas = asrRptNodeStanzas(ASR_RPT_CONF_FILES, ASR_RPT_CONF_GLOB);
+    $localMode = 0;
+    $localLines = asrReadRegularLines(ASR_LOCAL_DB_FILE, $localMode);
+    if ($stanzas === null) {
+        $legacyPass = false;  // cannot prove a node is gone: keep everything
+    } else {
+        $retired += asrLegacyFriendlyNames($localLines ?? [], $bridges, $stanzas, trim((string) ($config['node'] ?? '')));
+    }
+}
 if (!$bridges && !$retired) {
     if ($owned === null) asrWriteOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE, []);
     exit(0);
@@ -177,7 +231,76 @@ foreach (ASR_FRIENDLY_NAME_FILES as $file) {
     if (asrPreservePublicDbLink($file)) continue;
     asrUpdateFriendlyNameFile($file, $bridges, $file === ASR_LOCAL_DB_FILE, $retired);
 }
-asrWriteOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE, $bridges);
+if (asrWriteOwnedFriendlyNames(ASR_FRIENDLY_NAME_STATE, $bridges) && $legacyPass) {
+    $legacyRemoved = array_diff_key($retired, (array) $owned);
+    asrWriteJsonState(ASR_FRIENDLY_NAME_LEGACY, ['checkedAt' => time(), 'removed' => (object) $legacyRemoved]);
+}
+
+/**
+ * Lines a bridge removed before the ownership record left behind (#612): ASR's
+ * exact "node|... Bridge||" shape, a node number that is neither a configured
+ * bridge, the local node, nor any node defined in rpt.conf.  An operator's own
+ * entries (with a callsign or location, or another name) are never selected.
+ */
+function asrLegacyFriendlyNames(array $lines, array $bridges, array $stanzas, string $localNode): array
+{
+    $legacy = [];
+    foreach ($lines as $line) {
+        if (!preg_match('/^([0-9]{3,10})\|([^|\x00-\x1F\x7F]*[^ |\x00-\x1F\x7F] Bridge)\|\|$/D', (string) $line, $match)) continue;
+        [, $node, $title] = $match;
+        if (isset($bridges[$node]) || isset($stanzas[$node]) || $node === $localNode) continue;
+        $legacy[$node] = $title;
+    }
+    return $legacy;
+}
+
+/** Node stanzas defined in rpt.conf and its custom includes; null if unreadable. */
+function asrRptNodeStanzas(array $files, string $pattern): ?array
+{
+    $main = array_shift($files);
+    if (!is_string($main) || !is_file($main) || !is_readable($main)) return null;
+    $stanzas = [];
+    foreach (array_merge([$main], $files, glob($pattern) ?: []) as $file) {
+        if (!is_file($file)) continue;
+        $text = @file_get_contents($file);
+        if ($text === false) return null;
+        $section = '';
+        foreach (preg_split('/\R/', $text) as $line) {
+            if (preg_match('/^\[([^\]]+)\]/', $line, $match)) {
+                $section = $match[1];
+                if (preg_match('/^[0-9]{3,10}$/D', $section)) $stanzas[$section] = true;
+                continue;
+            }
+            // A [nodes] route to another server is a real remote node whose
+            // name an operator may rely on; a loopback route to a node with no
+            // stanza is a leftover of a removed local bridge.
+            if ($section === 'nodes'
+                && preg_match('/^\s*([0-9]{3,10})\s*=\s*[^@;]*@\[?([^\]:\/,;\s]+)/', $line, $match)
+                && !in_array(strtolower($match[2]), ['127.0.0.1', 'localhost', '::1'], true)) {
+                $stanzas[$match[1]] = true;
+            }
+        }
+    }
+    return $stanzas;
+}
+
+function asrWriteJsonState(string $path, array $data): bool
+{
+    $json = json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    if (!is_string($json) || is_link($path) || !is_dir(dirname($path))) return false;
+    $tmp = $path . '.asr-tmp.' . bin2hex(random_bytes(8));
+    $mask = umask(0077);
+    $handle = @fopen($tmp, 'xb');
+    umask($mask);
+    if ($handle === false) return false;
+    $written = fwrite($handle, $json . "\n") === strlen($json) + 1 && fflush($handle);
+    fclose($handle);
+    if (!$written || !@rename($tmp, $path)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}
 
 /** Bridges whose name ASR wrote before but which are no longer configured. */
 function asrRetiredFriendlyNames(?array $owned, array $bridges): array
