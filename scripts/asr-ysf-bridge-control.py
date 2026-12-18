@@ -624,11 +624,17 @@ def parse_imported_hosts(content: bytes) -> tuple[str, list[dict]]:
     return text, destinations
 
 
+MAINTENANCE_WRITER_MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
+MAINTENANCE_WRITER = Path("/usr/local/libexec/allscan-reimagined/asr-maintenance-writer.py")
+
+
 def _admit_ysf_mutation(action: str, identity: str, execute, precheck=None):
+    # The writer is installed in libexec, never beside the renamed sbin control.
+    if not os.path.lexists(MAINTENANCE_WRITER_MARKER):
+        return execute()
     try:
         spec = importlib.util.spec_from_file_location(
-            "asr_maintenance_writer_hook",
-            Path(__file__).resolve().with_name("asr-maintenance-writer.py"),
+            "asr_maintenance_writer_hook", MAINTENANCE_WRITER,
         )
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
