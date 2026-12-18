@@ -1908,6 +1908,14 @@ if ! prune_old_backups; then
   echo "WARNING: Old rollback backups could not be pruned automatically." >&2
 fi
 
+# ASR is updated and healthy. Update ASRPlus too where its package is installed
+# (backup, checks, automatic restore). An ASRPlus problem never undoes ASR.
+if [ -f "$PAYLOAD_DIR/asrplus/install.sh" ]; then
+  if ! sh "$PAYLOAD_DIR/asrplus/install.sh" --upgrade; then
+    echo "WARNING: ASRPlus was not updated; the previous ASRPlus was kept running." >&2
+  fi
+fi
+
 asr_diagnostic completed
 echo "[8/8] Installation complete."
 echo

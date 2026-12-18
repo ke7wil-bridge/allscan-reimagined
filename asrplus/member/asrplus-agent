@@ -307,11 +307,25 @@ def collect(config: dict) -> dict:
         "last_talkers": talkers.get("last_talkers", [])} | telemetry
 
 
+def asrplus_version() -> str:
+    """VERSION beside the installed agent (or the source tree's), for the controller's version column."""
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "VERSION", here.parent / "VERSION"):
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,31}", value):
+            return value
+    return ""
+
+
 def stamped_status(config: dict) -> dict:
     started_ms = time.time_ns() // 1_000_000
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
     return collect(config) | (extra if isinstance(extra, dict) else {}) | {
+        "asrplus_version": asrplus_version(),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 

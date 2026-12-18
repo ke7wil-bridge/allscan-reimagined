@@ -25,6 +25,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 sys.path.insert(0, "/usr/local/lib/asrplus")
 import asrplus_network  # noqa: E402
+LOCAL_VERSION = asrplus_network.installed_version(__file__)
 import asrplus_site  # noqa: E402
 
 
@@ -1470,6 +1471,7 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
         "streamReceivedEpochMs": max(0, int(fast_timing.get("receiver_received_epoch_ms") or 0)),
         "connections": connections, "talkers": talkers, "bridges": bridges,
         "admissionCapacity": capacity,
+        "asrplusVersion": LOCAL_VERSION if is_local(hub) else asrplus_network.clean_version(status.get("asrplus_version")),
         "controlsAvailable": hub.get("controlsAvailable", True),
         "moderationAvailable": hub.get("controlsAvailable", True) is True and hub.get("moderationAvailable", True) is True,
     }
@@ -1607,7 +1609,7 @@ def build_snapshot(config: dict, label_cache=None, *, persist_echo=True, probe_c
         "node": hub.get("node", ""), "txState": hub.get("txState", "unknown"),
         **{key: hub.get(key, 0) for key in timing_keys}}
         for hub in hubs if hub.get("id")}
-    return {"ok": True, "generatedEpoch": now, "hubs": hubs,
+    return {"ok": True, "generatedEpoch": now, "hubs": hubs, "asrplusVersion": LOCAL_VERSION,
             "talkers": talkers, "telemetry": telemetry}
 
 

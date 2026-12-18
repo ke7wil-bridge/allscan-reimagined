@@ -16,6 +16,12 @@ tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-sta
 command -v python3 >/dev/null || { echo "python3 is missing." >&2; exit 1; }
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "Python 3.9 or newer is needed." >&2; exit 1; }
 
+# Run by ASR's installer after every ASR update: update an ASRPlus this
+# package installed, with a backup and automatic restore. Never installs.
+if [ "${1:-}" = "--upgrade" ]; then
+  exec python3 "$here/upgrade.py" "$here"
+fi
+
 # Never replace an ASRPlus that was set up some other way.
 for tool in $tools; do
   target=/usr/local/sbin/$tool
@@ -46,6 +52,9 @@ for file in "$here"/lib/*; do
   case "$file" in *.py) mode=0644 ;; *) mode=0755 ;; esac
   install -m "$mode" -o root -g root "$file" "$lib/"
 done
+install -m 0644 -o root -g root "$here/VERSION" "$lib/VERSION"
+sha256sum "$here/SHA256SUMS" | cut -d' ' -f1 > "$lib/PACKAGE-SHA256"
+chmod 0644 "$lib/PACKAGE-SHA256"
 for tool in $tools; do ln -sfn "$lib/$tool" "/usr/local/sbin/$tool"; done
 for unit in $units; do install -m 0644 -o root -g root "$here/systemd/$unit" "/etc/systemd/system/$unit"; done
 systemctl daemon-reload
