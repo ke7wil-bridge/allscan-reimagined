@@ -91,6 +91,23 @@ def main() -> None:
         rendered = zello.integration_files(root, plan)[zello.RPT][0].decode()
         node = plan["bridgeNode"]
         assert f"{node} = radio@127.0.0.1:4574/{node},NONE" in rendered
+        entry = next(b for b in json.loads(zello.integration_files(root, plan)[zello.CONFIG][0])["bridges"]
+                     if b.get("id") == "zello_test")
+        assert entry["fixedBridgeRecovery"] is True, "fresh Zello install must restore its hub link after reboot"
+        config_file = root / "etc/allscan-reimagined/config.json"
+        original_config = config_file.read_text(encoding="utf-8")
+        saved = json.loads(original_config)
+        saved.setdefault("bridges", []).append({**entry, "fixedBridgeRecovery": False})
+        config_file.write_text(json.dumps(saved), encoding="utf-8")
+        record = root / "var/lib/allscan-reimagined/bridge-setup/installations/zello_test.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text("{}", encoding="utf-8")
+        replan = zello.plan(root, request, require_compose=False)
+        kept = next(b for b in json.loads(zello.integration_files(root, replan)[zello.CONFIG][0])["bridges"]
+                    if b.get("id") == "zello_test")
+        assert kept["fixedBridgeRecovery"] is False, "reinstall must keep an administrator's explicit recovery choice"
+        config_file.write_text(original_config, encoding="utf-8")
+        record.unlink()
         write(config / "local-iax.conf", "bindport=4575\n")
         assert zello.plan(root, request, require_compose=False)["digest"] != plan["digest"]
         try:
