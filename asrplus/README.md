@@ -34,6 +34,15 @@ moved into ASR, one tested piece at a time.
   hubs fail closed. Admission (capacity) telemetry shows only when a
   root-owned `/opt/asrplus-site/asrplus_collector_hooks.py` provides it.
 - `common/asrplus_site.py`: the shared, trust-checked site hooks loader.
+- `VERSION`, `package/`: the ASRPlus package. A copy rides inside every
+  signed ASR release, and ASR's installer runs `install.sh --upgrade` after
+  each ASR update, so ASRPlus is updated on every node with its ASR update,
+  in the same order. `package/upgrade.py` only updates an ASRPlus this package
+  installed (never installs, never touches one set up another way, never
+  downgrades), keeps a backup in `/var/backups/asrplus`, checks the new files
+  and that running services stay up, and puts the backup back if not. The
+  result is in `/var/lib/asrplus/self-update.json`; the dashboard shows each
+  node's ASRPlus version and marks a node still waiting for its update.
 - `tests/`: offline tests using documentation node numbers. The release gate
   runs every `tests/test_*.py`.
 

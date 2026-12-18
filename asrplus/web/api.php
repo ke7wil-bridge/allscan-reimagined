@@ -97,7 +97,9 @@ if ($method === 'GET') {
         $talkers[] = $talker;
     }
     $payload = ['ok' => !empty($status['ok']), 'generatedEpoch' => $generated,
-        'network' => ['name' => $network['name']], 'hubs' => $hubs, 'talkers' => $talkers];
+        'network' => ['name' => $network['name']], 'hubs' => $hubs, 'talkers' => $talkers,
+        'asrplusVersion' => is_string($status['asrplusVersion'] ?? null)
+            && preg_match('/^[0-9][0-9A-Za-z.+-]{0,31}$/', $status['asrplusVersion']) ? $status['asrplusVersion'] : ''];
     $body = (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if ($payload['ok']) {
         $revision = hash('sha256', $body);

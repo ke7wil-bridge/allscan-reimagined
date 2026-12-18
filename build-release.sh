@@ -498,6 +498,9 @@ python3 scripts/asr-frontend-lock.py generate "$STAGE/payload/web" "$STAGE/paylo
 python3 scripts/asr-frontend-lock.py verify "$STAGE/payload/frontend-manifest.json" "$STAGE/payload/web"
 install -m 755 scripts/asr-frontend-lock.py "$STAGE/payload/scripts/asr-frontend-lock.py"
 install -m 755 scripts/asr-docker-frontend-monitor.py "$STAGE/payload/scripts/asr-docker-frontend-monitor.py"
+# ASRPlus rides every ASR release (covered by the release signature). install.sh
+# updates it on nodes where the ASRPlus package is already installed; never installs it.
+sh asrplus/package/assemble.sh "$(cat asrplus/VERSION)" "$STAGE/payload/asrplus"
 install -m 644 asr-api.php "$STAGE/payload/server/asr-api.php"
 install -m 755 allscan_wt_clients.sh "$STAGE/payload/bin/allscan_wt_clients.sh"
 install -m 755 scripts/asr-configure.sh "$STAGE/payload/scripts/asr-configure.sh"

@@ -242,6 +242,23 @@ main {
   letter-spacing: 0.02em;
 }
 
+.asrplus-version {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.asrplus-version.is-behind {
+  color: #f5c451;
+  opacity: 1;
+}
+
+html[data-theme="light"] .asrplus-version.is-behind {
+  color: #8a5a00;
+}
+
 .connection-count {
   justify-self: end;
   padding: 4px 9px;
