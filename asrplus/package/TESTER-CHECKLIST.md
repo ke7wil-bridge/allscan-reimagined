@@ -1,0 +1,92 @@
+# ASRPlus test build: tester checklist
+
+ASRPlus lets one of your ASR nodes (the **controller**) show and control your
+other ASR nodes (the **members**) on one page. This is an early test build.
+It is off until you set it up, and you can turn it off at any time.
+
+What you need:
+
+- ASR already installed and working on every node.
+- The controller must be reachable from each member over SSH (port 22) on
+  your own network. Members never need to be reachable from outside.
+- About 10 minutes for the first two nodes.
+
+Everything below is typed on the node named in each step. Each node creates
+its own keys. Nothing is shared with anyone outside your network.
+
+## 1. Install on every node
+
+Copy `asrplus-test-<version>.tar.gz` to each node, then:
+
+    tar xzf asrplus-test-<version>.tar.gz
+    cd asrplus-test-<version>
+    sudo ./install.sh
+
+- [ ] It says "installed and off" on every node.
+
+## 2. Make the controller
+
+On the node you want in charge (use its own node number and any name you like):
+
+    sudo asrplus create --node 2000 --name "My Network"
+
+- [ ] It says the network is set up.
+- [ ] Sign in to ASR on that node and open `/asr/asrplus/`. You see your
+      network with the controller node on it.
+
+## 3. Add each member
+
+On the member (its node number, and the controller's address on your network):
+
+    sudo asrplus join --node 2001 --controller 192.168.1.10
+
+It prints a line starting with `sudo asrplus approve ASRPLUS-JOIN-1:`.
+Copy that whole line and run it on the **controller**. The controller prints
+a line starting with `sudo asrplus finish ASRPLUS-OK-1:`. Copy that whole line
+and run it on the **member** within one hour.
+
+- [ ] The member says it is now a member of your network.
+- [ ] Within a few seconds the member shows on the controller's ASRPlus page.
+- [ ] Repeat for each member.
+
+## 4. Try it
+
+On the controller's ASRPlus page:
+
+- [ ] Each node shows its current links, and they update when you change a
+      link on that node.
+- [ ] Connect a member to another node from the page. The link appears on
+      the member within a few seconds.
+- [ ] Disconnect it again from the page.
+- [ ] Key up on a member. The talker shows on the page.
+- [ ] Turn a member off (or unplug its network). The page shows it offline
+      within about 30 seconds, and back online when it returns.
+- [ ] Reboot the controller and a member. Everything comes back by itself.
+
+Handy commands on any node:
+
+    sudo asrplus status     # what this node is and what it can see
+    sudo asrplus check      # look for setup problems
+
+## 5. Remove a member, or turn it all off
+
+- Remove one member (on the controller): `sudo asrplus remove 2001`
+- Turn ASRPlus off on a node and delete its keys: `sudo asrplus off --yes`
+- Remove the program too: `sudo ./install.sh --remove` (after `off`)
+
+- [ ] After `remove`, that member can no longer reach the controller.
+
+## Not in this test build
+
+Bans and moderation, remote ASR updates, and network-wide settings are not
+in this build yet. Only connect, disconnect and status are.
+
+## Reporting a problem
+
+Open https://github.com/ke7wil-bridge/allscan-reimagined/issues/new/choose and
+pick **Bug report**. Put "ASRPlus test" and the version from the `VERSION`
+file in the title. Include the output of `sudo asrplus status` and
+`sudo asrplus check` from the nodes involved.
+
+**Never paste** the join or approval codes, anything from `/etc/asrplus/`,
+or `/root/.ssh/` into a report. The issues page is public.

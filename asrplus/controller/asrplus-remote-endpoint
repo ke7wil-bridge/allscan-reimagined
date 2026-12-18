@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,8 @@ LINK_TIMING_PATH = Path("/var/log/asrplus-link-timing.jsonl")
 INTEGRITY_CONFIG = Path(os.environ.get(
     "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
 UPDATE_EXECUTION_MARKER = Path("/etc/asrplus/update-execution-enabled")
+ENROLL_ROOT = Path("/var/lib/asrplus/enroll")
+ENROLL_WINDOW_SECONDS = 3600
 LEASE_SECONDS = 15
 LEGACY_MAX_AGE_SECONDS = 300
 
@@ -533,7 +536,28 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
 
 
 CORE_COMMANDS = {"asrplus-status": "status", "asrplus-update-status": "update-status",
-                 "asrplus-sync": "sync", "asrplus-poll": "poll"}
+                 "asrplus-sync": "sync", "asrplus-poll": "poll", "asrplus-enroll": "enroll"}
+
+
+def enroll(hub: str, now: int | None = None) -> dict:
+    """Hand a newly approved member its command key, once.
+
+    `asrplus approve` on the controller opens a one-hour window by writing
+    ENROLL_ROOT/<hub>. The member's pinned SSH key already identifies the hub,
+    so the key never has to be copied by hand. The window closes on first use.
+    """
+    marker = ENROLL_ROOT / hub
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        raise ValueError("enrollment is not open for this node") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("enrollment is not open for this node")
+    marker.unlink()
+    if (int(time.time()) if now is None else now) - info.st_mtime > ENROLL_WINDOW_SECONDS:
+        raise ValueError("enrollment window expired; approve the node again")
+    integrity = load_central_hub(INTEGRITY_CONFIG, hub)
+    return {"ok": True, "keyId": integrity["keyId"], "key": integrity["key"].hex()}
 
 
 def command_name(original: str) -> str:
@@ -574,6 +598,8 @@ def main() -> int:
             response = poll(args.hub)
         elif name == "poll":
             response = poll(args.hub)
+        elif name == "enroll":
+            response = enroll(args.hub)
         elif name == "ack":
             response = acknowledge(args.hub, original.split(" ", 1)[1], read_input(16384))
         elif name == "state" and "state" in site_commands:

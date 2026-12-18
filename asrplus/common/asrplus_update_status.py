@@ -1,7 +1,7 @@
 """Read-only ASR updater telemetry. No network fetch, shell or actuation.
 
 The native ASR release check owns publication selection and package identity.
-A narrow root exporter lets the unprivileged Texas agent read only this
+A narrow root exporter lets an unprivileged member agent read only this
 projection, never the release cache, credentials, or privileged files.
 """
 import json

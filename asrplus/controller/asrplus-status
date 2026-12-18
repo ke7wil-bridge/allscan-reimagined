@@ -591,7 +591,7 @@ def aggregate_talkers(hubs: list[dict], now: int) -> list[dict]:
     ambiguous_relays = []
     # Suppress a downstream relay only when its observed upstream hub is
     # already known to have completed this same transmission. Propagate that
-    # evidence along the observed relay chain (Phoenix -> Kentucky -> Georgia)
+    # evidence along the observed relay chain (member -> controller -> browser)
     # rather than matching unrelated stations solely by nearby timestamps.
     # If multiple completed upstream events fit the same relay window, retain
     # the activity as ambiguous instead of guessing which one ended.
@@ -954,7 +954,8 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
     # Production evaluates each source after the actual snapshot read.
     read_clock = (lambda: now) if clock is None else (lambda: int(clock()))
     key = text(hub.get("stateKey"), 32)
-    status = read_json_file(text(hub.get("statusFile"), 512)) if hub.get("statusFile") else read_json_url(text(hub.get("statusUrl"), 1024))
+    status = (read_json_file(text(hub.get("statusFile"), 512)) if hub.get("statusFile")
+              else read_json_url(text(hub.get("statusUrl"), 1024)) if hub.get("statusUrl") else {})
     now = read_clock()
     connection_status = status.get("connection_status") if isinstance(status.get("connection_status"), dict) else {}
     # ASR is the sole talker authority. Remote snapshots must explicitly
@@ -975,6 +976,10 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
         echo_native, echo_duplicates = native_connection_rows(cache.get("current", {}).get(local_node_id, {}).get("remote_nodes"))
         echo_timing = cache.get("nodeTime", {}).get(local_node_id, {}).get("remote_nodes", {})
         echo_native_fresh = live_fresh
+        # A stock controller has no separate status feed: ASR's own live
+        # cache is its freshness source.
+        if not hub.get("statusFile") and not hub.get("statusUrl") and live_fresh:
+            status = dict(status, generated_epoch=link_source_epoch)
         if hub.get("fastTalkerStatusFile"):
             frame = read_json_file(text(hub["fastTalkerStatusFile"], 512))
             now_ms = int(clock() * 1000) if clock is not None else now * 1000
@@ -1831,8 +1836,6 @@ def collector_config(network, settings: dict) -> dict:
         if hub.restricted and "drop-client" not in hub.actions:
             entry["moderationAvailable"] = False
         entry.update(extra)
-        if hub.controller and "statusFile" not in entry and "statusUrl" not in entry:
-            raise ConfigError("the controller hub needs a statusFile or statusUrl setting")
         hubs.append(entry)
     # The legacy local state file (hub links before ASTAPI) is optional.
     return {"stateFile": _absolute(settings["stateFile"], "stateFile") if "stateFile" in settings else "",

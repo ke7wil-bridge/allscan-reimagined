@@ -14,8 +14,8 @@ import pwd
 STATE = Path('/var/lib/asrplus-release-check')
 INBOX = Path('/run/asrplus-release-check-inbox/request.json')
 EXPORT_UNIT = 'asrplus-update-status.service'
-# Satellites push the fresh result to MasterHub right away instead of on the
-# next publisher tick (up to a minute). MasterHub has no publisher unit.
+# Satellites push the fresh result to the controller right away instead of on the
+# next publisher tick (up to a minute). The controller has no publisher unit.
 PUBLISH_UNIT = 'asrplus-update-publisher.service'
 TTL = 240
 COOLDOWN = 300
@@ -70,7 +70,7 @@ def request(now, state=STATE, *, uid=0):
 def worker(now, state=STATE, inbox=INBOX, export_unit=EXPORT_UNIT, *, uid=0,
            publish_unit=None):
     # A trusted publisher can request only this one fixed operation. An
-    # unprivileged Texas publisher cannot choose commands, paths or arguments.
+    # unprivileged member publisher cannot choose commands, paths or arguments.
     # The persistent root-owned attempt record bounds work even across reboot.
     with locked_state(state, uid):
         requested = read_epoch(state/'request.json', now, uid=uid)

@@ -1,0 +1,11 @@
+[Unit]
+Description=ASRPlus member: check in with the controller every five seconds
+
+[Timer]
+OnBootSec=10
+OnUnitActiveSec=5
+AccuracySec=1
+Unit=asrplus-agent.service
+
+[Install]
+WantedBy=timers.target
