@@ -91,6 +91,14 @@ assert planner.network_id(3135475, None, "freedmr") == 3135475
 assert planner.network_id(3135475, 7, "systemx") == 313547507
 assert planner.network_id(311000, None, "freedmr") == 311000
 
+# Color code only matters on RF, so the setup form has no Color Code box and
+# every browser-driven install uses color code 1 (existing bridges keep theirs).
+for controller in sorted(Path(__file__).resolve().parent.parent.glob("compat/allscan-v1.*/asr-settings/settings-controller.php")):
+    text = controller.read_text()
+    assert "data-bridge-setup-dmr-color-code" not in text, controller
+    assert "setupDmrColorCode" not in text, controller
+    assert "'colorCode' => 1," in text, controller
+
 with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     root = Path(temporary)
     put(root, planner.CONFIG, json.dumps({"node": "623123", "bridges": []}) + "\n")
