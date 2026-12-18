@@ -5401,7 +5401,7 @@ if($asrTimerSelected !== '') {
 		var keyNote = document.querySelector('[data-bridge-setup-key-note]');
 		if(keyLabel) keyLabel.innerHTML = dmrNetwork === 'tgif' ? 'TGIF Hotspot Security Key <small>(not the website password)</small>' : 'Hotspot / Master Password <small>(' + (['freedmr','dmrplus'].indexOf(dmrNetwork) !== -1 ? 'blank uses the network default' : 'required') + ')</small>';
 		if(keyNote) keyNote.textContent = dmrNetwork === 'tgif' ? 'Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : 'The password ' + dmrNetworkName + ' expects from a hotspot with this DMR ID. ASR stores it on the node as a protected credential and does not show it on the dashboard.';
-		document.querySelectorAll('[data-bridge-setup-dmr-options-field]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard' && ['tgif','brandmeister'].indexOf(dmrNetwork) === -1); });
+		document.querySelectorAll('[data-bridge-setup-dmr-options-field]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard' && dmrNetwork !== 'tgif'); });
 		document.querySelectorAll('[data-bridge-setup-direct-dmr]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard'); });
 		document.querySelectorAll('[data-bridge-setup-dmr-username-field]').forEach(function(field) { field.hidden = !isDmr || dmrNetwork === 'tgif'; });
 		document.querySelectorAll('[data-bridge-setup-zello]').forEach(function(field) { field.hidden = !isZello; });
