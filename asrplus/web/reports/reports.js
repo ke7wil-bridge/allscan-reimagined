@@ -187,7 +187,7 @@
       }
     });
   }
-  const localStamp = (value) => new Date(value).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"});
+  const localStamp = (value) => new Date(value).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long",timeZone:state.zone||undefined});
   async function loadReport(day, context = "daily") {
     const token = ++state.navToken;
     notice();

@@ -201,7 +201,7 @@ class Period:
         notes = []
         if self.covered < span - GAP_SECONDS:
             missing = span - self.covered
-            notes.append(f"Recorder was not running for about {round(missing / 60)} minutes of this period.")
+            notes.append(f"About {round(missing / 60)} minutes of this period were not recorded (before recording started, or while it was stopped).")
         for start, end in self.gaps[:20]:
             notes.append(f"No network status from {time.strftime('%H:%M', time.localtime(start))} "
                          f"to {time.strftime('%H:%M', time.localtime(end))}.")
@@ -385,7 +385,12 @@ class Recorder:
                 self.outage[node] = now
             elif up and node in self.outage:
                 started = self.outage.pop(node)
-                text = (f"{names.get(str(hub.get('id')), node)} (node {node}) was offline from "
+                label = names.get(str(hub.get('id')), node)
+                if label.lower() not in (node, f"node {node}"):
+                    label = f"{label} (node {node})"
+                else:
+                    label = f"Node {node}"
+                text = (f"{label} was offline from "
                         f"{time.strftime('%H:%M', time.localtime(started))} to {time.strftime('%H:%M', time.localtime(now))}.")
                 for period in periods:
                     period.health.append(text)
