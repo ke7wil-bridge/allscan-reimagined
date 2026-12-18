@@ -155,16 +155,15 @@ def write_atomic(path: Path, text: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, config_path: Path = CONFIG, rpt_path: Path = RPT) -> int:
+    # Paths are fixed for the root helper; only the self-test passes others.
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", type=Path, default=CONFIG)
-    parser.add_argument("--rpt", type=Path, default=RPT)
     parser.add_argument("--check", action="store_true", help="report only; change nothing")
     parser.add_argument("--no-reload", action="store_true")
     args = parser.parse_args(argv)
     try:
-        config = json.loads(args.config.read_text())
-        text = args.rpt.read_text()
+        config = json.loads(config_path.read_text())
+        text = rpt_path.read_text()
     except (OSError, ValueError) as error:
         print(json.dumps({"ok": False, "error": str(error)[:200]}))
         return 1
@@ -176,8 +175,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         print(json.dumps({"ok": True, "pending": changed}))
         return 0
-    backup(args.rpt)
-    write_atomic(args.rpt, updated)
+    backup(rpt_path)
+    write_atomic(rpt_path, updated)
     reloaded = False
     if not args.no_reload and os.access(ASTERISK, os.X_OK):
         # Re-reads node settings without dropping links (as #160 EchoLink gains).

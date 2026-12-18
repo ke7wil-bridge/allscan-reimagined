@@ -75,12 +75,12 @@ with tempfile.TemporaryDirectory() as tmp:
     cfg = Path(tmp) / "config.json"
     rpt.write_text(RPT)
     cfg.write_text(json.dumps({"node": "641890", "bridges": [{"node": "1005"}]}))
-    assert mod.main(["--config", str(cfg), "--rpt", str(rpt), "--check"]) == 0
+    assert mod.main(["--check"], config_path=cfg, rpt_path=rpt) == 0
     assert rpt.read_text() == RPT
     mod.BACKUP_ROOT = Path(tmp) / "backups"
-    assert mod.main(["--config", str(cfg), "--rpt", str(rpt), "--no-reload"]) == 0
+    assert mod.main(["--no-reload"], config_path=cfg, rpt_path=rpt) == 0
     assert "telemdynamic = no" in rpt.read_text()
     assert len(list(mod.BACKUP_ROOT.glob("rpt.conf.*"))) == 1
-    assert mod.main(["--config", str(cfg), "--rpt", str(rpt), "--no-reload"]) == 3
+    assert mod.main(["--no-reload"], config_path=cfg, rpt_path=rpt) == 3
 
 print("ASR connect announcements self-test: ok")
