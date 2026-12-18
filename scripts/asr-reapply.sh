@@ -527,6 +527,17 @@ fi
 if [ -f "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" ]; then
   install -o root -g root -m 755 "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" \
     /usr/local/libexec/allscan-reimagined/asr-tgif-dmr-proxy.py
+  # The DMR installer copies the proxy into each bridge, so refresh existing
+  # copies or an update never reaches them (Beta 8.9.6: Net Bridge Disconnect
+  # unconfirmed by a proxy that predated 8.9.1). Restart only running bridges.
+  for proxy_copy in /opt/allscan-reimagined-bridges/*/mmdvm/asr-tgif-dmr-proxy.py; do
+    [ -f "$proxy_copy" ] && [ ! -L "$proxy_copy" ] || continue
+    cmp -s "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" "$proxy_copy" && continue
+    install -m "$(stat -c %a "$proxy_copy")" -o "$(stat -c %u "$proxy_copy")" -g "$(stat -c %g "$proxy_copy")" \
+      "$MASTER_DIR/runtime/dmr/asr-tgif-dmr-proxy.py" "$proxy_copy"
+    proxy_bridge=$(basename "$(dirname "$(dirname "$proxy_copy")")")
+    systemctl try-restart "asr-dmr-mmdvm-$proxy_bridge.service" >/dev/null 2>&1 || true
+  done
 fi
 # The direct DMR installer stages the standalone TGIF relay from beside itself.
 if [ -f "$MASTER_DIR/scripts/bridge-relays/asr-tgif-standalone-relay.py" ]; then

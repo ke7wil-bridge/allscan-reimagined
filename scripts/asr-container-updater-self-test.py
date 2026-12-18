@@ -22,6 +22,9 @@ def load(name: str, file: str):
     module = importlib.util.module_from_spec(spec)
     assert spec.loader
     spec.loader.exec_module(module)
+    if hasattr(module, "bridge_runtime_root"):
+        # Never read or refresh this machine's real bridges from a self-test.
+        module.bridge_runtime_root = lambda: Path("/nonexistent/asr-self-test-bridges")
     return module
 
 
