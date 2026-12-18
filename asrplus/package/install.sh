@@ -9,8 +9,8 @@ lib=/usr/local/lib/asrplus
 # ASR's own updater keeps this link; asrplus-status.service restores it too.
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service"
-tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service"
+tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing." >&2; exit 1; }
@@ -51,10 +51,9 @@ for unit in $units; do install -m 0644 -o root -g root "$here/systemd/$unit" "/e
 systemctl daemon-reload
 
 install -d -m 0755 -o root -g root "$web"
-for file in "$here"/web/*; do
-  case "$file" in *.sudoers|*.md) continue ;; esac
-  install -m 0644 -o root -g root "$file" "$web/"
-done
+(cd "$here/web" && find . -type f ! -name '*.sudoers' ! -name '*.md' | while read -r file; do
+  install -D -m 0644 -o root -g root "$file" "$web/$file"
+done)
 if [ -e "$link" ] && [ ! -L "$link" ]; then
   echo "$link already exists and is not this package's link. Stopping." >&2; exit 1
 fi

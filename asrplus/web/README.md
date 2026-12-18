@@ -39,6 +39,7 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 | File | Goes to | Mode |
 |---|---|---|
 | `index.php`, `api.php`, `asrplus-common.php`, `network-graph.php`, `node-info.php`, `asrplus.js`, `asrplus.css` | `/var/www/html/asrplus/` | 0644 root:root |
+| `reports/index.php`, `reports/api.php`, `reports/export.php`, `reports/reports-common.php`, `reports/reports.js`, `reports/reports.css` | `/var/www/html/asrplus/reports/` | 0644 root:root |
 | `asrplus-web.sudoers` | `/etc/sudoers.d/asrplus-web` (check with `visudo -cf` first) | 0440 root:root |
 | `README.md` | not installed | |
 
@@ -50,6 +51,8 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 | Network file | `/etc/allscan-reimagined/asrplus-network.json` | Hub ids, names and nodes. Missing means "not set up". Must be readable by the web server (the setup tool writes it 0644). |
 | Live status | `/run/allscan-reimagined/asrplus-status.json` | Written by `asrplus-status`. Older than 10 seconds is shown as out of date. |
 | Control | `sudo -n /usr/local/sbin/asrplus-control` | JSON on stdin: `{hub, action, node, permanent, actor}`. |
+| Report database | `/var/lib/asrplus/reports/analytics.sqlite3` | Written by `asrplus-report-recorder`; 0640 root:www-data. Opened read-only. Missing means no report yet. |
+| Today so far | `/var/lib/asrplus/reports/live-report.json` | Rewritten by the recorder every 30 seconds. |
 | Map lookups | `https://stats.allstarlink.org/api/stats/<node>` | Public data only, cached 5 minutes, at most 12 lookups a minute. Cache in `/var/cache/asrplus-web` when the web server can write there, else its temp folder. |
 
 Hub names come from each hub's `label` and the page title from the network
@@ -64,3 +67,21 @@ Hub names come from each hub's `label` and the page title from the network
 
 Not in this build: bans, favorites, custom commands, digital bridge controls,
 updates.
+
+## Reports
+
+`https://<your node>/asr/asrplus/reports/` (Menu > Reports on the dashboard).
+Same sign-in rule as the dashboard: ASR administrators only; anyone else gets
+"Sign in needed" and no data.
+
+- **Today so far**: activity since local midnight, updated every 30 seconds.
+- **Daily reports**: one report per day, saved after midnight.
+- **Graphs**: by day or by hour, per hub, most active stations, and which
+  hours or days were recorded.
+- **Station history**: search by callsign or node number.
+- **Download**: daily totals or station activity as CSV.
+
+Report days follow the time zone stored with each report (the node's time
+zone when the recorder wrote it). Clock times are shown in the browser's time
+zone. Until the recorder has finished its first hour, the page says reports
+have not started yet.

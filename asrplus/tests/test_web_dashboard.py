@@ -159,7 +159,7 @@ class WebDashboardTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, f"{path.name}: {result.stdout}{result.stderr}")
 
     def test_no_private_network_details(self):
-        for path in sorted(WEB.iterdir()):
+        for path in sorted(p for p in WEB.rglob("*") if p.is_file()):
             text = path.read_text(encoding="utf-8")
             lower = text.lower()
             for word in FORBIDDEN_ANY_CASE:
