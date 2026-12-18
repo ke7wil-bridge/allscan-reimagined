@@ -1692,7 +1692,10 @@ function App({ config }: { config: RuntimeConfig }) {
       config.bridges,
       netBridgeMode,
       (snapshot) => {
-        const labeledRows = snapshot.rows.map((row) => {
+        const labeledRows = snapshot.rows.map((row, index) => {
+          // Row 0 is the local node's own status (Idle, PTT-Keyed...), never a
+          // bridge connection, so a bridge name must not replace it (#612).
+          if (index === 0) return row
           const configuredLabel = row.bridgeId
             ? bridgeConnectionLabels.byId.get(row.bridgeId)
             : bridgeConnectionLabels.byNode.get(row.node)

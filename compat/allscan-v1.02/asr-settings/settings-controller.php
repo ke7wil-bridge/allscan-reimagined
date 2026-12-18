@@ -2123,7 +2123,7 @@ function asrSettingsQueueBridgeDeletion($request, &$error) {
 	$status = proc_close($process);
 	$data = is_string($output) && strlen($output) <= 262144 ? json_decode($output, true) : null;
 	if($status !== 0 || !is_array($data) || empty($data['ok']) || empty($data['queued'])) {
-		$error = 'ASR could not queue the exact bridge deletion intent.';
+		$error = 'The bridge was not removed, and nothing was changed.';
 		if(is_array($data) && is_string($data['error'] ?? null)) $detail = $data['error'];
 		$detail = asrSettingsCleanText($detail, 180);
 		if($detail !== '') $error .= ' ' . $detail;
