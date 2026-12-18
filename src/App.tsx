@@ -135,8 +135,9 @@ const GLOBAL_BAN_DURATIONS = [
   { value: 'permanent', label: 'Permanent' },
 ] as const
 
-// One-click actions that drop, kick, ban or restart must ask first (#589, #593).
-// The pre-release gate checks every such handler calls this.
+// Only Restart Asterisk asks first (#589). Disconnect, Kick and Drop run on
+// one click, and Ban runs as soon as a duration is picked (Josh, 2026-12-18).
+// The pre-release gate checks both rules.
 function confirmDestructive(message: string) {
   return window.confirm(message)
 }
@@ -731,7 +732,6 @@ function App({ config }: { config: RuntimeConfig }) {
   const [aslExternal, setAslExternal] = useState<{ allstar: string[]; echolink: string[] }>({ allstar: [], echolink: [] })
   const [aslBans, setAslBans] = useState<AslBan[]>([])
   const [banDialog, setBanDialog] = useState<{ row?: LiveConnectionRow; callsign: string; value: string; aslKind?: AslBanKind } | null>(null)
-  const [banDuration, setBanDuration] = useState<GlobalBanDuration>('1h')
   const [banStatus, setBanStatus] = useState('')
   const [banBusy, setBanBusy] = useState(false)
   const [dropClients, setDropClients] = useState<DropClientEntry[]>([])
@@ -2474,7 +2474,7 @@ function App({ config }: { config: RuntimeConfig }) {
         const call = entered.trim().toUpperCase()
         if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(call)) { setBanAdminStatus('A confirmed radio callsign is required. Use Zello-only Ban if unknown.'); return }
         void changeGlobalBan('ban', call, value.slice(7) as GlobalBanDuration, false, identity)
-      } else if (value && confirmDestructive(`Ban Zello user ${identity} (${GLOBAL_BAN_DURATIONS.find((option) => option.value === value)?.label || value})?`)) void changeExactZelloBan('ban', identity, value as GlobalBanDuration)
+      } else if (value) void changeExactZelloBan('ban', identity, value as GlobalBanDuration)
     }}>
       <option value="" disabled>Ban</option>
       {GLOBAL_BAN_DURATIONS.map(option => <option key={option.value} value={option.value}>{option.label} (Zello only)</option>)}
@@ -2506,8 +2506,7 @@ function App({ config }: { config: RuntimeConfig }) {
     if (banned) return null
     return <select value="" aria-label={`Ban ${callsign}`} disabled={banAdminBusy} onChange={(event) => {
       const duration = event.target.value as GlobalBanDuration
-      const label = GLOBAL_BAN_DURATIONS.find((option) => option.value === duration)?.label || duration
-      if (duration && confirmDestructive(`Ban ${callsign} (${label})?`)) void changeGlobalBan('ban', callsign, duration, beacon)
+      if (duration) void changeGlobalBan('ban', callsign, duration, beacon)
     }}>
       <option value="" disabled>Ban</option>
       {GLOBAL_BAN_DURATIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -2534,7 +2533,6 @@ function App({ config }: { config: RuntimeConfig }) {
       return
     }
     setBanDialog({ row, callsign, value, aslKind })
-    setBanDuration('1h')
     setBanStatus('')
   }
 
@@ -2561,14 +2559,14 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function submitParticipantBan() {
+  async function submitParticipantBan(duration: GlobalBanDuration) {
     if (!authStatus.isAdmin || !banDialog || banBusy) return
     const value = banDialog.value.trim().toUpperCase()
     try {
       setBanBusy(true)
       setBanStatus(banDialog.aslKind ? 'Applying native connection ban…' : 'Applying Global Ban…')
       if (banDialog.aslKind) {
-        const result = await changeAslBan('ban', banDialog.aslKind, value, banDuration)
+        const result = await changeAslBan('ban', banDialog.aslKind, value, duration)
         setAslBans(result.bans)
         setAslExternal({ allstar: result.applied.externalAst || [], echolink: result.applied.externalEcho || [] })
         let disconnectStatus = ''
@@ -2597,7 +2595,7 @@ function App({ config }: { config: RuntimeConfig }) {
       }
       if (!/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(value)) throw new Error('Enter a valid callsign. Every ASR ban is global.')
       if (banDialog.row && isProtectedBanConnection(banDialog.row)) throw new Error('This installed service bridge is protected and cannot be banned.')
-      const result = await updateGlobalBan('ban', value, banDuration)
+      const result = await updateGlobalBan('ban', value, duration)
       setGlobalBanEnforcement(result)
       setGlobalBanRules(result.rules)
       setZelloSavedBanRules(zelloRulesWithAliases(result))
@@ -2628,7 +2626,7 @@ function App({ config }: { config: RuntimeConfig }) {
         }
       }
       setBanDialog(null)
-      setBanStatus(`Saved Global Ban for ${value}; supported backend enforcement verified for ${GLOBAL_BAN_DURATIONS.find((option) => option.value === banDuration)?.label || banDuration}.${disconnectStatus}`)
+      setBanStatus(`Saved Global Ban for ${value}; supported backend enforcement verified for ${GLOBAL_BAN_DURATIONS.find((option) => option.value === duration)?.label || duration}.${disconnectStatus}`)
     } catch (error) {
       setBanStatus(error instanceof Error ? error.message : 'Global Ban could not be applied.')
     } finally {
@@ -2889,7 +2887,6 @@ function App({ config }: { config: RuntimeConfig }) {
   async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}) {
     const owner = 'beacon-control'
     if (!authStatus.canModify || (!['connect','disconnect'].includes(verb) && !authStatus.isAdmin)) return
-    if (verb === 'kick' && !confirmDestructive(`Kick ${fields.callsign || 'this station'} from the QSO One room?`)) return
     if (!beginBridgeControl(owner)) return
     try {
       const result = await controlBeacon(verb, fields)
@@ -3226,7 +3223,6 @@ function App({ config }: { config: RuntimeConfig }) {
     const bridge = config.bridges.find((item) => item.id === bridgeId)
     if (!bridge) { setBanAdminStatus('Bridge configuration is unavailable.'); return }
     const zelloMute = mode.toUpperCase() === 'ZELLO'
-    if (!zelloMute && !confirmDestructive(`Kick ${callsign} from ${mode.toUpperCase()}?`)) return
     try {
       setBanAdminBusy(true)
       setBanAdminStatus(zelloMute ? `Muting ${callsign} on this Zello bridge…` : `Kicking ${callsign} from ${mode.toUpperCase()}…`)
@@ -3252,9 +3248,8 @@ function App({ config }: { config: RuntimeConfig }) {
     } finally { setBanAdminBusy(false) }
   }
 
-  async function handleDropClient(channel: string, label = '') {
+  async function handleDropClient(channel: string) {
     if (!channel || !authStatus.canModify) return
-    if (!confirmDestructive(`Drop ${label || channel}?`)) return
 
     try {
       setBusy(true)
@@ -4209,7 +4204,6 @@ function App({ config }: { config: RuntimeConfig }) {
                         <button key="disconnect" type="button" className="allscan-action-button allscan-row-disconnect" disabled={busy || !authStatus.canModify}
                           aria-label={'Disconnect ' + row.node} title={busy ? 'Command in progress' : !authStatus.canModify ? 'Control permission required' : 'Disconnect ' + row.node}
                           onClick={() => {
-                            if (!confirmDestructive(`Disconnect ${row.node}?`)) return
                             if (/^[0-9]{3,10}$/.test(row.node)) void runCommandForNode('disconnect', row.node)
                             else void dropNamedConnection(row)
                           }}>
@@ -4338,10 +4332,10 @@ function App({ config }: { config: RuntimeConfig }) {
                     <label>Find connected client<input value={banClientFilter} onChange={(event) => setBanClientFilter(event.target.value.toUpperCase())} placeholder="Callsign or mode" maxLength={32} /></label>
                     <label>Ban callsign<input value={globalBanRule} onChange={(event) => setGlobalBanRule(event.target.value.toUpperCase())} placeholder="Callsign" maxLength={12} disabled={banAdminBusy} /></label>
                     <label>Ban duration<select value={globalBanDuration} disabled={banAdminBusy} onChange={(event) => setGlobalBanDuration(event.target.value as GlobalBanDuration)}>{GLOBAL_BAN_DURATIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-                    <button type="button" disabled={banAdminBusy || !globalBanRule.trim()} onClick={() => { if (confirmDestructive(`Ban ${globalBanRule.trim().toUpperCase()} (${GLOBAL_BAN_DURATIONS.find((option) => option.value === globalBanDuration)?.label || globalBanDuration})?`)) void changeGlobalBan('ban', globalBanRule, globalBanDuration) }}>Ban</button>
+                    <button type="button" disabled={banAdminBusy || !globalBanRule.trim()} onClick={() => void changeGlobalBan('ban', globalBanRule, globalBanDuration)}>Ban</button>
                   </div>
                   <button type="button" className="allscan-action-button" disabled={busy || !authStatus.canModify} onClick={() => { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() }}>Named Client Channels</button>
-                  <div className="allscan-ban-admin-clients"><b>AllStar / EchoLink connections</b>{sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row) && row.node !== config.node && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node) && (!banClientFilter.trim() || `${row.node} ${row.info} ${row.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase()))).map((row, index) => <span key={`${row.node}-${row.mode}-${index}`}><code>{row.node}</code><small>{row.info} · {row.mode}</small><span className="allscan-bridge-client-admin-actions"><button type="button" onClick={() => { if (/^[0-9]{3,10}$/.test(row.node)) { if (confirmDestructive(`Disconnect ${row.node}?`)) void runCommandForNode('disconnect', row.node) } else { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() } }}>{/^[0-9]{3,10}$/.test(row.node) ? 'Disconnect' : 'Drop Client…'}</button>{isBannableConnection(row) && !isProtectedBanConnection(row) ? <button type="button" onClick={() => { setBanAdminOpen(false); openParticipantBan(row) }}>Ban…</button> : null}</span></span>)}</div>
+                  <div className="allscan-ban-admin-clients"><b>AllStar / EchoLink connections</b>{sortedConnectionRows.filter((row) => row.state !== 'message' && isBannableConnection(row) && !isProtectedBanConnection(row) && row.node !== config.node && !row.bridgeId && !config.bridges.some((bridge) => bridge.node === row.node) && (!banClientFilter.trim() || `${row.node} ${row.info} ${row.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase()))).map((row, index) => <span key={`${row.node}-${row.mode}-${index}`}><code>{row.node}</code><small>{row.info} · {row.mode}</small><span className="allscan-bridge-client-admin-actions"><button type="button" onClick={() => { if (/^[0-9]{3,10}$/.test(row.node)) { void runCommandForNode('disconnect', row.node) } else { setBanAdminOpen(false); setDropClientOpen(true); void loadDropClients() } }}>{/^[0-9]{3,10}$/.test(row.node) ? 'Disconnect' : 'Drop Client…'}</button>{isBannableConnection(row) && !isProtectedBanConnection(row) ? <button type="button" onClick={() => { setBanAdminOpen(false); openParticipantBan(row) }}>Ban…</button> : null}</span></span>)}</div>
                   <div className="allscan-ban-admin-clients"><b>Digital bridge clients</b>{managedConnectedCards.filter((managedCard) => managedCard.mode.toUpperCase() !== 'ZELLO').flatMap((managedCard) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === managedCard.id); const clientAdmin = bridgeConfig?.adminCapabilities?.clientAdmin || []; const canKick = clientAdmin.includes('kickClient'); const canBan = clientAdmin.includes('banClient'); return managedCard.detailRows.filter((detail) => !detail.empty).map((detail) => ({ ...detail, mode: managedCard.mode, bridgeId: managedCard.id, canKick, canBan })) }).filter((detail) => !banClientFilter.trim() || `${detail.label} ${detail.mode}`.toUpperCase().includes(banClientFilter.trim().toUpperCase())).map((detail) => { const callsign = detail.label.replace(/\s+[A-Z]$/i, '').trim().toUpperCase(); const banned = globalBanRules.some((rule) => rule.endsWith('*') ? callsign.startsWith(rule.slice(0, -1)) : callsign === rule); return <span key={`${detail.mode}-${detail.key}`}><code>{detail.label}</code><small>{detail.mode.toUpperCase()}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{detail.canKick ? <button type="button" disabled={banAdminBusy} onClick={() => void kickBridgeConnectedClient(callsign, detail.bridgeId, detail.mode, detail.clientId)}>Kick</button> : null}{detail.canBan && !banned ? globalBanDurationSelect(callsign) : null}</span></span> })}</div>
                   {zelloTalkers.length ? <div className="allscan-ban-admin-clients"><b>Recent Zello Talkers</b>{zelloTalkers.filter(({ identity }) => !banClientFilter.trim() || `${identity} ZELLO`.includes(banClientFilter.trim().toUpperCase())).map(({ card, identity, active }) => { const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id); const canKick = bridgeConfig?.adminCapabilities?.clientAdmin.includes('kickClient') === true; const banned = (zelloSavedBanRules ?? globalBanRules).some((rule) => rule.endsWith('*') ? identity.startsWith(rule.slice(0, -1)) : identity === rule); return <span key={`zello-${card.id}-${identity}`}><code>{identity}</code><small>ZELLO · {active ? 'CURRENT TRANSMISSION' : 'RECENT TALKER'}{banned ? ` · ${globalBanScope(globalBanEnforcement)}` : ''}</small><span className="allscan-bridge-client-admin-actions">{canKick ? <button type="button" title="Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user" disabled={banAdminBusy || !/^[A-Z0-9 @._#/+:-]{1,48}$/.test(identity)} onClick={() => void kickBridgeConnectedClient(identity, card.id, card.mode)}>Mute</button> : null}{banned ? null : globalBanDurationSelect(identity, true)}</span></span> })}</div> : null}
                   </> : <div className="allscan-management-bans">
@@ -4788,15 +4782,10 @@ function App({ config }: { config: RuntimeConfig }) {
             <label>{banDialog.aslKind === 'node' ? 'Node' : 'Callsign'}
               <input value={banDialog.value} maxLength={banDialog.aslKind === 'node' ? 10 : 12} readOnly={Boolean(banDialog.row && banDialog.aslKind)} onChange={(event) => setBanDialog({ ...banDialog, value: event.target.value.toUpperCase() })} />
             </label>
-            <label>Duration
-              <select value={banDuration} onChange={(event) => setBanDuration(event.target.value as GlobalBanDuration)}>
-                {GLOBAL_BAN_DURATIONS.map((duration) => <option key={duration.value} value={duration.value}>{duration.label}</option>)}
-              </select>
-            </label>
-            <p className="allscan-drop-client-help">{banDialog.aslKind === 'node' ? 'Blocks this AllStar node in Asterisk.' : banDialog.aslKind ? 'Applies to this native connection type.' : 'Applies everywhere ASR can enforce it.'}{banDialog.row ? ' ASR will disconnect this connection after applying the ban.' : ''}</p>
+            <p className="allscan-drop-client-help">Pick how long to ban. The ban applies at once. {banDialog.aslKind === 'node' ? 'Blocks this AllStar node in Asterisk.' : banDialog.aslKind ? 'Applies to this native connection type.' : 'Applies everywhere ASR can enforce it.'}{banDialog.row ? ' ASR will disconnect this connection after applying the ban.' : ''}</p>
             {banStatus ? <p role="status">{banStatus}</p> : null}
             <div className="allscan-drop-client-actions">
-              <button type="button" className="allscan-action-button" disabled={banBusy || !banDialog.value.trim()} onClick={() => void submitParticipantBan()}>{banBusy ? 'Applying…' : 'Ban'}</button>
+              {GLOBAL_BAN_DURATIONS.map((duration) => <button key={duration.value} type="button" className="allscan-action-button" disabled={banBusy || !banDialog.value.trim()} onClick={() => void submitParticipantBan(duration.value)}>{duration.label}</button>)}
               <button type="button" className="allscan-action-button" disabled={banBusy} onClick={() => setBanDialog(null)}>Cancel</button>
             </div>
           </div>
@@ -4824,7 +4813,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     type="button"
                     className="allscan-drop-client-drop"
                     disabled={busy}
-                    onClick={() => void handleDropClient(client.channel, client.label)}
+                    onClick={() => void handleDropClient(client.channel)}
                   >
                     Drop
                   </button>

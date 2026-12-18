@@ -61,7 +61,7 @@
 
   async function control(hub, action, node, permanent = false) {
     const verb = action === 'connect' ? 'Connect' : 'Disconnect'
-    if (!/^\d{3,10}$/.test(node) || !window.confirm(`${verb} node ${node} ${action === 'connect' ? 'to' : 'from'} ${hub.name} (${hub.node})?`)) return
+    if (!/^\d{3,10}$/.test(node)) return
     try {
       const response = await fetch('api.php', {
         method: 'POST', credentials: 'same-origin',
