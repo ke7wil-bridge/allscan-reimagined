@@ -207,7 +207,7 @@
     const edges = new Set()
     const children = new Map()
     const add = (n, label, kind) => { if (!known.has(n)) known.set(n, { id:n, label:label || n, kind:kind || 'node' }) }
-    const edge = (a,b) => { if (a !== b) { edges.add([a,b].sort().join(':')); for (const [from,to] of [[a,b],[b,a]]) { if (!children.has(from)) children.set(from,new Set()); children.get(from).add(to) } } }
+    const edge = (a,b) => { if (a !== b) { edges.add([a,b].sort((x,y)=>x.localeCompare(y)).join(':')); for (const [from,to] of [[a,b],[b,a]]) { if (!children.has(from)) children.set(from,new Set()); children.get(from).add(to) } } }
     add(root, root, 'root')
     for (const h of currentHubs) {
       const hNode = String(h.node || '')
@@ -881,7 +881,7 @@
             const link = element('a', 'node-map-link', value)
             link.href = '#network-map-dialog'
             link.title = 'View AllStarLink bubble network map'
-            link.addEventListener('click', event => { event.preventDefault(); const target=liveRowTarget(event.currentTarget); if(target)openNetworkMap(target.connection.node,target.hub) })
+            link.addEventListener('click', event => { event.preventDefault(); const target=liveRowTarget(event.currentTarget); if(target)void openNetworkMap(target.connection.node,target.hub) })
             cell.append(link)
           } else cell.textContent = value
           if (index === 0) {

@@ -9,6 +9,8 @@ header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 $node = $_GET['node'] ?? '';
 if (!is_string($node) || !preg_match('/^[0-9]{3,7}$/D', $node)) { http_response_code(400); echo '{}'; exit; }
+// Rebuild from an integer so no request text reaches a path or URL.
+$node = (string) (int) $node;
 $dir = asrplus_cache_dir();
 $file = $dir . '/info-' . $node . '.json';
 $now = time();

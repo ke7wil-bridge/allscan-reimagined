@@ -74,13 +74,16 @@ class SetupError(RuntimeError):
 
 # ---------------------------------------------------------------- helpers
 
-def write(relative: str, data: str, mode: int) -> None:
+def write(relative: str, data: str, mode: int, group: str | None = None) -> None:
     target = path(relative)
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(data)
+        if group and SYSTEM:
+            import grp
+            os.chown(temporary, 0, grp.getgrnam(group).gr_gid)
         os.chmod(temporary, mode)
         os.replace(temporary, target)
     except BaseException:
@@ -88,8 +91,8 @@ def write(relative: str, data: str, mode: int) -> None:
         raise
 
 
-def write_json(relative: str, payload: dict, mode: int) -> None:
-    write(relative, json.dumps(payload, indent=2, sort_keys=True) + "\n", mode)
+def write_json(relative: str, payload: dict, mode: int, group: str | None = None) -> None:
+    write(relative, json.dumps(payload, indent=2, sort_keys=True) + "\n", mode, group)
 
 
 def read_json(relative: str) -> dict | None:
@@ -172,7 +175,7 @@ def network() -> dict:
 
 def save_network(payload: dict) -> None:
     asrplus_network.parse(payload)
-    write_json(NETWORK, payload, 0o644)
+    write_json(NETWORK, payload, 0o640, "www-data")  # the dashboard reads it
 
 
 def authorized_lines() -> list[str]:
@@ -224,7 +227,7 @@ def create(args) -> int:
     write_json(INTEGRITY, {"hubs": {}}, 0o600)
     for directory in (KEYS, ENROLL, REMOTE_STATUS, "/var/lib/asrplus/queue", "/var/lib/asrplus/results"):
         path(directory).mkdir(parents=True, exist_ok=True, mode=0o700)
-    write(ROLE, "controller\n", 0o644)
+    write(ROLE, "controller\n", 0o600)
     for unit in CONTROLLER_UNITS:
         systemctl("enable", "--now", unit)
     print(f'"{name}" is set up. Node {node} is the controller.')
@@ -336,7 +339,7 @@ def finish(args) -> int:
         raise SetupError(f"that approval is for node {node}, not {state['node']}")
     if server != f"root@{state['controller']}" or not ED25519.fullmatch(host_key):
         raise SetupError("that approval code does not match this join; copy the whole line again")
-    write(KNOWN_HOSTS, f"{state['controller']} {host_key}\n", 0o644)
+    write(KNOWN_HOSTS, f"{state['controller']} {host_key}\n", 0o600)
     if SYSTEM:
         result = run(["/usr/bin/ssh", *ssh_options(), server, "asrplus-enroll"])
         try:
@@ -356,7 +359,7 @@ def finish(args) -> int:
         "knownHosts": KNOWN_HOSTS, "allowedActions": ACTIONS,
         "commandIntegrity": {"keyFile": COMMAND_KEY, "keyId": str(reply["keyId"]), "mode": "required"},
     }, 0o600)
-    write(ROLE, "member\n", 0o644)
+    write(ROLE, "member\n", 0o600)
     for unit in MEMBER_UNITS:
         systemctl("enable", "--now", unit)
     if SYSTEM:
