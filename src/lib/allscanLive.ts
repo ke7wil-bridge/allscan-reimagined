@@ -1588,6 +1588,25 @@ export function normalizedBridgeMode(mode: string | undefined, id: string) {
   return known || candidate.match(/^([a-z][a-z0-9]*)(?:[_-]|$)/)?.[1] || 'unknown'
 }
 
+export type FastActivityFeeds = { standard: boolean; ysfNet: boolean; nextMode: boolean; zello: boolean }
+
+// Each fast feed exists only to speed up one kind of bridge card. Polling a
+// feed with no matching bridge only adds Apache access-log lines, which filled
+// the 32 MiB log tmpfs on ASL3 Pi images (#562). Matching is deliberately
+// broad: an unneeded poll is harmless, a missing one would slow a card.
+export function fastActivityFeeds(bridges: Pick<RuntimeBridgeConfig, 'id' | 'mode' | 'cardType'>[]): FastActivityFeeds {
+  const feeds: FastActivityFeeds = { standard: false, ysfNet: false, nextMode: false, zello: false }
+  const netCardTypes: Array<BridgeCardType | undefined> = ['dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net']
+  for (const bridge of bridges) {
+    const mode = normalizedBridgeMode(bridge.mode, bridge.id)
+    if (!netCardTypes.includes(bridge.cardType)) feeds.standard = true
+    if (mode === 'ysf' || bridge.cardType === 'ysf_net') feeds.ysfNet = true
+    if (mode === 'p25' || mode === 'nxdn' || bridge.cardType === 'p25_net' || bridge.cardType === 'nxdn_net') feeds.nextMode = true
+    if (mode === 'zello' || normalizedBridgeMode(undefined, bridge.id) === 'zello') feeds.zello = true
+  }
+  return feeds
+}
+
 type BridgeCountCard = Pick<BridgeCardView, 'mode' | 'connectedClientCount'> & Partial<Pick<
   BridgeCardView,
   'cardType' | 'controlLinked' | 'digitalLinked' | 'allstarLinked' | 'currentDestination'
