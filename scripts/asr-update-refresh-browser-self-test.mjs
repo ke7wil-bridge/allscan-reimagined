@@ -117,6 +117,20 @@ try {
     console.log(outcome + ': PASS queue, install, restore, protected dismissal, reconnect/reload, health and terminal state')
   }
   // Without a tracked update, the existing stale-tab refresh path remains usable.
+  // #561: the stale-tab notice must never cover the node title.
+  for (const viewport of [{width:1280,height:800},{width:390,height:844}]) {
+    const probe = await browser.newPage({viewport})
+    await probe.addInitScript(version => localStorage.setItem('asrWhatsNewSeenVersion.v1',version),version)
+    await probe.goto(url)
+    await probe.getByRole('button',{name:'Refresh now',exact:true}).waitFor()
+    const notice = await probe.locator('.allscan-version-refresh').boundingBox()
+    const title = await probe.locator('.allscan-title').boundingBox()
+    assert.ok(notice && title, 'stale-tab notice or title missing')
+    const overlap = notice.x < title.x + title.width && title.x < notice.x + notice.width && notice.y < title.y + title.height && title.y < notice.y + notice.height
+    assert.ok(!overlap, `stale-tab notice covers the node title at ${viewport.width}px`)
+    await probe.close()
+  }
+  console.log('Stale-tab notice clear of node title (desktop and mobile): PASS')
   const page = await browser.newPage()
   await page.addInitScript(version => localStorage.setItem('asrWhatsNewSeenVersion.v1',version),version)
   await page.goto(url)
