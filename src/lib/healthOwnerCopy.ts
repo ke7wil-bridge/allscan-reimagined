@@ -17,6 +17,7 @@ const names: Record<string, string> = {
   'web-index': 'Dashboard page', 'asset-references': 'Dashboard file list', 'asset-path': 'Dashboard file location',
   'asset-content': 'Dashboard files', 'runtime-timer': 'Automatic ASR task',
   'asrplus-projection': 'ASR+ installation compatibility',
+  'apache-log-storage': 'Web log storage',
 }
 const core = new Set(['asterisk.service','apache2.service','allscan-reimagined-astapi.service','asterisk-cli','asterisk-container','dashboard-api'])
 const key = (c: Check) => c.unit || c.kind || c.name || ''
@@ -41,6 +42,11 @@ export function ownerCopy(c: Check): { explanation: string; action: string } {
     if (c.ok === true) return { explanation: 'Your saved settings match the last approved settings.', action: 'No action required.' }
     if (detail === 'configuration differs from reviewed baseline') return { explanation: 'Your saved settings changed since the last approval. The node may still be operating normally.', action: 'Review the settings you changed. Approve them only if they are correct; otherwise use backup recovery.' }
     return { explanation: 'ASR could not validate the saved settings or their approval record. This alone does not establish whether the radio is working.', action: 'Do not approve these settings yet. Ask your administrator to check them or use a known-good backup.' }
+  }
+  if (id === 'apache-log-storage') {
+    if (state === 'storage-critical') return { explanation: 'The space for web server logs is almost full. When it fills, log rotation fails and the dashboard may stop recording activity. The radio keeps working.', action: 'Ask your administrator to move old web server logs to permanent storage, then check log rotation. Closing dashboard tabs you are not using slows the growth.' }
+    if (state === 'storage-low') return { explanation: 'The space for web server logs is filling up. The radio is not affected.', action: 'Ask your administrator to check web server log rotation before the space fills. Closing dashboard tabs you are not using slows the growth.' }
+    if (state === 'storage-unverified') return { explanation: 'ASR could not check the space for web server logs. This does not mean anything is wrong.', action: 'No action required unless other checks also need attention.' }
   }
   if (state === 'manual-disconnect') return { explanation: 'You intentionally disconnected this connection.', action: 'No action required unless you want to reconnect.' }
   if (state === 'vendor-hold') return { explanation: 'The outside connection is intentionally on hold.', action: 'Review the bridge settings if the hold is unexpected.' }
