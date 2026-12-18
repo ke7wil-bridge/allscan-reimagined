@@ -1471,6 +1471,40 @@ def refresh_host_activity_publisher() -> None:
         raise UpdateError("Standard Bridge activity publisher reload failed")
 
 
+def bridge_runtime_root() -> Path:
+    try:
+        configured = json.loads(PROFILE.read_text()).get("runtimeHostRoot")
+    except (OSError, ValueError, AttributeError):
+        configured = None
+    return Path(configured) if isinstance(configured, str) and configured.startswith("/") else Path("/opt/allscan-reimagined-bridges")
+
+
+def refresh_bridge_proxies(content: bytes, root: Path | None = None) -> list[str]:
+    """Bring each installed DMR bridge's TGIF proxy copy up to date.
+
+    The DMR installer copies the proxy into the bridge when it is created and
+    nothing else refreshed it, so bridges made before Beta 8.9.1 kept a proxy
+    that never confirms TGIF dynamic disconnect. Owner and mode are kept and
+    links are never followed. No radio service is restarted here; the bridge
+    loads the new proxy on its next start."""
+    root = root or bridge_runtime_root()
+    changed = []
+    if root.is_symlink() or not root.is_dir():
+        return changed
+    for bridge_dir in sorted(root.iterdir()):
+        mmdvm = bridge_dir / "mmdvm"
+        target = mmdvm / "asr-tgif-dmr-proxy.py"
+        if bridge_dir.is_symlink() or mmdvm.is_symlink() or target.is_symlink() or not target.is_file():
+            continue
+        if target.read_bytes() == content:
+            continue
+        info = target.stat()
+        atomic_host_file(target, content, info.st_mode & 0o777)
+        os.chown(target, info.st_uid, info.st_gid)
+        changed.append(bridge_dir.name)
+    return changed
+
+
 def install_host_helpers(payload: dict[str, bytes], inventory=None) -> None:
     inventory = inventory or host_inventory()
     if set(payload) != set(inventory):
@@ -1488,6 +1522,8 @@ def install_host_helpers(payload: dict[str, bytes], inventory=None) -> None:
             raise UpdateError("Host helper verification failed: " + name)
     if refresh_publisher:
         refresh_host_activity_publisher()
+    if "asr-tgif-dmr-proxy.py" in payload:
+        refresh_bridge_proxies(payload["asr-tgif-dmr-proxy.py"])
 
 
 def read_host_backup(backup: Path):
