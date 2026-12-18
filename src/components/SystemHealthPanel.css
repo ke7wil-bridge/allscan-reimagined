@@ -35,9 +35,9 @@ html[data-asr-mode="light"] .asr-health-report :is([data-status="Needs attention
 
 .asr-health-check-status { font-weight: 600; }
 .asr-health-report :is([data-status="Warning"], [data-status="Not fully verified"]) { color: #f3cf72; }
-.asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #b6bdc5; }
+.asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Not applicable on Docker"], [data-status="Checking…"]) { color: #b6bdc5; }
 html[data-asr-mode="light"] .asr-health-report :is([data-status="Warning"], [data-status="Not fully verified"]) { color: #805700; }
-html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Checking…"]) { color: #565e66; }
+html[data-asr-mode="light"] .asr-health-report :is([data-status="Stale"], [data-status="Unavailable"], [data-status="Not applicable on Docker"], [data-status="Checking…"]) { color: #565e66; }
 
 
 .asr-health-check-detail { display: grid; gap: .15rem; }
