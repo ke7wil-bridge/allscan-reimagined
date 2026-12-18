@@ -139,13 +139,6 @@ export default function UpdateAsrDialog({
         </div>
         {activeView === 'whats-new' ? (
           <section className="asr-whats-new" role="tabpanel" tabIndex={0} aria-label={notes ? `All ${notes.categories.reduce((total, category) => total + category.items.length, 0)} changes in ${notes.label}; scroll for the full list` : "Release notes status"}>
-            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Contribute to ASR">
-              <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
-              <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
-              <p>We're especially interested in PHP, JavaScript, Python, Linux, digital bridges, dashboards, and testing.</p>
-              <p><strong>Interested in contributing?</strong> <a href="https://github.com/ke7wil-bridge/allscan-reimagined" target="_blank" rel="noopener noreferrer">Visit our GitHub project</a> and get involved!</p>
-              <p>Together, we can make ASR better, faster, and more reliable.</p>
-            </aside>
             <aside className="asr-whats-new-callout asr-donate-callout" aria-label="Donate to ASR">
               <h4>💛 Help Keep ASR Growing</h4>
               <p>ASR is developed independently by Josh (KE7WIL). His overhead is only about $100 a month, so a donation of any size goes a long way toward ASR's continued development.</p>
@@ -155,7 +148,17 @@ export default function UpdateAsrDialog({
                 <li><strong>Zelle:</strong> ke7wil@gmail.com</li>
               </ul>
             </aside>
-            <p className="asr-whats-new-feedback">Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Contribute to ASR">
+              <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
+              <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
+              <p>We're especially interested in PHP, JavaScript, Python, Linux, digital bridges, dashboards, and testing.</p>
+              <p><strong>Interested in contributing?</strong> <a href="https://github.com/ke7wil-bridge/allscan-reimagined" target="_blank" rel="noopener noreferrer">Visit our GitHub project</a> and get involved!</p>
+              <p>Together, we can make ASR better, faster, and more reliable.</p>
+            </aside>
+            <aside className="asr-whats-new-callout asr-feedback-callout" aria-label="Report issues, ideas, or feedback">
+              <h4>🐞 Report Issues, Ideas, or Feedback</h4>
+              <p>Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+            </aside>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
             <p>{notes.summary}</p>
