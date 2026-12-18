@@ -17,6 +17,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from site_trust import writable_by_others  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "common"))
 
@@ -32,6 +35,7 @@ def load_agent():
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
+
 
 
 class AgentTests(unittest.TestCase):
@@ -162,8 +166,8 @@ class AgentTests(unittest.TestCase):
             "    return integrity_module.sign_acknowledgment({'ok': True, 'exitCode': 0, 'message': 'site'},\n"
             "        command, integrity['key'], integrity['keyId'])\n"
             "def status_extra(config):\n    return {'site_extra': config['node']}\n")
-        os.chmod(site.parent, 0o755)
-        os.chmod(site, 0o644)
+        os.chmod(site.parent, 0o700)
+        os.chmod(site, 0o600)
         self.agent.SITE_HOOKS_OWNER = os.geteuid()
         command = self.command("site-check")
         ack = self.agent.execute_once(self.config, command)
@@ -177,9 +181,9 @@ class AgentTests(unittest.TestCase):
         site = self.agent.DEFAULT_SITE_HOOKS
         site.parent.mkdir()
         site.write_text("AGENT_ACTIONS = {'site-check'}\n")
-        os.chmod(site.parent, 0o777)
+        os.chmod(site.parent, 0o700)
         self.agent.SITE_HOOKS_OWNER = os.geteuid()
-        with self.assertRaises(PermissionError):
+        with writable_by_others(site.parent), self.assertRaises(PermissionError):
             self.agent.execute_once(self.config, self.command("site-check"))
 
     def test_no_site_hooks_site_action_is_refused(self):
