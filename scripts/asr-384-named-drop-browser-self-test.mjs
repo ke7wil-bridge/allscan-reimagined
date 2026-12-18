@@ -17,9 +17,9 @@ try {
   browser=await chromium.launch({headless:true})
   for(const width of [390,1440]){
     const page=await browser.newPage({viewport:{width,height:900}})
-    // #593: Disconnect asks first. Record every confirmation; decline when asked.
-    const confirms=[]; let declineConfirm=false
-    page.on('dialog',dialog=>{confirms.push(dialog.message());void (declineConfirm?dialog.dismiss():dialog.accept())})
+    // Disconnect is immediate: no confirmation dialog may appear (2026-12-18).
+    const confirms=[]
+    page.on('dialog',dialog=>{confirms.push(dialog.message());void dialog.dismiss()})
     const version=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
     await page.addInitScript(version=>{
       localStorage.setItem('asrWhatsNewSeenVersion.v1',version)
@@ -47,14 +47,9 @@ try {
     const target='IAX2/allstar-public-1234'
     const other={label:'K1ABCD (Web Transceiver)',channel:'IAX2/allstar-public-5678'}
     clients=[other,{label:'k1abc (Web Transceiver)',channel:target}]
-    declineConfirm=true
-    await button.click()
-    await page.waitForTimeout(300)
-    assert.deepEqual([drops,confirms],[[],['Disconnect K1ABC?']],'declined Disconnect must ask and then do nothing')
-    declineConfirm=false
     await button.click()
     await page.waitForFunction(()=>document.querySelector('.allscan-row-disconnect')?.disabled===false)
-    assert.deepEqual(drops,[target])
+    assert.deepEqual([drops,confirms],[[target],[]],'Disconnect must run on one click with no confirmation')
     assert.equal(await dialog.count(),0)
     clients=[{label:'K1ABC',channel:'IAX2/K1ABC-1'}]
     await button.click()

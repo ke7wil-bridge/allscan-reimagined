@@ -549,6 +549,11 @@
   margin-top: 14px;
 }
 
+/* Ban: one button per duration; a click applies the ban at once. */
+.allscan-connection-ban-dialog .allscan-drop-client-actions {
+  flex-wrap: wrap;
+}
+
 /* ==========================================================================
    Theme Tokens
 

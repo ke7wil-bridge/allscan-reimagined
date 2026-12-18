@@ -27,7 +27,7 @@ dashboard dialog loses its error boundary.
 1. **Header**: node title, version and any update banner are all readable; nothing overlaps (#599).
 2. **Menus**: Admin, Theme and Resources open and close at every width; the ASRPlus menu does not jump to the top (#601).
 3. **Favorites**: the panel scrolls inside itself and lets the page scroll past it; no entry shows a blank name or "," (#600, #601).
-4. **Asks first**: Restart Asterisk, Disconnect, Kick, Ban, Drop Client and favorite delete each show a confirmation, and Cancel does nothing (#589, #593).
+4. **Asks first only where it matters**: Restart Asterisk and favorite delete show a confirmation, and Cancel does nothing (#589). Disconnect, Kick and Drop Client run on one click. Ban runs as soon as a duration is picked.
 5. **Errors**: stop one backend (for example EchoLink) and open its dialog. It shows a short plain-English message and the rest of the dashboard keeps working (#590).
 6. **Links**: Keyed Nodes and Node Status open over https (#603). Node links stay http by design.
 7. **Sign-in**: password and passkey sign-in work; the password link does not loop; "Disable all my passkeys" sits apart from "Add passkey" (#604, #605).

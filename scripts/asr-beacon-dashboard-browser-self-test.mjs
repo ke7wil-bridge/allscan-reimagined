@@ -18,7 +18,7 @@ try {
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
   for(const admin of [true,false]){
     const page=await browser.newPage({viewport:{width:390,height:844}})
-    // #589/#593: Kick and Ban ask first; accept and record each confirmation.
+    // Kick and Ban are immediate: record any dialog so the test can prove none appeared.
     const confirms=[]
     page.on('dialog',dialog=>{confirms.push(dialog.message());void dialog.accept()})
     const requests=[]; let globalRules=[]
@@ -89,7 +89,7 @@ try {
       assert.equal(await card.getByText('Room bans',{exact:true}).count(),0)
       await click('Kick');await awaitRequest(4)
       await card.getByLabel('Ban N0QA',{exact:true}).selectOption('15m');await awaitRequest(5)
-      assert.deepEqual(confirms.slice(-2),['Kick N0QA/7 from the QSO One room?','Ban N0QA (15 minutes)?'])
+      assert.deepEqual(confirms,[],'Kick and Ban must not ask for confirmation')
       assert.equal(requests[4].rule,'N0QA')
       assert.equal(requests[4].duration,'15m')
       assert.equal(requests[4].header,'global-ban-control')

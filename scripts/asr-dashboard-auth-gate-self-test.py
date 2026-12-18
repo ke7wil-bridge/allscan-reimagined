@@ -38,36 +38,26 @@ import subprocess
 root = Path(__file__).resolve().parents[1]
 ux_errors = []
 
-# 1. Destructive actions ask first (#589, #593). Every call site of an action
-# that drops, kicks, bans or restarts must call confirmDestructive() (or a
-# window.prompt that names the target) between its enclosing handler and the
-# call. A few call sites run only from a dialog that is itself the
-# confirmation; they are listed here by handler with the reason.
+# 1. Only Restart Asterisk asks first (#589). Disconnect, Kick and Drop run on
+# one click, and Ban runs as soon as a duration is picked, with no extra
+# confirmation (Josh, 2026-12-18; supersedes the #593 confirmations).
 assert 'function confirmDestructive(message: string) {\n  return window.confirm(message)\n}' in source
-DESTRUCTIVE_CALLS = (
-    'restartAsteriskCommand(', 'kickStandaloneClient(', 'kickZelloClient(', 'dropClientChannel(',
-    'dropNamedConnection(', "runCommandForNode('disconnect'", "changeGlobalBan('ban'",
-    "changeExactZelloBan('ban'", "updateGlobalBan('ban'", "changeAslBan('ban'", 'controlBeacon(',
-)
-DIALOG_CONFIRMED = {
-    'async function submitParticipantBan(': 'runs only from the Ban dialog submit button',
-    'async function dropNamedConnection(': 'only reachable from Disconnect buttons that confirm first',
-}
-HANDLER_ANCHORS = ('\n  function ', '\n  async function ', '\n  const ', 'onClick=', 'onChange=', 'onSubmit=')
-for token in DESTRUCTIVE_CALLS:
-    for match in re.finditer(re.escape(token), source):
-        at = match.start()
-        if source[max(0, at - 15):at].endswith('function ') or source.rfind('\n', 0, at) == source.rfind('\nimport', 0, at):
-            continue  # the definition or import itself
-        anchor = max(source.rfind(a, 0, at) for a in HANDLER_ANCHORS)
-        handler = source[anchor:at]
-        if 'confirmDestructive(' in handler or 'window.prompt(' in handler:
-            continue
-        enclosing = max(source.rfind('\n  function ', 0, at), source.rfind('\n  async function ', 0, at))
-        if any(source.startswith(name, enclosing + 3) for name in DIALOG_CONFIRMED):
-            continue
-        line = source.count('\n', 0, at) + 1
-        ux_errors.append(f'src/App.tsx:{line}: {token}...) runs without confirmDestructive() (#589/#593)')
+restart_at = source.index('const restartAsterisk = () => {')
+restart_handler = source[restart_at:source.index('restartAsteriskCommand(config.node)', restart_at)]
+if 'confirmDestructive(' not in restart_handler:
+    ux_errors.append('Restart Asterisk must ask first (#589)')
+confirm_calls = [m.start() for m in re.finditer(r'confirmDestructive\(', source)
+                 if not source[max(0, m.start() - 9):m.start()].endswith('function ')]
+if len(confirm_calls) != 1:
+    ux_errors.append(f'confirmDestructive() must guard only Restart Asterisk; found {len(confirm_calls)} calls')
+for banned in ('Disconnect ${row.node}?', 'Kick ${', 'Drop ${label', 'Ban ${callsign} (', 'Ban Zello user'):
+    if banned in source:
+        ux_errors.append(f'Unexpected confirmation text {banned!r}: Disconnect, Kick, Drop and Ban are immediate')
+if 'submitParticipantBan(duration.value)' not in source:
+    ux_errors.append('Ban dialog must apply the ban from the duration buttons in one click')
+asrplus_js = (root / 'ops/asrplus/asrplus.js').read_text()
+if 'window.confirm(' in asrplus_js:
+    ux_errors.append('ASRPlus connect/disconnect must not ask for confirmation')
 
 # 2. Favorites never show a blank or "," name (#600).
 for api_path in ('asr-api.php', 'server/asr-api.php'):
