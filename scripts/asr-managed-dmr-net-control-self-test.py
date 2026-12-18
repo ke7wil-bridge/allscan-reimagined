@@ -2,6 +2,7 @@
 """Focused regression tests for managed DMR target and AllStar link control."""
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import io
 import urllib.error
@@ -416,6 +417,27 @@ def main() -> None:
             control.signal_dynamic_disconnect = original_dynamic
             control.provisioning_backend = original_backend
             control.subprocess.run = original_run
+    # Installed layout: /usr/local/sbin/allscan-reimagined-managed-dmr-net-control
+    # has no maintenance writer beside it. Unenrolled nodes must still connect.
+    with tempfile.TemporaryDirectory() as installed:
+        installed_path = Path(installed) / "allscan-reimagined-managed-dmr-net-control"
+        installed_path.write_bytes((HERE / "asr-managed-dmr-net-control.py").read_bytes())
+        loader = importlib.machinery.SourceFileLoader("asr_installed_dmr_control", str(installed_path))
+        installed_spec = importlib.util.spec_from_loader(loader.name, loader)
+        installed_control = importlib.util.module_from_spec(installed_spec)
+        sys.modules[loader.name] = installed_control
+        loader.exec_module(installed_control)
+        installed_control.MAINTENANCE_WRITER_DIRS = (Path(installed) / "missing-libexec", Path(installed))
+        installed_control.MAINTENANCE_WRITER_MARKER = Path(installed) / "not-enrolled"
+        assert installed_control._admit_managed_dmr_mutation(
+            "connect", "dmr_tgif_net", lambda: {"ok": True}) == {"ok": True}
+        installed_control.MAINTENANCE_WRITER_MARKER.write_text("asr-maintenance-writers-v1\n")
+        try:
+            installed_control._admit_managed_dmr_mutation("connect", "dmr_tgif_net", lambda: {"ok": True})
+        except installed_control.ControlError as exc:
+            assert "not installed" in str(exc)
+        else:
+            raise AssertionError("enrolled node mutated without its maintenance writer")
     print("managed DMR Net Bridge control self-test: PASS")
 
 
