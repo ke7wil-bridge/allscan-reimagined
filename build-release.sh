@@ -362,6 +362,8 @@ python3 "$ROOT/scripts/asr-managed-dmr-net-control-self-test.py"
 python3 "$ROOT/scripts/asr-stock-admin-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asrplus-hub-label-self-test.py"
 python3 "$ROOT/scripts/asrplus-relay-parity-self-test.py"
+# ASRPlus (asrplus/): every asrplus/tests/test_*.py runs here.
+python3 -m unittest discover -s "$ROOT/asrplus/tests" -p 'test_*.py'
 php "$ROOT/scripts/asr-astapi-timing-self-test.php"
 php "$ROOT/scripts/asr-bridge-audio-meter-self-test.php"
 node "$ROOT/scripts/asr-connection-description-link-self-test.mjs"
