@@ -25,6 +25,14 @@ moved into ASR, one tested piece at a time.
   `pushStatus`, `controlPolling`, `banBroker`, `controlHelper` and an optional
   root-owned `siteHooks` module. Update commands run only once the Update
   Manager helpers are installed; otherwise they fail closed.
+- `controller/asrplus-status`: builds the dashboard snapshot
+  (`/run/allscan-reimagined/asrplus-status.json`) from every hub's status
+  feed. The hub list, names and nodes come from the network definition. An
+  optional `/etc/allscan-reimagined/asrplus-dashboard.json` adds the
+  controller's own `statusFile`, per-hub feed paths and site options
+  (`bridgeDestinations`, `iaxClientContext`, `externalM17`). Unknown keys or
+  hubs fail closed. Admission (capacity) telemetry shows only when a
+  root-owned `/opt/asrplus-site/asrplus_collector_hooks.py` provides it.
 - `common/asrplus_site.py`: the shared, trust-checked site hooks loader.
 - `tests/`: offline tests using documentation node numbers. The release gate
   runs every `tests/test_*.py`.
