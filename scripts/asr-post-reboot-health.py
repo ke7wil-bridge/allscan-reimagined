@@ -230,20 +230,72 @@ def trusted_https_cafile(path: str, owner_uid: int = 0) -> bool:
     return "-----BEGIN CERTIFICATE-----" in text and "PRIVATE KEY" not in text
 
 
+def _api_result(state, detail, action=""):
+    return {"kind": "dashboard-api", "name": "Dashboard API",
+            "ok": state == "responsive", "state": state,
+            "detail": detail, "action": action}
+
+
+def valid_hostname(host: str) -> bool:
+    return bool(host) and len(host) <= 253 and all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in host.split("."))
+
+
+def certificate_dns_names(cert: str) -> list:
+    """DNS names in a local certificate file (read-only, bounded)."""
+    try:
+        out = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-ext", "subjectAltName", "-in", cert],
+                             capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return re.findall(r"DNS:([^,\s]+)", out.stdout)[:8] if out.returncode == 0 else []
+
+
+def apache_tls_sites(root=Path("/etc/apache2"), dns_names=certificate_dns_names) -> list:
+    """(hostname, certificate file) pairs of enabled Apache HTTPS sites (#570).
+
+    Read-only. Lets the health probe verify a loopback HTTPS site whose
+    certificate names the node's DNS name rather than 127.0.0.1, with no
+    administrator setting. Only the first two unambiguous names are used.
+    """
+    sites = []
+    try:
+        entries = sorted((root / "sites-enabled").iterdir())[:32]
+    except OSError:
+        return []
+    for entry in entries:
+        try:
+            text = entry.read_text(errors="replace")[:262144]
+        except OSError:
+            continue
+        text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        for block in re.findall(r"<VirtualHost\b[^>]*:443\b[^>]*>(.*?)</VirtualHost>", text, re.S | re.I):
+            directives = {}
+            for line in block.splitlines():
+                parts = line.split()
+                if len(parts) >= 2:
+                    directives.setdefault(parts[0].lower(), parts[1].strip('"'))
+            cert = directives.get("sslcertificatefile", "")
+            if not cert.startswith("/"):
+                continue
+            server_name = directives.get("servername", "").split("://")[-1].split(":")[0]
+            names = [server_name] if server_name else dns_names(cert)
+            for name in names:
+                if valid_hostname(name) and (name, cert) not in sites:
+                    sites.append((name, cert))
+    return sites[:2]
+
+
 def dashboard_api_check(runner=subprocess.run) -> dict:
     """Verify the anonymous local API, including a single safe HTTPS upgrade."""
-    def result(state, detail, action=""):
-        return {"kind": "dashboard-api", "name": "Dashboard API",
-                "ok": state == "responsive", "state": state,
-                "detail": detail, "action": action}
+    result = _api_result
 
     # Optional administrator-controlled systemd environment override for a
     # name-based TLS virtual host. DNS is never consulted; connect to loopback
     # with the configured hostname for SNI, Host and certificate verification.
     host = os.environ.get("ASR_HEALTH_HTTPS_HOST", "")
-    if host and (len(host) > 253 or any(
-            not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
-            for label in host.split("."))):
+    if host and not valid_hostname(host):
         return result("local-api-config-invalid", "The HTTPS health-check hostname is invalid.",
                       "Ask your administrator to correct the configured HTTPS hostname.")
     # Optional: trust only the exact local certificate Apache is configured
@@ -253,6 +305,28 @@ def dashboard_api_check(runner=subprocess.run) -> dict:
         return result("local-api-config-invalid",
                       "The HTTPS health-check certificate setting is invalid.",
                       "Ask your administrator to set the HTTPS hostname and a root-owned public certificate file.")
+    check = _dashboard_api_probe(runner, host, cafile)
+    if host or check["state"] not in ("local-api-tls-unverified", "local-api-redirect-unverified"):
+        return check
+    # #570: no hostname is configured and the loopback HTTPS certificate does
+    # not name 127.0.0.1, or HTTP redirects to the node's named site. Every
+    # attempt still connects only to 127.0.0.1:443. Try the node's enabled HTTPS sites: first normal
+    # certificate trust, then the exact root-owned certificate Apache serves.
+    # Verification is never disabled.
+    for name, cert in apache_tls_sites():
+        for trust in ("", cert) if trusted_https_cafile(cert) else ("",):
+            found = _dashboard_api_probe(runner, name, trust)
+            if found["ok"]:
+                found["detail"] = "The local dashboard API responded correctly over HTTPS as " + name + "."
+                return found
+    if check["state"] == "local-api-tls-unverified":
+        check["action"] = ("Make sure this node's HTTPS certificate is valid for its name. "
+                           "Do not turn off certificate checks.")
+    return check
+
+
+def _dashboard_api_probe(runner, host: str, cafile: str) -> dict:
+    result = _api_result
     url = "https://" + host + DASHBOARD_API_PATH if host else DASHBOARD_HTTP
     for attempt in range(2):
         command = ["/usr/bin/curl", "-q", "--noproxy", "*", "--proto", "=http,https",

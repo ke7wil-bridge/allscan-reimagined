@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -155,6 +156,52 @@ def preserve(extra_ports: set[int] | None = None, ss_output: str | None = None) 
     return ports
 
 
+TRUSTED_TLS_HOSTS = Path(os.environ.get(
+    "ASR_TRUSTED_LOOPBACK_TLS_HOSTS", "/etc/allscan-reimagined-trusted-loopback-tls-hosts"))
+LOCAL_APACHE = {"http://127.0.0.1", "http://127.0.0.1:80", "http://localhost", "http://localhost:80"}
+
+
+def tailscale_serve_names(status: dict) -> list[str]:
+    """This node's own Tailscale Serve HTTPS names that proxy to local Apache."""
+    names = []
+    web = status.get("Web") if isinstance(status, dict) else None
+    for hostport, config in (web.items() if isinstance(web, dict) else []):
+        host, _, port = str(hostport).rpartition(":")
+        handlers = config.get("Handlers") if isinstance(config, dict) else None
+        root = handlers.get("/") if isinstance(handlers, dict) else None
+        proxy = str(root.get("Proxy", "")).rstrip("/") if isinstance(root, dict) else ""
+        host = host.lower()
+        if (port == "443" and proxy in LOCAL_APACHE and host.endswith(".ts.net")
+                and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host) and host not in names):
+            names.append(host)
+    return names
+
+
+def trust_tailscale_serve(status: dict) -> list[str]:
+    """Add Serve names to the root-owned loopback TLS host list (#570/#557).
+
+    Tailscale Serve ends HTTPS and forwards to Apache over loopback HTTP, so
+    same-origin checks (settings, rollback) need this node's own Serve name.
+    Administrator entries are kept; an unsafe existing file is left alone.
+    """
+    names = tailscale_serve_names(status)
+    if not names:
+        return []
+    existing: list[str] = []
+    try:
+        info = TRUSTED_TLS_HOSTS.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size > 8192:
+            return []
+        existing = [line.strip() for line in TRUSTED_TLS_HOSTS.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except FileNotFoundError:
+        pass
+    known = {line.lower() for line in existing}
+    added = [name for name in names if name not in known]
+    if added:
+        atomic_write(TRUSTED_TLS_HOSTS, "\n".join(existing + added) + "\n", 0o644)
+    return added
+
+
 def self_test() -> None:
     global CONFIG_ROOT, STATE_PATH, MANAGED_AVAILABLE, MANAGED_ENABLED
     with tempfile.TemporaryDirectory(prefix="asr-apache-listeners-") as temporary:
@@ -179,6 +226,25 @@ def self_test() -> None:
         assert "Listen 18080" in MANAGED_AVAILABLE.read_text(encoding="utf-8")
         assert "Listen 80" not in MANAGED_AVAILABLE.read_text(encoding="utf-8")
         assert preserve(ss_output="") == {18080}, "saved custom ports must survive later updates"
+        global TRUSTED_TLS_HOSTS
+        TRUSTED_TLS_HOSTS = root / "trusted-loopback-tls-hosts"
+        serve = {"TCP": {"443": {"HTTPS": True}}, "Web": {
+            "Node-A.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:80"}}},
+            "node-b.tail1.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:80"}}},
+            "node-c.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "http://10.0.0.5:80"}}},
+            "node-d.example.org:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1"}}},
+            "node-e.tail1.ts.net:443": {"Handlers": {"/api": {"Proxy": "http://127.0.0.1:80"}}}}}
+        assert tailscale_serve_names(serve) == ["node-a.tail1.ts.net"]
+        assert tailscale_serve_names({"Web": "bad"}) == [] and tailscale_serve_names([]) == []
+        TRUSTED_TLS_HOSTS.write_text("radio.example.org\n", encoding="utf-8")
+        assert trust_tailscale_serve(serve) == ["node-a.tail1.ts.net"]
+        assert TRUSTED_TLS_HOSTS.read_text(encoding="utf-8") == "radio.example.org\nnode-a.tail1.ts.net\n"
+        assert stat.S_IMODE(TRUSTED_TLS_HOSTS.stat().st_mode) == 0o644
+        assert trust_tailscale_serve(serve) == [], "names are added once"
+        TRUSTED_TLS_HOSTS.unlink()
+        TRUSTED_TLS_HOSTS.symlink_to(root / "elsewhere")
+        assert trust_tailscale_serve(serve) == [] and not (root / "elsewhere").exists()
+        print("Tailscale Serve loopback trust self-test: PASS")
     print("Apache listener preservation self-test: PASS")
 
 
@@ -190,6 +256,7 @@ def main() -> None:
     add_parser.add_argument("port", type=int)
     subparsers.add_parser("apply")
     subparsers.add_parser("self-test")
+    subparsers.add_parser("trust-tailscale-serve")
     args = parser.parse_args()
     if args.command == "self-test":
         self_test()
@@ -198,6 +265,14 @@ def main() -> None:
         parser.error("root is required")
     if args.command == "capture":
         preserve()
+    elif args.command == "trust-tailscale-serve":
+        try:
+            status = json.loads(subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True,
+                                               text=True, timeout=10, check=False).stdout or "{}")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return
+        for name in trust_tailscale_serve(status):
+            print(f"Trusted Tailscale Serve name for same-origin checks: {name}")
     elif args.command == "add":
         if not 0 < args.port < 65536:
             parser.error("port must be between 1 and 65535")

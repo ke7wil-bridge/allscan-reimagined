@@ -1751,6 +1751,12 @@ fi
 
 if command -v apache2ctl >/dev/null 2>&1; then
   python3 "$MASTER_DIR/scripts/asr-apache-listeners.py" capture
+  # #570/#557: a node published with Tailscale Serve reaches Apache over
+  # loopback HTTP. Trust only this node's own Serve name for same-origin
+  # checks (settings, rollback). Never fails the install.
+  if command -v tailscale >/dev/null 2>&1; then
+    python3 "$MASTER_DIR/scripts/asr-apache-listeners.py" trust-tailscale-serve || true
+  fi
   # Size prefork to physical RAM so Apache cannot crowd out Asterisk on
   # small nodes. Keep larger-machine capacity, and preserve administrator
   # overrides only when they fit within the selected RAM profile.
