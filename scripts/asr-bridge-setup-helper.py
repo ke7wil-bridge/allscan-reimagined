@@ -280,6 +280,16 @@ def load_module(name: str, path: Path):
     return module
 
 
+def ambe_sticks() -> list[str]:
+    directory = Path("/dev/serial/by-id")
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    return [str(directory / name) for name in names
+            if re.fullmatch(r"[A-Za-z0-9_.:+-]{1,200}", name)]
+
+
 def dstar_settings(module, payload: dict[str, Any]):
     allowed = {
         "bridgeId", "callsign", "module", "reflector", "reflectorModule", "host",
@@ -1270,7 +1280,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("command", choices=(
         "validate", "backup", "m17-plan", "m17-install",
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
-        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "dmr-plan", "dmr-install",
+        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "ambe-sticks", "dmr-plan", "dmr-install",
         "dmr-diagnose",
         "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
         "zello-retire-plan", "zello-retire",
@@ -1331,6 +1341,12 @@ def main() -> int:
                 print(json.dumps(result))
                 return 0 if result.get("ok") is True else 1
         payload = read_request()
+        if args.command == "ambe-sticks":
+            # Read-only: the USB AMBE sticks plugged into this host, by stable name.
+            if payload or args.native_recovery:
+                raise HelperError("Unsupported AMBE stick list request")
+            print(json.dumps({"ok": True, "sticks": ambe_sticks()}))
+            return 0
         if (args.native_recovery and args.command in {"dmr-install", "ysf-install", "p25-install", "nxdn-install", "m17-install"}
                 and str(payload.get("bridgeRole") or "standard") != "standard"):
             raise HelperError("Native Net recovery requires net-bridge-install")
