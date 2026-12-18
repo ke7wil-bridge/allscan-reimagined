@@ -20,7 +20,14 @@ moved into ASR, one tested piece at a time.
 - `common/asrplus_update_status.py`, `common/asrplus_release_check_request.py`:
   update projection helpers used by the endpoint (to be re-synced when the
   Update Manager moves over).
-- `tests/`: offline tests using documentation node numbers.
+- `member/asrplus-agent`: one agent for every member node. Config flags
+  replace the separate per-site variants: `allowedActions`, `permanentLinks`,
+  `pushStatus`, `controlPolling`, `banBroker`, `controlHelper` and an optional
+  root-owned `siteHooks` module. Update commands run only once the Update
+  Manager helpers are installed; otherwise they fail closed.
+- `common/asrplus_site.py`: the shared, trust-checked site hooks loader.
+- `tests/`: offline tests using documentation node numbers. The release gate
+  runs every `tests/test_*.py`.
 
 The older copies under `scripts/asrplus-*` and `ops/asrplus/` stay in place
 until each piece moves over. No site names, addresses or keys belong here:

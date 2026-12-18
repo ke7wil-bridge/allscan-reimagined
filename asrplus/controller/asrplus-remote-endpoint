@@ -17,14 +17,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import importlib.util
-import stat
 import sys
 import tempfile
 import time
 import asrplus_update_status
 import asrplus_release_check_request
 import asrplus_network
+import asrplus_site
 
 from asrplus_command_integrity import (
     IntegrityError, legacy_digest, load_central_hub,
@@ -53,21 +52,9 @@ LEGACY_MAX_AGE_SECONDS = 300
 
 
 def load_site_hooks(path: Path | None = None):
-    """Import the optional site hooks module only if root-owned and not writable by others."""
-    path = SITE_HOOKS_PATH if path is None else path
-    try:
-        for item in (path.parent, path):
-            info = item.lstat()
-            if (stat.S_ISLNK(info.st_mode) or info.st_uid != SITE_HOOKS_OWNER
-                    or info.st_mode & 0o022):
-                raise PermissionError(f"untrusted site hooks location: {item}")
-    except FileNotFoundError:
-        return None
-    sys.path.insert(0, str(path.parent))
-    spec = importlib.util.spec_from_file_location("asrplus_site_hooks", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The optional endpoint site hooks module (see asrplus_site)."""
+    return asrplus_site.load_hooks(SITE_HOOKS_PATH if path is None else path,
+                                   "asrplus_site_hooks", SITE_HOOKS_OWNER)
 
 
 SITE = None

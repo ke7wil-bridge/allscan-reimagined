@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""ASRPlus member agent: publish this node's status and run signed commands.
+
+One agent for every member node. Per-node behavior comes from its config:
+
+- "allowedActions" (list) and "permanentLinks" (false) restrict what this
+  node will run, in addition to the controller's own limits.
+- "pushStatus": false polls for commands only (status comes from elsewhere).
+- "controlPolling": false pushes status only and never takes commands.
+- "banBroker": {} hands bans to the root ban broker when the agent runs
+  unprivileged.
+- "controlHelper" runs link commands through a fixed helper instead of
+  calling Asterisk directly.
+- "siteHooks" names an optional root-owned site hooks module (default
+  /opt/asrplus-site/asrplus_agent_hooks.py) for site-only status fields and
+  commands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from asrplus_native_link_result import execute_native_link
+from asrplus_drop_client import drop_client, normalize_callsign
+import sys
+import tempfile
+import threading
+import time
+import asrplus_command_integrity
+import asrplus_site
+
+from asrplus_command_integrity import (
+    IntegrityError, legacy_digest, load_agent_config, sign_acknowledgment,
+    verify_command,
+)
+
+
+TALKER_HEARTBEAT_SECONDS = 5
+UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
+DEFAULT_SITE_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_agent_hooks.py"
+SITE_HOOKS_OWNER = 0
+_SITE: dict[str, object] = {}
+
+
+def site_hooks(config: dict):
+    """The optional site hooks module for this agent, loaded once."""
+    path = Path(config.get("siteHooks", DEFAULT_SITE_HOOKS))
+    if str(path) not in _SITE:
+        _SITE[str(path)] = asrplus_site.load_hooks(path, "asrplus_agent_hooks", SITE_HOOKS_OWNER)
+    return _SITE[str(path)]
+
+
+def site(config: dict, name: str):
+    hooks = site_hooks(config)
+    return getattr(hooks, name, None) if hooks is not None else None
+
+
+def site_actions(config: dict) -> frozenset:
+    return frozenset(site(config, "AGENT_ACTIONS") or ())
+
+
+def update_modules():
+    """Update execution helpers, present only once the Update Manager is installed."""
+    try:
+        import asrplus_update_executor
+        from asrplus_update_broker_client import broker_update
+    except ImportError as error:
+        raise IntegrityError("ASR update execution is not installed on this node") from error
+    return asrplus_update_executor, broker_update
+LEDGER_RETENTION_SECONDS = 7 * 86400
+LEDGER_MAX_RECORDS = 1000
+
+
+def run_ssh(config: dict, command: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    control_path = config.get("controlPath", "/run/asrplus/ssh-%C")
+    Path(control_path).parent.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([
+        "/usr/bin/ssh", "-i", config["key"], "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={config['knownHosts']}",
+        "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no",
+        "-o", "ControlMaster=auto", "-o", "ControlPersist=15", "-o", f"ControlPath={control_path}",
+        "-o", "ConnectTimeout=6", config["server"], command,
+    ], input=stdin, capture_output=True, text=True, timeout=12, check=False)
+
+
+def labels(path: str) -> dict[str, str]:
+    result = {}
+    try:
+        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split("|")
+            if len(parts) >= 4 and parts[0].isdigit():
+                result[parts[0]] = " ".join(value for value in parts[1:4] if value).strip()[:140]
+    except OSError:
+        pass
+    return result
+
+
+def atomic_json(path: Path, payload: dict, mode: int = 0o640) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.write("\n")
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+class EventPublisher:
+    """Serialize transition pushes without losing changes during an active push."""
+
+    def __init__(self, config: dict):
+        self.config = config
+        self.condition = threading.Condition()
+        self.pending = False
+        # A split watcher config intentionally has no hub/SSH identity. It is
+        # local-only and must never acquire an outbound publisher by default.
+        default_mode = "outbound" if config.get("hub") else "masterhub-pull"
+        mode = config.get("eventPublishMode", default_mode)
+        self.enabled = mode == "outbound"
+        if mode not in {"outbound", "masterhub-pull"}:
+            raise ValueError("invalid eventPublishMode")
+        if self.enabled:
+            threading.Thread(target=self.run, name="asrplus-event-publisher", daemon=True).start()
+
+    def trigger(self) -> None:
+        if not self.enabled:
+            return
+        with self.condition:
+            self.pending = True
+            self.condition.notify()
+
+    def run(self) -> None:
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.pending)
+                self.pending = False
+            try:
+                publish_transition(self.config)
+            except Exception as error:
+                print(f"event publication failed: {str(error)[:160]}", file=sys.stderr, flush=True)
+
+
+def watch_talkers(config: dict) -> int:
+    """Relay authoritative ASR snapshots; never interpret AMI talker events."""
+    publisher = EventPublisher(config)
+    previous = None
+    last_write = 0.0
+    heartbeat = int(config.get("talkerHeartbeatSeconds", TALKER_HEARTBEAT_SECONDS))
+    if not 1 <= heartbeat <= 60:
+        raise ValueError("talkerHeartbeatSeconds must be 1..60")
+    status_path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
+    event_path = Path(config.get("talkerEvent", "/run/asrplus/talker-event"))
+    while True:
+        snapshot = read_asr_talkers(config)
+        signature = json.dumps([bool(snapshot), snapshot.get("current_talker", {}), snapshot.get("last_talkers", []),
+                                {node: {k:v for k,v in row.items() if k != "elapsed"} for node,row in snapshot.get("echo_connections", {}).items()}], sort_keys=True)
+        changed = signature != previous
+        now = time.time()
+        if changed or now - last_write >= heartbeat:
+            atomic_json(status_path, snapshot | {
+                "healthy": bool(snapshot), "updated_epoch": int(now),
+                "talker_authority": "asr" if snapshot else "unavailable",
+            })
+            last_write = now
+        if changed:
+            previous = signature
+            event_path.parent.mkdir(parents=True, exist_ok=True)
+            event_path.touch()
+            publisher.trigger()
+        time.sleep(0.5)
+
+
+def echo_connections(local: dict, timing: dict) -> dict:
+    """Relay only ASR's connection authority; do not derive a station."""
+    rows = local.get("remote_nodes", [])
+    clocks = timing.get("remote_nodes", {}) if isinstance(timing, dict) else {}
+    if not isinstance(rows, (list, dict)):
+        return {}
+    pairs = enumerate(rows) if isinstance(rows, list) else rows.items()
+    result, seen = {}, set()
+    for index, row in pairs:
+        if not isinstance(row, dict):
+            continue
+        node = str(row.get("node", ""))
+        if not re.fullmatch(r"3[0-9]{6}", node) or int(node[1:]) == 0:
+            continue
+        if node in seen:
+            result.pop(node, None)
+            continue
+        seen.add(node)
+        if row.get("identity_authority") != "asr_echolink_session_v1":
+            continue
+        clock = clocks.get(str(index), clocks.get(index, {})) if isinstance(clocks, dict) else clocks[index] if isinstance(clocks, list) and isinstance(index, int) and index < len(clocks) else {}
+        age = clock.get("elapsed", "") if isinstance(clock, dict) and str(clock.get("node", "")) == node else ""
+        result[node] = {key: row.get(key, "") for key in ("source", "network_node", "callsign", "identity_authority", "identity_provenance", "direction", "link")} | {"elapsed": age}
+    return result
+
+
+def echo_elapsed(value):
+    match = re.fullmatch(r"([0-9]{1,6}):([0-5][0-9]):([0-5][0-9])", str(value))
+    return sum(int(n)*m for n,m in zip(match.groups(), (3600,60,1))) if match else None
+
+
+def project_echo_connection(row, native):
+    node = row["node"]
+    if not re.fullmatch(r"3[0-9]{6}", node) or not int(node[1:]):
+        return
+    number = str(int(node[1:]))
+    # Never transmit a directory guess as a session label, even on outage.
+    row["label"] = f"Unknown EchoLink [EchoLink {number}]"
+    if not native:
+        return
+    a, b = echo_elapsed(row.get("connected")), echo_elapsed(native.get("elapsed"))
+    call = native.get("callsign", "")
+    valid = (native.get("source") == "EchoLink" and str(native.get("network_node")) == number
+             and native.get("identity_provenance") == "asr_echolink_session"
+             and str(native.get("link", "")).lower() == "established"
+             and row.get("direction") == native.get("direction") == "IN"
+             and a is not None and b is not None and abs(a-b) <= 4
+             and isinstance(call, str) and re.fullmatch(r"[A-Z0-9*][A-Z0-9*/-]{1,11}", call)
+             and any(c.isalpha() for c in call) and call not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"})
+    row.update(source="EchoLink", network_node=number, callsign=call if valid else "",
+               identity_authority="asr_echolink_session_v1",
+               identity_provenance="asr_echolink_session" if valid else "echolink_transport")
+
+
+def read_asr_talkers(config: dict) -> dict:
+    try:
+        path = Path(config.get("authoritativeTalkerCache",
+            f"/run/allscan-reimagined/astapi-{config['node']}.json"))
+        cache = json.loads(path.read_text(encoding="utf-8"))
+        if 0 <= time.time() - float(cache.get("updated", 0)) <= 10:
+            local = cache.get("current", {}).get(str(config["node"]))
+            if isinstance(local, dict):
+                instance = str(cache.get("talker_source_instance") or "")
+                sequence = cache.get("talker_event_sequence")
+                events = cache.get("origin_events")
+                telemetry = {}
+                if (re.fullmatch(r"[a-f0-9]{64}", instance) and type(sequence) is int
+                        and sequence >= 0 and isinstance(events, list) and len(events) <= 100):
+                    telemetry = {"watcher_instance": instance, "talker_sequence": sequence,
+                                 "origin_events": events}
+                return {"talker_source_epoch": float(cache["updated"]),
+                        "current_talker": local.get("current_talker") or {},
+                        "last_talkers": local.get("last_talkers") or [],
+                        "echo_connections": echo_connections(local, cache.get("nodeTime", {}).get(str(config["node"]), {}))} | telemetry
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def collect(config: dict) -> dict:
+    result = subprocess.run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {config['node']}"], capture_output=True, text=True, timeout=8, check=False)
+    if result.returncode != 0:
+        raise RuntimeError("rpt lstats failed")
+    names = labels(config.get("astdb", "/var/lib/asterisk/astdb.txt"))
+    rows = []
+    pending = []
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 6:
+            node, _peer, _reconnects, direction, connected, state = fields
+        elif len(fields) == 5:
+            node, _reconnects, direction, connected, state = fields
+        else:
+            continue
+        if not _reconnects.isdecimal() or node in {"1", str(config["node"])}:
+            continue
+        if state != "ESTABLISHED":
+            pending.append({"node": node, "label": names.get(node, f"AllStar node {node}"),
+                "direction": direction, "mode": "T", "connected": connected,
+                "state": state})
+            continue
+        rows.append({"node": node, "label": names.get(node, f"AllStar node {node}"),
+            "direction": direction, "mode": "T", "connected": connected,
+            "received": "", "keyed": False})
+    bridges = {}
+    public_path = Path(config.get("publicStatus", "/var/www/html/allscan/public-status.json"))
+    try:
+        public = json.loads(public_path.read_text(encoding="utf-8"))
+        if str(public.get("node", {}).get("number")) == str(config["node"]) and isinstance(public.get("bridges"), dict):
+            bridges = public["bridges"]
+    except (OSError, ValueError):
+        pass
+    # Consume only the local ASR collector snapshot; never infer a talker.
+    talkers = read_asr_talkers(config)
+    current_node = str(talkers.get("current_talker", {}).get("node", ""))
+    for row in rows:
+        project_echo_connection(row, talkers.get("echo_connections", {}).get(row["node"]))
+        if row["node"] == current_node:
+            row["keyed"] = True
+            row["received"] = str(talkers["current_talker"].get("last_keyed", ""))[:24]
+    telemetry = {key: talkers.get(key) for key in ("talker_sequence", "watcher_instance",
+        "asterisk_event_epoch_ms", "watcher_detected_epoch_ms", "state_published_epoch_ms")}
+    return {"hub": config["hub"], "node": str(config["node"]), "generated_epoch": int(time.time()),
+        "connections": rows, "pending_connections": pending, "bridges": bridges, "talker_authority": "asr", "talker_source_epoch": talkers.get("talker_source_epoch", 0), "current_talker": talkers.get("current_talker", {}),
+        "last_talkers": talkers.get("last_talkers", [])} | telemetry
+
+
+def stamped_status(config: dict) -> dict:
+    started_ms = time.time_ns() // 1_000_000
+    status_extra = site(config, "status_extra")
+    extra = status_extra(config) if status_extra else {}
+    return collect(config) | (extra if isinstance(extra, dict) else {}) | {
+        "agent_started_epoch_ms": started_ms,
+        "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
+
+
+def publish_transition(config: dict) -> None:
+    pushed = run_ssh(config, "asrplus-status", json.dumps(stamped_status(config)))
+    if pushed.returncode != 0:
+        raise RuntimeError("transition status push failed")
+
+
+BROKER_ID = re.compile(r"[a-f0-9]{32}")
+
+
+def broker_ban(config: dict, command: dict, *, wait_seconds: float = 50.0,
+               poll_seconds: float = 0.2) -> dict:
+    """Queue a signed ban command for the root broker and wait for its result."""
+    broker = config["banBroker"]
+    identifier = str(command.get("id", ""))
+    if not BROKER_ID.fullmatch(identifier):
+        return {"ok": False, "exitCode": 2, "message": "command ID is invalid"}
+    requests = Path(broker.get("requests", "/run/asrplus-ban/requests"))
+    results = Path(broker.get("results", "/run/asrplus-ban/results"))
+    descriptor, temporary = tempfile.mkstemp(prefix=".req-", dir=requests)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump({"command": command}, handle, sort_keys=True)
+        os.chmod(temporary, 0o640)
+        os.replace(temporary, requests / f"{identifier}.json")
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    deadline = time.monotonic() + wait_seconds
+    result_path = results / f"{identifier}.json"
+    while time.monotonic() < deadline:
+        try:
+            outcome = json.loads(result_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            time.sleep(poll_seconds)
+            continue
+        if (isinstance(outcome, dict) and outcome.get("id") == identifier
+                and isinstance(outcome.get("ok"), bool) and isinstance(outcome.get("exitCode"), int)):
+            reply = {"ok": outcome["ok"], "exitCode": outcome["exitCode"],
+                     "message": str(outcome.get("message", ""))[:300]}
+            if isinstance(outcome.get("bans"), list):
+                reply["bans"] = outcome["bans"][:200]
+            return reply
+        return {"ok": False, "exitCode": 70, "message": "ban broker result is invalid"}
+    return {"ok": False, "exitCode": 75, "message": "ban broker did not respond; ban state uncertain"}
+
+
+def execute_action(config: dict, command: dict) -> dict:
+    if command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
+        return {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
+    action = command.get("action")
+    remote = str(command.get("node", ""))
+    allowed = frozenset(config.get("allowedActions", CONTROL_ACTIONS))
+    if action not in allowed:
+        return {"ok": False, "exitCode": 2, "message": f"this node accepts {', '.join(sorted(allowed))} only"}
+    if command.get("permanent") is True and config.get("permanentLinks", True) is False:
+        return {"ok": False, "exitCode": 2, "message": "permanent links not authorized on this node"}
+    if action in {"connect", "disconnect"}:
+        if not re.fullmatch(r"[0-9]{3,10}", remote) or remote == str(config["node"]):
+            return {"ok": False, "exitCode": 2, "message": "command validation failed"}
+        ilink = "13" if action == "connect" and command.get("permanent") is True else "3" if action == "connect" else "11"
+        configured_helper = config.get("controlHelper", "")
+        helper = ([str(item) for item in configured_helper]
+                  if isinstance(configured_helper, list) else
+                  ([str(configured_helper).strip()] if str(configured_helper).strip() else []))
+        arguments = (helper + [action, str(config["node"]), remote,
+                      "permanent" if command.get("permanent") is True else "temporary"]
+                     if helper else
+                     ["/usr/sbin/asterisk", "-rx",
+                      f"rpt cmd {config['node']} ilink {ilink} {remote}"])
+        return execute_native_link(arguments)
+    if action == "drop-client":
+        # Drop one callsign-only web/IaxRpt client on this node.
+        if not normalize_callsign(remote):
+            return {"ok": False, "exitCode": 2, "message": "command validation failed"}
+        return drop_client(remote, str(config["node"]))
+    if action not in {"ban", "unban", "ban-list"}:
+        return {"ok": False, "exitCode": 2, "message": "command validation failed"}
+    helper = str(config.get("banHelper", "/usr/local/sbin/allscan-reimagined-asl-ban"))
+    arguments = [helper, "list" if action == "ban-list" else action]
+    if action != "ban-list":
+        kind = str(command.get("kind", ""))
+        value = str(command.get("value", "")).upper()
+        pattern = r"[0-9]{3,10}" if kind == "node" else r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[LR])?"
+        if kind not in {"node", "allstar-call", "echolink-call"} or not re.fullmatch(pattern, value):
+            return {"ok": False, "exitCode": 2, "message": "moderation target validation failed"}
+        actor = re.sub(r"[^A-Za-z0-9_.@+-]", "_", str(command.get("actor", "unknown")))[:80] or "unknown"
+        duration = str(command.get("duration", ""))
+        if action == "ban" and duration not in {"15m", "1h", "1w", "30d", "permanent"}:
+            return {"ok": False, "exitCode": 2, "message": "moderation duration validation failed"}
+        if kind != "node":
+            # A callsign ban is a person ban. Apply it through ASR Global
+            # Ban, which enforces AllStar (node and web-transceiver callsign),
+            # EchoLink and every digital bridge on this hub, instead of the
+            # AllStar/EchoLink list alone.
+            call = re.sub(r"-(?:L|R)$", "", value)
+            arguments = [str(config.get("globalBanHelper", "/usr/local/sbin/allscan-reimagined-global-ban")),
+                         action, call] + ([duration] if action == "ban" else []) + ["--actor", actor]
+        else:
+            arguments.extend(["--kind", kind, "--value", value, "--actor", actor])
+            if action == "ban":
+                reason = re.sub(r"[\x00-\x1f\x7f]", " ", str(command.get("reason", ""))).strip()[:160]
+                arguments.extend(["--duration", duration, "--reason", reason])
+    # The documented setting is "banBroker": {} (defaults), which is falsy;
+    # presence of the key, not its contents, turns the broker on.
+    if isinstance(config.get("banBroker"), dict):
+        # An unprivileged agent (NoNewPrivileges) hands the verified signed
+        # command to the root ban broker, which verifies it again.
+        return broker_ban(config, command)
+    result = subprocess.run(arguments, capture_output=True, text=True, timeout=45, check=False)
+    payload = None
+    for line in reversed(result.stdout.splitlines()):
+        try:
+            candidate = json.loads(line)
+            if isinstance(candidate, dict):
+                payload = candidate
+                break
+        except ValueError:
+            continue
+    message = str((payload or {}).get("error") or result.stderr or result.stdout).strip()[:300]
+    outcome = {"ok": result.returncode == 0 and bool((payload or {}).get("ok")),
+               "exitCode": result.returncode, "message": message}
+    if action == "ban-list" and isinstance((payload or {}).get("bans"), list):
+        bans = list(payload["bans"])
+        # Callsign bans live in ASR Global Ban; show them in Manage Bans
+        # as callsign bans so they can be reviewed and removed from ASRPlus.
+        try:
+            listed = subprocess.run(
+                [str(config.get("globalBanHelper", "/usr/local/sbin/allscan-reimagined-global-ban")), "list"],
+                capture_output=True, text=True, timeout=45, check=False)
+            global_payload = json.loads(listed.stdout.strip().splitlines()[-1]) if listed.stdout.strip() else {}
+        except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+            global_payload = {}
+        if listed_ok := isinstance(global_payload, dict) and global_payload.get("ok") is True:
+            seen = {(str(row.get("kind")), str(row.get("value", "")).upper()) for row in bans if isinstance(row, dict)}
+            for row in global_payload.get("bans") or []:
+                rule = str((row or {}).get("rule", "")).upper()
+                if re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}", rule) and ("allstar-call", rule) not in seen:
+                    bans.append({"kind": "allstar-call", "value": rule, "createdAt": int(row.get("createdAt") or 0),
+                                 "expiresAt": int(row.get("expiresAt") or 0), "reason": "ASR Global Ban",
+                                 "actor": "global"})
+        outcome["bans"] = bans[:200]
+        if not listed_ok:
+            outcome["message"] = (outcome["message"] + " Global Ban list unavailable.").strip()[:300]
+    return outcome
+
+
+def load_ledger(path: Path) -> dict:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "commands": {}}
+    if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(payload.get("commands"), dict):
+        raise IntegrityError("execution ledger is invalid")
+    return payload
+
+
+def prune_ledger(ledger: dict, now: int) -> None:
+    commands = ledger["commands"]
+    removable = sorted(
+        (identifier for identifier, record in commands.items()
+         if record.get("state") == "complete"
+         and now - int(record.get("updatedEpoch") or 0) > LEDGER_RETENTION_SECONDS),
+        key=lambda identifier: int(commands[identifier].get("updatedEpoch") or 0))
+    for identifier in removable:
+        commands.pop(identifier, None)
+    completed = sorted(
+        (identifier for identifier, record in commands.items() if record.get("state") == "complete"),
+        key=lambda identifier: int(commands[identifier].get("updatedEpoch") or 0))
+    while len(commands) > LEDGER_MAX_RECORDS and completed:
+        commands.pop(completed.pop(0), None)
+
+
+def execute_once(config: dict, command: dict) -> dict:
+    action = command.get("action")
+    if action in UPDATE_ACTIONS:
+        executor, _ = update_modules()
+        executor.validate(command, config, int(time.time()))
+    elif action in site_actions(config):
+        site(config, "agent_check")(command, config)
+    integrity = load_agent_config(config)
+    signed = command.get("protocolVersion") == 1 or "signature" in command
+    if signed:
+        digest = verify_command(command, integrity["key"], integrity["keyId"],
+                                str(config["hub"]), str(config["node"]))
+    elif integrity["mode"] == "optional":
+        if command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
+            raise IntegrityError("legacy command hub identity mismatch")
+        digest = legacy_digest(command)
+    else:
+        raise IntegrityError("unsigned legacy command is disabled")
+    identifier = str(command.get("id", ""))
+    if not re.fullmatch(r"[a-f0-9]{32}", identifier):
+        raise IntegrityError("command ID is invalid")
+    ledger_path = Path(config.get("commandLedger", "/var/lib/asrplus-agent/executed-commands.json"))
+    lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
+    ledger_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(ledger_path.parent, 0o700)
+    now = int(time.time())
+    with lock_path.open("a+") as lock:
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = load_ledger(ledger_path)
+        record = ledger["commands"].get(identifier)
+        if record:
+            if record.get("digest") != digest:
+                raise IntegrityError("command ID was replayed with different content")
+            if record.get("state") == "complete" and isinstance(record.get("acknowledgment"), dict):
+                return record["acknowledgment"]
+            outcome = {"ok": False, "exitCode": 75,
+                       "message": "prior command execution outcome is uncertain; duplicate execution refused"}
+            acknowledgment = sign_acknowledgment(
+                outcome, command, integrity["key"], integrity["keyId"], now=now) if signed else outcome
+            record.update({"state": "complete", "updatedEpoch": now,
+                           "acknowledgment": acknowledgment})
+            atomic_json(ledger_path, ledger, 0o600)
+            return acknowledgment
+        ledger["commands"][identifier] = {
+            "digest": digest, "state": "executing", "updatedEpoch": now,
+        }
+        prune_ledger(ledger, now)
+        atomic_json(ledger_path, ledger, 0o600)
+
+    if action in UPDATE_ACTIONS:
+        _, broker_update = update_modules()
+        outcome = broker_update(config, command)
+        acknowledgment = sign_acknowledgment(outcome, command, integrity["key"], integrity["keyId"])
+    elif action in site_actions(config):
+        def central(name, payload):
+            response = run_ssh(config, name, json.dumps(payload))
+            if response.returncode != 0:
+                raise RuntimeError("controller site request failed")
+            value = json.loads(response.stdout or "{}")
+            if value.get("ok") is not True:
+                raise RuntimeError("controller site request rejected")
+            return value
+        acknowledgment = site(config, "agent_ack")(
+            command, config, integrity, asrplus_command_integrity, central)
+    else:
+        outcome = execute_action(config, command)
+        acknowledgment = sign_acknowledgment(
+            outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
+    with lock_path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = load_ledger(ledger_path)
+        record = ledger["commands"].get(identifier)
+        if not record or record.get("digest") != digest:
+            raise IntegrityError("execution ledger changed during command execution")
+        record.update({"state": "complete", "updatedEpoch": int(time.time()),
+                       "acknowledgment": acknowledgment})
+        atomic_json(ledger_path, ledger, 0o600)
+    return acknowledgment
+
+
+def poll_only(config: dict) -> int:
+    """Take commands without publishing status (status comes from elsewhere)."""
+    polled = run_ssh(config, "asrplus-poll")
+    if polled.returncode != 0:
+        raise SystemExit("command poll failed")
+    response = json.loads(polled.stdout or "{}")
+    if response.get("ok") is not True:
+        raise SystemExit("command poll was rejected")
+    command = response.get("command")
+    if isinstance(command, dict):
+        outcome = execute_once(config, command)
+        ack = run_ssh(config, "asrplus-ack " + command["id"], json.dumps(outcome))
+        if ack.returncode or json.loads(ack.stdout or "{}").get("ok") is not True:
+            raise SystemExit("command acknowledgement was rejected")
+    return 0
+
+
+def sync_once(config: dict) -> int:
+    if config.get("pushStatus", True) is False:
+        return poll_only(config)
+    status = stamped_status(config)
+    if config.get("controlPolling", True) is False:
+        pushed = run_ssh(config, "asrplus-status", json.dumps(status))
+        if pushed.returncode != 0:
+            raise SystemExit("status push failed")
+        return 0
+    synced = run_ssh(config, "asrplus-sync", json.dumps(status))
+    if synced.returncode != 0:
+        pushed = run_ssh(config, "asrplus-status", json.dumps(status))
+        if pushed.returncode != 0:
+            raise SystemExit("status push failed")
+        synced = run_ssh(config, "asrplus-poll")
+    if synced.returncode != 0:
+        raise SystemExit("status sync failed")
+    response = json.loads(synced.stdout or "{}")
+    if response.get("ok") is not True:
+        raise SystemExit("status sync was rejected")
+    command = response.get("command")
+    if isinstance(command, dict):
+        outcome = execute_once(config, command)
+        acknowledged = run_ssh(config, f"asrplus-ack {command['id']}", json.dumps(outcome))
+        # Preserve live hub behavior: publish confirmed link transitions
+        # promptly, without treating a queued command as confirmed state.
+        if outcome.get("ok") and command.get("action") in {"connect", "disconnect"}:
+            for attempt in range(12):
+                snapshot = stamped_status(config)
+                present = any(str(row.get("node")) == str(command.get("node"))
+                              for row in snapshot.get("connections", []))
+                if present == (command["action"] == "connect"):
+                    pushed = run_ssh(config, "asrplus-status", json.dumps(snapshot))
+                    if pushed.returncode != 0:
+                        raise RuntimeError("post-command status push failed")
+                    break
+                if attempt < 11:
+                    time.sleep(0.2)
+        if acknowledged.returncode != 0:
+            raise SystemExit("command acknowledgement failed")
+        ack_response = json.loads(acknowledged.stdout or "{}")
+        if ack_response.get("ok") is not True:
+            raise SystemExit("command acknowledgement was rejected")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--watch-talkers", action="store_true")
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    if args.watch_talkers:
+        return watch_talkers(config)
+    return sync_once(config)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
