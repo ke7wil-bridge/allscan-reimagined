@@ -566,15 +566,10 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-head-title {
 /* ST:ASL approved flat controls: remove legacy beveled button depth while preserving hover focus rings. */
 @media (min-width: 1200px) {
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button,
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:hover,
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button:focus-visible,
   html[data-asr-theme="lcars-frame"] .allscan-lcars-access-button.is-active,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button:focus-visible,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button.is-open,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button:active,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button:hover,
   html[data-asr-theme="lcars-frame"] .allscan-custom-commands-button:focus-visible {
     box-shadow: none !important;

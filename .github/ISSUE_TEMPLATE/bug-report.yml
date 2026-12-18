@@ -15,8 +15,8 @@ body:
     id: version
     attributes:
       label: ASR version
-      description: Shown in ASR under Help or What's New, for example "Beta 8.9.6".
-      placeholder: Beta 8.9.6
+      description: Shown in ASR under Help or What's New, for example "Beta 8.9.7".
+      placeholder: Beta 8.9.7
     validations:
       required: true
   - type: dropdown
