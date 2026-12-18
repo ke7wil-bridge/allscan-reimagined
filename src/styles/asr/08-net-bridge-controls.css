@@ -1,14 +1,17 @@
 /* Unified Net Bridge controls. Keep the lower bridge card at its established
    height: one compact data row and one action row. */
 .allscan-version-refresh {
+  /* Bottom of the viewport so it never covers the fixed header or the node
+     title (#561). */
   position: fixed;
   z-index: 10000;
-  top: 10px;
+  bottom: max(12px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
   max-width: calc(100vw - 24px);
   padding: 9px 12px;
   border: 2px solid #f5c542;
