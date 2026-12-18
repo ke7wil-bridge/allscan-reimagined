@@ -24,7 +24,7 @@ def snapshot(root):
             if p.is_file() and "/backups/" not in str(p)}
 
 def exercise(stage_root):
-    for mode in install.planner.MODES:
+    for mode in (name for name in install.planner.MODES if name != "dstar"):  # D-Star: digital plan self-test
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             put(root, "/etc/os-release", "ID=debian\n")

@@ -42,7 +42,7 @@ def main() -> None:
         put(root, planner.CONFIG, json.dumps({"node": "641890", "bridges": []}))
         put(root, planner.RPT, "[nodes]\n641890 = radio@127.0.0.1/641890,NONE\n[641890]\n")
         put(root, planner.MODULES, "load=app_rpt.so\n")
-        for mode in planner.MODES:
+        for mode in (name for name in planner.MODES if name != "dstar"):  # D-Star: digital plan self-test
             stage = Path(sys.argv[1]) / mode
             source.verify(stage, mode)
             settings = planner.DigitalSettings(

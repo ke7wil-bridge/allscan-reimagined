@@ -63,7 +63,18 @@ MODES = {
         "2a7445a0de92417d97efaab54e1d5fbaefb23cc3572884d63da4283318112b17",
         "YSFGateway", "YSFGateway",
     ),
+    # D-Star: F4FXL DStarGateway v0.7, the wxWidgets-free ircDDBGateway port.
+    # It builds from the repository root; the binary is DStarGateway/dstargateway.
+    "dstar": ModeSource(
+        "https://github.com/F4FXL/DStarGateway",
+        "0c1dbb5bd473f3e8f2380d13a6f2592a0844f046",
+        "b66c481652f84ab2781199e89d5d16bf04ce69b1a98bb17dbe74a4355fd2d0ba",
+        ".", "dstargateway",
+    ),
 }
+# D-Star has no software vocoder: a USB AMBE stick does the audio coding.
+HARDWARE_VOCODER_MODES = frozenset({"dstar"})
+DSTAR_BUILD_PACKAGES = ("libcurl4-openssl-dev", "libboost-dev")
 
 SOURCE_PATCHES = {
     "p25": [
@@ -146,25 +157,33 @@ def require_commands(commands: tuple[str, ...]) -> None:
     if missing:
         raise SourceError("missing build commands: " + ", ".join(missing))
 
-def runtime_packages_for_release(release: dict[str, str]) -> tuple[str, ...]:
+def runtime_packages_for_release(release: dict[str, str], mode: str = "") -> tuple[str, ...]:
     distro = release.get("ID", "")
     version = release.get("VERSION_ID", "")
     debian = re.match(r"^(12|13)(?:\.|$)", version) if distro == "debian" else None
     ubuntu = re.match(r"^26\.04(?:\.|$)", version) if distro == "ubuntu" else None
     if not debian and not ubuntu:
         raise SourceError("digital bridge packages require Debian 12/13 or Ubuntu 26.04")
-    alsa = "libasound2" if debian and debian.group(1) == "12" else "libasound2t64"
-    return (alsa, *(package for package in RUNTIME_PACKAGES if package != "libasound2"))
+    older = bool(debian and debian.group(1) == "12")
+    alsa = "libasound2" if older else "libasound2t64"
+    packages = (alsa, *(package for package in RUNTIME_PACKAGES if package != "libasound2"))
+    if mode in HARDWARE_VOCODER_MODES:
+        packages += ("libcurl4" if older else "libcurl4t64",)
+    return packages
 
-def runtime_packages() -> tuple[str, ...]:
+def runtime_packages(mode: str = "") -> tuple[str, ...]:
     release = platform.freedesktop_os_release()
-    return runtime_packages_for_release(release)
+    return runtime_packages_for_release(release, mode)
 
 
-def install_packages(build: bool = True) -> None:
+def build_packages(mode: str = "") -> tuple[str, ...]:
+    return (*BUILD_PACKAGES, *(DSTAR_BUILD_PACKAGES if mode in HARDWARE_VOCODER_MODES else ()))
+
+
+def install_packages(build: bool = True, mode: str = "") -> None:
     if os.geteuid() != 0:
         raise SourceError("package installation requires root")
-    packages = (*runtime_packages(), *(BUILD_PACKAGES if build else ()))
+    packages = (*runtime_packages(mode), *(build_packages(mode) if build else ()))
     missing = []
     for package in packages:
         result = subprocess.run(
@@ -277,8 +296,9 @@ def describe(mode: str) -> dict[str, Any]:
         "commit": source.commit,
         "archive": archive_url(source),
         "archiveSha256": source.archive_sha256,
-        "buildPackages": list(BUILD_PACKAGES),
-        "buildCommand": f"make -C {source.directory}",
+        "buildPackages": list(build_packages(mode)),
+        "buildCommand": (f"make -C {source.directory} {DSTAR_TARGET}" if mode == "dstar"
+                         else f"make -C {source.directory}"),
         "result": source.binary,
         "license": source.license,
     }
@@ -291,8 +311,11 @@ def describe(mode: str) -> dict[str, Any]:
         "gateway": gateway,
         "runtimePackages": list(RUNTIME_PACKAGES),
         "binaryArtifacts": binary_artifacts(),
-        "softwareVocoder": codec_artifact(),
+        "softwareVocoder": None if mode in HARDWARE_VOCODER_MODES else codec_artifact(),
     }
+
+
+DSTAR_TARGET = "DStarGateway/dstargateway"
 
 
 def patch_gateway_source(gateway_dir: Path, mode: str) -> None:
@@ -587,7 +610,7 @@ def template_artifacts():
 
 def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
     if packages:
-        install_packages()
+        install_packages(mode=mode)
     require_commands(("make", "c++"))
     if destination.exists() and any(destination.iterdir()):
         raise SourceError("destination must be empty")
@@ -602,9 +625,10 @@ def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
             os.chmod(target, 0o755)
             shutil.copy2(target, destination / name)
             installed.append({"name": name, "sha256": artifact["sha256"]})
-        stage_codec(work, destination)
-        for name in ("md380-emu", "qemu-arm-static"):
-            installed.append({"name": name, "sha256": sha256(destination / name)})
+        if mode not in HARDWARE_VOCODER_MODES:
+            stage_codec(work, destination)
+            for name in ("md380-emu", "qemu-arm-static"):
+                installed.append({"name": name, "sha256": sha256(destination / name)})
         templates = template_artifacts()
         for name, (repository, commit, path, checksum) in templates.items():
             download(raw_url(repository, commit, path), destination / name, checksum)
@@ -615,17 +639,23 @@ def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
             tree = safe_extract(archive, work / "source")
             gateway_dir = tree / source.directory
             patch_gateway_source(gateway_dir, mode)
+            # DStarGateway is heavy C++; one job keeps 1 GB nodes out of swap.
             subprocess.run(
-                ["make", "-C", str(gateway_dir), "-j2"],
+                ["make", "-C", str(gateway_dir), "-j1" if mode == "dstar" else "-j2",
+                 *([DSTAR_TARGET] if mode == "dstar" else [])],
                 check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
-            gateway = gateway_dir / source.binary
+            gateway = gateway_dir / (DSTAR_TARGET if mode == "dstar" else source.binary)
             if not gateway.is_file():
                 raise SourceError("gateway build did not produce its expected binary")
             os.chmod(gateway, 0o755)
             shutil.copy2(gateway, destination / source.binary)
             installed.append({"name": source.binary, "sha256": sha256(gateway)})
-            copied = copy_gateway_assets(gateway_dir, destination, mode)
+            copied = ([] if mode == "dstar"
+                      else copy_gateway_assets(gateway_dir, destination, mode))
+            if mode == "dstar":
+                shutil.copy2(tree / "LICENSE", destination / "LICENCE.gateway")
+                copied.append("LICENCE.gateway")
     manifest = {
         **describe(mode),
         "installed": installed,
@@ -697,12 +727,14 @@ def verify(destination: Path, mode: str) -> dict[str, Any]:
     for key in ("mode","architecture","gateway","binaryArtifacts","softwareVocoder"):
         if manifest.get(key)!=expected[key]:
             raise SourceError("runtime provenance does not match pinned sources")
-    required={"Analog_Bridge","MMDVM_Bridge","RemoteCommand","md380-emu","qemu-arm-static"}
+    required={"Analog_Bridge","MMDVM_Bridge","RemoteCommand"}
+    if mode not in HARDWARE_VOCODER_MODES:
+        required|={"md380-emu","qemu-arm-static"}
     if mode!="dmr":
         required.add(MODES[mode].binary)
     required_assets={"Analog_Bridge.ini.template","MMDVM_Bridge.ini.template",
                      "DVSwitch.ini.template","dvswitch.sh","dvsm.macro"}
-    if mode!="dmr":
+    if mode not in {"dmr", *HARDWARE_VOCODER_MODES}:
         required_assets.add(f"{MODES[mode].directory}.ini")
     seen=set()
     for section in ("installed","assets"):

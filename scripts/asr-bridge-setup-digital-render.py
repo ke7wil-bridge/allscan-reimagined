@@ -72,9 +72,117 @@ def template(stage: Path, name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def dstar_gateway_root(plan: dict[str, Any]) -> str:
+    return f"/opt/DStarGateway_{plan['settings']['bridge_id']}"
+
+
+def dstar_gateway_cfg(plan: dict[str, Any], remote_password: str) -> str:
+    """DStarGateway settings for one private repeater module.
+
+    ircDDB, APRS, the XLX host download and the D-Plus dongle server stay off:
+    the bridge links only to the reflector the operator entered, from a
+    private host file, and never shares the node's position or callsign
+    beyond that reflector.
+    """
+    settings, ports = plan["settings"], plan["ports"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", remote_password or ""):
+        raise RenderError("a generated remote-control password is required")
+    root = dstar_gateway_root(plan)
+    callsign = settings["callsign"]
+    reflector = f"{settings['reflector_name']} {settings['reflector_module']}"
+    dplus = settings["reflector_name"].startswith("REF")
+    return f"""# Managed by AllScan Reimagined for bridge {settings['bridge_id']}.
+[Gateway]
+type=hotspot
+callsign={callsign}
+address=0.0.0.0
+hbAddress=127.0.0.1
+hbPort={ports['gateway_rx']}
+language=english_us
+
+[ircddb_1]
+enabled=false
+
+[ircddb_2]
+enabled=false
+
+[ircddb_3]
+enabled=false
+
+[ircddb_4]
+enabled=false
+
+[Repeater_1]
+enabled=true
+band={settings['dstar_module']}
+callsign={callsign}
+address=127.0.0.1
+port={ports['gateway_tx']}
+type=hb
+reflector={reflector}
+reflectorAtStartup=true
+reflectorReconnect=fixed
+
+[Repeater_2]
+enabled=false
+
+[Repeater_3]
+enabled=false
+
+[Repeater_4]
+enabled=false
+
+[APRS]
+enabled=false
+
+[Log]
+path=/var/log/mmdvm/
+fileRoot=DStarGateway_{settings['bridge_id']}
+fileRotate=false
+fileLevel=info
+displayLevel=warning
+
+[Paths]
+data={root}/data/
+
+[DExtra]
+enabled=true
+maxDongles=1
+
+[DPlus]
+enabled={'true' if dplus else 'false'}
+maxDongles=1
+login={callsign}
+
+[DCS]
+enabled=true
+
+[XLX]
+enabled=false
+
+[DRats]
+enabled=false
+
+[Remote]
+enabled=true
+port={ports['remote']}
+password={remote_password}
+
+[AccessControl]
+whiteList=
+blackList=
+restrictList=
+
+[Daemon]
+daemon=false
+"""
+
+
 def gateway_ini(plan: dict[str, Any], stage: Path,
                 mqtt_user: str = "", mqtt_password: str = "") -> str:
     mode = plan["bridgeType"]
+    if mode == "dstar":
+        return dstar_gateway_cfg(plan, mqtt_password)
     settings, ports = plan["settings"], plan["ports"]
     name = {"p25": "P25Gateway", "nxdn": "NXDNGateway", "ysf": "YSFGateway"}[mode]
     content = template(stage, f"{name}.ini")
@@ -146,8 +254,10 @@ def gateway_ini(plan: dict[str, Any], stage: Path,
 
 def analog_ini(plan: dict[str, Any]) -> str:
     mode, settings, ports = plan["bridgeType"], plan["settings"], plan["ports"]
-    codec = {"p25": "P25", "nxdn": "NXDN", "ysf": "YSFN"}[mode]
-    emulator = mode != "p25"
+    codec = {"p25": "P25", "nxdn": "NXDN", "ysf": "YSFN", "dstar": "DSTAR"}[mode]
+    emulator = mode not in {"p25", "dstar"}
+    # D-Star: the USB stick, served by the ASR AMBE relay on the emulator port.
+    # "serial=false" means "talk to an AMBEServer over UDP", not "no stick".
     # Preserve the historic unity-gain behavior unless explicitly configured.
     digital_to_asl = 10 ** (settings.get("digital_to_asl_gain_db", 0.0) / 20)
     asl_to_digital = 10 ** (settings.get("asl_to_digital_gain_db", 0.0) / 20)
@@ -165,9 +275,9 @@ txPort={ports['analog_tx']}
 rxPort={ports['analog_rx']}
 ambeMode={codec}
 minTxTimeMS=2500
-gatewayDmrId={settings['digital_id']}
-repeaterID={settings['digital_id'] * 100 + 1}
-txTg={settings['destination']}
+gatewayDmrId={settings['digital_id'] or 1}
+repeaterID={(settings['digital_id'] or 1) * 100 + 1}
+txTg={settings['destination'] or 9}
 txTs=2
 colorCode=0
 
@@ -181,13 +291,14 @@ usrpGain={digital_to_asl:.4f}\ntlvAudio=AUDIO_USE_GAIN\ntlvGain={asl_to_digital:
 [DV3000]
 address=127.0.0.1
 rxPort={ports['emulator']}
-"""
+{"serial=false" + chr(10) if mode == "dstar" else ""}"""
 
 
 def mmdvm_ini(plan: dict[str, Any], stage: Path) -> str:
     mode, settings, ports = plan["bridgeType"], plan["settings"], plan["ports"]
     text = template(stage, "MMDVM_Bridge.ini.template")
-    text = set_ini(text, "General", {"Callsign": settings["callsign"], "Id": settings["digital_id"]})
+    # MMDVM_Bridge puts [General] Callsign in the D-Star header MYCALL field.
+    text = set_ini(text, "General", {"Callsign": settings["callsign"], "Id": settings["digital_id"] or 1})
     text = set_ini(text, "DMR Id Lookup", {
         "File": f"/opt/MMDVM_Bridge_{settings['bridge_id']}/DMRIds.dat",
     })
@@ -195,10 +306,11 @@ def mmdvm_ini(plan: dict[str, Any], stage: Path) -> str:
         "DisplayLevel": 1, "FileLevel": 2, "FilePath": "/var/log/mmdvm",
         "FileRoot": f"MMDVM_Bridge_{settings['bridge_id']}",
     })
-    enabled = {"p25": "P25", "nxdn": "NXDN", "ysf": "System Fusion"}[mode]
+    enabled = {"p25": "P25", "nxdn": "NXDN", "ysf": "System Fusion", "dstar": "D-Star"}[mode]
     for section in ("D-Star", "DMR", "System Fusion", "P25", "NXDN"):
         text = set_ini(text, section, {"Enable": 1 if section == enabled else 0})
-    network = {"p25": "P25 Network", "nxdn": "NXDN Network", "ysf": "System Fusion Network"}[mode]
+    network = {"p25": "P25 Network", "nxdn": "NXDN Network", "ysf": "System Fusion Network",
+               "dstar": "D-Star Network"}[mode]
     for section in ("D-Star Network", "DMR Network", "System Fusion Network", "P25 Network", "NXDN Network"):
         text = set_ini(text, section, {"Enable": 1 if section == network else 0})
     text = set_ini(text, network, {
@@ -207,13 +319,15 @@ def mmdvm_ini(plan: dict[str, Any], stage: Path) -> str:
     })
     if mode == "nxdn":
         text = set_ini(text, "NXDN", {"Id": settings["nxdn_id"]})
+    if mode == "dstar":
+        text = set_ini(text, "D-Star", {"Module": settings["dstar_module"]})
     return text
 
 
 def dvswitch_ini(plan: dict[str, Any], stage: Path) -> str:
     mode, settings, ports = plan["bridgeType"], plan["settings"], plan["ports"]
     text = template(stage, "DVSwitch.ini.template")
-    section = {"p25": "P25", "nxdn": "NXDN", "ysf": "YSF"}[mode]
+    section = {"p25": "P25", "nxdn": "NXDN", "ysf": "YSF", "dstar": "DSTAR"}[mode]
     values = {
         "address": "127.0.0.1", "txPort": ports["analog_rx"],
         "rxPort": ports["analog_tx"], "RemotePort": ports["remote"],
@@ -228,6 +342,17 @@ def dvswitch_ini(plan: dict[str, Any], stage: Path) -> str:
 
 def hosts_files(plan: dict[str, Any]) -> dict[str, str]:
     mode, settings = plan["bridgeType"], plan["settings"]
+    if mode == "dstar":
+        # One private host file per protocol, holding only the chosen
+        # reflector; DStarGateway reads them from the instance data folder.
+        name, host = settings["reflector_name"], settings["reflector_host"]
+        files = {"DExtra_Hosts.txt": "", "DCS_Hosts.txt": "", "DPlus_Hosts.txt": "",
+                 "Gateway_Hosts.txt": ""}
+        family = {"XRF": "DExtra_Hosts.txt", "REF": "DPlus_Hosts.txt",
+                  "DCS": "DCS_Hosts.txt", "XLX": "DCS_Hosts.txt"}[name[:3]]
+        files[family] = f"{name}\t{host}\n"
+        root = dstar_gateway_root(plan)
+        return {f"{root}/data/{file}": f"# ASR managed\n{text}" for file, text in files.items()}
     gateway = {"p25": "P25Gateway", "nxdn": "NXDNGateway", "ysf": "YSFGateway"}[mode]
     if mode == "ysf":
         host = settings["reflector_host"]
@@ -247,7 +372,8 @@ def hosts_files(plan: dict[str, Any]) -> dict[str, str]:
 def service_units(plan: dict[str, Any]) -> dict[str, str]:
     """Render isolated, restart-persistent units for one managed instance."""
     mode, identity, ports = plan["bridgeType"], plan["settings"]["bridge_id"], plan["ports"]
-    gateway = {"p25": "P25Gateway", "nxdn": "NXDNGateway", "ysf": "YSFGateway"}[mode]
+    gateway = {"p25": "P25Gateway", "nxdn": "NXDNGateway", "ysf": "YSFGateway",
+               "dstar": "DStarGateway"}[mode]
     root = {
         "gateway": f"/opt/{gateway}_{identity}",
         "mmdvm": f"/opt/MMDVM_Bridge_{identity}",
@@ -267,7 +393,7 @@ ProtectSystem=strict
 ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
 """
     def unit(description: str, after: str, cwd: str, command: str,
-             account: str = "") -> str:
+             account: str = "", extra: str = "") -> str:
         backend = provisioning_backend()
         containerized = backend.load_profile() is not None
         if containerized and not account:
@@ -276,8 +402,33 @@ ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
         command = backend.systemd_exec(shlex.split(command), account if containerized else "")
         return (f"[Unit]\nDescription={description}\nAfter={after}\n\n"
                 f"[Service]\nType=simple\n{identity_lines}WorkingDirectory={cwd}\n"
-                f"ExecStart={command}\n{common}\n"
+                f"ExecStart={command}\n{common}{extra}\n"
                 "[Install]\nWantedBy=multi-user.target\n")
+    if mode == "dstar":
+        settings = plan["settings"]
+        status = f"/run/asr-ambe-{identity}/status.json"
+        relay = (f"/usr/bin/python3 {root['gateway']}/asr-ambe-usb-server.py"
+                 f" --device {settings['ambe_device']} --speed {settings['ambe_speed']}"
+                 f" --port {ports['emulator']} --status {status}")
+        return {
+            f"/etc/systemd/system/{names[0]}": unit(
+                f"ASR D-Star gateway ({identity})", gateway_after,
+                root["gateway"], f"{root['gateway']}/dstargateway {root['gateway']}/dstargateway.cfg"),
+            f"/etc/systemd/system/{names[1]}": unit(
+                f"ASR MMDVM bridge ({identity})", names[0],
+                root["mmdvm"], f"{root['mmdvm']}/MMDVM_Bridge {root['mmdvm']}/MMDVM_Bridge.ini"),
+            f"/etc/systemd/system/{names[2]}": unit(
+                f"ASR Analog Bridge ({identity})", f"{names[1]} {names[3]}",
+                root["analog"], f"{root['analog']}/Analog_Bridge {root['analog']}/Analog_Bridge.ini"),
+            # The stick relay keeps running when the stick is unplugged and
+            # reports that in its status file for the dashboard.
+            f"/etc/systemd/system/{names[3]}": unit(
+                f"ASR USB AMBE stick server ({identity})", "network.target",
+                root["gateway"], relay,
+                extra=(f"RuntimeDirectory=asr-ambe-{identity}\nRuntimeDirectoryMode=0755\n"
+                       "DeviceAllow=char-ttyUSB rw\nDeviceAllow=char-ttyACM rw\n"
+                       "DevicePolicy=closed\n")),
+        }
     result = {
         f"/etc/systemd/system/{names[0]}": unit(
             f"ASR {mode.upper()} gateway ({identity})", gateway_after,

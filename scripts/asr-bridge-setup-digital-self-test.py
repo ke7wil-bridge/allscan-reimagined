@@ -31,6 +31,135 @@ def fail(action, text):
         assert text in str(error), str(error)
 
 
+def dstar_self_test():
+    """D-Star (#638): plan, render and install file set, without a host."""
+    import stat
+    render = module.load("digital_render_dstar_test", "asr-bridge-setup-digital-render.py")
+    installer = module.load("digital_install_dstar_test", "asr-bridge-setup-digital-install.py")
+    source = module.load("digital_source_dstar_test", "asr-bridge-runtime-sources.py")
+    described = source.describe("dstar")
+    assert described["softwareVocoder"] is None
+    assert {"libcurl4-openssl-dev", "libboost-dev"} <= set(described["gateway"]["buildPackages"])
+    assert described["gateway"]["commit"] == "0c1dbb5bd473f3e8f2380d13a6f2592a0844f046"
+    assert "libcurl4" in source.runtime_packages_for_release({"ID": "debian", "VERSION_ID": "12"}, "dstar")
+    assert "libcurl4t64" in source.runtime_packages_for_release({"ID": "debian", "VERSION_ID": "13"}, "dstar")
+    assert not any("curl" in name for name in source.runtime_packages_for_release({"ID": "debian", "VERSION_ID": "12"}, "ysf"))
+    assert source.describe("ysf")["softwareVocoder"] is not None
+    stick = "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DT04SBYM-if00-port0"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        put(root, "/etc/os-release", "ID=debian\n")
+        config = put(root, module.CONFIG, json.dumps({"node": "641890", "bridges": []}) + "\n")
+        put(root, module.RPT, "[nodes]\n641890 = radio@127.0.0.1/641890,NONE\n[641890]\n")
+        put(root, module.MODULES, "load = app_rpt.so\n")
+        settings = module.DigitalSettings("dstar", "dstar_test", "ke7wil", 0, 0, "xlx307.example.net", 0,
+                                          reflector_name="xlx307", reflector_module="c",
+                                          ambe_device=stick)
+        plan = module.plan(root, settings)
+        chosen = plan["settings"]
+        assert (chosen["callsign"], chosen["dstar_module"], chosen["reflector_name"],
+                chosen["reflector_module"], chosen["reflector_port"]) == ("KE7WIL", "B", "XLX307", "C", 30051)
+        assert plan["bridgeNode"] == 1001 and plan == module.plan(root, settings)
+        assert plan["services"] == ["dstargateway-dstar_test.service", "mmdvm-bridge-dstar_test.service",
+                                    "analog-bridge-dstar_test.service", "asr-ambe-dstar_test.service"]
+        assert plan["resources"]["gateway"] == "/opt/DStarGateway_dstar_test/dstargateway.cfg"
+        assert "emulator" not in plan["resources"] and plan["sources"]["softwareVocoder"] is None
+        for family, port in (("XRF757", 30001), ("DCS006", 30051), ("REF030", 20001)):
+            assert module.plan(root, replace(settings, reflector_name=family))["settings"]["reflector_port"] == port
+        for change, text in (
+                ({"callsign": "KE7WILXX"}, "callsign"), ({"callsign": "NOCALL"}, "callsign"),
+                ({"dstar_module": "G"}, "module"), ({"dstar_module": "BB"}, "module"),
+                ({"reflector_name": "M17-WIL"}, "reflector"), ({"reflector_name": "XLX30"}, "reflector"),
+                ({"reflector_module": ""}, "reflector module"), ({"reflector_module": "1"}, "reflector module"),
+                ({"reflector_port": 42000}, "port 30051"), ({"reflector_host": "bad host"}, "host"),
+                ({"ambe_device": "/dev/ttyS0"}, "AMBE stick"),
+                ({"ambe_device": "/dev/serial/by-id/../../sda"}, "AMBE stick"),
+                ({"ambe_speed": "115200"}, "speed"), ({"bridge_role": "net"}, "Net Bridge"),
+                ({"digital_to_asl_gain_db": 13}, "gain")):
+            fail(lambda change=change: module.plan(root, replace(settings, **change)), text)
+        fail(lambda: module.plan(root, module.DigitalSettings("ysf", "ysf_x", "KE7WIL", 1234567, 15846,
+                                                               "127.0.0.1", 42000, ambe_device=stick)),
+             "only valid for D-Star")
+        # One D-Star bridge per node, one bridge per stick, fixed ports free.
+        config.write_text(json.dumps({"node": "641890", "bridges": [
+            {"id": "dstar_old", "mode": "dstar", "node": "1002"}]}) + "\n")
+        fail(lambda: module.plan(root, settings), "already has a D-Star bridge")
+        config.write_text(json.dumps({"node": "641890", "bridges": [
+            {"id": "other", "mode": "ysf", "node": "1002", "ambeDevice": stick}]}) + "\n")
+        fail(lambda: module.plan(root, settings), "one stick serves one bridge")
+        config.write_text(json.dumps({"node": "641890", "bridges": []}) + "\n")
+        put(root, "/proc/net/udp", "  sl  local_address rem_address st\n"
+            "   0: 00000000:7531 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1\n")
+        fail(lambda: module.plan(root, settings), "UDP port(s) 30001")
+        (root / "proc/net/udp").unlink()
+
+        gateway = render.gateway_ini(plan, Path(directory), "", "Aa" * 16)
+        assert "[ircddb_1]\nenabled=false" in gateway and "[APRS]\nenabled=false" in gateway
+        assert "[XLX]\nenabled=false" in gateway and "[DPlus]\nenabled=false" in gateway
+        assert "reflector=XLX307 C\nreflectorAtStartup=true\nreflectorReconnect=fixed" in gateway
+        assert f"hbPort={plan['ports']['gateway_rx']}" in gateway and f"port={plan['ports']['gateway_tx']}" in gateway
+        assert f"[Remote]\nenabled=true\nport={plan['ports']['remote']}\npassword={'Aa' * 16}" in gateway
+        assert "band=B\ncallsign=KE7WIL" in gateway and "data=/opt/DStarGateway_dstar_test/data/" in gateway
+        ref_plan = module.plan(root, replace(settings, reflector_name="REF030"))
+        assert "[DPlus]\nenabled=true" in render.gateway_ini(ref_plan, Path(directory), "", "Aa" * 16)
+        try:
+            render.gateway_ini(plan, Path(directory), "", "")
+            raise AssertionError("rendered a gateway without a remote password")
+        except render.RenderError:
+            pass
+        analog = render.analog_ini(plan)
+        assert "ambeMode=DSTAR" in analog and "useEmulator=false" in analog
+        assert f"[DV3000]\naddress=127.0.0.1\nrxPort={plan['ports']['emulator']}\nserial=false\n" in analog
+        assert "gatewayDmrId=1\n" in analog
+        hosts = render.hosts_files(plan)
+        assert hosts["/opt/DStarGateway_dstar_test/data/DCS_Hosts.txt"] == "# ASR managed\nXLX307\txlx307.example.net\n"
+        assert hosts["/opt/DStarGateway_dstar_test/data/DExtra_Hosts.txt"] == "# ASR managed\n"
+        assert len(hosts) == 4
+        units = render.service_units(plan)
+        relay = units["/etc/systemd/system/asr-ambe-dstar_test.service"]
+        assert f"--device {stick} --speed auto --port {plan['ports']['emulator']}" in relay
+        assert "RuntimeDirectory=asr-ambe-dstar_test\n" in relay and "DevicePolicy=closed" in relay
+        assert "After=mmdvm-bridge-dstar_test.service asr-ambe-dstar_test.service" in units[
+            "/etc/systemd/system/analog-bridge-dstar_test.service"]
+        assert "dstargateway /opt/DStarGateway_dstar_test/dstargateway.cfg" in units[
+            "/etc/systemd/system/dstargateway-dstar_test.service"]
+
+        # Installer file set from a fake verified stage (no host mutation).
+        stage = root / "stage"
+        for name in ("dstargateway", "Analog_Bridge", "MMDVM_Bridge", "RemoteCommand", "dvsm.macro",
+                     "dvswitch.sh", "LICENCE.gateway"):
+            put(stage, name, name + "\n")
+        put(stage, "MMDVM_Bridge.ini.template", "".join(
+            f"[{name}]\nEnable=0\n" for name in ("General", "Log", "DMR Id Lookup", "D-Star", "DMR",
+                                                 "System Fusion", "P25", "NXDN", "D-Star Network",
+                                                 "DMR Network", "System Fusion Network", "P25 Network",
+                                                 "NXDN Network")))
+        put(stage, "DVSwitch.ini.template", "[DSTAR]\naddress=0.0.0.0\ntxPort=32100\n")
+        mmdvm = render.mmdvm_ini(plan, stage)
+        assert "[D-Star]\nEnable=1\nModule=B" in mmdvm and "[D-Star Network]\nEnable=1" in mmdvm
+        assert "[DMR]\nEnable=0" in mmdvm and "Callsign=KE7WIL" in mmdvm
+        assert f"[DSTAR]\naddress=127.0.0.1\ntxPort={plan['ports']['analog_rx']}" in render.dvswitch_ini(plan, stage)
+        outputs = installer.file_spec(plan, stage, {"username": "", "password": "Bb" * 16})
+        assert outputs["/opt/DStarGateway_dstar_test/asr-ambe-usb-server.py"][0] == (
+            HERE / "asr-ambe-usb-server.py").read_bytes()
+        assert outputs["/opt/DStarGateway_dstar_test/dstargateway"][1] == 0o755
+        assert outputs[plan["resources"]["gateway"]][1] == 0o600
+        assert not any("md380" in path or "mosquitto" in path for path in outputs)
+        installer.integration_files(root, plan, outputs)
+        card = json.loads(outputs[module.CONFIG][0])["bridges"][0]
+        assert (card["mode"], card["title"], card["cardType"], card["fixedDestination"]) == (
+            "dstar", "D-Star Bridge", "standard", "XLX307 C")
+        assert card["ambeDevice"] == stick and card["ambeService"] == "asr-ambe-dstar_test.service"
+        assert card["ambeStatusPath"] == "/run/asr-ambe-dstar_test/status.json"
+        assert card["clientSource"] == "disabled" and "mqttHost" not in card and "emulatorService" not in card
+        rpt = outputs[module.RPT][0].decode()
+        assert "D-Star" not in rpt or "[1001]" in rpt
+        assert installer.service_order(plan) == ["asr-ambe-dstar_test.service", "dstargateway-dstar_test.service",
+                                                 "mmdvm-bridge-dstar_test.service", "analog-bridge-dstar_test.service"]
+        assert stat.S_IMODE(0o755) == outputs["/opt/DStarGateway_dstar_test/asr-ambe-usb-server.py"][1]
+    print("D-Star provisioning plan/render/install self-test: PASS")
+
+
 reapply = (HERE / "asr-reapply.sh").read_text(encoding="utf-8")
 for script in ("asr-bridge-setup-digital.py", "asr-bridge-setup-digital-render.py",
                "asr-bridge-setup-digital-install.py", "asr-bridge-runtime-sources.py"):
@@ -46,7 +175,7 @@ with tempfile.TemporaryDirectory() as directory:
     put(root, module.RPT, "[nodes]\n641890 = radio@127.0.0.1/641890,NONE\n[641890]\n")
     put(root, module.MODULES, "load = app_rpt.so\n")
     original = {path: (root / path.lstrip("/")).read_bytes() for path in (module.CONFIG, module.RPT, module.MODULES)}
-    for mode in module.MODES:
+    for mode in (name for name in module.MODES if name != "dstar"):  # D-Star: below
         settings = module.DigitalSettings(mode, f"{mode}_test", "KE7WIL", 1234567,
                                           15846, "127.0.0.1", 41400)
         result = module.plan(root, settings)
@@ -119,4 +248,5 @@ with tempfile.TemporaryDirectory() as directory:
     gateway.parent.mkdir(parents=True)
     gateway.write_text("unmanaged\n")
     fail(lambda: module.plan(root, p25), "unmanaged")
+dstar_self_test()
 print("digital provisioning plan self-test: PASS")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only ASL3 provisioning plans for isolated P25, NXDN and YSF bridges.
+"""Read-only ASL3 provisioning plans for isolated P25, NXDN, YSF and D-Star bridges.
 
 No host mutation belongs in this module. The installer must re-plan under the
 privileged lock and compare the preview digest before applying any changes.
@@ -22,7 +22,16 @@ CONFIG = "/etc/allscan-reimagined/config.json"
 RPT = "/etc/asterisk/rpt.conf"
 MODULES = "/etc/asterisk/modules.conf"
 STATE = "/var/lib/allscan-reimagined/bridge-setup/installations"
-MODES = {"p25": "P25Gateway", "nxdn": "NXDNGateway", "ysf": "YSFGateway"}
+MODES = {"p25": "P25Gateway", "nxdn": "NXDNGateway", "ysf": "YSFGateway",
+         "dstar": "DStarGateway"}
+# D-Star reflector families and the standard UDP port DStarGateway uses for
+# each. DStarGateway host files carry no port, so the port is not a choice.
+DSTAR_PROTOCOL_PORTS = {"XRF": 30001, "XLX": 30051, "DCS": 30051, "REF": 20001}
+# DStarGateway always listens on these fixed UDP ports (DExtra, its first
+# outgoing DExtra link, D-Plus and DCS), so one host runs one D-Star bridge.
+DSTAR_FIXED_UDP_PORTS = (30001, 30002, 20001, 30051)
+AMBE_DEVICE_RE = re.compile(r"/dev/serial/by-id/[A-Za-z0-9_.:+-]{1,200}")
+AMBE_SPEEDS = ("auto", "460800", "230400")
 
 class PlanError(RuntimeError):
     pass
@@ -43,6 +52,12 @@ class DigitalSettings:
     nxdn_id: int | None = None
     digital_to_asl_gain_db: float = 0.0
     asl_to_digital_gain_db: float = 0.0
+    # D-Star only: this bridge's own module letter, the reflector module to
+    # link, and the USB AMBE stick that does the audio coding.
+    dstar_module: str = ""
+    reflector_module: str = ""
+    ambe_device: str = ""
+    ambe_speed: str = "auto"
 
 
 def load(name: str, filename: str):
@@ -55,9 +70,56 @@ def load(name: str, filename: str):
     return module
 
 
+def validate_dstar(value: DigitalSettings) -> DigitalSettings:
+    """D-Star has callsign/module/reflector settings instead of numeric IDs."""
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", value.bridge_id):
+        raise PlanError("invalid bridge ID")
+    callsign = value.callsign.upper().strip()
+    if (not re.fullmatch(r"[A-Z0-9]{3,7}", callsign) or not re.search(r"[A-Z]", callsign)
+            or not re.search(r"[0-9]", callsign)):
+        raise PlanError("enter your callsign (3 to 7 letters and digits) for D-Star")
+    module = value.dstar_module.upper().strip() or "B"
+    if not re.fullmatch(r"[A-FH-Z]", module):
+        raise PlanError("the bridge module must be one letter (G is reserved for gateways)")
+    reflector = value.reflector_name.upper().strip()
+    if not re.fullmatch(r"(?:XRF|XLX|DCS|REF)[0-9A-Z]{3}", reflector):
+        raise PlanError("enter a D-Star reflector such as XLX307, XRF757, DCS006 or REF030")
+    target = value.reflector_module.upper().strip()
+    if not re.fullmatch(r"[A-Z]", target):
+        raise PlanError("enter the reflector module as one letter, such as C")
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", value.reflector_host):
+        raise PlanError("invalid reflector host")
+    port = DSTAR_PROTOCOL_PORTS[reflector[:3]]
+    if value.reflector_port not in (0, port):
+        raise PlanError(f"{reflector[:3]} reflectors use port {port}")
+    if not AMBE_DEVICE_RE.fullmatch(value.ambe_device) or ".." in value.ambe_device:
+        raise PlanError("choose the USB AMBE stick from the list")
+    if value.ambe_speed not in AMBE_SPEEDS:
+        raise PlanError("AMBE stick speed must be Auto, 460800 or 230400")
+    for direction, gain in (("Digital-to-ASL", value.digital_to_asl_gain_db),
+                            ("ASL-to-digital", value.asl_to_digital_gain_db)):
+        if isinstance(gain, bool) or not isinstance(gain, (int, float)) or not math.isfinite(gain) or not -20 <= gain <= 12:
+            raise PlanError(f"{direction} gain must be between -20 and +12 dB")
+    if not isinstance(value.title, str) or len(value.title) > 80 or any(ch in value.title for ch in "\r\n\0"):
+        raise PlanError("invalid bridge title")
+    if value.bridge_role != "standard":
+        raise PlanError("D-Star bridges are Standard bridges; Net Bridge does not include D-Star")
+    if value.bridge_node is not None and (not isinstance(value.bridge_node, int) or not 1001 <= value.bridge_node <= 1999):
+        raise PlanError("private bridge node must be in 1001-1999")
+    return DigitalSettings(**{
+        **asdict(value), "callsign": callsign, "dstar_module": module,
+        "reflector_name": reflector, "reflector_module": target,
+        "reflector_port": port, "digital_id": 0, "destination": 0, "nxdn_id": None,
+    })
+
+
 def validate(value: DigitalSettings) -> DigitalSettings:
     if value.mode not in MODES:
         raise PlanError("unsupported digital mode")
+    if value.mode == "dstar":
+        return validate_dstar(value)
+    if value.dstar_module or value.reflector_module or value.ambe_device:
+        raise PlanError("D-Star settings are only valid for D-Star bridges")
     if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", value.bridge_id):
         raise PlanError("invalid bridge ID")
     callsign = value.callsign.upper().strip()
@@ -129,6 +191,41 @@ def port_block(bridge_id: str) -> dict[str, int]:
                     range(base, base + 12)))
 
 
+def udp_ports_in_use(root: Path) -> set[int]:
+    """Local UDP ports with a bound socket, from /proc (IPv4 and IPv6)."""
+    used: set[int] = set()
+    for name in ("/proc/net/udp", "/proc/net/udp6"):
+        path = root / name.lstrip("/")
+        try:
+            lines = path.read_text(encoding="ascii").splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            if len(fields) > 1 and ":" in fields[1]:
+                used.add(int(fields[1].rsplit(":", 1)[1], 16))
+    return used
+
+
+def check_dstar(root: Path, config: dict[str, Any], settings: DigitalSettings) -> None:
+    others = [item for item in config.get("bridges", [])
+              if isinstance(item, dict) and item.get("id") != settings.bridge_id]
+    if any(str(item.get("mode", "")).lower() == "dstar" for item in others):
+        raise PlanError("this node already has a D-Star bridge; one D-Star bridge per node is supported")
+    for item in others:
+        if str(item.get("ambeDevice") or "") == settings.ambe_device:
+            raise PlanError(f"this AMBE stick already serves bridge {item.get('id')}; one stick serves one bridge")
+    device = root / settings.ambe_device.lstrip("/")
+    if root == Path("/") and not device.exists():
+        raise PlanError("the USB AMBE stick is not plugged in; plug it in and try again")
+    record = root / f"{STATE}/{settings.bridge_id}.json".lstrip("/")
+    if not record.is_file():
+        busy = sorted(set(DSTAR_FIXED_UDP_PORTS) & udp_ports_in_use(root))
+        if busy:
+            raise PlanError("other D-Star software already uses UDP port(s) "
+                            + ", ".join(map(str, busy)) + "; stop it before adding this bridge")
+
+
 def plan(root: Path, settings: DigitalSettings) -> dict[str, Any]:
     settings = validate(settings)
     config_path = safe_regular(root, CONFIG)
@@ -148,6 +245,10 @@ def plan(root: Path, settings: DigitalSettings) -> dict[str, Any]:
             raise PlanError("managed digital bridges require systemd")
         if not load("asr_backend_digital_module", "asr-provisioning-backend.py").asterisk_module_available():
             raise PlanError("Asterisk chan_usrp module is not installed")
+    if settings.mode == "dstar":
+        if load("asr_backend_dstar_profile", "asr-provisioning-backend.py").load_profile() is not None:
+            raise PlanError("D-Star with a USB AMBE stick needs a standard (non-Docker) ASL3 install")
+        check_dstar(root, config, settings)
     runtime = source.describe(settings.mode)
     try:
         main_node = int(config["node"])
@@ -213,13 +314,16 @@ def plan(root: Path, settings: DigitalSettings) -> dict[str, Any]:
     gateway = MODES[settings.mode]
     instance = settings.bridge_id
     resources = {
-        "gateway": f"/opt/{gateway}_{instance}/{gateway}.ini",
+        "gateway": (f"/opt/{gateway}_{instance}/dstargateway.cfg" if settings.mode == "dstar"
+                    else f"/opt/{gateway}_{instance}/{gateway}.ini"),
         "analog": f"/opt/Analog_Bridge_{instance}/Analog_Bridge.ini",
         "mmdvm": f"/opt/MMDVM_Bridge_{instance}/MMDVM_Bridge.ini",
         "logMarker": f"/var/log/mmdvm/.asr-{instance}",
         "config": CONFIG, "rpt": RPT, "modules": MODULES,
     }
-    if settings.mode != "p25":
+    if settings.mode == "dstar":
+        resources["ambeServer"] = f"/opt/{gateway}_{instance}/asr-ambe-usb-server.py"
+    elif settings.mode != "p25":
         resources["emulator"] = f"/opt/md380-emu_{instance}/md380-emu"
     if settings.mode in {"p25", "nxdn"}:
         resources.update({
@@ -230,7 +334,10 @@ def plan(root: Path, settings: DigitalSettings) -> dict[str, Any]:
     services = [f"{settings.mode}gateway-{instance}.service",
                 f"mmdvm-bridge-{instance}.service",
                 f"analog-bridge-{instance}.service"]
-    if settings.mode != "p25":
+    if settings.mode == "dstar":
+        # Same position as the software vocoder: the stick's AMBE server.
+        services.append(f"asr-ambe-{instance}.service")
+    elif settings.mode != "p25":
         services.append(f"md380-emu-{instance}.service")
     if settings.mode in {"p25", "nxdn"}:
         services.append(f"asr-mqtt-{instance}.service")
