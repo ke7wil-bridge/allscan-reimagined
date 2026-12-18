@@ -59,6 +59,7 @@ import {
   fetchReleaseStatus,
   isNodeMessageAuthNotice,
   normalizedBridgeMode,
+  fastActivityFeeds,
   netBridgeTalkerDestinationLabel,
   orderedVisibleBridgeCards,
   fetchGlobalBans,
@@ -1810,21 +1811,25 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }, [config, applyBridgeConnectionOverrides, acceptBridgeSnapshot, effectiveThemeSettings.reduceBrowserActivity])
 
-  useEffect(() => startFastCardPoll(
+  // Poll a fast feed only when a bridge of its kind is configured (#562).
+  const fastFeeds = useMemo(() => fastActivityFeeds(config.bridges), [config.bridges])
+
+  useEffect(() => (fastFeeds.nextMode ? startFastCardPoll(
     fetchFastNextModeActivity,
     fastNextModeActivityRef,
     () => setBridgeState((current) => applyBridgeConnectionOverrides(current)),
     FAST_ACTIVITY_POLL_MS,
-  ), [config, applyBridgeConnectionOverrides])
+  ) : undefined), [config, applyBridgeConnectionOverrides, fastFeeds.nextMode])
 
-  useEffect(() => startFastCardPoll(
+  useEffect(() => (fastFeeds.ysfNet ? startFastCardPoll(
     fetchFastYsfNetActivity,
     fastYsfNetActivityRef,
     () => setBridgeState((current) => applyBridgeConnectionOverrides(current)),
     FAST_ACTIVITY_POLL_MS,
-  ), [config, applyBridgeConnectionOverrides])
+  ) : undefined), [config, applyBridgeConnectionOverrides, fastFeeds.ysfNet])
 
   useEffect(() => {
+    if (!fastFeeds.zello) return undefined
     let cancelled = false
     let previous = false
     let appliedEpochMs = 0
@@ -1856,14 +1861,14 @@ function App({ config }: { config: RuntimeConfig }) {
       cancelled = true
       stop()
     }
-  }, [config, applyBridgeConnectionOverrides])
+  }, [config, applyBridgeConnectionOverrides, fastFeeds.zello])
 
-  useEffect(() => startFastCardPoll(
+  useEffect(() => (fastFeeds.standard ? startFastCardPoll(
     fetchFastStandardActivity,
     fastStandardActivityRef,
     () => setBridgeState((current) => applyBridgeConnectionOverrides(current)),
     FAST_ACTIVITY_POLL_MS,
-  ), [config, applyBridgeConnectionOverrides])
+  ) : undefined), [config, applyBridgeConnectionOverrides, fastFeeds.standard])
 
 
   useEffect(() => {

@@ -51,5 +51,28 @@ try {
     await assert.rejects(fn(), error => error === parseError)
     count += 3
   }
-  console.log('PASS', count, 'fast feed request, response, signal and failure equivalence cases')
+  // #562: each fast feed polls only when a bridge of its kind exists.
+  const { fastActivityFeeds } = await server.ssrLoadModule('/src/lib/allscanLive.ts')
+  const none = { standard: false, ysfNet: false, nextMode: false, zello: false }
+  const feedCases = [
+    [[], none],
+    [[{ id: 'echolink', mode: 'echolink' }], { ...none, standard: true }],
+    [[{ id: 'dmr', mode: 'dmr', cardType: 'standard' }], { ...none, standard: true }],
+    [[{ id: 'dmr-net', mode: 'dmr', cardType: 'dmr_net' }], none],
+    [[{ id: 'ysf-net', mode: 'ysf', cardType: 'ysf_net' }], { ...none, ysfNet: true }],
+    [[{ id: 'ysf', mode: 'ysf' }], { ...none, standard: true, ysfNet: true }],
+    [[{ id: 'yy', mode: '', cardType: 'ysf_net' }], { ...none, ysfNet: true }],
+    [[{ id: 'p25', mode: 'p25', cardType: 'p25_net' }], { ...none, nextMode: true }],
+    [[{ id: 'nx', mode: 'nxdn', cardType: 'nxdn_net' }], { ...none, nextMode: true }],
+    [[{ id: 'p25-x', cardType: 'standard' }], { ...none, standard: true, nextMode: true }],
+    [[{ id: 'zello', mode: 'zello' }], { ...none, standard: true, zello: true }],
+    [[{ id: 'zello-main', mode: 'voice' }], { ...none, standard: true, zello: true }],
+    [[{ id: 'm17', mode: 'm17', cardType: 'm17_net' }], none],
+    [[{ id: 'a', mode: 'zello' }, { id: 'b', mode: 'p25', cardType: 'p25_net' }, { id: 'c', mode: 'ysf', cardType: 'ysf_net' }], { standard: true, ysfNet: true, nextMode: true, zello: true }],
+  ]
+  for (const [bridges, expected] of feedCases) {
+    assert.deepEqual(fastActivityFeeds(bridges), expected, JSON.stringify(bridges))
+    count++
+  }
+  console.log('PASS', count, 'fast feed request, response, signal, failure and bridge-kind gating cases')
 } finally { globalThis.fetch = saved; await server.close() }
