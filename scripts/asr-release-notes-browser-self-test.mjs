@@ -114,9 +114,9 @@ try {
         };
       })()`)
       assert.ok(result.typography.length > 1, `${name}: expected multiple sections`)
-      assert.deepEqual(result.typography.slice(0, 2).map(style => style.title), ['🚀 Developers & Vibe Coders Wanted!', '💛 Help Keep ASR Growing'],
-        `${name}: help and donation callouts must open What's New`)
-      assert.equal(result.typography[0].sectionGap, null, `${name}: help callout is not first`)
+      assert.deepEqual(result.typography.slice(0, 3).map(style => style.title), ['💛 Help Keep ASR Growing', '🚀 Developers & Vibe Coders Wanted!', '🐞 Report Issues, Ideas, or Feedback'],
+        `${name}: donation, help and feedback callouts must open What's New in that order`)
+      assert.equal(result.typography[0].sectionGap, null, `${name}: donation callout is not first`)
       assert.ok(result.typography.slice(1).every(style => style.sectionGap !== null), `${name}: only the first callout may lack a preceding section`)
       for (const style of result.typography) {
         assert.ok(style.bodyGap >= 0 && (style.sectionGap === null || (style.sectionGap >= 16 && style.bodyGap < style.sectionGap)),

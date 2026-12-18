@@ -532,7 +532,7 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 /* Separate release-note sections without separating their headings from the text. */
 .asr-whats-new > .asr-whats-new-category,
 .asr-whats-new > .asr-whats-new-callout,
-.asr-whats-new > .asr-whats-new-feedback + h3 { margin-top: 20px; }
+.asr-whats-new > .asr-whats-new-callout + h3 { margin-top: 20px; }
 .asr-whats-new > .asr-whats-new-callout:first-child { margin-top: 0; }
 .asr-whats-new > .asr-whats-new-category > h4,
 .asr-whats-new > .asr-whats-new-callout > h4 {
