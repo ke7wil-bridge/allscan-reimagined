@@ -80,7 +80,7 @@ async function serveAsrImages(context) {
   writeStatus()
   const ticker = setInterval(writeStatus, 1000)
   const port = await freePort()
-  const php = spawn('php', ['-S', `127.0.0.1:${port}`, '-t', web], {
+  const php = spawn('/usr/bin/php', ['-S', `127.0.0.1:${port}`, '-t', web], {
     stdio: 'ignore',
     env: { ...process.env, ASRPLUS_ASR_COMMON: stub, ASRPLUS_NETWORK_PATH: networkPath,
       ASRPLUS_STATUS_PATH: statusPath, ASRPLUS_CONTROL_HELPER: path.join(tmp, 'missing-helper'), ASRPLUS_CACHE_DIR: tmp },
