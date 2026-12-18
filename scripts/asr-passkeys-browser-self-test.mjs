@@ -59,12 +59,15 @@ try {
         state.auth = { ...admin, authMethod: 'passkey', passkeysEnabled: true }
         return route.fulfill({ json: { ok: true, username: 'qa-admin' } })
       }
+      if (action === 'passkey-stepup-options') return route.fulfill({ json: state.credentials.length
+        ? { ok: true, required: true, publicKey: { challenge, rpId: 'localhost', timeout: 60000, userVerification: 'required', allowCredentials: state.credentials.map((item) => ({ type: 'public-key', id: item.id })) } }
+        : { ok: true, required: false } })
       if (action === 'passkey-register-options') return route.fulfill({ json: { ok: true, publicKey: {
         challenge, rp: { id: 'localhost', name: 'AllScan Reimagined' }, user: { id: b64u(Buffer.alloc(32, 7)), name: 'qa-admin', displayName: 'qa-admin' },
         pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], timeout: 60000, attestation: 'none',
         authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' }, excludeCredentials: [] } } })
       if (action === 'passkey-register') {
-        state.credentials = [{ id: request.postDataJSON().id, label: request.postDataJSON().label, created: 1765000000, lastUsed: 0, current: false }]
+        state.credentials = [...state.credentials, { id: request.postDataJSON().id, label: request.postDataJSON().label, created: 1765000000, lastUsed: 0, current: false }]
         return route.fulfill({ json: { ok: true, credentials: state.credentials } })
       }
       return route.fulfill({ status: 404, json: { ok: false, error: 'unexpected' } })
@@ -181,10 +184,63 @@ try {
     const options = state.posts.find((post) => post.action === 'passkey-register-options')
     const registration = state.posts.find((post) => post.action === 'passkey-register')
     assert(options.body.password === 'qa-pass1', 'password sent for fresh verification')
+    assert(!('stepUp' in options.body), 'first passkey needs no step-up')
     assert(registration.body.label === 'QA laptop' && /^[A-Za-z0-9_-]+$/.test(registration.body.response.attestationObject), 'attestation payload')
     assert(JSON.parse(Buffer.from(registration.body.response.clientDataJSON, 'base64url')).type === 'webauthn.create', 'create client data')
     await page.getByText('QA laptop').waitFor()
     pass('passkey enrollment sends a real attestation and lists the new passkey')
+    await context.close()
+  }
+
+  // 8. #594: a second passkey is confirmed with an existing one first.
+  {
+    const { context, state } = await makeContext({ enabled: true, method: 'password' })
+    const existingId = b64u(Buffer.alloc(32, 9))
+    state.credentials = [{ id: existingId, label: 'QA phone', created: 1765000000, lastUsed: 0, current: false }]
+    const page = await context.newPage()
+    await addAuthenticator(page, true)
+    await page.goto(url)
+    await page.locator('.allscan-header').waitFor()
+    await page.locator('.allscan-menu-button').click()
+    await page.locator('.allscan-submenu-admin').waitFor({ state: 'attached' })
+    await page.evaluate(() => [...document.querySelectorAll('.allscan-submenu-admin button')].find((item) => item.textContent === 'Passkeys').click())
+    await page.getByRole('dialog', { name: 'Passkeys for qa-admin' }).waitFor()
+    await page.getByLabel('Current password (required to add or remove)').fill('qa-pass1')
+    await page.getByLabel('Name for a new passkey').fill('QA laptop')
+    await page.getByRole('button', { name: 'Add a passkey on this device' }).click()
+    await page.getByText('Passkey added.').waitFor({ timeout: 15000 })
+    const actions = state.posts.map((post) => post.action)
+    assert(actions.indexOf('passkey-stepup-options') < actions.indexOf('passkey-register-options'), `step-up first ${actions}`)
+    const options = state.posts.find((post) => post.action === 'passkey-register-options')
+    assert(options.body.stepUp?.id === existingId, 'step-up uses the existing passkey')
+    assert(JSON.parse(Buffer.from(options.body.stepUp.response.clientDataJSON, 'base64url')).type === 'webauthn.get', 'step-up is an assertion')
+    pass('a second passkey is confirmed with an existing passkey before it is created')
+    const seen = await page.evaluate(() => JSON.parse(localStorage.getItem('asr.passkey.seen:qa-admin') || 'null'))
+    assert(Array.isArray(seen) && seen.length === 2, `adding device records both passkeys ${seen}`)
+    await context.close()
+  }
+
+  // 9. #594: another browser is told once about a passkey added elsewhere.
+  {
+    const { context, state } = await makeContext({ enabled: true, method: 'password' })
+    state.credentials = [{ id: b64u(Buffer.alloc(32, 9)), label: 'QA phone', created: 1765000000, lastUsed: 0, current: false }]
+    const fresh = await context.newPage()
+    await fresh.goto(url)
+    await fresh.locator('.allscan-header').waitFor()
+    await fresh.waitForFunction(() => localStorage.getItem('asr.passkey.seen:qa-admin') !== null)
+    assert(await fresh.getByRole('alertdialog').count() === 0, 'first look on a browser records passkeys silently')
+    pass('a browser that never looked before records existing passkeys without a notice')
+    state.credentials = [...state.credentials, { id: b64u(Buffer.alloc(32, 11)), label: 'Unknown tablet', created: 1765100000, lastUsed: 0, current: false }]
+    await fresh.reload()
+    const notice = fresh.getByRole('alertdialog', { name: 'New passkey on your account' })
+    await notice.waitFor()
+    assert(await notice.getByText('Unknown tablet').count() === 1 && await notice.getByText('QA phone').count() === 0, 'notice lists only the new passkey')
+    await notice.getByRole('button', { name: 'I added this' }).click()
+    await fresh.reload()
+    await fresh.locator('.allscan-header').waitFor()
+    await delay(800)
+    assert(await fresh.getByRole('alertdialog').count() === 0, 'notice shown once')
+    pass('another browser is told once about a passkey added elsewhere')
     await context.close()
   }
 

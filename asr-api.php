@@ -4539,7 +4539,7 @@ if ($action === 'sticky-header') {
     asr_json($payload,$status);
 }
 if ($action === 'auth-status') { header('Cache-Control: no-store'); asr_json(asr_auth_payload()); }
-if (function_exists('asrPasskeyHandle') && in_array($action, ['passkey-status', 'passkey-login-options', 'passkey-login', 'passkey-register-options', 'passkey-register', 'passkey-revoke'], true)) {
+if (function_exists('asrPasskeyHandle') && in_array($action, ['passkey-status', 'passkey-login-options', 'passkey-login', 'passkey-stepup-options', 'passkey-register-options', 'passkey-register', 'passkey-revoke'], true)) {
     header('Cache-Control: no-store');
     [$passkeyPayload, $passkeyStatus] = asrPasskeyHandle($action, $userModel, $user);
     asr_json($passkeyPayload, $passkeyStatus);

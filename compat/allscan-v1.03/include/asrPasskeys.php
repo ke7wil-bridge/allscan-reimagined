@@ -515,6 +515,8 @@ function asrPasskeyHandle($action, $userModel, $user) {
 			]], 200];
 		case 'passkey-login':
 			return asrPasskeyFinishLogin($db, $cfg, $userModel, $input);
+		case 'passkey-stepup-options':
+			return asrPasskeyStepUpOptions($db, $cfg, $userModel, $user, $input);
 		case 'passkey-register-options':
 			return asrPasskeyRegisterOptions($db, $cfg, $userModel, $user, $input);
 		case 'passkey-register':
@@ -531,33 +533,45 @@ function asrPasskeyHandle($action, $userModel, $user) {
 	}
 }
 
+// Verifies one WebAuthn assertion for a challenge of the given purpose and
+// returns the stored credential and its challenge. A step-up challenge is
+// bound to one account; its passkey must belong to that account.
+function asrPasskeyVerifyAssertion($db, $cfg, $input, $purpose) {
+	$response = is_array($input['response'] ?? null) ? $input['response'] : [];
+	$id = $input['id'] ?? null;
+	if(asrPasskeyUnb64($id, 1400) === null)
+		throw new AsrPasskeyError('Passkey verification failed.');
+	$client = asrPasskeyClientData($response['clientDataJSON'] ?? null, 'webauthn.get', $cfg);
+	$challenge = asrPasskeyConsumeChallenge($db, $purpose, $client['challenge']);
+	$select = $db->prepare('SELECT * FROM credential WHERE id = ?');
+	$select->execute([$id]);
+	$credential = $select->fetch(PDO::FETCH_ASSOC);
+	$select->closeCursor();
+	if(!$credential)
+		throw new AsrPasskeyError('This passkey is not registered on this node. Sign in with your password.');
+	if($purpose !== 'login' && ((int)$challenge['user_id'] <= 0 || (int)$credential['user_id'] !== (int)$challenge['user_id']))
+		throw new AsrPasskeyError('Use one of your own passkeys.', 403);
+	$authData = asrPasskeyUnb64($response['authenticatorData'] ?? null, 4096);
+	$auth = asrPasskeyAuthData($authData, $cfg, false);
+	$signature = asrPasskeyUnb64($response['signature'] ?? null, 1024);
+	if($signature === null || openssl_verify($authData . $client['hash'], $signature, $credential['public_key'], OPENSSL_ALGO_SHA256) !== 1)
+		throw new AsrPasskeyError('Passkey verification failed.');
+	$handle = $response['userHandle'] ?? null;
+	if($handle !== null && $handle !== '' && (!is_string($handle) || !hash_equals($credential['handle'], $handle)))
+		throw new AsrPasskeyError('Passkey verification failed.');
+	// A counter that does not advance can indicate a cloned authenticator.
+	// Synced passkeys report zero and are accepted.
+	$stored = (int)$credential['sign_count'];
+	if(($auth['signCount'] !== 0 || $stored !== 0) && $auth['signCount'] <= $stored)
+		throw new AsrPasskeyError('Passkey verification failed.');
+	$db->prepare('UPDATE credential SET sign_count = ?, last_used = ? WHERE id = ?')
+		->execute([$auth['signCount'], asrPasskeyNow(), $credential['id']]);
+	return [$credential, $challenge];
+}
+
 function asrPasskeyFinishLogin($db, $cfg, $userModel, $input) {
 	try {
-		$response = is_array($input['response'] ?? null) ? $input['response'] : [];
-		$id = $input['id'] ?? null;
-		if(asrPasskeyUnb64($id, 1400) === null)
-			throw new AsrPasskeyError('Passkey verification failed.');
-		$client = asrPasskeyClientData($response['clientDataJSON'] ?? null, 'webauthn.get', $cfg);
-		asrPasskeyConsumeChallenge($db, 'login', $client['challenge']);
-		$select = $db->prepare('SELECT * FROM credential WHERE id = ?');
-		$select->execute([$id]);
-		$credential = $select->fetch(PDO::FETCH_ASSOC);
-		$select->closeCursor();
-		if(!$credential)
-			throw new AsrPasskeyError('This passkey is not registered on this node. Sign in with your password.');
-		$authData = asrPasskeyUnb64($response['authenticatorData'] ?? null, 4096);
-		$auth = asrPasskeyAuthData($authData, $cfg, false);
-		$signature = asrPasskeyUnb64($response['signature'] ?? null, 1024);
-		if($signature === null || openssl_verify($authData . $client['hash'], $signature, $credential['public_key'], OPENSSL_ALGO_SHA256) !== 1)
-			throw new AsrPasskeyError('Passkey verification failed.');
-		$handle = $response['userHandle'] ?? null;
-		if($handle !== null && $handle !== '' && (!is_string($handle) || !hash_equals($credential['handle'], $handle)))
-			throw new AsrPasskeyError('Passkey verification failed.');
-		// A counter that does not advance can indicate a cloned authenticator.
-		// Synced passkeys report zero and are accepted.
-		$stored = (int)$credential['sign_count'];
-		if(($auth['signCount'] !== 0 || $stored !== 0) && $auth['signCount'] <= $stored)
-			throw new AsrPasskeyError('Passkey verification failed.');
+		list($credential) = asrPasskeyVerifyAssertion($db, $cfg, $input, 'login');
 		$account = $userModel->getUserById((int)$credential['user_id']);
 		if(!$account || (string)$account->name !== $credential['user_name'])
 			throw new AsrPasskeyError('This passkey no longer matches an account on this node.', 403);
@@ -565,14 +579,51 @@ function asrPasskeyFinishLogin($db, $cfg, $userModel, $input) {
 			throw new AsrPasskeyError('Access Denied (account is currently disabled)', 403);
 		asrPasskeyEnsureRevision($userModel->db);
 		$account = $userModel->getUserById((int)$credential['user_id']);
-		$db->prepare('UPDATE credential SET sign_count = ?, last_used = ? WHERE id = ?')
-			->execute([$auth['signCount'], asrPasskeyNow(), $credential['id']]);
 		$expires = asrPasskeyIssueSession($db, $account, $credential['id']);
 		return [['ok'=>true, 'username'=>(string)$account->name, 'expiresAt'=>$expires], 200];
 	} catch(AsrPasskeyError $e) {
 		asrPasskeyRecordFailure($db);
 		throw $e;
 	}
+}
+
+// #594: an account that already has a passkey must confirm with one of them
+// before adding another. The password stays the recovery path: removing a
+// passkey still needs only the password, so a lost device never locks anyone
+// out, and the owner notices when their own passkey stops working.
+function asrPasskeyStepUpOptions($db, $cfg, $userModel, $user, $input) {
+	if(!asrPasskeyLoggedIn($user))
+		throw new AsrPasskeyError('Sign in before adding a passkey.', 403);
+	asrPasskeyRequirePassword($db, $user, $input);
+	$select = $db->prepare('SELECT id FROM credential WHERE user_id = ? ORDER BY created');
+	$select->execute([(int)$user->user_id]);
+	$existing = $select->fetchAll(PDO::FETCH_COLUMN);
+	if(!$existing)
+		return [['ok'=>true, 'required'=>false], 200];
+	$current = $userModel->getUserById((int)$user->user_id);
+	if(!$current || (int)$current->permission <= 0)
+		throw new AsrPasskeyError('Account changed. Sign in again.', 403);
+	return [['ok'=>true, 'required'=>true, 'publicKey'=>[
+		'challenge'=>asrPasskeyNewChallenge($db, 'stepup', (int)$current->user_id, asrPasskeyAccount($current)),
+		'rpId'=>$cfg['rpId'],
+		'timeout'=>120000,
+		'userVerification'=>'required',
+		'allowCredentials'=>array_map(function($id) { return ['type'=>'public-key', 'id'=>$id]; }, $existing),
+	]], 200];
+}
+
+function asrPasskeyRequireStepUp($db, $cfg, $current, $input) {
+	$stepUp = is_array($input['stepUp'] ?? null) ? $input['stepUp'] : null;
+	if($stepUp === null)
+		throw new AsrPasskeyError('Confirm with one of your existing passkeys to add another.', 403);
+	try {
+		list(, $challenge) = asrPasskeyVerifyAssertion($db, $cfg, $stepUp, 'stepup');
+	} catch(AsrPasskeyError $e) {
+		asrPasskeyRecordFailure($db);
+		throw $e;
+	}
+	if((int)$challenge['user_id'] !== (int)$current->user_id || !hash_equals($challenge['account'], asrPasskeyAccount($current)))
+		throw new AsrPasskeyError('Account changed. Sign in again.', 403);
 }
 
 function asrPasskeyRegisterOptions($db, $cfg, $userModel, $user, $input) {
@@ -588,6 +639,8 @@ function asrPasskeyRegisterOptions($db, $cfg, $userModel, $user, $input) {
 	$current = $userModel->getUserById((int)$user->user_id);
 	if(!$current || (int)$current->permission <= 0)
 		throw new AsrPasskeyError('Account changed. Sign in again.', 403);
+	if($existing)
+		asrPasskeyRequireStepUp($db, $cfg, $current, $input);
 	$handle = asrPasskeyUserHandle($db, (int)$current->user_id);
 	return [['ok'=>true, 'publicKey'=>[
 		'challenge'=>asrPasskeyNewChallenge($db, 'register', (int)$current->user_id, asrPasskeyAccount($current)),
