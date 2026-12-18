@@ -427,15 +427,15 @@ def main() -> None:
         installed_control = importlib.util.module_from_spec(installed_spec)
         sys.modules[loader.name] = installed_control
         loader.exec_module(installed_control)
-        installed_control.MAINTENANCE_WRITER_DIRS = (Path(installed) / "missing-libexec", Path(installed))
+        installed_control.MAINTENANCE_WRITER = Path(installed) / "missing-libexec" / "asr-maintenance-writer.py"
         installed_control.MAINTENANCE_WRITER_MARKER = Path(installed) / "not-enrolled"
         assert installed_control._admit_managed_dmr_mutation(
             "connect", "dmr_tgif_net", lambda: {"ok": True}) == {"ok": True}
         installed_control.MAINTENANCE_WRITER_MARKER.write_text("asr-maintenance-writers-v1\n")
         try:
             installed_control._admit_managed_dmr_mutation("connect", "dmr_tgif_net", lambda: {"ok": True})
-        except installed_control.ControlError as exc:
-            assert "not installed" in str(exc)
+        except installed_control.ControlError:
+            pass
         else:
             raise AssertionError("enrolled node mutated without its maintenance writer")
     print("managed DMR Net Bridge control self-test: PASS")

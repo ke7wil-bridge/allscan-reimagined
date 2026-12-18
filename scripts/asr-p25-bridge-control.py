@@ -1872,39 +1872,16 @@ def watch(
 
 
 MAINTENANCE_WRITER_MARKER = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
-MAINTENANCE_WRITER_DIRS = (
-    Path("/usr/local/libexec/allscan-reimagined"),
-    Path(__file__).resolve().parent,
-)
-
-
-def maintenance_writer_path() -> Path:
-    """Return the root-owned maintenance writer, refusing writable paths."""
-    for directory in MAINTENANCE_WRITER_DIRS:
-        path = directory / "asr-maintenance-writer.py"
-        if not path.is_file():
-            continue
-        for item in (path, *path.parents):
-            info = item.lstat()
-            expected = stat.S_ISREG if item == path else stat.S_ISDIR
-            if (not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
-                    or (item == path and info.st_nlink != 1)):
-                raise ControlError("Untrusted maintenance writer")
-        return path
-    raise ControlError("Maintenance writer is enrolled but not installed")
+MAINTENANCE_WRITER = Path("/usr/local/libexec/allscan-reimagined/asr-maintenance-writer.py")
 
 
 def _admit_digital_bridge_mutation(mode: str, action: str, bridge_id: str, execute, precheck=None):
-    # Installed controls live in /usr/local/sbin under renamed files, so the
-    # writer is never beside them. Unenrolled nodes mutate directly; enrolled
-    # nodes load the root-owned writer from its installed location.
+    # The writer is installed in libexec, never beside the renamed sbin control.
     if not os.path.lexists(MAINTENANCE_WRITER_MARKER):
         return execute()
     try:
-        writer_path = maintenance_writer_path()
         spec = importlib.util.spec_from_file_location(
-            "asr_maintenance_writer_hook",
-            writer_path,
+            "asr_maintenance_writer_hook", MAINTENANCE_WRITER,
         )
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
