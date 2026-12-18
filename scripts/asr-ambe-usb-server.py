@@ -119,7 +119,7 @@ class Status:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(value, handle, sort_keys=True)
                 handle.write("\n")
-            os.chmod(name, 0o644)
+            # mkstemp leaves it 0600: only root (the dashboard collector) reads it.
             os.replace(name, self.path)
         finally:
             Path(name).unlink(missing_ok=True)
@@ -469,7 +469,7 @@ def self_test() -> None:
     print("AMBE USB server self-test: PASS")
 
 
-def main() -> int:
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--device", type=valid_device)
@@ -479,7 +479,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.self_test:
         self_test()
-        return 0
+        return
     if not args.device or not args.port or not 1024 <= args.port <= 65535:
         parser.error("--device and --port are required")
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -487,8 +487,7 @@ def main() -> int:
     status = Status(args.status, args.device)
     status.set("starting")
     Relay(Stick(args.device, args.speed), sock, status).run()
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

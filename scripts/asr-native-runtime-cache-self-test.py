@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def verify(self,path,mode):
             assert path==stage and mode=="p25"
             checks.append(mode)
-        def runtime_packages(self):
+        def runtime_packages(self, mode=""):
             return ("fixture-package",)
     def query(argv,**kwargs):
         assert argv[0]=="dpkg-query" and argv[-1]=="fixture-package"
