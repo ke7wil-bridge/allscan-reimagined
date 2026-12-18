@@ -64,7 +64,7 @@ HOST_KEY = "/etc/ssh/ssh_host_ed25519_key.pub"
 ENROLL = "/var/lib/asrplus/enroll"
 REMOTE_STATUS = "/var/lib/asrplus/remote-status"
 ENDPOINT = "/usr/local/sbin/asrplus-remote-endpoint"
-CONTROLLER_UNITS = ["asrplus-status.service"]
+CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service"]
 MEMBER_UNITS = ["asrplus-agent.timer", "asrplus-agent.path", "asrplus-talker-watcher.service"]
 
 
@@ -227,6 +227,13 @@ def create(args) -> int:
     write_json(INTEGRITY, {"hubs": {}}, 0o600)
     for directory in (KEYS, ENROLL, REMOTE_STATUS, "/var/lib/asrplus/queue", "/var/lib/asrplus/results"):
         path(directory).mkdir(parents=True, exist_ok=True, mode=0o700)
+    reports = path("/var/lib/asrplus/reports")
+    reports.mkdir(parents=True, exist_ok=True)
+    if SYSTEM:  # the Reports page (www-data) reads this folder; /var/lib/asrplus itself only needs traversal
+        import grp
+        os.chown(reports, 0, grp.getgrnam("www-data").gr_gid)
+        os.chmod(reports, 0o750)
+        os.chmod(path("/var/lib/asrplus"), 0o711)
     write(ROLE, "controller\n", 0o600)
     for unit in CONTROLLER_UNITS:
         systemctl("enable", "--now", unit)
@@ -446,7 +453,7 @@ def off(args) -> int:
         path(item).unlink(missing_ok=True)
     for directory in (KEYS, "/var/lib/asrplus", "/var/lib/asrplus-agent"):
         shutil.rmtree(path(directory), ignore_errors=True)
-    print("ASRPlus is off on this node and its network settings and keys are removed."
+    print("ASRPlus is off on this node. Its network settings, keys and report history are removed."
           + (" Members of this network must run 'sudo asrplus off' too." if current == "controller" else ""))
     return 0
 
