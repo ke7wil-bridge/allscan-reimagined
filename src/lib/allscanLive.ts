@@ -64,6 +64,7 @@ export type RuntimeConfig = {
   tgifSessionRequired: boolean
   protectedBanIdentities: string[]
   protectedDisconnectIdentities?: string[]
+  hiddenStations?: string[]
   bridges: RuntimeBridgeConfig[]
 }
 

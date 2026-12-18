@@ -23,6 +23,7 @@ import { replaceDashboardQuery } from './lib/dashboardQuery'
 import { startReadRefresh } from './lib/readRefresh'
 import { pollWhileVisible, startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
+import { isHiddenConnectionRow, isHiddenTalker } from './lib/hiddenStations'
 import { exactNamedClientMatches, identityFromConnection, isBannableConnection, namedDisconnectIdentity, namedDisconnectMatches } from './lib/participantIdentity'
 import {
   activateNetBridgeMode,
@@ -1036,11 +1037,12 @@ function App({ config }: { config: RuntimeConfig }) {
       && relayEpochs.some((epoch) => Math.abs(epoch - entry.eventEpoch) <= 3))
     const rawActiveCandidate = selectCurrentTalker(currentTalker, bridgeTalkers.currentTalker)
     const activeCandidate = isRelayEcho(rawActiveCandidate) ? bridgeTalkers.currentTalker : rawActiveCandidate
-    const active = activeCandidate && Math.max(activeCandidate.eventEpoch, activeCandidate.startedEpoch) >= cutoff
+    const active = activeCandidate && !isHiddenTalker(activeCandidate, config.hiddenStations, config.node) && Math.max(activeCandidate.eventEpoch, activeCandidate.startedEpoch) >= cutoff
       ? activeCandidate
       : null
     const history = [...recentTalkers, ...bridgeTalkers.recentTalkers]
       .filter((entry) => !isRelayEcho(entry))
+      .filter((entry) => !isHiddenTalker(entry, config.hiddenStations, config.node))
       .filter((entry) => entry.eventEpoch >= cutoff)
       .filter((entry) => (!active || entry.node !== active.node || entry.eventEpoch !== active.eventEpoch))
       .sort((left, right) => right.eventEpoch - left.eventEpoch)
@@ -1048,7 +1050,7 @@ function App({ config }: { config: RuntimeConfig }) {
     const enrichedHistory = history.map(enrichBridgeTalker).filter((entry): entry is TalkerFeedEntry => entry !== null)
     const uniqueHistory = uniqueTalkerHistory(enrichedActive, enrichedHistory)
     return [enrichedActive, ...uniqueHistory, null, null, null, null, null].slice(0, 6)
-  }, [clock, currentTalker, recentTalkers, bridgeState.cards, enrichBridgeTalker])
+  }, [clock, currentTalker, recentTalkers, bridgeState.cards, enrichBridgeTalker, config.hiddenStations, config.node])
 
   const talkerLastHeard = (talker: TalkerFeedEntry | null, index: number) => {
     if (!talker || index === 0 || talker.eventEpoch <= 0) return ''
@@ -1310,6 +1312,7 @@ function App({ config }: { config: RuntimeConfig }) {
     const items = rows
       .map((row, index) => ({ row, index }))
       .filter((item) => item.index !== 0 && item.row.node !== config.node)
+      .filter((item) => !isHiddenConnectionRow(item.row, config.hiddenStations, config.node))
     const dir = connectionSort.direction === 'asc' ? 1 : -1
     const key = connectionSort.key
 
@@ -1331,7 +1334,7 @@ function App({ config }: { config: RuntimeConfig }) {
     })
 
     return [...pinnedRows, ...items].map((item) => item.row)
-  }, [rows, connectionSort, config.node, connectionName])
+  }, [rows, connectionSort, config.node, config.hiddenStations, connectionName])
 
   const faviconStatus = useMemo<'idle' | 'ptt' | 'cos' | 'both'>(() => {
     const localState = backgroundNodeState

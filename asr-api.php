@@ -534,6 +534,18 @@ function asr_protected_ban_identities(): array {
     return array_values(array_unique($protected));
 }
 
+// Display-only station filter (#608): ASR's built-in service/probe list plus
+// the Settings list, sent only while the Settings toggle is on (the default).
+function asr_hidden_station_identities(array $stored): array {
+    if (array_key_exists('filterServiceStations', $stored) && empty($stored['filterServiceStations'])) return [];
+    $hidden = ['RFCKRD0' => true, 'YSF-LIVE' => true, 'KF0WSS' => true, 'SRVPROB' => true, 'M7TEST' => true];
+    foreach (array_slice((array) ($stored['filteredStations'] ?? []), 0, 64) as $station) {
+        $station = strtoupper(trim((string) $station));
+        if (preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $station)) $hidden[$station] = true;
+    }
+    return array_keys($hidden);
+}
+
 function asr_runtime_config(): array {
     global $amicfg;
 
@@ -678,6 +690,7 @@ function asr_runtime_config(): array {
         'tgifSessionRequired' => $tgifSessionRequired,
         'protectedBanIdentities' => asr_protected_ban_identities(),
         'protectedDisconnectIdentities' => asr_protected_disconnect_identities(),
+        'hiddenStations' => asr_hidden_station_identities($stored),
         'bridges' => $bridges,
     ];
 }
