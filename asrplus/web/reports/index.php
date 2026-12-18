@@ -114,7 +114,7 @@ reports_headers('text/html; charset=UTF-8');
         </div>
       </div>
       <p id="chart-description" class="muted"></p>
-      <div id="analytics-figure" role="img" aria-label="Network activity graph"><canvas id="analytics-chart" width="1200" height="460" aria-hidden="true"></canvas></div>
+      <div id="analytics-figure" role="img" aria-label="Network activity graph"><canvas id="analytics-chart" width="1200" height="460"></canvas></div>
       <div id="chart-legend" class="legend"></div>
       <p id="chart-note" class="muted chart-note"></p>
     </div>
