@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Authorize, sign, and dispatch bounded ASRPlus remote control requests.
+
+The controller node runs commands for itself directly and signs and queues
+commands for every member node. Which nodes exist and what each accepts come
+from the network definition (asrplus_network), never from this file.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from asrplus_command_integrity import load_central_hub, sign_command, verify_command
+from asrplus_drop_client import drop_client, normalize_callsign
+from asrplus_native_link_result import execute_native_link
+import asrplus_network
+
+
+QUEUE_ROOT = Path("/var/lib/asrplus/queue")
+ARCHIVE_ROOT = Path("/var/lib/asrplus/queue-archive")
+RESULT_ROOT = Path("/var/lib/asrplus/results")
+AUDIT_PATH = Path("/var/log/asrplus-control.jsonl")
+INTEGRITY_CONFIG = Path(os.environ.get(
+    "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
+MAX_QUEUE_DEPTH = 100
+REQUEST_ACTIONS = asrplus_network.CONTROL_ACTIONS | {"ban-result"}
+
+
+def load_network() -> asrplus_network.Network:
+    return asrplus_network.load()
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def atomic_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.write("\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def audit(payload: dict) -> None:
+    AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with AUDIT_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, sort_keys=True) + "\n")
+    os.chmod(AUDIT_PATH, 0o640)
+
+
+def audit_outcome(payload: dict) -> None:
+    """Record an outcome without changing an already committed control result."""
+    try:
+        audit(payload)
+    except OSError:
+        pass
+
+
+def refusal(hub: asrplus_network.Hub, action: str, permanent: bool) -> str:
+    if action in REQUEST_ACTIONS and action not in hub.actions and action != "ban-result":
+        allowed = ", ".join(sorted(hub.actions)) or "no actions"
+        return f"{hub.label} accepts {allowed} only"
+    if permanent and not hub.permanent_links:
+        return f"{hub.label} permanent links not authorized"
+    return "invalid hub or action"
+
+
+def notify_member(hub: asrplus_network.Hub) -> None:
+    """Wake a member's agent at once; its timer remains the fallback."""
+    if hub.notify is None:
+        return
+    try:
+        subprocess.Popen(
+            ["/usr/bin/ssh", "-i", hub.notify.identity,
+             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+             "-o", "StrictHostKeyChecking=yes",
+             "-o", "ConnectTimeout=2",
+             "-o", "ConnectionAttempts=1",
+             "-o", f"HostKeyAlias={hub.notify.host_key_alias}", hub.notify.target, "notify"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def queue_remote(command: dict, member: asrplus_network.Hub, requested_hub: str) -> dict:
+    """Sign and queue one command for a member node's agent."""
+    if not member.allows(str(command.get("action")), command.get("permanent") is True):
+        raise ValueError(refusal(member, str(command.get("action")), command.get("permanent") is True))
+    local_node = member.node
+    # Member agents validate command.hub against their canonical
+    # queue identity, not the dashboard's display identifier.
+    command["hub"] = member.id
+    command["localNode"] = local_node
+    integrity = load_central_hub(INTEGRITY_CONFIG, member.id)
+    command = sign_command(command, integrity["key"], integrity["keyId"])
+    audit(command | {"result": "authorized", "requestedHub": requested_hub})
+    queue = QUEUE_ROOT / member.id
+    queue.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = QUEUE_ROOT / f".{member.id}.lock"
+    with lock_path.open("a+") as lock:
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if len(list(queue.glob("*.json"))) + len(list(queue.glob("*.inflight"))) >= MAX_QUEUE_DEPTH:
+            raise RuntimeError("remote command queue is full")
+        # A disconnect supersedes unprocessed connects for the same
+        # hub/node. Otherwise an older queued connect can undo it.
+        if command.get("action") == "disconnect":
+            archive = ARCHIVE_ROOT / member.id
+            for queued in queue.glob("*.json"):
+                try:
+                    old = json.loads(queued.read_text(encoding="utf-8"))
+                    signed_old = old.get("protocolVersion") == 1 or "signature" in old
+                    if signed_old:
+                        verify_command(old, integrity["key"], integrity["keyId"],
+                                       member.id, local_node, allow_expired=True)
+                    elif not (integrity["mode"] == "optional"
+                              and old.get("hub") == member.id
+                              and str(old.get("localNode")) == local_node):
+                        continue
+                    if (queued.stem == str(old.get("id", ""))
+                            and str(old.get("node")) == str(command.get("node"))
+                            and old.get("action") == "connect"):
+                        archive.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        destination = archive / f"{queued.stem}.{int(datetime.now().timestamp())}.superseded.json"
+                        audit(old | {"result": "supersede-authorized", "requestedHub": requested_hub})
+                        queued.replace(destination)
+                        audit_outcome(old | {"result": "superseded", "requestedHub": requested_hub})
+                except (OSError, ValueError):
+                    continue
+        atomic_json(queue / f"{command['id']}.json", command)
+    notify_member(member)
+    audit_outcome(command | {"result": "queued", "requestedHub": requested_hub})
+    return command
+
+
+BAN_DURATIONS = {"15m", "1h", "1w", "30d", "permanent"}
+GLOBAL_BAN_HELPER = "/usr/local/sbin/allscan-reimagined-global-ban"
+ASL_BAN_HELPER = "/usr/local/sbin/allscan-reimagined-asl-ban"
+CALLSIGN_RE = r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}(?:-[LR])?"
+
+
+def moderation_target(kind: str, value: str, verb: str, duration: str, reason: str) -> None:
+    if kind not in {"node", "allstar-call", "echolink-call"} or not re.fullmatch(
+            r"[0-9]{3,10}" if kind == "node" else CALLSIGN_RE, value):
+        raise ValueError("invalid ban target")
+    if verb == "ban" and (duration not in BAN_DURATIONS or len(reason) > 160):
+        raise ValueError("invalid ban duration or reason")
+
+
+def apply_controller(verb: str, kind: str, value: str, duration: str, reason: str, actor: str,
+                     label: str) -> dict:
+    """Apply a ban on the controller itself without re-triggering the fan-out."""
+    if kind == "node":
+        arguments = [ASL_BAN_HELPER, verb, "--kind", "node", "--value", value, "--actor", actor or "asrplus"]
+        if verb == "ban":
+            arguments += ["--duration", duration, "--reason", reason]
+    else:
+        call = re.sub(r"-(?:L|R)$", "", value)
+        arguments = [GLOBAL_BAN_HELPER, verb, call] + ([duration] if verb == "ban" else []) + ["--actor", actor or "asrplus"]
+    result = subprocess.run(arguments, capture_output=True, text=True, timeout=60, check=False,
+                            env=os.environ | {"ASRPLUS_NO_FANOUT": "1"})
+    payload: dict = {}
+    for line in reversed(result.stdout.splitlines()):
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict):
+            payload = candidate
+            break
+    ok = result.returncode == 0 and payload.get("ok") is True
+    return {"ok": ok, "error": "" if ok else str(payload.get("error") or result.stderr or f"{label} ban failed")[:200]}
+
+
+def fan_out(network: asrplus_network.Network, verb: str, kind: str, value: str, duration: str,
+            reason: str, actor: str, requested_hub: str) -> dict:
+    """Every ban/unban is queued to every member node, never just one."""
+    hubs = {}
+    for member in network.members():
+        command = {
+            "id": uuid.uuid4().hex, "utc": utc_now(), "hub": member.id, "localNode": member.node,
+            "action": verb, "node": "", "permanent": False, "actor": actor, "kind": kind, "value": value,
+            "duration": duration if verb == "ban" else "", "reason": reason if verb == "ban" else "",
+        }
+        if not member.allows(verb):
+            hubs[member.id] = {"ok": True, "queued": False, "skipped": "moderation not allowed"}
+            continue
+        try:
+            load_central_hub(INTEGRITY_CONFIG, member.id)
+        except Exception:
+            # A member with no command-signing configuration has not been
+            # provisioned yet. Report it, do not fail.
+            hubs[member.id] = {"ok": True, "queued": False, "skipped": "not provisioned"}
+            continue
+        try:
+            queued = queue_remote(command, member, requested_hub)
+            hubs[member.id] = {"ok": True, "queued": True, "id": queued["id"]}
+        except Exception as error:
+            audit_outcome({"utc": utc_now(), "result": "fanout-failed", "hub": member.id,
+                           "action": verb, "value": value, "error": str(error)[:200]})
+            hubs[member.id] = {"ok": False, "queued": False, "error": str(error)[:200]}
+    return hubs
+
+
+def main() -> int:
+    try:
+        network = load_network()
+        controller = network.controller
+        request = json.loads(sys.stdin.read(16384))
+        if not isinstance(request, dict):
+            raise ValueError("request must be an object")
+        hub_name = str(request.get("hub", "")).lower()
+        action = str(request.get("action", "")).lower()
+        node = str(request.get("node", ""))
+        permanent = request.get("permanent") is True
+        actor = re.sub(r"[^A-Za-z0-9_.@-]", "", str(request.get("actor", "")))[:80]
+        if action == "fanout":
+            # Called by the controller's Global Ban / AllStar ban helpers after a
+            # local ban, so every member gets it with no separate step.
+            verb = str(request.get("verb", "")).lower()
+            kind = str(request.get("kind", ""))
+            value = str(request.get("value", "")).upper()
+            duration = str(request.get("duration", ""))
+            reason = re.sub(r"[\x00-\x1f\x7f]", " ", str(request.get("reason", ""))).strip()[:160]
+            if verb not in {"ban", "unban"}:
+                raise ValueError("invalid fan-out action")
+            moderation_target(kind, value, verb, duration, reason)
+            hubs = fan_out(network, verb, kind, value, duration, reason, actor, "fanout")
+            print(json.dumps({"ok": all(item["ok"] for item in hubs.values()), "hubs": hubs}))
+            return 0
+        hub = network.resolve(hub_name)
+        if hub is None or action not in REQUEST_ACTIONS:
+            raise ValueError("invalid hub or action")
+        if not hub.allows(action, permanent) and not (hub.controller and action == "ban-result"):
+            raise ValueError(refusal(hub, action, permanent) if action != "ban-result"
+                             else "invalid result request")
+        if action == "ban-result":
+            identifier = str(request.get("id", ""))
+            if not re.fullmatch(r"[a-f0-9]{32}", identifier) or hub.controller:
+                raise ValueError("invalid result request")
+            result_path = RESULT_ROOT / hub.id / (identifier + ".json")
+            if not result_path.is_file():
+                print(json.dumps({"ok": True, "pending": True}))
+                return 0
+            record = json.loads(result_path.read_text())
+            if (not isinstance(record, dict) or record.get("id") != identifier
+                    or record.get("hub") != hub.id
+                    or str(record.get("localNode")) != hub.node):
+                raise ValueError("result identity mismatch")
+            if record.get("action") not in {"ban", "unban", "ban-list"}:
+                raise ValueError("not a moderation result")
+            if not isinstance(record.get("remoteResult"), dict):
+                raise ValueError("invalid moderation result")
+            print(json.dumps({"ok": True, "pending": False, "result": record["remoteResult"]}))
+            return 0
+        if action in {"connect", "disconnect"} and (not re.fullmatch(r"[0-9]{3,10}", node) or node == hub.node):
+            raise ValueError("invalid remote node")
+        if action == "drop-client":
+            # A callsign-only web/IaxRpt client has no node number.
+            node = normalize_callsign(node)
+            if not node:
+                raise ValueError("invalid client callsign")
+        kind = value = ban_duration = reason = ""
+        if action in {"ban", "unban", "ban-list"}:
+            if hub.controller and action == "ban-list":
+                raise ValueError("Controller moderation uses the ASR ban API")
+            kind = str(request.get("kind", ""))
+            value = str(request.get("value", "")).upper()
+            ban_duration = str(request.get("duration", ""))
+            reason = str(request.get("reason", ""))
+            if action != "ban-list":
+                moderation_target(kind, value, action, ban_duration, reason)
+        if action in {"ban", "unban"}:
+            # A ban requested for any node applies on every node.
+            reason = re.sub(r"[\x00-\x1f\x7f]", " ", reason).strip()[:160]
+            local = apply_controller(action, kind, value, ban_duration, reason, actor, controller.label)
+            hubs = {controller.id: local} | fan_out(network, action, kind, value, ban_duration,
+                                                   reason, actor, hub_name)
+            labels = {item.id: item.label for item in network.hubs}
+            failed = sorted(labels[name] for name, item in hubs.items() if not item["ok"])
+            queued = sorted(labels[name] for name, item in hubs.items() if item.get("queued"))
+            skipped = sorted(labels[name] for name, item in hubs.items() if item.get("skipped"))
+            message = (f"{action.title()} applied on {controller.label} and queued to {', '.join(queued) or 'no other hubs'}."
+                       + (f" Moderation not enabled: {', '.join(skipped)}." if skipped else "")
+                       if not failed else f"{action.title()} NOT applied everywhere; failed: {', '.join(failed)}.")
+            print(json.dumps({"ok": not failed, "queued": True, "hubs": hubs, "message": message,
+                              "id": hubs.get(hub.id, {}).get("id", "")}))
+            return 0 if not failed else 1
+        command_id = uuid.uuid4().hex
+        command = {
+            "id": command_id, "utc": utc_now(), "hub": hub_name, "localNode": hub.node,
+            "action": action, "node": node, "permanent": permanent, "actor": actor,
+            "kind": kind if action in {"ban", "unban"} else "",
+            "value": value if action in {"ban", "unban"} else "",
+            "duration": ban_duration if action == "ban" else "",
+            "reason": reason if action == "ban" else "",
+        }
+        # Preserve the audit actor; bind receipt ownership separately.
+        if action in {"connect", "disconnect"} and ("receiptAccountId" in request or "receiptGrantDigest" in request):
+            account_id = request.get("receiptAccountId")
+            grant_digest = request.get("receiptGrantDigest")
+            if (not isinstance(account_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", account_id)
+                    or not isinstance(grant_digest, str) or not re.fullmatch(r"[a-f0-9]{64}", grant_digest)):
+                raise ValueError("invalid receipt binding")
+            command["receiptAccountId"] = account_id
+            command["receiptGrantDigest"] = grant_digest
+        if hub.controller:
+            audit(command | {"result": "authorized"})
+            if action == "drop-client":
+                result = drop_client(node, hub.node)
+            else:
+                ilink = "13" if action == "connect" and permanent else "3" if action == "connect" else "11"
+                result = execute_native_link(
+                    ["/usr/sbin/asterisk", "-rx", f"rpt cmd {hub.node} ilink {ilink} {node}"])
+            outcome = ("acknowledged" if result["ok"] else
+                       "uncertain" if result["exitCode"] == 75 else "rejected")
+            command.update({"result": "accepted" if result["ok"] else
+                            "uncertain" if outcome == "uncertain" else "failed",
+                            "exitCode": result["exitCode"]})
+            audit_outcome(command)
+            response = {"ok": result["ok"], "queued": False, "id": command_id,
+                        "outcome": outcome}
+            response["message" if result["ok"] else "error"] = result["message"]
+        else:
+            command = queue_remote(command, hub, hub_name)
+            response = {"ok": True, "queued": True, "id": command_id, "message": f"{action.title()} command queued; awaiting confirmed link state."}
+        print(json.dumps(response))
+        return 0 if response["ok"] else 1
+    except Exception as error:
+        audit_outcome({"utc": utc_now(), "result": "rejected",
+                       "hub": str(locals().get("hub_name", ""))[:32],
+                       "action": str(locals().get("action", ""))[:32],
+                       "actor": str(locals().get("actor", ""))[:80],
+                       "error": str(error)[:200]})
+        print(json.dumps({"ok": False, "error": str(error)[:200]}))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
