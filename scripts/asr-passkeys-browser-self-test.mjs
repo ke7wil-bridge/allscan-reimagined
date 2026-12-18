@@ -211,9 +211,9 @@ try {
     await page.getByText('Passkey added.').waitFor({ timeout: 15000 })
     const actions = state.posts.map((post) => post.action)
     assert(actions.indexOf('passkey-stepup-options') < actions.indexOf('passkey-register-options'), `step-up first ${actions}`)
-    const options = state.posts.find((post) => post.action === 'passkey-register-options')
-    assert(options.body.stepUp?.id === existingId, 'step-up uses the existing passkey')
-    assert(JSON.parse(Buffer.from(options.body.stepUp.response.clientDataJSON, 'base64url')).type === 'webauthn.get', 'step-up is an assertion')
+    const stepUp = state.posts.find((post) => post.action === 'passkey-register-options')?.body?.stepUp
+    assert(stepUp?.id === existingId, 'step-up uses the existing passkey')
+    assert(JSON.parse(Buffer.from(stepUp.response.clientDataJSON, 'base64url')).type === 'webauthn.get', 'step-up is an assertion')
     pass('a second passkey is confirmed with an existing passkey before it is created')
     const seen = await page.evaluate(() => JSON.parse(localStorage.getItem('asr.passkey.seen:qa-admin') || 'null'))
     assert(Array.isArray(seen) && seen.length === 2, `adding device records both passkeys ${seen}`)
