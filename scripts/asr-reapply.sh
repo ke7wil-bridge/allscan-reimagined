@@ -383,6 +383,13 @@ if [ -f "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" ] && [ -f "$CONFIG_DIR/
   python3 "$MASTER_DIR/scripts/asr-dmr-network-migrate.py" --config "$CONFIG_DIR/config.json" || dmr_network_status=$?
   [ "$dmr_network_status" -eq 0 ] || [ "$dmr_network_status" -eq 3 ] || echo "WARNING: DMR network profile migration failed; DMR bridges keep working as TGIF" >&2
 fi
+# #610: keep connect/disconnect voice announcements as set in ASR Admin
+# (bridge nodes off by default; main node untouched unless chosen). Exit 3 = current.
+if [[ -f "$MASTER_DIR/scripts/asr-connect-announcements.py" && -f "$CONFIG_DIR/config.json" && -f /etc/asterisk/rpt.conf ]]; then
+  announcements_status=0
+  python3 "$MASTER_DIR/scripts/asr-connect-announcements.py" >/dev/null || announcements_status=$?
+  [[ "$announcements_status" -eq 0 || "$announcements_status" -eq 3 ]] || echo "WARNING: connect announcement setting could not be applied; rpt.conf left unchanged" >&2
+fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-apache-listeners.py" /usr/local/sbin/allscan-reimagined-apache-listeners
 [ -f "$MASTER_DIR/scripts/asr-standard-bridge-repair.py" ] && \
   install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-standard-bridge-repair.py" /usr/local/sbin/allscan-reimagined-standard-bridge-repair

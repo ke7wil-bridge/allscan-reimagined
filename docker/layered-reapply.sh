@@ -287,6 +287,13 @@ visudo -cf /etc/sudoers.d/allscan-reimagined-docker >/dev/null
 PYTHONPATH=/usr/local/sbin python3 -c \
   'import runpy; data=runpy.run_path("/usr/local/sbin/allscan-reimagined-bridge-control")["load_config"](); assert isinstance(data.get("bridges"), list)'
 
+# #610: keep connect/disconnect voice announcements as set in ASR Admin.
+if [ -f /opt/asr-source/scripts/asr-connect-announcements.py ] && [ -f "$CONFIG_FILE" ] && [ -f /etc/asterisk/rpt.conf ]; then
+  announcements_status=0
+  python3 /opt/asr-source/scripts/asr-connect-announcements.py >/dev/null || announcements_status=$?
+  [ "$announcements_status" -eq 0 ] || [ "$announcements_status" -eq 3 ] || echo "WARNING: connect announcement setting could not be applied; rpt.conf left unchanged" >&2
+fi
+
 tmp_marker=$(mktemp /run/allscan-reimagined/.docker-reapply.XXXXXX)
 config_hash=$(sha256sum "$CONFIG_FILE" | awk '{print $1}')
 printf '{"ok":true,"configSha256":"%s"}\n' "$config_hash" > "$tmp_marker"

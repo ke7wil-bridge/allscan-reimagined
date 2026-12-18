@@ -27,6 +27,11 @@ function asrSettingsWebPath($path = '') {
 	return $suffix === '' ? $base . '/' : $base . '/' . $suffix;
 }
 
+function asrSettingsConnectAnnouncementChoice($value, $default) {
+	$value = is_string($value) ? strtolower(trim($value)) : $default;
+	return in_array($value, ['', 'off', 'on'], true) ? $value : $default;
+}
+
 function asrSettingsDefaultConfig() {
 	return [
 		'headerTitle' => '{CALLSIGN} | Node {NODE}',
@@ -37,6 +42,7 @@ function asrSettingsDefaultConfig() {
 		'maintainFriendlyNames' => false,
 		'announceStartupBridgeSummary' => false,
 		'announceNoConnectedBridges' => false,
+		'connectAnnouncements' => ['main' => '', 'bridges' => 'off'],
 		'lowPowerMode' => false,
 		'filterServiceStations' => true,
 		'filteredStations' => [],
@@ -3672,6 +3678,11 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 	$maintainFriendlyNames = !empty($_POST['maintainFriendlyNames']);
 	$announceStartupBridgeSummary = !empty($_POST['announceStartupBridgeSummary']);
 	$announceNoConnectedBridges = $announceStartupBridgeSummary && !empty($_POST['announceNoConnectedBridges']);
+	// #610: '' leaves rpt.conf as configured; reapply enforces 'off' / 'on'.
+	$connectAnnouncements = [
+		'main' => asrSettingsConnectAnnouncementChoice($_POST['connectAnnouncementsMain'] ?? '', ''),
+		'bridges' => asrSettingsConnectAnnouncementChoice($_POST['connectAnnouncementsBridges'] ?? 'off', 'off'),
+	];
 	$lowPowerMode = !empty($_POST['lowPowerMode']);
 	$filterServiceStations = !empty($_POST['filterServiceStations']);
 	$filteredStationsError = '';
@@ -3742,6 +3753,7 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 					$next['maintainFriendlyNames'] = $maintainFriendlyNames;
 					$next['announceStartupBridgeSummary'] = $announceStartupBridgeSummary;
 					$next['announceNoConnectedBridges'] = $announceNoConnectedBridges;
+					$next['connectAnnouncements'] = $connectAnnouncements;
 					if((int)($config['dmrId'] ?? 0) > 0) $next['dmrId'] = (int)$config['dmrId'];
 					$next['bridges'] = $bridges;
 					$next['bridgeOrderVersion'] = 2;
@@ -3861,6 +3873,8 @@ $requireAllScanLogin = $cfgModel->stockRequireLogin();
 $maintainFriendlyNames = !empty($config['maintainFriendlyNames']);
 $announceStartupBridgeSummary = !empty($config['announceStartupBridgeSummary']);
 $announceNoConnectedBridges = $announceStartupBridgeSummary && !empty($config['announceNoConnectedBridges']);
+$connectAnnouncementsMain = asrSettingsConnectAnnouncementChoice($config['connectAnnouncements']['main'] ?? '', '');
+$connectAnnouncementsBridges = asrSettingsConnectAnnouncementChoice($config['connectAnnouncements']['bridges'] ?? 'off', 'off');
 $lowPowerMode = !empty($config['lowPowerMode']);
 $filterServiceStations = !array_key_exists('filterServiceStations', $config) || !empty($config['filterServiceStations']);
 $filteredStations = asrSettingsCleanFilteredStations(implode("\n", (array)($config['filteredStations'] ?? [])));
@@ -4127,6 +4141,14 @@ if($asrTimerSelected !== '') {
 		<label class="asr-settings-check asr-option-row">
 			<input name="announceNoConnectedBridges" type="checkbox" value="1"<?php echo $announceNoConnectedBridges ? ' checked' : ''; ?>>
 			<span><strong>Announce when none are connected</strong><small>Adds a short “No digital bridges connected” message to the startup summary.</small></span>
+		</label>
+		<label class="asr-settings-check asr-option-row">
+			<span><strong>Connect and disconnect announcements on this node</strong><small>The spoken “node connected / disconnected” messages. ASR puts your choice back after updates. Station IDs are not affected.</small></span>
+			<select name="connectAnnouncementsMain"><?php foreach(['' => 'Leave as set in rpt.conf', 'off' => 'Off', 'on' => 'On'] as $value => $label): ?><option value="<?php echo $value; ?>"<?php echo $connectAnnouncementsMain === $value ? ' selected' : ''; ?>><?php echo $label; ?></option><?php endforeach; ?></select>
+		</label>
+		<label class="asr-settings-check asr-option-row">
+			<span><strong>Connect and disconnect announcements on bridge nodes</strong><small>Off keeps the messages out of DMR, YSF, P25 and other bridged networks.</small></span>
+			<select name="connectAnnouncementsBridges"><?php foreach(['off' => 'Off (recommended)', 'on' => 'On', '' => 'Leave as set in rpt.conf'] as $value => $label): ?><option value="<?php echo $value; ?>"<?php echo $connectAnnouncementsBridges === $value ? ' selected' : ''; ?>><?php echo $label; ?></option><?php endforeach; ?></select>
 		</label>
 
 		</div>
