@@ -42,7 +42,14 @@ PROGRAMS = {
     "m17": "/usr/local/sbin/allscan-reimagined-m17-bridge-control",
     "net-mode": "/usr/local/sbin/allscan-reimagined-net-bridge-mode-control",
     "standard-link": str(HERE / "asr-container-standard-link.py"),
+    # EchoLink Setup (Admin menu). The same helper as native installs; the
+    # provisioning profile in its environment points it at the bind-mounted
+    # Asterisk configuration and the Asterisk container.
+    "echolink-setup": str(HERE / "asr-echolink-setup.py"),
 }
+ECHOLINK_READ_VERBS = frozenset({"status", "diagnose"})
+ECHOLINK_CHANGE_VERBS = frozenset({"apply", "gain", "enable", "disable", "rollback"})
+MAX_ECHOLINK_STDIN = 16 * 1024
 DOCKER_HOME = "/var/cache/allscan-reimagined/docker-home"
 DOCKER_CONFIG = "/var/cache/allscan-reimagined/docker-config"
 BUILDX_CONFIG = "/var/cache/allscan-reimagined/buildx"
@@ -135,6 +142,11 @@ def read_request(stream=sys.stdin.buffer) -> dict:
         encoded = value.get("stdinBase64")
         expects_stdin = value["program"] == "ysf" and len(value["args"]) == 2 \
             and value["args"][0] == "--import-hosts"
+        # EchoLink changes may carry a small JSON request (it can hold the
+        # EchoLink password); reads never carry input.
+        echolink_change = value["program"] == "echolink-setup" and value["args"][0] in ECHOLINK_CHANGE_VERBS
+        if echolink_change:
+            expects_stdin = encoded is not None
         if (encoded is None) != (not expects_stdin) or (encoded is not None and not isinstance(encoded, str)):
             raise BrokerError("broker control input is invalid")
         if encoded is not None:
@@ -142,7 +154,8 @@ def read_request(stream=sys.stdin.buffer) -> dict:
                 control_stdin = base64.b64decode(encoded, validate=True)
             except (binascii.Error, ValueError) as exc:
                 raise BrokerError("broker control input is invalid") from exc
-            if not control_stdin or len(control_stdin) > MAX_CONTROL_STDIN:
+            if (not control_stdin or len(control_stdin) > MAX_CONTROL_STDIN
+                    or (echolink_change and len(control_stdin) > MAX_ECHOLINK_STDIN)):
                 raise BrokerError("broker control input exceeds size limit")
             value["controlStdin"] = control_stdin
         value["kind"] = "control"
@@ -210,6 +223,10 @@ def validate_control(program: str, args: list[str]) -> None:
     elif program == "standard-link":
         valid = args == ["--plan-json"] or (len(args) == 3 and args[0] == "--manual-link"
                   and args[1] in {"connect", "disconnect"} and bid(args[2]))
+    elif program == "echolink-setup":
+        valid = ((len(args) == 1 and args[0] in ECHOLINK_READ_VERBS)
+                 or (len(args) == 3 and args[0] in ECHOLINK_CHANGE_VERBS and args[1] == "--actor"
+                     and re.fullmatch(r"[A-Za-z0-9_.@+-]{1,80}", args[2]) is not None))
     elif program == "net-mode":
         valid = len(args) == 2 and args[0] == "--mode" and args[1] in {"dmr", "ysf", "p25", "nxdn", "m17"}
     if not valid:

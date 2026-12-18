@@ -23,7 +23,7 @@ export type EchoLinkStatus = {
   configState: 'enabled' | 'disabled' | 'automatic-or-unspecified' | 'unknown'
   loaded: boolean
   asteriskRunning: boolean
-  config: { present: boolean; fields: Partial<EchoLinkFields>; passwordSet: boolean; configured: boolean; missing: string[]; port?: string }
+  config: { present: boolean; fields: Partial<EchoLinkFields>; passwordSet: boolean; configured: boolean; missing: string[]; port?: string; origin?: 'hand-made' }
   localNodes: string[]
   gainNode: string | null
   gains: { rx?: EchoLinkGain; tx?: EchoLinkGain }
