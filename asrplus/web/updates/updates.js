@@ -25,7 +25,7 @@
       options.body = JSON.stringify(body);
     }
     const response = await fetch('api.php', options);
-    let data = {};
+    let data;
     try { data = await response.json(); } catch { data = { ok: false, error: 'The server gave no answer.' }; }
     if (!data.ok) throw new Error(data.error || 'Request failed.');
     return data;

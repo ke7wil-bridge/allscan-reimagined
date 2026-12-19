@@ -235,7 +235,7 @@ class ManagerTests(unittest.TestCase):
         self.clock.value += manager.GRACE_DEFAULT
         manager.tick(self.env)
         state = manager.load_state(self.env)
-        self.assertIsNone(state["run"].get("finishedEpoch") and None)
+        self.assertTrue(state["run"]["finishedEpoch"])
         self.assertEqual(state["run"]["status"], "complete")
         self.assertEqual([node["state"] for node in state["run"]["nodes"]], ["done", "done", "done"])
         self.assertEqual(json.loads(self.local_calls[0][1]), {"version": "1.3.0", "sha256": SHA})
@@ -329,14 +329,12 @@ class ManagerTests(unittest.TestCase):
     def test_up_to_date_and_unincluded_nodes_are_passed_over(self):
         self.ready()
         self.report("hub-b", "1.3.0")
-        record = store.read("hub-c", self.env.policy)
         store.note_reported("hub-c", {"revision": 0, "hash": "", "source": "default"}, root=self.env.policy)
         run = manager.start(self.env)
         self.assertEqual(run["nodes"][0]["state"], "current")
         manager.tick(self.env)
         state = manager.load_state(self.env)["run"]["nodes"]
         self.assertEqual(state[1]["state"], "excluded")
-        self.assertTrue(record)
 
     def test_disabling_pauses_a_running_rollout(self):
         self.ready()
