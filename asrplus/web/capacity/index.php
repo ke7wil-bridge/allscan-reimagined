@@ -3,43 +3,8 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
 
-$h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-$version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
-header('Content-Type: text/html; charset=UTF-8');
-header('Cache-Control: no-store, private');
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: SAMEORIGIN');
-header('Referrer-Policy: same-origin');
-header('X-Robots-Tag: noindex, nofollow');
-header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
-$allowed = asrplus_allowed();
-if (!$allowed) http_response_code(403);
-$network = $allowed ? asrplus_network() : ['state' => 'blocked'];
-$name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
-?><!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="robots" content="noindex,nofollow">
-  <title><?= $h($name) ?> Capacity limit</title>
-  <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
-  <link rel="stylesheet" href="../reports/reports.css?v=<?= $h($version(dirname(__DIR__) . '/reports/reports.css')) ?>">
-  <link rel="stylesheet" href="../updates/updates.css?v=<?= $h($version(dirname(__DIR__) . '/updates/updates.css')) ?>">
-  <link rel="stylesheet" href="../shell.css?v=<?= $h($version(dirname(__DIR__) . '/shell.css')) ?>">
-  <script src="../shell.js?v=<?= $h($version(dirname(__DIR__) . '/shell.js')) ?>"></script>
-</head>
-<body class="asrp-page">
-<?= asrplus_page_header('capacity/', $name, 'Capacity limit', 'Cap how many stations can connect to each node. Off unless you turn it on.') ?>
-<main>
-<?php if (!$allowed || $network['state'] !== 'ok'): ?>
-  <section class="panel" role="status">
-    <h2>Sign in needed</h2>
-    <p><?= $h(asrplus_signed_in() ? 'The capacity limit needs an ASR administrator account.' : 'Sign in to ASR with an administrator account, then come back to this page.') ?></p>
-    <p><a href="/asr/">Open ASR</a></p>
-  </section>
-<?php else: ?>
-  <div id="notice" role="status" aria-live="polite"></div>
+$ok = asrplus_settings_page_begin('capacity/', 'Capacity limit', 'Cap how many stations can connect to each node. Off unless you turn it on.', 'The capacity limit needs an ASR administrator account.');
+if ($ok): ?>
   <section class="panel" aria-labelledby="limit-title">
     <h2 id="limit-title">Limit</h2>
     <div class="updates-row">
@@ -120,8 +85,5 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
     <div class="updates-row"><button id="exempt-save" type="button">Save exemptions</button>
       <span id="exempt-network" class="muted"></span></div>
   </section>
-  <script src="capacity.js?v=<?= $h($version(__DIR__ . '/capacity.js')) ?>"></script>
-<?php endif; ?>
-</main>
-</body>
-</html>
+<?php endif;
+asrplus_settings_page_end('capacity/', 'capacity.js', $ok);

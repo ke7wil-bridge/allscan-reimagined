@@ -110,11 +110,62 @@ function asrplus_page_header(string $page, string $network, string $title, strin
     return '<header class="topbar page-header" data-page="' . $e($page) . '">'
         . '<a class="page-logo" href="' . $base . '"><img src="/asr/asr-logo-bright-r-tight.png" alt="ASRPlus dashboard"></a>'
         . '<div class="page-title">'
-        . '<div class="page-crumb">' . ($groupLabel !== '' ? $e($groupLabel) . ' <span aria-hidden="true">›</span> ' : '') . '<span id="page-crumb-current">' . $e($title) . '</span></div>'
+        . '<div class="page-crumb">' . ($groupLabel !== '' && $groupLabel !== $title ? $e($groupLabel) . ' <span aria-hidden="true">›</span> ' : '') . '<span id="page-crumb-current">' . $e($title) . '</span></div>'
         . '<h1>' . $e($network) . '</h1>'
         . ($about !== '' ? '<p>' . $e($about) . '</p>' : '')
         . '</div>'
         . asrplus_menu($base, $page)
         . ($chips ? $chipHtml : '')
         . '</header>';
+}
+
+// Cache-busting address for one of this package's files: $file is its path
+// under web/, $base the path from the page to web/.
+function asrplus_asset(string $base, string $file): string {
+    $hash = substr(hash_file('sha256', __DIR__ . '/' . $file) ?: '', 0, 16);
+    return asrplus_shell_escape($base . $file . '?v=' . $hash);
+}
+
+// Start of a settings page (Rules, Alerts & email, Updates): security
+// headers, <head>, the shared header and, when the visitor may not use it,
+// the sign-in notice. Returns true when the page's own content may follow.
+function asrplus_settings_page_begin(string $page, string $title, string $about, string $adminNeeded): bool {
+    header('Content-Type: text/html; charset=UTF-8');
+    header('Cache-Control: no-store, private');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: SAMEORIGIN');
+    header('Referrer-Policy: same-origin');
+    header('X-Robots-Tag: noindex, nofollow');
+    header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
+    $allowed = asrplus_allowed();
+    if (!$allowed) http_response_code(403);
+    $network = $allowed ? asrplus_network() : ['state' => 'blocked'];
+    $ok = $allowed && $network['state'] === 'ok';
+    $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
+    $e = 'asrplus_shell_escape';
+    echo '<!doctype html>', "\n", '<html lang="en">', "\n<head>\n",
+        '  <meta charset="utf-8">', "\n",
+        '  <meta name="viewport" content="width=device-width,initial-scale=1">', "\n",
+        '  <meta name="robots" content="noindex,nofollow">', "\n",
+        '  <title>', $e($name . ' ' . $title), "</title>\n",
+        '  <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">', "\n";
+    foreach (['reports/reports.css', 'updates/updates.css', 'shell.css'] as $css) {
+        echo '  <link rel="stylesheet" href="', asrplus_asset('../', $css), '">', "\n";
+    }
+    echo '  <script src="', asrplus_asset('../', 'shell.js'), '"></script>', "\n</head>\n",
+        '<body class="asrp-page">', "\n", asrplus_page_header($page, $name, $title, $about), "\n<main>\n";
+    if (!$ok) {
+        $message = asrplus_signed_in() ? $adminNeeded : 'Sign in to ASR with an administrator account, then come back to this page.';
+        echo '  <section class="panel" role="status">', "\n    <h2>Sign in needed</h2>\n",
+            '    <p>', $e($message), "</p>\n", '    <p><a href="/asr/">Open ASR</a></p>', "\n  </section>\n";
+    } else {
+        echo '  <div id="notice" role="status" aria-live="polite"></div>', "\n";
+    }
+    return $ok;
+}
+
+// End of a settings page; its script loads only when its content is there.
+function asrplus_settings_page_end(string $page, string $script, bool $ok): void {
+    if ($ok) echo '  <script src="', asrplus_asset('../', $page . $script), '"></script>', "\n";
+    echo "</main>\n</body>\n</html>\n";
 }
