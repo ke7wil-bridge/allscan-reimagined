@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
+require dirname(__DIR__) . '/asrplus-shell.php';
 
 $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
@@ -25,15 +26,11 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
   <link rel="stylesheet" href="../reports/reports.css?v=<?= $h($version(dirname(__DIR__) . '/reports/reports.css')) ?>">
   <link rel="stylesheet" href="../updates/updates.css?v=<?= $h($version(dirname(__DIR__) . '/updates/updates.css')) ?>">
+  <link rel="stylesheet" href="../shell.css?v=<?= $h($version(dirname(__DIR__) . '/shell.css')) ?>">
+  <script src="../shell.js?v=<?= $h($version(dirname(__DIR__) . '/shell.js')) ?>"></script>
 </head>
-<body>
-<header class="topbar">
-  <div>
-    <div class="eyebrow"><a href="../">&larr; Back to dashboard</a></div>
-    <h1><?= $h($name) ?> Capacity limit</h1>
-    <p>Cap how many stations can connect to each node. Off unless you turn it on.</p>
-  </div>
-</header>
+<body class="asrp-page">
+<?= asrplus_page_header('capacity/', $name, 'Capacity limit', 'Cap how many stations can connect to each node. Off unless you turn it on.') ?>
 <main>
 <?php if (!$allowed || $network['state'] !== 'ok'): ?>
   <section class="panel" role="status">
@@ -72,7 +69,7 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
         <label><input type="radio" name="rec-kind" value="upload"> Upload a recording</label>
       </div>
       <div id="rec-text-box">
-        <label>Message <textarea id="rec-text" rows="3" maxlength="400" style="width:100%"></textarea></label>
+        <label>Message <textarea id="rec-text" rows="3" maxlength="400"></textarea></label>
         <div class="updates-row">
           <label>Voice <select id="rec-voice"></select></label>
         </div>
@@ -107,7 +104,7 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
       <label>At most one every <input id="idle-interval" type="number" step="1" inputmode="numeric" size="5"> seconds</label>
       <label>and <input id="idle-hourly" type="number" step="1" inputmode="numeric" size="3"> an hour</label>
     </div>
-    <label>Never disconnect these stations (node numbers) <textarea id="idle-protected" rows="2" style="width:100%"></textarea></label>
+    <label>Never disconnect these stations (node numbers) <textarea id="idle-protected" rows="2"></textarea></label>
     <div class="updates-row"><button id="idle-save" type="button">Save idle disconnect</button></div>
     <div class="table-wrap"><table id="idle-nodes">
       <thead><tr><th scope="col">Node</th><th scope="col">Idle disconnect</th><th scope="col">Disconnected (24 h)</th></tr></thead>
@@ -117,9 +114,9 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
   <section class="panel" aria-labelledby="exempt-title">
     <h2 id="exempt-title">Exemptions</h2>
     <p class="muted">The nodes of this network and its bridges never use a capacity slot and are never disconnected for being idle. Your bridges are listed here. The whitelist is off by default; while it is on, the stations on it are exempt the same way. Changes go to every node and take effect when each node receives them. A node that cannot reach the master keeps the last list it verified.</p>
-    <label>Bridge nodes (node numbers, always exempt) <textarea id="exempt-bridges" rows="2" style="width:100%"></textarea></label>
+    <label>Bridge nodes (node numbers, always exempt) <textarea id="exempt-bridges" rows="2"></textarea></label>
     <div class="updates-row"><label><input id="exempt-on" type="checkbox"> Use the whitelist</label></div>
-    <label>Whitelisted stations (node numbers) <textarea id="exempt-list" rows="3" style="width:100%"></textarea></label>
+    <label>Whitelisted stations (node numbers) <textarea id="exempt-list" rows="3"></textarea></label>
     <div class="updates-row"><button id="exempt-save" type="button">Save exemptions</button>
       <span id="exempt-network" class="muted"></span></div>
   </section>

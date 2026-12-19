@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
+require dirname(__DIR__) . '/asrplus-shell.php';
 
 $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
@@ -25,15 +26,11 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
   <link rel="stylesheet" href="../reports/reports.css?v=<?= $h($version(dirname(__DIR__) . '/reports/reports.css')) ?>">
   <link rel="stylesheet" href="updates.css?v=<?= $h($version(__DIR__ . '/updates.css')) ?>">
+  <link rel="stylesheet" href="../shell.css?v=<?= $h($version(dirname(__DIR__) . '/shell.css')) ?>">
+  <script src="../shell.js?v=<?= $h($version(dirname(__DIR__) . '/shell.js')) ?>"></script>
 </head>
-<body>
-<header class="topbar">
-  <div>
-    <div class="eyebrow"><a href="../">&larr; Back to dashboard</a></div>
-    <h1><?= $h($name) ?> Updates</h1>
-    <p>Update ASR, and ASRPlus with it, on every node in the order you choose</p>
-  </div>
-</header>
+<body class="asrp-page">
+<?= asrplus_page_header('updates/', $name, 'Rolling updates', 'Update ASR, and ASRPlus with it, on every node in the order you choose') ?>
 <main>
 <?php if (!$allowed || $network['state'] !== 'ok'): ?>
   <section class="panel" role="status">

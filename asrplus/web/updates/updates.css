@@ -58,3 +58,6 @@
   align-items: center;
   gap: 6px;
 }
+.panel textarea {
+  width: 100%;
+}
