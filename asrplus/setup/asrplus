@@ -40,6 +40,8 @@ import asrplus_adopt  # noqa: E402
 import asrplus_network  # noqa: E402  (validates exactly as the controller tools do)
 import asrplus_policy  # noqa: E402
 import asrplus_policy_store  # noqa: E402
+import asrplus_update_executor  # noqa: E402
+import asrplus_update_manager  # noqa: E402
 from asrplus_command_integrity import IntegrityError, load_key  # noqa: E402
 
 ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
@@ -601,15 +603,75 @@ def adopt(args) -> int:
         raise SetupError(str(error)) from error
 
 
+def update(args) -> int:
+    """The Update Manager from the command line (the dashboard panel does the same)."""
+    require_root()
+    if role() != "controller":
+        raise SetupError("the Update Manager runs on the master only")
+    env = asrplus_update_manager.Env(ROOT, system=SYSTEM)
+    actor = "cli:" + (os.environ.get("SUDO_USER") or "root")
+    try:
+        if args.action == "check":
+            started = time.monotonic()
+            offer = asrplus_update_manager.check(env, force=True)
+            if not offer.get("ok"):
+                raise SetupError(offer.get("error", "the release check failed"))
+            print(f"Newest ASR release: {offer['version']} (checked in {time.monotonic() - started:.1f} s)")
+        elif args.action in ("on", "off"):
+            asrplus_update_manager.set_enabled(env, args.action == "on", actor)
+        elif args.action == "order":
+            asrplus_update_manager.set_order(env, list(args.values), actor)
+        elif args.action == "window":
+            if args.values == ["anytime"]:
+                window = None
+            elif len(args.values) == 3:
+                window = {"start": args.values[0], "end": args.values[1], "timezone": args.values[2]}
+            else:
+                raise SetupError("usage: asrplus update window <start HH:MM> <end HH:MM> <time zone> | anytime")
+            asrplus_update_manager.set_window(env, window, None, actor)
+        elif args.action == "start":
+            asrplus_update_manager.start(env, actor)
+        elif args.action in ("pause", "resume", "skip", "cancel"):
+            asrplus_update_manager.control(env, args.action, actor)
+        view = asrplus_update_manager.overview(env)
+    except asrplus_update_manager.UpdateManagerError as error:
+        raise SetupError(str(error)) from error
+    window = view["window"]
+    print(f"Update Manager: {'on' if view['enabled'] else 'off'}; "
+          + (f"window {window['start']}-{window['end']} {window['timezone']}" if window else "any time")
+          + (f"; blocked by {view['blockedBy']}" if view["blockedBy"] else ""))
+    offer = view["offer"]
+    if offer.get("ok"):
+        print(f"Newest ASR release: {offer['version']}")
+    for node in view["nodes"]:
+        mark = "in order" if node["included"] else "not included"
+        print(f"  {node['label']} (node {node['node']}{', master' if node['controller'] else ''}): "
+              f"ASR {node['asrVersion'] or '?'}, ASRPlus {node['asrplusVersion'] or '?'}, {mark}"
+              + (" - needs update" if node["needsUpdate"] else "")
+              + (f" [{node['acceptNote']}]" if node["included"] and node["acceptNote"] else ""))
+    run_state = view["run"]
+    if run_state:
+        print(f"Rollout to {run_state['target']['version']}: {run_state['status']}"
+              + (f" ({run_state['reason']})" if run_state.get("reason") else ""))
+        for node in run_state["nodes"]:
+            print(f"  {node['label']}: {node['stateText']}" + (f" - {node['message']}" if node.get("message") else ""))
+    return 0
+
+
 def off(args) -> int:
     require_root()
     if path(asrplus_adopt.STATE).is_file():
         raise SetupError("this node was adopted from an existing ASRPlus; "
                          "run: sudo asrplus adopt rollback --yes  (off would remove the network's own keys)")
     current = role()
-    for unit in CONTROLLER_UNITS + MEMBER_UNITS:
+    for unit in CONTROLLER_UNITS + MEMBER_UNITS + ["asrplus-update-manager.timer"]:
         if SYSTEM:
             run(["systemctl", "disable", "--now", unit])
+    marker = path("/etc/asrplus/update-execution-enabled")
+    if (not asrplus_update_executor.foreign_updater(tuple(str(path(item)) for item in asrplus_update_executor.FOREIGN_UPDATERS))
+            and marker.is_file() and marker.read_text(encoding="utf-8") == asrplus_update_manager.MARKER_TEXT):
+        marker.unlink()
+    path("/etc/asrplus/update-manager.json").unlink(missing_ok=True)
     for item in (AUTHORIZED, SUDOERS):
         path(item).unlink(missing_ok=True)
     if SYSTEM and current == "member":
@@ -665,6 +727,12 @@ def main(argv: list[str] | None = None) -> int:
     item.add_argument("--json", action="store_true", help="for scan: machine-readable output")
     item.add_argument("--yes", action="store_true", help="confirm apply or rollback")
     item.set_defaults(handler=adopt)
+    item = commands.add_parser("update", help="on the master: the Update Manager (rolling ASR and ASRPlus updates)")
+    item.add_argument("action", choices=["show", "check", "on", "off", "order", "window", "start",
+                                         "pause", "resume", "skip", "cancel"])
+    item.add_argument("values", nargs="*", help="for order: node numbers or names in update order; "
+                                                 "for window: start end timezone, or anytime")
+    item.set_defaults(handler=update)
     commands.add_parser("status", help="show this node's network").set_defaults(handler=status)
     commands.add_parser("check", help="look for setup problems").set_defaults(handler=check)
     item = commands.add_parser("off", help="turn ASRPlus off here and remove its settings and keys")
