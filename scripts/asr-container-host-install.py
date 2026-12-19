@@ -507,6 +507,36 @@ WantedBy=multi-user.target
 """
 
 
+def repair_dstar_dmrids(path: Path = Path("/opt/MMDVM_Bridge_dstar/DMRIds.dat"), *, restart: bool = True,
+                        owner_uid: int = 0) -> bool:
+    """Drop the repeater-ID line from an existing D-Star DMRIds.dat (#638).
+
+    Early D-Star installs mapped the callsign to both the digital ID and the
+    repeater ID. Analog_Bridge then exits ("Repeater ID can not be the same as
+    subscriber ID") on the first reflector voice stream. New installs write one
+    line; this fixes a bridge installed before that. Returns True if changed.
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_size > 4096:
+        return False
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(lines) != 2:
+        return False
+    first, second = (line.split(None, 1) for line in lines)
+    if (len(first) != 2 or len(second) != 2 or first[1] != second[1]
+            or not first[0].isdigit() or not second[0].isdigit()
+            or int(second[0]) != int(first[0]) * 100 + 1):
+        return False
+    shutil.copy2(path, path.with_name(path.name + ".bak-dstar-fix"))
+    atomic(path, lines[0] + "\n", 0o644)
+    for unit in (() if not restart else ("mmdvm-bridge-dstar.service", "analog-bridge-dstar.service")):
+        subprocess.run(["systemctl", "try-restart", unit], check=False)
+    return True
+
+
 def install(profile, *, preserve_bridge_runtime: bool = False,
             m17_catalog_file: Path | None = None, m17_catalog_sha256: str | None = None) -> None:
     if os.geteuid() != 0:
@@ -952,6 +982,10 @@ WantedBy=timers.target
     subprocess.run(["systemctl", "restart", "allscan-reimagined-m17-hosts-update.timer"], check=True)
     subprocess.run(["systemctl", "enable", "allscan-reimagined-standard-dmr-activity.service"], check=True)
     subprocess.run(["systemctl", "restart", "allscan-reimagined-standard-dmr-activity.service"], check=True)
+    # A D-Star bridge installed before the fix keeps crashing Analog_Bridge until
+    # its ID file is corrected; this is a file change plus a service try-restart.
+    if repair_dstar_dmrids():
+        print("Repaired the D-Star DMRIds.dat repeater-ID line.")
     if not preserve_bridge_runtime:
         for mode in ("dmr", "ysf", "p25", "nxdn"):
             unit = f"allscan-reimagined-{mode}-net-live.service"
