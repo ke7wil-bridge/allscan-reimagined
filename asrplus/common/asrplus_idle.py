@@ -58,8 +58,10 @@ ASTERISK = "/usr/sbin/asterisk"
 # disconnect unit or any other "*-idle" settings folder. Left alone.
 FOREIGN = ("etc/systemd/system/*idle-disconnect*", "etc/systemd/system/*/*idle-disconnect*",
            "etc/*-idle/config.json")
-# Defer while an ASR install or rollback is running.
-BUSY = ("run/lock/allscan-reimagined-rollback.lock", "run/allscan-reimagined/update.lock")
+# Defer while an ASR install or rollback holds its lock. The lock file stays
+# between runs, so only a held lock counts; it is checked in /proc/locks and
+# never taken (ASR's installer gives up if it cannot take it at once).
+BUSY = ("run/lock/allscan-reimagined-rollback.lock",)
 MAX_ARCHIVE_DAYS = 14
 KEEP_ARCHIVE_DAYS = 15
 STATUS_FRESH = 300
@@ -480,6 +482,28 @@ def clock_synchronized(env: capacity.Env) -> bool:
     return result.returncode == 0 and result.stdout.strip() == "yes"
 
 
+def lock_held(env: capacity.Env, relative: str) -> bool:
+    """True while some process holds a lock on that file (read-only check)."""
+    try:
+        info = os.stat(env.path(relative))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+    try:
+        locks = env.path("proc/locks").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return True                  # cannot tell: treat as busy
+    for line in locks.splitlines():
+        fields = line.split()
+        if "->" in fields[:2]:
+            fields = fields[1:]      # a waiter, shown under the holder
+        if len(fields) > 5 and fields[5] == device:
+            return True
+    return False
+
+
 def gates(env: capacity.Env, config: dict, snap: dict) -> list[str]:
     blockers = []
     if config.get("mode") != 2:
@@ -490,7 +514,7 @@ def gates(env: capacity.Env, config: dict, snap: dict) -> list[str]:
         blockers.append("paused")
     if not clock_synchronized(env):
         blockers.append("clock_not_synchronized")
-    if any(env.path(path).exists() for path in BUSY):
+    if any(lock_held(env, path) for path in BUSY):
         blockers.append("asr_update_running")
     if snap["threshold"] is None:
         blockers.append("below_tier")

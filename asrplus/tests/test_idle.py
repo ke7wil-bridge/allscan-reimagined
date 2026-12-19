@@ -196,6 +196,8 @@ class Pass(unittest.TestCase):
         (self.archive / NODE).mkdir(parents=True)
         self.log = self.archive / NODE / (time.strftime("%Y%m%d", time.localtime(self.now)) + ".txt")
         self.log.write_text("")
+        (self.root / "proc").mkdir(exist_ok=True)
+        (self.root / "proc/locks").write_text("")
         self.config = {"mode": 1, "node": NODE, "limit": 4, "exempt": ["1998", NODE],
                        "tier1": {"on": 1, "percent": 75, "minutes": 60}, "tier2": {"on": 0, "percent": 96, "minutes": 30},
                        "minInterval": 120, "maxPerHour": 10, "protected": [],
@@ -332,6 +334,22 @@ class Pass(unittest.TestCase):
         self.log.write_text("")
         self.assertEqual(self.run_pass()["decisions"].get("protected_activity_unproved"), 3)
         self.assertEqual(self.ast.hangups, [])
+
+    def test_asr_install_lock_counts_only_while_held(self):
+        self.three()
+        self.write_config(mode=2)
+        lock = self.root / idle.BUSY[0]
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("")
+        locks = self.root / "proc/locks"
+        locks.parent.mkdir(parents=True, exist_ok=True)
+        info = lock.stat()
+        held = f"1: FLOCK  ADVISORY  WRITE 4242 {os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino} 0 EOF\n"
+        locks.write_text(held)
+        self.assertIn("asr_update_running", self.run_pass()["blockers"])
+        self.assertEqual(self.ast.hangups, [])
+        locks.write_text("1: FLOCK  ADVISORY  WRITE 4242 00:1a:99999999 0 EOF\n")   # left in place, not held
+        self.assertEqual(self.run_pass()["action"], "disconnected")
 
     def test_untrusted_or_missing_settings_never_act(self):
         self.three()
