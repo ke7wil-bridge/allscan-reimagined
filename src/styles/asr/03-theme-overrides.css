@@ -531,25 +531,6 @@ html[data-asr-theme="matrix"] .allscan-favorites-table thead th {
     border-radius: 10px;
   }
 
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button {
-    width: auto;
-    min-width: 70px;
-    border: 0;
-    border-radius: 18px;
-    background: #ccaa44;
-    color: #170b04;
-    box-shadow: none;
-  }
-
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button:hover,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button:focus-visible,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button.is-open,
-  html[data-asr-theme="lcars-frame"] .allscan-favs-button:active {
-    filter: brightness(1.08);
-    box-shadow:
-      0 0 0 2px rgba(204, 170, 68, 0.68),
-      0 0 16px rgba(204, 170, 68, 0.58);
-  }
 
   html[data-asr-theme="lcars-frame"] .allscan-connection-section {
     width: calc(100vw - 97px);
@@ -1050,17 +1031,6 @@ html[data-asr-theme="lcars-frame"] .allscan-bridge-client-meta {
     gap: 1px 8px;
     padding-right: 2px;
     padding-left: 2px;
-  }
-
-  .allscan-favorites-placement {
-    min-height: 40px;
-    gap: 4px;
-    font-size: 9px;
-  }
-
-  .allscan-favorites-placement input {
-    width: 15px;
-    height: 15px;
   }
 
   .allscan-favorites-file-form select {

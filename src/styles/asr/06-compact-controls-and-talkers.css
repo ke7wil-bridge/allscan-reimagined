@@ -566,7 +566,7 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
   gap: 10px;
   margin: 18px 0;
 }
-.asr-update-versions div, .asr-update-preflight, .asr-update-job {
+.asr-update-versions div, .asr-update-job {
   padding: 12px;
   border: 1px solid #456783;
   border-radius: 8px;
@@ -585,7 +585,7 @@ html[data-asr-theme="standard"][data-asr-mode="dark"] .allscan-favorites-options
 .asr-release-detail-actions > a { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 6px 12px; border: 1px solid #77b5ed; border-radius: 6px; background: #214b70; color: #fff; text-align: center; text-decoration: none; }
 .asr-release-detail-actions > a:hover { background: #3276ad; }
 
-.asr-update-preflight, .asr-update-job { margin: 14px 0; }
+.asr-update-job { margin: 14px 0; }
 .asr-update-progress { margin: 10px 0 12px; }
 .asr-update-progress-summary { display: flex; justify-content: space-between; gap: 12px; font-weight: 700; font-size: .95rem; }
 .asr-update-progress-bar { height: 10px; margin: 8px 0 12px; border-radius: 999px; background: rgba(255,255,255,.14); overflow: hidden; }
