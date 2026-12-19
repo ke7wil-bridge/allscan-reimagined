@@ -73,6 +73,10 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     "settingsBackup": (int, 0, 1, 0),
     "settingsBackupHour": (int, 0, 23, 3),
     "settingsBackupRetention": (int, 1, 30, 7),
+    # Optional schedule control (off unless the operator turns it on). 1: this
+    # node accepts signed commands to pause or resume the schedules and timers
+    # it lists itself, and reports their state.
+    "scheduleControl": (int, 0, 1, 0),
 }
 # List settings: name -> (most entries, pattern of one entry). The master
 # fills capacityExempt with this network's node numbers; links between them
