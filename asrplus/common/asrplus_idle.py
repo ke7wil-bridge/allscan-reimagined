@@ -65,6 +65,7 @@ BUSY = ("run/lock/allscan-reimagined-rollback.lock",)
 MAX_ARCHIVE_DAYS = 14
 KEEP_ARCHIVE_DAYS = 15
 STATUS_FRESH = 300
+HANGUP_WAIT = 30
 LIVE_FRESH = 60
 STATION = re.compile(r"[1-9][0-9]{3,6}")
 MODES = {0: "off", 1: "monitor", 2: "enforce"}
@@ -590,7 +591,8 @@ def disconnect(env: capacity.Env, snap: dict, *, rebuild, authorize, sleep=time.
         return "cancelled_gate_recheck", target
     others = set(before) - {target_id}
     cli(env, f"channel request hangup {target['channel']}")
-    for _ in range(10):
+    # app_rpt drops the link at once; the IAX channel itself takes about ten seconds to go.
+    for _ in range(HANGUP_WAIT):
         sleep(1)
         after = parse_channels(cli(env, "core show channels concise"))
         if target_id not in after:
