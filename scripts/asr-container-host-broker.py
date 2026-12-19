@@ -178,8 +178,8 @@ def validate_control(program: str, args: list[str]) -> None:
         unit_pattern = (
             r"(?:allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}|"
             r"asr-dmr-(?:vocoder|mmdvm|analog|admin)-[a-z][a-z0-9_-]{1,31}|"
-            r"(?:p25gateway|nxdngateway|ysfgateway|mmdvm-bridge|analog-bridge|"
-            r"md380-emu|asr-mqtt)-[a-z][a-z0-9_-]{1,31})\.service"
+            r"(?:p25gateway|nxdngateway|ysfgateway|dstargateway|mmdvm-bridge|analog-bridge|"
+            r"md380-emu|asr-mqtt|asr-ambe)-[a-z][a-z0-9_-]{1,31})\.service"
         )
         if args[:1] == ["show-batch"]:
             units = args[1:]

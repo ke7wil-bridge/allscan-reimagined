@@ -53,6 +53,10 @@ def expected_units(record: dict) -> list[str]:
         expected += [f"{bridge_type}gateway-{bridge_id}.service",
                      f"mmdvm-bridge-{bridge_id}.service",
                      f"analog-bridge-{bridge_id}.service"]
+    elif bridge_type == "dstar":
+        # The USB AMBE stick server takes the software vocoder's place.
+        expected = [f"asr-ambe-{bridge_id}.service", f"dstargateway-{bridge_id}.service",
+                    f"mmdvm-bridge-{bridge_id}.service", f"analog-bridge-{bridge_id}.service"]
     else:
         return []
     recorded = record.get("services")
