@@ -24,7 +24,10 @@ import time
 import asrplus_update_status
 import asrplus_release_check_request
 import asrplus_network
+import asrplus_policy
+import asrplus_policy_store
 import asrplus_site
+import threading
 
 from asrplus_command_integrity import (
     IntegrityError, legacy_digest, load_central_hub,
@@ -569,11 +572,166 @@ def command_name(original: str) -> str:
     return CORE_COMMANDS.get(original, original)
 
 
+# ---------------------------------------------------------------- pull (master -> member)
+#
+# The master opens every connection. Each member only accepts the master's
+# pinned key, which can run one fixed command (the member endpoint) and nothing
+# else; the endpoint then needs a valid signature for anything but a status read.
+
+MASTER_KEY = Path(os.environ.get("ASRPLUS_MASTER_KEY", "/etc/asrplus/master-ssh-key"))
+MASTER_KNOWN_HOSTS = Path(os.environ.get("ASRPLUS_MASTER_KNOWN_HOSTS", "/etc/asrplus/known_hosts"))
+MEMBER_USER = "asrplus"
+MEMBER_SSH_OPTIONS: list[str] = []  # fixed by the code; offline tests add a port here
+CONTROL_DIR = Path("/run/asrplus")
+PULL_TIMEOUT = 15
+MIN_PULL_SECONDS = 2
+RETRY_FAILED_POLICY_SECONDS = 30
+
+
+def member_request(definition, verb: str, body: dict | None = None) -> dict:
+    """One request to a member's endpoint over its pinned SSH key."""
+    if not definition.address:
+        raise RuntimeError(f"{definition.label} has no address")
+    control = str(CONTROL_DIR / f"ssh-{definition.id}")
+    CONTROL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    result = subprocess.run([
+        "/usr/bin/ssh", "-i", str(MASTER_KEY), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={MASTER_KNOWN_HOSTS}",
+        "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no",
+        "-o", "ControlMaster=auto", "-o", "ControlPersist=30", "-o", f"ControlPath={control}",
+        "-o", "ConnectTimeout=6", *MEMBER_SSH_OPTIONS, f"{MEMBER_USER}@{definition.address}",
+    ], input=verb + "\n" + (json.dumps(body) if body is not None else ""),
+        capture_output=True, text=True, timeout=PULL_TIMEOUT, check=False)
+    try:
+        response = json.loads(result.stdout or "{}")
+    except ValueError:
+        response = {}
+    if not isinstance(response, dict) or (result.returncode != 0 and not response):
+        raise RuntimeError("member did not answer")
+    return response
+
+
+def deliver_enrollment(definition, integrity: dict) -> bool:
+    """Give a newly approved member its command key, once, over the pinned channel."""
+    marker = ENROLL_ROOT / definition.id
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return True
+    if time.time() - info.st_mtime > ENROLL_WINDOW_SECONDS:
+        marker.unlink(missing_ok=True)
+        security_audit(definition.id, "enroll-expired", False)
+        return True
+    response = member_request(definition, "enroll", {"key": integrity["key"].hex(),
+                                                     "keyId": integrity["keyId"]})
+    if response.get("ok") is True:
+        marker.unlink(missing_ok=True)
+        security_audit(definition.id, "enroll-delivered", True)
+        return True
+    return False
+
+
+def store_reported_policy(hub: str, status: dict) -> None:
+    reported = status.get("policy")
+    asrplus_policy_store.note_reported(hub, reported if isinstance(reported, dict) else {})
+
+
+def deliver_policy(definition, integrity: dict, now: float) -> None:
+    """Send the desired policy when the node reports an older or different one."""
+    record = asrplus_policy_store.read(definition.id)
+    document = record.get("document")
+    if not isinstance(document, dict):
+        return
+    reported = record.get("reported") or {}
+    if (reported.get("revision") == document.get("revision")
+            and reported.get("hash") == document.get("digest") and reported.get("source") == "applied"):
+        return
+    last = record.get("lastResult") or {}
+    if (last.get("revision") == document.get("revision") and last.get("ok") is False
+            and now - float(last.get("epoch") or 0) < RETRY_FAILED_POLICY_SECONDS):
+        return
+    response = member_request(definition, "policy", document)
+    try:
+        ack = asrplus_policy.verify_policy_ack(response.get("ack"), integrity["key"],
+                                               integrity["keyId"], definition.id)
+    except IntegrityError as error:
+        asrplus_policy_store.note_result(definition.id, int(document["revision"]),
+                                         {"ok": False, "message": str(error)})
+        security_audit(definition.id, "policy-ack-rejected", False, str(error))
+        return
+    asrplus_policy_store.note_result(definition.id, int(document["revision"]), ack)
+    security_audit(definition.id, "policy-delivered", ack.get("ok") is True, str(ack.get("message", "")))
+
+
+def pull_member(definition) -> float:
+    """One pass for one member; returns how long to wait before the next."""
+    hub = definition.id
+    integrity = load_central_hub(INTEGRITY_CONFIG, hub)
+    if not deliver_enrollment(definition, integrity):
+        return 5.0
+    status = member_request(definition, "status")
+    if status.get("ok") is not True or not isinstance(status.get("status"), dict):
+        raise RuntimeError(str(status.get("message", "member status was rejected"))[:120])
+    store_status(hub, status["status"])
+    store_reported_policy(hub, status["status"])
+    deliver_policy(definition, integrity, time.time())
+    delivered = poll(hub)
+    command = delivered.get("command")
+    if isinstance(command, dict):
+        response = member_request(definition, "command", command)
+        if response.get("ok") is True and isinstance(response.get("ack"), dict):
+            acknowledge(hub, str(command["id"]), response["ack"])
+        else:
+            security_audit(hub, "command-not-run", False, str(response.get("message", ""))[:120],
+                           str(command.get("id", "")))
+    interval = asrplus_policy_store.read(hub).get("settings") or {}
+    return float(max(MIN_PULL_SECONDS, asrplus_policy.effective(interval)["statusMinIntervalSeconds"]))
+
+
+def pull_loop(stop: threading.Event | None = None) -> int:
+    """Pull every member forever; one thread per member so one down node never delays another."""
+    global NETWORK, HUB_NODES, SITE
+    stop = stop or threading.Event()
+    running: dict[str, threading.Thread] = {}
+
+    def worker(hub_id: str) -> None:
+        delay = 0.0
+        while not stop.wait(delay):
+            try:
+                definition = member(hub_id)
+                delay = pull_member(definition)
+            except ValueError:
+                return  # removed from the network
+            except Exception as error:
+                security_audit(hub_id, "pull-failed", False, str(error)[:120])
+                delay = 5.0
+
+    while not stop.is_set():
+        try:
+            NETWORK = asrplus_network.load()
+            HUB_NODES = {hub.id: hub.node for hub in NETWORK.members()}
+            SITE = load_site_hooks()
+            for hub in NETWORK.members():
+                if hub.address and not (running.get(hub.id) and running[hub.id].is_alive()):
+                    running[hub.id] = threading.Thread(target=worker, args=(hub.id,), daemon=True)
+                    running[hub.id].start()
+        except Exception as error:
+            print(f"pull setup failed: {str(error)[:160]}", file=sys.stderr, flush=True)
+        stop.wait(3.0)
+    return 0
+
+
 def main() -> int:
     global NETWORK, HUB_NODES, SITE
     parser = argparse.ArgumentParser()
-    parser.add_argument("hub")
+    parser.add_argument("hub", nargs="?")
+    parser.add_argument("--pull-loop", action="store_true",
+                        help="master: pull every member over its pinned SSH key")
     args = parser.parse_args()
+    if args.pull_loop:
+        return pull_loop()
+    if not args.hub:
+        parser.error("a member id is required")
     original = os.environ.get("SSH_ORIGINAL_COMMAND", "").strip()
     try:
         NETWORK = asrplus_network.load()

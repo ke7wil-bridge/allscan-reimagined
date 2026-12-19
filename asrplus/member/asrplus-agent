@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 import asrplus_command_integrity
+import asrplus_policy
 import asrplus_site
 
 from asrplus_command_integrity import (
@@ -320,11 +321,33 @@ def asrplus_version() -> str:
     return ""
 
 
+def policy_paths(config: dict) -> dict:
+    return {"policy_path": Path(config.get("policyFile", asrplus_policy.POLICY_FILE)),
+            "last_good_path": Path(config.get("policyLastGoodFile", asrplus_policy.LAST_GOOD_FILE))}
+
+
+def active_policy(config: dict) -> dict:
+    """The verified policy this node enforces (defaults when none verifies)."""
+    try:
+        integrity = load_agent_config(config)
+    except IntegrityError:
+        return {"revision": 0, "hash": "", "source": "default",
+                "settings": dict(asrplus_policy.DEFAULTS), "problem": "no command key yet"}
+    return asrplus_policy.load_active(integrity["key"], integrity["keyId"], str(config["hub"]),
+                                      str(config["node"]), **policy_paths(config))
+
+
 def stamped_status(config: dict) -> dict:
     started_ms = time.time_ns() // 1_000_000
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
-    return collect(config) | (extra if isinstance(extra, dict) else {}) | {
+    policy = active_policy(config)
+    snapshot = collect(config) | (extra if isinstance(extra, dict) else {})
+    rows = policy["settings"]["talkerHistoryRows"]
+    if isinstance(snapshot.get("last_talkers"), list):
+        snapshot["last_talkers"] = snapshot["last_talkers"][:rows]
+    return snapshot | {
+        "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
         "asrplus_version": asrplus_version(),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
@@ -646,14 +669,124 @@ def sync_once(config: dict) -> int:
     return 0
 
 
+ENROLL_WINDOW_SECONDS = 3600
+
+
+def cached_status(config: dict) -> dict:
+    """Answer no faster than this node's own policy allows (statusMinIntervalSeconds)."""
+    cache = Path(config.get("statusCache", "/run/asrplus/status-cache.json"))
+    interval = active_policy(config)["settings"]["statusMinIntervalSeconds"]
+    try:
+        held = json.loads(cache.read_text(encoding="utf-8"))
+        if 0 <= time.time() - float(held["time"]) < interval and isinstance(held["status"], dict):
+            return held["status"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    status = stamped_status(config)
+    try:
+        atomic_json(cache, {"time": time.time(), "status": status}, 0o600)
+    except OSError:
+        pass
+    return status
+
+
+ENDPOINT_VERBS = ("status", "command", "policy", "enroll")
+
+
+def endpoint_enroll(config: dict, payload: dict) -> dict:
+    """Take this node's command key once, while the join approval window is open.
+
+    `asrplus finish` opens the window. The master's pinned SSH key is the only
+    way to reach this, and the window closes on first use.
+    """
+    marker = Path(config.get("enrollMarker", "/etc/asrplus/enroll-open"))
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return {"ok": False, "message": "enrollment is not open on this node"}
+    marker.unlink()
+    if time.time() - info.st_mtime > ENROLL_WINDOW_SECONDS:
+        return {"ok": False, "message": "enrollment window expired; approve the node again"}
+    key, key_id = str(payload.get("key", "")), str(payload.get("keyId", ""))
+    if not re.fullmatch(r"[a-f0-9]{64}", key) or not asrplus_command_integrity.KEY_ID.fullmatch(key_id):
+        return {"ok": False, "message": "the master sent an invalid key"}
+    definition = config.get("commandIntegrity", {})
+    key_path = Path(str(definition.get("keyFile", "")))
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".key.", dir=key_path.parent)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(key + "\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, key_path)
+    id_path = Path(config.get("keyIdFile", "/etc/asrplus/command.key-id"))
+    atomic_json(id_path, {"keyId": key_id}, 0o600)
+    return {"ok": True}
+
+
+def endpoint_config(config: dict) -> dict:
+    """The agent config with the key ID that enrollment stored (if any)."""
+    id_path = Path(config.get("keyIdFile", "/etc/asrplus/command.key-id"))
+    try:
+        key_id = json.loads(id_path.read_text(encoding="utf-8"))["keyId"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return config
+    return config | {"commandIntegrity": dict(config.get("commandIntegrity", {})) | {"keyId": key_id}}
+
+
+def endpoint(config: dict, stdin=None) -> dict:
+    """Master-facing endpoint behind the pinned forced command (run as root via sudo).
+
+    Input is one line naming the request, then an optional JSON body. Every
+    request except `enroll` and `status` must carry a valid signature, so the
+    SSH key alone cannot change anything on this node.
+    """
+    raw = (stdin if stdin is not None else sys.stdin).read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        return {"ok": False, "message": "request too large"}
+    verb, _, body = raw.partition("\n")
+    verb = verb.strip()
+    if verb not in ENDPOINT_VERBS:
+        return {"ok": False, "message": "request not allowed"}
+    try:
+        payload = json.loads(body) if body.strip() else {}
+        if not isinstance(payload, dict):
+            raise ValueError("body must be an object")
+    except ValueError:
+        return {"ok": False, "message": "request body is invalid"}
+    if verb == "enroll":
+        return endpoint_enroll(config, payload)
+    config = endpoint_config(config)
+    if verb == "status":
+        return {"ok": True, "status": cached_status(config)}
+    integrity = load_agent_config(config)
+    if verb == "command":
+        return {"ok": True, "ack": execute_once(config, payload)}
+    result = asrplus_policy.apply_policy(
+        payload, integrity["key"], integrity["keyId"], str(config["hub"]), str(config["node"]),
+        audit_path=Path(config.get("policyAudit", asrplus_policy.AUDIT_FILE)), **policy_paths(config))
+    # The next status must show the policy now in force, not a cached one.
+    Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
+    return {"ok": True, "ack": asrplus_policy.sign_policy_ack(
+        result, str(config["hub"]), integrity["key"], integrity["keyId"])}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--watch-talkers", action="store_true")
+    parser.add_argument("--endpoint", action="store_true",
+                        help="answer one master request on stdin (used by the pinned SSH key)")
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding="utf-8"))
     if args.watch_talkers:
         return watch_talkers(config)
+    if args.endpoint:
+        try:
+            response = endpoint(config)
+        except Exception as error:
+            response = {"ok": False, "message": str(error)[:200]}
+        print(json.dumps(response))
+        return 0 if response.get("ok") is True else 1
     return sync_once(config)
 
 
