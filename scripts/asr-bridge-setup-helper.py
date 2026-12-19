@@ -403,6 +403,10 @@ def prepare_digital_stage(source, mode: str) -> Path:
                 source.install_packages(build=False, mode=mode)
             return destination
     if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
+        if mode == "dstar":
+            # The host setup prepares D-Star only once it sees a USB stick.
+            raise HelperError("D-Star software is not prepared on this Docker host yet; plug in the "
+                              "USB AMBE stick, run the ASR host setup again, then retry")
         raise HelperError("container host runtime was not pre-staged by the administrator")
     source.install_packages(build=True, mode=mode)
     with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir=DIGITAL_STAGE_ROOT) as temporary:

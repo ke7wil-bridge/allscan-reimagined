@@ -392,11 +392,14 @@ ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
 """
+    backend = provisioning_backend()
+    containerized = backend.load_profile() is not None
     def unit(description: str, after: str, cwd: str, command: str,
-             account: str = "", extra: str = "") -> str:
-        backend = provisioning_backend()
-        containerized = backend.load_profile() is not None
-        if containerized and not account:
+             account: str = "", extra: str = "", container_root: bool = False) -> str:
+        # Docker: every unit enters the Asterisk container's network
+        # namespace and normally drops to the bridge account. container_root
+        # keeps root, as on a native install, for the one unit that needs it.
+        if containerized and not account and not container_root:
             account = "asr-bridge"
         identity_lines = f"User={account}\nGroup={account}\n" if account and not containerized else ""
         command = backend.systemd_exec(shlex.split(command), account if containerized else "")
@@ -407,6 +410,12 @@ ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
     if mode == "dstar":
         settings = plan["settings"]
         status = f"/run/asr-ambe-{identity}/status.json"
+        log_directory = f"/var/log/mmdvm/DStarGateway_{identity}"
+        # Docker: DStarGateway runs as the bridge account, so it must own its
+        # log folder. Native installs run it as root, like before.
+        make_log_directory = (
+            f"/usr/bin/install -d -o asr-bridge -g asr-bridge -m 0755 {log_directory}"
+            if containerized else f"/bin/mkdir -p {log_directory}")
         relay = (f"/usr/bin/python3 {root['gateway']}/asr-ambe-usb-server.py"
                  f" --device {settings['ambe_device']} --speed {settings['ambe_speed']}"
                  f" --port {ports['emulator']} --status {status}")
@@ -415,7 +424,7 @@ ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
                 f"ASR D-Star gateway ({identity})", gateway_after,
                 root["gateway"], f"{root['gateway']}/dstargateway {root['gateway']}/dstargateway.cfg",
                 # Links.log and Headers.log feed the dashboard card.
-                extra=f"ExecStartPre=/bin/mkdir -p /var/log/mmdvm/DStarGateway_{identity}\n"),
+                extra=f"ExecStartPre={make_log_directory}\n"),
             f"/etc/systemd/system/{names[1]}": unit(
                 f"ASR MMDVM bridge ({identity})", names[0],
                 root["mmdvm"], f"{root['mmdvm']}/MMDVM_Bridge {root['mmdvm']}/MMDVM_Bridge.ini"),
@@ -423,13 +432,16 @@ ReadWritePaths=/var/log/mmdvm /var/log/allscan-reimagined
                 f"ASR Analog Bridge ({identity})", f"{names[1]} {names[3]}",
                 root["analog"], f"{root['analog']}/Analog_Bridge {root['analog']}/Analog_Bridge.ini"),
             # The stick relay keeps running when the stick is unplugged and
-            # reports that in its status file for the dashboard.
+            # reports that in its status file for the dashboard. It stays root
+            # on Docker too: it opens the host's serial device and writes the
+            # root-owned status folder; DevicePolicy limits it to the stick.
             f"/etc/systemd/system/{names[3]}": unit(
                 f"ASR USB AMBE stick server ({identity})", "network.target",
                 root["gateway"], relay,
                 extra=(f"RuntimeDirectory=asr-ambe-{identity}\nRuntimeDirectoryMode=0755\n"
                        "DeviceAllow=char-ttyUSB rw\nDeviceAllow=char-ttyACM rw\n"
-                       "DevicePolicy=closed\n")),
+                       "DevicePolicy=closed\n"),
+                container_root=True),
         }
     result = {
         f"/etc/systemd/system/{names[0]}": unit(

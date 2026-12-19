@@ -163,6 +163,120 @@ def dstar_self_test():
     print("D-Star provisioning plan/render/install self-test: PASS")
 
 
+def dstar_docker_self_test():
+    """D-Star on a Docker install (#638): the host runs the D-Star services
+    inside the Asterisk container's network namespace; the stick is on the host."""
+    from types import SimpleNamespace
+    stick = "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DT04SBYM-if00-port0"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        proc = root / "hostproc"
+        (proc / "4321/net").mkdir(parents=True)
+        profile = SimpleNamespace(asterisk_container="allstarlink3", host_proc=proc,
+                                  asr_config=root / "asr-config")
+        real_load = module.load
+        backend = real_load("asr_backend_dstar_docker_test", "asr-provisioning-backend.py")
+        state = {"Pid": 4321, "Running": True}
+        backend.load_profile = lambda path=None: profile
+        backend.docker_inspect = lambda name, runner=None: (
+            {"State": dict(state)} if name == "allstarlink3" else {})
+        def patched(name, filename):
+            return backend if filename == "asr-provisioning-backend.py" else real_load(name, filename)
+        module.load = patched
+        try:
+            put(root, "/etc/os-release", "ID=debian\n")
+            put(root, module.CONFIG, json.dumps({"node": "641890", "bridges": []}) + "\n")
+            put(root, module.RPT, "[nodes]\n641890 = radio@127.0.0.1/641890,NONE\n[641890]\n")
+            put(root, module.MODULES, "load = app_rpt.so\n")
+            settings = module.DigitalSettings("dstar", "dstar_test", "KE7WIL", 0, 0, "xlx307.example.net", 0,
+                                              reflector_name="XLX307", reflector_module="C",
+                                              ambe_device=stick)
+            # A loaded container profile no longer refuses D-Star (it used to
+            # say "needs a standard (non-Docker) ASL3 install").
+            plan = module.plan(root, settings)
+            assert plan["bridgeType"] == "dstar" and plan["services"][3] == "asr-ambe-dstar_test.service"
+            # Fixed D-Star ports are checked in the Asterisk container's
+            # network namespace, where DStarGateway will run.
+            assert module.udp_tables(Path("/")) == [proc / "4321/net/udp", proc / "4321/net/udp6"]
+            (proc / "4321/net/udp").write_text(
+                "  sl  local_address rem_address st\n"
+                "   0: 00000000:4E21 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 1\n")
+            assert module.udp_ports_in_use(Path("/"), module.udp_tables(Path("/"))) == {20001}
+            state["Running"] = False
+            fail(lambda: module.udp_tables(Path("/")), "Asterisk container is not running")
+            state["Running"] = True
+            # A native install (no profile) still reads the host tables.
+            backend.load_profile = lambda path=None: None
+            assert module.udp_tables(Path("/")) == [Path("/proc/net/udp"), Path("/proc/net/udp6")]
+            backend.load_profile = lambda path=None: profile
+        finally:
+            module.load = real_load
+
+        render = module.load("digital_render_dstar_docker_test", "asr-bridge-setup-digital-render.py")
+        render.provisioning_backend = lambda: backend
+        units = render.service_units(plan)
+        netns = ("/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py"
+                 f" --container allstarlink3 --proc-root {proc}")
+        relay = units["/etc/systemd/system/asr-ambe-dstar_test.service"]
+        gateway = units["/etc/systemd/system/dstargateway-dstar_test.service"]
+        # The stick server stays root (serial device, root-owned status
+        # folder) but joins the container network so Analog_Bridge reaches it.
+        assert f"ExecStart={netns} -- /usr/bin/python3 " in relay and "--user" not in relay, relay
+        assert "DevicePolicy=closed" in relay and "User=" not in relay
+        for name in ("dstargateway", "mmdvm-bridge", "analog-bridge"):
+            text = units[f"/etc/systemd/system/{name}-dstar_test.service"]
+            assert f"ExecStart={netns} --user asr-bridge -- /opt/" in text and "User=" not in text, text
+        assert ("ExecStartPre=/usr/bin/install -d -o asr-bridge -g asr-bridge -m 0755 "
+                "/var/log/mmdvm/DStarGateway_dstar_test\n") in gateway
+        render.provisioning_backend = lambda: SimpleNamespace(
+            load_profile=lambda: None, systemd_exec=lambda command, user="": " ".join(command))
+        native = render.service_units(plan)
+        assert "ExecStartPre=/bin/mkdir -p /var/log/mmdvm/DStarGateway_dstar_test\n" in native[
+            "/etc/systemd/system/dstargateway-dstar_test.service"]
+        assert "netns" not in "".join(native.values())
+
+    # Host-side pieces the Docker install path depends on.
+    systemctl = module.load("dstar_docker_systemctl_test", "asr-container-systemctl.py")
+    for args in (["enable", "asr-ambe-dstar_test.service"], ["restart", "dstargateway-dstar_test.service"],
+                 ["is-active", "--quiet", "asr-ambe-dstar_test.service"],
+                 ["disable", "--now", "dstargateway-dstar_test.service"]):
+        assert systemctl.allowed_runtime_operation(args), args
+    for args in (["enable", "dstargateway-../x.service"], ["restart", "asr-ambe-.service"],
+                 ["enable", "--now", "dstargateway-a1.service", "asr-ambe-a1.service"]):
+        assert not systemctl.allowed_runtime_operation(args), args
+    broker = module.load("dstar_docker_broker_test", "asr-container-host-broker.py")
+    broker.validate_control("service-status", ["show-batch", "dstargateway-dstar_test.service",
+                                               "asr-ambe-dstar_test.service"])
+    try:
+        broker.validate_control("service-status", ["show-batch", "dstargateway-x.service", "docker.service"])
+        raise AssertionError("broker accepted an unrelated unit")
+    except broker.BrokerError:
+        pass
+    recovery = module.load("dstar_docker_recovery_test", "asr-container-bridge-recovery.py")
+    record = {"bridgeType": "dstar", "bridgeId": "dstar_test", "services": plan["services"]}
+    assert set(recovery.expected_units(record)) == set(plan["services"])
+    assert recovery.expected_units({**record, "services": [*plan["services"], "x.service"]}) == []
+    host = module.load("dstar_docker_host_install_test", "asr-container-host-install.py")
+    assert "asr-ambe-usb-server.py" in host.HOST_FILES
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        serial, stage, config = root / "by-id", root / "stage", root / "asr"
+        serial.mkdir(); stage.mkdir(); config.mkdir()
+        profile = SimpleNamespace(asr_config=config)
+        assert not host.dstar_runtime_wanted(profile, stage, serial)
+        put(config, "/config.json", json.dumps({"bridges": [{"id": "d", "mode": "dstar"}]}))
+        assert host.dstar_runtime_wanted(profile, stage, serial)
+        (config / "config.json").unlink()
+        (serial / "usb-FTDI_FT230X").touch()
+        assert host.dstar_runtime_wanted(profile, stage, serial)
+        (serial / "usb-FTDI_FT230X").unlink()
+        (stage / "dstar").mkdir()
+        assert host.dstar_runtime_wanted(profile, stage, serial)
+        (stage / "dstar").rmdir()
+        assert not host.dstar_runtime_wanted(profile, stage, root / "missing")
+    print("D-Star Docker provisioning self-test: PASS")
+
+
 reapply = (HERE / "asr-reapply.sh").read_text(encoding="utf-8")
 for script in ("asr-bridge-setup-digital.py", "asr-bridge-setup-digital-render.py",
                "asr-bridge-setup-digital-install.py", "asr-bridge-runtime-sources.py"):
@@ -252,4 +366,5 @@ with tempfile.TemporaryDirectory() as directory:
     gateway.write_text("unmanaged\n")
     fail(lambda: module.plan(root, p25), "unmanaged")
 dstar_self_test()
+dstar_docker_self_test()
 print("digital provisioning plan self-test: PASS")

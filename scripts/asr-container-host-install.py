@@ -40,6 +40,7 @@ HOST_FILES = (
     "asr-bridge-setup-m17.py", "asr-bridge-setup-helper.py",
     "asr-bridge-runtime-sources.py", "asr-bridge-setup-digital.py",
     "asr-bridge-setup-digital-render.py", "asr-bridge-setup-digital-install.py",
+    "asr-ambe-usb-server.py",
     "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py",
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
@@ -166,6 +167,29 @@ def install_m17_runtime() -> None:
     )
     if result.returncode or not ctypes.util.find_library("codec2"):
         raise RuntimeError(f"M17 codec runtime installation failed: {result.stderr[-500:]}")
+
+
+def dstar_runtime_wanted(profile, stage_root: Path,
+                         serial_root: Path = Path("/dev/serial/by-id")) -> bool:
+    """Prepare D-Star only where a USB AMBE stick could be used.
+
+    Building DStarGateway is slow, so hosts without any USB serial device,
+    D-Star bridge or earlier D-Star runtime skip it.
+    """
+    if (stage_root / "dstar").is_dir():
+        return True
+    try:
+        if any(serial_root.iterdir()):
+            return True
+    except OSError:
+        pass
+    try:
+        config = json.loads((profile.asr_config / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    bridges = config.get("bridges") if isinstance(config, dict) else None
+    return isinstance(bridges, list) and any(
+        isinstance(item, dict) and str(item.get("mode", "")).lower() == "dstar" for item in bridges)
 
 
 def ensure_service_account() -> None:
@@ -543,7 +567,14 @@ def install(profile, *, preserve_bridge_runtime: bool = False,
     stage_root.mkdir(parents=True, exist_ok=True)
     if stage_root.is_symlink() or stage_root.stat().st_uid != 0:
         raise RuntimeError("digital runtime cache root is unsafe")
-    for mode in ("ysf", "p25", "nxdn"):
+    staged_modes = ["ysf", "p25", "nxdn"]
+    if dstar_runtime_wanted(profile, stage_root):
+        # D-Star needs a compiled DStarGateway. The browser setup runs in a
+        # sandbox that cannot install packages, so prepare it here, but only
+        # on hosts that have (or had) a USB serial device or a D-Star bridge.
+        source_module.install_packages(build=True, mode="dstar")
+        staged_modes.append("dstar")
+    for mode in staged_modes:
         stage = stage_root / mode
         try:
             source_module.verify(stage, mode)

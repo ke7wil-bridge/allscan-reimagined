@@ -191,11 +191,31 @@ def port_block(bridge_id: str) -> dict[str, int]:
                     range(base, base + 12)))
 
 
-def udp_ports_in_use(root: Path) -> set[int]:
+def udp_tables(root: Path) -> list[Path]:
+    """The /proc UDP tables of the network the D-Star services will join.
+
+    Native installs use the host's own tables. Docker installs run every
+    bridge service inside the Asterisk container's network namespace, so its
+    fixed D-Star ports must be free there, not on the host.
+    """
+    backend = load("asr_backend_dstar_udp", "asr-provisioning-backend.py")
+    profile = backend.load_profile() if root == Path("/") else None
+    if profile is None:
+        return [root / "proc/net/udp", root / "proc/net/udp6"]
+    try:
+        state = backend.docker_inspect(profile.asterisk_container)["State"]
+        pid = int(state["Pid"])
+    except (backend.BackendError, OSError, KeyError, TypeError, ValueError) as exc:
+        raise PlanError("the Asterisk container is not running; start it and try again") from exc
+    if state.get("Running") is not True or pid < 2:
+        raise PlanError("the Asterisk container is not running; start it and try again")
+    return [profile.host_proc / str(pid) / "net/udp", profile.host_proc / str(pid) / "net/udp6"]
+
+
+def udp_ports_in_use(root: Path, tables: list[Path] | None = None) -> set[int]:
     """Local UDP ports with a bound socket, from /proc (IPv4 and IPv6)."""
     used: set[int] = set()
-    for name in ("/proc/net/udp", "/proc/net/udp6"):
-        path = root / name.lstrip("/")
+    for path in (tables if tables is not None else udp_tables(root)):
         try:
             lines = path.read_text(encoding="ascii").splitlines()[1:]
         except OSError:
@@ -215,6 +235,8 @@ def check_dstar(root: Path, config: dict[str, Any], settings: DigitalSettings) -
     for item in others:
         if str(item.get("ambeDevice") or "") == settings.ambe_device:
             raise PlanError(f"this AMBE stick already serves bridge {item.get('id')}; one stick serves one bridge")
+    # Docker installs run this check on the host too (through the ASR host
+    # service), where the stick is plugged in and the D-Star services run.
     device = root / settings.ambe_device.lstrip("/")
     if root == Path("/") and not device.exists():
         raise PlanError("the USB AMBE stick is not plugged in; plug it in and try again")
@@ -246,8 +268,6 @@ def plan(root: Path, settings: DigitalSettings) -> dict[str, Any]:
         if not load("asr_backend_digital_module", "asr-provisioning-backend.py").asterisk_module_available():
             raise PlanError("Asterisk chan_usrp module is not installed")
     if settings.mode == "dstar":
-        if load("asr_backend_dstar_profile", "asr-provisioning-backend.py").load_profile() is not None:
-            raise PlanError("D-Star with a USB AMBE stick needs a standard (non-Docker) ASL3 install")
         check_dstar(root, config, settings)
     runtime = source.describe(settings.mode)
     try:
