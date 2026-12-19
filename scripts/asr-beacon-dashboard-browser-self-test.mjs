@@ -63,7 +63,7 @@ try {
         return route.continue()
       })
       await page.goto(url,{waitUntil:'domcontentloaded'})
-      const card=page.locator('.allscan-bridge-card').filter({has:page.locator('.allscan-bridge-head-title',{hasText:/^Beacon Bridge$/})})
+      const card=page.locator('.allscan-bridge-card').filter({has:page.locator('.allscan-bridge-head-title',{hasText:/^Beacon$/})})
       await card.waitFor({timeout:30000})
       const close=page.getByRole('button',{name:'Close Update ASR'})
       if(await close.count())await close.click()
