@@ -37,6 +37,9 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     # The node answers status requests no more often than this (a small board
     # such as a Raspberry Pi 3B can ask the master to poll it more gently).
     "statusMinIntervalSeconds": (int, 1, 60, 1),
+    # 1: this node accepts signed fleet updates from the master's Update
+    # Manager. Off unless the operator includes the node.
+    "fleetUpdates": (int, 0, 1, 0),
 }
 DEFAULTS = {name: spec[3] for name, spec in SETTINGS.items()}
 

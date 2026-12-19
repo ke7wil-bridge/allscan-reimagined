@@ -22,8 +22,23 @@ moved into ASR, one tested piece at a time.
   for installs set up before the pull model. Optional site extensions load
   only from a root-owned `/opt/asrplus-site/asrplus_site_hooks.py`.
 - `common/asrplus_update_status.py`, `common/asrplus_release_check_request.py`:
-  update projection helpers used by the endpoint (to be re-synced when the
-  Update Manager moves over).
+  update projection helpers used by the endpoint.
+- Rolling updates (`common/asrplus_update_manager.py`,
+  `controller/asrplus-update-manager`, the dashboard's Updates page and
+  `asrplus update ...`): off by default, master only. The operator picks which
+  nodes take part and their order (master last by default); each member's
+  signed `fleetUpdates` setting follows that list and the member enforces it.
+  A check is one signed release lookup for the whole network (no package
+  download). A rollout pins that release's version and checksum, sends each
+  node a signed `asr-update-start`, follows it with `asr-update-observe`, and
+  moves on only after the node reports the new ASR version in fresh status for
+  a settling period and its ASRPlus self-update did not fail; the master
+  updates itself the same way. Failures hold the rollout (retry, skip,
+  cancel); pause and an optional window stop new nodes starting. Traffic does
+  not hold an update. It refuses to turn on where another update system runs.
+  The member side is `common/asrplus_update_executor.py` (checks) and
+  `common/asrplus_update_broker_client.py` (hands the pinned release to ASR's
+  own updater, which verifies its signature again).
 - `common/asrplus_policy.py`, `common/asrplus_policy_store.py`: signed per-node
   settings. The master signs a numbered policy per member (HMAC under its own
   command key and a tag no command uses); the member checks identity, signature
