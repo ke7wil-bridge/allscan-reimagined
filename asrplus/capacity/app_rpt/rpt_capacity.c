@@ -5,18 +5,24 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "asterisk/logger.h"
 #include "asterisk/channel.h"
+#include "asterisk/file.h"
 #include "asterisk/pbx.h"
 #include "asterisk/utils.h"
 
 #include "rpt_capacity.h"
 
 #define CAPACITY_REPLY_MAX 4096
+/* The optional refusal recording (raw u-law, 8 kHz). ASRPlus writes it, root
+ * only, in a root-only folder; nothing here is configurable. */
+#define CAPACITY_RECORDING "/var/lib/asterisk/sounds/asrplus/capacity-recording"
+#define CAPACITY_RECORDING_FILE CAPACITY_RECORDING ".ulaw"
 
 static char capacity_socket[sizeof(((struct sockaddr_un *) 0)->sun_path)];
 static char capacity_generation[129];
@@ -374,4 +380,39 @@ void rpt_capacity_periodic_reconcile(void)
 	}
 	ast_free(ids);
 	ast_free(request);
+}
+
+/*
+ * A caller was refused because the node is full. When the network turned the
+ * recording on, play it once. Returns 1 when it was played (the caller must
+ * then hang up, never enter the conference), 0 for a silent refusal.
+ * Only a regular file owned by root that no one else can write is played.
+ */
+int rpt_capacity_refuse(struct ast_channel *chan)
+{
+	struct stat file, folder;
+	char path[] = CAPACITY_RECORDING_FILE;
+	char *slash;
+
+	if (lstat(CAPACITY_RECORDING_FILE, &file) || !S_ISREG(file.st_mode) || file.st_uid != 0
+		|| (file.st_mode & (S_IWGRP | S_IWOTH)) || file.st_size < 800 || file.st_size > 400000) {
+		return 0;
+	}
+	slash = strrchr(path, '/');
+	*slash = '\0';
+	if (lstat(path, &folder) || !S_ISDIR(folder.st_mode) || folder.st_uid != 0
+		|| (folder.st_mode & (S_IWGRP | S_IWOTH))) {
+		return 0;
+	}
+	if (ast_channel_state(chan) != AST_STATE_UP && ast_answer(chan)) {
+		return 0;
+	}
+	if (ast_streamfile(chan, CAPACITY_RECORDING, ast_channel_language(chan))) {
+		ast_log(LOG_WARNING, "Capacity refusal recording could not be started\n");
+		return 0;
+	}
+	ast_log(LOG_NOTICE, "Capacity refusal recording played to %s\n", ast_channel_name(chan));
+	ast_waitstream(chan, "");
+	ast_stopstream(chan);
+	return 1;
 }

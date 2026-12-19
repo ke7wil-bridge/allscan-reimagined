@@ -28,5 +28,6 @@ enum rpt_capacity_result rpt_capacity_reserve(struct rpt_capacity_reservation *r
 int rpt_capacity_establish(const struct rpt_capacity_reservation *reservation);
 int rpt_capacity_release(struct rpt_capacity_reservation *reservation);
 void rpt_capacity_periodic_reconcile(void);
+int rpt_capacity_refuse(struct ast_channel *chan);
 
 #endif

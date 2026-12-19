@@ -32,6 +32,7 @@ import asrplus_adopt  # noqa: E402
 import asrplus_capacity as capacity  # noqa: E402
 import asrplus_capacity_ledger as ledger_module  # noqa: E402
 import asrplus_capacity_network as capnet  # noqa: E402
+import asrplus_capacity_recording as recording  # noqa: E402
 import asrplus_policy  # noqa: E402
 import asrplus_policy_store as store  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
@@ -464,6 +465,141 @@ class MasterKeepsMemberCapacityFacts(unittest.TestCase):
 class AdoptLeavesCapacityAlone(unittest.TestCase):
     def test_capacity_is_not_a_feature_adopt_takes_over(self):
         self.assertNotIn("capacity", asrplus_adopt.PACKAGE_COVERS)
+
+AUDIO = bytes((i * 7) % 256 for i in range(16000))   # two seconds of "u-law"
+LOUD = bytes(range(256)) * 5
+
+
+class AudioNode(FakeNode):
+    """A master with sox and one voice; output is whatever the test says."""
+
+    def __init__(self, root: Path, output: bytes = AUDIO):
+        super().__init__(root)
+        self.output = output
+        for tool in ("sox", "piper", "espeak-ng"):
+            (root / "usr/bin").mkdir(parents=True, exist_ok=True)
+            (root / "usr/bin" / tool).write_text("")
+        (root / "usr/lib/piper-tts/voices").mkdir(parents=True, exist_ok=True)
+        (root / "usr/lib/piper-tts/voices/en_US-amy-low.onnx").write_text("")
+        self.spoken: list[str] = []
+
+    def __call__(self, command, **kwargs):
+        if command[0] == "piper":
+            Path(command[command.index("-f") + 1]).write_bytes(b"RIFF....")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        if command[0] == "sox":
+            Path(command[command.index("ul") + 1]).write_bytes(self.output)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return super().__call__(command, **kwargs)
+
+
+class RefusalRecording(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.node = AudioNode(self.root)
+        self.env = capacity.Env(self.root, runner=self.node)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_policy_carries_one_hashed_recording_and_refuses_anything_else(self):
+        blob = {"sha256": sha(AUDIO), "data": recording.base64.b64encode(AUDIO).decode()}
+        self.assertEqual(asrplus_policy.validate_settings({"capacityRecording": blob})["capacityRecording"], blob)
+        self.assertIsNone(asrplus_policy.effective(None)["capacityRecording"])
+        for bad in ({"sha256": "0" * 64, "data": blob["data"]}, {"sha256": blob["sha256"]}, "x",
+                    {"sha256": sha(b"a" * 140000), "data": recording.base64.b64encode(b"a" * 140000).decode()},
+                    {"sha256": blob["sha256"], "data": "not base64!"}):
+            with self.assertRaises(IntegrityError):
+                asrplus_policy.validate_settings({"capacityRecording": bad})
+
+    def test_typed_message_with_an_installed_voice(self):
+        self.assertEqual([item["id"] for item in recording.voices(self.env)],
+                         ["piper:en_US-amy-low", "espeak:en-us", "espeak:en-gb"])
+        state = recording.set_text(self.env, "The  network is full.\nPlease try later.", "piper:en_US-amy-low", "admin")
+        self.assertEqual((state["mode"], state["seconds"], state["text"]),
+                         ("text", 2.0, "The network is full. Please try later."))
+        self.assertEqual(recording.blob(self.env)["sha256"], sha(AUDIO))
+        self.assertEqual((self.root / recording.AUDIO).stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_text(self.env, "x" * 401, "piper:en_US-amy-low")
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_text(self.env, "hello", "piper:../../etc/passwd")
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_text(self.env, "hello", "flite:slt")   # not installed here
+
+    def test_too_long_or_unreadable_audio_is_refused_and_keeps_the_old_one(self):
+        recording.set_text(self.env, "hello", "piper:en_US-amy-low")
+        self.node.output = bytes(125000)         # over 15 seconds
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_text(self.env, "a much longer message", "piper:en_US-amy-low")
+        self.node.output = b""
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_text(self.env, "hello", "piper:en_US-amy-low")
+        self.assertEqual(recording.load(self.env)["sha256"], sha(AUDIO))
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_upload(self.env, "x.exe", recording.base64.b64encode(b"MZ" + bytes(500)).decode())
+        with self.assertRaises(capacity.CapacityError):
+            recording.set_upload(self.env, "x.wav", "A" * 4_100_000)
+
+    def test_upload_turn_off_and_on(self):
+        wav = b"RIFF" + bytes(300)
+        self.node.output = LOUD
+        state = recording.set_upload(self.env, "closed <b>.wav", recording.base64.b64encode(wav).decode(), "admin")
+        self.assertEqual((state["mode"], state["name"]), ("upload", "closed b.wav"))
+        self.assertIsNotNone(recording.blob(self.env))
+        self.assertEqual(recording.turn_off(self.env)["mode"], "off")
+        self.assertIsNone(recording.blob(self.env))
+        self.assertEqual(recording.turn_on(self.env)["mode"], "upload")
+        header = recording.preview_wav(self.env)[:12]
+        self.assertEqual((header[:4], header[8:]), (b"RIFF", b"WAVE"))
+
+    def test_tampered_audio_is_never_sent(self):
+        recording.set_text(self.env, "hello", "piper:en_US-amy-low")
+        (self.root / recording.AUDIO).write_bytes(AUDIO[:-1] + b"\x00")
+        self.assertIsNone(recording.blob(self.env))
+        self.assertEqual(recording.load(self.env)["mode"], "off")
+
+    def test_node_writes_only_a_verified_recording_and_only_while_installed(self):
+        blob = {"sha256": sha(AUDIO), "data": recording.base64.b64encode(AUDIO).decode()}
+        target = self.root / capacity.RECORDING_FILE
+        make_node(self.root)
+        node = FakeNode(self.root)
+        env = capacity.Env(self.root, runner=node)
+        capacity.apply(env, OFF | {"recording": blob})
+        self.assertFalse(target.exists())                       # limit not installed: nothing played
+        view = capacity.apply(env, ON | {"recording": blob})
+        self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (AUDIO, 0o640))
+        self.assertTrue(view["recording"])
+        self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in node.calls))
+        capacity.apply(env, ON | {"recording": None})           # master turned it off
+        self.assertFalse(target.exists())
+        capacity.apply(env, ON | {"recording": blob | {"sha256": "0" * 64}})
+        self.assertFalse(target.exists())
+        self.assertIn("hash", capacity.status(env)["recordingProblem"])
+        capacity.apply(env, ON | {"recording": blob})
+        capacity.apply(env, OFF)                                # limit removed: recording removed too
+        self.assertFalse(target.exists())
+
+    def test_master_sends_every_included_node_the_same_recording(self):
+        net = NetworkSettings("test_save_sends_each_node_its_share")
+        net.setUp()
+        try:
+            env = capnet.Env(net.root, runner=AudioNode(net.root))
+            capnet.save(env, enforce=True, limit=40, nodes=["1999", "hub-b"])
+            view = capnet.save_recording(env, "recording-text", text="We are full.", voice="piper:en_US-amy-low")
+            self.assertEqual(view["recording"]["mode"], "text")
+            sent = store.read("hub-b", env.policy)["settings"]["capacityRecording"]
+            self.assertEqual(sent["sha256"], sha(AUDIO))
+            self.assertEqual(store.read("hub-c", env.policy), {})   # not included: untouched
+            local = json.loads((net.root / capacity.LOCAL_SETTINGS).read_text())
+            self.assertEqual(local["capacityRecording"], sha(AUDIO))
+            self.assertEqual(capacity.desired(env)["recording"]["sha256"], sha(AUDIO))
+            capnet.save_recording(env, "recording-off")
+            self.assertIsNone(store.read("hub-b", env.policy)["settings"]["capacityRecording"])
+            self.assertIsNone(capacity.desired(env)["recording"])
+        finally:
+            net.tearDown()
 
 
 if __name__ == "__main__":
