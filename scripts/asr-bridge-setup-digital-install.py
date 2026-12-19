@@ -113,9 +113,13 @@ def file_spec(plan: dict, stage: Path, credentials: dict | None = None) -> dict[
         plan["resources"]["analog"]: renderer.analog_ini(plan),
         plan["resources"]["mmdvm"]: renderer.mmdvm_ini(plan, stage),
         f"{base['mmdvm']}/DVSwitch.ini": renderer.dvswitch_ini(plan, stage),
+        # D-Star must not map the callsign to the repeater ID: Analog_Bridge
+        # exits ("Repeater ID can not be the same as subscriber ID") on the
+        # first voice stream from a reflector (#638).
         f"{base['mmdvm']}/DMRIds.dat": (
             f"{plan['settings']['digital_id'] or 1} {plan['settings']['callsign']}\n"
-            f"{(plan['settings']['digital_id'] or 1) * 100 + 1} {plan['settings']['callsign']}\n"
+            + ("" if mode == "dstar" else
+               f"{(plan['settings']['digital_id'] or 1) * 100 + 1} {plan['settings']['callsign']}\n")
         ),
         **renderer.hosts_files(plan),
     }
