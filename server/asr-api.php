@@ -5095,8 +5095,9 @@ if ($action === 'beacon-control') {
     asr_require_same_origin();
     $verb = (string)($_POST['verb'] ?? '');
     if (in_array($verb, ['ban','unban'], true)) { asr_require_admin(); asr_error('Use Global Ban controls for all ASR bans and unbans.', 400); }
-    if (in_array($verb, ['kick','bans','gain'], true)) asr_require_admin();
-    else asr_require_modify();
+    // Every Beacon control changes the shared room link or its moderation:
+    // ASR administrators only (node-control accounts cannot, not just hidden).
+    asr_require_admin();
     if (($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'beacon-control'
         || !in_array($verb, ['connect','disconnect','kick','bans','gain'], true)
         || ($_POST['bridgeId'] ?? '') !== 'beacon') asr_error('Invalid Beacon control request.', 400);
