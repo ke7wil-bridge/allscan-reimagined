@@ -373,8 +373,8 @@ function writeDashboardModuleOrder(order: DashboardModuleKey[]) {
 }
 
 const DMR_SHORT_NAMES: Record<string, string> = {
-  tgif: 'DMR TGIF', freedmr: 'FreeDMR', dmrplus: 'DMR+', systemx: 'DMR SystemX',
-  amcomm: 'DMR AmComm', vkdmr: 'VKDMR', custom: 'DMR Custom',
+  tgif: 'DMR TGIF', freedmr: 'Free DMR', dmrplus: 'DMR+', systemx: 'DMR SysX',
+  amcomm: 'DMR AmCm', vkdmr: 'VK DMR', custom: 'DMR Cust',
 }
 
 // First word of a network name, ignoring any "(note)" part.
@@ -382,8 +382,8 @@ function firstDmrWord(text: string) {
   return text.split('(')[0].trim().split(' ')[0] || ''
 }
 
-// One-line DMR card titles that always say DMR and never grow the card (11 characters
-// at most, like "NXDN Bridge"). The full text stays on hover.
+// Short DMR card titles that always say DMR. Every word is at most 5 characters so the
+// title fits the two-line card header even on the narrowest card. Full text on hover.
 function dmrCardTitle(title: string, network?: string, label?: string) {
   const key = (network || '').trim().toLowerCase()
   if (!key) return { text: title, full: undefined }
