@@ -477,7 +477,7 @@ def apply(host: Host, profile: dict, node: str, name: str,
             shipped = host.path(f"{LIB}/systemd/{unit}")
             host.path(f"/etc/systemd/system/{unit}").unlink(missing_ok=True)  # never write through a link
             shutil.copyfile(shipped, host.path(f"/etc/systemd/system/{unit}"))
-            os.chmod(host.path(f"/etc/systemd/system/{unit}"), 0o644)
+            os.chmod(host.path(f"/etc/systemd/system/{unit}"), 0o600)  # root reads units; no one else needs to
         elif piece["kind"] == "tool":
             backup.keep(piece["name"])
             target = host.path(piece["name"])
