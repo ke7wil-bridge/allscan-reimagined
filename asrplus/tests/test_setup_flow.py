@@ -54,102 +54,146 @@ class SetupFlowTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         base = Path(self.temp.name)
-        self.controller, self.member = base / "controller", base / "member"
-        key = self.controller / "etc/ssh/ssh_host_ed25519_key.pub"
+        self.master, self.member = base / "master", base / "member"
+        key = self.member / "etc/ssh/ssh_host_ed25519_key.pub"
         key.parent.mkdir(parents=True)
-        key.write_text(HOST_KEY + " root@hub\n")
+        key.write_text(HOST_KEY + " root@member\n")
 
     def tearDown(self):
         self.temp.cleanup()
 
     def network(self) -> dict:
-        return json.loads((self.controller / "etc/allscan-reimagined/asrplus-network.json").read_text())
+        return json.loads((self.master / "etc/allscan-reimagined/asrplus-network.json").read_text())
 
-    def enroll_reply(self, hub: str) -> dict:
-        integrity = json.loads((self.controller / "etc/asrplus/command-integrity.json").read_text())[
-            "hubs"][hub]
-        key = (self.controller / integrity["keyFile"].lstrip("/")).read_text().strip()
-        return {"ok": True, "keyId": integrity["keyId"], "key": key}
-
-    def join_member(self, node: str = "2001") -> str:
-        joined = run(self.member, "join", "--node", node, "--controller", "192.0.2.10", "--label", "Shack")
+    def join_member(self, node: str = "2001", address: str = "192.0.2.11") -> str:
+        joined = run(self.member, "join", "--node", node, "--address", address, "--label", "Shack")
         self.assertEqual(joined.returncode, 0, joined.stderr)
-        approved = run(self.controller, "approve", code_from(joined.stdout, "approve"))
+        approved = run(self.master, "approve", code_from(joined.stdout, "approve"))
         self.assertEqual(approved.returncode, 0, approved.stderr)
         return code_from(approved.stdout, "finish")
 
-    def test_full_flow_builds_a_valid_network_with_scoped_keys(self):
-        created = run(self.controller, "create", "--node", "2000", "--name", "Test Net")
+    def test_full_flow_master_reaches_member_with_a_locked_down_key(self):
+        created = run(self.master, "create", "--node", "2000", "--name", "Test Net")
         self.assertEqual(created.returncode, 0, created.stderr)
         finish = self.join_member()
-        finished = run(self.member, "finish", finish, enroll=self.enroll_reply("n2001"))
+        finished = run(self.member, "finish", finish, "--allow-from", "192.0.2.10")
         self.assertEqual(finished.returncode, 0, finished.stderr)
 
         network = asrplus_network.parse(self.network())
         self.assertEqual(network.controller.node, "2000")
         member = network.resolve("n2001")
-        self.assertEqual((member.node, member.label, member.restricted), ("2001", "Shack", True))
+        self.assertEqual((member.node, member.label, member.address, member.restricted),
+                         ("2001", "Shack", "192.0.2.11", True))
         self.assertEqual(member.actions, frozenset({"connect", "disconnect"}))
 
-        line = (self.controller / "root/.ssh/authorized_keys").read_text().strip()
-        self.assertTrue(line.startswith('restrict,command="/usr/local/sbin/asrplus-remote-endpoint n2001" ssh-ed25519 '))
-        self.assertEqual(oct((self.controller / "root/.ssh/authorized_keys").stat().st_mode & 0o777), "0o600")
-        self.assertTrue((self.controller / "var/lib/asrplus/enroll/n2001").is_file())
+        # The master pins the member's host key and opens the enrollment window.
+        self.assertEqual((self.master / "etc/asrplus/known_hosts").read_text(), f"192.0.2.11 {HOST_KEY}\n")
+        self.assertTrue((self.master / "var/lib/asrplus/enroll/n2001").is_file())
+        self.assertEqual((self.master / "etc/asrplus/master-ssh-key").stat().st_mode & 0o077, 0)
+        # Nothing on the master is reachable by a member: no authorized_keys at all.
+        self.assertFalse((self.master / "root/.ssh/authorized_keys").exists())
 
+        # The member trusts only the master's key, for one fixed command.
+        line = (self.member / "var/lib/asrplus-ssh/.ssh/authorized_keys").read_text().strip()
+        self.assertTrue(line.startswith(
+            'from="192.0.2.10",restrict,command="sudo -n /usr/local/sbin/asrplus-agent '
+            '--config /etc/asrplus-agent.json --endpoint" ssh-ed25519 '), line)
+        sudoers = (self.member / "etc/sudoers.d/asrplus-member").read_text()
+        self.assertEqual(sudoers, "asrplus ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-agent "
+                                  "--config /etc/asrplus-agent.json --endpoint\n")
         agent = json.loads((self.member / "etc/asrplus-agent.json").read_text())
-        self.assertEqual((agent["hub"], agent["node"], agent["server"]), ("n2001", "2001", "root@192.0.2.10"))
+        self.assertEqual((agent["hub"], agent["node"], agent["eventPublishMode"]),
+                         ("n2001", "2001", "masterhub-pull"))
+        self.assertNotIn("server", agent)
         self.assertEqual(agent["commandIntegrity"]["mode"], "required")
-        self.assertEqual((self.member / "etc/asrplus/known_hosts").read_text(), f"192.0.2.10 {HOST_KEY}\n")
-        self.assertEqual((self.member / "etc/asrplus/command.key").read_text().strip(),
-                         self.enroll_reply("n2001")["key"])
-        for secret in ("etc/asrplus/command.key", "etc/asrplus-agent.json"):
-            self.assertEqual((self.member / secret).stat().st_mode & 0o077, 0)
-        status = run(self.controller, "status")
+        self.assertTrue((self.member / "etc/asrplus/enroll-open").is_file())
+        self.assertFalse((self.member / "etc/asrplus/command.key").exists())  # delivered later, over SSH
+        self.assertEqual((self.member / "etc/asrplus-agent.json").stat().st_mode & 0o077, 0)
+        status = run(self.master, "status")
         self.assertIn("Shack (node 2001): approved, not heard from yet", status.stdout)
 
     def test_each_member_gets_its_own_key_and_reapproval_rotates_it(self):
-        run(self.controller, "create", "--node", "2000", "--name", "Test Net")
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
+
+        def key(hub):
+            integrity = json.loads((self.master / "etc/asrplus/command-integrity.json").read_text())["hubs"][hub]
+            return (self.master / integrity["keyFile"].lstrip("/")).read_text().strip()
+
         self.join_member("2001")
-        first = self.enroll_reply("n2001")["key"]
+        first = key("n2001")
         second_member = Path(self.temp.name) / "member2"
+        (second_member / "etc/ssh").mkdir(parents=True)
+        (second_member / "etc/ssh/ssh_host_ed25519_key.pub").write_text(HOST_KEY + " r\n")
         self.member, original = second_member, self.member
-        self.join_member("2002")
-        self.assertNotEqual(first, self.enroll_reply("n2002")["key"])
+        self.join_member("2002", "192.0.2.12")
+        self.assertNotEqual(first, key("n2002"))
         self.member = original
         (self.member / "etc/asrplus/join.json").unlink()
         self.join_member("2001")
-        self.assertNotEqual(first, self.enroll_reply("n2001")["key"])
-        lines = (self.controller / "root/.ssh/authorized_keys").read_text().splitlines()
-        self.assertEqual(sum("n2001" in line for line in lines), 1)
+        self.assertNotEqual(first, key("n2001"))
+        known = (self.master / "etc/asrplus/known_hosts").read_text().splitlines()
+        self.assertEqual(sum(line.startswith("192.0.2.11 ") for line in known), 1)
 
     def test_bad_codes_and_wrong_roles_are_refused(self):
-        run(self.controller, "create", "--node", "2000", "--name", "Test Net")
-        self.assertNotEqual(run(self.controller, "approve", "ASRPLUS-JOIN-1:notbase64!").returncode, 0)
-        self.assertNotEqual(run(self.controller, "approve", "ASRPLUS-OK-1:e30").returncode, 0)
-        self.assertNotEqual(run(self.controller, "create", "--node", "2000", "--name", "Again").returncode, 0)
-        self.assertNotEqual(run(self.controller, "join", "--node", "2003", "--controller", "x").returncode, 0)
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
+        self.assertNotEqual(run(self.master, "approve", "ASRPLUS-JOIN-1:notbase64!").returncode, 0)
+        self.assertNotEqual(run(self.master, "approve", "ASRPLUS-OK-1:e30").returncode, 0)
+        self.assertNotEqual(run(self.master, "create", "--node", "2000", "--name", "Again").returncode, 0)
+        self.assertNotEqual(run(self.master, "join", "--node", "2003", "--address", "x").returncode, 0)
         finish = self.join_member()
         other = Path(self.temp.name) / "other"
-        run(other, "join", "--node", "2009", "--controller", "192.0.2.10")
-        refused = run(other, "finish", finish, enroll=self.enroll_reply("n2001"))
+        run(other, "join", "--node", "2009", "--address", "192.0.2.19")
+        refused = run(other, "finish", finish)
         self.assertIn("not 2009", refused.stderr)
-        injected = run(self.member, "join", "--node", "2001; rm", "--controller", "192.0.2.10")
+        injected = run(self.member, "join", "--node", "2001; rm", "--address", "192.0.2.11")
         self.assertNotEqual(injected.returncode, 0)
+        badaddress = run(self.member, "join", "--node", "2001", "--address", "x y;z")
+        self.assertNotEqual(badaddress.returncode, 0)
+        badfrom = run(self.member, "finish", finish, "--allow-from", 'x",command="sh')
+        self.assertNotEqual(badfrom.returncode, 0)
+
+    def test_policy_commands_write_signed_revisions_and_refuse_bad_input(self):
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
+        self.join_member()
+        self.assertEqual(run(self.master, "policy", "set", "2001", "talkerHistoryRows=5").returncode, 0)
+        self.assertEqual(run(self.master, "policy", "set", "all", "statusMinIntervalSeconds=7").returncode, 0)
+        record = json.loads((self.master / "var/lib/asrplus/policy/n2001.json").read_text())
+        self.assertEqual(record["revision"], 2)
+        self.assertEqual(record["settings"], {"talkerHistoryRows": 5, "statusMinIntervalSeconds": 7})
+        self.assertEqual(run(self.master, "policy", "rollback", "2001").returncode, 0)
+        record = json.loads((self.master / "var/lib/asrplus/policy/n2001.json").read_text())
+        self.assertEqual((record["revision"], record["settings"]), (3, {"talkerHistoryRows": 5}))
+        shown = run(self.master, "policy", "show")
+        self.assertIn("Shack (node 2001): pending (wanted revision 3, node has 0)", shown.stdout)
+        for bad in (["set", "2001", "bogus=1"], ["set", "2001", "talkerHistoryRows=99"],
+                    ["set", "2001", "talkerHistoryRows"], ["set", "2001"], ["set", "9999", "talkerHistoryRows=2"]):
+            self.assertEqual(run(self.master, "policy", *bad).returncode, 2, bad)
+        self.assertEqual(json.loads((self.master / "var/lib/asrplus/policy/n2001.json").read_text())["revision"], 3)
 
     def test_remove_and_off_clean_up(self):
-        run(self.controller, "create", "--node", "2000", "--name", "Test Net")
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
         self.join_member()
-        removed = run(self.controller, "remove", "2001")
+        run(self.master, "policy", "set", "2001", "talkerHistoryRows=5")
+        removed = run(self.master, "remove", "2001")
         self.assertEqual(removed.returncode, 0, removed.stderr)
         self.assertEqual(len(self.network()["hubs"]), 1)
-        self.assertEqual((self.controller / "root/.ssh/authorized_keys").read_text().strip(), "")
-        (self.controller / "root/.ssh/authorized_keys").write_text("ssh-ed25519 KEEP me@laptop\n")
+        self.assertEqual((self.master / "etc/asrplus/known_hosts").read_text(), "")
+        self.assertFalse((self.master / "var/lib/asrplus/policy/n2001.json").exists())
         self.join_member()
-        self.assertEqual(run(self.controller, "off").returncode, 2)  # needs --yes
-        self.assertEqual(run(self.controller, "off", "--yes").returncode, 0)
-        self.assertEqual((self.controller / "root/.ssh/authorized_keys").read_text(), "ssh-ed25519 KEEP me@laptop\n")
-        self.assertFalse((self.controller / "etc/allscan-reimagined/asrplus-network.json").exists())
-        self.assertIn("off", run(self.controller, "status").stdout)
+        self.assertEqual(run(self.master, "off").returncode, 2)  # needs --yes
+        self.assertEqual(run(self.master, "off", "--yes").returncode, 0)
+        self.assertFalse((self.master / "etc/allscan-reimagined/asrplus-network.json").exists())
+        self.assertFalse((self.master / "etc/asrplus/master-ssh-key").exists())
+        self.assertIn("off", run(self.master, "status").stdout)
+        run(self.member, "finish", self.join_member_code_for_off())
+        self.assertEqual(run(self.member, "off", "--yes").returncode, 0)
+        self.assertFalse((self.member / "etc/sudoers.d/asrplus-member").exists())
+        self.assertFalse((self.member / "var/lib/asrplus-ssh/.ssh/authorized_keys").exists())
+
+    def join_member_code_for_off(self) -> str:
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
+        (self.member / "etc/asrplus/join.json").unlink(missing_ok=True)
+        return self.join_member()
 
 
 class EnrollTests(unittest.TestCase):

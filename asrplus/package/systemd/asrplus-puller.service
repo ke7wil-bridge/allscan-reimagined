@@ -1,0 +1,30 @@
+[Unit]
+Description=ASRPlus master: reach each member over its pinned SSH key (status, commands, settings)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/allscan-reimagined/asrplus-network.json
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/asrplus-remote-endpoint --pull-loop
+Restart=always
+RestartSec=3
+User=root
+Group=root
+RuntimeDirectory=asrplus
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+ProtectHome=read-only
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

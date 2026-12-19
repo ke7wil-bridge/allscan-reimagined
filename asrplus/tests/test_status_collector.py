@@ -186,6 +186,19 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.collector.configure(self.network, {})
 
+    def test_dashboard_shows_each_nodes_settings_state(self):
+        import asrplus_policy_store as store
+        store.STORE = self.base / "policy"
+        self.collector.configure(self.network, {})
+        key = bytes.fromhex("ab" * 32)
+        member = {"id": "hub-b", "node": "1998", "local": False, "statusFile": str(self.base / "b.json")}
+        built = lambda hub: self.collector.build_hub(hub, {}, {}, {}, int(time.time()), persist_echo=False)
+        self.assertEqual(built(member)["settingsState"], "default")
+        store.change("hub-b", "1998", key, "hub-b-k1", {"talkerHistoryRows": 5})
+        self.assertEqual(built(member)["settingsState"], "pending")
+        self.assertEqual(built({"id": "hub-a", "node": "1999", "local": True,
+                                "statusFile": str(self.base / "x.json")})["settingsState"], "")
+
     def test_missing_network_fails_closed(self):
         with self.assertRaises(asrplus_network.NetworkError):
             self.collector.load_config(self.base / "dashboard.json", self.base / "absent.json")
