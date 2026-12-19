@@ -183,6 +183,8 @@
     timer = setTimeout(refresh, active ? 3000 : 15000);
   }
 
+  const ignore = () => {}; // act() and refresh() already show their own errors on the page
+
   async function refresh() {
     if (document.hidden) { schedule(); return; }
     try {
@@ -193,26 +195,27 @@
     }
   }
 
-  $('switch').addEventListener('click', () => act({ action: view.enabled ? 'disable' : 'enable' }));
-  $('check').addEventListener('click', () => act({ action: 'check' }, 'Release checked.'));
+  $('switch').addEventListener('click', () => act({ action: view.enabled ? 'disable' : 'enable' }).catch(ignore));
+  $('check').addEventListener('click', () => act({ action: 'check' }, 'Release checked.').catch(ignore));
   $('save-order').addEventListener('click', () => {
     const chosen = order.filter((item) => item.included).map((item) => item.id);
     act({ action: 'order', order: chosen }, 'Order saved. Members get their new settings within seconds.')
-      .then((saved) => { if (saved) { edited = false; render(view); } });
+      .then((saved) => { if (saved) { edited = false; render(view); } })
+      .catch(ignore);
   });
   $('save-window').addEventListener('click', () => {
     const range = $('anytime').checked ? null
       : { start: $('window-start').value, end: $('window-end').value, timezone: $('window-zone').value.trim() };
-    act({ action: 'window', window: range, graceSeconds: Number($('grace').value) }, 'Saved.');
+    act({ action: 'window', window: range, graceSeconds: Number($('grace').value) }, 'Saved.').catch(ignore);
   });
   $('anytime').addEventListener('change', windowInputs);
   $('start').addEventListener('click', () => {
-    if (confirm('Start updating the ticked nodes, one at a time, in this order?')) act({ action: 'start' }, 'Rollout started.');
+    if (confirm('Start updating the ticked nodes, one at a time, in this order?')) act({ action: 'start' }, 'Rollout started.').catch(ignore);
   });
-  ['pause', 'resume', 'skip'].forEach((name) => $(name).addEventListener('click', () => act({ action: name })));
+  ['pause', 'resume', 'skip'].forEach((name) => $(name).addEventListener('click', () => act({ action: name }).catch(ignore)));
   $('cancel').addEventListener('click', () => {
-    if (confirm('Cancel this rollout? Nodes already updated stay updated.')) act({ action: 'cancel' }, 'Rollout cancelled.');
+    if (confirm('Cancel this rollout? Nodes already updated stay updated.')) act({ action: 'cancel' }, 'Rollout cancelled.').catch(ignore);
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  refresh();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh().catch(ignore); });
+  refresh().catch(ignore);
 })();

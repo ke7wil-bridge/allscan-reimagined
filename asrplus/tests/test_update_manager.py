@@ -92,7 +92,7 @@ class ManagerTests(unittest.TestCase):
     def set_master_version(self, version):
         api = self.base / "opt/allscan-reimagined/current/server/asr-api.php"
         api.write_text(f"<?php\nconst ASR_VERSION = '{version}';\n")
-        os.chmod(api, 0o644)
+        os.chmod(api, 0o600)
 
     def report(self, hub, version, **extra):
         path = self.base / "var/lib/asrplus/remote-status" / f"{hub}.json"
@@ -408,7 +408,7 @@ class MemberTests(unittest.TestCase):
             reply["stdin"] = data
             print(json.dumps(reply))
             """))
-        os.chmod(script, 0o755)
+        os.chmod(script, 0o700)
         return script
 
     def test_broker_passes_exact_offer_and_maps_answers(self):
