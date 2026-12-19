@@ -36,7 +36,8 @@ SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint",
          "asrplus-status", "asrplus-report-recorder"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
-         "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service"]
+         "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
+         "asrplus-puller.service"]
 # Long-running units are checked after the restart; the agent service is a
 # oneshot its timer starts, so it is never restarted directly.
 CHECKED = [unit for unit in UNITS if unit != "asrplus-agent.service"]

@@ -743,7 +743,7 @@
     const nodes = hubs.map(hub => {
       const pending = hub.txState === 'pending' && Date.now() < Number(hub.identityPendingUntilEpochMs || 0)
       const key = JSON.stringify([hub.name, hub.node, hub.available, hub.stale, hub.controlsAvailable, hub.controls, canModify,
-        hub.txState, hub.txLabel, pending, hub.asrplusVersion, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
+        hub.txState, hub.txLabel, pending, hub.asrplusVersion, hub.settingsState, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
         hub.connections, hub.pendingConnections, (hub.bridges || []).map(b => b.node),
         hub.connections.map(c => digitalRowTransmitting(hub, c)), hub.connections.map(c => linkRowTransmitting(hub, c))])
       const previous = hubRenderCache.get(hub.id)
@@ -798,6 +798,20 @@
     return label
   }
 
+  // Per-node settings from the master: nothing shown while a node just runs its defaults.
+  const SETTINGS_TEXT = {
+    pending: ['Settings pending', 'The master has new settings for this node; it applies them the next time it is reached.'],
+    failed: ['Settings failed', 'This node refused the latest settings and keeps the previous ones. See: asrplus policy show'],
+    drift: ['Settings differ', 'This node is not running the settings the master issued. See: asrplus policy show'],
+  }
+  function settingsLabel(hub) {
+    const entry = SETTINGS_TEXT[hub.settingsState]
+    if (!entry || !hub.available || hub.stale) return null
+    const label = element('small', `asrplus-version is-behind settings-${hub.settingsState}`, entry[0])
+    label.title = entry[1]
+    return label
+  }
+
   function renderHub(hub, hubs) {
     const section = element('section', 'node-section')
     const heading = element('header', 'node-heading')
@@ -810,6 +824,8 @@
     const title = element('h2', '', `${displayName} · Node ${hub.node}`)
     const version = versionLabel(hub)
     if (version) title.append(' ', version)
+    const settings = settingsLabel(hub)
+    if (settings) title.append(' ', settings)
     heading.append(title, status,
       element('span', 'connection-count', `${count} ${count === 1 ? 'connection' : 'connections'}`))
     section.append(heading)

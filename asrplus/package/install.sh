@@ -9,7 +9,7 @@ lib=/usr/local/lib/asrplus
 # ASR's own updater keeps this link; asrplus-status.service restores it too.
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service"
 tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
@@ -40,7 +40,7 @@ if [ "${1:-}" = "--remove" ]; then
   systemctl daemon-reload
   for tool in $tools; do rm -f "/usr/local/sbin/$tool"; done
   [ -L "$link" ] && rm -f "$link"
-  rm -rf "$lib" "$web" /etc/sudoers.d/asrplus-web
+  rm -rf "$lib" "$web" /etc/sudoers.d/asrplus-web /etc/sudoers.d/asrplus-member
   echo "ASRPlus is removed from this node."
   exit 0
 fi
@@ -78,4 +78,4 @@ rm -f "$sudoers"
 
 echo "ASRPlus $(cat "$here/VERSION") is installed and off."
 echo "Controller node: sudo asrplus create --node <number> --name \"<network name>\""
-echo "Member node:     sudo asrplus join --node <number> --controller <controller address>"
+echo "Member node:     sudo asrplus join --node <number> --address <this node's address>"
