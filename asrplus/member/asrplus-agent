@@ -321,6 +321,35 @@ def asrplus_version() -> str:
     return ""
 
 
+ASR_API = Path("/opt/allscan-reimagined/current/server/asr-api.php")
+SELF_UPDATE = Path("/var/lib/asrplus/self-update.json")
+PACKAGE_AGENT = Path("/usr/local/lib/asrplus/asrplus-agent")
+
+
+def update_facts() -> dict:
+    """ASR version and the last ASRPlus self-update, for the master's Update Manager."""
+    facts = {"asr_version": "", "asrplus_managed": "unknown"}
+    try:
+        with ASR_API.open("r", encoding="utf-8") as handle:
+            match = re.search(r"^const ASR_VERSION = '([^']{1,80})';", handle.read(4096), re.M)
+        facts["asr_version"] = match[1] if match else ""
+    except (OSError, UnicodeError):
+        pass
+    try:
+        record = json.loads(SELF_UPDATE.read_text(encoding="utf-8"))
+        if isinstance(record, dict):
+            facts["asrplus_self_update"] = {key: str(record[key])[:40] for key in ("result", "from", "to", "at")
+                                            if key in record}
+    except (OSError, ValueError):
+        pass
+    here = Path(__file__).resolve()
+    if Path("/etc/asrplus/adopted.json").exists():
+        facts["asrplus_managed"] = "adopted"
+    elif here == PACKAGE_AGENT:
+        facts["asrplus_managed"] = "package"
+    return facts
+
+
 def policy_paths(config: dict) -> dict:
     return {"policy_path": Path(config.get("policyFile", asrplus_policy.POLICY_FILE)),
             "last_good_path": Path(config.get("policyLastGoodFile", asrplus_policy.LAST_GOOD_FILE))}
@@ -349,6 +378,7 @@ def stamped_status(config: dict) -> dict:
     return snapshot | {
         "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
         "asrplus_version": asrplus_version(),
+        **update_facts(),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 

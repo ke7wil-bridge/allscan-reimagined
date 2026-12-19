@@ -34,13 +34,14 @@ import time
 ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint",
-         "asrplus-status", "asrplus-report-recorder"]
+         "asrplus-status", "asrplus-report-recorder", "asrplus-update-manager"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
          "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
-         "asrplus-puller.service"]
-# Long-running units are checked after the restart; the agent service is a
-# oneshot its timer starts, so it is never restarted directly.
-CHECKED = [unit for unit in UNITS if unit != "asrplus-agent.service"]
+         "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer"]
+# Long-running units are checked after the restart; the agent and Update
+# Manager services are oneshots their timers start, so never restarted directly.
+ONESHOTS = {"asrplus-agent.service", "asrplus-update-manager.service"}
+CHECKED = [unit for unit in UNITS if unit not in ONESHOTS]
 KEEP_BACKUPS = 3
 SETTLE_SECONDS = 8
 VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")

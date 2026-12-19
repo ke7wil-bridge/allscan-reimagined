@@ -13,8 +13,8 @@ lib=/usr/local/lib/asrplus
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
 side=/var/www/html/asr/asrplus-next
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service"
-tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer"
+tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing." >&2; exit 1; }

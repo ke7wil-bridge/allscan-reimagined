@@ -235,7 +235,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         "agent_transmit_epoch_ms": max(0, int(payload.get("agent_transmit_epoch_ms") or 0)),
         "kentucky_received_epoch_ms": time.time_ns() // 1_000_000,
         "asrplus_version": asrplus_network.clean_version(payload.get("asrplus_version")),
-    }
+    } | update_facts(payload)
     status_extra = site("status_extra")
     extra = status_extra(hub, HUB_NODES[hub], payload) if status_extra else {}
     return {
@@ -248,6 +248,23 @@ def sanitize_status(hub: str, payload: dict) -> dict:
             "pending_nodes": pending_rows if isinstance(pending_input, list) else None},
         "bridges": dict(list(bridges.items())[:32]),
     } | (extra if isinstance(extra, dict) else {}) | telemetry
+
+
+def update_facts(payload: dict) -> dict:
+    """The bounded update facts a member reports (ASR version, ASRPlus self-update)."""
+    version = payload.get("asr_version")
+    facts = {"asr_version": version if isinstance(version, str)
+             and asrplus_update_status.VERSION.fullmatch(version) else "",
+             "asrplus_managed": payload.get("asrplus_managed")
+             if payload.get("asrplus_managed") in {"package", "adopted"} else "unknown"}
+    record = payload.get("asrplus_self_update")
+    if isinstance(record, dict) and record.get("result") in {"updated", "restored", "failed"}:
+        facts["asrplus_self_update"] = {"result": record["result"]} | {
+            key: record[key] for key in ("from", "to")
+            if asrplus_network.clean_version(record.get(key))} | (
+            {"at": record["at"]} if isinstance(record.get("at"), str)
+            and re.fullmatch(r"[0-9T:+.Z-]{10,32}", record["at"]) else {})
+    return facts
 
 
 def lifecycle_token(status: dict) -> tuple:
@@ -500,7 +517,7 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
             }
             optional = {
                 "installedVersion", "restoration", "manualInterventionRequired",
-                "message",
+                "message", "ok",
             }
             if (not isinstance(result, dict) or not required <= set(result)
                     or not set(result) <= required | optional):
