@@ -29,6 +29,7 @@ import signal
 import stat
 import subprocess
 from asrplus_native_link_result import execute_native_link
+from asrplus_bridge_hold import link_or_hold
 from asrplus_drop_client import drop_client, normalize_callsign
 import sys
 import tempfile
@@ -629,7 +630,8 @@ def execute_action(config: dict, command: dict) -> dict:
                      if helper else
                      ["/usr/sbin/asterisk", "-rx",
                       f"rpt cmd {config['node']} ilink {ilink} {remote}"])
-        return execute_native_link(arguments)
+        # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
+        return link_or_hold(action, str(config["node"]), remote, lambda: execute_native_link(arguments))
     if action == "drop-client":
         # Drop one callsign-only web/IaxRpt client on this node.
         if not normalize_callsign(remote):
