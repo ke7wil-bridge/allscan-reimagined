@@ -314,7 +314,8 @@ def problems(env: Env) -> list[str]:
 # ------------------------------------------------------------------ settings
 
 
-def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any, recording: Any = None) -> dict:
+def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any, recording: Any = None,
+                   idle: Any = None) -> dict:
     spec = asrplus_policy.SETTINGS
     values = {"capacity": capacity, "capacityEnforce": enforce, "capacityLimit": limit}
     for name, value in values.items():
@@ -325,7 +326,12 @@ def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any, recordi
         if isinstance(exempt, list) else []
     return {"capacity": values["capacity"], "enforce": values["capacityEnforce"],
             "limit": values["capacityLimit"], "exempt": exempt[:500],
-            "recording": _clean_recording(recording)}
+            "recording": _clean_recording(recording), "idle": _clean_idle(idle)}
+
+
+def _clean_idle(settings: Any) -> dict:
+    import asrplus_idle
+    return asrplus_idle.clean(settings)
 
 
 def _clean_recording(value: Any) -> dict | None:
@@ -371,7 +377,8 @@ def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> di
         local = _read_json(env.path(LOCAL_SETTINGS))
         local = local if isinstance(local, dict) else {}
         return _clean_desired(local.get("capacity", 0), local.get("capacityEnforce", 0),
-                              local.get("capacityLimit", 60), network_nodes(env), _local_recording(env, local))
+                              local.get("capacityLimit", 60), network_nodes(env), _local_recording(env, local),
+                              local)
     config = _read_json(env.path(AGENT_CONFIG))
     if not isinstance(config, dict) or active_policy is None:
         return _clean_desired(0, 0, 60, [])
@@ -384,7 +391,7 @@ def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> di
         pass
     return _clean_desired(settings.get("capacity"), settings.get("capacityEnforce"),
                           settings.get("capacityLimit"), settings.get("capacityExempt"),
-                          settings.get("capacityRecording"))
+                          settings.get("capacityRecording"), settings)
 
 
 def service_config(want: dict, uids: list[int]) -> dict:
@@ -522,6 +529,20 @@ def _apply_recording(env: Env, state: dict, want: dict) -> None:
     state["recordingProblem"] = "The refusal recording did not match its hash and was not used." if result == "bad" else ""
 
 
+def _apply_idle(env: Env, state: dict, want: dict) -> None:
+    """The optional idle disconnect rides on the capacity limit (see asrplus_idle)."""
+    import asrplus_idle
+    try:
+        asrplus_idle.apply(env, state, want)
+    except (CapacityError, OSError) as error:
+        state["idle"] = {"mode": 0, "problem": f"Idle disconnect could not be set up: {str(error)[:160]}",
+                         "archive": ""}
+        try:
+            asrplus_idle._turn_off(env)
+        except OSError:
+            pass
+
+
 def apply(env: Env, want: dict) -> dict:
     """Bring this node to what it should run. Never restarts Asterisk."""
     state = load_state(env)
@@ -558,6 +579,7 @@ def apply(env: Env, want: dict) -> dict:
     if want["capacity"] == 0:
         _clear_unfinished(env, state)
     _apply_recording(env, state, want)
+    _apply_idle(env, state, want)
     state["restartNeeded"] = restart_needed(env, state)
     state["want"] = {"capacity": want["capacity"], "enforce": want["enforce"], "limit": want["limit"]}
     save_state(env, state)
@@ -596,6 +618,10 @@ def status(env: Env) -> dict:
         "recordingProblem": str(state.get("recordingProblem") or "")[:200],
         "live": None,
     }
+    import asrplus_idle
+    idle = asrplus_idle.status(env, state)
+    if idle is not None:
+        view["idle"] = idle
     if fresh:
         view["live"] = {key: live.get(key) for key in (
             "connected", "exempt", "limit", "enforce", "refused24h", "overLimit24h",

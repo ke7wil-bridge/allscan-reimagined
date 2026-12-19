@@ -112,6 +112,23 @@ moved into ASR, one tested piece at a time.
   limit over. If the service is down, new stations are refused and connected
   ones stay. A station is refused with a hang-up (a recording comes later).
   `asrplus-capacity off` turns it off on a node whose master is gone.
+- Idle disconnect (optional, off by default; `common/asrplus_idle.py`,
+  `asrplus-idle.timer`, the Capacity limit page or `asrplus-capacity idle ...`):
+  only on nodes with the capacity limit. Two tiers, each with its own switch
+  and thresholds: at or above a percent of the limit (defaults 90 % and 96 %),
+  a station that has not transmitted for a set time (defaults 120 and 60
+  minutes) may be disconnected; never-transmitted stations first, then the
+  longest idle; one at a time within a minimum interval and an hourly cap.
+  Modes: off, watch only (shows who would go, never acts) and on. Idle time
+  comes from the node's own app_rpt activity log: if the node has none,
+  ASRPlus adds a marked log-only `archivedir` block to that node's rpt.conf
+  stanza (an Asterisk restart from the page starts it; ASRPlus keeps 15 days).
+  Never touched: nodes of this network, outbound links, EchoLink, private
+  nodes, a protected list, anyone transmitting, or any station whose activity
+  cannot be proved (missing log, Asterisk restarted, identity not matching the
+  admission ledger). Any error, an unsynchronized clock, an ASR install or
+  `asrplus-capacity idle pause` means no action. A node that already runs its
+  own idle disconnect is refused and left alone.
 - `tests/`: offline tests using documentation node numbers. The release gate
   runs every `tests/test_*.py`.
 

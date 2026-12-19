@@ -207,9 +207,128 @@
     }
   });
 
+  // ---- idle disconnect
+  let idleEdited = false;
+  const idleFields = ['idle-mode', 'idle-t1-on', 'idle-t1-percent', 'idle-t1-minutes', 'idle-t2-on',
+    'idle-t2-percent', 'idle-t2-minutes', 'idle-interval', 'idle-hourly', 'idle-protected'];
+  const BLOCKERS = {
+    monitor_mode: 'watch only', below_tier: 'not full enough', no_eligible_station: 'nobody idle long enough',
+    paused: 'paused on the node', clock_not_synchronized: 'clock not synchronized',
+    asr_update_running: 'ASR update running', ledger_and_service_differ: 'counts still settling',
+    rate_minimum_interval: 'waiting between disconnects', rate_hourly_limit: 'hourly limit reached',
+    evidence_unavailable: 'activity log not readable yet', settings_problem: 'settings problem',
+  };
+
+  function setRange(id, range) {
+    $(id).min = String(range[0]);
+    $(id).max = String(range[1]);
+  }
+
+  function renderIdle(info) {
+    setRange('idle-t1-percent', info.ranges.idleTier1Percent);
+    setRange('idle-t1-minutes', info.ranges.idleTier1Minutes);
+    setRange('idle-t2-percent', info.ranges.idleTier2Percent);
+    setRange('idle-t2-minutes', info.ranges.idleTier2Minutes);
+    setRange('idle-interval', info.ranges.idleMinInterval);
+    setRange('idle-hourly', info.ranges.idleMaxPerHour);
+    if (idleEdited) return;
+    $('idle-mode').value = info.mode;
+    $('idle-t1-on').checked = info.tier1.on;
+    $('idle-t1-percent').value = String(info.tier1.percent);
+    $('idle-t1-minutes').value = String(info.tier1.minutes);
+    $('idle-t2-on').checked = info.tier2.on;
+    $('idle-t2-percent').value = String(info.tier2.percent);
+    $('idle-t2-minutes').value = String(info.tier2.minutes);
+    $('idle-interval').value = String(info.minInterval);
+    $('idle-hourly').value = String(info.maxPerHour);
+    $('idle-protected').value = info.protected.join(' ');
+  }
+
+  function idleText(node) {
+    const status = node.node_status;
+    const idle = status && status.idle;
+    if (!node.included) return ['Off (no capacity limit)', ''];
+    if (!node.online) return ['Not reporting', 'state-warn'];
+    if (!idle || idle.mode === 'off') return ['Off', ''];
+    if (idle.problem) return [idle.problem, 'state-error'];
+    const mode = idle.mode === 'enforce' ? 'On' : 'Watch only';
+    if (idle.paused) return [`${mode}, paused on the node`, 'state-warn'];
+    const live = idle.live;
+    if (!live) return [`${mode}, waiting for the first check`, 'state-warn'];
+    if (live.error) return [`${mode}: activity log not readable yet (needs an Asterisk restart?)`, 'state-warn'];
+    const parts = [`${mode}: ${live.count} of ${live.limit}`];
+    if (live.thresholdMinutes !== null) parts.push(`idle ${live.thresholdMinutes} min or more may go`);
+    else parts.push('not full enough');
+    const next = live.wouldDisconnect && live.wouldDisconnect[0];
+    if (next) {
+      parts.push(`${idle.mode === 'enforce' ? 'next' : 'would disconnect'} ${next.node} (idle ${next.idleMinutes} min${next.neverTransmitted ? ', never transmitted' : ''})`);
+    }
+    const why = (live.blockers || []).filter((item) => item !== 'below_tier' && !(idle.mode !== 'enforce' && item === 'monitor_mode'));
+    if (idle.mode === 'enforce' && why.length) parts.push(`not acting: ${why.map((item) => BLOCKERS[item] || item).join(', ')}`);
+    if (live.lastDisconnected && live.lastDisconnected.at) {
+      parts.push(`last disconnected ${live.lastDisconnected.node} at ${new Date(live.lastDisconnected.at * 1000).toLocaleTimeString()}`);
+    }
+    return [parts.join('; '), 'state-ok'];
+  }
+
+  function renderIdleNodes() {
+    const body = $('idle-nodes').tBodies[0];
+    body.replaceChildren();
+    view.nodes.forEach((node) => {
+      const row = document.createElement('tr');
+      cell(row, `${node.label} (${node.node})`);
+      const [text, className] = idleText(node);
+      cell(row, text, className);
+      const idle = node.node_status && node.node_status.idle;
+      cell(row, idle && idle.live && idle.live.disconnected24h !== null ? String(idle.live.disconnected24h) : '–', 'num');
+      body.append(row);
+    });
+  }
+
+  function whole(id) {
+    const value = Number($(id).value);
+    return Number.isInteger(value) ? value : NaN;
+  }
+
+  idleFields.forEach((id) => $(id).addEventListener('input', () => { idleEdited = true; }));
+  $('idle-mode').addEventListener('change', () => { idleEdited = true; });
+  $('idle-save').addEventListener('click', async () => {
+    if (busy) return;
+    const protectedNodes = $('idle-protected').value.split(/[\s,]+/).filter(Boolean);
+    if (protectedNodes.some((item) => !/^[0-9]{3,10}$/.test(item))) {
+      notice('Protected stations must be node numbers.');
+      return;
+    }
+    const idle = {
+      mode: $('idle-mode').value,
+      tier1: { on: $('idle-t1-on').checked, percent: whole('idle-t1-percent'), minutes: whole('idle-t1-minutes') },
+      tier2: { on: $('idle-t2-on').checked, percent: whole('idle-t2-percent'), minutes: whole('idle-t2-minutes') },
+      minInterval: whole('idle-interval'), maxPerHour: whole('idle-hourly'), protected: [...new Set(protectedNodes)],
+    };
+    if ([idle.tier1.percent, idle.tier1.minutes, idle.tier2.percent, idle.tier2.minutes, idle.minInterval, idle.maxPerHour].some(Number.isNaN)) {
+      notice('Use whole numbers.');
+      return;
+    }
+    if (idle.mode === 'enforce' && !window.confirm('Turn idle disconnect on? Idle stations on nearly full nodes will be disconnected.')) return;
+    busy = true;
+    $('idle-save').disabled = true;
+    try {
+      const data = await call({ action: 'idle-save', idle });
+      idleEdited = false;
+      render(data);
+      notice(data.message || 'Saved.', 'info');
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      busy = false;
+      $('idle-save').disabled = false;
+    }
+  });
+
   function render(data) {
     view = data;
     if (data.recording) renderRecording(data.recording);
+    if (data.idle) renderIdle(data.idle);
     if (!edited) {
       included = new Set(data.nodes.filter((node) => node.included).map((node) => node.id));
       $('limit').value = String(data.limit);
@@ -218,11 +337,16 @@
     $('limit').min = String(data.limitRange[0]);
     $('limit').max = String(data.limitRange[1]);
     renderNodes();
+    renderIdleNodes();
     $('save').disabled = busy;
   }
 
   async function refresh() {
     if (busy || edited || recEdited) return;
+    if (idleEdited) {
+      try { const data = await call(); view = data; renderIdleNodes(); } catch (error) { notice(error.message); }
+      return;
+    }
     try {
       render(await call());
     } catch (error) {
