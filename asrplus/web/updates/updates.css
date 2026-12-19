@@ -1,0 +1,60 @@
+.updates-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+.table-wrap {
+  overflow-x: auto;
+}
+#nodes td.move {
+  white-space: nowrap;
+}
+#nodes td.move button {
+  min-width: 34px;
+  padding: 4px 8px;
+}
+.state-ok {
+  color: var(--ok);
+}
+.state-warn {
+  color: var(--warn);
+}
+.state-error {
+  color: var(--error);
+}
+.run-nodes {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+.run-nodes li {
+  margin: 4px 0;
+}
+.update-log {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+#notice.info:not(:empty) {
+  background: var(--surface-raised);
+  border-left-color: var(--accent);
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+[hidden] {
+  display: none !important;
+}
+.updates-row label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
