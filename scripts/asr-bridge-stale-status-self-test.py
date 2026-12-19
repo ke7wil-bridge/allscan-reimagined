@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import stat
 from pathlib import Path
 import tempfile
 import time
@@ -1085,6 +1086,51 @@ def test_native_managed_dmr_path() -> None:
             assert row["current_user"] == "N0CALL"
 
 
+def test_native_managed_multi_dmr_path() -> None:
+    """Several managed DMR networks on one node each keep their own talkers (#123)."""
+    with tempfile.TemporaryDirectory(prefix="asr-native-multi-dmr-") as raw:
+        root = Path(raw)
+        ids = ("dmr_tgif", "dmr_freedmr", "dmr_vkdmr")
+        config = {"node":"123456", "bridges":[{"id":bid, "node":str(1001 + i), "mode":"dmr",
+            "cardType":"standard", "architecture":"direct-dvswitch", "backendMode":"managed"}
+            for i, bid in enumerate(ids)]}
+        assert "dmr" not in status.configured_standard_bridges(config)
+        assert set(status.managed_log_bridges(config)) == {f"MMDVM_Bridge_{bid}" for bid in ids}
+        cfg = root / "config.json"; cfg.write_text(json.dumps(config)); cfg.chmod(0o644)
+        log_dir = root / "logs"; log_dir.mkdir(mode=0o755)
+        now = int(time.time())
+        stamp = lambda epoch: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch))
+        callers = {"dmr_tgif": "N0CALL", "dmr_freedmr": "N1CALL"}
+        for bid, caller in callers.items():
+            log = log_dir / f"MMDVM_Bridge_{bid}.log"
+            log.write_text(f"M: {stamp(now-3)}.100 DMR Slot 2, received network voice header from {caller} to TG 9990\n")
+            log.chmod(0o600)
+        out = root / "run/bridge-live.json"
+        status.watch_standard_status(cfg, out, log_dir, once=True, docker_host_activity=False)
+        rows = json.loads(out.read_text())["bridges"]
+        for bid, caller in callers.items():
+            assert rows[bid]["role"] == "source" and rows[bid]["current_user"] == caller, rows[bid]
+        assert rows["dmr_vkdmr"]["role"] == "idle" and rows["dmr_vkdmr"]["last_user"] == "-", rows["dmr_vkdmr"]
+        # The DMR installer's shared log directory is root:asr-bridge 0775.
+        # That group is trusted; any other group write or world write is not.
+        from unittest.mock import patch
+        import types
+        def follow(mode: int, gid: int) -> int:
+            fake = types.SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=0, st_gid=gid)
+            account = types.SimpleNamespace(pw_uid=4321, pw_gid=4321)
+            follower = status.MmdvmFollower(log_dir)
+            with patch.object(status.pwd, "getpwnam", return_value=account), \
+                 patch.object(type(log_dir), "lstat", lambda self: fake if self == log_dir else os.lstat(self)):
+                return len(follower.read_lines(allowed_stems=frozenset(status.managed_log_bridges(config)), tag_stem=True))
+        assert follow(0o775, 4321) > 0
+        assert follow(0o775, 9999) == 0
+        assert follow(0o777, 4321) == 0
+        # A stem that names no configured card is never routed to any card.
+        stray = status.standard_live_payload(config, {}, [], now, root, health_snapshot={},
+            tagged_lines=[f"MMDVM_Bridge_dmr_other\tM: {stamp(now-1)}.000 DMR Slot 2, received network voice header from N9BAD to TG 9990"])
+        assert all(row["current_user"] != "N9BAD" for row in stray["bridges"].values()), stray
+
+
 def test_standard_once_writer() -> None:
     with tempfile.TemporaryDirectory(prefix="asr-standard-once-") as raw:
         root = Path(raw)
@@ -1349,6 +1395,7 @@ def main() -> None:
     test_host_dmr_activity_boundary()
     test_host_standard_activity_boundary()
     test_native_managed_dmr_path()
+    test_native_managed_multi_dmr_path()
     test_standard_once_writer()
     test_health_sweep_recovers_without_stopping_activity()
     test_rejected_config_keeps_last_good_bridges()
