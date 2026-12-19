@@ -63,7 +63,7 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
       <label>Who <input id="ban-value" type="text" maxlength="12" autocomplete="off" size="12"></label>
       <label>For <select id="ban-duration"></select></label>
     </div>
-    <label>Reason (optional, node bans only) <input id="ban-reason" type="text" maxlength="160" style="width:100%"></label>
+    <label>Reason (optional, node bans only) <input id="ban-reason" type="text" maxlength="160"></label>
     <div class="updates-row"><button id="ban-go" type="button">Ban</button></div>
   </section>
   <section class="panel" id="list-panel" aria-labelledby="list-title" hidden>
