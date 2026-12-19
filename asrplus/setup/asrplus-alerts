@@ -5,6 +5,8 @@
   asrplus-alerts on | off               start or stop watching (needs a channel that is on)
   asrplus-alerts test [CHANNEL_ID]      send a test notice now
   asrplus-alerts check                  one pass (the asrplus-alerts timer runs this every minute)
+  asrplus-alerts reports on | off       start or stop the daily report email (off by default)
+  asrplus-alerts reports test           email the newest report now to the report addresses
   asrplus-alerts --web                  one JSON request on stdin (the Alerts page)
 
 Channels and thresholds are set on the Alerts page. This never changes a node.
@@ -20,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 
 import asrplus_alerts as alerts  # noqa: E402
+import asrplus_report_mail as report_mail  # noqa: E402
 import asrplus_capacity as capacity  # noqa: E402
 import asrplus_capacity_network as network  # noqa: E402
 import asrplus_network  # noqa: E402
@@ -44,6 +47,8 @@ def web(env: network.Env, raw: str) -> dict:
             return result | {"message": "Saved. Alerts are on." if result["on"] else "Saved. Alerts are off."}
         if action == "test":
             return alerts.test(env, request.get("channel"))
+        if action == "reporttest":
+            return report_mail.test(env)
         if action != "overview":
             return {"ok": False, "error": "Unknown alerts action."}
         return alerts.overview(env)
@@ -60,6 +65,8 @@ def main(argv: list[str]) -> int:
     for name in ("show", "on", "off", "check"):
         commands.add_parser(name)
     commands.add_parser("test").add_argument("channel", nargs="?", default="")
+    reports = commands.add_parser("reports")
+    reports.add_argument("what", choices=["on", "off", "test"])
     args = parser.parse_args(argv)
     env = network.Env()
     if args.web:
@@ -68,12 +75,16 @@ def main(argv: list[str]) -> int:
     try:
         if args.command == "check":
             result = alerts.check(env)
+            result["reports"] = report_mail.check(env)
         elif capacity.role(env) != "controller":
             raise capacity.CapacityError("Run this on the master.")
         elif args.command in {"on", "off"}:
             result = alerts.save(env, {"on": args.command == "on"})
         elif args.command == "test":
             result = alerts.test(env, args.channel)
+        elif args.command == "reports":
+            result = (report_mail.test(env) if args.what == "test"
+                      else alerts.save(env, {"reports": {"on": args.what == "on"}}))
         else:
             result = alerts.overview(env)
     except ERRORS as error:
@@ -83,6 +94,7 @@ def main(argv: list[str]) -> int:
         print(json.dumps(result, indent=2 if args.json else None))
         return 0
     print(f"Network alerts: {'on' if result['on'] else 'off'}")
+    print(f"Report email: {'on' if result['reports']['on'] else 'off'}")
     for channel in result["channels"]:
         state = "on" if channel["on"] else "off"
         error = f" (last send failed: {channel['lastError']})" if channel["lastError"] else ""

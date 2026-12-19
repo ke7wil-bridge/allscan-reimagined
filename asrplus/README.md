@@ -50,6 +50,14 @@ moved into ASR, one tested piece at a time.
   ASR's helpers, and shows each node's state. The ban helpers themselves ship
   with ASR (not with this package). Networks adopted from an older ASRPlus
   start with sharing off until the operator turns it on.
+- Report email (`common/asrplus_report_mail.py`, the Alerts page's Report email
+  section, `asrplus-alerts reports on|off|test`): optional, off by default,
+  master only, read-only. Rides the alerts timer and the alerts email channels
+  (only email carries reports). When on, it emails the recorder's daily report
+  after each day ends at the chosen time in the recorder's time zone, and a
+  weekly summary on the chosen weekday if wanted. One mail per report; reports
+  from before it was turned on are never sent; a failed send is retried every
+  15 minutes for two hours, then one note is kept in Recent messages.
 - Network alerts (`common/asrplus_alerts.py`, `setup/asrplus-alerts`,
   `asrplus-alerts.timer`, the dashboard's Alerts page): optional, off by
   default, master only, read-only. Every minute while on, the master reads what

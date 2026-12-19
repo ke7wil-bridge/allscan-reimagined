@@ -108,6 +108,23 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
       <div class="updates-row"><button id="c-save" type="submit">Save channel</button><button id="c-cancel" type="button">Cancel</button></div>
     </form>
   </section>
+  <section class="panel" aria-labelledby="reports-title">
+    <h2 id="reports-title">Report email</h2>
+    <p class="muted">Off by default. While on, this node emails the network report to your email channels: the daily one after each day ends, and a weekly summary if you choose. Reports from before you turn it on are never sent.</p>
+    <div class="updates-row">
+      <label><input id="r-on" type="checkbox"> Email reports</label>
+      <label><input id="r-daily" type="checkbox"> Daily report</label>
+      <label><input id="r-weekly" type="checkbox"> Weekly summary</label>
+    </div>
+    <div class="updates-row">
+      <label>Send at <input id="r-time" type="time"></label>
+      <label>Weekly on <select id="r-weekday"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></label>
+      <label>Busiest stations to list <input id="r-top" type="number" inputmode="numeric" min="0" max="25" size="4"></label>
+    </div>
+    <fieldset class="updates-row"><legend>Send to</legend><div id="r-channels"></div></fieldset>
+    <p class="muted" id="r-status"></p>
+    <div class="updates-row"><button id="r-save" type="button">Save</button><button id="r-test" type="button">Send a test report</button></div>
+  </section>
   <section class="panel" aria-labelledby="history-title">
     <h2 id="history-title">Recent messages</h2>
     <div class="table-wrap"><table id="history">
