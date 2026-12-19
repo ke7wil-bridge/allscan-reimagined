@@ -42,7 +42,7 @@ PROGRAMS = {
     "m17": "/usr/local/sbin/allscan-reimagined-m17-bridge-control",
     "net-mode": "/usr/local/sbin/allscan-reimagined-net-bridge-mode-control",
     "standard-link": str(HERE / "asr-container-standard-link.py"),
-    # EchoLink Setup (Admin menu). The same helper as native installs; the
+    # EchoLink Setup (Settings > Bridges). The same helper as native installs; the
     # provisioning profile in its environment points it at the bind-mounted
     # Asterisk configuration and the Asterisk container.
     "echolink-setup": str(HERE / "asr-echolink-setup.py"),

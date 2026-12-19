@@ -80,11 +80,17 @@ export default function EchoLinkSetupDialog({ onClose }: Props) {
     return () => { live = false }
   }, [adopt])
 
+  // The dashboard passes a new onClose on every render (it polls often). Keep
+  // it in a ref so the focus effect runs once; re-running it moved focus to
+  // the close button and scrolled the dialog back to the top on every change.
+  const onCloseRef = useRef(onClose)
+  useEffect(() => { onCloseRef.current = onClose }, [onClose])
+
   useEffect(() => {
     const returnFocus = document.activeElement as HTMLElement | null
     closeRef.current?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
+      if (event.key === 'Escape') { event.preventDefault(); onCloseRef.current(); return }
       if (event.key !== 'Tab') return
       const items = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])
       if (!items.length) return
@@ -95,7 +101,7 @@ export default function EchoLinkSetupDialog({ onClose }: Props) {
     }
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('keydown', onKey); if (returnFocus?.isConnected) returnFocus.focus() }
-  }, [onClose])
+  }, [])
 
   async function run(verb: EchoLinkControlVerb, body: Record<string, string | number | boolean>, label: string) {
     setBusy(label)
