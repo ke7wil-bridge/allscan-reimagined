@@ -60,7 +60,7 @@ moved into ASR, one tested piece at a time.
   limit, an idle disconnect (off by default). Refused and idle notices need a
   baseline and come at most hourly per node. Optional reminders, quiet hours
   (problems still there when they end are sent then) and a test button.
-  Channels: email through a relay (STARTTLS or TLS; plain only to localhost),
+  Channels: email through a relay (always STARTTLS or SSL/TLS, never plain),
   ntfy, Telegram, Discord and Slack-style webhooks, all https only, no
   redirects. Settings and secrets stay in `/etc/asrplus/alerts.json` (0600);
   the page only learns whether a secret is set.

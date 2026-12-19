@@ -8,7 +8,7 @@ starts or stops: a node not reporting, the master's own status feed going
 stale, a node near its capacity limit, callers refused at the limit, or an
 idle disconnect. It never changes anything on a node.
 
-Channels: email (through a relay), ntfy, Telegram, Discord and any
+Channels: email (through a relay, always STARTTLS or SSL/TLS), ntfy, Telegram, Discord and any
 Slack-style incoming webhook. Settings live in /etc/asrplus/alerts.json
 (root only, mode 0600) because they hold passwords and tokens; the page only
 ever sees whether a secret is set, never the secret.
@@ -20,12 +20,10 @@ import contextlib
 import email.message
 import email.utils
 import fcntl
-import ipaddress
 import json
 import re
 import secrets as _secrets
 import smtplib
-import socket
 import ssl
 import time
 import urllib.error
@@ -119,10 +117,8 @@ def _clean_channel(raw: Any, old: dict | None) -> dict:
             raise AlertsError("Email: enter the address the alerts come from.")
         if not (HOST.fullmatch(host) or host in LOCAL_HOSTS):
             raise AlertsError("Email: enter the mail relay's host name.")
-        if security not in {"starttls", "ssl", "none"} or type(port) is not int or not 1 <= port <= 65535:
-            raise AlertsError("Email: pick the relay's security and port.")
-        if security == "none" and host not in LOCAL_HOSTS:
-            raise AlertsError("Email: an unencrypted relay is allowed only on this node (localhost).")
+        if security not in {"starttls", "ssl"} or type(port) is not int or not 1 <= port <= 65535:
+            raise AlertsError("Email: pick STARTTLS or SSL/TLS and the relay's port.")
         channel |= {"to": to, "from": sender, "host": host, "port": port, "security": security,
                     "user": user, "password": secret("password") if user else ""}
     elif kind == "ntfy":
@@ -272,22 +268,11 @@ class Transport:
             client = smtplib.SMTP(channel["host"], channel["port"], timeout=TIMEOUT)
             client.starttls(context=context)
         else:
-            # No encryption only to a relay on this node: connect to the checked loopback address.
-            client = smtplib.SMTP(loopback_address(channel["host"]), channel["port"], timeout=TIMEOUT)
+            raise ValueError("email needs STARTTLS or SSL/TLS")
         with client:
             if channel.get("user"):
                 client.login(channel["user"], channel.get("password", ""))
             client.send_message(message)
-
-
-def loopback_address(host: str) -> str:
-    """The host's address if it is on this node only; refuse anything else."""
-    if host not in LOCAL_HOSTS:
-        raise ValueError("an unencrypted relay must be on this node")
-    addresses = {item[4][0] for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
-    if not addresses or not all(ipaddress.ip_address(item.split("%")[0]).is_loopback for item in addresses):
-        raise ValueError("an unencrypted relay must be on this node")
-    return sorted(addresses)[0]
 
 
 def _transport(env: capnet.Env) -> Transport:

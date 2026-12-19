@@ -88,7 +88,7 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
         <label>From <input id="c-from" type="email" maxlength="254" autocomplete="off"></label>
         <label>Mail relay <input id="c-host" type="text" maxlength="253" autocomplete="off" placeholder="localhost"></label>
         <label>Port <input id="c-port" type="number" inputmode="numeric" size="5" value="587"></label>
-        <label>Security <select id="c-security"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">None (this node only)</option></select></label>
+        <label>Security <select id="c-security"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option></select></label>
         <label>User <input id="c-user" type="text" maxlength="254" autocomplete="off"></label>
         <label>Password <input id="c-password" type="password" maxlength="500" autocomplete="new-password"></label>
       </div>
