@@ -155,6 +155,8 @@ class Alerts(unittest.TestCase):
             {"channels": [{"type": "telegram", "token": "nope", "chat": "1"}]},
             {"channels": [{"type": "email", "to": "a@example.com", "from": "b@example.com",
                            "host": "mail.example.com", "port": 25, "security": "none"}]},
+            {"channels": [{"type": "email", "to": "a@example.com", "from": "b@example.com",
+                           "host": "localhost", "port": 25, "security": "none"}]},
             {"channels": [{"type": "email", "to": "a@example.com\r\nBcc: c@example.com", "from": "b@example.com",
                            "host": "mail.example.com", "port": 587}]},
             {"channels": [{"type": "ntfy", "topic": "t"}] * 9},
@@ -168,7 +170,7 @@ class Alerts(unittest.TestCase):
             {"type": "telegram", "token": TELEGRAM, "chat": "-100123"},
             {"type": "discord", "url": "https://discord.example/api/webhooks/1/abc"},
             {"type": "email", "to": "a@example.com", "from": "b@example.com", "host": "localhost",
-             "port": 25, "security": "none", "user": "relay", "password": "pw"}]})
+             "port": 465, "security": "ssl", "user": "relay", "password": "pw"}]})
         text = json.dumps(view)
         for secret in (TELEGRAM, "webhooks/1/abc", '"pw"'):
             self.assertNotIn(secret, text)
@@ -178,7 +180,7 @@ class Alerts(unittest.TestCase):
         kept = [{"id": telegram["id"], "type": "telegram", "chat": "-100123", "name": "Group"},
                 {"id": discord["id"], "type": "discord"},
                 {"id": mail["id"], "type": "email", "to": "a@example.com", "from": "b@example.com",
-                 "host": "localhost", "port": 25, "security": "none", "user": "relay"}]
+                 "host": "localhost", "port": 465, "security": "ssl", "user": "relay"}]
         alerts.save(self.env, {"channels": kept})
         saved = alerts.load(self.env)["channels"]
         self.assertEqual([saved[0]["token"], saved[0]["name"], saved[1]["url"], saved[2]["password"]],
@@ -346,18 +348,8 @@ class Alerts(unittest.TestCase):
         self.assertFalse(view["testOk"])
         self.assertIn("HTTP 403", view["message"])
 
-    def test_unencrypted_mail_goes_only_to_a_loopback_address(self):
-        self.assertIn(alerts.loopback_address("localhost"), {"127.0.0.1", "::1"})
-        self.assertEqual(alerts.loopback_address("127.0.0.1"), "127.0.0.1")
-        real = alerts.socket.getaddrinfo
-        self.addCleanup(setattr, alerts.socket, "getaddrinfo", real)
-        alerts.socket.getaddrinfo = lambda *a, **k: [(2, 1, 6, "", ("192.0.2.25", 0))]
-        with self.assertRaises(ValueError):
-            alerts.loopback_address("localhost")  # a hosts file pointing localhost elsewhere
-        for host in ("mail.example.com", "192.0.2.25"):
-            with self.assertRaises(ValueError):
-                alerts.loopback_address(host)
-        channel = {"type": "email", "security": "none", "host": "mail.example.com", "port": 25,
+    def test_mail_is_never_sent_unencrypted(self):
+        channel = {"type": "email", "security": "none", "host": "localhost", "port": 25,
                    "to": ["a@example.com"], "from": "b@example.com"}
         self.env.alert_transport = alerts.Transport()
         self.assertIn("could not reach", alerts.send_one(self.env, channel, "t", ["x"]))
