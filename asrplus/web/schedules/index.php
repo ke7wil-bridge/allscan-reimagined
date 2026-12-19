@@ -15,4 +15,5 @@ if ($ok): ?>
   </section>
   <section id="nodes" aria-live="polite"></section>
 <?php endif;
+if ($ok) echo '  <script src="', asrplus_asset('../', 'settings-page.js'), '"></script>', "\n";
 asrplus_settings_page_end('schedules/', 'schedules.js', $ok);

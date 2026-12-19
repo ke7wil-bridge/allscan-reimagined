@@ -280,6 +280,7 @@ class WebDashboardTest(unittest.TestCase):
         self.assertFalse(self.schedules_log.exists())
         code, _, page = self.request("/schedules/index.php", "admin")
         self.assertEqual(code, 200)
+        self.assertIn("settings-page.js", page)
         self.assertIn("schedules.js", page)
         code, data = self.schedules_post({"action": "act", "node": "hub-b", "kind": "schedule", "name": "net", "op": "pause"})
         self.assertEqual(code, 200, data)
