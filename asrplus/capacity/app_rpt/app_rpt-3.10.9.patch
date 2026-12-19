@@ -1,0 +1,196 @@
+diff --git a/apps/app_rpt.c b/apps/app_rpt.c
+index 8348e52..80a8bf9 100644
+--- a/apps/app_rpt.c
++++ b/apps/app_rpt.c
+@@ -325,6 +325,7 @@
+ #include "app_rpt/rpt_bridging.h"
+ #include "app_rpt/rpt_call.h"
+ #include "app_rpt/rpt_capabilities.h"
++#include "app_rpt/rpt_capacity.h"
+ #include "app_rpt/rpt_vox.h"
+ #include "app_rpt/rpt_serial.h" /* use serial_rxflush, serial_rxready */
+ #include "app_rpt/rpt_uchameleon.h"
+@@ -6413,6 +6414,17 @@ static int load_config(int reload)
+ 		}
+ 		rpt_max_dns_node_length = i;
+ 	}
++	val = ast_variable_retrieve(cfg, "general", "capacity_socket");
++	if (!reload) {
++		if (rpt_capacity_configure(val)) {
++			ast_config_destroy(cfg);
++			return -1;
++		}
++	} else if (!rpt_capacity_config_matches(val)) {
++		ast_log(LOG_ERROR, "capacity_socket changes require an Asterisk restart; reload aborted\n");
++		ast_config_destroy(cfg);
++		return -1;
++	}
+ 
+ 	/* process the sections looking for the nodes */
+ 	while ((this = ast_category_browse(cfg, this)) != NULL) {
+@@ -6798,6 +6810,7 @@ static void *rpt_master(void *ignore)
+ 			ast_mutex_unlock(&rpt_master_lock);
+ 			usleep(200000);
+ 		}
++		rpt_capacity_periodic_reconcile();
+ 		usleep(2000000);
+ 		ast_mutex_lock(&rpt_master_lock);
+ 	}
+@@ -7109,6 +7122,7 @@ static void answer_newkey_helper(struct rpt *myrpt, struct ast_channel *chan, en
+ static int rpt_exec(struct ast_channel *chan, const char *data)
+ {
+ 	int res = -1, i, rem_totx, rem_rx, remkeyed, n;
++	int capacity_identity_verified = 0;
+ 	enum rpt_phone_mode phone_mode = RPT_PHONE_MODE_NONE;
+ 	int iskenwood_pci4, authtold, authreq, setting, notremming, reming;
+ 	int dtmfed, phone_vox = 0, phone_monitor = 0;
+@@ -7116,6 +7130,10 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 	char tmp[TMP_SIZE], keyed = 0, keyed1 = 0;
+ 	char *options, *stringp, *callstr, c, *altp, *memp, *str;
+ 	char sx[320], myfirst, *b, *b1, *separator = "|";
++	char capacity_identity[129] = "";
++	char capacity_ingress[65] = "";
++	char capacity_replaced_channel[257] = "";
++	struct rpt_capacity_reservation capacity_reservation = { 0 };
+ 	struct rpt *myrpt;
+ 	struct ast_channel *cs[20];
+ 	struct rpt_link *l;
+@@ -7529,6 +7547,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 		if (parse_caller(b1, hisip, tmp)) {
+ 			return -1;
+ 		}
++		capacity_identity_verified = 1;
+ 	}
+ 
+ 	/* if is not a remote */
+@@ -7578,6 +7597,58 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 			ast_log(LOG_WARNING, "Trying to link to self?\n");
+ 			return -1;
+ 		}
++		{ /* Every attached link, including phone mode, reserves capacity. */
++			enum rpt_capacity_result capacity_result;
++
++			if (CHAN_TECH(chan, "echolink")) {
++				/* EchoLink caller ID is "3" + node number; the directory query takes the node number. */
++				char capacity_echolink_node[16];
++
++				if (IS_ECHOLINK_NODE(b1)) {
++					snprintf(capacity_echolink_node, sizeof(capacity_echolink_node), "%d", atoi(b1 + 1));
++					if (!elink_query_callsign(capacity_echolink_node, capacity_identity, sizeof(capacity_identity))) {
++						capacity_identity_verified = 1;
++					}
++				}
++				ast_copy_string(capacity_ingress, "echolink", sizeof(capacity_ingress));
++			} else if (!CHAN_TECH(chan, "tlb") && rpt_capacity_authenticated_identity(chan, b1,
++				capacity_identity_verified, capacity_ingress, sizeof(capacity_ingress),
++				capacity_identity, sizeof(capacity_identity))) {
++				capacity_identity_verified = 1;
++			}
++			for (i = 0; b1[i]; i++) {
++				if (!isdigit(b1[i])) {
++					break;
++				}
++			}
++			if (!b1[i]) {
++				rpt_mutex_lock(&myrpt->lock);
++				l = ao2_find(myrpt->links, b1, 0);
++				if (l && l->chan) {
++					ast_copy_string(capacity_replaced_channel, ast_channel_uniqueid(l->chan),
++						sizeof(capacity_replaced_channel));
++				}
++				if (l) {
++					ao2_ref(l, -1);
++				}
++				rpt_mutex_unlock(&myrpt->lock);
++			}
++			if (!capacity_identity_verified) {
++				ast_log(LOG_WARNING, "Capacity admission has no verified identity for %s\n", ast_channel_name(chan));
++				return -1;
++			}
++			capacity_result = rpt_capacity_reserve(&capacity_reservation, ast_channel_uniqueid(chan),
++				capacity_ingress, capacity_identity,
++				capacity_replaced_channel);
++			if (capacity_result == RPT_CAPACITY_FULL) {
++				pbx_builtin_setvar_helper(chan, "ASRPLUS_CAPACITY_REJECTED", "1");
++				return 0;
++			}
++			if (capacity_result == RPT_CAPACITY_DENY) {
++				ast_log(LOG_WARNING, "Capacity admission unavailable or denied for %s\n", ast_channel_name(chan));
++				return -1;
++			}
++		}
+ 		for (i = 0; b1[i]; i++) {
+ 			if (!isdigit(b1[i]))
+ 				break;
+@@ -7603,11 +7674,13 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 		/* establish call in transceive mode */
+ 		l = ao2_alloc(sizeof(struct rpt_link), rpt_link_destroy);
+ 		if (!l) {
++			rpt_capacity_release(&capacity_reservation);
+ 			return -1;
+ 		}
+ 		l->linklist = ast_str_create(RPT_AST_STR_INIT_SIZE);
+ 		if (!l->linklist) {
+ 			ao2_ref(l, -1);
++			rpt_capacity_release(&capacity_reservation);
+ 			return -1;
+ 		}
+ 		l->mode = MODE_TRANSCEIVE;
+@@ -7651,6 +7724,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 		cap = ast_format_cap_alloc(AST_FORMAT_CAP_FLAG_DEFAULT);
+ 		if (!cap) {
+ 			ao2_ref(l, -1);
++			rpt_capacity_release(&capacity_reservation);
+ 			return -1;
+ 		}
+ 
+@@ -7660,6 +7734,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 		if (__rpt_request_local(l, cap, RPT_PCHAN, RPT_LINK_CHAN, "IAXLink")) {
+ 			ao2_ref(cap, -1);
+ 			ao2_ref(l, -1);
++			rpt_capacity_release(&capacity_reservation);
+ 			return -1;
+ 		}
+ 
+@@ -7674,6 +7749,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 				ast_log(LOG_WARNING, "Cannot answer channel %s\n", ast_channel_name(chan));
+ 				ast_hangup(l->pchan);
+ 				ao2_ref(l, -1);
++				rpt_capacity_release(&capacity_reservation);
+ 				return -1;
+ 			}
+ 			if (l->name[0] > '9') {
+@@ -7681,6 +7757,7 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 					ast_debug(3, "Channel %s hung up\n", ast_channel_name(chan));
+ 					ast_hangup(l->pchan);
+ 					ao2_ref(l, -1);
++					rpt_capacity_release(&capacity_reservation);
+ 					return -1;
+ 				}
+ 			}
+@@ -7690,6 +7767,15 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 		if (rpt_conf_add(l->pchan, myrpt, RPT_CONF)) {
+ 			ast_hangup(l->pchan);
+ 			ao2_ref(l, -1);
++			rpt_capacity_release(&capacity_reservation);
++			return -1;
++		}
++		if (!rpt_capacity_establish(&capacity_reservation)) {
++			ast_log(LOG_WARNING, "Capacity establishment failed for %s\n", ast_channel_name(chan));
++			ast_hangup(l->pchan);
++			l->pchan = NULL;
++			ao2_ref(l, -1);
++			rpt_capacity_release(&capacity_reservation);
+ 			return -1;
+ 		}
+ 
+@@ -7721,6 +7807,9 @@ static int rpt_exec(struct ast_channel *chan, const char *data)
+ 		rpt_update_links(myrpt);
+ 		/* Service the link channel */
+ 		process_link_channel(myrpt, l);
++		if (!rpt_capacity_release(&capacity_reservation)) {
++			ast_log(LOG_ERROR, "Capacity release requires runtime reconciliation for %s\n", ast_channel_name(chan));
++		}
+ 		/* call has ended, clean up */
+ 		ao2_ref(l, -1); /* and drop the ref we're holding */
+ 

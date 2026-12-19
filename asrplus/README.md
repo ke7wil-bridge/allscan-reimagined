@@ -89,6 +89,22 @@ moved into ASR, one tested piece at a time.
   (`--profile`) and are always left alone, so no feature stops on the switch.
   Because pieces left alone are not this package's, an adopted node does not
   self-update with ASR until it is fully on the package.
+- Capacity limit (optional, off by default; `common/asrplus_capacity*.py`,
+  `member/asrplus-capacityd`, `setup/asrplus-capacity`, `capacity/`): caps
+  how many stations can connect to each chosen node, checked by app_rpt
+  before a link is accepted, so the limit is exact. The master's Capacity
+  limit page (or `asrplus-capacity set`) picks the nodes, one limit for the
+  network, and refuse-when-full or count only. Members get it as signed
+  settings; nodes of the network never use a slot. On a node it installs a
+  patched app_rpt built for that exact ASL3 release (`capacity/build-module.sh`;
+  the stock module is kept by a dpkg diversion and ASL3 Asterisk is held), a
+  hardened admission service, and one marked rpt.conf line. It never restarts
+  Asterisk: the page shows "Restart needed" and the operator presses Restart.
+  A node whose app_rpt is not the stock one, or that already has its own
+  capacity limit, is refused and left alone; adopt never takes a capacity
+  limit over. If the service is down, new stations are refused and connected
+  ones stay. A station is refused with a hang-up (a recording comes later).
+  `asrplus-capacity off` turns it off on a node whose master is gone.
 - `tests/`: offline tests using documentation node numbers. The release gate
   runs every `tests/test_*.py`.
 
