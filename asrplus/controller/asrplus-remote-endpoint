@@ -231,6 +231,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         "agent_started_epoch_ms": max(0, int(payload.get("agent_started_epoch_ms") or 0)),
         "agent_transmit_epoch_ms": max(0, int(payload.get("agent_transmit_epoch_ms") or 0)),
         "kentucky_received_epoch_ms": time.time_ns() // 1_000_000,
+        "asrplus_version": asrplus_network.clean_version(payload.get("asrplus_version")),
     }
     status_extra = site("status_extra")
     extra = status_extra(hub, HUB_NODES[hub], payload) if status_extra else {}

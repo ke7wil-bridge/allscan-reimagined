@@ -52,9 +52,10 @@ def status(generated=None):
         return {"node": node, "label": label, "received": "00:00:12", "direction": direction,
                 "connected": "1:02:03", "mode": mode, "keyed": False}
     return {
-        "ok": True, "generatedEpoch": now,
+        "ok": True, "generatedEpoch": now, "asrplusVersion": "0.2.0",
         "hubs": [
             {"id": "hub-b", "name": "status name b", "node": "2002", "local": False, "available": True,
+             "asrplusVersion": "0.1.0",
              "stale": False, "txState": "idle", "txLabel": "Idle", "statusGeneratedEpoch": now,
              "talkerDataAvailable": True, "controlsAvailable": True, "admissionCapacity": {"available": True},
              "capacity": 75, "connections": [connection("2001", "Hub A", direction="IN")], "talkers": []},
@@ -223,6 +224,9 @@ class WebDashboardTest(unittest.TestCase):
             self.assertNotIn("admissionCapacity", hub)
             self.assertNotIn("capacity", hub)
         self.assertNotIn("telemetry", payload)
+        # Version per node, so the dashboard shows which nodes still wait for their update.
+        self.assertEqual(payload["asrplusVersion"], "0.2.0")
+        self.assertEqual(payload["hubs"][1]["asrplusVersion"], "0.1.0")
         self.assertEqual([t["callsign"] for t in payload["talkers"]], ["N0CALL"])
         self.assertEqual(payload["talkers"][0]["heardOn"], "Hub A")
         revision = headers["X-ASRPlus-Revision"]

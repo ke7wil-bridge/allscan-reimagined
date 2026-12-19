@@ -414,6 +414,7 @@
   })
   const sortState = new Map()
   let currentHubs = []
+  let controllerVersion = ''
   let refreshInFlight = false
   let lastRenderedGeneration = 0
   let statusRevision = ''
@@ -742,7 +743,7 @@
     const nodes = hubs.map(hub => {
       const pending = hub.txState === 'pending' && Date.now() < Number(hub.identityPendingUntilEpochMs || 0)
       const key = JSON.stringify([hub.name, hub.node, hub.available, hub.stale, hub.controlsAvailable, hub.controls, canModify,
-        hub.txState, hub.txLabel, pending, hubUserConnections(hub, hubs), currentSort(hub.id),
+        hub.txState, hub.txLabel, pending, hub.asrplusVersion, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
         hub.connections, hub.pendingConnections, (hub.bridges || []).map(b => b.node),
         hub.connections.map(c => digitalRowTransmitting(hub, c)), hub.connections.map(c => linkRowTransmitting(hub, c))])
       const previous = hubRenderCache.get(hub.id)
@@ -785,6 +786,18 @@
   }
 
 
+  // Each node's ASRPlus version; a node behind the controller's is still waiting
+  // for its ASR update, which brings ASRPlus with it.
+  function versionLabel(hub) {
+    const own = typeof hub.asrplusVersion === 'string' ? hub.asrplusVersion : ''
+    if (!own && (!controllerVersion || !hub.available || hub.stale)) return null
+    const behind = !!controllerVersion && own !== controllerVersion && hub.available && !hub.stale
+    const label = element('small', `asrplus-version${behind ? ' is-behind' : ''}`,
+      behind ? `ASRPlus ${own || 'older'} · update pending` : `ASRPlus ${own}`)
+    label.title = behind ? `This node gets ASRPlus ${controllerVersion} with its next ASR update.` : 'ASRPlus version on this node'
+    return label
+  }
+
   function renderHub(hub, hubs) {
     const section = element('section', 'node-section')
     const heading = element('header', 'node-heading')
@@ -794,7 +807,10 @@
     status.title=status.textContent
     const displayName=hub.name
     const count = hubUserConnections(hub, hubs)
-    heading.append(element('h2', '', `${displayName} · Node ${hub.node}`), status,
+    const title = element('h2', '', `${displayName} · Node ${hub.node}`)
+    const version = versionLabel(hub)
+    if (version) title.append(' ', version)
+    heading.append(title, status,
       element('span', 'connection-count', `${count} ${count === 1 ? 'connection' : 'connections'}`))
     section.append(heading)
     const pending = hub.available && !hub.stale && Array.isArray(hub.pendingConnections) ? hub.pendingConnections : []
@@ -1208,6 +1224,7 @@
       if (generation && generation < lastRenderedGeneration) throw new Error('Status timestamp moved backwards.')
       const generationChanged = generation !== lastRenderedGeneration || summaryElement.classList.contains('status-unavailable')
       currentHubs = payload.hubs
+      controllerVersion = typeof payload.asrplusVersion === 'string' ? payload.asrplusVersion : ''
       statusUsable = true
       summaryElement.classList.remove('status-unavailable')
       syncCommandHubs()

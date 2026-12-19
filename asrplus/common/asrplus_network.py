@@ -202,3 +202,23 @@ def load(path: str | Path = DEFAULT_PATH) -> Network:
 
 __all__ = ["CONTROL_ACTIONS", "DEFAULT_PATH", "Hub", "Network", "NetworkError", "Notify",
            "load", "parse"]
+
+
+_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
+
+
+def installed_version(here) -> str:
+    """This node's ASRPlus version: VERSION beside the installed tools, else the source tree's."""
+    here = Path(here).resolve().parent
+    for candidate in (here / "VERSION", here.parent / "VERSION"):
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if _VERSION.match(value):
+            return value
+    return ""
+
+
+def clean_version(value) -> str:
+    return value if isinstance(value, str) and _VERSION.match(value) else ""
