@@ -51,6 +51,13 @@ def web(env: manager.Env, raw: str) -> dict:
 def main(argv: list[str]) -> int:
     env = manager.Env()
     try:
+        role = (env.root / "etc/asrplus/role").read_text(encoding="utf-8").strip()
+    except OSError:
+        role = ""
+    if role != "controller":
+        print(json.dumps({"ok": False, "error": "Rolling updates run on the master only."}))
+        return 1
+    try:
         if argv == ["--tick"]:
             result = manager.tick(env)
         elif argv == ["--web"]:
