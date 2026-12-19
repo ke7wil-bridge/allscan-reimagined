@@ -1379,6 +1379,10 @@ def main() -> None:
                 "ysf_net\tM: 2026-08-21 19:40:00.000 YSF, received network data from KE7WIL     to ALL        at KE7WIL    ",
                 "ysf_net\tM: 2026-08-21 19:40:04.100 YSF, received network end of transmission, 4.1 seconds, 0% packet loss, BER: 0.0%"])
     assert payload["bridges"]["ysf_net"]["last_user"] == "KE7WIL", payload["bridges"]["ysf_net"]
+    # Probe servers append letters to SRVPROB; the whole family stays out of rosters.
+    for probe in ("SRVPROB", "SRVPROBA", "srvprobb"):
+        assert status._roster_identity({"callsign": probe}, {}) == "", probe
+    assert status._roster_identity({"callsign": "KE7WIL"}, {}) == "KE7WIL"
     print("Standard Bridge stale/activity status self-test: ok")
 
 
