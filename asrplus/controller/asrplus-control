@@ -34,7 +34,8 @@ INTEGRITY_CONFIG = Path(os.environ.get(
     "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
 BANS_FILE = Path(os.environ.get("ASRPLUS_BANS_FILE", "/etc/asrplus/bans.json"))
 MAX_QUEUE_DEPTH = 100
-REQUEST_ACTIONS = asrplus_network.CONTROL_ACTIONS | {"ban-result"}
+# schedule-set is queued only by the schedule control page, never by this request.
+REQUEST_ACTIONS = (asrplus_network.CONTROL_ACTIONS - {"schedule-set"}) | {"ban-result"}
 
 
 def load_network() -> asrplus_network.Network:

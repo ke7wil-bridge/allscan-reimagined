@@ -84,7 +84,7 @@ class SetupFlowTests(unittest.TestCase):
         member = network.resolve("n2001")
         self.assertEqual((member.node, member.label, member.address, member.restricted),
                          ("2001", "Shack", "192.0.2.11", True))
-        self.assertEqual(member.actions, frozenset({"connect", "disconnect", "ban", "unban", "ban-list"}))
+        self.assertEqual(member.actions, frozenset({"connect", "disconnect", "ban", "unban", "ban-list", "schedule-set"}))
 
         # The master pins the member's host key and opens the enrollment window.
         self.assertEqual((self.master / "etc/asrplus/known_hosts").read_text(), f"192.0.2.11 {HOST_KEY}\n")

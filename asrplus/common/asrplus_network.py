@@ -47,7 +47,7 @@ LABEL = re.compile(r"^[^\x00-\x1f\x7f]{1,48}$")
 SSH_TARGET = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9.:-]{1,253}$")
 ADDRESS = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9a-fA-F:]{2,39}$")
 HOST_ALIAS = re.compile(r"^[A-Za-z0-9.:-]{1,253}$")
-CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
+CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list", "schedule-set"})
 ENDPOINT_COMMAND = re.compile(r"^[a-z][a-z-]{1,31}$")
 
 
