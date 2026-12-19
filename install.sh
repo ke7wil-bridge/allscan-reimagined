@@ -370,7 +370,32 @@ restore_bridge_owned_units() {
   done
 }
 
+# The browser updater and rollback workers run this installer from inside
+# allscan-reimagined-update@/rollback@ units. Deleting a running unit's file
+# and reloading systemd drops it to the default 90 s start timeout, which then
+# kills the whole job, including this rollback (#669). Keep those unit files
+# and helpers in place; the prior release's reapply rewrites them.
+ASR_MAINTENANCE_WORKER_FILES="allscan-reimagined-update@.service allscan-reimagined-rollback@.service allscan-reimagined-updater allscan-reimagined-rollback"
+# The ASTAPI collector keeps running through a rollback; deleting its unit
+# leaves a "not-found" service that nothing restarts. The prior reapply
+# rewrites it in place.
+ASR_LIVE_SERVICE_FILES="allscan-reimagined-astapi.service"
+
+asr_maintenance_worker_file() {
+  case " $ASR_MAINTENANCE_WORKER_FILES $ASR_LIVE_SERVICE_FILES " in
+    *" ${1##*/} "*) return 0 ;;
+  esac
+  return 1
+}
+
+asr_maintenance_worker_active() {
+  systemctl list-units --no-legend --plain --state=active,activating,deactivating \
+    'allscan-reimagined-update@*.service' 'allscan-reimagined-rollback@*.service' \
+    2>/dev/null | grep -q .
+}
+
 remove_asr_managed_wiring() {
+  local managed_path
   systemctl disable --now \
     allscan-reimagined-reapply.path \
     allscan-reimagined-reapply.timer \
@@ -403,11 +428,15 @@ remove_asr_managed_wiring() {
   done
   command -v a2disconf >/dev/null 2>&1 \
     && a2disconf allscan-reimagined >/dev/null 2>&1 || true
+  for managed_path in \
+    /usr/local/sbin/allscan-reimagined-* \
+    /etc/systemd/system/allscan-reimagined-*.service; do
+    asr_maintenance_worker_file "$managed_path" && continue
+    rm -f -- "$managed_path"
+  done
   rm -f \
     /usr/local/bin/allscan_wt_clients.sh \
     /usr/local/sbin/asr_bridge_status.py \
-    /usr/local/sbin/allscan-reimagined-* \
-    /etc/systemd/system/allscan-reimagined-*.service \
     /etc/systemd/system/allscan-reimagined-*.path \
     /etc/systemd/system/allscan-reimagined-*.timer \
     /etc/cron.d/allscan-reimagined-* \
@@ -548,7 +577,7 @@ rollback_on_error() {
   restore_shared_backup
   if [ "$CHANGES_STARTED" -eq 1 ]; then
     remove_asr_managed_wiring
-    local prior_reapply_healthy=1
+    local prior_reapply_healthy=1 managed_path
     if [ "$PRIOR_ASR_CAN_REAPPLY" -eq 1 ]; then
       install -o root -g root -m 755 "$CURRENT_LINK_PREVIOUS/scripts/asr-reapply.sh" \
         /usr/local/sbin/allscan-reimagined-reapply
@@ -582,6 +611,7 @@ rollback_on_error() {
     for helper_spec in \
       "scripts/asr-release-check.py:/usr/local/sbin/allscan-reimagined-release-check" \
       "scripts/asr-rollback.py:/usr/local/sbin/allscan-reimagined-rollback" \
+      "scripts/asr-updater.py:/usr/local/sbin/allscan-reimagined-updater" \
       "scripts/asr-asterisk-read.sh:/usr/local/sbin/allscan-reimagined-asterisk-read" \
       "scripts/asr_bridge_status.py:/usr/local/sbin/allscan-reimagined-standard-bridge-status" \
       "scripts/asr-bridge-control.py:/usr/local/sbin/allscan-reimagined-bridge-control" \
@@ -645,6 +675,19 @@ rollback_on_error() {
       rmdir /opt/allscan-reimagined/releases /opt/allscan-reimagined >/dev/null 2>&1 || true
       if [ "$ASR_FRIENDLY_NAMES_DROPIN_WAS_PRESENT" -eq 1 ]; then
         systemctl reset-failed asl3-update-astdb.service >/dev/null 2>&1 || true
+      fi
+      for managed_path in $ASR_LIVE_SERVICE_FILES; do
+        systemctl disable --now "$managed_path" >/dev/null 2>&1 || true
+        rm -f -- "/etc/systemd/system/$managed_path"
+      done
+      if ! asr_maintenance_worker_active; then
+        for managed_path in $ASR_MAINTENANCE_WORKER_FILES; do
+          case "$managed_path" in
+            *.service) rm -f -- "/etc/systemd/system/$managed_path" ;;
+            *) rm -f -- "/usr/local/sbin/$managed_path" ;;
+          esac
+        done
+        systemctl daemon-reload >/dev/null 2>&1 || true
       fi
       echo "Removed orphaned ASR persistence wiring; no valid previous ASR installation was found." >&2
     fi
