@@ -287,6 +287,18 @@
     }
     var icon=row.querySelector('.asr-bridge-toggle .asr-settings-toggle-icon');if(icon)icon.textContent='>';bridgeEditor.hidden=false;document.body.classList.add('asr-modal-open');startMeters(row);var first=body.querySelector('select,input,button');if(first)first.focus()
   }
+  // EchoLink Setup lives on the dashboard; Settings > Bridges links to it.
+  function addEchoLinkSetupLink() {
+    var diagnostics = document.querySelector('[data-settings-section="bridge-diagnostics"]')
+    if (!diagnostics || document.querySelector('[data-settings-section="echolink-setup"]')) return
+    var section = document.createElement('section')
+    section.className = 'asr-settings-section'; section.dataset.settingsSection = 'echolink-setup'
+    if (diagnostics.hidden) section.hidden = true
+    section.innerHTML = '<div class="asr-settings-section-heading"><span class="asr-settings-section-title">EchoLink</span></div>'
+      + '<p class="asr-settings-help">Set up EchoLink, change the station details or audio gain, run diagnostics, or restore a backup.</p>'
+      + '<p class="asr-settings-help-action"><a class="asr-settings-help-button" href="' + escapeText(base + '/?echolink=setup') + '">Open EchoLink Setup</a></p>'
+    diagnostics.parentNode.insertBefore(section, diagnostics)
+  }
   function openTgifLoginFromLink() {
     var params = new URLSearchParams(window.location.search)
     if (params.get('tgif') !== 'login') return
@@ -380,7 +392,7 @@
     })
   }
 
-  compactNavigation();flattenSections();document.querySelectorAll('.asr-bridge-settings-row').forEach(enhanceBridgeRow)
+  compactNavigation();addEchoLinkSetupLink();flattenSections();document.querySelectorAll('.asr-bridge-settings-row').forEach(enhanceBridgeRow)
   var table=document.querySelector('.asr-bridge-settings-table');if(table&&window.MutationObserver)new MutationObserver(function(){table.querySelectorAll('.asr-bridge-settings-row').forEach(enhanceBridgeRow)}).observe(table,{childList:true})
   var addBridge=document.querySelector('.asr-add-bridge-button');if(addBridge)addBridge.addEventListener('click',function(){setTimeout(function(){var rows=table&&table.querySelectorAll('.asr-bridge-settings-row');if(rows&&rows.length)openBridgeEditor(rows[rows.length-1])},0)})
   document.querySelectorAll('[data-open-modal]').forEach(function(button){button.addEventListener('click',function(){openModal(document.getElementById(button.dataset.openModal))})})

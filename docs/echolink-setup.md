@@ -1,6 +1,6 @@
 # EchoLink setup (#160)
 
-Admins open **Menu → Admin → EchoLink Setup**.
+Admins open **Settings → Bridges → Open EchoLink Setup**.
 
 ## What it does
 

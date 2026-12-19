@@ -73,7 +73,6 @@ Open **Menu** at the top right. Administrators see these items.
 **Menu → Admin** contains:
 
 - **My Account**, **Settings**, **Manage Favorites**
-- **EchoLink Setup**
 - **Help & Instructions**, the in-dashboard version of this guide
 - **System Health & Integrity**
 - **Update ASR**
@@ -286,7 +285,7 @@ Locations come from QRZ if you saved your QRZ details under **Settings → Looku
 
 ## 11. EchoLink
 
-Open **Menu → Admin → EchoLink Setup**. You can install and enable EchoLink, change its settings, run a check, turn it off, and restore an earlier backup. A backup is made before every change, and the password is never shown.
+Open **Settings → Bridges → Open EchoLink Setup**. You can install and enable EchoLink, change its settings, run a check, turn it off, and restore an earlier backup. A backup is made before every change, and the password is never shown.
 
 You can set the audio level in each direction (EchoLink to AllStar, and AllStar to EchoLink). Saving a level does not drop your links. Reloading the EchoLink driver does drop active EchoLink connections, so the page asks first.
 

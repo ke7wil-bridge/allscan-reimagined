@@ -827,6 +827,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const menuRef = useRef<HTMLDivElement>(null)
   const reportBugParamHandled = useRef(false)
   const updateAsrParamHandled = useRef(false)
+  const echoLinkParamHandled = useRef(false)
   const nodeMessagesArmed = useRef(false)
   const lastNodeMessage = useRef('')
   const nodeMessagesBodyRef = useRef<HTMLDivElement>(null)
@@ -1490,6 +1491,18 @@ function App({ config }: { config: RuntimeConfig }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSupportFeedbackOpen(true)
   }, [])
+
+  // Settings > Bridges links here with ?echolink=setup to open EchoLink Setup.
+  useEffect(() => {
+    if (echoLinkParamHandled.current || !authStatus.isAdmin) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('echolink') !== 'setup') return
+    echoLinkParamHandled.current = true
+    params.delete('echolink')
+    replaceDashboardQuery(params)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setEchoLinkSetupOpen(true)
+  }, [authStatus.isAdmin])
 
   useEffect(() => {
     if (updateAsrParamHandled.current || !authStatus.isAdmin) return
@@ -3971,7 +3984,6 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=account')} onClick={() => setMenuOpen(false)}>My Account</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-settings/')} onClick={() => setMenuOpen(false)}>Settings</a> : authStatus.loggedIn ? <a role="menuitem" href={asrPath('asr-settings/?section=appearance')} onClick={() => setMenuOpen(false)}>Settings</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
-                  {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setEchoLinkSetupOpen(true) }}>EchoLink Setup</button> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity<HealthMenuDot attention={systemHealthAttention} /></button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}

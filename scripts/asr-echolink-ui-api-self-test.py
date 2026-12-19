@@ -121,8 +121,13 @@ assert not re.search(r"print\([^)]*pwd", helper), "helper never prints pwd"
 assert "SECRET_KEYS" in helper and "confirmDisrupt" in helper
 
 app = read("src/App.tsx")
-entry = next(line for line in app.splitlines() if "setEchoLinkSetupOpen(true)" in line)
-assert entry.strip().startswith("{authStatus.isAdmin ?"), "menu entry is admin-only"
+# EchoLink Setup opens from Settings > Bridges (?echolink=setup), admins only,
+# and is not a main-menu item.
+assert "EchoLink Setup</button>" not in app, "EchoLink Setup is not in the main menu"
+assert "if (echoLinkParamHandled.current || !authStatus.isAdmin) return" in app, "settings link is admin-only"
+assert "params.get('echolink') !== 'setup'" in app
+settings_js = read("public/js/asr-settings-modern.js")
+assert "base + '/?echolink=setup'" in settings_js and 'data-settings-section="bridge-diagnostics"' in settings_js, "Settings > Bridges links to EchoLink Setup"
 assert "{echoLinkSetupOpen && authStatus.isAdmin ? <SectionErrorBoundary section=\"EchoLink Setup\" onClose={() => setEchoLinkSetupOpen(false)}><EchoLinkSetupDialog" in app
 
 dialog = read("src/components/EchoLinkSetupDialog.tsx")
@@ -134,6 +139,9 @@ assert "setPassword('')" in dialog, "password cleared after save"
 assert "confirmDisrupt: true" in dialog, "disruptive changes are confirmed"
 assert "'Content-Type': 'application/json'" in lib and "method: 'POST'" in lib
 assert "EchoLink → AllStar" in dialog and "AllStar → EchoLink" in dialog, "RX/TX labelled by direction"
+# Regression: a new onClose each dashboard render re-ran the focus effect and
+# jumped the dialog back to the top on every value change.
+assert "onCloseRef.current()" in dialog and "if (returnFocus?.isConnected) returnFocus.focus() }\n  }, [])" in dialog, "focus effect runs once"
 assert 'role="dialog"' in dialog and 'aria-modal="true"' in dialog and "Escape" in dialog
 
 print("EchoLink UI/API wiring self-test: PASS")
