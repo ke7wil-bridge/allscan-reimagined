@@ -1,7 +1,6 @@
 :root {
   color-scheme: dark;
   --bg: #090d12;
-  --topbar: #0b1118ee;
   --surface: #0e1823;
   --surface-raised: #142130;
   --surface-active: #193149;
@@ -33,19 +32,6 @@ body {
     Segoe UI,
     sans-serif;
 }
-.topbar {
-  position: sticky;
-  z-index: 10;
-  top: 0;
-  display: grid;
-  grid-template-columns: minmax(260px, 1fr) auto;
-  gap: 12px 30px;
-  padding: 15px max(20px, calc((100% - 1440px) / 2));
-  background: var(--topbar);
-  border-bottom: 1px solid var(--line);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-}
 h1 {
   font-size: 23px;
   margin: 0;
@@ -60,17 +46,6 @@ h2 {
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 1.5px;
-}
-.topbar p {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-.topbar nav {
-  grid-column: 1/-1;
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
 }
 button,
 .button,
@@ -92,10 +67,9 @@ button,
   text-decoration: none;
 }
 button:hover,
-.button:hover,
-button.active {
+.button:hover {
   border-color: var(--accent);
-  color: #fff;
+  color: var(--text);
   background: var(--surface-active);
 }
 button:focus-visible,
@@ -105,10 +79,6 @@ select:focus-visible,
 .report-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-.menu-button {
-  display: none;
-  align-self: center;
 }
 main {
   max-width: 1440px;
@@ -484,26 +454,6 @@ footer a {
   color: var(--accent);
 }
 @media (max-width: 700px) {
-  .topbar {
-    padding: 12px 15px;
-    grid-template-columns: 1fr auto;
-  }
-  .menu-button {
-    display: block;
-  }
-  .topbar nav {
-    display: none;
-    flex-direction: column;
-  }
-  .topbar nav.open {
-    display: flex;
-  }
-  .topbar nav button {
-    text-align: left;
-  }
-  .topbar h1 {
-    font-size: 19px;
-  }
   main {
     padding: 15px 10px 40px;
   }
@@ -571,6 +521,4 @@ footer a {
   .direction-note { font-size: 12px; }
 }
 
-.eyebrow a { color: inherit; font-size: 12px; letter-spacing: 0.5px; text-decoration: none; }
-.eyebrow a:hover, .eyebrow a:focus-visible { text-decoration: underline; }
 .empty-state { max-width: 760px; }

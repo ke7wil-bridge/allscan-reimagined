@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/asrplus-common.php';
+require __DIR__ . '/asrplus-shell.php';
 header('X-Content-Type-Options: nosniff');
 header('X-Robots-Tag: noindex, nofollow');
 header('Cache-Control: no-store');
@@ -27,7 +28,9 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
   <meta name="robots" content="noindex,nofollow">
   <title><?= $h($title) ?> · ASRPlus</title>
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
+  <link rel="stylesheet" href="shell.css?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/shell.css') ?: '', 0, 16)) ?>">
   <link rel="stylesheet" href="asrplus.css?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/asrplus.css') ?: '', 0, 16)) ?>">
+  <script src="shell.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/shell.js') ?: '', 0, 16)) ?>"></script>
 </head>
 <?php if ($notice !== ''): ?>
 <body class="asrplus-notice-page">
@@ -47,7 +50,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
 <body data-command-modify="1">
   <header class="topbar">
     <div class="brand"><img src="/asr/asr-logo-bright-r-tight.png" alt="ASR"><div class="brand-copy"><h1><span class="brand-title-line"><?= $h($network['name']) ?></span> <span class="brand-title-line brand-title-secondary">Monitor</span></h1><div class="brand-subtitle">Real-Time Hub Status, Connections, Activity &amp; Controls</div><div class="brand-status" id="summary">Loading hub status…</div></div></div>
-    <nav class="system-access menu-wrap" aria-label="Menu"><button id="menu-toggle" class="menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="menu-panel"><span class="menu-icon" aria-hidden="true">☰</span> <span class="menu-label">Menu</span></button><div id="menu-panel" class="menu-panel" hidden><label class="theme-control"><span>Theme</span><select id="theme" aria-label="Theme"><option value="standard">Standard</option><option value="dark">Dark Side</option><option value="light">Bright Side</option><option value="ocean">Deep Ocean</option><option value="matrix">Matrix</option></select></label><a id="reports-link" href="reports/">Reports</a><a id="updates-link" href="updates/">Updates</a><a id="capacity-link" href="capacity/">Capacity limit</a><a id="bans-link" href="bans/">Bans</a><a id="alerts-link" href="alerts/">Alerts</a><button id="preferences-menu" type="button" aria-haspopup="dialog">Preferences</button><a id="asr-link" href="/asr/">Open ASR</a></div></nav>
+    <?= asrplus_menu('', '') ?>
   </header>
   <dialog id="appearance-settings-dialog" class="ban-dialog" aria-labelledby="appearance-settings-title">
     <h2 id="appearance-settings-title">Preferences</h2>

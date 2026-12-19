@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
+require dirname(__DIR__) . '/asrplus-shell.php';
 
 $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
@@ -19,15 +20,11 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
   <link rel="stylesheet" href="../reports/reports.css?v=<?= $h($version(dirname(__DIR__) . '/reports/reports.css')) ?>">
   <link rel="stylesheet" href="../updates/updates.css?v=<?= $h($version(dirname(__DIR__) . '/updates/updates.css')) ?>">
+  <link rel="stylesheet" href="../shell.css?v=<?= $h($version(dirname(__DIR__) . '/shell.css')) ?>">
+  <script src="../shell.js?v=<?= $h($version(dirname(__DIR__) . '/shell.js')) ?>"></script>
 </head>
-<body>
-<header class="topbar">
-  <div>
-    <div class="eyebrow"><a href="../">&larr; Back to dashboard</a></div>
-    <h1><?= $h($name) ?> Bans</h1>
-    <p>Share bans across the whole network. Off unless you turn it on.</p>
-  </div>
-</header>
+<body class="asrp-page">
+<?= asrplus_page_header('bans/', $name, 'Bans', 'Share bans across the whole network. Off unless you turn it on.') ?>
 <main>
 <?php if (!$allowed || $network['state'] !== 'ok'): ?>
   <section class="panel" role="status">
