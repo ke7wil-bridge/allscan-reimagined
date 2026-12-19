@@ -311,7 +311,9 @@ def _roster_identity(row: object, config: dict[str, Any]) -> str:
     if not identity:
         return ""
     service_identities = {"RFCKRD0", "YSF-LIVE", "KF0WSS", "SRVPROB", "M7TEST"}
-    if identity in service_identities:
+    # Probe servers append letters to SRVPROB (SRVPROBA...); match the family.
+    service_prefixes = ("SRVPROB",)
+    if identity in service_identities or identity.startswith(service_prefixes):
         return ""
     filtered = set()
     for value in config.get("filteredStations", []) if isinstance(config.get("filteredStations"), list) else []:
