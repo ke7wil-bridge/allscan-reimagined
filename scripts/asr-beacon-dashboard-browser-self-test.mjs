@@ -18,9 +18,9 @@ try {
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
   for(const admin of [true,false]){
     const page=await browser.newPage({viewport:{width:390,height:844}})
-    // Kick and Ban are immediate: record any dialog so the test can prove none appeared.
-    const confirms=[]
-    page.on('dialog',dialog=>{confirms.push(dialog.message());void dialog.accept()})
+    // Kick and Ban are immediate; only Reconnect after an admin hold asks first.
+    const confirms=[]; let acceptDialogs=true
+    page.on('dialog',dialog=>{confirms.push(dialog.message());void (acceptDialogs?dialog.accept():dialog.dismiss())})
     const requests=[]; let globalRules=[]
     let linked=true, held=false, gainIn=-4, gainOut=-3, stale=false, reject=false
     const callsign='N0QA/7'
@@ -80,6 +80,15 @@ try {
       const awaitRequest=async count=>{for(let i=0;i<100&&requests.length<count;i++)await page.waitForTimeout(100);assert.equal(requests.length,count)}
       await click('Disconnect');await awaitRequest(1)
       await card.getByText('Unlinked',{exact:true}).waitFor()
+      await page.getByText('stays down until someone presses Reconnect',{exact:false}).first().waitFor()
+      assert.deepEqual(confirms,[],'Disconnect must stay immediate')
+      // Thomas report: a second click on the same spot silently re-linked the room.
+      acceptDialogs=false;await click('Reconnect');await page.waitForTimeout(1500)
+      assert.equal(requests.length,1,'Declining the hold prompt must not reconnect')
+      assert.equal(confirms.length,1)
+      assert.match(confirms[0],/disconnected on purpose/)
+      assert(await card.getByText('Unlinked',{exact:true}).isVisible())
+      acceptDialogs=true
       reject=true;await click('Reconnect');await awaitRequest(2)
       await page.getByText('Fixture control rejected',{exact:false}).first().waitFor()
       assert(await card.getByText('Unlinked',{exact:true}).isVisible())
@@ -87,9 +96,10 @@ try {
       await card.getByRole('button',{name:'Disconnect',exact:true}).waitFor()
       assert.equal(await card.getByRole('button',{name:/dB$/}).count(),0)
       assert.equal(await card.getByText('Room bans',{exact:true}).count(),0)
+      assert.equal(confirms.length,3,'Each Reconnect from an admin hold asks once')
       await click('Kick');await awaitRequest(4)
       await card.getByLabel('Ban N0QA',{exact:true}).selectOption('15m');await awaitRequest(5)
-      assert.deepEqual(confirms,[],'Kick and Ban must not ask for confirmation')
+      assert.equal(confirms.length,3,'Kick and Ban must not ask for confirmation')
       assert.equal(requests[4].rule,'N0QA')
       assert.equal(requests[4].duration,'15m')
       assert.equal(requests[4].header,'global-ban-control')

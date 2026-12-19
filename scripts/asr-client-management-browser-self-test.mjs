@@ -306,6 +306,9 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     await dmrLink.getByText('Linked',{exact:true}).waitFor()
     assert(linkRequests.length===3 && linkRequests.every(r=>r.id==='dmr' && r.method==='POST' && r.header==='asr-standard-link')
       && linkRequests.map(r=>r.verb).join(',')==='disconnect,connect,connect', 'Standard Bridge requests were not scoped or authenticated-header POSTs')
+    // Reconnecting an admin hold asks once per press; Disconnect stays immediate.
+    assert(confirms.length === 2 && confirms.every(m => /disconnected on purpose/.test(m)), 'held reconnect did not ask first: ' + JSON.stringify(confirms))
+    confirms.length = 0
     await page.setViewportSize({width:1440,height:1000})
     console.log('PASS: Standard Bridge controls, independent holds, failed reconnect and mobile reconnect (fixture API)')
 

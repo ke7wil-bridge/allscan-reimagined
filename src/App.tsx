@@ -129,6 +129,8 @@ const TALKERS_OPEN_KEY = 'asrTalkersOpen.v1'
 const UPDATE_NOTICE_DISMISS_KEY = 'asrUpdateNoticeDismissedVersion.v1'
 const WHATS_NEW_SEEN_KEY = 'asrWhatsNewSeenVersion.v1'
 const FAVORITES_LOAD_ERROR = 'Favorites list could not be loaded.'
+const MANUAL_HOLD_RECONNECT_PROMPT = (name: string) => `${name} was disconnected on purpose and is held down. Reconnect it now?`
+const MANUAL_HOLD_DISCONNECTED_MESSAGE = (name: string) => `${name} disconnected. It stays down until someone presses Reconnect.`
 const GLOBAL_BAN_DURATIONS = [
   { value: '15m', label: '15 minutes' },
   { value: '1h', label: '1 hour' },
@@ -2921,13 +2923,16 @@ function App({ config }: { config: RuntimeConfig }) {
     setBridgeControlBusy('')
   }
 
-  async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}) {
+  async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}, heldByAdmin = false) {
     const owner = 'beacon-control'
     if (!authStatus.canModify || (!['connect','disconnect'].includes(verb) && !authStatus.isAdmin)) return
+    // The Disconnect button turns into Reconnect in the same place. A second
+    // click must not silently undo an admin's deliberate drop.
+    if (verb === 'connect' && heldByAdmin && !window.confirm(MANUAL_HOLD_RECONNECT_PROMPT('Beacon room'))) return
     if (!beginBridgeControl(owner)) return
     try {
       const result = await controlBeacon(verb, fields)
-      appendNodeMessage(result.message)
+      appendNodeMessage(verb === 'disconnect' ? MANUAL_HOLD_DISCONNECTED_MESSAGE('Beacon room') : result.message)
       if (verb === 'bans') {
         const names = result.bans || []
         window.alert(names.length ? 'QSO One room ban list (read-only): ' + names.join(', ') + '. Remove ASR-created bans from the Global Ban list.' : 'No Beacon room bans.')
@@ -2943,10 +2948,12 @@ function App({ config }: { config: RuntimeConfig }) {
 
   async function controlStandardLink(card: BridgeCardView, verb: 'connect' | 'disconnect') {
     const owner = `standard-link-${card.id}`
-    if (!authStatus.canModify || !card.standardLinkControl || !beginBridgeControl(owner)) return
+    if (!authStatus.canModify || !card.standardLinkControl) return
+    if (verb === 'connect' && card.manualDisconnect === true && !window.confirm(MANUAL_HOLD_RECONNECT_PROMPT(card.title))) return
+    if (!beginBridgeControl(owner)) return
     try {
       const result = await setStandardBridgeLink(card.id, verb)
-      appendNodeMessage(result.message)
+      appendNodeMessage(verb === 'disconnect' ? MANUAL_HOLD_DISCONNECTED_MESSAGE(card.title) : result.message)
     } catch (error) {
       appendNodeMessage(error instanceof Error ? error.message : 'Standard Bridge link control failed.')
     } finally {
@@ -4486,7 +4493,7 @@ function App({ config }: { config: RuntimeConfig }) {
                       <i className="allscan-standard-link-dot" aria-hidden="true" />
                       <b data-link-state={card.digitalLinked ? 'linked' : 'unlinked'} title={card.beaconHeld ? 'Manually disconnected' : undefined}>{card.digitalLinked ? 'Linked' : 'Unlinked'}</b>
                       <button type="button" className="allscan-action-button" disabled={busy || Boolean(bridgeControlBusy) || !card.beaconControlReady}
-                        onClick={() => void handleBeaconControl(card.digitalLinked ? 'disconnect' : 'connect')}>
+                        onClick={() => void handleBeaconControl(card.digitalLinked ? 'disconnect' : 'connect', {}, card.beaconHeld === true)}>
                         {bridgeControlBusy === 'beacon-control' ? 'Working…' : card.digitalLinked ? 'Disconnect' : 'Reconnect'}
                       </button>
                     </div>
