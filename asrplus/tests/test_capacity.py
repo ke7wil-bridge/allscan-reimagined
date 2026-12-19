@@ -217,6 +217,16 @@ class Service(unittest.TestCase):
         status = self.service.status()
         self.assertEqual((status["connected"], status["exempt"], status["limit"], status["refused24h"]), (1, 2, 1, 2))
 
+    def test_status_catches_up_after_quick_changes(self):
+        self.assertTrue(self.reserve(1, "2001")["ok"])
+        self.service.write_status(force=True)
+        self.service.handle({"operation": "release", "token": "t1", "channel_id": "c1",
+                             "runtime_generation": "g1"}, self.uid)
+        self.assertTrue(self.service.status_dirty)          # throttled, not lost
+        self.service.write_status(force=True)
+        self.assertEqual(json.loads(self.status.read_text())["connected"], 0)
+        self.assertFalse(self.service.status_dirty)
+
     def test_count_only_never_refuses(self):
         self.write_config(enforce=False)
         self.assertTrue(self.reserve(1, "2001")["ok"])

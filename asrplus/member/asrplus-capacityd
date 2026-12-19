@@ -85,6 +85,7 @@ class AdmissionService:
         self.config_problem = "not loaded"
         self.over_limit_events: list[float] = []
         self.status_written = 0.0
+        self.status_dirty = False
         self.refresh()
 
     def refresh(self) -> None:
@@ -197,8 +198,9 @@ class AdmissionService:
             return
         now = self.clock()
         if not force and now - self.status_written < 1:
+            self.status_dirty = True   # written within a second by the serve loop
             return
-        self.status_written = now
+        self.status_written, self.status_dirty = now, False
         try:
             payload = canonical(self.status())
             fd, temp = tempfile.mkstemp(dir=str(self.status_path.parent), prefix=".status.")
@@ -236,10 +238,10 @@ def serve(service: AdmissionService, socket_path: Path, group: str) -> None:
         os.chmod(socket_path, 0o660)
         os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
         sock.listen(256)
-        sock.settimeout(15)
         service.write_status(force=True)
         notify_ready()
         while True:
+            sock.settimeout(1 if service.status_dirty else 15)
             try:
                 channel, _ = sock.accept()
             except socket.timeout:
