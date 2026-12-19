@@ -20,10 +20,12 @@ import contextlib
 import email.message
 import email.utils
 import fcntl
+import ipaddress
 import json
 import re
 import secrets as _secrets
 import smtplib
+import socket
 import ssl
 import time
 import urllib.error
@@ -266,14 +268,26 @@ class Transport:
         context = ssl.create_default_context()
         if channel["security"] == "ssl":
             client = smtplib.SMTP_SSL(channel["host"], channel["port"], timeout=TIMEOUT, context=context)
-        else:
+        elif channel["security"] == "starttls":
             client = smtplib.SMTP(channel["host"], channel["port"], timeout=TIMEOUT)
+            client.starttls(context=context)
+        else:
+            # No encryption only to a relay on this node: connect to the checked loopback address.
+            client = smtplib.SMTP(loopback_address(channel["host"]), channel["port"], timeout=TIMEOUT)
         with client:
-            if channel["security"] == "starttls":
-                client.starttls(context=context)
             if channel.get("user"):
                 client.login(channel["user"], channel.get("password", ""))
             client.send_message(message)
+
+
+def loopback_address(host: str) -> str:
+    """The host's address if it is on this node only; refuse anything else."""
+    if host not in LOCAL_HOSTS:
+        raise ValueError("an unencrypted relay must be on this node")
+    addresses = {item[4][0] for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    if not addresses or not all(ipaddress.ip_address(item.split("%")[0]).is_loopback for item in addresses):
+        raise ValueError("an unencrypted relay must be on this node")
+    return sorted(addresses)[0]
 
 
 def _transport(env: capnet.Env) -> Transport:
