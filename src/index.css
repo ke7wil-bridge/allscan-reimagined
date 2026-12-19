@@ -13,6 +13,7 @@
 @import "./styles/asr/11-locked-connection-and-bridge.css";
 @import "./styles/asr/12-st-asl-picard.css";
 @import "./styles/asr/13-passkeys.css";
+@import "./styles/asr/14-bridge-title-header.css";
 
 
 /* Issue 281: preserve the existing client row height. */

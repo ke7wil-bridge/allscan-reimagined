@@ -372,6 +372,32 @@ function writeDashboardModuleOrder(order: DashboardModuleKey[]) {
   }
 }
 
+const DMR_SHORT_NAMES: Record<string, string> = {
+  tgif: 'DMR TGIF', freedmr: 'DMR FreeDMR', dmrplus: 'DMR+', systemx: 'DMR SystemX',
+  amcomm: 'DMR AmComm', vkdmr: 'VKDMR', custom: 'DMR Custom',
+}
+
+// First word of a network name, ignoring any "(note)" part.
+function firstDmrWord(text: string) {
+  return text.split('(')[0].trim().split(' ')[0] || ''
+}
+
+// DMR card titles that always say DMR, spelled out in full. The two-line card header
+// holds them; the full text is also on hover.
+function dmrCardTitle(title: string, network?: string, label?: string) {
+  const key = (network || '').trim().toLowerCase()
+  if (!key) {
+    const plain = title.replace(/\s+Bridge$/i, '').trim()
+    return plain && plain !== title.trim() && !/^Net$/i.test(plain) ? { text: plain, full: title.trim() } : { text: title, full: undefined }
+  }
+  if (key === 'custom') {
+    const word = firstDmrWord(title)
+    if (word && !/^(dmr|custom|bridge|tgif)$/i.test(word)) return { text: `DMR ${word}`.slice(0, 16), full: `DMR Bridge: ${title.trim()}` }
+  }
+  const short = DMR_SHORT_NAMES[key] || `DMR ${firstDmrWord(label || key)}`.slice(0, 16)
+  return { text: short, full: `DMR Bridge: ${(label || title).trim()}` }
+}
+
 function compactBridgeDetailTitle(title: string) {
   if (title === 'Connected DMR Clients') return 'Connected Clients'
   if (title === 'Linked YSF Gateways') return 'Connected Clients'
@@ -4417,6 +4443,8 @@ function App({ config }: { config: RuntimeConfig }) {
             <div className="allscan-bridge-grid">
               {orderedVisibleBridgeCards(config.bridges, bridgeState.cards, netBridgeMode, config.bridgeOrderVersion).map((card) => {
                 const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id)
+                const baseTitle = card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' && card.mode !== 'beacon' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title
+                const dmrTitle = dmrCardTitle(baseTitle, card.cardType === 'standard' && card.mode === 'dmr' ? bridgeConfig?.dmrNetwork : '', bridgeConfig?.dmrNetworkLabel)
                 const bridgeCapabilities = bridgeConfig?.adminCapabilities?.bridgeControl || []
                 const canConnect = bridgeCapabilities.includes('connect')
                 const canDisconnect = bridgeCapabilities.includes('disconnect')
@@ -4461,7 +4489,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   className={`allscan-bridge-card${card.cardType !== 'standard' ? ' allscan-net-bridge-card' : ''}${bridgeClientsOpen.has(card.id) || bridgeHistoryOpen.has(card.id) ? ' is-detail-expanded' : ''} ${bridgeRoleClasses[card.status]}`}
                 >
                   <div className="allscan-bridge-head">
-                    <span className="allscan-bridge-head-title">{card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' && card.mode !== 'beacon' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title}</span>
+                    <span className="allscan-bridge-head-title" title={dmrTitle.full}>{dmrTitle.text}</span>
                     <span className="allscan-bridge-head-actions">
                       <button
                         type="button"
