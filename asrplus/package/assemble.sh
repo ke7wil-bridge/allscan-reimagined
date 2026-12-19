@@ -10,7 +10,7 @@ case "$version" in [0-9]*) ;; *) echo "assemble: bad version $version" >&2; exit
 mkdir -p "$pkg/lib" "$pkg/systemd" "$pkg/web"
 cp "$src"/common/*.py "$pkg/lib/"
 cp "$src/controller/asrplus-control" "$src/controller/asrplus-remote-endpoint" \
-   "$src/controller/asrplus-status" "$src/controller/asrplus-report-recorder" "$src/member/asrplus-agent" "$src/setup/asrplus" "$pkg/lib/"
+   "$src/controller/asrplus-status" "$src/controller/asrplus-report-recorder" "$src/controller/asrplus-update-manager" "$src/member/asrplus-agent" "$src/setup/asrplus" "$pkg/lib/"
 cp "$src"/package/systemd/* "$pkg/systemd/"
 cp -R "$src"/web/. "$pkg/web/"
 rm -rf "$pkg/web/tests"

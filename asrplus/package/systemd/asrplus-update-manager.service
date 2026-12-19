@@ -1,0 +1,20 @@
+[Unit]
+Description=ASRPlus master: advance a fleet update rollout by one step
+After=network-online.target
+ConditionPathExists=/etc/allscan-reimagined/asrplus-network.json
+ConditionPathExists=/etc/asrplus/update-manager.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/asrplus-update-manager --tick
+User=root
+Group=root
+TimeoutStartSec=120
+UMask=0077
+PrivateTmp=true
+ProtectClock=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
