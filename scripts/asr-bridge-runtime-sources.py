@@ -316,6 +316,7 @@ def describe(mode: str) -> dict[str, Any]:
 
 
 DSTAR_TARGET = "DStarGateway/dstargateway"
+DSTAR_BUILD_FLAGS = "-W -O3 -Wall -std=c++17 -include cstdint"
 
 
 def patch_gateway_source(gateway_dir: Path, mode: str) -> None:
@@ -640,9 +641,12 @@ def prepare(mode: str, destination: Path, packages: bool) -> dict[str, Any]:
             gateway_dir = tree / source.directory
             patch_gateway_source(gateway_dir, mode)
             # DStarGateway is heavy C++; one job keeps 1 GB nodes out of swap.
+            # The pinned D-Star source predates GCC 15: it lacks <cstdint> and trips
+            # -Werror on a warning. Build with the same flags minus -Werror, plus
+            # a forced <cstdint>, so newer host toolchains compile the same audited source.
             subprocess.run(
                 ["make", "-C", str(gateway_dir), "-j1" if mode == "dstar" else "-j2",
-                 *([DSTAR_TARGET] if mode == "dstar" else [])],
+                 *(["CPPFLAGS=" + DSTAR_BUILD_FLAGS, DSTAR_TARGET] if mode == "dstar" else [])],
                 check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
             gateway = gateway_dir / (DSTAR_TARGET if mode == "dstar" else source.binary)
