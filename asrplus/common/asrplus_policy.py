@@ -140,7 +140,7 @@ def atomic_write(path: Path, payload: dict, mode: int = 0o600) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode)
+        os.chmod(temporary, mode & 0o640)  # never world-accessible, whatever the caller asks
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
