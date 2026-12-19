@@ -373,8 +373,8 @@ function writeDashboardModuleOrder(order: DashboardModuleKey[]) {
 }
 
 const DMR_SHORT_NAMES: Record<string, string> = {
-  tgif: 'DMR TGIF', freedmr: 'Free DMR', dmrplus: 'DMR+', systemx: 'DMR SysX',
-  amcomm: 'DMR AmCm', vkdmr: 'VK DMR', custom: 'DMR Cust',
+  tgif: 'DMR TGIF', freedmr: 'DMR FreeDMR', dmrplus: 'DMR+', systemx: 'DMR SystemX',
+  amcomm: 'DMR AmComm', vkdmr: 'VKDMR', custom: 'DMR Custom',
 }
 
 // First word of a network name, ignoring any "(note)" part.
@@ -382,16 +382,16 @@ function firstDmrWord(text: string) {
   return text.split('(')[0].trim().split(' ')[0] || ''
 }
 
-// Short DMR card titles that always say DMR. Every word is at most 5 characters so the
-// title fits the two-line card header even on the narrowest card. Full text on hover.
+// DMR card titles that always say DMR, spelled out in full. The two-line card header
+// holds them; the full text is also on hover.
 function dmrCardTitle(title: string, network?: string, label?: string) {
   const key = (network || '').trim().toLowerCase()
   if (!key) return { text: title, full: undefined }
   if (key === 'custom') {
     const word = firstDmrWord(title)
-    if (word && !/^(dmr|custom|bridge|tgif)$/i.test(word)) return { text: `DMR ${word}`.slice(0, 11), full: `DMR Bridge: ${title.trim()}` }
+    if (word && !/^(dmr|custom|bridge|tgif)$/i.test(word)) return { text: `DMR ${word}`.slice(0, 16), full: `DMR Bridge: ${title.trim()}` }
   }
-  const short = DMR_SHORT_NAMES[key] || `DMR ${firstDmrWord(label || key)}`.slice(0, 11)
+  const short = DMR_SHORT_NAMES[key] || `DMR ${firstDmrWord(label || key)}`.slice(0, 16)
   return { text: short, full: `DMR Bridge: ${(label || title).trim()}` }
 }
 

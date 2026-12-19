@@ -13,3 +13,12 @@
   text-overflow: clip;
   overflow-wrap: break-word;
 }
+
+/* On narrow cards the badge leaves little room for the title, so the title shrinks
+   with the card instead of being cut off. Wider cards keep their normal size. */
+.allscan-bridge-grid .allscan-bridge-card .allscan-bridge-head { container-type: inline-size; }
+@container (max-width: 190px) {
+  .allscan-bridge-grid .allscan-bridge-card .allscan-bridge-head .allscan-bridge-head-title {
+    font-size: 7cqw !important;
+  }
+}
