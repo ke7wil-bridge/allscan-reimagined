@@ -5229,7 +5229,7 @@ if ($action === 'beacon-control') {
 if ($action === 'standard-bridge-link') {
     asr_require_post();
     asr_require_same_origin();
-    asr_require_modify();
+    asr_require_admin();
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'asr-standard-link') asr_error('Invalid bridge link request.', 403);
     if (!asr_standard_link_control_available()) asr_error('Persistent Standard Bridge link control is unavailable on this installation.', 503);
     if (asr_bridge_mode(asr_bridge_config_by_id((string)($_POST['bridgeId'] ?? '')) ?? []) === 'beacon') asr_error('Use Beacon room controls.',400);
