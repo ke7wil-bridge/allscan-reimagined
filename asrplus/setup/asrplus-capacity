@@ -23,6 +23,8 @@ On the master:
   asrplus-capacity restart --node NODE
   asrplus-capacity recording show|text|upload|off|on|voices
                                      the optional recording a refused caller hears
+  asrplus-capacity exempt show       bridges and whitelist (never limited or idle disconnected)
+  asrplus-capacity exempt set [--bridges NODE...] [--whitelist on|off] [--allow NODE...]
   asrplus-capacity idle show
   asrplus-capacity idle set [--mode off|monitor|enforce] [--tier1 on|off]
       [--tier1-percent N] [--tier1-minutes N] [--tier2 on|off] [--tier2-percent N]
@@ -48,7 +50,7 @@ import asrplus_idle as idle  # noqa: E402
 import asrplus_network  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
 
-WEB_KEYS = {"action", "actor", "enforce", "limit", "nodes", "node", "text", "voice", "name", "data", "idle"}
+WEB_KEYS = {"action", "actor", "enforce", "limit", "nodes", "node", "text", "voice", "name", "data", "idle", "exempt"}
 
 
 def _agent():
@@ -87,6 +89,9 @@ def web(env: network.Env, raw: str) -> dict:
     if action == "idle-save":
         result = network.save(env, idle=request.get("idle"), actor=actor)
         return result | {"message": "Idle disconnect settings saved. Nodes get them shortly."}
+    if action == "exempt-save":
+        result = network.save(env, exempt=request.get("exempt"), actor=actor)
+        return result | {"message": "Exemptions saved. Nodes get them shortly."}
     if action == "recording-preview":
         return network.recording_preview(env)
     if action in {"recording-text", "recording-upload", "recording-off", "recording-on"}:
@@ -151,6 +156,36 @@ def idle_change(args) -> dict:
     if args.protect is not None:
         change["protected"] = args.protect
     return change
+
+
+def exempt_change(args) -> dict:
+    change: dict = {}
+    if args.bridges is not None:
+        change["bridges"] = args.bridges
+    whitelist: dict = {}
+    if args.whitelist:
+        whitelist["on"] = args.whitelist == "on"
+    if args.allow is not None:
+        whitelist["nodes"] = args.allow
+    if whitelist:
+        change["whitelist"] = whitelist
+    return change
+
+
+def exempt_command(env: network.Env, args) -> int:
+    if capacity.role(env) != "controller":
+        raise capacity.CapacityError("Run this on the master.")
+    result = network.save(env, exempt=exempt_change(args)) if args.what == "set" else network.overview(env)
+    info = result["exempt"]
+    if args.json:
+        print(json.dumps(info, indent=2))
+        return 0
+    print("Always exempt (capacity limit and idle disconnect): this network's nodes and its bridges")
+    print(f"  network: {' '.join(info['network']) or 'none'}")
+    print(f"  bridges: {' '.join(info['bridges']) or 'none'}")
+    whitelist = info["whitelist"]
+    print(f"Whitelist: {'on' if whitelist['on'] else 'off'}" + (f" ({' '.join(whitelist['nodes'])})" if whitelist["nodes"] else ""))
+    return 0
 
 
 def idle_command(env: network.Env, args) -> int:
@@ -238,6 +273,11 @@ def main(argv: list[str]) -> int:
     item.add_argument("--min-interval", type=int)
     item.add_argument("--max-per-hour", type=int)
     item.add_argument("--protect", nargs="*")
+    item = commands.add_parser("exempt")
+    item.add_argument("what", choices=["show", "set"])
+    item.add_argument("--bridges", nargs="*")
+    item.add_argument("--whitelist", choices=["on", "off"])
+    item.add_argument("--allow", nargs="*")
     item = commands.add_parser("set")
     item.add_argument("--enforce", choices=["on", "off"])
     item.add_argument("--limit", type=int)
@@ -245,9 +285,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     env = network.Env()
-    if args.command == "idle":
+    if args.command in {"idle", "exempt"}:
         try:
-            return idle_command(env, args)
+            return (idle_command if args.command == "idle" else exempt_command)(env, args)
         except (capacity.CapacityError, IntegrityError, asrplus_network.NetworkError) as error:
             print(str(error), file=sys.stderr)
             return 1

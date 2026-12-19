@@ -114,6 +114,15 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
       <tbody></tbody>
     </table></div>
   </section>
+  <section class="panel" aria-labelledby="exempt-title">
+    <h2 id="exempt-title">Exemptions</h2>
+    <p class="muted">The nodes of this network and its bridges never use a capacity slot and are never disconnected for being idle. Your bridges are listed here. The whitelist is off by default; while it is on, the stations on it are exempt the same way. Changes go to every node and take effect when each node receives them. A node that cannot reach the master keeps the last list it verified.</p>
+    <label>Bridge nodes (node numbers, always exempt) <textarea id="exempt-bridges" rows="2" style="width:100%"></textarea></label>
+    <div class="updates-row"><label><input id="exempt-on" type="checkbox"> Use the whitelist</label></div>
+    <label>Whitelisted stations (node numbers) <textarea id="exempt-list" rows="3" style="width:100%"></textarea></label>
+    <div class="updates-row"><button id="exempt-save" type="button">Save exemptions</button>
+      <span id="exempt-network" class="muted"></span></div>
+  </section>
   <script src="capacity.js?v=<?= $h($version(__DIR__ . '/capacity.js')) ?>"></script>
 <?php endif; ?>
 </main>
