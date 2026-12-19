@@ -39,8 +39,8 @@ if ($method === 'POST') {
     $body = is_string($raw) && strlen($raw) <= 4200000 ? json_decode($raw, true) : null;
     // Only an uploaded recording may be large; everything else stays small.
     if (is_array($body) && ($body['action'] ?? null) !== 'recording-upload' && strlen((string) $raw) > 4096) $body = null;
-    $actions = ['save', 'restart', 'recording-text', 'recording-upload', 'recording-off', 'recording-on', 'recording-preview'];
-    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'enforce', 'limit', 'nodes', 'node', 'text', 'voice', 'name', 'data'])
+    $actions = ['save', 'restart', 'recording-text', 'recording-upload', 'recording-off', 'recording-on', 'recording-preview', 'idle-save'];
+    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'enforce', 'limit', 'nodes', 'node', 'text', 'voice', 'name', 'data', 'idle'])
         || !in_array($body['action'] ?? null, $actions, true)) {
         capacity_json(['ok' => false, 'error' => 'Invalid request.'], 400);
     }

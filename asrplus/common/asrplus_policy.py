@@ -48,12 +48,29 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     "capacity": (int, 0, 1, 0),
     "capacityEnforce": (int, 0, 1, 0),
     "capacityLimit": (int, 1, 999, 60),
+    # Optional idle disconnect, only where the capacity limit runs (off unless
+    # the operator turns it on). idleMode: 0 off, 1 monitor (shows who would
+    # be disconnected, never acts), 2 enforce. Each tier has its own switch:
+    # at or above Percent of the limit, a station that has not transmitted
+    # for Minutes may be disconnected. Rate limits: one station per
+    # MinInterval seconds, at most MaxPerHour an hour.
+    "idleMode": (int, 0, 2, 0),
+    "idleTier1": (int, 0, 1, 0),
+    "idleTier1Percent": (int, 50, 100, 90),
+    "idleTier1Minutes": (int, 1, 1440, 120),
+    "idleTier2": (int, 0, 1, 0),
+    "idleTier2Percent": (int, 50, 100, 96),
+    "idleTier2Minutes": (int, 1, 1440, 60),
+    "idleMinInterval": (int, 60, 3600, 120),
+    "idleMaxPerHour": (int, 1, 30, 10),
 }
 # List settings: name -> (most entries, pattern of one entry). The master
 # fills capacityExempt with this network's node numbers; links between them
 # never use a capacity slot.
 LIST_SETTINGS: dict[str, tuple[int, str]] = {
     "capacityExempt": (500, r"[0-9]{3,10}"),
+    # Stations idle disconnect never touches (the operator's own list).
+    "idleProtected": (200, r"[0-9]{3,10}"),
 }
 # One small recording the network plays to a caller it refuses (raw u-law,
 # 8 kHz, the master renders it). Signed with the rest of the policy; the

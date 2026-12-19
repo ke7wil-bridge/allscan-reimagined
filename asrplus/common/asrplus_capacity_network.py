@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 import asrplus_capacity as capacity
 import asrplus_capacity_recording as recording
+import asrplus_idle
 import asrplus_network
 import asrplus_policy
 import asrplus_policy_store
@@ -52,7 +53,96 @@ def load_settings(env: Env, net: asrplus_network.Network | None = None) -> dict:
     limit = value.get("limit")
     return {"enforce": value.get("enforce") is True,
             "limit": limit if type(limit) is int and LIMIT_LOW <= limit <= LIMIT_HIGH else 60,
-            "nodes": sorted({item for item in value.get("nodes") or [] if item in ids})}
+            "nodes": sorted({item for item in value.get("nodes") or [] if item in ids}),
+            "idle": idle_settings(value.get("idle"))}
+
+
+IDLE_KEYS = {"mode", "tier1", "tier2", "minInterval", "maxPerHour", "protected"}
+
+
+def idle_settings(value: Any) -> dict:
+    """The network's idle disconnect settings, always complete and within limits."""
+    value = value if isinstance(value, dict) else {}
+    tier1 = value.get("tier1") if isinstance(value.get("tier1"), dict) else {}
+    tier2 = value.get("tier2") if isinstance(value.get("tier2"), dict) else {}
+    return asrplus_idle.clean({
+        "idleMode": value.get("mode"), "idleTier1": tier1.get("on"), "idleTier1Percent": tier1.get("percent"),
+        "idleTier1Minutes": tier1.get("minutes"), "idleTier2": tier2.get("on"),
+        "idleTier2Percent": tier2.get("percent"), "idleTier2Minutes": tier2.get("minutes"),
+        "idleMinInterval": value.get("minInterval"), "idleMaxPerHour": value.get("maxPerHour"),
+        "idleProtected": value.get("protected")})
+
+
+def check_idle(value: Any) -> dict:
+    """Refuse anything out of range in a requested idle change (plain-language reasons)."""
+    if not isinstance(value, dict) or set(value) - IDLE_KEYS:
+        raise capacity.CapacityError("Invalid idle disconnect settings.")
+    spec = asrplus_policy.SETTINGS
+
+    def whole(item: Any, name: str, label: str) -> int:
+        _, low, high, _ = spec[name]
+        if type(item) is not int or not low <= item <= high:
+            raise capacity.CapacityError(f"{label} must be a whole number from {low} to {high}.")
+        return item
+
+    if "mode" in value and value["mode"] not in ("off", "monitor", "enforce"):
+        raise capacity.CapacityError("Idle disconnect must be off, watch only, or on.")
+    for number, name in (("1", "tier1"), ("2", "tier2")):
+        tier = value.get(name)
+        if tier is None:
+            continue
+        if not isinstance(tier, dict) or set(tier) - {"on", "percent", "minutes"}:
+            raise capacity.CapacityError(f"Invalid tier {number} settings.")
+        if "on" in tier and type(tier["on"]) is not bool:
+            raise capacity.CapacityError(f"Tier {number} must be on or off.")
+        if "percent" in tier:
+            whole(tier["percent"], f"idleTier{number}Percent", f"Tier {number} percent")
+        if "minutes" in tier:
+            whole(tier["minutes"], f"idleTier{number}Minutes", f"Tier {number} idle minutes")
+    if "minInterval" in value:
+        whole(value["minInterval"], "idleMinInterval", "Seconds between disconnects")
+    if "maxPerHour" in value:
+        whole(value["maxPerHour"], "idleMaxPerHour", "Disconnects per hour")
+    if "protected" in value:
+        items = value["protected"]
+        if not isinstance(items, list) or len(items) > 200 \
+                or any(not isinstance(item, str) or not capacity.NODE.fullmatch(item) for item in items):
+            raise capacity.CapacityError("Protected stations must be node numbers (200 at most).")
+    return value
+
+
+def merge_idle(current: dict, change: dict) -> dict:
+    merged = {"mode": current["mode"], "tier1": dict(current["tier1"]), "tier2": dict(current["tier2"]),
+              "minInterval": current["minInterval"], "maxPerHour": current["maxPerHour"],
+              "protected": list(current["protected"])}
+    if "mode" in change:
+        merged["mode"] = {"off": 0, "monitor": 1, "enforce": 2}[change["mode"]]
+    for name in ("tier1", "tier2"):
+        for key, item in (change.get(name) or {}).items():
+            merged[name][key] = int(item) if key == "on" else item
+    for key in ("minInterval", "maxPerHour"):
+        if key in change:
+            merged[key] = change[key]
+    if "protected" in change:
+        merged["protected"] = sorted(set(change["protected"]))
+    if merged["tier1"]["on"] and merged["tier2"]["on"] and merged["tier2"]["percent"] <= merged["tier1"]["percent"]:
+        raise capacity.CapacityError("Tier 2 must start at a higher percent than tier 1.")
+    if merged["tier1"]["on"] and merged["tier2"]["on"] and merged["tier2"]["minutes"] > merged["tier1"]["minutes"]:
+        raise capacity.CapacityError("Tier 2 is for a fuller node, so its idle time cannot be longer than tier 1's.")
+    if merged["mode"] and not (merged["tier1"]["on"] or merged["tier2"]["on"]):
+        raise capacity.CapacityError("Turn on at least one tier, or set idle disconnect to off.")
+    return merged
+
+
+def idle_policy(idle: dict, on: int) -> dict:
+    """The idle settings one node gets (all defaults when the node is not included)."""
+    if not on:
+        return {name: asrplus_policy.SETTINGS[name][3] for name in asrplus_idle.SETTING_NAMES} | {"idleProtected": []}
+    return {"idleMode": idle["mode"], "idleTier1": idle["tier1"]["on"], "idleTier1Percent": idle["tier1"]["percent"],
+            "idleTier1Minutes": idle["tier1"]["minutes"], "idleTier2": idle["tier2"]["on"],
+            "idleTier2Percent": idle["tier2"]["percent"], "idleTier2Minutes": idle["tier2"]["minutes"],
+            "idleMinInterval": idle["minInterval"], "idleMaxPerHour": idle["maxPerHour"],
+            "idleProtected": idle["protected"]}
 
 
 def _queue_command(env: Env, hub: asrplus_network.Hub, fields: dict) -> str:
@@ -73,7 +163,7 @@ def _start_local_apply(env: Env) -> None:
 
 
 def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
-         actor: str = "") -> dict:
+         idle: Any = None, actor: str = "") -> dict:
     """Change the network's capacity settings and send each node its share."""
     net = network(env)
     current = load_settings(env, net)
@@ -95,6 +185,8 @@ def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
                 raise capacity.CapacityError(f"{str(item)[:40]} is not in this network.")
             chosen.add(hub.id)
         current["nodes"] = sorted(chosen)
+    if idle is not None:
+        current["idle"] = merge_idle(current["idle"], check_idle(idle))
     current["changedBy"] = str(actor)[:80]
     current["changedAt"] = int(env.clock())
     capacity._atomic_json(env.path(SETTINGS), current, 0o600)
@@ -112,8 +204,10 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
         sound = recording.blob(env) if on else None
         wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
                   "capacityLimit": current["limit"], "capacityExempt": exempt, "capacityRecording": sound}
+        wanted |= idle_policy(current["idle"], on)
         if hub.controller:
-            local = {key: value for key, value in wanted.items() if key not in {"capacityExempt", "capacityRecording"}}
+            local = {key: value for key, value in wanted.items()
+                     if key not in {"capacityExempt", "capacityRecording"}}
             if sound:
                 local["capacityRecording"] = sound["sha256"]
                 capacity._atomic_bytes(env.path("etc/asrplus/capacity-recording.ulaw"),
@@ -160,7 +254,8 @@ def _clean_node(node: Any) -> dict | None:
     def number(value: Any) -> int | None:
         return value if type(value) is int and 0 <= value <= 1_000_000 else None
 
-    return {
+    idle = asrplus_idle.clean_view(node.get("idle"))
+    return ({"idle": idle} if idle is not None else {}) | {
         "phase": node.get("phase") if node.get("phase") in {"off", "installed", "removing"} else "off",
         "restartNeeded": node.get("restartNeeded") is True,
         "recording": node.get("recording") is True,
@@ -181,7 +276,19 @@ def overview(env: Env) -> dict:
     return {"ok": True, "enforce": current["enforce"], "limit": current["limit"],
             "limitRange": [LIMIT_LOW, LIMIT_HIGH],
             "recording": recording_view(env),
+            "idle": idle_view(current["idle"]),
             "nodes": [node_view(env, hub, current) for hub in hubs]}
+
+
+def idle_view(idle: dict) -> dict:
+    spec = asrplus_policy.SETTINGS
+    return {"mode": {0: "off", 1: "monitor", 2: "enforce"}[idle["mode"]],
+            "tier1": {"on": idle["tier1"]["on"] == 1, "percent": idle["tier1"]["percent"],
+                      "minutes": idle["tier1"]["minutes"]},
+            "tier2": {"on": idle["tier2"]["on"] == 1, "percent": idle["tier2"]["percent"],
+                      "minutes": idle["tier2"]["minutes"]},
+            "minInterval": idle["minInterval"], "maxPerHour": idle["maxPerHour"], "protected": idle["protected"],
+            "ranges": {name: list(spec[name][1:3]) for name in asrplus_idle.SETTING_NAMES if name != "idleMode"}}
 
 
 def recording_view(env: Env) -> dict:
