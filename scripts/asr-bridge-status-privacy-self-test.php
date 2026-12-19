@@ -93,6 +93,7 @@ function asr_secure_root_json($path) { return $GLOBALS['watcherFixture']; }
 function asr_raw_runtime_config() { return ['bridges'=>[
     ['id'=>'ysf','mode'=>'ysf','node'=>'1002','cardType'=>'standard'],
     ['id'=>'m17','mode'=>'m17','node'=>'1004','cardType'=>'standard'],
+    ...($GLOBALS['extraBridges'] ?? []),
 ]]; }
 function asr_runtime_config() { return asr_raw_runtime_config(); }
 function asr_bridge_mode($bridge) { return $bridge['mode']; }
@@ -137,5 +138,30 @@ try {
     $full = asr_bridge_status_payload()['bridge'];
     assertPrivacy($full['ysf']['current_user'] === 'N0OLD', 'fresh legacy fallback lost');
 } finally { unlink($file); rmdir($watcherDir); }
+
+// A configured D-Star Standard Bridge must reach the dashboard (#638):
+// the runtime bridge list and the live-status sanitizer both keep it.
+foreach (['asr_bridge_mode', 'asr_is_supported_bridge'] as $real) {
+    $start = strpos($api, 'function ' . $real . '(');
+    $end = strpos($api, "\n}\n", $start);
+    assertPrivacy($start !== false && $end !== false, $real . ' missing');
+    eval(str_replace(['function asr_bridge_mode(', 'asr_bridge_mode($bridge)', 'function asr_is_supported_bridge('],
+        ['function real_asr_bridge_mode(', 'real_asr_bridge_mode($bridge)', 'function real_asr_is_supported_bridge('],
+        substr($api, $start, $end - $start + 2)));
+}
+foreach (['dstar', 'd-star', 'DSTAR_1006'] as $value) {
+    assertPrivacy(real_asr_bridge_mode(['mode' => $value]) === 'dstar', 'D-Star mode not recognized: ' . $value);
+}
+assertPrivacy(real_asr_is_supported_bridge(['id' => 'dstar', 'mode' => 'dstar', 'cardType' => 'standard']),
+    'D-Star bridge dropped from the dashboard bridge list');
+assertPrivacy(!real_asr_is_supported_bridge(['id' => 'other', 'mode' => 'other']), 'unknown bridge mode accepted');
+$extraBridges = [['id'=>'dstar','mode'=>'dstar','node'=>'1006','cardType'=>'standard']];
+$watcherFixture = ['updated_epoch'=>time(), 'bridges'=>['dstar'=>['node'=>'1006','role'=>'idle','linked'=>true,
+    'reflector'=>'XLX641','module'=>'A','link_protocol'=>'DCS','online'=>true]]];
+$standard = asr_standard_bridge_live_statuses();
+assertPrivacy(isset($standard['dstar']) && $standard['dstar']['linked'] === true
+    && $standard['dstar']['reflector'] === 'XLX641' && $standard['dstar']['module'] === 'A'
+    && $standard['dstar']['link_protocol'] === 'DCS', 'D-Star live status dropped or link state lost');
+$extraBridges = [];
 
 echo "ASR bridge-status privacy self-test: ok\n";
