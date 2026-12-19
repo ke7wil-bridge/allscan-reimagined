@@ -372,6 +372,13 @@ function writeDashboardModuleOrder(order: DashboardModuleKey[]) {
   }
 }
 
+function dmrCardTitle(title: string, network?: string) {
+  const label = (network || '').trim()
+  if (!label || !/^DMR Bridge$/i.test(title.trim())) return { text: title, full: undefined }
+  // Never longer than the old "DMR Bridge" (10 chars), so cards do not wrap.
+  return { text: /dmr/i.test(label) || label.length > 5 ? label : `DMR · ${label}`, full: `DMR Bridge: ${label}` }
+}
+
 function compactBridgeDetailTitle(title: string) {
   if (title === 'Connected DMR Clients') return 'Connected Clients'
   if (title === 'Linked YSF Gateways') return 'Connected Clients'
@@ -4417,6 +4424,8 @@ function App({ config }: { config: RuntimeConfig }) {
             <div className="allscan-bridge-grid">
               {orderedVisibleBridgeCards(config.bridges, bridgeState.cards, netBridgeMode, config.bridgeOrderVersion).map((card) => {
                 const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id)
+                const baseTitle = card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' && card.mode !== 'beacon' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title
+                const dmrTitle = dmrCardTitle(baseTitle, card.cardType === 'standard' && card.mode === 'dmr' && !(config.node === '674982' && card.node === '1001') ? bridgeConfig?.dmrNetworkLabel : '')
                 const bridgeCapabilities = bridgeConfig?.adminCapabilities?.bridgeControl || []
                 const canConnect = bridgeCapabilities.includes('connect')
                 const canDisconnect = bridgeCapabilities.includes('disconnect')
@@ -4461,7 +4470,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   className={`allscan-bridge-card${card.cardType !== 'standard' ? ' allscan-net-bridge-card' : ''}${bridgeClientsOpen.has(card.id) || bridgeHistoryOpen.has(card.id) ? ' is-detail-expanded' : ''} ${bridgeRoleClasses[card.status]}`}
                 >
                   <div className="allscan-bridge-head">
-                    <span className="allscan-bridge-head-title">{card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' && card.mode !== 'beacon' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title}{card.cardType === 'standard' && card.mode === 'dmr' && /^DMR Bridge$/i.test(card.title.trim()) && bridgeConfig?.dmrNetworkLabel && !(config.node === '674982' && card.node === '1001') ? `: ${bridgeConfig.dmrNetworkLabel}` : ''}</span>
+                    <span className="allscan-bridge-head-title" title={dmrTitle.full}>{dmrTitle.text}</span>
                     <span className="allscan-bridge-head-actions">
                       <button
                         type="button"
