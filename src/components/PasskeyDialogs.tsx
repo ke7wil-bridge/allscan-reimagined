@@ -102,16 +102,23 @@ export function PasskeyManagerDialog({ username, onClose }: PasskeyManagerDialog
     }
   }, [username])
 
+  // The parent passes a fresh onClose on every render. Keep it in a ref so the
+  // dialog takes focus once on open and is not pulled back to the close button
+  // each time the dashboard refreshes, which blanked the password box.
+  const onCloseRef = useRef(onClose)
+  useEffect(() => { onCloseRef.current = onClose })
+
   useEffect(() => {
     closeButtonRef.current?.focus()
-    const timer = window.setTimeout(() => void load(), 0)
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onCloseRef.current() }
     document.addEventListener('keydown', onKey)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [load, onClose])
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0)
+    return () => window.clearTimeout(timer)
+  }, [load])
 
   const run = async (task: () => Promise<PasskeyCredential[]>, done: string, endsSession = false) => {
     if (!password) {
