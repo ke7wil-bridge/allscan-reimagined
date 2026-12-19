@@ -27,7 +27,7 @@ const vite = process.env.ASR_155_TEST_URL ? null : spawn(
 )
 async function waitForApp() {
   for (let i = 0; i < 100; i += 1) {
-    if (vite?.exitCode !== null) throw new Error(`Vite exited before serving ${url}`)
+    if (vite && vite.exitCode !== null) throw new Error(`Vite exited before serving ${url}`)
     try {
       const response = await fetch(url)
       if (response.ok) return
