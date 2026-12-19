@@ -112,7 +112,7 @@ index 8348e52..80a8bf9 100644
 +				capacity_replaced_channel);
 +			if (capacity_result == RPT_CAPACITY_FULL) {
 +				pbx_builtin_setvar_helper(chan, "ASRPLUS_CAPACITY_REJECTED", "1");
-+				return 0;
++				return rpt_capacity_refuse(chan) ? -1 : 0;
 +			}
 +			if (capacity_result == RPT_CAPACITY_DENY) {
 +				ast_log(LOG_WARNING, "Capacity admission unavailable or denied for %s\n", ast_channel_name(chan));

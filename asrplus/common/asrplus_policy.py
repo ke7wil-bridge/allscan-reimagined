@@ -13,6 +13,7 @@ policy. Revisions only go up, so an old policy cannot be replayed.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -54,8 +55,28 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
 LIST_SETTINGS: dict[str, tuple[int, str]] = {
     "capacityExempt": (500, r"[0-9]{3,10}"),
 }
+# One small recording the network plays to a caller it refuses (raw u-law,
+# 8 kHz, the master renders it). Signed with the rest of the policy; the
+# node checks the hash before it uses it. None = no recording.
+BLOB_SETTINGS: dict[str, int] = {"capacityRecording": 130_000}
 DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
-    name: [] for name in LIST_SETTINGS}
+    name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS}
+
+
+def _valid_blob(name: str, value: Any) -> dict | None:
+    if value is None:
+        return None
+    if type(value) is not dict or set(value) != {"sha256", "data"} \
+            or type(value["sha256"]) is not str or type(value["data"]) is not str \
+            or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) or len(value["data"]) > BLOB_SETTINGS[name] * 4 // 3 + 8:
+        raise IntegrityError(f"policy setting {name} must be a recording with its hash")
+    try:
+        raw = base64.b64decode(value["data"], validate=True)
+    except ValueError:
+        raise IntegrityError(f"policy setting {name} is not valid data") from None
+    if not 0 < len(raw) <= BLOB_SETTINGS[name] or hashlib.sha256(raw).hexdigest() != value["sha256"]:
+        raise IntegrityError(f"policy setting {name} does not match its hash")
+    return {"sha256": value["sha256"], "data": value["data"]}
 
 
 def _valid_list(name: str, value: Any) -> list[str]:
@@ -75,6 +96,9 @@ def validate_settings(settings: Any) -> dict[str, Any]:
     for name, value in settings.items():
         if name in LIST_SETTINGS:
             cleaned[name] = _valid_list(name, value)
+            continue
+        if name in BLOB_SETTINGS:
+            cleaned[name] = _valid_blob(name, value)
             continue
         spec = SETTINGS.get(name)
         if spec is None:
@@ -254,7 +278,7 @@ def apply_policy(document: Any, key: bytes, key_id: str, hub: str, node: str, *,
 
 
 __all__ = [
-    "AUDIT_FILE", "DEFAULTS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
+    "AUDIT_FILE", "BLOB_SETTINGS", "DEFAULTS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
     "digest", "effective", "load_active", "sign_policy", "sign_policy_ack", "validate_settings",
     "verify_policy", "verify_policy_ack",
 ]

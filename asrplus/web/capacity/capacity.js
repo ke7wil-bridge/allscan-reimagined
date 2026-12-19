@@ -106,8 +106,110 @@
     });
   }
 
+  // ---- refusal recording
+  let recEdited = false;
+  let recAudio = null;
+  const recKind = () => document.querySelector('input[name="rec-kind"]:checked').value;
+
+  function recLayout() {
+    const on = $('rec-on').checked;
+    $('rec-body').hidden = !on;
+    const upload = recKind() === 'upload';
+    $('rec-text-box').hidden = upload;
+    $('rec-upload-box').hidden = !upload;
+  }
+
+  function renderRecording(info) {
+    $('rec-max').textContent = String(info.maxSeconds);
+    $('rec-text').maxLength = info.maxText;
+    if (!recEdited) {
+      $('rec-on').checked = info.mode !== 'off';
+      const voices = $('rec-voice');
+      voices.replaceChildren();
+      info.voices.forEach((voice) => {
+        const option = document.createElement('option');
+        option.value = voice.id;
+        option.textContent = voice.label;
+        voices.append(option);
+      });
+      if (info.voice) voices.value = info.voice;
+      if (info.mode === 'text') $('rec-text').value = info.text;
+      document.querySelector(`input[name="rec-kind"][value="${info.mode === 'upload' ? 'upload' : 'text'}"]`).checked = true;
+    }
+    $('rec-play').disabled = !info.hasAudio;
+    $('rec-status').textContent = info.hasAudio
+      ? (info.mode === 'off' ? 'A recording is saved but turned off.' : `Playing a ${info.seconds} second recording${info.name ? ` (${info.name})` : ''}.`)
+      : (info.voices.length || info.mode === 'upload' ? 'No recording yet.' : 'No voices are installed here; upload a recording instead.');
+    recLayout();
+  }
+
+  async function recAct(body, okText) {
+    if (busy) return;
+    busy = true;
+    $('rec-save').disabled = true;
+    try {
+      const data = await call(body);
+      recEdited = false;
+      render(data);
+      notice(okText, 'info');
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      busy = false;
+      $('rec-save').disabled = false;
+    }
+  }
+
+  function readFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(new Error('That file could not be read.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  $('rec-on').addEventListener('change', async () => {
+    recEdited = true;
+    recLayout();
+    if (!$('rec-on').checked) {
+      recEdited = false;
+      await recAct({ action: 'recording-off' }, 'The message is turned off. Refused stations are disconnected silently.');
+    } else if (view && view.recording.hasAudio) {
+      recEdited = false;
+      await recAct({ action: 'recording-on' }, 'The message is turned on.');
+    }
+  });
+  document.querySelectorAll('input[name="rec-kind"]').forEach((box) => box.addEventListener('change', () => { recEdited = true; recLayout(); }));
+  ['rec-text', 'rec-voice'].forEach((id) => $(id).addEventListener('input', () => { recEdited = true; }));
+  $('rec-save').addEventListener('click', async () => {
+    try {
+      if (recKind() === 'text') {
+        await recAct({ action: 'recording-text', text: $('rec-text').value, voice: $('rec-voice').value }, 'Recording made. Nodes get it shortly.');
+      } else {
+        const file = $('rec-file').files[0];
+        if (!file) { notice('Choose an audio file first.'); return; }
+        if (file.size > 3000000) { notice('That file is too large (3 MB at most).'); return; }
+        await recAct({ action: 'recording-upload', name: file.name, data: await readFile(file) }, 'Recording made. Nodes get it shortly.');
+      }
+    } catch (error) {
+      notice(error.message);
+    }
+  });
+  $('rec-play').addEventListener('click', async () => {
+    try {
+      const data = await call({ action: 'recording-preview' });
+      if (recAudio) recAudio.pause();
+      recAudio = new Audio(`data:audio/wav;base64,${data.wav}`);
+      await recAudio.play();
+    } catch (error) {
+      notice(error.message);
+    }
+  });
+
   function render(data) {
     view = data;
+    if (data.recording) renderRecording(data.recording);
     if (!edited) {
       included = new Set(data.nodes.filter((node) => node.included).map((node) => node.id));
       $('limit').value = String(data.limit);
@@ -120,7 +222,7 @@
   }
 
   async function refresh() {
-    if (busy || edited) return;
+    if (busy || edited || recEdited) return;
     try {
       render(await call());
     } catch (error) {

@@ -23,6 +23,7 @@ Where the settings come from: on a member, its own verified signed settings
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -47,6 +48,10 @@ LOCAL_SETTINGS = "etc/asrplus/capacity-local.json"
 # Set on a node with `asrplus-capacity off`: off here, whatever the settings say
 # (for a node whose master is gone). `asrplus-capacity on` clears it.
 LOCAL_OFF = "etc/asrplus/capacity-off"
+# Where app_rpt looks for the refusal recording. Root-owned, so only ASRPlus
+# can put a file there; the module also checks the owner and permissions.
+RECORDING_DIR = "var/lib/asterisk/sounds/asrplus"
+RECORDING_FILE = RECORDING_DIR + "/capacity-recording.ulaw"
 STATE = "var/lib/asrplus-capacity-apply/state.json"
 LIVE_STATUS = "run/asrplus-capacity/status.json"
 AGENT_CONFIG = "etc/asrplus-agent.json"
@@ -309,7 +314,7 @@ def problems(env: Env) -> list[str]:
 # ------------------------------------------------------------------ settings
 
 
-def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any) -> dict:
+def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any, recording: Any = None) -> dict:
     spec = asrplus_policy.SETTINGS
     values = {"capacity": capacity, "capacityEnforce": enforce, "capacityLimit": limit}
     for name, value in values.items():
@@ -319,7 +324,15 @@ def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any) -> dict
     exempt = sorted({item for item in exempt if isinstance(item, str) and NODE.fullmatch(item)}) \
         if isinstance(exempt, list) else []
     return {"capacity": values["capacity"], "enforce": values["capacityEnforce"],
-            "limit": values["capacityLimit"], "exempt": exempt[:500]}
+            "limit": values["capacityLimit"], "exempt": exempt[:500],
+            "recording": _clean_recording(recording)}
+
+
+def _clean_recording(value: Any) -> dict | None:
+    try:
+        return asrplus_policy.validate_settings({"capacityRecording": value})["capacityRecording"]
+    except asrplus_policy.IntegrityError:
+        return None
 
 
 def network_nodes(env: Env) -> list[str]:
@@ -336,6 +349,20 @@ def role(env: Env) -> str:
         return ""
 
 
+def _local_recording(env: Env, local: dict) -> Any:
+    """The master's own copy of the refusal recording, if the network turned it on."""
+    pin = local.get("capacityRecording")
+    if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
+        return None
+    try:
+        data = env.path("etc/asrplus/capacity-recording.ulaw").read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != pin:
+        return None
+    return {"sha256": pin, "data": base64.b64encode(data).decode("ascii")}
+
+
 def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> dict:
     """What this node should run, from the master's local file or the node's verified policy."""
     if env.path(LOCAL_OFF).exists():
@@ -344,7 +371,7 @@ def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> di
         local = _read_json(env.path(LOCAL_SETTINGS))
         local = local if isinstance(local, dict) else {}
         return _clean_desired(local.get("capacity", 0), local.get("capacityEnforce", 0),
-                              local.get("capacityLimit", 60), network_nodes(env))
+                              local.get("capacityLimit", 60), network_nodes(env), _local_recording(env, local))
     config = _read_json(env.path(AGENT_CONFIG))
     if not isinstance(config, dict) or active_policy is None:
         return _clean_desired(0, 0, 60, [])
@@ -356,7 +383,8 @@ def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> di
     except Exception:  # an unreadable policy means defaults: off
         pass
     return _clean_desired(settings.get("capacity"), settings.get("capacityEnforce"),
-                          settings.get("capacityLimit"), settings.get("capacityExempt"))
+                          settings.get("capacityLimit"), settings.get("capacityExempt"),
+                          settings.get("capacityRecording"))
 
 
 def service_config(want: dict, uids: list[int]) -> dict:
@@ -477,6 +505,23 @@ def _clear_unfinished(env: Env, state: dict) -> None:
         env.path(CONFIG).unlink(missing_ok=True)
 
 
+def _apply_recording(env: Env, state: dict, want: dict) -> None:
+    """The refusal recording is a plain file the module reads when it refuses a caller.
+
+    Only while the capacity limit is installed and the node has a verified
+    recording. Never needs an Asterisk restart (the module checks the file each time).
+    """
+    import asrplus_capacity_recording as recording
+    wanted = want.get("recording") if want["capacity"] == 1 and state.get("phase") == "installed" else None
+    try:
+        result = recording.install_on_node(env, wanted)
+    except OSError as error:
+        state["recordingProblem"] = f"The refusal recording could not be written: {error.__class__.__name__}"
+        return
+    state["recording"] = wanted["sha256"] if wanted and result != "bad" else ""
+    state["recordingProblem"] = "The refusal recording did not match its hash and was not used." if result == "bad" else ""
+
+
 def apply(env: Env, want: dict) -> dict:
     """Bring this node to what it should run. Never restarts Asterisk."""
     state = load_state(env)
@@ -512,6 +557,7 @@ def apply(env: Env, want: dict) -> dict:
         _clear_unfinished(env, state)
     if want["capacity"] == 0:
         _clear_unfinished(env, state)
+    _apply_recording(env, state, want)
     state["restartNeeded"] = restart_needed(env, state)
     state["want"] = {"capacity": want["capacity"], "enforce": want["enforce"], "limit": want["limit"]}
     save_state(env, state)
@@ -546,6 +592,8 @@ def status(env: Env) -> dict:
         "restartNeeded": state.get("restartNeeded") is True,
         "message": str(state.get("message") or "")[:300],
         "enforce": want.get("enforce") == 1, "limit": want.get("limit"),
+        "recording": bool(state.get("recording")),
+        "recordingProblem": str(state.get("recordingProblem") or "")[:200],
         "live": None,
     }
     if fresh:
