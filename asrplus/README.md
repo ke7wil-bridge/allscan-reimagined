@@ -100,6 +100,13 @@ moved into ASR, one tested piece at a time.
   the stock module is kept by a dpkg diversion and ASL3 Asterisk is held), a
   hardened admission service, and one marked rpt.conf line. It never restarts
   Asterisk: the page shows "Restart needed" and the operator presses Restart.
+  Optional refusal message (off by default, `common/asrplus_capacity_recording.py`):
+  the administrator types a message and picks a voice installed on the master,
+  or uploads a recording; the master renders one u-law file (15 s at most)
+  and every included node gets that same file in its signed settings, checked
+  by hash. A refused caller hears it once, then is hung up; established
+  stations are never touched. Turning it off removes the file at once (no
+  Asterisk restart).
   A node whose app_rpt is not the stock one, or that already has its own
   capacity limit, is refused and left alone; adopt never takes a capacity
   limit over. If the service is down, new stations are refused and connected
