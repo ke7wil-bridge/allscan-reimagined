@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/reports-common.php';
+require dirname(__DIR__) . '/asrplus-shell.php';
 
 $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $version = static fn(string $file): string => substr(hash_file('sha256', __DIR__ . '/' . $file) ?: '', 0, 16);
@@ -20,9 +21,11 @@ if (!asrplus_allowed()) {
   <title>Reports · ASRPlus</title>
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
   <link rel="stylesheet" href="reports.css?v=<?= $h($version('reports.css')) ?>">
+  <link rel="stylesheet" href="../shell.css?v=<?= $h(substr(hash_file('sha256', dirname(__DIR__) . '/shell.css') ?: '', 0, 16)) ?>">
+  <script src="../shell.js?v=<?= $h(substr(hash_file('sha256', dirname(__DIR__) . '/shell.js') ?: '', 0, 16)) ?>"></script>
 </head>
-<body>
-<header class="topbar"><div><h1>Reports</h1></div></header>
+<body class="asrp-page">
+<?= asrplus_page_header('reports/', 'ASRPlus', 'Reports', '', false) ?>
 <main>
   <section class="panel" role="status">
     <h2>Sign in needed</h2>
@@ -47,24 +50,11 @@ reports_headers('text/html; charset=UTF-8');
   <title><?= $h($name) ?> Reports</title>
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
   <link rel="stylesheet" href="reports.css?v=<?= $h($version('reports.css')) ?>">
+  <link rel="stylesheet" href="../shell.css?v=<?= $h(substr(hash_file('sha256', dirname(__DIR__) . '/shell.css') ?: '', 0, 16)) ?>">
+  <script src="../shell.js?v=<?= $h(substr(hash_file('sha256', dirname(__DIR__) . '/shell.js') ?: '', 0, 16)) ?>"></script>
 </head>
-<body data-network-name="<?= $h($name) ?>">
-<header class="topbar">
-  <div>
-    <div class="eyebrow"><a href="../">&larr; Back to dashboard</a></div>
-    <h1><?= $h($name) ?> Reports</h1>
-    <p>Activity, connections and talk time recorded on your network</p>
-  </div>
-  <button id="menu-button" class="menu-button" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
-  <nav id="nav" aria-label="Reports">
-    <button type="button" data-view="latest">Today so far</button>
-    <button type="button" data-view="daily">Daily reports</button>
-    <button type="button" data-view="analytics">Graphs</button>
-    <button type="button" data-view="station">Station history</button>
-    <button type="button" data-view="export">Download</button>
-    <a class="button" href="../">Dashboard</a>
-  </nav>
-</header>
+<body class="asrp-page" data-network-name="<?= $h($name) ?>">
+<?= asrplus_page_header('reports/', $name, 'Today so far', 'Activity, connections and talk time recorded on your network') ?>
 <main>
   <div id="notice" role="status" aria-live="polite"></div>
   <section id="view-latest" class="view">
@@ -191,7 +181,7 @@ reports_headers('text/html; charset=UTF-8');
     </div>
   </section>
 </main>
-<footer>Report dates follow this node's time zone (<span id="node-zone">loading</span>); clock times are shown in <span data-local-zone>your browser's time zone</span> · <a href="../">Dashboard</a> · <a href="/asr/">ASR</a></footer>
+<footer>Report dates follow this node's time zone (<span id="node-zone">loading</span>); clock times are shown in <span data-local-zone>your browser's time zone</span></footer>
 <script src="reports.js?v=<?= $h($version('reports.js')) ?>" defer></script>
 </body>
 </html>
