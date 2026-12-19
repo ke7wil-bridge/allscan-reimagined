@@ -30,6 +30,9 @@ ASTERISK = Path("/usr/sbin/asterisk")
 RUNUSER = Path("/usr/sbin/runuser")
 NODE_RE = re.compile(r"^[0-9]{3,10}$")
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]")
+# Parrot (echo) talkgroups play every transmission back. Two bridges linked
+# two-way to one node, each on a parrot, echo each other forever.
+ECHO_TALKGROUPS = frozenset({"9990"})
 
 
 class RecoveryError(RuntimeError):
@@ -408,6 +411,30 @@ def beacon_recover(main, node, runner, sleeper, intent):
     return "reverse" if result == "established" else result
 
 
+def echo_talkgroup(bridge: dict) -> str:
+    """The parrot talkgroup a DMR bridge is fixed to, or "" for any other bridge."""
+    destination = str(bridge.get("fixedDestination", "")).strip()
+    mode = str(bridge.get("mode", "")).strip().lower()
+    return destination if mode == "dmr" and destination in ECHO_TALKGROUPS else ""
+
+
+def echo_bridges(config: dict) -> dict[str, dict]:
+    """Every configured parrot bridge, by doorway node."""
+    main = str(config.get("node", "")).strip()
+    rows: dict[str, dict] = {}
+    for bridge in config.get("bridges", []):
+        if isinstance(bridge, dict) and echo_talkgroup(bridge):
+            node = str(bridge.get("node", "")).strip()
+            if NODE_RE.fullmatch(node) and node != main:
+                rows[node] = bridge
+    return rows
+
+
+def bridge_label(bridge: dict) -> str:
+    title = re.sub(r"[^A-Za-z0-9 +/()._-]", "", str(bridge.get("title") or bridge.get("dmrNetworkLabel") or ""))[:40].strip()
+    return title or f"node {bridge.get('node', '')}"
+
+
 def configured_targets(config: dict, quiesced_nodes: set[str] | None = None) -> tuple[str, list[dict], list[dict]]:
     quiesced_nodes = quiesced_nodes or set()
     main_node = str(config.get("node", "")).strip()
@@ -491,6 +518,7 @@ def recovery_plan(config: dict, rpt_text: str, quiesced_nodes: set[str] | None =
         "fallback": fallback,
         "requiredLinks": required_fallback,
         "nativeRequiredLinks": [target for target in required_links if target["node"] in native],
+        "echoNodes": sorted(echo_bridges(config)),
     }
 
 
@@ -639,7 +667,7 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
     now = int(time.time()) if now is None else now
     if not fallback and not required_links:
         return {"checked": 0, "reconnected": [], "reverseFallback": [], "failed": [],
-                "unavailable": [], "autopatchCleared": [], "backingOff": []}
+                "unavailable": [], "autopatchCleared": [], "backingOff": [], "echoLoopBlocked": []}
     main_node = str(plan["mainNode"])
     required_nodes = {str(target["node"]) for target in required_links}
     required_nodes.update(str(t["node"]) for t in fallback)
@@ -655,10 +683,17 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
     unavailable: list[str] = []
     autopatch_cleared: list[str] = []
     backing_off: list[str] = []
+    echo_nodes = {str(node) for node in plan.get("echoNodes", [])}
+    echo_linked = echo_nodes & established
+    echo_blocked: list[str] = []
     for target in fallback:
         node = str(target["node"])
         if node not in local_nodes:
             unavailable.append(node)
+            continue
+        if node in echo_nodes and node not in established and echo_linked - {node}:
+            # Never link a second parrot bridge: the two would echo forever.
+            echo_blocked.append(node)
             continue
         if target.get("managedBeacon"):
             if node in established:
@@ -698,6 +733,8 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
         if wait_for_link(main_node, node, runner, sleeper):
             reconnected.append(node)
             retry_state.pop(node, None)
+            if node in echo_nodes:
+                echo_linked.add(node)
             continue
         # Some local app_rpt doorway nodes accept the main-node command but do
         # not originate its IAX call. The equivalent doorway-side command is a
@@ -707,6 +744,8 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
             reconnected.append(node)
             reverse_fallback.append(node)
             retry_state.pop(node, None)
+            if node in echo_nodes:
+                echo_linked.add(node)
         else:
             failed.append(node)
             record_retry(retry_state, node, now)
@@ -734,6 +773,7 @@ def recover_once(plan: dict, runner: Callable[[Iterable[str]], str] = run_asteri
         "unavailable": unavailable,
         "autopatchCleared": autopatch_cleared,
         "backingOff": backing_off,
+        "echoLoopBlocked": echo_blocked,
     }
 
 
@@ -883,6 +923,14 @@ def manual_link_locked(config_path: Path, rpt_path: Path, bridge_id: str, verb: 
         return verified_link_state(runner(["rpt", "lstats", main]), node)
     current = link_state()
     desired = verb == "connect"
+    if desired and current != "established" and echo_talkgroup(bridge):
+        established = established_nodes(runner(["rpt", "lstats", main]))
+        others = [row for other, row in echo_bridges(config).items() if other != node and other in established]
+        if others:
+            raise RecoveryError(
+                f"Not connected: {bridge_label(others[0])} is already linked on parrot talkgroup "
+                f"{echo_talkgroup(bridge)}. Two linked parrots echo each other in an endless loop. "
+                f"Disconnect {bridge_label(others[0])} first.")
     expected = "established" if desired else "absent"
     if not desired:
         # Durable hold must precede unlink, even if Asterisk refuses the command.
@@ -1056,7 +1104,7 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
     result = recover_once(plan, runner, lambda _: None, retry, 1000)
     assert result == {"checked": 3, "reconnected": ["1202", "1205"],
                       "reverseFallback": ["1205"], "failed": ["578990"], "unavailable": [],
-                      "autopatchCleared": ["1202"], "backingOff": []}
+                      "autopatchCleared": ["1202"], "backingOff": [], "echoLoopBlocked": []}
     assert retry == {"578990": {"failures": 1, "next": 1030}}
     assert ("rpt", "cmd", "600000", "ilink", "3", "1202") in calls
     assert ("rpt", "cmd", "600000", "ilink", "3", "1205") in calls
@@ -1093,7 +1141,7 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
     result = recover_once(unavailable_plan, runner, lambda _: None)
     assert result == {"checked": 1, "reconnected": [], "reverseFallback": [],
                       "failed": [], "unavailable": ["1299"], "autopatchCleared": [],
-                      "backingOff": []}
+                      "backingOff": [], "echoLoopBlocked": []}
 
     direct = native_permanent_nodes(
         "[600001]\nstartup_macro = ilink,13,1301 *3 1302 *8131006*813578990\n",
@@ -1324,7 +1372,58 @@ A1 = *COP,6,12345,ilink,13,1201 *COP,6,12345,ilink,13,1203
     assert run_beacon(retry)["failed"] == ["1006"] and retry["1006"]["next"]==1030
     commands.clear()
     assert run_beacon(retry,1010)["backingOff"] == ["1006"] and not commands
+    echo_loop_self_test()
     print("ASR fixed-bridge recovery self-test: ok")
+
+
+def echo_loop_self_test() -> None:
+    """Two parrot bridges linked two-way to one node echo forever: never link a second."""
+    def card(bid, node, tg="9990", mode="dmr"):
+        return {"id": bid, "node": node, "mode": mode, "cardType": "standard", "title": bid.upper(),
+                "fixedBridgeRecovery": True, "fixedDestination": tg}
+    config = {"node": "600000", "bridges": [card("dmr_a", "1001"), card("dmr_b", "1002"),
+              card("dmr_c", "1003", tg="91"), card("ysf_d", "1004", mode="ysf")]}
+    assert sorted(echo_bridges(config)) == ["1001", "1002"]
+    plan = recovery_plan(config, "")
+    assert plan["echoNodes"] == ["1001", "1002"]
+    linked: set[str] = set()
+    def runner(arguments):
+        command = tuple(arguments)
+        if command == ("rpt", "localnodes"):
+            return "600000 1001 1002 1003 1004\n"
+        if command == ("rpt", "lstats", "600000"):
+            return "NODE PEER RECONNECTS DIRECTION CONNECT_TIME CONNECT_STATE\n" + "".join(
+                f"{n} 127.0.0.1 0 OUT 00:00:01 ESTABLISHED\n" for n in sorted(linked))
+        if command[:3] == ("rpt", "cmd", "600000") and command[3:5] == ("ilink", "3"):
+            linked.add(command[5]); return ""
+        if command[:2] == ("rpt", "cmd") or command[:3] == ("rpt", "show", "variables"):
+            return ""
+        raise AssertionError(command)
+    # Nothing linked: the first parrot links, the second is held back, others link.
+    result = recover_once(plan, runner, lambda _: None, {}, 1000)
+    assert result["echoLoopBlocked"] == ["1002"] and linked == {"1001", "1003", "1004"}, (result, linked)
+    # A parrot that is already linked by hand also blocks recovery of another.
+    linked.clear(); linked.add("1002")
+    result = recover_once(plan, runner, lambda _: None, {}, 1000)
+    assert result["echoLoopBlocked"] == ["1001"] and "1001" not in linked, result
+    # Manual connect of a second parrot is refused in plain words; no link command runs.
+    with tempfile.TemporaryDirectory(prefix="asr-echo-loop-test-") as temporary:
+        root = Path(temporary); config_path = root / "config.json"; rpt_path = root / "rpt.conf"
+        held = json.loads(json.dumps(config)); held["bridges"][0]["manualDisconnect"] = True
+        config_path.write_text(json.dumps(held)); rpt_path.write_text("")
+        linked.clear(); linked.add("1002")
+        before = config_path.read_bytes()
+        try:
+            manual_link(config_path, rpt_path, "dmr_a", "connect", runner, lambda _: None)
+        except RecoveryError as exc:
+            assert "DMR_B is already linked on parrot talkgroup 9990" in str(exc) and len(str(exc)) <= 240, str(exc)
+        else:
+            raise AssertionError("second parrot bridge connected")
+        assert linked == {"1002"} and config_path.read_bytes() == before
+        # With the other parrot disconnected, the same connect succeeds.
+        linked.clear()
+        assert manual_link(config_path, rpt_path, "dmr_a", "connect", runner, lambda _: None)["linked"] is True
+        assert linked == {"1001"}
 
 
 
@@ -1391,6 +1490,9 @@ def main() -> int:
                 print(f"Configured fixed bridge node {node} did not establish after both recovery directions.", file=sys.stderr)
         for node in result["unavailable"]:
             print(f"Configured fixed bridge node {node} is not available locally; not reconnecting.", file=sys.stderr)
+        for node in result.get("echoLoopBlocked", []):
+            print(f"Not relinking bridge node {node}: another parrot (talkgroup 9990) bridge is already linked, "
+                  "and two linked parrots echo each other in an endless loop.", file=sys.stderr)
         return 1 if result["failed"] else 0
     except (RecoveryError, OSError) as exc:
         print(f"Fixed-bridge recovery failed: {exc}", file=sys.stderr)
