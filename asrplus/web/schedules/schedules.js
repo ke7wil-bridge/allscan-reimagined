@@ -1,7 +1,26 @@
 'use strict';
 // Schedules page. Every value from the server is shown with textContent.
 (() => {
-  const { $, notice, call, cell } = window.ASRPlusPage;
+  const $ = (id) => document.getElementById(id);
+  const notice = (text, kind = 'error') => Object.assign($('notice'), { className: kind, textContent: text || '' });
+  const cell = (row, text) => {
+    const td = Object.assign(document.createElement('td'), { textContent: text });
+    row.append(td);
+    return td;
+  };
+
+  async function call(body) {
+    const init = body ? {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' },
+      body: JSON.stringify(body),
+    } : {};
+    const response = await fetch('api.php', { credentials: 'same-origin', cache: 'no-store', ...init });
+    const data = await response.json().catch(() => ({ ok: false, error: 'The server gave no answer.' }));
+    if (!data.ok) throw new Error(data.error || 'Request failed.');
+    return data;
+  }
+
   let busy = false;
   let shareEdited = false;
 

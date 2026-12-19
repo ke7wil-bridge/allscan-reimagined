@@ -74,17 +74,21 @@ class Schedules(unittest.TestCase):
             {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
             {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"},
             {"id": "hub-c", "node": "1997", "label": "Hub C", "address": "192.0.2.12", "actions": ["connect", "disconnect"]}]}))
-        keys = self.root / "etc/asrplus/keys"
-        keys.mkdir(parents=True)
-        hubs = {}
-        for hub in ("hub-b", "hub-c"):
-            (keys / f"{hub}.key").write_text(("ab" * 32) + "\n")
-            (keys / f"{hub}.key").chmod(0o600)
-            hubs[hub] = {"keyFile": str(keys / f"{hub}.key"), "keyId": f"{hub}-1", "mode": "required"}
-        (self.root / "etc/asrplus/command-integrity.json").write_text(json.dumps({"hubs": hubs}))
+        self.write_keys(("hub-b", "hub-c"))
         (self.root / capacity.ROLE).write_text("controller\n")
         self.systemd = FakeSystemd()
         self.env = capnet.Env(self.root, runner=self.systemd)
+
+    def write_keys(self, hubs):
+        folder = self.root / "etc/asrplus/keys"
+        folder.mkdir(parents=True)
+        entries = {}
+        for hub in hubs:
+            key = folder / f"{hub}.key"
+            key.write_text(KEY.hex() + "\n")
+            key.chmod(0o600)
+            entries[hub] = {"keyFile": str(key), "keyId": f"{hub}-1", "mode": "required"}
+        (self.root / "etc/asrplus/command-integrity.json").write_text(json.dumps({"hubs": entries}))
 
     def tearDown(self):
         self.temp.cleanup()
