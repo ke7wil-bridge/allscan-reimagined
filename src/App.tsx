@@ -4480,7 +4480,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     </span>
                   </div>
 
-                  {card.mode === 'beacon' && authStatus.canModify ? (
+                  {card.mode === 'beacon' && authStatus.isAdmin ? (
                     <div className="allscan-bridge-row allscan-bridge-status-row allscan-standard-link-row">
                       <span title={card.currentDestinationLabel || 'QSO One room'}>Node {card.node}</span>
                       <i className="allscan-standard-link-dot" aria-hidden="true" />
