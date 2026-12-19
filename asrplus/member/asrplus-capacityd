@@ -206,7 +206,9 @@ class AdmissionService:
             fd, temp = tempfile.mkstemp(dir=str(self.status_path.parent), prefix=".status.")
             with os.fdopen(fd, "wb") as handle:
                 handle.write(payload)
-            os.chmod(temp, 0o644)
+            # the dashboard's group reads it; the run folder's group decides who that is
+            os.chown(temp, -1, os.stat(self.status_path.parent).st_gid)
+            os.chmod(temp, 0o640 & 0o660)
             os.replace(temp, self.status_path)
         except OSError as error:
             logging.warning("status not written: %s", error)
@@ -235,7 +237,7 @@ def serve(service: AdmissionService, socket_path: Path, group: str) -> None:
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     try:
         sock.bind(str(socket_path))
-        os.chmod(socket_path, 0o660)
+        os.chmod(socket_path, 0o660 & 0o770)
         os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
         sock.listen(256)
         service.write_status(force=True)

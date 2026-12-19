@@ -96,7 +96,7 @@
         button.textContent = 'Restart Asterisk';
         button.addEventListener('click', () => {
           if (window.confirm(`Restart Asterisk on ${node.label}? Every station on it is disconnected for a few seconds.`)) {
-            act({ action: 'restart', node: node.id });
+            act({ action: 'restart', node: node.id }).catch(ignore);
           }
         });
         action.append(button);
@@ -119,6 +119,8 @@
     $('save').disabled = busy;
   }
 
+  const ignore = () => {}; // act() and refresh() already show their own errors on the page
+
   async function refresh() {
     if (busy || edited) return;
     try {
@@ -135,8 +137,8 @@
       notice(`The limit must be a whole number from ${view.limitRange[0]} to ${view.limitRange[1]}.`);
       return;
     }
-    act({ action: 'save', limit, enforce: $('enforce').checked, nodes: [...included] });
+    act({ action: 'save', limit, enforce: $('enforce').checked, nodes: [...included] }).catch(ignore);
   });
-  refresh();
-  setInterval(refresh, 10000);
+  refresh().catch(ignore);
+  setInterval(() => refresh().catch(ignore), 10000);
 })();

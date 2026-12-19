@@ -112,7 +112,7 @@ def _atomic_bytes(path: Path, data: bytes, mode: int) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode)
+        os.chmod(temporary, mode & 0o640)  # never world-accessible, whatever the caller asks
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
