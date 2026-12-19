@@ -9,34 +9,45 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
     exit;
 }
 
-// [key => [label, [[href, label], ...]]]; hrefs are relative to the
-// dashboard. An item with a #fragment is a section of the page before it.
+// The menu, one line each: a group as "key Label", then its items indented
+// as "href Label". Hrefs are relative to the dashboard; an item with a
+// #fragment is a section of the page before it.
+const ASRPLUS_MENU = <<<'MENU'
+reports Reports
+  reports/#latest Today so far
+  reports/#daily Daily reports
+  reports/#analytics Graphs
+  reports/#station Station history
+  reports/#export Download
+rules Rules
+  capacity/ Capacity limit
+  capacity/#idle-title Idle disconnect
+  capacity/#exempt-title Whitelist & exemptions
+  bans/ Bans
+alerts Alerts & email
+  alerts/ Alerts
+  alerts/#channels-title Where to send
+  alerts/#reports-title Report email
+  alerts/#history-title Recent messages
+updates Updates
+  updates/ Rolling updates
+  updates/#log-title Recent activity
+MENU;
+
+// [key => [label, [[href, label], ...]]]
 function asrplus_menu_groups(): array {
-    return [
-        'reports' => ['Reports', [
-            ['reports/#latest', 'Today so far'],
-            ['reports/#daily', 'Daily reports'],
-            ['reports/#analytics', 'Graphs'],
-            ['reports/#station', 'Station history'],
-            ['reports/#export', 'Download'],
-        ]],
-        'rules' => ['Rules', [
-            ['capacity/', 'Capacity limit'],
-            ['capacity/#idle-title', 'Idle disconnect'],
-            ['capacity/#exempt-title', 'Whitelist & exemptions'],
-            ['bans/', 'Bans'],
-        ]],
-        'alerts' => ['Alerts & email', [
-            ['alerts/', 'Alerts'],
-            ['alerts/#channels-title', 'Where to send'],
-            ['alerts/#reports-title', 'Report email'],
-            ['alerts/#history-title', 'Recent messages'],
-        ]],
-        'updates' => ['Updates', [
-            ['updates/', 'Rolling updates'],
-            ['updates/#log-title', 'Recent activity'],
-        ]],
-    ];
+    $groups = [];
+    $key = '';
+    foreach (explode("\n", ASRPLUS_MENU) as $line) {
+        [$first, $label] = explode(' ', trim($line), 2);
+        if ($line[0] !== ' ') {
+            $key = $first;
+            $groups[$key] = [$label, []];
+        } else {
+            $groups[$key][1][] = [$first, $label];
+        }
+    }
+    return $groups;
 }
 
 function asrplus_menu_themes(): array {
