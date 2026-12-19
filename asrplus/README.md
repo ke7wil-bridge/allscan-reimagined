@@ -112,6 +112,15 @@ moved into ASR, one tested piece at a time.
   limit over. If the service is down, new stations are refused and connected
   ones stay. A station is refused with a hang-up (a recording comes later).
   `asrplus-capacity off` turns it off on a node whose master is gone.
+- Exemptions (`asrplus-capacity exempt ...` or the Capacity limit page): this
+  network's own nodes are always exempt from the capacity limit and idle
+  disconnect. The operator also lists their bridge nodes (always exempt) and an
+  optional whitelist of stations (off by default; exempt only while it is on).
+  Both travel to every node inside the signed per-node settings
+  (`capacityExempt`), so removing a node revokes it with the next revision, and
+  a node that cannot reach the master keeps the last list it verified. Applies
+  to native and outbound links; EchoLink and public callers are never exempted
+  by node number.
 - Idle disconnect (optional, off by default; `common/asrplus_idle.py`,
   `asrplus-idle.timer`, the Capacity limit page or `asrplus-capacity idle ...`):
   only on nodes with the capacity limit. Two tiers, each with its own switch

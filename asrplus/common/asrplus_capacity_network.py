@@ -54,7 +54,62 @@ def load_settings(env: Env, net: asrplus_network.Network | None = None) -> dict:
     return {"enforce": value.get("enforce") is True,
             "limit": limit if type(limit) is int and LIMIT_LOW <= limit <= LIMIT_HIGH else 60,
             "nodes": sorted({item for item in value.get("nodes") or [] if item in ids}),
-            "idle": idle_settings(value.get("idle"))}
+            "idle": idle_settings(value.get("idle")),
+            "exempt": exempt_settings(value.get("exempt"))}
+
+
+MAX_BRIDGES = 50
+MAX_WHITELIST = 200
+
+
+def exempt_settings(value: Any) -> dict:
+    """The operator's exemptions, always complete: bridges (always exempt) and the optional whitelist."""
+    value = value if isinstance(value, dict) else {}
+    whitelist = value.get("whitelist") if isinstance(value.get("whitelist"), dict) else {}
+
+    def nodes(items: Any, most: int) -> list[str]:
+        items = items if isinstance(items, list) else []
+        return sorted({item for item in items if isinstance(item, str) and capacity.NODE.fullmatch(item)})[:most]
+
+    return {"bridges": nodes(value.get("bridges"), MAX_BRIDGES),
+            "whitelist": {"on": whitelist.get("on") is True, "nodes": nodes(whitelist.get("nodes"), MAX_WHITELIST)}}
+
+
+def check_exempt(value: Any) -> dict:
+    """Refuse anything malformed in a requested exemption change (plain-language reasons)."""
+    if not isinstance(value, dict) or set(value) - {"bridges", "whitelist"}:
+        raise capacity.CapacityError("Invalid exemption settings.")
+
+    def check_nodes(items: Any, most: int, label: str) -> None:
+        if not isinstance(items, list) or len(items) > most \
+                or any(not isinstance(item, str) or not capacity.NODE.fullmatch(item) for item in items):
+            raise capacity.CapacityError(f"{label} must be node numbers ({most} at most).")
+
+    if "bridges" in value:
+        check_nodes(value["bridges"], MAX_BRIDGES, "Bridges")
+    whitelist = value.get("whitelist")
+    if whitelist is not None:
+        if not isinstance(whitelist, dict) or set(whitelist) - {"on", "nodes"}:
+            raise capacity.CapacityError("Invalid whitelist settings.")
+        if "on" in whitelist and type(whitelist["on"]) is not bool:
+            raise capacity.CapacityError("The whitelist must be on or off.")
+        if "nodes" in whitelist:
+            check_nodes(whitelist["nodes"], MAX_WHITELIST, "Whitelisted stations")
+    return value
+
+
+def merge_exempt(current: dict, change: dict) -> dict:
+    merged = {"bridges": list(current["bridges"]), "whitelist": dict(current["whitelist"])}
+    if "bridges" in change:
+        merged["bridges"] = sorted(set(change["bridges"]))
+    for key, item in (change.get("whitelist") or {}).items():
+        merged["whitelist"][key] = sorted(set(item)) if key == "nodes" else item
+    return merged
+
+
+def extra_exempt(exempt: dict) -> list[str]:
+    """Nodes exempt beyond the network's own: bridges always, the whitelist only while it is on."""
+    return sorted(set(exempt["bridges"]) | (set(exempt["whitelist"]["nodes"]) if exempt["whitelist"]["on"] else set()))
 
 
 IDLE_KEYS = {"mode", "tier1", "tier2", "minInterval", "maxPerHour", "protected"}
@@ -163,7 +218,7 @@ def _start_local_apply(env: Env) -> None:
 
 
 def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
-         idle: Any = None, actor: str = "") -> dict:
+         idle: Any = None, exempt: Any = None, actor: str = "") -> dict:
     """Change the network's capacity settings and send each node its share."""
     net = network(env)
     current = load_settings(env, net)
@@ -187,6 +242,8 @@ def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
         current["nodes"] = sorted(chosen)
     if idle is not None:
         current["idle"] = merge_idle(current["idle"], check_idle(idle))
+    if exempt is not None:
+        current["exempt"] = merge_exempt(current["exempt"], check_exempt(exempt))
     current["changedBy"] = str(actor)[:80]
     current["changedAt"] = int(env.clock())
     capacity._atomic_json(env.path(SETTINGS), current, 0o600)
@@ -198,7 +255,8 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
     """Send every node its settings (members: signed policy; master: local file)."""
     net = net or network(env)
     current = current or load_settings(env, net)
-    exempt = sorted({hub.node for hub in net.hubs})
+    extra = extra_exempt(current["exempt"])
+    exempt = sorted({hub.node for hub in net.hubs} | set(extra))
     for hub in net.hubs:
         on = 1 if hub.id in current["nodes"] else 0
         sound = recording.blob(env) if on else None
@@ -207,7 +265,7 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
         wanted |= idle_policy(current["idle"], on)
         if hub.controller:
             local = {key: value for key, value in wanted.items()
-                     if key not in {"capacityExempt", "capacityRecording"}}
+                     if key not in {"capacityExempt", "capacityRecording"}} | {"capacityExtraExempt": extra}
             if sound:
                 local["capacityRecording"] = sound["sha256"]
                 capacity._atomic_bytes(env.path("etc/asrplus/capacity-recording.ulaw"),
@@ -277,7 +335,14 @@ def overview(env: Env) -> dict:
             "limitRange": [LIMIT_LOW, LIMIT_HIGH],
             "recording": recording_view(env),
             "idle": idle_view(current["idle"]),
+            "exempt": exempt_view(current["exempt"], net),
             "nodes": [node_view(env, hub, current) for hub in hubs]}
+
+
+def exempt_view(exempt: dict, net: asrplus_network.Network) -> dict:
+    return {"bridges": exempt["bridges"], "whitelist": exempt["whitelist"],
+            "network": sorted({hub.node for hub in net.hubs}),
+            "most": {"bridges": MAX_BRIDGES, "whitelist": MAX_WHITELIST}}
 
 
 def idle_view(idle: dict) -> dict:
