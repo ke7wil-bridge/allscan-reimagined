@@ -62,6 +62,18 @@ moved into ASR, one tested piece at a time.
   and that running services stay up, and puts the backup back if not. The
   result is in `/var/lib/asrplus/self-update.json`; the dashboard shows each
   node's ASRPlus version and marks a node still waiting for its update.
+- Adopting an existing ASRPlus (`common/asrplus_adopt.py`): for a network
+  that already runs its own ASRPlus pieces. `install.sh --side-by-side`
+  installs the files and a second page at `/asr/asrplus-next/` and replaces
+  nothing. `asrplus adopt scan` (read-only) says what it would adopt, replace
+  or leave alone; `adopt apply` imports the node list and keeps the existing
+  command keys where they are, snapshots everything left alone and backs up
+  whatever it changes in `/var/lib/asrplus-adopt`; `adopt verify` proves
+  nothing left alone has changed; `adopt rollback --yes` restores it all.
+  Features the package cannot run yet are described in an operator profile
+  (`--profile`) and are always left alone, so no feature stops on the switch.
+  Because pieces left alone are not this package's, an adopted node does not
+  self-update with ASR until it is fully on the package.
 - `tests/`: offline tests using documentation node numbers. The release gate
   runs every `tests/test_*.py`.
 
