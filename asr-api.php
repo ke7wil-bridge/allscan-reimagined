@@ -361,6 +361,7 @@ function asr_detect_bridges(): array {
         'p25' => ['P25 Bridge', 'Linked Clients'],
         'm17' => ['M17 Bridge', 'Linked Clients'],
         'nxdn' => ['NXDN Bridge', 'Linked Clients'],
+        'dstar' => ['D-Star Bridge', 'Linked Clients'],
     ];
     $bridges = [];
     foreach ($payload as $id => $value) {
@@ -378,7 +379,7 @@ function asr_bridge_mode(array $bridge): string {
         $candidate = strtolower(trim((string) $value));
         if ($candidate === '') continue;
         $compact = preg_replace('/[^a-z0-9]/', '', $candidate);
-        foreach (['dmr', 'ysf', 'zello', 'p25', 'm17', 'nxdn'] as $knownMode) {
+        foreach (['dmr', 'ysf', 'zello', 'p25', 'm17', 'nxdn', 'dstar'] as $knownMode) {
             if (str_starts_with((string) $compact, $knownMode)) return $knownMode;
         }
         if (preg_match('/^([a-z][a-z0-9]*)(?:[_-]|$)/D', $candidate, $match)) {
@@ -466,7 +467,7 @@ function asr_runtime_client_admin(string $id, string $mode): array {
 }
 
 function asr_is_supported_bridge($bridge): bool {
-    return is_array($bridge) && in_array(asr_bridge_mode($bridge), ['dmr','ysf','p25','nxdn','m17','zello','beacon'], true);
+    return is_array($bridge) && in_array(asr_bridge_mode($bridge), ['dmr','ysf','p25','nxdn','m17','dstar','zello','beacon'], true);
 }
 
 function asr_standalone_client_admin(array $bridge): array {
@@ -1516,7 +1517,7 @@ function asr_display_only_bridge_link_statuses(array $configuredBridges): array 
     $statuses = [];
     foreach ($configuredBridges as $config) {
         if (!is_array($config) || (string) ($config['cardType'] ?? 'standard') !== 'standard'
-            || !in_array(asr_bridge_mode($config), ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello'], true)) continue;
+            || !in_array(asr_bridge_mode($config), ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar', 'zello'], true)) continue;
         $id = (string) ($config['id'] ?? '');
         $remote = (string) ($config['node'] ?? '');
         if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
@@ -1576,7 +1577,7 @@ function asr_bridge_status_payload(): array {
     $missingStandard = [];
     foreach ($configuredBridges as $configuredBridge) {
         if (!is_array($configuredBridge) || ($configuredBridge['cardType'] ?? 'standard') !== 'standard'
-            || !in_array(asr_bridge_mode($configuredBridge), ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)) continue;
+            || !in_array(asr_bridge_mode($configuredBridge), ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar'], true)) continue;
         $id = (string) ($configuredBridge['id'] ?? '');
         if (!$legacyFresh) unset($bridge[$id]);
         if (!isset($standard[$id]) && !is_array($bridge[$id] ?? null)) $missingStandard[$id] = true;
@@ -2114,7 +2115,7 @@ function asr_standard_bridge_live_statuses(): array {
         $id = (string) ($bridge['id'] ?? '');
         $mode = asr_bridge_mode($bridge);
         $node = (string) ($bridge['node'] ?? '');
-        if (in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'beacon'], true)
+        if (in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar', 'beacon'], true)
             && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
             && preg_match('/^[0-9]{3,10}$/D', $node)) {
             $allowed[$id] = ['node' => $node, 'mode' => $mode];

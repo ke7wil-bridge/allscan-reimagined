@@ -1579,44 +1579,92 @@ def dstar_stick_issue(bridge: dict[str, Any], now: int) -> str:
     return clean_caller(message, 200)
 
 
-def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
-                     local_identities: frozenset[str] = frozenset()) -> list[str]:
-    """Apply D-Star link, caller and stick evidence; return health issues."""
-    state.update({"linked": None, "reflector": "", "module": "", "link_protocol": ""})
+def dstar_log_evidence(bridge: dict[str, Any], cursor: dict[str, Any], now: int) -> dict[str, Any]:
+    """Read DStarGateway's Links.log link and new recent Headers.log caller rows."""
+    evidence: dict[str, Any] = {"linked": None, "reflector": "", "module": "", "link_protocol": "", "headers": []}
     directory = str(bridge.get("dstarLogDirectory", ""))
-    if DSTAR_LOG_DIR_RE.fullmatch(directory):
-        try:
-            text = Path(directory, "Links.log").read_text(encoding="utf-8", errors="replace")[:8192]
-            links = [m for row in text.splitlines() if (m := DSTAR_LINK_RE.fullmatch(row.strip()))]
-            if links:
-                protocol, reflector, module = links[-1].groups()
-                state.update({"linked": True, "reflector": reflector.upper(), "module": module.upper(),
-                              "link_protocol": DSTAR_PROTOCOL_LABELS[protocol.lower()]})
-            else:
-                state["linked"] = False
-        except OSError:
-            pass
-        headers = Path(directory, "Headers.log")
-        try:
-            st = headers.lstat()
-            if stat.S_ISREG(st.st_mode):
-                inode, offset = state.get("dstar_headers") or (0, 0)
-                if inode != st.st_ino or offset > st.st_size:
-                    offset = max(0, st.st_size - 16384)
-                with headers.open(encoding="utf-8", errors="replace") as handle:
-                    handle.seek(offset)
-                    if offset and inode != st.st_ino:
-                        handle.readline()
-                    rows = handle.readlines()[-200:]
-                    state["dstar_headers"] = [st.st_ino, handle.tell()]
-                for row in rows:
-                    epoch_ok = DSTAR_SOURCE_RE.fullmatch(row.rstrip("\r\n"))
-                    if epoch_ok and now - match_epoch(epoch_ok, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS:
-                        apply_activity_line(state, row, "dstar", now, local_identities)
-        except OSError:
-            pass
-    issue = dstar_stick_issue(bridge, now)
-    return [issue] if issue else []
+    if not DSTAR_LOG_DIR_RE.fullmatch(directory):
+        return evidence
+    try:
+        text = Path(directory, "Links.log").read_text(encoding="utf-8", errors="replace")[:8192]
+        links = [m for row in text.splitlines() if (m := DSTAR_LINK_RE.fullmatch(row.strip()))]
+        if links:
+            protocol, reflector, module = links[-1].groups()
+            evidence.update({"linked": True, "reflector": reflector.upper(), "module": module.upper(),
+                             "link_protocol": DSTAR_PROTOCOL_LABELS[protocol.lower()]})
+        else:
+            evidence["linked"] = False
+    except OSError:
+        pass
+    headers = Path(directory, "Headers.log")
+    try:
+        st = headers.lstat()
+        if stat.S_ISREG(st.st_mode):
+            inode, offset = cursor.get("dstar_headers") or (0, 0)
+            if inode != st.st_ino or offset > st.st_size:
+                offset = max(0, st.st_size - 16384)
+            with headers.open(encoding="utf-8", errors="replace") as handle:
+                handle.seek(offset)
+                if offset and inode != st.st_ino:
+                    handle.readline()
+                rows = handle.readlines()[-200:]
+                cursor["dstar_headers"] = [st.st_ino, handle.tell()]
+            for row in rows:
+                text = row.rstrip("\r\n")
+                match = DSTAR_SOURCE_RE.fullmatch(text)
+                if match and len(text) <= 512 and now - match_epoch(match, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS:
+                    evidence["headers"].append(text)
+    except OSError:
+        pass
+    return evidence
+
+
+def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
+    """Accept only the canonical fields a host D-Star snapshot may carry."""
+    if not isinstance(value, dict):
+        return None
+    linked, reflector, module = value.get("linked"), value.get("reflector"), value.get("module")
+    protocol, issues, headers = value.get("link_protocol"), value.get("issues"), value.get("headers")
+    if (linked not in (True, False, None)
+            or not isinstance(reflector, str) or not re.fullmatch(r"(?:[A-Z0-9]{3,7})?", reflector)
+            or not isinstance(module, str) or not re.fullmatch(r"[A-Z]?", module)
+            or protocol not in ("", *DSTAR_PROTOCOL_LABELS.values())
+            or not isinstance(issues, list) or len(issues) > 2
+            or not isinstance(headers, list) or len(headers) > HOST_DMR_ACTIVITY_LIMIT):
+        return None
+    rows = []
+    for row in headers:
+        match = DSTAR_SOURCE_RE.fullmatch(row) if isinstance(row, str) and len(row) <= 512 else None
+        if match and now - match_epoch(match, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS:
+            rows.append(row)
+    return {"linked": linked, "reflector": reflector, "module": module, "link_protocol": protocol,
+            "issues": [clean_caller(issue, 200) for issue in issues if isinstance(issue, str) and clean_caller(issue, 200)],
+            "headers": rows}
+
+
+def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
+                     local_identities: frozenset[str] = frozenset(),
+                     host: dict[str, Any] | None = None) -> list[str]:
+    """Apply D-Star link, caller and stick evidence; return health issues.
+
+    A Docker web container cannot read the host's gateway logs or stick
+    status, so the host publisher's sanitized snapshot is used there.
+    """
+    if host is None:
+        evidence = dstar_log_evidence(bridge, state, now)
+        rows = evidence["headers"]
+        issue = dstar_stick_issue(bridge, now)
+        issues = [issue] if issue else []
+    else:
+        evidence = host
+        seen = set(state.get("dstar_host_seen") or [])
+        rows = [row for row in host["headers"] if row not in seen]
+        state["dstar_host_seen"] = list(host["headers"])
+        issues = list(host["issues"])
+    state.update({key: evidence[key] for key in ("linked", "reflector", "module", "link_protocol")})
+    for row in rows:
+        apply_activity_line(state, row, "dstar", now, local_identities)
+    return issues
 
 
 def confirmed_m17_state(bridge: dict[str, Any], now: int, runtime_dir: Path = Path("/run/allscan-reimagined-m17")) -> dict[str, Any]:
@@ -1950,6 +1998,7 @@ def standard_live_payload(
     dmr_session_activity: dict[str, Any] | None = None,
     health_snapshot: dict[str, Any] | None = None,
     client_snapshot_source: str = "native",
+    dstar_host: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     bridges = configured_standard_bridges(config)
     # Every configured card needs an Idle/health entry, even when multiple
@@ -2144,7 +2193,8 @@ def standard_live_payload(
                 managed_m17_activity(bridge, state, now)
         dstar_issues: list[str] = []
         if str(bridge.get("mode", "")).lower() == "dstar":
-            dstar_issues = dstar_card_state(bridge, state, now, local_identities)
+            dstar_issues = dstar_card_state(bridge, state, now, local_identities,
+                                            None if dstar_host is None else dstar_host.get(bridge_id))
         # Publish explicit Idle even before the first log event. Otherwise
         # configured standard bridges disappear from the live-status feed.
         entries[bridge_id] = public_entry(bridge, state, list(cached.get("units", [])),
@@ -2380,6 +2430,8 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
                               log_dir: Path = MMDVM_LOG_DIR, once: bool = False) -> None:
     follower = MmdvmFollower(log_dir)
     events: dict[str, list[str]] = {}
+    dstar_cursors: dict[str, dict[str, Any]] = {}
+    dstar_headers: dict[str, list[str]] = {}
     while True:
         config = _safe_json(config_path, required_uid=0, forbidden_write_mask=0o002) or {}
         modes = managed_host_activity_modes(config)
@@ -2399,8 +2451,26 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
                 if not rows or rows[-1] != clean:
                     rows.append(clean)
                     del rows[:-HOST_DMR_ACTIVITY_LIMIT]
+        # The Docker web container cannot read host D-Star gateway logs or
+        # the AMBE stick status; publish only their canonical evidence.
+        dstar: dict[str, dict[str, Any]] = {}
+        for bridge in all_configured_standard_bridges(config):
+            bridge_id = str(bridge["id"])
+            if str(bridge.get("mode", "")).lower() != "dstar":
+                continue
+            evidence = dstar_log_evidence(bridge, dstar_cursors.setdefault(bridge_id, {}), now)
+            rows = dstar_headers.setdefault(bridge_id, [])
+            rows.extend(row for row in evidence.pop("headers") if row not in rows)
+            rows[:] = [row for row in rows[-HOST_DMR_ACTIVITY_LIMIT:]
+                       if (match := DSTAR_SOURCE_RE.fullmatch(row))
+                       and now - match_epoch(match, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS]
+            issue = dstar_stick_issue(bridge, now)
+            dstar[bridge_id] = {**evidence, "issues": [issue] if issue else [], "headers": list(rows)}
+        for bridge_id in set(dstar_cursors) - set(dstar):
+            dstar_cursors.pop(bridge_id, None)
+            dstar_headers.pop(bridge_id, None)
         atomic_json(output, {"schema": 1, "updated_epoch": now, "node": str(config.get("node", "")),
-                             "events": events})
+                             "events": events, "dstar": dstar})
         if once:
             return
         time.sleep(WATCH_INTERVAL)
@@ -2444,6 +2514,31 @@ def host_dmr_activity(config: dict[str, Any], now: int, seen: dict[str, set[str]
                 result.append(stem + "\t" + line)
             accepted.add(line)
         seen[stem] = accepted
+    return result
+
+
+def host_dstar_evidence(config: dict[str, Any], now: int,
+                        path: Path = HOST_DMR_ACTIVITY_PATH) -> dict[str, dict[str, Any]]:
+    """Fresh, validated host D-Star snapshots for configured D-Star cards."""
+    try:
+        directory = path.parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_mode & 0o022 or (os.geteuid() == 0 and directory.st_uid != 0):
+            return {}
+    except OSError:
+        return {}
+    payload = _safe_json(path, required_uid=0, max_bytes=512 * 1024)
+    if not isinstance(payload, dict) or payload.get("schema") != 1 or payload.get("node") != str(config.get("node", "")):
+        return {}
+    updated = payload.get("updated_epoch")
+    if type(updated) is not int or not 0 <= now - updated <= 5 or not isinstance(payload.get("dstar"), dict):
+        return {}
+    result = {}
+    for bridge in all_configured_standard_bridges(config):
+        bridge_id = str(bridge["id"])
+        if str(bridge.get("mode", "")).lower() == "dstar":
+            clean = clean_host_dstar_evidence(payload["dstar"].get(bridge_id), now)
+            if clean is not None:
+                result[bridge_id] = clean
     return result
 
 
@@ -2606,6 +2701,7 @@ def watch_standard_status(
             client_snapshot_source="host" if use_host_roster else "native",
             dmr_session_activity=None if use_host_roster else tgif_session_activity(now),
             health_snapshot=health_snapshot if health_pool is not None else None,
+            dstar_host=host_dstar_evidence(config, now) if docker_host_activity else None,
         ))
         if once:
             return
