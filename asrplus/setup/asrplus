@@ -178,7 +178,8 @@ def local_node_exists(node: str) -> bool:
     if not SYSTEM:
         return True
     result = run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {node}"])
-    return result.returncode == 0 and "not found" not in result.stdout.lower()
+    # A node that is not running prints nothing at all; a running one prints the header.
+    return result.returncode == 0 and "NODE" in result.stdout and "not found" not in result.stdout.lower()
 
 
 def network() -> dict:
@@ -567,7 +568,9 @@ def off(args) -> int:
     for item in (AUTHORIZED, SUDOERS):
         path(item).unlink(missing_ok=True)
     if SYSTEM and current == "member":
-        run(["userdel", MEMBER_USER])
+        if run(["userdel", MEMBER_USER]).returncode != 0:  # still logged in: end its sessions, then retry
+            run(["pkill", "-KILL", "-u", MEMBER_USER])
+            run(["userdel", MEMBER_USER])
     removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, MASTER_KEY, MASTER_KEY + ".pub",
                KNOWN_HOSTS, COMMAND_KEY, KEY_ID_FILE, ENROLL_OPEN, JOIN_STATE,
                "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json"]
