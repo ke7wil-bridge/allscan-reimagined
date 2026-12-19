@@ -1,0 +1,10 @@
+[Unit]
+Description=ASRPlus capacity limit: check this node's settings every minute while it is installed
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

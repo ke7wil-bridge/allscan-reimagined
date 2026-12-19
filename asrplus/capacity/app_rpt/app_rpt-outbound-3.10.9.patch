@@ -1,0 +1,144 @@
+diff --git a/apps/app_rpt.c b/apps/app_rpt.c
+index 8348e52..c7d35fa 100644
+--- a/apps/app_rpt.c
++++ b/apps/app_rpt.c
+@@ -2505,6 +2505,8 @@ static void *attempt_reconnect(struct rpt *myrpt, struct rpt_link *l)
+ 	char sx[320];
+ 	struct ast_frame *f1;
+ 	struct ast_format_cap *cap;
++	struct rpt_capacity_reservation replacement = { 0 };
++	enum rpt_capacity_result capacity_result;
+ 
+ 	ast_debug(1, "Attempting Reconnect");
+ 	/* rpt_make_call and node_lookup are blocking, long dns lookups result in exceptionally long queue warnings
+@@ -2556,6 +2558,19 @@ static void *attempt_reconnect(struct rpt *myrpt, struct rpt_link *l)
+ 		ast_frfree(f1);
+ 	}
+ 	if (l->chan) {
++		capacity_result = rpt_capacity_reserve(&replacement, ast_channel_uniqueid(l->chan),
++			"outbound", l->name, l->capacity_reservation.active
++				? l->capacity_reservation.channel_id : "");
++		if (capacity_result == RPT_CAPACITY_FULL || capacity_result == RPT_CAPACITY_DENY) {
++			if (capacity_result == RPT_CAPACITY_FULL) {
++				ast_log(LOG_NOTICE, "Reconnect capacity full for link to %s\n", l->name);
++			} else {
++				ast_log(LOG_WARNING, "Reconnect capacity unavailable for link to %s\n", l->name);
++			}
++			ast_hangup(l->chan);
++			l->chan = NULL;
++			goto retry;
++		}
+ 		if (rpt_make_call(l->chan, tele, 999, deststr, "Remote Rx", "attempt_reconnect", myrpt->name, l->name)) {
+ 			ast_log(LOG_WARNING, "Unable to place call to %s/%s\n", deststr, tele);
+ 			ast_hangup(l->chan);
+@@ -2563,9 +2578,18 @@ static void *attempt_reconnect(struct rpt *myrpt, struct rpt_link *l)
+ 			l->retrytimer = RETRY_TIMER_MS;
+ 			l->chan = NULL;
+ 			rpt_mutex_unlock(&myrpt->lock);
++			rpt_capacity_release(&replacement);
+ 			ast_autoservice_stop(l->pchan);
+ 			return NULL;
+ 		}
++		if (!rpt_capacity_establish(&replacement)) {
++			ast_log(LOG_WARNING, "Reconnect capacity establishment failed for link to %s\n", l->name);
++			ast_hangup(l->chan);
++			l->chan = NULL;
++			rpt_capacity_release(&replacement);
++			goto retry;
++		}
++		l->capacity_reservation = replacement;
+ 	} else {
+ 		ast_verb(3, "Unable to place call to %s/%s\n", deststr, tele);
+ 		goto retry;
+diff --git a/apps/app_rpt/app_rpt.h b/apps/app_rpt/app_rpt.h
+index 013f2d0..5b7acc6 100644
+--- a/apps/app_rpt/app_rpt.h
++++ b/apps/app_rpt/app_rpt.h
+@@ -4,6 +4,7 @@
+ 
+ #include "asterisk/audiohook.h"
+ #include "asterisk/slinfactory.h"
++#include "rpt_capacity.h"
+ 
+ /* 99% of the DSP code in app_rpt exists in dsp.c as private functions. This code can mostly be
+ 	converted to use public dsp.h API.
+@@ -621,6 +622,7 @@ struct rpt_link {
+ 	struct timeval connecttime;
+ 	struct ast_channel *chan;
+ 	struct ast_channel *pchan;
++	struct rpt_capacity_reservation capacity_reservation;
+ 	/*!
+ 	 * \brief Repeater tx audio to be mixed into what we forward to an altlink().
+ 	 *
+diff --git a/apps/app_rpt/rpt_link.c b/apps/app_rpt/rpt_link.c
+index 812bd61..ec07c93 100644
+--- a/apps/app_rpt/rpt_link.c
++++ b/apps/app_rpt/rpt_link.c
+@@ -134,6 +134,10 @@ static void check_tlink_list(struct rpt *myrpt)
+ void rpt_link_destroy(void *obj)
+ {
+ 	struct rpt_link *doomed_link = obj;
++	if (!rpt_capacity_release(&doomed_link->capacity_reservation)) {
++		ast_log(LOG_ERROR, "Outbound capacity release requires runtime reconciliation for link %s\n",
++			doomed_link->name);
++	}
+ 	if (doomed_link->linklist) {
+ 		ast_free(doomed_link->linklist);
+ 		doomed_link->linklist = NULL;
+@@ -757,6 +761,8 @@ void *rpt_link_connect(void *data)
+ 	struct rpt_connect_data *connect_data = data;
+ 	struct rpt *myrpt = connect_data->myrpt;
+ 	char *node = connect_data->digitbuf;
++	char replace_channel_id[257] = "";
++	enum rpt_capacity_result capacity_result;
+ 
+ 	if (ast_strlen_zero(node)) {
+ 		goto cleanup;
+@@ -810,6 +816,10 @@ void *rpt_link_connect(void *data)
+ 		}
+ 		rpt_mutex_unlock(&myrpt->lock);
+ 		reconnects = l->reconnects;
++		if (l->capacity_reservation.active) {
++			ast_copy_string(replace_channel_id, l->capacity_reservation.channel_id,
++				sizeof(replace_channel_id));
++		}
+ 		/* Demote before hangup so permalinks cannot redial during mode change. */
+ 		rpt_link_stop_retries_silent(l);
+ 		l->killme = 1; /* replace in place: no discpgm; new link follows */
+@@ -922,6 +932,20 @@ void *rpt_link_connect(void *data)
+ 		ao2_ref(cap, -1);
+ 		goto cleanup;
+ 	}
++	capacity_result = rpt_capacity_reserve(&l->capacity_reservation,
++		ast_channel_uniqueid(l->chan), "outbound", node, replace_channel_id);
++	if (capacity_result == RPT_CAPACITY_FULL || capacity_result == RPT_CAPACITY_DENY) {
++		if (capacity_result == RPT_CAPACITY_FULL) {
++			ast_log(LOG_NOTICE, "Outbound capacity full for link to %s\n", node);
++		} else {
++			ast_log(LOG_WARNING, "Outbound capacity unavailable for link to %s\n", node);
++		}
++		ast_hangup(l->chan);
++		l->chan = NULL;
++		ao2_ref(l, -1);
++		ao2_ref(cap, -1);
++		goto cleanup;
++	}
+ 
+ 	if (rpt_make_call(l->chan, tele, 2000, deststr, "Remote Rx", "remote", myrpt->name, l->name)) {
+ 		donodelog_fmt(connect_data->myrpt, "LINKFAIL,%s/%s", deststr, tele);
+@@ -952,6 +976,15 @@ void *rpt_link_connect(void *data)
+ 		ao2_ref(l, -1);
+ 		goto cleanup;
+ 	}
++	if (!rpt_capacity_establish(&l->capacity_reservation)) {
++		ast_log(LOG_WARNING, "Outbound capacity establishment failed for link to %s\n", node);
++		ast_hangup(l->chan);
++		ast_hangup(l->pchan);
++		l->chan = NULL;
++		l->pchan = NULL;
++		ao2_ref(l, -1);
++		goto cleanup;
++	}
+ 	ast_mutex_init(&l->altaudio_lock);
+ 	/* Only create and attach the factory if a link can actually use it. */
+ 	if (link_may_altlink(l)) {

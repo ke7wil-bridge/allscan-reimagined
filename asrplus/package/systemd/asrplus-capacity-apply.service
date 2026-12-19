@@ -1,0 +1,21 @@
+[Unit]
+Description=ASRPlus capacity limit: bring this node to its settings (never restarts Asterisk)
+After=asterisk.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/asrplus-capacity apply
+TimeoutStartSec=120
+User=root
+Group=root
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX

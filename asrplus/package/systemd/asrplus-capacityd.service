@@ -1,0 +1,56 @@
+[Unit]
+Description=ASRPlus capacity limit: admission service app_rpt asks before it accepts a link
+Documentation=file:///usr/local/lib/asrplus/README.md
+After=local-fs.target
+Before=asterisk.service
+ConditionPathExists=/etc/asrplus-capacity/config.json
+# Keep retrying: while app_rpt is set to ask, new callers wait on this service.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+DynamicUser=yes
+SupplementaryGroups=asterisk
+StateDirectory=asrplus-capacity
+StateDirectoryMode=0700
+RuntimeDirectory=asrplus-capacity
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=no
+UMask=0077
+ExecStartPre=/usr/local/sbin/asrplus-capacityd --initialize --state-dir=/var/lib/asrplus-capacity
+ExecStart=/usr/local/sbin/asrplus-capacityd --state-dir=/var/lib/asrplus-capacity
+Restart=always
+RestartSec=1s
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+MemoryMax=128M
+TasksMax=16
+LimitNOFILE=1024
+CPUQuota=50%
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ReadOnlyPaths=/etc/asrplus-capacity
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -60,7 +61,10 @@ class SelfUpdateTests(unittest.TestCase):
         lib = self.node / "usr/local/lib/asrplus"
         lib.mkdir(parents=True)
         for item in (self.old / "lib").iterdir():
-            (lib / item.name).write_bytes(item.read_bytes())
+            if item.is_dir():  # capacity-modules, as install.sh copies it
+                shutil.copytree(item, lib / item.name)
+            else:
+                (lib / item.name).write_bytes(item.read_bytes())
         (lib / "VERSION").write_text("0.1.0\n")
         sbin = self.node / "usr/local/sbin"
         sbin.mkdir(parents=True)
