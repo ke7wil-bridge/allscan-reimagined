@@ -61,7 +61,7 @@ try {
   await page.waitForSelector('.allscan-bridge-card')
   await page.waitForSelector('.allscan-connection-row-local')
   await page.waitForTimeout(1000)
-  assert((await cardTitles()).some((text) => text.includes('Zello Bridge')), 'fixture Zello card missing before removal')
+  assert((await cardTitles()).some((text) => text.includes('Zello')), 'fixture Zello card missing before removal')
   assert.deepEqual((await page.$$eval('.allscan-connection-row-local td', (cells) => cells.map((cell) => cell.textContent.trim()))).slice(0, 2),
     ['100000', 'Idle'], 'a bridge sharing the main node number replaced the local Idle status')
   assert((await rowInfo('100011')).some((cells) => cells.some((cell) => cell.includes('Zello Bridge'))), 'fixture Zello connection label missing')
@@ -75,8 +75,8 @@ try {
   phase = 'removed'
   await refocusAfterThrottle()
   const after = await cardTitles()
-  assert(!after.some((text) => text.includes('Zello Bridge')), 'removed Zello bridge card stayed on the open dashboard')
-  assert(after.some((text) => text.includes('DMR Bridge')), 'remaining bridge cards disappeared')
+  assert(!after.some((text) => text.includes('Zello')), 'removed Zello bridge card stayed on the open dashboard')
+  assert(after.some((text) => text.includes('DMR')), 'remaining bridge cards disappeared')
   const zelloRows = await rowInfo('100011')
   assert(zelloRows.length > 0 && zelloRows.every((cells) => !cells.some((cell) => cell.includes('Zello Bridge'))),
     'removed Zello bridge name stayed on its Connection Status row')

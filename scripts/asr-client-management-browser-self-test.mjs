@@ -313,7 +313,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
       const result = {};
       for (const mode of ['DMR','YSF','P25','NXDN','M17','Zello']) {
         const card = [...document.querySelectorAll('.allscan-bridge-card:not(.allscan-net-bridge-card)')]
-          .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode + ' Bridge');
+          .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode);
         result[mode] = card ? {
           clients: card.querySelectorAll('.allscan-bridge-client:not(.is-empty)').length,
           kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === (mode === 'Zello' ? 'Mute' : 'Kick')).length,
@@ -331,7 +331,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     const durations = await evaluate(`(() => {
       const row = (mode, callsign) => {
         const card = [...document.querySelectorAll('.allscan-bridge-card:not(.allscan-net-bridge-card)')]
-          .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode + ' Bridge');
+          .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode);
         return [...(card?.querySelectorAll('.allscan-bridge-client') || [])].find((item) => item.textContent.includes(callsign));
       };
       const observed = row('DMR', 'N1DMR')?.querySelector('.asr-client-duration');
@@ -339,7 +339,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
       const long = row('YSF', 'LONGCALLSIGN-12');
       const longLabel = long?.querySelector('.asr-client-duration-line > span:first-child');
       const zelloCard = [...document.querySelectorAll('.allscan-bridge-card:not(.allscan-net-bridge-card)')]
-        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'Zello Bridge');
+        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'Zello');
       const inherited = ['standard', 'deep-ocean-animated', 'matrix', 'lcars-frame'].every((theme) => {
         document.documentElement.dataset.asrTheme = theme;
         document.body.dataset.asrTheme = theme;
@@ -370,7 +370,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
 
     const kicked = await evaluate(`(() => {
       const card = [...document.querySelectorAll('.allscan-bridge-card:not(.allscan-net-bridge-card)')]
-        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'DMR Bridge');
+        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'DMR');
       const row = [...(card?.querySelectorAll('.allscan-bridge-client') || [])].find((item) => item.textContent.includes('N1DMR'));
       row?.querySelector('button')?.click();
       return Boolean(row);
@@ -378,7 +378,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     assert(kicked, 'selected DMR client Kick could not be invoked')
     await waitUntil(`(() => {
       const card = [...document.querySelectorAll('.allscan-bridge-card:not(.allscan-net-bridge-card)')]
-        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'DMR Bridge');
+        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'DMR');
       return card && !card.textContent.includes('N1DMR');
     })()`, 'kicked DMR client remained in the selected roster')
     assert(await evaluate("document.body.textContent.includes('N2YSF') && document.body.textContent.includes('K7GLOBAL')"),
@@ -386,7 +386,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
 
     const banned = await evaluate(`(() => {
       const card = [...document.querySelectorAll('.allscan-bridge-card:not(.allscan-net-bridge-card)')]
-        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'NXDN Bridge');
+        .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === 'NXDN');
       const row = [...(card?.querySelectorAll('.allscan-bridge-client') || [])].find((item) => item.textContent.includes('K7GLOBAL'));
       const select = row?.querySelector('select');
       if (select) { select.value = '1h'; select.dispatchEvent(new Event('change', { bubbles: true })); }

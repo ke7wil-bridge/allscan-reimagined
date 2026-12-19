@@ -386,7 +386,10 @@ function firstDmrWord(text: string) {
 // holds them; the full text is also on hover.
 function dmrCardTitle(title: string, network?: string, label?: string) {
   const key = (network || '').trim().toLowerCase()
-  if (!key) return { text: title, full: undefined }
+  if (!key) {
+    const plain = title.replace(/\s+Bridge$/i, '').trim()
+    return plain && plain !== title.trim() && !/^Net$/i.test(plain) ? { text: plain, full: title.trim() } : { text: title, full: undefined }
+  }
   if (key === 'custom') {
     const word = firstDmrWord(title)
     if (word && !/^(dmr|custom|bridge|tgif)$/i.test(word)) return { text: `DMR ${word}`.slice(0, 16), full: `DMR Bridge: ${title.trim()}` }
