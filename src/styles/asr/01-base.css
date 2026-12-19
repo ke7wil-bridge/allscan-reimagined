@@ -601,6 +601,10 @@ html[data-asr-mode="light"] .allscan-update-notice { color: #815000; }
   font-size: 16px;
   line-height: 1.15;
   font-weight: 850;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .allscan-bridge-status {

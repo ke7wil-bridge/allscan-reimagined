@@ -372,11 +372,22 @@ function writeDashboardModuleOrder(order: DashboardModuleKey[]) {
   }
 }
 
-function dmrCardTitle(title: string, network?: string) {
-  const label = (network || '').trim()
-  if (!label || !/^DMR Bridge$/i.test(title.trim())) return { text: title, full: undefined }
-  // Never longer than the old "DMR Bridge" (10 chars), so cards do not wrap.
-  return { text: /dmr/i.test(label) || label.length > 5 ? label : `DMR · ${label}`, full: `DMR Bridge: ${label}` }
+const DMR_SHORT_NAMES: Record<string, string> = {
+  tgif: 'DMR TGIF', freedmr: 'FreeDMR', dmrplus: 'DMR+', systemx: 'DMR SystemX',
+  amcomm: 'DMR AmComm', vkdmr: 'VKDMR', custom: 'DMR Custom',
+}
+
+// One-line DMR card titles that always say DMR and never grow the card (11 characters
+// at most, like "NXDN Bridge"). The full text stays on hover.
+function dmrCardTitle(title: string, network?: string, label?: string) {
+  const key = (network || '').trim().toLowerCase()
+  if (!key) return { text: title, full: undefined }
+  if (key === 'custom') {
+    const word = title.replace(/\(.*?\)/g, '').trim().split(/\s+/)[0] || ''
+    if (word && !/^(dmr|custom|bridge|tgif)$/i.test(word)) return { text: `DMR ${word}`.slice(0, 11), full: `DMR Bridge: ${title.trim()}` }
+  }
+  const short = DMR_SHORT_NAMES[key] || `DMR ${(label || key).replace(/\(.*?\)/g, '').trim().split(/\s+/)[0]}`.slice(0, 11)
+  return { text: short, full: `DMR Bridge: ${(label || title).trim()}` }
 }
 
 function compactBridgeDetailTitle(title: string) {
@@ -4425,7 +4436,7 @@ function App({ config }: { config: RuntimeConfig }) {
               {orderedVisibleBridgeCards(config.bridges, bridgeState.cards, netBridgeMode, config.bridgeOrderVersion).map((card) => {
                 const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id)
                 const baseTitle = card.cardType !== 'standard' ? 'Net Bridge' : config.node === '674982' && card.mode !== 'beacon' ? ({ '1001': 'DMR TGIF Bridge', '1002': 'YSF Bridge', '1003': 'P25 Bridge', '1004': 'M17 Bridge', '1005': 'NXDN Bridge', '1006': 'Zello Bridge' } as Record<string, string>)[card.node] || card.title : card.title
-                const dmrTitle = dmrCardTitle(baseTitle, card.cardType === 'standard' && card.mode === 'dmr' && !(config.node === '674982' && card.node === '1001') ? bridgeConfig?.dmrNetworkLabel : '')
+                const dmrTitle = dmrCardTitle(baseTitle, card.cardType === 'standard' && card.mode === 'dmr' ? bridgeConfig?.dmrNetwork : '', bridgeConfig?.dmrNetworkLabel)
                 const bridgeCapabilities = bridgeConfig?.adminCapabilities?.bridgeControl || []
                 const canConnect = bridgeCapabilities.includes('connect')
                 const canDisconnect = bridgeCapabilities.includes('disconnect')
