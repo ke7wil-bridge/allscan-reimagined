@@ -58,6 +58,9 @@ CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "bridge-con
 # The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 CAPACITY_APPLY_UNIT = "asrplus-capacity-apply.service"
+# The optional schedule control: pause or resume one schedule or timer this node lists.
+CRON_ACTIONS = frozenset({"schedule-set"})
+CRON_APPLY_UNIT = "asrplus-schedules-apply.service"
 DEFAULT_SITE_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_agent_hooks.py"
 SITE_HOOKS_OWNER = 0
 _SITE: dict[str, object] = {}
@@ -368,6 +371,40 @@ def capacity_facts() -> dict:
         return {}
 
 
+def schedule_module():
+    try:
+        import asrplus_schedules
+        import asrplus_capacity_network
+    except ImportError:
+        return None, None
+    return asrplus_schedules, asrplus_capacity_network
+
+
+def schedule_facts(config: dict) -> dict:
+    """What this node lets the master pause or resume, only while schedule control is on."""
+    module, network = schedule_module()
+    if module is None or active_policy(config)["settings"].get("scheduleControl") != 1:
+        return {}
+    try:
+        return {"scheduleControl": module.status(network.Env())}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def schedule_set(config: dict, command: dict) -> dict:
+    """Run one signed schedule change through the root unit (this agent is sandboxed)."""
+    module, network = schedule_module()
+    allowed = config.get("allowedActions")
+    if module is None or (allowed is not None and "schedule-set" not in allowed):
+        return {"ok": False, "exitCode": 2, "message": "schedule control is not installed on this node"}
+    if active_policy(config)["settings"].get("scheduleControl") != 1:
+        return {"ok": False, "exitCode": 2, "message": "schedule control is off on this node"}
+
+    def start() -> None:
+        subprocess.run(["systemctl", "start", CRON_APPLY_UNIT], capture_output=True, timeout=60, check=False)
+    return module.delegate(network.Env(), command.get("kind"), command.get("name"), command.get("op"), start)
+
+
 def capacity_apply_soon(config: dict) -> None:
     """Let the root capacity unit bring this node to its (new) settings. Never restarts Asterisk."""
     module = capacity_module()
@@ -506,6 +543,7 @@ def stamped_status(config: dict) -> dict:
         "asrplus_version": asrplus_version(),
         **update_facts(),
         **capacity_facts(),
+        **schedule_facts(config),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 
@@ -824,6 +862,15 @@ def execute_once(config: dict, command: dict) -> dict:
             outcome = {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
         else:
             outcome = capacity_restart(config)
+        acknowledgment = sign_acknowledgment(
+            outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
+    elif action in CRON_ACTIONS:
+        if not signed:
+            outcome = {"ok": False, "exitCode": 2, "message": "a schedule change needs a signed command"}
+        elif command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
+            outcome = {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
+        else:
+            outcome = schedule_set(config, command)
         acknowledgment = sign_acknowledgment(
             outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
     else:
