@@ -377,16 +377,21 @@ const DMR_SHORT_NAMES: Record<string, string> = {
   amcomm: 'DMR AmComm', vkdmr: 'VKDMR', custom: 'DMR Custom',
 }
 
+// First word of a network name, ignoring any "(note)" part.
+function firstDmrWord(text: string) {
+  return text.split('(')[0].trim().split(' ')[0] || ''
+}
+
 // One-line DMR card titles that always say DMR and never grow the card (11 characters
 // at most, like "NXDN Bridge"). The full text stays on hover.
 function dmrCardTitle(title: string, network?: string, label?: string) {
   const key = (network || '').trim().toLowerCase()
   if (!key) return { text: title, full: undefined }
   if (key === 'custom') {
-    const word = title.replace(/\(.*?\)/g, '').trim().split(/\s+/)[0] || ''
+    const word = firstDmrWord(title)
     if (word && !/^(dmr|custom|bridge|tgif)$/i.test(word)) return { text: `DMR ${word}`.slice(0, 11), full: `DMR Bridge: ${title.trim()}` }
   }
-  const short = DMR_SHORT_NAMES[key] || `DMR ${(label || key).replace(/\(.*?\)/g, '').trim().split(/\s+/)[0]}`.slice(0, 11)
+  const short = DMR_SHORT_NAMES[key] || `DMR ${firstDmrWord(label || key)}`.slice(0, 11)
   return { text: short, full: `DMR Bridge: ${(label || title).trim()}` }
 }
 
