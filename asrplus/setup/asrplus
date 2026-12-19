@@ -386,8 +386,9 @@ def make_member_user() -> None:
             if result.returncode != 0:
                 raise SetupError("could not make the asrplus login: " + result.stderr.strip()[:200])
         run(["usermod", "-p", "*", MEMBER_USER])  # no password, but not "locked": sshd still allows its key
-        os.chown(home, 0, 0)
-        os.chmod(home, 0o711)  # root-owned; the login can walk in to its key but cannot list or write
+        # root-owned; the login's own group can walk in to its key but not list or write; nobody else gets in
+        os.chown(home, 0, pwd.getpwnam(MEMBER_USER).pw_gid)
+        os.chmod(home, 0o710)
 
 
 def finish(args) -> int:
