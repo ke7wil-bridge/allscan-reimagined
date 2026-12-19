@@ -494,4 +494,8 @@ with tempfile.TemporaryDirectory() as directory:
     fail(lambda: module.plan(root, p25), "unmanaged")
 dstar_self_test()
 dstar_docker_self_test()
+# The callsign must not also map to the repeater ID for D-Star: Analog_Bridge
+# exits on the first reflector voice stream when the two IDs are equal (#638).
+install_source = (Path(__file__).parent / "asr-bridge-setup-digital-install.py").read_text()
+assert 'if mode == "dstar" else' in install_source and "can not be the same" in install_source
 print("digital provisioning plan self-test: PASS")
