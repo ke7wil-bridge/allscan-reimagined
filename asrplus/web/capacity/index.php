@@ -60,6 +60,33 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
     </table></div>
     <div class="updates-row"><button id="save" type="button" disabled>Save</button></div>
   </section>
+  <section class="panel" aria-labelledby="rec-title">
+    <h2 id="rec-title">Message for refused stations</h2>
+    <p class="muted">Off by default: a refused station is simply disconnected. Turn it on to play one short message (up to <span id="rec-max">15</span> seconds) once, then disconnect. Every node plays the same recording. It only plays on nodes that refuse when full.</p>
+    <div class="updates-row">
+      <label><input id="rec-on" type="checkbox"> Play a message to refused stations</label>
+    </div>
+    <div id="rec-body" hidden>
+      <div class="updates-row">
+        <label><input type="radio" name="rec-kind" value="text" checked> Type a message</label>
+        <label><input type="radio" name="rec-kind" value="upload"> Upload a recording</label>
+      </div>
+      <div id="rec-text-box">
+        <label>Message <textarea id="rec-text" rows="3" maxlength="400" style="width:100%"></textarea></label>
+        <div class="updates-row">
+          <label>Voice <select id="rec-voice"></select></label>
+        </div>
+      </div>
+      <div id="rec-upload-box" hidden>
+        <label>Audio file (WAV, MP3, OGG or FLAC, up to 3 MB) <input id="rec-file" type="file" accept=".wav,.mp3,.ogg,.flac,audio/*"></label>
+      </div>
+      <div class="updates-row">
+        <button id="rec-save" type="button">Make recording</button>
+        <button id="rec-play" type="button" disabled>Play what callers hear</button>
+        <span id="rec-status" class="muted" role="status"></span>
+      </div>
+    </div>
+  </section>
   <script src="capacity.js?v=<?= $h($version(__DIR__ . '/capacity.js')) ?>"></script>
 <?php endif; ?>
 </main>

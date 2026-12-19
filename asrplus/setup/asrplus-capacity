@@ -17,6 +17,8 @@ On the master:
   asrplus-capacity show              the network's capacity settings and nodes
   asrplus-capacity set [--enforce on|off] [--limit N] [--nodes NODE ...]
   asrplus-capacity restart --node NODE
+  asrplus-capacity recording show|text|upload|off|on|voices
+                                     the optional recording a refused caller hears
   asrplus-capacity --web             one dashboard request as JSON on stdin
 """
 from __future__ import annotations
@@ -36,7 +38,7 @@ import asrplus_capacity_network as network  # noqa: E402
 import asrplus_network  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
 
-WEB_KEYS = {"action", "actor", "enforce", "limit", "nodes", "node"}
+WEB_KEYS = {"action", "actor", "enforce", "limit", "nodes", "node", "text", "voice", "name", "data"}
 
 
 def _agent():
@@ -72,6 +74,11 @@ def web(env: network.Env, raw: str) -> dict:
                             nodes=request.get("nodes"), actor=actor)
     if action == "restart":
         return network.restart(env, str(request.get("node", "")), actor)
+    if action == "recording-preview":
+        return network.recording_preview(env)
+    if action in {"recording-text", "recording-upload", "recording-off", "recording-on"}:
+        return network.save_recording(env, action, text=request.get("text"), voice=request.get("voice"),
+                                      name=request.get("name"), data=request.get("data"), actor=actor)
     if action != "overview":
         return {"ok": False, "error": "Unknown capacity action."}
     return network.overview(env)
@@ -96,7 +103,7 @@ def main(argv: list[str]) -> int:
             print(json.dumps({"ok": False, "error": "The capacity settings live on the master."}))
             return 1
         try:
-            result = web(env, sys.stdin.read(8193)[:8192])
+            result = web(env, sys.stdin.read(4_200_001)[:4_200_000])
         except (capacity.CapacityError, IntegrityError) as error:
             result = {"ok": False, "error": str(error)[:300]}
         except asrplus_network.NetworkError:
@@ -115,6 +122,11 @@ def main(argv: list[str]) -> int:
     commands.add_parser("show")
     item = commands.add_parser("restart")
     item.add_argument("--node")
+    item = commands.add_parser("recording")
+    item.add_argument("what", choices=["show", "text", "upload", "off", "on", "voices"])
+    item.add_argument("--text")
+    item.add_argument("--voice")
+    item.add_argument("--file")
     item = commands.add_parser("set")
     item.add_argument("--enforce", choices=["on", "off"])
     item.add_argument("--limit", type=int)
@@ -144,6 +156,19 @@ def main(argv: list[str]) -> int:
             raise capacity.CapacityError("Run this on the master.")
         elif args.command == "restart":
             result = network.restart(env, args.node)
+        elif args.command == "recording":
+            if args.what == "text":
+                result = network.save_recording(env, "recording-text", text=args.text, voice=args.voice)
+            elif args.what == "upload":
+                if not args.file:
+                    raise capacity.CapacityError("Give the audio file with --file.")
+                import base64
+                result = network.save_recording(env, "recording-upload", name=Path(args.file).name,
+                                                data=base64.b64encode(Path(args.file).read_bytes()).decode())
+            elif args.what in {"off", "on"}:
+                result = network.save_recording(env, f"recording-{args.what}")
+            else:
+                result = {"ok": True, "recording": network.recording_view(env)}
         elif args.command == "set":
             result = network.save(env, enforce=None if args.enforce is None else args.enforce == "on",
                                   limit=args.limit, nodes=args.nodes)
@@ -158,6 +183,14 @@ def main(argv: list[str]) -> int:
         print_node(result)
     elif args.command == "check":
         print("This node can take the capacity limit." if result["ok"] else "\n".join(result["problems"]))
+    elif args.command == "recording":
+        info = result["recording"]
+        if args.what == "voices":
+            print("\n".join(f"{voice['id']}  {voice['label']}" for voice in info["voices"]) or "No voices installed.")
+        else:
+            print(f"Refusal recording: {info['mode']}" + (f", {info['seconds']} s" if info["hasAudio"] else ""))
+            if result.get("message"):
+                print(result["message"])
     elif "nodes" in result:
         mode = "enforce" if result["enforce"] else "count only"
         print(f"Limit {result['limit']} per node, {mode}")

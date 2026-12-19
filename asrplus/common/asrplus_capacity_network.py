@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 import asrplus_capacity as capacity
+import asrplus_capacity_recording as recording
 import asrplus_network
 import asrplus_policy
 import asrplus_policy_store
@@ -108,17 +109,23 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
     exempt = sorted({hub.node for hub in net.hubs})
     for hub in net.hubs:
         on = 1 if hub.id in current["nodes"] else 0
+        sound = recording.blob(env) if on else None
         wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
-                  "capacityLimit": current["limit"], "capacityExempt": exempt}
+                  "capacityLimit": current["limit"], "capacityExempt": exempt, "capacityRecording": sound}
         if hub.controller:
-            local = {key: value for key, value in wanted.items() if key != "capacityExempt"}
+            local = {key: value for key, value in wanted.items() if key not in {"capacityExempt", "capacityRecording"}}
+            if sound:
+                local["capacityRecording"] = sound["sha256"]
+                capacity._atomic_bytes(env.path("etc/asrplus/capacity-recording.ulaw"),
+                                       recording.base64.b64decode(sound["data"]), 0o600)
             if capacity._read_json(env.path(capacity.LOCAL_SETTINGS)) != local:
                 capacity._atomic_json(env.path(capacity.LOCAL_SETTINGS), local, 0o600)
             _start_local_apply(env)
             continue
         record = asrplus_policy_store.read(hub.id, env.policy)
         have = asrplus_policy.effective(record.get("settings"))
-        if not on and have.get("capacity") == 0 and not record.get("settings", {}).get("capacityExempt"):
+        if not on and have.get("capacity") == 0 and not record.get("settings", {}).get("capacityExempt") \
+                and not have.get("capacityRecording"):
             continue  # never touched: leave its settings alone
         if all(have.get(key) == value for key, value in wanted.items()):
             continue
@@ -156,6 +163,8 @@ def _clean_node(node: Any) -> dict | None:
     return {
         "phase": node.get("phase") if node.get("phase") in {"off", "installed", "removing"} else "off",
         "restartNeeded": node.get("restartNeeded") is True,
+        "recording": node.get("recording") is True,
+        "recordingProblem": str(node.get("recordingProblem") or "")[:200],
         "message": str(node.get("message") or "")[:300],
         "live": None if live is None else {
             "connected": number(live.get("connected")), "exempt": number(live.get("exempt")),
@@ -171,7 +180,39 @@ def overview(env: Env) -> dict:
     hubs = [net.controller] + net.members()
     return {"ok": True, "enforce": current["enforce"], "limit": current["limit"],
             "limitRange": [LIMIT_LOW, LIMIT_HIGH],
+            "recording": recording_view(env),
             "nodes": [node_view(env, hub, current) for hub in hubs]}
+
+
+def recording_view(env: Env) -> dict:
+    current = recording.load(env)
+    return {"mode": current["mode"], "text": current["text"], "voice": current["voice"], "name": current["name"],
+            "seconds": current["seconds"], "hasAudio": bool(current["sha256"]), "voices": recording.voices(env),
+            "maxSeconds": recording.MAX_SECONDS, "maxText": recording.MAX_TEXT}
+
+
+def save_recording(env: Env, action: str, *, text: Any = None, voice: Any = None, name: Any = None,
+                   data: Any = None, actor: str = "") -> dict:
+    """Make, turn off or turn on the refusal recording, then send every node its copy."""
+    if action == "recording-text":
+        recording.set_text(env, text, voice, actor)
+    elif action == "recording-upload":
+        recording.set_upload(env, name, data, actor)
+    elif action == "recording-off":
+        recording.turn_off(env, actor)
+    elif action == "recording-on":
+        recording.turn_on(env, actor)
+    else:
+        raise capacity.CapacityError("Unknown recording action.")
+    push(env)
+    return overview(env) | {"message": "Recording saved." if action != "recording-off" else "Recording turned off."}
+
+
+def recording_preview(env: Env) -> dict:
+    wav = recording.preview_wav(env)
+    if wav is None:
+        raise capacity.CapacityError("There is no recording to play.")
+    return {"ok": True, "wav": recording.base64.b64encode(wav).decode("ascii")}
 
 
 def restart(env: Env, node: str, actor: str = "") -> dict:
@@ -192,4 +233,4 @@ def restart(env: Env, node: str, actor: str = "") -> dict:
     return overview(env) | {"message": f"Restart sent to {hub.label}. It restarts when the master next reaches it."}
 
 
-__all__ = ["Env", "load_settings", "overview", "push", "restart", "save"]
+__all__ = ["Env", "load_settings", "overview", "push", "recording_preview", "restart", "save", "save_recording"]
