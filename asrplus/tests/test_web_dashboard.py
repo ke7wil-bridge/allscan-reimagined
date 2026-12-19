@@ -278,6 +278,15 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(arguments, ["--web"])
         self.assertEqual(json.loads(request), {"action": "save", "settings": {"on": False}, "actor": "testeradmin"})
 
+    def test_alerts_api_passes_report_email_requests_to_the_helper(self):
+        self.alerts_log.unlink(missing_ok=True)
+        code, data = self.alerts_post({"action": "reporttest"})
+        self.assertEqual(code, 200, data)
+        self.assertEqual(json.loads(json.loads(self.alerts_log.read_text())[1])["action"], "reporttest")
+        change = {"action": "save", "settings": {"reports": {"on": True, "time": "07:00"}}}
+        self.assertEqual(self.alerts_post(change)[0], 200)
+        self.assertEqual(json.loads(json.loads(self.alerts_log.read_text())[1])["settings"]["reports"]["on"], True)
+
     def test_shared_include_is_not_a_page(self):
         self.assertEqual(self.request("/asrplus-common.php")[0], 404)
 
