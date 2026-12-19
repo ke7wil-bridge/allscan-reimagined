@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import math
+import os
 import sys
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -274,7 +276,132 @@ def dstar_docker_self_test():
         assert host.dstar_runtime_wanted(profile, stage, serial)
         (stage / "dstar").rmdir()
         assert not host.dstar_runtime_wanted(profile, stage, root / "missing")
+    dstar_docker_verify_authorization_self_test()
     print("D-Star Docker provisioning self-test: PASS")
+
+
+def dstar_docker_verify_authorization_self_test():
+    """#638: on Docker the installer's `rpt stats <new bridge node>` check goes
+    through the root Asterisk adapter. Only the one bridge named in a root-owned,
+    short-lived record (and already staged in config.json) may be read."""
+    from types import SimpleNamespace
+    adapter = module.load("dstar_docker_asterisk_test", "asr-container-asterisk.py")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        grant = root / "bridge-setup" / "asterisk-verify.json"
+        config = {"node": "641890", "bridges": [
+            {"id": "dstar_test", "mode": "dstar", "node": "1006", "cardType": "standard"},
+            {"id": "ysf_old", "mode": "ysf", "node": "1007", "cardType": "standard"}]}
+        profile = SimpleNamespace(asr_config=root / "asr")
+
+        def loader(path):
+            if path == profile.asr_config / "config.json":
+                return json.loads(json.dumps(config))
+            if path == grant:
+                return json.loads(path.read_text())
+            raise OSError("missing")
+
+        def allowed(command, **kwargs):
+            try:
+                adapter.authorize_command(command, profile, loader, root / "installations",
+                                          verify_grant=grant, **kwargs)
+                return True
+            except RuntimeError as error:
+                assert "not authorized" in str(error), error
+                return False
+
+        root_adapter = {"allow_pending": True, "allow_install_verify": True}
+        # Before the installer stages the grant: refused (the live #638 failure).
+        assert allowed("rpt stats 641890", **root_adapter)
+        assert not allowed("rpt stats 1006", **root_adapter)
+        with adapter.install_verify_grant("dstar_test", 1006, grant):
+            assert grant.stat().st_mode & 0o777 == 0o600
+            assert allowed("rpt stats 1006", **root_adapter)
+            # Unprivileged socket callers never get the install grant.
+            assert not allowed("rpt stats 1006")
+            assert not allowed("rpt stats 1006", allow_pending=True)
+            # Only the installer's `rpt stats`; the broker's client-facing
+            # asterisk-read (`lstats`) and other reads stay refused.
+            assert not allowed("rpt lstats 1006", **root_adapter)
+            assert not allowed("rpt show channels 1006", **root_adapter)
+            # Never another node, and never link control.
+            assert not allowed("rpt stats 1007", **root_adapter)
+            try:
+                adapter.authorize_command("rpt cmd 641890 ilink 3 1006", profile, loader,
+                                          root / "installations", verify_grant=grant, **root_adapter)
+                raise AssertionError("install grant authorized a link")
+            except RuntimeError as error:
+                assert "link pair is not authorized" in str(error)
+            # Expired, or a card that does not match the staged config: refused.
+            later = lambda: time.time() + adapter.INSTALL_VERIFY_TTL + 5
+            assert not allowed("rpt stats 1006", now=later, **root_adapter)
+            config["bridges"][0]["node"] = "1008"
+            assert not allowed("rpt stats 1006", **root_adapter)
+            config["bridges"][0]["node"] = "1006"
+            # Real loader: a grant not owned by root is ignored.
+            if os.geteuid() != 0:
+                assert adapter.install_verify_node(config["bridges"], adapter.safe_root_json, grant) is None
+        assert not grant.exists()
+        assert not allowed("rpt stats 1006", **root_adapter)
+        # A forged long-lived or malformed record is ignored.
+        grant.write_text(json.dumps({"schema": 1, "bridgeId": "dstar_test", "bridgeNode": "1006",
+                                     "expiresAt": int(time.time()) + 86400}))
+        assert not allowed("rpt stats 1006", **root_adapter)
+        grant.write_text(json.dumps({"schema": 1, "bridgeId": "dstar_test", "bridgeNode": "1006",
+                                     "expiresAt": int(time.time()) + 60, "extra": 1}))
+        assert not allowed("rpt stats 1006", **root_adapter)
+        grant.unlink()
+        for bad in (("../x", 1006), ("dstar_test", "10x6")):
+            try:
+                with adapter.install_verify_grant(*bad, grant):
+                    pass
+                raise AssertionError("invalid grant target accepted")
+            except RuntimeError:
+                pass
+
+        # The installer holds the grant only around its Asterisk check, on
+        # Docker only, and removes it when verification fails too.
+        installer = module.load("dstar_docker_install_verify_test", "asr-bridge-setup-digital-install.py")
+        plan = {"bridgeType": "dstar", "bridgeNode": 1006, "settings": {"bridge_id": "dstar_test"},
+                "services": ["dstargateway-dstar_test.service", "mmdvm-bridge-dstar_test.service",
+                             "analog-bridge-dstar_test.service", "asr-ambe-dstar_test.service"]}
+        container = {"profile": SimpleNamespace()}
+        real_grant = adapter.install_verify_grant
+        fake_adapter = SimpleNamespace(
+            install_verify_grant=lambda bridge, node: real_grant(bridge, node, grant))
+        real_load, real_verify, real_run = installer.load, installer.verify_asterisk, installer.subprocess.run
+
+        def load(name, filename):
+            if filename == "asr-provisioning-backend.py":
+                return SimpleNamespace(load_profile=lambda: container["profile"])
+            assert filename == "asr-container-asterisk.py", filename
+            return fake_adapter
+        seen = []
+
+        def verify(node, restart):
+            seen.append((node, restart, json.loads(grant.read_text()) if grant.exists() else None))
+            if container.get("fail"):
+                raise installer.InstallError("Asterisk verification failed: test")
+        try:
+            installer.load, installer.verify_asterisk = load, verify
+            installer.subprocess.run = lambda *args, **kwargs: SimpleNamespace(returncode=0)
+            installer.apply_services(plan, True)
+            node, restart, record = seen.pop()
+            assert (node, restart) == (1006, True) and record["bridgeId"] == "dstar_test"
+            assert record["bridgeNode"] == "1006" and not grant.exists()
+            container["fail"] = True
+            try:
+                installer.apply_services(plan, True)
+                raise AssertionError("verification failure was ignored")
+            except installer.InstallError:
+                pass
+            assert seen.pop()[2] is not None and not grant.exists()
+            container.update(profile=None, fail=False)
+            installer.apply_services(plan, False)
+            assert seen.pop() == (1006, False, None)
+        finally:
+            installer.load, installer.verify_asterisk, installer.subprocess.run = real_load, real_verify, real_run
+    print("D-Star Docker install verification authorization self-test: PASS")
 
 
 reapply = (HERE / "asr-reapply.sh").read_text(encoding="utf-8")
