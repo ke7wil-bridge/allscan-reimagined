@@ -45,6 +45,7 @@ NODE = re.compile(r"^[0-9]{3,10}$")
 NETWORK_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 LABEL = re.compile(r"^[^\x00-\x1f\x7f]{1,48}$")
 SSH_TARGET = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9.:-]{1,253}$")
+ADDRESS = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9a-fA-F:]{2,39}$")
 HOST_ALIAS = re.compile(r"^[A-Za-z0-9.:-]{1,253}$")
 CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
 ENDPOINT_COMMAND = re.compile(r"^[a-z][a-z-]{1,31}$")
@@ -73,6 +74,7 @@ class Hub:
     notify: Notify | None = None
     restricted: bool = False
     endpoint_commands: frozenset[str] | None = None
+    address: str = ""
 
     def endpoint_allows(self, command: str) -> bool:
         return self.endpoint_commands is None or command in self.endpoint_commands
@@ -119,7 +121,7 @@ def _hub(entry: Any, index: int) -> Hub:
     if not isinstance(entry, dict):
         raise NetworkError(f"hub {index} must be an object")
     unknown = set(entry) - {"id", "node", "label", "controller", "aliases", "actions",
-                            "permanentLinks", "notify", "endpointCommands"}
+                            "permanentLinks", "notify", "endpointCommands", "address"}
     if unknown:
         raise NetworkError(f"hub {index} has unknown keys: {', '.join(sorted(unknown))}")
     hub_id, node = entry.get("id"), entry.get("node")
@@ -148,6 +150,9 @@ def _hub(entry: Any, index: int) -> Hub:
         endpoint = frozenset(_strings(entry["endpointCommands"], f"hub {hub_id} endpointCommands"))
         if controller or not all(ENDPOINT_COMMAND.fullmatch(name) for name in endpoint):
             raise NetworkError(f"hub {hub_id} endpointCommands is invalid")
+    address = entry.get("address", "")
+    if address != "" and (controller or not isinstance(address, str) or not ADDRESS.fullmatch(address)):
+        raise NetworkError(f"hub {hub_id} address is invalid")
     notify = None
     if entry.get("notify") is not None:
         raw = entry["notify"]
@@ -160,7 +165,7 @@ def _hub(entry: Any, index: int) -> Hub:
             raise NetworkError(f"hub {hub_id} notify is invalid")
         notify = Notify(raw["identity"], raw["target"], raw["hostKeyAlias"])
     return Hub(hub_id, node, label, controller, aliases, actions, permanent, notify,
-               "actions" in entry, endpoint)
+               "actions" in entry, endpoint, address)
 
 
 def parse(payload: Any) -> Network:
