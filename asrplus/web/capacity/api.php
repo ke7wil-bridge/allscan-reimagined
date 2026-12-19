@@ -35,10 +35,12 @@ if ($method === 'POST') {
         || ($_SERVER['HTTP_X_ASRPLUS_REQUESTED_WITH'] ?? '') !== 'control') {
         capacity_json(['ok' => false, 'error' => 'Invalid request. Reload the page and try again.'], 403);
     }
-    $raw = file_get_contents('php://input', false, null, 0, 4097);
-    $body = is_string($raw) && strlen($raw) <= 4096 ? json_decode($raw, true) : null;
-    $actions = ['save', 'restart'];
-    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'enforce', 'limit', 'nodes', 'node'])
+    $raw = file_get_contents('php://input', false, null, 0, 4200001);
+    $body = is_string($raw) && strlen($raw) <= 4200000 ? json_decode($raw, true) : null;
+    // Only an uploaded recording may be large; everything else stays small.
+    if (is_array($body) && ($body['action'] ?? null) !== 'recording-upload' && strlen((string) $raw) > 4096) $body = null;
+    $actions = ['save', 'restart', 'recording-text', 'recording-upload', 'recording-off', 'recording-on', 'recording-preview'];
+    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'enforce', 'limit', 'nodes', 'node', 'text', 'voice', 'name', 'data'])
         || !in_array($body['action'] ?? null, $actions, true)) {
         capacity_json(['ok' => false, 'error' => 'Invalid request.'], 400);
     }
