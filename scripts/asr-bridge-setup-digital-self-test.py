@@ -498,4 +498,26 @@ dstar_docker_self_test()
 # exits on the first reflector voice stream when the two IDs are equal (#638).
 install_source = (Path(__file__).parent / "asr-bridge-setup-digital-install.py").read_text()
 assert 'if mode == "dstar" else' in install_source and "can not be the same" in install_source
+
+# Host reapply repairs a D-Star DMRIds.dat that maps the callsign to the repeater ID (#638).
+import importlib.util as _ilu, os as _os, tempfile as _tf
+_spec = _ilu.spec_from_file_location("hostinstall", Path(__file__).with_name("asr-container-host-install.py"))
+mod = _ilu.module_from_spec(_spec); _spec.loader.exec_module(mod)
+uid = _os.getuid()
+
+with _tf.TemporaryDirectory() as d:
+    f = Path(d) / "DMRIds.dat"
+    f.write_text("1 KE7WIL\n101 KE7WIL\n")
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid) is True
+    assert f.read_text() == "1 KE7WIL\n", f.read_text()
+    assert (Path(d) / "DMRIds.dat.bak-dstar-fix").read_text() == "1 KE7WIL\n101 KE7WIL\n"
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid) is False  # already fixed, idempotent
+    f.write_text("5 N0CALL\n7 OTHER\n")
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid) is False  # unrelated file untouched
+    assert f.read_text() == "5 N0CALL\n7 OTHER\n"
+    f.write_text("1 KE7WIL\n101 KE7WIL\n")
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid + 1) is False  # not root-owned
+    assert mod.repair_dstar_dmrids(Path(d) / "missing", restart=False, owner_uid=uid) is False
+
+
 print("digital provisioning plan self-test: PASS")
