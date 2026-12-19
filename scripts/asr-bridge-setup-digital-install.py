@@ -7,6 +7,7 @@ together when production activation fails.
 """
 from __future__ import annotations
 
+import contextlib
 import grp
 import hashlib
 import importlib.util
@@ -357,9 +358,20 @@ def verify_asterisk(node: int, restart: bool) -> None:
     raise InstallError(f"Asterisk verification failed: {last_error}")
 
 
+def asterisk_verify_grant(plan: dict):
+    """On a Docker install, let the root Asterisk adapter answer `rpt stats`
+    for exactly this bridge's node while it is verified (#638). Its record is
+    only committed after verification, so it is not yet an owned bridge."""
+    if load("asr_backend_digital_verify", "asr-provisioning-backend.py").load_profile() is None:
+        return contextlib.nullcontext()
+    adapter = load("asr_container_asterisk_verify", "asr-container-asterisk.py")
+    return adapter.install_verify_grant(plan["settings"]["bridge_id"], plan["bridgeNode"])
+
+
 def apply_services(plan: dict, restart_asterisk: bool) -> None:
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    verify_asterisk(plan["bridgeNode"], restart_asterisk)
+    with asterisk_verify_grant(plan):
+        verify_asterisk(plan["bridgeNode"], restart_asterisk)
     for service in service_order(plan):
         subprocess.run(["systemctl", "enable", service], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -2,6 +2,7 @@
 """Constrained Asterisk CLI adapter and socket-activated host broker."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -11,6 +12,8 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +21,11 @@ SOCKET = "/run/allscan-reimagined-bridge-rpc/asterisk.sock"
 SERVICE_USER = "asr-bridge"
 MAX_MESSAGE = 64 * 1024
 INSTALLATIONS = Path("/var/lib/allscan-reimagined/bridge-setup/installations")
+# Root-owned, short-lived record naming the one bridge node a root installer
+# is verifying right now (written just before its Asterisk check, removed
+# right after). Its bridge card must already be staged in config.json.
+INSTALL_VERIFY_GRANT = Path("/var/lib/allscan-reimagined/bridge-setup/asterisk-verify.json")
+INSTALL_VERIFY_TTL = 120
 HOST_COMMAND_TIMEOUT = 5
 CLIENT_SOCKET_TIMEOUT = 6
 
@@ -56,7 +64,8 @@ def peer_uid(fd: int = 0) -> int:
         connection.close()
 
 
-def run_host(command: str, *, allow_pending: bool = False) -> subprocess.CompletedProcess[str]:
+def run_host(command: str, *, allow_pending: bool = False,
+             allow_install_verify: bool = False) -> subprocess.CompletedProcess[str]:
     module = backend()
     profile = module.load_profile()
     if profile is None:
@@ -68,7 +77,8 @@ def run_host(command: str, *, allow_pending: bool = False) -> subprocess.Complet
         # Keep the existing fresh validation path for mutating commands.
         module.validate_active_profile(profile)
         runtime = profile.asterisk_container
-    authorize_command(command, profile, allow_pending=allow_pending)
+    authorize_command(command, profile, allow_pending=allow_pending,
+                      allow_install_verify=allow_install_verify)
     argv = ["/usr/bin/docker", "exec", runtime,
             "/usr/sbin/asterisk", "-rx", command]
     return subprocess.run(
@@ -93,9 +103,74 @@ def safe_root_json(path: Path, allowed_uid: int = 0, allowed_gid: int | None = N
     return value
 
 
+@contextlib.contextmanager
+def install_verify_grant(bridge_id: str, node, path: Path = INSTALL_VERIFY_GRANT, now=time.time):
+    """Let the root installer read `rpt stats` for the bridge it is installing.
+
+    Only a root process can create the record (the reader requires a root-owned,
+    single-link, not group/world-writable file), it names one bridge whose card
+    must already be staged in config.json, it expires quickly, and it is removed
+    as soon as the verification finishes.
+    """
+    node = str(node)
+    if (not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", bridge_id)
+            or not re.fullmatch(r"[0-9]{3,10}", node)):
+        raise RuntimeError("install verification target is invalid")
+    payload = (json.dumps({"schema": 1, "bridgeId": bridge_id, "bridgeNode": node,
+                           "expiresAt": int(now()) + INSTALL_VERIFY_TTL},
+                          sort_keys=True) + "\n").encode()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise RuntimeError("install verification directory is unsafe")
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    try:
+        yield
+    finally:
+        try:
+            if path.read_bytes() == payload:
+                path.unlink()
+        except OSError:
+            pass
+
+
+def install_verify_node(bridges: list, loader, path: Path = INSTALL_VERIFY_GRANT,
+                        now=time.time) -> str | None:
+    try:
+        record = loader(path)
+    except (KeyError, OSError, RuntimeError, ValueError):
+        return None
+    if set(record) != {"schema", "bridgeId", "bridgeNode", "expiresAt"} or record.get("schema") != 1:
+        return None
+    bridge_id, node, expires = record["bridgeId"], record["bridgeNode"], record["expiresAt"]
+    current = int(now())
+    if (not isinstance(bridge_id, str) or not isinstance(node, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", bridge_id)
+            or not re.fullmatch(r"[0-9]{3,10}", node)
+            or not isinstance(expires, int) or isinstance(expires, bool)
+            or not current <= expires <= current + INSTALL_VERIFY_TTL):
+        return None
+    cards = [bridge for bridge in bridges
+             if isinstance(bridge, dict) and str(bridge.get("id", "")) == bridge_id]
+    if len(cards) != 1 or str(cards[0].get("node", "")) != node:
+        return None
+    return node
+
+
 def authorize_command(command: str, profile, loader=safe_root_json,
                       installations: Path = INSTALLATIONS,
-                      allow_pending: bool = False) -> None:
+                      allow_pending: bool = False,
+                      allow_install_verify: bool = False,
+                      verify_grant: Path = INSTALL_VERIFY_GRANT,
+                      now=time.time) -> None:
     if command in {"module show like chan_usrp.so", "core reload"}:
         return
     config = (loader(profile.asr_config / "config.json", profile.client_uid, profile.client_gid)
@@ -136,7 +211,12 @@ def authorize_command(command: str, profile, loader=safe_root_json,
             owned.add(node)
     status = re.fullmatch(r"rpt (?:stats|lstats|show channels) ([0-9]{3,10})", command)
     if status:
-        if status.group(1) != main_node and not (allow_pending and status.group(1) in pending):
+        # The installer's post-restart check uses `rpt stats` only; the
+        # broker's client-facing asterisk-read program allows only `lstats`.
+        installing = bool(allow_install_verify and command.startswith("rpt stats ")
+                          and status.group(1) == install_verify_node(bridges, loader, verify_grant, now))
+        if (status.group(1) != main_node and not installing
+                and not (allow_pending and status.group(1) in pending)):
             raise RuntimeError("Asterisk status node is not authorized")
         return
     link = re.fullmatch(r"rpt cmd ([0-9]{3,10}) ilink (?:3|11) ([0-9]{3,10})", command)
@@ -217,7 +297,9 @@ def main() -> int:
             # provisioning broker.  Permit read-only status verification for
             # the exact managed DMR node already staged in root-owned config;
             # the unprivileged Asterisk socket retains the stricter policy.
-            result = run_host(command, allow_pending=True)
+            # A root installer may also read `rpt stats` for the one bridge
+            # named in its root-owned install verification record.
+            result = run_host(command, allow_pending=True, allow_install_verify=True)
             sys.stdout.write(result.stdout)
             sys.stderr.write(result.stderr)
             return result.returncode
