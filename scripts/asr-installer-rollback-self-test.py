@@ -1224,7 +1224,9 @@ def exercise_rollback_keeps_maintenance_workers(installer: Path) -> None:
                   .replace("/etc/systemd/system/allscan-reimagined-", f"{units}/allscan-reimagined-")
                   .replace("/usr/local/bin/", f"{root}/bin/")
                   .replace("/etc/", f"{root}/etc/"))
-        subprocess.run(["bash", "-c", script + "\nremove_asr_managed_wiring\n"], check=True,
+        harness = root / "remove-wiring.sh"
+        harness.write_text(script + "\nremove_asr_managed_wiring\n", encoding="utf-8")
+        subprocess.run(["bash", str(harness)], check=True,
                        env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"})
         assert sorted(p.name for p in sbin.iterdir()) == sorted(kept)
         assert sorted(p.name for p in units.iterdir()) == sorted(kept_units)
