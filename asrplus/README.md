@@ -50,6 +50,20 @@ moved into ASR, one tested piece at a time.
   ASR's helpers, and shows each node's state. The ban helpers themselves ship
   with ASR (not with this package). Networks adopted from an older ASRPlus
   start with sharing off until the operator turns it on.
+- Network alerts (`common/asrplus_alerts.py`, `setup/asrplus-alerts`,
+  `asrplus-alerts.timer`, the dashboard's Alerts page): optional, off by
+  default, master only, read-only. Every minute while on, the master reads what
+  it already has (members' pushed status, its own status feed, capacity counts,
+  idle disconnects) and sends one notice when a problem starts and one when it
+  clears: a node not reporting, the master's feed stale, a node at or over a
+  percent of its capacity limit (clears 5 points lower), callers refused at the
+  limit, an idle disconnect (off by default). Refused and idle notices need a
+  baseline and come at most hourly per node. Optional reminders, quiet hours
+  (problems still there when they end are sent then) and a test button.
+  Channels: email through a relay (STARTTLS or TLS; plain only to localhost),
+  ntfy, Telegram, Discord and Slack-style webhooks, all https only, no
+  redirects. Settings and secrets stay in `/etc/asrplus/alerts.json` (0600);
+  the page only learns whether a secret is set.
 - `common/asrplus_policy.py`, `common/asrplus_policy_store.py`: signed per-node
   settings. The master signs a numbered policy per member (HMAC under its own
   command key and a tag no command uses); the member checks identity, signature

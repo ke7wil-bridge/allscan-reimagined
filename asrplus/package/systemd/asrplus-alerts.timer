@@ -1,0 +1,10 @@
+[Unit]
+Description=ASRPlus network alerts: check every minute while alerts are turned on
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
