@@ -32,7 +32,7 @@ import asrplus_report_mail as mail  # noqa: E402
 from test_alerts import FakeTransport, load_cli  # noqa: E402
 
 MAIL = {"type": "email", "name": "Ops mail", "to": "ops@example.com", "from": "asrplus@example.com",
-        "host": "localhost", "port": 25, "security": "none"}
+        "host": "mail.example.com", "port": 465, "security": "ssl"}
 PHONE = {"type": "ntfy", "name": "Phone", "topic": "net-alerts"}
 DAY1 = dt.datetime(2026, 1, 1, 7, 5, tzinfo=dt.timezone.utc)  # a Thursday, just after 07:00
 
@@ -141,8 +141,8 @@ class ReportMail(unittest.TestCase):
         alerts.save(self.env, {"reports": {"on": True, "channels": [second["id"]]}})
         self.assertEqual([item["name"] for item in alerts.report_channels(alerts.load(self.env))], ["Second"])
         alerts.save(self.env, {"channels": [{"id": first["id"], "type": "email", "to": "ops@example.com",
-                                             "from": "asrplus@example.com", "host": "localhost", "port": 25,
-                                             "security": "none"}]})
+                                             "from": "asrplus@example.com", "host": "mail.example.com", "port": 465,
+                                             "security": "ssl"}]})
         # the picked channel is gone: reports fall back to every email channel that is on
         saved = alerts.load(self.env)
         self.assertEqual(saved["reports"]["channels"], [])
