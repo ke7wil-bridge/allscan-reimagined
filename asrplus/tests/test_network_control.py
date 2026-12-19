@@ -116,6 +116,7 @@ class ControlTests(unittest.TestCase):
         self.control.ARCHIVE_ROOT = base / "archive"
         self.control.RESULT_ROOT = base / "results"
         self.control.AUDIT_PATH = base / "audit.jsonl"
+        self.control.ACTIVITY_PATH = base / "activity.jsonl"
         self.control.BANS_FILE = base / "bans.json"
         self.control.BANS_FILE.write_text(json.dumps({"on": True}))
         self.keys = {}
@@ -171,6 +172,42 @@ class ControlTests(unittest.TestCase):
         self.assertEqual((command["hub"], command["localNode"]), ("hub-b", "1998"))
         verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
         self.assertEqual(self.notified, ["hub-b"])
+
+    def activity(self):
+        path = self.control.ACTIVITY_PATH
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_button_presses_name_the_account(self):
+        self.run_control({"hub": "main", "action": "connect", "node": "2000", "permanent": True,
+                          "actor": "op1"})
+        self.run_control({"hub": "hb", "action": "disconnect", "node": "2000", "actor": "op2"})
+        self.run_control({"hub": "hub-b", "action": "connect", "node": "1998", "actor": "op3"})
+        local, member, refused = self.activity()
+        self.assertEqual((local["account"], local["action"], local["outcome"], local["hub"], local["node"],
+                          local["target"], local["page"]),
+                         ("op1", "connect", "done", "Hub A", "1999", "2000", "dashboard"))
+        self.assertEqual(local["summary"], "Connect 2000 to Hub A (permanent link)")
+        self.assertEqual((member["account"], member["outcome"], member["summary"]),
+                         ("op2", "queued", "Disconnect 2000 from Hub B"))
+        self.assertEqual((refused["account"], refused["outcome"], refused["target"]), ("op3", "refused", "1998"))
+        self.assertIn("invalid remote node", refused["detail"])
+
+    def test_failed_local_link_is_logged_as_failed(self):
+        self.control.execute_native_link = lambda args: {"ok": False, "exitCode": 1, "message": "busy"}
+        code, _ = self.run_control({"hub": "main", "action": "disconnect", "node": "2000", "actor": "op"})
+        self.assertEqual(code, 1)
+        [entry] = self.activity()
+        self.assertEqual((entry["outcome"], entry["detail"]), ("failed", "busy"))
+
+    def test_ban_press_logged_once_and_fanout_and_results_not_at_all(self):
+        self.run_control({"hub": "hub-c", "action": "ban", "kind": "allstar-call", "value": "n0call",
+                          "duration": "1h", "reason": "test", "actor": "op"})
+        self.run_control({"action": "fanout", "verb": "ban", "kind": "allstar-call", "value": "N0CALL",
+                          "duration": "1h"})
+        self.run_control({"hub": "hub-b", "action": "ban-result", "id": "a" * 32})
+        [entry] = self.activity()
+        self.assertEqual((entry["action"], entry["outcome"], entry["target"]), ("ban", "queued", "N0CALL"))
+        self.assertEqual(entry["summary"], "Ban AllStar callsign N0CALL on every node (1h)")
 
     def test_member_capabilities_enforced(self):
         for request in ({"hub": "hub-c", "action": "connect", "node": "2000", "permanent": True},

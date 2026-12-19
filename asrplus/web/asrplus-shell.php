@@ -18,6 +18,7 @@ reports Reports
   reports/#daily Daily reports
   reports/#analytics Graphs
   reports/#station Station history
+  reports/#activity Activity log
   reports/#export Download
 rules Rules
   capacity/ Capacity limit

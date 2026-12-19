@@ -17,7 +17,7 @@ from web_test_server import PHP, WebServerMixin  # noqa: E402
 GROUPS = ["reports", "rules", "alerts", "updates", "theme"]
 # page -> (group that starts open, chip labels in order)
 PAGES = {
-    "/reports/": ("reports", ["Today so far", "Daily reports", "Graphs", "Station history", "Download"]),
+    "/reports/": ("reports", ["Today so far", "Daily reports", "Graphs", "Station history", "Activity log", "Download"]),
     "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans"]),
     "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans"]),
     "/alerts/": ("alerts", ["Alerts", "Where to send", "Report email", "Recent messages"]),

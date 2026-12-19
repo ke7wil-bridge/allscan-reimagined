@@ -45,6 +45,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 
 import asrplus_capacity as capacity  # noqa: E402
+import asrplus_activity as activity  # noqa: E402
 import asrplus_capacity_network as network  # noqa: E402
 import asrplus_idle as idle  # noqa: E402
 import asrplus_network  # noqa: E402
@@ -70,6 +71,21 @@ def active_policy(config: dict) -> dict:
     if agent is None:
         raise capacity.CapacityError("the ASRPlus agent is not installed")
     return agent.active_policy(agent.endpoint_config(config))
+
+
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save": lambda r: ("Save the capacity limit: "
+                       + ("refusing" if r.get("enforce") is True else "counting only")
+                       + (f", {r.get('limit')} connections" if r.get("limit") is not None else "")),
+    "restart": lambda r: f"Restart node {r.get('node', '')} to load the capacity limit",
+    "idle-save": lambda r: "Save idle disconnect settings",
+    "exempt-save": lambda r: "Save whitelist and exemptions",
+    "recording-text": lambda r: "Set the capacity message from typed text",
+    "recording-upload": lambda r: "Upload a capacity message recording",
+    "recording-on": lambda r: "Turn the capacity message on",
+    "recording-off": lambda r: "Turn the capacity message off",
+}
 
 
 def web(env: network.Env, raw: str) -> dict:
@@ -238,12 +254,14 @@ def main(argv: list[str]) -> int:
         if capacity.role(env) != "controller":
             print(json.dumps({"ok": False, "error": "The capacity settings live on the master."}))
             return 1
+        raw = sys.stdin.read(4_200_001)[:4_200_000]
         try:
-            result = web(env, sys.stdin.read(4_200_001)[:4_200_000])
+            result = web(env, raw)
         except (capacity.CapacityError, IntegrityError) as error:
             result = {"ok": False, "error": str(error)[:300]}
         except asrplus_network.NetworkError:
             result = {"ok": False, "error": "This node is not an ASRPlus master yet."}
+        activity.log_web("rules", raw, result, ACTIVITY, activity.env_path(env))
         print(json.dumps(result, separators=(",", ":")))
         return 0 if result.get("ok") else 1
 
