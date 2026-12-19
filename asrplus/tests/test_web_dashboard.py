@@ -101,12 +101,21 @@ class WebDashboardTest(unittest.TestCase):
             "print(json.dumps({'ok': True, 'queued': True, 'id': 'a' * 32,"
             " 'message': 'Connect command queued; awaiting confirmed link state.', 'extra': 'dropped'}))\n")
         cls.helper.chmod(0o755)
+        cls.bans_log = cls.tmp / "bans-request.json"
+        cls.bans_helper = cls.tmp / "asrplus-bans"
+        cls.bans_helper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"open({str(cls.bans_log)!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read()]))\n"
+            "print(json.dumps({'ok': True, 'on': False, 'bans': [], 'nodes': [], 'durations': {}}))\n")
+        cls.bans_helper.chmod(0o755)
         cls.port = free_port()
         env = os.environ | {
             "ASRPLUS_ASR_COMMON": str(STUB),
             "ASRPLUS_NETWORK_PATH": str(cls.network_path),
             "ASRPLUS_STATUS_PATH": str(cls.status_path),
             "ASRPLUS_CONTROL_HELPER": str(cls.helper),
+            "ASRPLUS_BANS_HELPER": str(cls.bans_helper),
             "ASRPLUS_CONTROL_NO_SUDO": "1",
             "ASRPLUS_CACHE_DIR": str(cls.tmp),
         }
@@ -173,7 +182,8 @@ class WebDashboardTest(unittest.TestCase):
                  if line.strip() and not line.startswith("#")]
         self.assertEqual(lines, ['www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-control ""',
                                  'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web',
-                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web'])
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web'])
 
     # -- sign-in -------------------------------------------------------------
     def test_anonymous_and_non_admin_are_refused(self):
@@ -191,6 +201,38 @@ class WebDashboardTest(unittest.TestCase):
             self.assertEqual(self.request(page, None)[0], 403)
         self.assertEqual(self.post({"hub": "hub-a", "action": "connect", "node": "1999"}, None)[0], 403)
         self.assertFalse(self.request_log.exists())
+
+    def bans_post(self, payload, user="admin", requested=True):
+        headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}"}
+        if requested:
+            headers["X-ASRPlus-Requested-With"] = "control"
+        code, _, data = self.request("/bans/api.php", user, "POST", json.dumps(payload), headers)
+        return code, json.loads(data)
+
+    def test_bans_page_and_api_need_an_administrator(self):
+        self.bans_log.unlink(missing_ok=True)
+        for user in (None, "readonly", "modify"):
+            self.assertEqual(self.request("/bans/api.php", user)[0], 403, user)
+            code, _, page = self.request("/bans/index.php", user)
+            self.assertEqual(code, 403, user)
+            self.assertNotIn("bans.js", page)
+            self.assertEqual(self.bans_post({"action": "save", "on": True}, user)[0], 403, user)
+        self.assertFalse(self.bans_log.exists())
+        code, _, page = self.request("/bans/index.php", "admin")
+        self.assertEqual(code, 200)
+        self.assertIn("bans.js", page)
+
+    def test_bans_api_checks_requests_before_the_helper_runs(self):
+        self.bans_log.unlink(missing_ok=True)
+        for bad in ({"action": "wipe"}, {"action": "ban", "extra": 1}, ["ban"], {"action": "save"} | {"x" * 5000: 1}):
+            self.assertEqual(self.bans_post(bad)[0], 400, bad)
+        self.assertEqual(self.bans_post({"action": "save", "on": True}, requested=False)[0], 403)
+        self.assertFalse(self.bans_log.exists())
+        code, data = self.bans_post({"action": "ban", "kind": "callsign", "value": "N0CALL", "duration": "1h"})
+        self.assertEqual(code, 200, data)
+        arguments, request = json.loads(self.bans_log.read_text())
+        self.assertEqual(arguments, ["--web"])
+        self.assertEqual(json.loads(request)["actor"], "testeradmin")
 
     def test_shared_include_is_not_a_page(self):
         self.assertEqual(self.request("/asrplus-common.php")[0], 404)
