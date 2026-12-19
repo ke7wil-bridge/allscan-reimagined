@@ -13,8 +13,8 @@ lib=/usr/local/lib/asrplus
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
 side=/var/www/html/asr/asrplus-next
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer"
-tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer"
+tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing." >&2; exit 1; }
@@ -39,6 +39,10 @@ install_mode=normal
 done
 
 if [ "${1:-}" = "--remove" ]; then
+  if [ -f /var/lib/asrplus-capacity-apply/state.json ] && ! grep -q '"phase": "off"' /var/lib/asrplus-capacity-apply/state.json; then
+    echo "The capacity limit is still installed here. Turn it off for this node on the master and restart Asterisk, then run this again." >&2
+    exit 1
+  fi
   if [ -f /etc/asrplus/role ] || [ -f /etc/asrplus/adopted.json ]; then
     echo "ASRPlus is still set up here. Run: sudo asrplus off --yes  (or: sudo asrplus adopt rollback --yes), then run this again" >&2
     exit 1
@@ -67,9 +71,19 @@ fi
 
 install -d -m 0755 -o root -g root "$lib"
 for file in "$here"/lib/*; do
+  [ -f "$file" ] || continue
   case "$file" in *.py) mode=0644 ;; *) mode=0755 ;; esac
   install -m "$mode" -o root -g root "$file" "$lib/"
 done
+# Capacity-limit modules (one per supported ASL3 release); used only if the
+# operator turns the capacity limit on for a node.
+rm -rf "$lib/capacity-modules"
+if [ -d "$here/lib/capacity-modules" ]; then
+  cp -R "$here/lib/capacity-modules" "$lib/capacity-modules"
+  chown -R root:root "$lib/capacity-modules"
+  find "$lib/capacity-modules" -type d -exec chmod 0755 {} +
+  find "$lib/capacity-modules" -type f -exec chmod 0644 {} +
+fi
 install -m 0644 -o root -g root "$here/VERSION" "$lib/VERSION"
 sha256sum "$here/SHA256SUMS" | cut -d' ' -f1 > "$lib/PACKAGE-SHA256"
 chmod 0644 "$lib/PACKAGE-SHA256"

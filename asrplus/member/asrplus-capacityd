@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""ASRPlus capacity limit: the admission service the patched app_rpt asks.
+
+app_rpt connects to a Unix SOCK_SEQPACKET socket before it accepts a link and
+sends one canonical JSON request (reserve, establish, release, inventory or
+reconcile). Only the Asterisk account may ask (checked by SO_PEERCRED). The
+ledger holds one slot for every ordinary connection, so the limit is exact.
+
+Nodes of this ASRPlus network are always exempt: a link between them never
+uses a slot. The node's own settings (limit, enforce on/off, exempt nodes) are
+in a root-owned config file the ASRPlus agent writes from the signed policy;
+this service re-reads it when it changes. With enforce off it counts and never
+refuses. It never refuses a connection that is already in.
+
+A small status file (counts only, no identities) is kept for the dashboard.
+"""
+
+from __future__ import annotations
+
+import argparse
+import grp
+import json
+import logging
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, "/usr/local/lib/asrplus")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
+
+from asrplus_capacity_ledger import (Ledger, initialize as initialize_ledger,  # noqa: E402
+                                     migrate as migrate_ledger, valid_text)
+
+MAX_REQUEST = 16384
+CONFIG = "/etc/asrplus-capacity/config.json"
+STATE_DIR = "/var/lib/asrplus-capacity"
+SOCKET = "/run/asrplus-capacity/admission.sock"
+STATUS = "/run/asrplus-capacity/status.json"
+INGRESSES = frozenset(("native", "echolink", "public", "iaxrpt", "iax-client",
+                       "system-iax", "outbound"))
+EXEMPT_INGRESSES = frozenset(("native", "outbound"))
+NODE_DIGITS = frozenset("0123456789")
+
+
+def canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def load_config(path: Path) -> dict:
+    """The node's settings. Anything malformed is refused (the caller keeps the last good)."""
+    value = json.loads(path.read_bytes())
+    if type(value) is not dict or set(value) != {"allowedUids", "enforce", "limit", "exempt"}:
+        raise ValueError("invalid capacity config")
+    uids = value["allowedUids"]
+    if (type(uids) is not list or not uids or len(uids) > 8
+            or any(type(uid) is not int or uid < 0 for uid in uids)):
+        raise ValueError("invalid allowedUids")
+    if type(value["enforce"]) is not bool:
+        raise ValueError("invalid enforce")
+    if type(value["limit"]) is not int or not 1 <= value["limit"] <= 999:
+        raise ValueError("invalid limit")
+    exempt = value["exempt"]
+    if type(exempt) is not list or len(exempt) > 500 or any(
+            type(node) is not str or not 3 <= len(node) <= 10 or not set(node) <= NODE_DIGITS
+            for node in exempt):
+        raise ValueError("invalid exempt list")
+    return {"allowedUids": frozenset(uids), "enforce": value["enforce"],
+            "limit": value["limit"], "exempt": frozenset(exempt)}
+
+
+class AdmissionService:
+    def __init__(self, ledger: Ledger, config_path: Path, status_path: Path | None = None,
+                 clock=time.time):
+        self.ledger = ledger
+        self.config_path = config_path
+        self.status_path = status_path
+        self.clock = clock
+        self.config: dict | None = None
+        self.config_stamp: tuple | None = None
+        self.config_problem = "not loaded"
+        self.over_limit_events: list[float] = []
+        self.status_written = 0.0
+        self.status_dirty = False
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Re-read the config when it changes; a bad file keeps the last good one."""
+        try:
+            info = self.config_path.stat()
+            stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+        except OSError:
+            self.config_problem = "config missing"
+            return
+        if stamp == self.config_stamp:
+            return
+        self.config_stamp = stamp
+        try:
+            config = load_config(self.config_path)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            self.config_problem = str(error)[:120]
+            logging.warning("capacity config refused: %s", self.config_problem)
+            return
+        if self.config is None or config["limit"] != self.config["limit"]:
+            if not self.ledger.set_limit(config["limit"]):
+                self.config_problem = "could not set the limit"
+                return
+        self.config, self.config_problem = config, ""
+
+    def classify(self, request: dict) -> str | None:
+        ingress, identity = request.get("ingress"), request.get("identity")
+        if (ingress not in INGRESSES or request.get("identity_verified") is not True
+                or not valid_text(identity, 128)):
+            return None
+        if ingress in EXEMPT_INGRESSES and identity in self.config["exempt"]:
+            return "infrastructure"
+        return "ordinary"
+
+    def handle(self, request, uid: int) -> dict:
+        self.refresh()
+        if self.config is None:
+            # No settings at all: fail closed, like an unreachable service.
+            return {"ok": False, "reason": "classification_unavailable"}
+        if uid not in self.config["allowedUids"] or type(request) is not dict:
+            return {"ok": False, "reason": "unauthorized"}
+        operation = request.get("operation")
+        reserve_fields = {"operation", "token", "channel_id", "runtime_generation",
+                          "ingress", "identity", "identity_verified"}
+        if operation == "reserve" and set(request) in (reserve_fields,
+                                                       reserve_fields | {"replace_channel_id"}):
+            admission_class = self.classify(request)
+            if admission_class is None:
+                return {"ok": False, "reason": "identity_unverified"}
+            result = self.ledger.reserve(
+                token=request["token"], channel_id=request["channel_id"],
+                runtime_generation=request["runtime_generation"], ingress=request["ingress"],
+                admission_class=admission_class,
+                identity=f'{request["ingress"]}:{request["identity"]}',
+                replace_channel_id=request.get("replace_channel_id"),
+                enforce=self.config["enforce"])
+            if result.pop("over_limit", False):
+                self.over_limit_events.append(self.clock())
+            self.write_status()
+            return {"ok": result["decision"] == "admit", **result}
+        if operation in {"establish", "release"} and set(request) == {
+                "operation", "token", "channel_id", "runtime_generation"}:
+            ok = getattr(self.ledger, operation)(
+                token=request["token"], channel_id=request["channel_id"],
+                runtime_generation=request["runtime_generation"])
+            self.write_status()
+            return {"ok": ok}
+        if operation in {"inventory", "reconcile"}:
+            fields = {"operation", "runtime_generation", "observed_channels"}
+            if operation == "reconcile":
+                fields |= {"complete"}
+            observed = request.get("observed_channels")
+            if (set(request) != fields or type(observed) is not list
+                    or observed != sorted(observed) or len(observed) != len(set(observed))):
+                return {"ok": False, "reason": "invalid_request"}
+            if operation == "inventory":
+                released = self.ledger.inventory(runtime_generation=request["runtime_generation"],
+                                                 observed_channels=set(observed))
+                if released is None:
+                    return {"ok": False, "reason": "stale_generation"}
+                self.write_status()
+                return {"ok": True, "released": released}
+            released = self.ledger.reconcile(runtime_generation=request["runtime_generation"],
+                                             complete=request["complete"],
+                                             observed_channels=set(observed))
+            self.write_status()
+            return {"ok": request["complete"] is True, "released": released}
+        return {"ok": False, "reason": "invalid_request"}
+
+    def status(self) -> dict:
+        now = self.clock()
+        self.over_limit_events = [t for t in self.over_limit_events if now - t < 86400][-10000:]
+        snap = self.ledger.snapshot()
+        counts = snap.get("counts") or {}
+        ordinary = sum((counts.get("ordinary") or {}).values())
+        exempt = sum((counts.get("infrastructure") or {}).values())
+        return {
+            "schema": 1, "updated": int(now), "available": bool(snap.get("available")),
+            "enforce": bool(self.config and self.config["enforce"]),
+            "limit": snap.get("ordinary_limit"), "connected": ordinary, "exempt": exempt,
+            "refused24h": snap.get("capacity_rejections_24h"),
+            "refusedTotal": snap.get("capacity_rejections"),
+            "overLimit24h": len(self.over_limit_events),
+            "reconciled": bool(snap.get("runtime_generation")),
+            "problem": self.config_problem,
+        }
+
+    def write_status(self, force: bool = False) -> None:
+        if self.status_path is None:
+            return
+        now = self.clock()
+        if not force and now - self.status_written < 1:
+            self.status_dirty = True   # written within a second by the serve loop
+            return
+        self.status_written, self.status_dirty = now, False
+        try:
+            payload = canonical(self.status())
+            fd, temp = tempfile.mkstemp(dir=str(self.status_path.parent), prefix=".status.")
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+            # the dashboard's group reads it; the run folder's group decides who that is
+            os.chown(temp, -1, os.stat(self.status_path.parent).st_gid)
+            os.chmod(temp, 0o640 & 0o660)
+            os.replace(temp, self.status_path)
+        except OSError as error:
+            logging.warning("status not written: %s", error)
+
+
+def notify_ready() -> None:
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address or address[0] not in "/@" or len(address.encode()) >= 108:
+        return
+    if address[0] == "@":
+        address = "\0" + address[1:]
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC)
+    try:
+        channel.connect(address)
+        channel.sendall(b"READY=1\nSTATUS=Admission socket listening")
+    finally:
+        channel.close()
+
+
+def serve(service: AdmissionService, socket_path: Path, group: str) -> None:
+    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    if socket_path.exists() or socket_path.is_symlink():
+        if not stat.S_ISSOCK(socket_path.lstat().st_mode):
+            raise ValueError("refusing a non-socket path")
+        socket_path.unlink()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    try:
+        sock.bind(str(socket_path))
+        os.chmod(socket_path, 0o660 & 0o770)
+        os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
+        sock.listen(256)
+        service.write_status(force=True)
+        notify_ready()
+        while True:
+            sock.settimeout(1 if service.status_dirty else 15)
+            try:
+                channel, _ = sock.accept()
+            except socket.timeout:
+                service.refresh()
+                service.write_status(force=True)
+                continue
+            try:
+                channel.settimeout(1.0)
+                raw = channel.recv(MAX_REQUEST + 1)
+                uid = struct.unpack("3i", channel.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+                if not raw or len(raw) > MAX_REQUEST:
+                    reply = {"ok": False, "reason": "invalid_request"}
+                else:
+                    request = json.loads(raw)
+                    reply = (service.handle(request, uid) if canonical(request) == raw
+                             else {"ok": False, "reason": "noncanonical"})
+                channel.sendall(canonical(reply))
+            except (OSError, ValueError, TypeError, KeyError):
+                try:
+                    channel.sendall(canonical({"ok": False, "reason": "invalid_request"}))
+                except OSError:
+                    pass
+            finally:
+                channel.close()
+    finally:
+        sock.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="ASRPlus capacity admission service")
+    parser.add_argument("--state-dir", type=Path, default=Path(STATE_DIR))
+    parser.add_argument("--config", type=Path, default=Path(CONFIG))
+    parser.add_argument("--socket", type=Path, default=Path(SOCKET))
+    parser.add_argument("--status", type=Path, default=Path(STATUS))
+    parser.add_argument("--group", default="asterisk")
+    parser.add_argument("--initialize", action="store_true",
+                        help="create the ledger if it is missing, then exit")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    ledger_path = args.state_dir / "admission.db"
+    if args.initialize:
+        if not ledger_path.exists():
+            initialize_ledger(ledger_path)
+        migrate_ledger(ledger_path)
+        return 0
+    service = AdmissionService(Ledger(ledger_path), args.config, args.status)
+    serve(service, args.socket, args.group)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

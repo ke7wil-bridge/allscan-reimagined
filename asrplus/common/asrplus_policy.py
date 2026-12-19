@@ -18,6 +18,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any
@@ -40,16 +41,41 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     # 1: this node accepts signed fleet updates from the master's Update
     # Manager. Off unless the operator includes the node.
     "fleetUpdates": (int, 0, 1, 0),
+    # Optional capacity limit (off unless the operator turns it on for this
+    # node). capacity: install the patched app_rpt and admission service here.
+    # capacityEnforce: refuse new callers at the limit (0 = count only).
+    "capacity": (int, 0, 1, 0),
+    "capacityEnforce": (int, 0, 1, 0),
+    "capacityLimit": (int, 1, 999, 60),
 }
-DEFAULTS = {name: spec[3] for name, spec in SETTINGS.items()}
+# List settings: name -> (most entries, pattern of one entry). The master
+# fills capacityExempt with this network's node numbers; links between them
+# never use a capacity slot.
+LIST_SETTINGS: dict[str, tuple[int, str]] = {
+    "capacityExempt": (500, r"[0-9]{3,10}"),
+}
+DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
+    name: [] for name in LIST_SETTINGS}
 
 
-def validate_settings(settings: Any) -> dict[str, int]:
+def _valid_list(name: str, value: Any) -> list[str]:
+    most, pattern = LIST_SETTINGS[name]
+    if (type(value) is not list or len(value) > most
+            or any(type(item) is not str or not re.fullmatch(pattern, item) for item in value)
+            or value != sorted(set(value))):
+        raise IntegrityError(f"policy setting {name} must be a sorted list of up to {most} node numbers")
+    return list(value)
+
+
+def validate_settings(settings: Any) -> dict[str, Any]:
     """Only registered settings, within their limits. Anything else is refused."""
     if not isinstance(settings, dict):
         raise IntegrityError("policy settings must be an object")
-    cleaned: dict[str, int] = {}
+    cleaned: dict[str, Any] = {}
     for name, value in settings.items():
+        if name in LIST_SETTINGS:
+            cleaned[name] = _valid_list(name, value)
+            continue
         spec = SETTINGS.get(name)
         if spec is None:
             raise IntegrityError(f"unknown policy setting: {str(name)[:40]}")
@@ -60,7 +86,7 @@ def validate_settings(settings: Any) -> dict[str, int]:
     return cleaned
 
 
-def effective(settings: dict | None) -> dict[str, int]:
+def effective(settings: dict | None) -> dict[str, Any]:
     return DEFAULTS | validate_settings(settings or {})
 
 
@@ -228,7 +254,7 @@ def apply_policy(document: Any, key: bytes, key_id: str, hub: str, node: str, *,
 
 
 __all__ = [
-    "AUDIT_FILE", "DEFAULTS", "LAST_GOOD_FILE", "POLICY_FILE", "SETTINGS", "apply_policy",
+    "AUDIT_FILE", "DEFAULTS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
     "digest", "effective", "load_active", "sign_policy", "sign_policy_ack", "validate_settings",
     "verify_policy", "verify_policy_ack",
 ]

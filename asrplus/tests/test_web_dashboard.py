@@ -172,7 +172,8 @@ class WebDashboardTest(unittest.TestCase):
         lines = [line for line in (WEB / "asrplus-web.sudoers").read_text().splitlines()
                  if line.strip() and not line.startswith("#")]
         self.assertEqual(lines, ['www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-control ""',
-                                 'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web'])
+                                 'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web'])
 
     # -- sign-in -------------------------------------------------------------
     def test_anonymous_and_non_admin_are_refused(self):
