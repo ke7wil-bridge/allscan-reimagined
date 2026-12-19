@@ -411,6 +411,7 @@ int rpt_capacity_refuse(struct ast_channel *chan)
 		ast_log(LOG_WARNING, "Capacity refusal recording could not be started\n");
 		return 0;
 	}
+	ast_log(LOG_NOTICE, "Capacity refusal recording played to %s\n", ast_channel_name(chan));
 	ast_waitstream(chan, "");
 	ast_stopstream(chan);
 	return 1;
