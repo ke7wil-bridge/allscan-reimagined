@@ -189,7 +189,8 @@ def install_tree(source: Path, destination: Path, *, file_mode) -> None:
 
 
 def lib_mode(item: Path) -> int:
-    return 0o644 if item.suffix == ".py" or item.name in {"VERSION", "PACKAGE-SHA256"} else 0o755
+    return 0o644 if item.suffix in {".py", ".service", ".timer", ".path"} \
+        or item.name in {"VERSION", "PACKAGE-SHA256"} else 0o755
 
 
 def validate_sudoers(file: Path) -> None:
@@ -204,6 +205,8 @@ def apply(package: Path, digest: str) -> None:
         lib = Path(scratch) / "lib"
         shutil.copytree(package / "lib", lib)
         shutil.copy2(package / "VERSION", lib / "VERSION")
+        if (package / "systemd").is_dir():  # adopt compares units in place with these
+            shutil.copytree(package / "systemd", lib / "systemd")
         (lib / "PACKAGE-SHA256").write_text(digest + "\n", encoding="utf-8")
         install_tree(lib, path(LIB), file_mode=lib_mode)
     for tool in TOOLS:
@@ -224,8 +227,12 @@ def apply(package: Path, digest: str) -> None:
             web = Path(scratch) / "web"
             shutil.copytree(web_source, web, ignore=shutil.ignore_patterns("*.sudoers", "*.md", "tests"))
             install_tree(web, path(WEB), file_mode=lambda _item: 0o644)
+        shutil.copyfile(package / "VERSION", path(WEB) / ".asrplus-package")
+        (path(WEB) / ".asrplus-package").chmod(0o644)
         link = path(LINK)
-        if link.parent.is_dir() and not (link.exists() or link.is_symlink()):
+        # A side-by-side install keeps its own page and leaves /asr/asrplus to what serves it now.
+        side = path("/var/www/html/asr/asrplus-next")
+        if link.parent.is_dir() and not (link.exists() or link.is_symlink() or side.is_symlink()):
             link.symlink_to(WEB)
     rule = web_source / "asrplus-web.sudoers"
     if rule.is_file() and path(SUDOERS).is_file() and rule.read_bytes() != path(SUDOERS).read_bytes():
