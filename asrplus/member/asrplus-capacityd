@@ -24,6 +24,7 @@ import logging
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import stat
 import struct
 import sys
@@ -34,7 +35,7 @@ sys.path.insert(0, "/usr/local/lib/asrplus")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 
 from asrplus_capacity_ledger import (Ledger, initialize as initialize_ledger,  # noqa: E402
-                                     migrate as migrate_ledger, valid_text)
+                                     migrate as migrate_ledger, open_wal_observation_anchor, valid_text)
 
 MAX_REQUEST = 16384
 CONFIG = "/etc/asrplus-capacity/config.json"
@@ -289,7 +290,18 @@ def main(argv: list[str] | None = None) -> int:
         migrate_ledger(ledger_path)
         return 0
     service = AdmissionService(Ledger(ledger_path), args.config, args.status)
-    serve(service, args.socket, args.group)
+    # Keeps the WAL files in place while serving, so the root idle disconnect
+    # can read the ledger strictly read-only and never create a file here.
+    try:
+        anchor = open_wal_observation_anchor(ledger_path)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        anchor = None
+        logging.warning("ledger observers disabled: %s", error)
+    try:
+        serve(service, args.socket, args.group)
+    finally:
+        if anchor is not None:
+            anchor.close()
     return 0
 
 
