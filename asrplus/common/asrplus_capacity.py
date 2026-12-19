@@ -369,6 +369,13 @@ def _local_recording(env: Env, local: dict) -> Any:
     return {"sha256": pin, "data": base64.b64encode(data).decode("ascii")}
 
 
+def _master_exempt(env: Env, local: dict) -> list:
+    """The network's own nodes plus the operator's bridges and whitelist (when on)."""
+    extra = local.get("capacityExtraExempt")
+    return sorted(set(network_nodes(env)) | {item for item in (extra if isinstance(extra, list) else [])
+                                             if isinstance(item, str) and NODE.fullmatch(item)})
+
+
 def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> dict:
     """What this node should run, from the master's local file or the node's verified policy."""
     if env.path(LOCAL_OFF).exists():
@@ -377,7 +384,7 @@ def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> di
         local = _read_json(env.path(LOCAL_SETTINGS))
         local = local if isinstance(local, dict) else {}
         return _clean_desired(local.get("capacity", 0), local.get("capacityEnforce", 0),
-                              local.get("capacityLimit", 60), network_nodes(env), _local_recording(env, local),
+                              local.get("capacityLimit", 60), _master_exempt(env, local), _local_recording(env, local),
                               local)
     config = _read_json(env.path(AGENT_CONFIG))
     if not isinstance(config, dict) or active_policy is None:
