@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""ASRPlus network alerts (master only). Optional, off by default.
+
+  asrplus-alerts show                   settings (secrets hidden), what is wrong now, recent notices
+  asrplus-alerts on | off               start or stop watching (needs a channel that is on)
+  asrplus-alerts test [CHANNEL_ID]      send a test notice now
+  asrplus-alerts check                  one pass (the asrplus-alerts timer runs this every minute)
+  asrplus-alerts --web                  one JSON request on stdin (the Alerts page)
+
+Channels and thresholds are set on the Alerts page. This never changes a node.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_alerts as alerts  # noqa: E402
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as network  # noqa: E402
+import asrplus_network  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "settings", "channel"}
+ERRORS = (capacity.CapacityError, asrplus_network.NetworkError)
+
+
+def web(env: network.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid alerts request."}
+    action = request.get("action", "overview")
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "Network alerts are managed on the master."}
+        if action == "save":
+            result = alerts.save(env, request.get("settings"), str(request.get("actor", ""))[:80])
+            return result | {"message": "Saved. Alerts are on." if result["on"] else "Saved. Alerts are off."}
+        if action == "test":
+            return alerts.test(env, request.get("channel"))
+        if action != "overview":
+            return {"ok": False, "error": "Unknown alerts action."}
+        return alerts.overview(env)
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-alerts", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    for name in ("show", "on", "off", "check"):
+        commands.add_parser(name)
+    commands.add_parser("test").add_argument("channel", nargs="?", default="")
+    args = parser.parse_args(argv)
+    env = network.Env()
+    if args.web:
+        print(json.dumps(web(env, sys.stdin.read(65536))))
+        return 0
+    try:
+        if args.command == "check":
+            result = alerts.check(env)
+        elif capacity.role(env) != "controller":
+            raise capacity.CapacityError("Run this on the master.")
+        elif args.command in {"on", "off"}:
+            result = alerts.save(env, {"on": args.command == "on"})
+        elif args.command == "test":
+            result = alerts.test(env, args.channel)
+        else:
+            result = alerts.overview(env)
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.json or args.command == "check":
+        print(json.dumps(result, indent=2 if args.json else None))
+        return 0
+    print(f"Network alerts: {'on' if result['on'] else 'off'}")
+    for channel in result["channels"]:
+        state = "on" if channel["on"] else "off"
+        error = f" (last send failed: {channel['lastError']})" if channel["lastError"] else ""
+        print(f"  {channel['id']}  {channel['type']:<8} {channel['name']} [{state}]{error}")
+    for line in result["active"]:
+        print(f"  now: {line}")
+    for problem in (result.get("problem"), result.get("message")):
+        if problem:
+            print(problem)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
