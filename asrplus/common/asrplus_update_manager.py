@@ -704,7 +704,7 @@ def _apply_progress(env: Env, run: dict, item: dict, reply: dict, now: int) -> b
         detail = str(reply.get("message") or "no reason given")
         note = (" The previous version was put back." if restored == "succeeded" else
                 " Putting the previous version back also failed; the node needs attention." if restored == "failed" else "")
-        _hold(env, run, item, f"The update failed: {detail}.{note}")
+        _hold(env, run, item, f"The update failed: {detail.rstrip('.')}.{note}")
     else:
         item["message"] = STATE_TEXT.get("installing", "Installing") + f" ({state})"
     return True
