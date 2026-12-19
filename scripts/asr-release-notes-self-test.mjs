@@ -62,14 +62,24 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
     .map(name => ({name,point:name===prefix+'.md'?[]:name.slice(prefix.length+1,-3).split('.').map(Number)}))
     .filter(row => compare(row.point,currentPoint)<0)
     .sort((a,b)=>compare(a.point,b.point))
-  assert.ok(files.some(row=>row.point.length===0),'Missing base release notes')
+  // Owner ruling 2026-12-19: from Beta 8.9.8 on, What's New carries only
+  // changes from Beta 8.9.7 onward instead of the whole Beta 8.9 series.
+  const sinceRuling = series[1] === '1.0.0-beta.8.9' && compare(currentPoint,[8]) >= 0
+  if (sinceRuling) {
+    for (let i = files.length - 1; i >= 0; i--) if (compare(files[i].point,[7]) < 0) files.splice(i,1)
+    assert.ok(files.some(row=>compare(row.point,[7])===0),'Missing Beta 8.9.7 release notes')
+  } else assert.ok(files.some(row=>row.point.length===0),'Missing base release notes')
+  // A "Coming Soon" section announces upcoming work; it is not a shipped change.
+  const shipped = list => list.filter(c => !/^Coming Soon\b/i.test(c.title))
   const originLabel = / \(Beta (\d+\.\d+(?:\.\d+)*)\)$/
   const withoutVersion = item => item.replace(originLabel, '')
   const labelVersion = pkg.version.replace('1.0.0-beta.','')
-  const requireVersionLabels = ['8.9.3','8.9.4','8.9.5','8.9.6','8.9.7'].includes(labelVersion)
+  const requireVersionLabels = sinceRuling || ['8.9.3','8.9.4','8.9.5','8.9.6','8.9.7'].includes(labelVersion)
   const firstPublished = new Map()
   for (const row of files) {
-    const prior = parseReleaseCategories(read('../release-notes/'+row.name))
+    const recent = item => compare((item.match(originLabel)?.[1] ?? row.name.slice('v1.0.0-beta.'.length, -3)).split('.').slice(2).map(Number),[7]) >= 0
+    const prior = shipped(parseReleaseCategories(read('../release-notes/'+row.name)))
+      .map(c => sinceRuling ? {...c, items: c.items.filter(recent)} : c).filter(c => c.items.length)
     for (const category of prior) {
       const current = categories.find(c=>c.title===category.title)
       assert.ok(current,'Missing cumulative category: '+category.title)
@@ -90,14 +100,16 @@ if (series && (Number(series[2]) > 8 || (Number(series[2]) === 8 && Number(serie
   assert.equal(new Set(realChanges.map(withoutVersion)).size,realChanges.length,'Duplicate cumulative change')
   if (requireVersionLabels) {
     const newIn892 = new Set(['Broadcastify Health','IAX Client Disconnect Safety','Health Check Rollback'])
-    for (const category of categories) for (const item of category.items) {
+    for (const category of shipped(categories)) for (const item of category.items) {
       const original = withoutVersion(item)
       const key = category.title + '\n' + original
       const expected = firstPublished.get(key) ?? (newIn892.has(original.split(' — ')[0]) ? '8.9.2' : labelVersion)
       assert.equal(item.match(originLabel)?.[1], expected, 'Missing or incorrect version attribution: '+original)
     }
-    assert.equal(new Set(realChanges.map(item => item.match(originLabel)?.[1])).size,({'8.9.3':4,'8.9.4':5,'8.9.5':6,'8.9.6':7,'8.9.7':8})[labelVersion])
-    assert.ok(config.includes('Beta 8.9 through Beta '+labelVersion))
+    const shippedChanges = shipped(categories).flatMap(c => c.items)
+    assert.equal(new Set(shippedChanges.map(item => item.match(originLabel)?.[1])).size, sinceRuling ? files.length + 1 : ({'8.9.3':4,'8.9.4':5,'8.9.5':6,'8.9.6':7,'8.9.7':8})[labelVersion])
+    if (sinceRuling) assert.ok(shippedChanges.every(item => compare((item.match(originLabel)?.[1] ?? '').split('.').slice(2).map(Number),[7]) >= 0), 'What\u2019s New lists a change older than Beta 8.9.7')
+    assert.ok(config.includes((sinceRuling ? 'Beta 8.9.7' : 'Beta 8.9') + ' through Beta '+labelVersion))
   }
 }
 assert.ok(parseReleaseCategories(read('../release-notes/v1.0.0-beta.8.8.md')).length >= 3)
