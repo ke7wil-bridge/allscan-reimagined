@@ -1170,6 +1170,54 @@ def exercise_official_stock_upgrade_recovery(installer: Path, scripts_dir: Path)
     print("Official stock upgrade backup and recovery: PASS")
 
 
+def exercise_rollback_keeps_maintenance_workers(installer: Path) -> None:
+    """#669: rollback must not delete the running update/rollback worker.
+
+    Removing a running unit's file and reloading systemd resets it to the
+    default 90 s start timeout, which kills the browser update mid-rollback.
+    """
+    text = installer.read_text(encoding="utf-8")
+    start = text.index("ASR_MAINTENANCE_WORKER_FILES=")
+    end = text.index("restore_reapply_unit_states()", start)
+    block = text[start:end]
+    for name in ("allscan-reimagined-update@.service", "allscan-reimagined-rollback@.service",
+                 "allscan-reimagined-updater", "allscan-reimagined-rollback"):
+        assert name in block.splitlines()[0], name
+    rm_call = block[block.index("  rm -f \\"):]
+    assert "/usr/local/sbin/allscan-reimagined-*" not in rm_call
+    assert "/etc/systemd/system/allscan-reimagined-*.service" not in rm_call
+    rollback = text[text.index("rollback_on_error()"):text.index("trap 'rollback_on_error $?' ERR")]
+    assert '"scripts/asr-updater.py:/usr/local/sbin/allscan-reimagined-updater"' in rollback
+    orphan = rollback[rollback.index('if [ "$PRIOR_ASR_WIRING_VALID" -eq 1 ]; then'):]
+    assert orphan.index("if ! asr_maintenance_worker_active; then") < orphan.index(
+        "Removed orphaned ASR persistence wiring")
+
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        sbin, units, stubs = root / "sbin", root / "units", root / "stubs"
+        for folder in (sbin, units, stubs):
+            folder.mkdir()
+        for stub in ("systemctl", "a2disconf"):
+            (stubs / stub).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (stubs / stub).chmod(0o755)
+        kept = ["allscan-reimagined-updater", "allscan-reimagined-rollback"]
+        removed = ["allscan-reimagined-release-check", "allscan-reimagined-bridge-control"]
+        kept_units = ["allscan-reimagined-update@.service", "allscan-reimagined-rollback@.service"]
+        removed_units = ["allscan-reimagined-astapi.service", "allscan-reimagined-reapply.service"]
+        for name in kept + removed:
+            (sbin / name).write_text("helper\n", encoding="utf-8")
+        for name in kept_units + removed_units:
+            (units / name).write_text("[Service]\n", encoding="utf-8")
+        script = (block.replace("/usr/local/sbin/", f"{sbin}/")
+                  .replace("/etc/systemd/system/allscan-reimagined-", f"{units}/allscan-reimagined-")
+                  .replace("/usr/local/bin/", f"{root}/bin/")
+                  .replace("/etc/", f"{root}/etc/"))
+        subprocess.run(["bash", "-c", script + "\nremove_asr_managed_wiring\n"], check=True,
+                       env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}"})
+        assert sorted(p.name for p in sbin.iterdir()) == sorted(kept)
+        assert sorted(p.name for p in units.iterdir()) == sorted(kept_units)
+
+
 def self_test(*, model_only: bool = False) -> None:
     if not model_only:
         script_path = Path(__file__).resolve()
@@ -1194,6 +1242,7 @@ def self_test(*, model_only: bool = False) -> None:
             layout_candidates[0],
         )
         assert_installer_order(installer)
+        exercise_rollback_keeps_maintenance_workers(installer)
         exercise_official_stock_upgrade_recovery(installer, scripts_dir)
         exercise_zello_installed_layout(scripts_dir)
         exercise_zello_external_runtime(scripts_dir)
