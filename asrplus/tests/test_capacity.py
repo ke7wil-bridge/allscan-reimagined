@@ -569,7 +569,7 @@ class RefusalRecording(unittest.TestCase):
         capacity.apply(env, OFF | {"recording": blob})
         self.assertFalse(target.exists())                       # limit not installed: nothing played
         view = capacity.apply(env, ON | {"recording": blob})
-        self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (AUDIO, 0o644))
+        self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (AUDIO, 0o640))
         self.assertTrue(view["recording"])
         self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in node.calls))
         capacity.apply(env, ON | {"recording": None})           # master turned it off

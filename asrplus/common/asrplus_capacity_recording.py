@@ -90,6 +90,26 @@ def _sandbox_user() -> dict:
     return {"user": account.pw_uid, "group": account.pw_gid}
 
 
+def _hand_to_converter(path: Path, mode: int) -> None:
+    """Give the unprivileged converter (and nobody else) this file or folder."""
+    os.chmod(path, mode & 0o700)
+    if os.geteuid() == 0:
+        account = _sandbox_user()
+        if account:
+            os.chown(path, account["user"], account["group"])
+
+
+def _for_asterisk(path: Path, mode: int) -> None:
+    """Group-only access for Asterisk's own group; no access for anyone else."""
+    os.chmod(path, mode & 0o750)
+    if os.geteuid() == 0:
+        import grp
+        try:
+            os.chown(path, -1, grp.getgrnam("asterisk").gr_gid)
+        except KeyError:
+            pass
+
+
 def _run(env: capacity.Env, command: list[str], work: Path, stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run one converter in its own folder as an unprivileged account."""
     if env.runner is not capacity.Env._run and env.root != Path("/"):
@@ -203,7 +223,7 @@ def set_text(env: capacity.Env, text: Any, voice: Any, actor: str = "") -> dict:
         raise capacity.CapacityError("Type the message and pick a voice.")
     with tempfile.TemporaryDirectory(prefix="asrplus-rec-") as folder:
         work = Path(folder)
-        os.chmod(work, 0o777 if os.geteuid() == 0 else 0o700)  # the converter is unprivileged
+        _hand_to_converter(work, 0o700)  # the converter is unprivileged
         audio = _to_ulaw(env, synthesize(env, text, voice, work), work)
     return _store(env, audio, {"mode": "text", "text": " ".join(text.split()), "voice": voice}, actor)
 
@@ -223,10 +243,10 @@ def set_upload(env: capacity.Env, name: Any, data_base64: Any, actor: str = "") 
         raise capacity.CapacityError("Use a WAV, MP3, OGG or FLAC file.")
     with tempfile.TemporaryDirectory(prefix="asrplus-rec-") as folder:
         work = Path(folder)
-        os.chmod(work, 0o777 if os.geteuid() == 0 else 0o700)
+        _hand_to_converter(work, 0o700)
         source = work / f"upload.{kind}"
         source.write_bytes(raw)
-        os.chmod(source, 0o644)
+        _hand_to_converter(source, 0o600)
         audio = _to_ulaw(env, source, work)
     clean = re.sub(r"[^A-Za-z0-9 ._()-]", "", str(name or "recording"))[:60] or "recording"
     return _store(env, audio, {"mode": "upload", "name": clean}, actor)
@@ -298,8 +318,9 @@ def install_on_node(env: capacity.Env, wanted: dict | None) -> str:
     if capacity._sha256(target) == wanted["sha256"] and not target.is_symlink():
         return ""
     folder.mkdir(parents=True, exist_ok=True)
-    os.chmod(folder, 0o755)
-    capacity._atomic_bytes(target, data, 0o644)
+    _for_asterisk(folder, 0o750)
+    capacity._atomic_bytes(target, data, 0o640)
+    _for_asterisk(target, 0o640)
     return "installed"
 
 
