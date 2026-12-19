@@ -118,6 +118,11 @@ class SelfUpdateTests(unittest.TestCase):
         digest = __import__("hashlib").sha256((self.new / "SHA256SUMS").read_bytes()).hexdigest()
         self.assertEqual(self.lib("PACKAGE-SHA256").strip(), digest)
         self.assertEqual(self.lib("asrplus-agent"), (self.new / "lib/asrplus-agent").read_text())
+        # Adopt tells the package's own units and page apart by these.
+        self.assertTrue(all((self.node / "usr/local/lib/asrplus/systemd" / unit.name).is_file()
+                            for unit in (self.new / "systemd").iterdir()))
+        self.assertEqual((self.node / "var/www/html/asrplus/.asrplus-package").read_text(),
+                         (self.new / "VERSION").read_text())
         self.assertEqual(os.readlink(self.node / "usr/local/sbin/asrplus-report-recorder"),
                          "/usr/local/lib/asrplus/asrplus-report-recorder")
         site = self.node / "var/www/html/asrplus"
