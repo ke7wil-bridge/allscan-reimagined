@@ -134,12 +134,15 @@ class ControlTests(unittest.TestCase):
             self.local_runs.append((list(arguments), dict(kwargs.get("env") or {})))
             return subprocess.CompletedProcess(arguments, 0, json.dumps({"ok": True}) + "\n", "")
 
+        # The control module shares the subprocess module with every other test:
+        # keep the real run and always put it back (an exact restore, not a lookup).
+        self.real_run = subprocess.run
+        self.addCleanup(setattr, self.control.subprocess, "run", self.real_run)
         self.control.subprocess.run = fake_run
         self.control.execute_native_link = lambda args: (
             self.local_runs.append((list(args), {})) or {"ok": True, "exitCode": 0, "message": "ok"})
 
     def tearDown(self):
-        self.control.subprocess.run = subprocess.run
         self.temp.cleanup()
 
     def run_control(self, request):

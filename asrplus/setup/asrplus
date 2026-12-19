@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """ASRPlus setup: make your own network of ASR nodes.
 
-One node is the controller; the others join it as members. Every key is
-generated on your own nodes. Nothing runs until you set a node up.
+The first node you set up is the master. It reaches out to the other nodes
+(members) over SSH, reads their status and sends them signed commands and
+settings. A member never logs in to the master, and the master's key can run
+one fixed command on a member, nothing else. Every key is generated on your own
+nodes. Nothing runs until you set a node up.
 
-  On the controller:   sudo asrplus create --node 2000 --name "My Network"
-  On each member:      sudo asrplus join --node 2001 --controller 192.168.1.10
-                       (prints a join code)
-  On the controller:   sudo asrplus approve <join code>
+  On the master:       sudo asrplus create --node 2000 --name "My Network"
+  On each member:      sudo asrplus join --node 2001 --address 192.168.1.11
+                       (the address the master reaches this node at; prints a join code)
+  On the master:       sudo asrplus approve <join code>
                        (prints an approval code)
   On the member:       sudo asrplus finish <approval code>
   Anywhere:            sudo asrplus status | check | remove <node> | off
+  On the master:       sudo asrplus policy show | set <node|all> name=value ... | rollback <node|all>
 """
 
 from __future__ import annotations
@@ -32,6 +36,9 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 import asrplus_network  # noqa: E402  (validates exactly as the controller tools do)
+import asrplus_policy  # noqa: E402
+import asrplus_policy_store  # noqa: E402
+from asrplus_command_integrity import IntegrityError, load_key  # noqa: E402
 
 ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"  # tests set 1: no systemctl/ssh/asterisk
@@ -58,14 +65,22 @@ AGENT_CONFIG = "/etc/asrplus-agent.json"
 AGENT_SSH_KEY = "/etc/asrplus/agent-ssh-key"
 KNOWN_HOSTS = "/etc/asrplus/known_hosts"
 COMMAND_KEY = "/etc/asrplus/command.key"
+KEY_ID_FILE = "/etc/asrplus/command.key-id"
+ENROLL_OPEN = "/etc/asrplus/enroll-open"
 JOIN_STATE = "/etc/asrplus/join.json"
-AUTHORIZED = "/root/.ssh/authorized_keys"
+MASTER_KEY = "/etc/asrplus/master-ssh-key"
+MEMBER_USER = "asrplus"
+MEMBER_HOME = "/var/lib/asrplus-ssh"
+AUTHORIZED = MEMBER_HOME + "/.ssh/authorized_keys"
+SUDOERS = "/etc/sudoers.d/asrplus-member"
 HOST_KEY = "/etc/ssh/ssh_host_ed25519_key.pub"
 ENROLL = "/var/lib/asrplus/enroll"
 REMOTE_STATUS = "/var/lib/asrplus/remote-status"
-ENDPOINT = "/usr/local/sbin/asrplus-remote-endpoint"
-CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service"]
-MEMBER_UNITS = ["asrplus-agent.timer", "asrplus-agent.path", "asrplus-talker-watcher.service"]
+POLICY_STORE = "/var/lib/asrplus/policy"
+AGENT = "/usr/local/sbin/asrplus-agent"
+FORCED = f"sudo -n {AGENT} --config {AGENT_CONFIG} --endpoint"
+CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service", "asrplus-puller.service"]
+MEMBER_UNITS = ["asrplus-talker-watcher.service"]
 
 
 class SetupError(RuntimeError):
@@ -163,7 +178,8 @@ def local_node_exists(node: str) -> bool:
     if not SYSTEM:
         return True
     result = run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {node}"])
-    return result.returncode == 0 and "not found" not in result.stdout.lower()
+    # A node that is not running prints nothing at all; a running one prints the header.
+    return result.returncode == 0 and "NODE" in result.stdout and "not found" not in result.stdout.lower()
 
 
 def network() -> dict:
@@ -186,16 +202,21 @@ def authorized_lines() -> list[str]:
 
 
 def save_authorized(lines: list[str]) -> None:
+    """root-owned, so the member user cannot change who may log in as it."""
     target = path(AUTHORIZED)
-    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(target.parent, 0o700)
-    write(AUTHORIZED, "\n".join(lines) + ("\n" if lines else ""), 0o600)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    write(AUTHORIZED, "\n".join(lines) + ("\n" if lines else ""), 0o644)
 
 
-def ssh_options() -> list[str]:
-    return ["-i", str(path(AGENT_SSH_KEY)), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={path(KNOWN_HOSTS)}",
-            "-o", "ConnectTimeout=8", "-o", "RequestTTY=no"]
+def hub_key(hub: str) -> tuple[bytes, str]:
+    """The master's command key and key ID for one member."""
+    integrity = (read_json(INTEGRITY) or {}).get("hubs", {}).get(hub)
+    if not integrity:
+        raise SetupError(f"no key is set up for {hub}")
+    try:
+        return load_key(path(f"{KEYS}/{hub}.key")), str(integrity["keyId"])
+    except IntegrityError as error:
+        raise SetupError(str(error)) from error
 
 
 def age(seconds: float) -> str:
@@ -207,7 +228,20 @@ def age(seconds: float) -> str:
     return f"{seconds // 3600} h ago"
 
 
-# ---------------------------------------------------------------- controller
+# ---------------------------------------------------------------- master
+
+def keygen(target: Path, comment: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    if SYSTEM:
+        result = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(target)])
+        if result.returncode != 0:
+            raise SetupError("could not make a key: " + result.stderr.strip()[:200])
+    else:
+        target.write_text("test-private-key\n")
+        Path(str(target) + ".pub").write_text(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "A" * 48 + f" {comment}\n")
+    os.chmod(target, 0o600)
+
 
 def create(args) -> int:
     require_root()
@@ -216,8 +250,6 @@ def create(args) -> int:
         raise SetupError(f"this node is already set up as a {role()}; run: sudo asrplus off first")
     if not local_node_exists(node):
         raise SetupError(f"node {node} is not running on this machine")
-    if SYSTEM and not path(HOST_KEY).is_file():
-        raise SetupError(f"{HOST_KEY} is missing; is the SSH server installed?")
     network_id = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:40] or "my-network"
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,47}", network_id):
         network_id = f"net-{node}"
@@ -225,7 +257,8 @@ def create(args) -> int:
                   "hubs": [{"id": f"n{node}", "node": node, "controller": True,
                             "label": check_label(args.label or f"Node {node}")}]})
     write_json(INTEGRITY, {"hubs": {}}, 0o600)
-    for directory in (KEYS, ENROLL, REMOTE_STATUS, "/var/lib/asrplus/queue", "/var/lib/asrplus/results"):
+    for directory in (KEYS, ENROLL, REMOTE_STATUS, POLICY_STORE, "/var/lib/asrplus/queue",
+                      "/var/lib/asrplus/results"):
         path(directory).mkdir(parents=True, exist_ok=True, mode=0o700)
     reports = path("/var/lib/asrplus/reports")
     reports.mkdir(parents=True, exist_ok=True)
@@ -234,29 +267,39 @@ def create(args) -> int:
         os.chown(reports, 0, grp.getgrnam("www-data").gr_gid)
         os.chmod(reports, 0o750)
         os.chmod(path("/var/lib/asrplus"), 0o711)
+    keygen(path(MASTER_KEY), f"asrplus-master-{node}")
     write(ROLE, "controller\n", 0o600)
     for unit in CONTROLLER_UNITS:
         systemctl("enable", "--now", unit)
-    print(f'"{name}" is set up. Node {node} is the controller.')
-    print("Next, on each member node run:")
-    print(f"  sudo asrplus join --node <that node's number> --controller <this machine's address>")
+    print(f'"{name}" is set up. Node {node} is the master.')
+    print("Next, on each other node run:")
+    print("  sudo asrplus join --node <that node's number> --address <that node's address>")
     return 0
+
+
+def known_hosts_without(address: str) -> list[str]:
+    try:
+        lines = path(KNOWN_HOSTS).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    return [line for line in lines if line.split(" ", 1)[0] != address]
 
 
 def approve(args) -> int:
     require_root()
     payload = network()
     join = decode(JOIN_PREFIX, args.code)
-    node, key, address = str(join.get("node", "")), str(join.get("key", "")), str(join.get("controller", ""))
+    node, host_key, address = str(join.get("node", "")), str(join.get("hostKey", "")), str(join.get("address", ""))
     check_node(node)
     label = check_label(str(join.get("label") or f"Node {node}"))
-    if not ED25519.fullmatch(key) or not ADDRESS.fullmatch(address):
+    if not ED25519.fullmatch(host_key) or not ADDRESS.fullmatch(address):
         raise SetupError("that join code is damaged; copy the whole line again")
     hub = f"n{node}"
     if any(entry["node"] == node and entry.get("controller") for entry in payload["hubs"]):
-        raise SetupError(f"node {node} is this controller")
+        raise SetupError(f"node {node} is this master")
     payload["hubs"] = [entry for entry in payload["hubs"] if entry["node"] != node]
-    payload["hubs"].append({"id": hub, "node": node, "label": label, "actions": ACTIONS})
+    payload["hubs"].append({"id": hub, "node": node, "label": label, "actions": ACTIONS,
+                            "address": address})
     if len(payload["hubs"]) > 64:
         raise SetupError("a network holds at most 64 nodes")
     command_key = path(f"{KEYS}/{hub}.key")
@@ -266,17 +309,17 @@ def approve(args) -> int:
     integrity.setdefault("hubs", {})[hub] = {
         "keyFile": str(Path(KEYS) / f"{hub}.key"),
         "keyId": f"{hub}-{_dt.datetime.now(_dt.timezone.utc):%Y%m%d%H%M%S}", "mode": "required"}
-    lines = [line for line in authorized_lines() if not line.endswith(f" {MARK}{hub}")]
-    lines.append(f'restrict,command="{ENDPOINT} {hub}" {key} {MARK}{hub}')
     save_network(payload)
     write_json(INTEGRITY, integrity, 0o600)
-    save_authorized(lines)
+    # Pin this member's host key, so the master only ever talks to the node it approved.
+    write(KNOWN_HOSTS, "".join(line + "\n" for line in known_hosts_without(address))
+          + f"{address} {host_key}\n", 0o600)
     path(ENROLL).mkdir(parents=True, exist_ok=True, mode=0o700)
     write(f"{ENROLL}/{hub}", "", 0o600)
-    host_key = " ".join(path(HOST_KEY).read_text(encoding="utf-8").split()[:2])
+    master_public = " ".join(Path(str(path(MASTER_KEY)) + ".pub").read_text(encoding="utf-8").split()[:2])
     controller = next(entry for entry in payload["hubs"] if entry.get("controller"))
     print(f"Approved {label} (node {node}). On that node, within one hour, run:")
-    print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'server': f'root@{address}', 'hostKey': host_key, 'network': payload['name'], 'controllerNode': controller['node']})}")
+    print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'], 'controllerNode': controller['node']})}")
     return 0
 
 
@@ -291,12 +334,15 @@ def remove(args) -> int:
     payload["hubs"] = [item for item in payload["hubs"] if item["id"] != hub]
     integrity = read_json(INTEGRITY) or {"hubs": {}}
     integrity.get("hubs", {}).pop(hub, None)
-    save_authorized([line for line in authorized_lines() if not line.endswith(f" {MARK}{hub}")])
+    kept = known_hosts_without(entry.get("address", ""))
+    write(KNOWN_HOSTS, "".join(line + "\n" for line in kept), 0o600)
     save_network(payload)
     write_json(INTEGRITY, integrity, 0o600)
-    for leftover in (f"{KEYS}/{hub}.key", f"{ENROLL}/{hub}", f"{REMOTE_STATUS}/{hub}.json"):
+    for leftover in (f"{KEYS}/{hub}.key", f"{ENROLL}/{hub}", f"{REMOTE_STATUS}/{hub}.json",
+                     f"{POLICY_STORE}/{hub}.json"):
         path(leftover).unlink(missing_ok=True)
-    print(f"Removed {entry['label']} (node {entry['node']}). Its key no longer works here.")
+    print(f"Removed {entry['label']} (node {entry['node']}). The master no longer talks to it; "
+          "on that node run 'sudo asrplus off --yes' to finish.")
     return 0
 
 
@@ -304,34 +350,46 @@ def remove(args) -> int:
 
 def join(args) -> int:
     require_root()
-    node, address = check_node(args.node), args.controller.strip()
+    node, address = check_node(args.node), args.address.strip()
     if not ADDRESS.fullmatch(address):
-        raise SetupError("give the controller's address, for example 192.168.1.10 or hub.local")
+        raise SetupError("give this node's address as the master reaches it, for example 192.168.1.11 or pi3.local")
     if role() == "controller":
-        raise SetupError("this node is a controller; a controller cannot also join a network")
+        raise SetupError("this node is a master; a master cannot also join a network")
     if role() == "member":
         raise SetupError("this node already belongs to a network; run: sudo asrplus off first")
     if not local_node_exists(node):
         raise SetupError(f"node {node} is not running on this machine")
-    key = path(AGENT_SSH_KEY)
-    if not key.is_file():
-        key.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-        if SYSTEM:
-            result = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"asrplus-{node}",
-                          "-f", str(key)])
-            if result.returncode != 0:
-                raise SetupError("could not make a key: " + result.stderr.strip()[:200])
-        else:
-            key.write_text("test-private-key\n")
-            Path(str(key) + ".pub").write_text(
-                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "A" * 48 + f" asrplus-{node}\n")
-        os.chmod(key, 0o600)
-    public = " ".join(Path(str(key) + ".pub").read_text(encoding="utf-8").split()[:2])
+    if SYSTEM and not path(HOST_KEY).is_file():
+        raise SetupError(f"{HOST_KEY} is missing; is the SSH server installed?")
+    if path(HOST_KEY).is_file():
+        host_key = " ".join(path(HOST_KEY).read_text(encoding="utf-8").split()[:2])
+    else:
+        host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "B" * 48
     label = check_label(args.label or f"Node {node}")
-    write_json(JOIN_STATE, {"node": node, "controller": address, "label": label}, 0o600)
-    print("Copy this join code to the controller and run there:")
-    print(f"  sudo asrplus approve {encode(JOIN_PREFIX, {'node': node, 'controller': address, 'label': label, 'key': public})}")
+    write_json(JOIN_STATE, {"node": node, "address": address, "label": label}, 0o600)
+    print("Copy this join code to the master and run there:")
+    print(f"  sudo asrplus approve {encode(JOIN_PREFIX, {'node': node, 'address': address, 'label': label, 'hostKey': host_key})}")
     return 0
+
+
+def make_member_user() -> None:
+    """A locked-down login for the master: no password, root-owned files, one command."""
+    home = path(MEMBER_HOME)
+    home.mkdir(parents=True, exist_ok=True, mode=0o755)
+    if SYSTEM:
+        import pwd
+        try:
+            pwd.getpwnam(MEMBER_USER)
+        except KeyError:
+            result = run(["useradd", "--system", "--home-dir", MEMBER_HOME, "--no-create-home",
+                          "--shell", "/bin/sh", MEMBER_USER])
+            if result.returncode != 0:
+                raise SetupError("could not make the asrplus login: " + result.stderr.strip()[:200])
+        run(["usermod", "-p", "*", MEMBER_USER])  # no password, but not "locked": sshd still allows its key
+        # private to the login (sshd StrictModes accepts this); the key file inside stays root-owned,
+        # and the login can only ever run its one forced command, so it cannot change anything
+        os.chown(home, pwd.getpwnam(MEMBER_USER).pw_uid, pwd.getpwnam(MEMBER_USER).pw_gid)
+        os.chmod(home, 0o700)
 
 
 def finish(args) -> int:
@@ -340,58 +398,117 @@ def finish(args) -> int:
     if state is None:
         raise SetupError("run sudo asrplus join on this node first")
     approval = decode(APPROVE_PREFIX, args.code)
-    hub, node, server = str(approval.get("hub", "")), str(approval.get("node", "")), str(approval.get("server", ""))
-    host_key = str(approval.get("hostKey", ""))
+    hub, node, master_key = str(approval.get("hub", "")), str(approval.get("node", "")), str(approval.get("masterKey", ""))
     if node != state["node"] or hub != f"n{node}":
         raise SetupError(f"that approval is for node {node}, not {state['node']}")
-    if server != f"root@{state['controller']}" or not ED25519.fullmatch(host_key):
-        raise SetupError("that approval code does not match this join; copy the whole line again")
-    write(KNOWN_HOSTS, f"{state['controller']} {host_key}\n", 0o600)
+    if not ED25519.fullmatch(master_key):
+        raise SetupError("that approval code is damaged; copy the whole line again")
+    source = ""
+    if args.allow_from:
+        if not re.fullmatch(r"[0-9A-Fa-f:.]{2,45}(/[0-9]{1,3})?", args.allow_from):
+            raise SetupError("--allow-from takes the master's IP address, for example 192.168.1.10")
+        source = f'from="{args.allow_from}",'
+    make_member_user()
+    save_authorized([f'{source}restrict,command="{FORCED}" {master_key} {MARK}master'])
+    sudoers = f"{MEMBER_USER} ALL=(root) NOPASSWD: {AGENT} --config {AGENT_CONFIG} --endpoint\n"
     if SYSTEM:
-        result = run(["/usr/bin/ssh", *ssh_options(), server, "asrplus-enroll"])
-        try:
-            reply = json.loads(result.stdout or "{}")
-        except ValueError:
-            reply = {}
-        if result.returncode != 0 or reply.get("ok") is not True:
-            reason = reply.get("error") or result.stderr.strip()[:200] or "no answer"
-            raise SetupError(f"the controller did not accept this node: {reason}")
+        probe = path(SUDOERS + ".new")
+        write(SUDOERS + ".new", sudoers, 0o440)
+        if run(["visudo", "-cf", str(probe)]).returncode != 0:
+            probe.unlink(missing_ok=True)
+            raise SetupError("the sudo rule did not validate; nothing was installed")
+        os.replace(probe, path(SUDOERS))
     else:
-        reply = json.loads(os.environ["ASRPLUS_TEST_ENROLL"])
-    if not re.fullmatch(r"[a-f0-9]{64}", str(reply.get("key", ""))):
-        raise SetupError("the controller sent an invalid key")
-    write(COMMAND_KEY, reply["key"] + "\n", 0o600)
+        write(SUDOERS, sudoers, 0o440)
     write_json(AGENT_CONFIG, {
-        "hub": hub, "node": node, "server": server, "key": AGENT_SSH_KEY,
-        "knownHosts": KNOWN_HOSTS, "allowedActions": ACTIONS,
-        "commandIntegrity": {"keyFile": COMMAND_KEY, "keyId": str(reply["keyId"]), "mode": "required"},
+        "hub": hub, "node": node, "allowedActions": ACTIONS, "eventPublishMode": "masterhub-pull",
+        "commandIntegrity": {"keyFile": COMMAND_KEY, "keyId": "pending", "mode": "required"},
     }, 0o600)
+    write(ENROLL_OPEN, "", 0o600)  # the master delivers this node's command key once, within an hour
     write(ROLE, "member\n", 0o600)
     for unit in MEMBER_UNITS:
         systemctl("enable", "--now", unit)
-    if SYSTEM:
-        result = run(["/usr/local/sbin/asrplus-agent", "--config", str(path(AGENT_CONFIG))])
-        if result.returncode != 0:
-            raise SetupError("joined, but the first check-in failed: "
-                             + (result.stderr or result.stdout).strip()[-300:])
-    print(f'Node {node} is now a member of "{approval.get("network", "the network")}". '
-          "It shows on the controller's ASRPlus page within a few seconds.")
+    print(f'Node {node} is ready to be reached by the master of "{approval.get("network", "the network")}". '
+          "It shows on the master's ASRPlus page within a few seconds.")
     return 0
 
 
 # ---------------------------------------------------------------- both
 
+def policy_targets(master: dict, selector: str) -> list[dict]:
+    members = [entry for entry in master["hubs"] if not entry.get("controller")]
+    if selector == "all":
+        if not members:
+            raise SetupError("this network has no members yet")
+        return members
+    entry = next((item for item in members if selector in {item["node"], item["id"]}), None)
+    if entry is None:
+        raise SetupError(f"{selector} is not a member of this network")
+    return [entry]
+
+
+def parse_settings(items: list[str]) -> dict:
+    updates = {}
+    for item in items:
+        name, separator, value = item.partition("=")
+        if not separator or not value.lstrip("-").isdigit():
+            raise SetupError(f"write each setting as name=number, for example {next(iter(asrplus_policy.SETTINGS))}=5")
+        updates[name] = int(value)
+    return updates
+
+
+def policy(args) -> int:
+    require_root()
+    master = network()
+    root = path(POLICY_STORE)
+    members = [entry for entry in master["hubs"] if not entry.get("controller")]
+    try:
+        if args.action == "show":
+            targets = policy_targets(master, args.node) if args.node else members
+            names = ", ".join(f"{name} ({low}-{high}, default {default})"
+                              for name, (_, low, high, default) in asrplus_policy.SETTINGS.items())
+            print(f"Settings: {names}")
+            for entry in targets:
+                record = asrplus_policy_store.read(entry["id"], root)
+                state = asrplus_policy_store.badge(record)
+                settings = asrplus_policy.effective(record.get("settings"))
+                print(f"  {entry['label']} (node {entry['node']}): {state['state']} "
+                      f"(wanted revision {state['desiredRevision']}, node has {state['appliedRevision']}) "
+                      + " ".join(f"{k}={v}" for k, v in sorted(settings.items()))
+                      + (f"  [{state['message']}]" if state["message"] else ""))
+            return 0
+        targets = policy_targets(master, args.node)
+        if args.action == "set":
+            updates = parse_settings(args.settings)
+            if not updates:
+                raise SetupError("name at least one setting, for example statusMinIntervalSeconds=5")
+            asrplus_policy.validate_settings(updates)
+        for entry in targets:
+            key, key_id = hub_key(entry["id"])
+            if args.action == "set":
+                document = asrplus_policy_store.change(entry["id"], entry["node"], key, key_id, updates, root=root)
+            elif args.action == "rollback":
+                document = asrplus_policy_store.rollback(entry["id"], entry["node"], key, key_id, root=root)
+            else:
+                document = asrplus_policy_store.reset(entry["id"], entry["node"], key, key_id, root=root)
+            print(f"{entry['label']}: revision {document['revision']} queued; the node applies it the next time the master reaches it.")
+    except IntegrityError as error:
+        raise SetupError(str(error)) from error
+    return 0
+
+
 def status(_args) -> int:
     current = role()
     if current == "controller":
         payload = network()
-        print(f"{payload['name']}: this node is the controller.")
+        print(f"{payload['name']}: this node is the master.")
         now = time.time()
         for entry in payload["hubs"]:
             if entry.get("controller"):
-                print(f"  {entry['label']} (node {entry['node']}): controller")
+                print(f"  {entry['label']} (node {entry['node']}): master")
                 continue
             snapshot = read_json(f"{REMOTE_STATUS}/{entry['id']}.json")
+            badge = asrplus_policy_store.badge(asrplus_policy_store.read(entry["id"], path(POLICY_STORE)))
             if not snapshot:
                 print(f"  {entry['label']} (node {entry['node']}): approved, not heard from yet")
                 continue
@@ -400,15 +517,13 @@ def status(_args) -> int:
                 or [row.get("node") for row in snapshot.get("connections", [])]
             state = "online" if seen < 30 else "OFFLINE"
             print(f"  {entry['label']} (node {entry['node']}): {state}, last heard {age(seen)}, "
-                  f"links: {', '.join(map(str, links)) or 'none'}")
+                  f"links: {', '.join(map(str, links)) or 'none'}, settings: {badge['state']}")
         return 0
     if current == "member":
         config = read_json(AGENT_CONFIG) or {}
-        print(f"This node ({config.get('node')}) is a member; controller {config.get('server', '?').split('@')[-1]}.")
-        if SYSTEM:
-            result = run(["/usr/local/sbin/asrplus-agent", "--config", str(path(AGENT_CONFIG))])
-            print("Check-in with the controller: " + ("OK" if result.returncode == 0 else
-                  "FAILED: " + (result.stderr or result.stdout).strip()[-200:]))
+        enrolled = path(COMMAND_KEY).is_file()
+        print(f"This node ({config.get('node')}) is a member. The master reaches it over SSH"
+              + ("." if enrolled else "; it has not delivered this node's key yet."))
         return 0
     joining = read_json(JOIN_STATE)
     print("ASRPlus is off on this node." + (" A join is waiting for approval." if joining else ""))
@@ -419,19 +534,26 @@ def check(_args) -> int:
     problems = []
     current = role()
     if SYSTEM:
-        sshd = run(["sshd", "-T"])
-        permit = re.search(r"^permitrootlogin (\S+)", sshd.stdout, re.M)
-        if current == "controller" and permit and permit.group(1) == "no":
-            problems.append("the SSH server refuses root keys (PermitRootLogin no); members cannot reach this node")
         for unit in CONTROLLER_UNITS if current == "controller" else MEMBER_UNITS if current == "member" else []:
             if run(["systemctl", "is-active", "--quiet", unit]).returncode != 0:
                 problems.append(f"{unit} is not running")
+        if current == "member":
+            if run(["systemctl", "is-active", "--quiet", "ssh"]).returncode != 0 \
+                    and run(["systemctl", "is-active", "--quiet", "sshd"]).returncode != 0:
+                problems.append("the SSH server is not running; the master cannot reach this node")
+            if not path(SUDOERS).is_file():
+                problems.append("the member sudo rule is missing")
+    if current == "member":
+        if not authorized_lines():
+            problems.append("the master's key is not installed")
+        if not path(COMMAND_KEY).is_file() and not path(ENROLL_OPEN).is_file():
+            problems.append("this node has no command key and no open enrollment; ask for approval again")
     if current == "controller":
         try:
             asrplus_network.load(path(NETWORK))
         except asrplus_network.NetworkError as error:
             problems.append(f"network file: {error}")
-    print("ASRPlus is " + (f"set up as a {current}." if current else "off on this node."))
+    print("ASRPlus is " + (f"set up as a {'master' if current == 'controller' else current}." if current else "off on this node."))
     for problem in problems:
         print("  Problem: " + problem)
     if not problems:
@@ -445,13 +567,18 @@ def off(args) -> int:
     for unit in CONTROLLER_UNITS + MEMBER_UNITS:
         if SYSTEM:
             run(["systemctl", "disable", "--now", unit])
-    if current == "controller":
-        save_authorized([line for line in authorized_lines() if f" {MARK}" not in line])
-    removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, AGENT_SSH_KEY, AGENT_SSH_KEY + ".pub",
-               KNOWN_HOSTS, COMMAND_KEY, JOIN_STATE]
+    for item in (AUTHORIZED, SUDOERS):
+        path(item).unlink(missing_ok=True)
+    if SYSTEM and current == "member":
+        if run(["userdel", MEMBER_USER]).returncode != 0:  # still logged in: end its sessions, then retry
+            run(["pkill", "-KILL", "-u", MEMBER_USER])
+            run(["userdel", MEMBER_USER])
+    removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, MASTER_KEY, MASTER_KEY + ".pub",
+               KNOWN_HOSTS, COMMAND_KEY, KEY_ID_FILE, ENROLL_OPEN, JOIN_STATE,
+               "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json"]
     for item in removed:
         path(item).unlink(missing_ok=True)
-    for directory in (KEYS, "/var/lib/asrplus", "/var/lib/asrplus-agent"):
+    for directory in (KEYS, "/var/lib/asrplus", "/var/lib/asrplus-agent", MEMBER_HOME):
         shutil.rmtree(path(directory), ignore_errors=True)
     print("ASRPlus is off on this node. Its network settings, keys and report history are removed."
           + (" Members of this network must run 'sudo asrplus off' too." if current == "controller" else ""))
@@ -462,23 +589,29 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="asrplus", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    item = commands.add_parser("create", help="make this node the controller of a new network")
+    item = commands.add_parser("create", help="make this node the master of a new network")
     item.add_argument("--node", required=True)
     item.add_argument("--name", required=True, help="network name")
     item.add_argument("--label", help="name for this node (default: Node <number>)")
     item.set_defaults(handler=create)
     item = commands.add_parser("join", help="ask to join a network as a member")
     item.add_argument("--node", required=True)
-    item.add_argument("--controller", required=True, help="the controller's address")
+    item.add_argument("--address", required=True, help="this node's address, as the master reaches it")
     item.add_argument("--label", help="name for this node (default: Node <number>)")
     item.set_defaults(handler=join)
-    item = commands.add_parser("approve", help="on the controller: approve a join code")
+    item = commands.add_parser("approve", help="on the master: approve a join code")
     item.add_argument("code")
     item.set_defaults(handler=approve)
     item = commands.add_parser("finish", help="on the member: finish joining with the approval code")
     item.add_argument("code")
+    item.add_argument("--allow-from", help="only accept the master's key from this address")
     item.set_defaults(handler=finish)
-    item = commands.add_parser("remove", help="on the controller: remove a member")
+    item = commands.add_parser("policy", help="on the master: show or change node settings")
+    item.add_argument("action", choices=["show", "set", "rollback", "reset"])
+    item.add_argument("node", nargs="?", help="a member's node number, or all")
+    item.add_argument("settings", nargs="*", help="for set: name=number")
+    item.set_defaults(handler=policy)
+    item = commands.add_parser("remove", help="on the master: remove a member")
     item.add_argument("node")
     item.set_defaults(handler=remove)
     commands.add_parser("status", help="show this node's network").set_defaults(handler=status)
