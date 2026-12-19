@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Capacity limit, on the master: one setting for the whole network.
+
+The operator picks which nodes get the capacity limit, one limit for the
+network, and whether it refuses callers (enforce) or only counts. Members get
+it as their own signed settings (with this network's node numbers, which are
+always exempt); the master's own node gets a root-only local file. Restarts
+are only ever started by the operator, one node at a time.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import secrets
+import subprocess
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+import asrplus_capacity as capacity
+import asrplus_network
+import asrplus_policy
+import asrplus_policy_store
+from asrplus_command_integrity import load_central_hub, sign_command
+
+SETTINGS = "etc/asrplus/capacity.json"
+COMMAND_TTL = 300
+STATUS_FRESH = 60
+LIMIT_LOW, LIMIT_HIGH = asrplus_policy.SETTINGS["capacityLimit"][1:3]
+
+
+class Env(capacity.Env):
+    def __init__(self, root: Path | None = None, *, clock: Callable[[], float] = time.time,
+                 runner: Callable[..., subprocess.CompletedProcess] | None = None):
+        super().__init__(root, clock=clock, runner=runner)
+        self.policy = self.path("var/lib/asrplus/policy")
+        self.queue = self.path("var/lib/asrplus/queue")
+        self.remote_status = self.path("var/lib/asrplus/remote-status")
+        self.integrity = self.path("etc/asrplus/command-integrity.json")
+
+
+def network(env: Env) -> asrplus_network.Network:
+    return asrplus_network.load(env.path(capacity.NETWORK))
+
+
+def load_settings(env: Env, net: asrplus_network.Network | None = None) -> dict:
+    net = net or network(env)
+    value = capacity._read_json(env.path(SETTINGS))
+    value = value if isinstance(value, dict) else {}
+    ids = {hub.id for hub in net.hubs}
+    limit = value.get("limit")
+    return {"enforce": value.get("enforce") is True,
+            "limit": limit if type(limit) is int and LIMIT_LOW <= limit <= LIMIT_HIGH else 60,
+            "nodes": sorted({item for item in value.get("nodes") or [] if item in ids})}
+
+
+def _queue_command(env: Env, hub: asrplus_network.Hub, fields: dict) -> str:
+    integrity = load_central_hub(env.integrity, hub.id)
+    command = {"id": secrets.token_hex(16), "hub": hub.id, "localNode": hub.node,
+               "requestedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")} | fields
+    command = sign_command(command, integrity["key"], integrity["keyId"], ttl=COMMAND_TTL,
+                           now=int(env.clock()))
+    folder = env.queue / hub.id
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    capacity._atomic_json(folder / f"{command['id']}.json", command, 0o600)
+    return command["id"]
+
+
+def _start_local_apply(env: Env) -> None:
+    if env.root == Path("/"):
+        env.run("systemctl", "start", "--no-block", "asrplus-capacity-apply.service")
+
+
+def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
+         actor: str = "") -> dict:
+    """Change the network's capacity settings and send each node its share."""
+    net = network(env)
+    current = load_settings(env, net)
+    if enforce is not None:
+        if type(enforce) is not bool:
+            raise capacity.CapacityError("Enforce must be on or off.")
+        current["enforce"] = enforce
+    if limit is not None:
+        if type(limit) is not int or not LIMIT_LOW <= limit <= LIMIT_HIGH:
+            raise capacity.CapacityError(f"The limit must be a whole number from {LIMIT_LOW} to {LIMIT_HIGH}.")
+        current["limit"] = limit
+    if nodes is not None:
+        if not isinstance(nodes, list) or len(nodes) > 64:
+            raise capacity.CapacityError("List the nodes to include.")
+        chosen = set()
+        for item in nodes:
+            hub = net.resolve(str(item)) or net.by_node(str(item))
+            if hub is None:
+                raise capacity.CapacityError(f"{str(item)[:40]} is not in this network.")
+            chosen.add(hub.id)
+        current["nodes"] = sorted(chosen)
+    current["changedBy"] = str(actor)[:80]
+    current["changedAt"] = int(env.clock())
+    capacity._atomic_json(env.path(SETTINGS), current, 0o600)
+    push(env, net, current)
+    return overview(env)
+
+
+def push(env: Env, net: asrplus_network.Network | None = None, current: dict | None = None) -> None:
+    """Send every node its settings (members: signed policy; master: local file)."""
+    net = net or network(env)
+    current = current or load_settings(env, net)
+    exempt = sorted({hub.node for hub in net.hubs})
+    for hub in net.hubs:
+        on = 1 if hub.id in current["nodes"] else 0
+        wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
+                  "capacityLimit": current["limit"], "capacityExempt": exempt}
+        if hub.controller:
+            local = {key: value for key, value in wanted.items() if key != "capacityExempt"}
+            if capacity._read_json(env.path(capacity.LOCAL_SETTINGS)) != local:
+                capacity._atomic_json(env.path(capacity.LOCAL_SETTINGS), local, 0o600)
+            _start_local_apply(env)
+            continue
+        record = asrplus_policy_store.read(hub.id, env.policy)
+        have = asrplus_policy.effective(record.get("settings"))
+        if not on and have.get("capacity") == 0 and not record.get("settings", {}).get("capacityExempt"):
+            continue  # never touched: leave its settings alone
+        if all(have.get(key) == value for key, value in wanted.items()):
+            continue
+        integrity = load_central_hub(env.integrity, hub.id)
+        asrplus_policy_store.change(hub.id, hub.node, integrity["key"], integrity["keyId"],
+                                    wanted, root=env.policy)
+
+
+def node_view(env: Env, hub: asrplus_network.Hub, current: dict) -> dict:
+    now = int(env.clock())
+    view = {"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
+            "included": hub.id in current["nodes"], "online": True, "settings": "applied"}
+    if hub.controller:
+        node = capacity.status(env)
+    else:
+        status = capacity._read_json(env.remote_status / f"{hub.id}.json")
+        status = status if isinstance(status, dict) else {}
+        generated = int(status.get("generated_epoch") or 0)
+        view["online"] = 0 <= now - generated <= STATUS_FRESH
+        node = status.get("capacity") if isinstance(status.get("capacity"), dict) else None
+        record = asrplus_policy_store.read(hub.id, env.policy)
+        view["settings"] = asrplus_policy_store.badge(record)["state"] if record else "default"
+    view["node_status"] = _clean_node(node)
+    return view
+
+
+def _clean_node(node: Any) -> dict | None:
+    if not isinstance(node, dict):
+        return None
+    live = node.get("live") if isinstance(node.get("live"), dict) else None
+
+    def number(value: Any) -> int | None:
+        return value if type(value) is int and 0 <= value <= 1_000_000 else None
+
+    return {
+        "phase": node.get("phase") if node.get("phase") in {"off", "installed", "removing"} else "off",
+        "restartNeeded": node.get("restartNeeded") is True,
+        "message": str(node.get("message") or "")[:300],
+        "live": None if live is None else {
+            "connected": number(live.get("connected")), "exempt": number(live.get("exempt")),
+            "limit": number(live.get("limit")), "enforce": live.get("enforce") is True,
+            "refused24h": number(live.get("refused24h")), "overLimit24h": number(live.get("overLimit24h")),
+            "available": live.get("available") is True, "problem": str(live.get("problem") or "")[:120]},
+    }
+
+
+def overview(env: Env) -> dict:
+    net = network(env)
+    current = load_settings(env, net)
+    hubs = [net.controller] + net.members()
+    return {"ok": True, "enforce": current["enforce"], "limit": current["limit"],
+            "limitRange": [LIMIT_LOW, LIMIT_HIGH],
+            "nodes": [node_view(env, hub, current) for hub in hubs]}
+
+
+def restart(env: Env, node: str, actor: str = "") -> dict:
+    """Restart Asterisk on one node, only when its capacity change waits for it."""
+    net = network(env)
+    hub = net.resolve(str(node)) or net.by_node(str(node))
+    if hub is None:
+        raise capacity.CapacityError("That node is not in this network.")
+    if hub.controller:
+        result = capacity.restart(env)
+        if not result.get("ok"):
+            raise capacity.CapacityError(result.get("message", "Asterisk was not restarted."))
+        return overview(env) | {"message": result["message"]}
+    view = node_view(env, hub, load_settings(env, net))
+    if not (view["node_status"] or {}).get("restartNeeded"):
+        raise capacity.CapacityError(f"{hub.label} does not need a restart.")
+    _queue_command(env, hub, {"action": "capacity-restart"})
+    return overview(env) | {"message": f"Restart sent to {hub.label}. It restarts when the master next reaches it."}
+
+
+__all__ = ["Env", "load_settings", "overview", "push", "restart", "save"]

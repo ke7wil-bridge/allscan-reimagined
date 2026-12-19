@@ -36,6 +36,8 @@ from asrplus_command_integrity import (
 
 
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+# Optional capacity limit: restart Asterisk only when a capacity change waits (signed only).
+CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 SITE_HOOKS_PATH = Path(os.environ.get("ASRPLUS_SITE_HOOKS", "/opt/asrplus-site/asrplus_site_hooks.py"))
 SITE_HOOKS_OWNER = 0
 HUB_NODES: dict[str, str] = {}
@@ -264,6 +266,14 @@ def update_facts(payload: dict) -> dict:
             if asrplus_network.clean_version(record.get(key))} | (
             {"at": record["at"]} if isinstance(record.get("at"), str)
             and re.fullmatch(r"[0-9T:+.Z-]{10,32}", record["at"]) else {})
+    # The optional capacity limit: phase, restart needed and counts only.
+    try:
+        from asrplus_capacity_network import _clean_node
+    except ImportError:
+        _clean_node = None
+    capacity = _clean_node(payload.get("capacity")) if _clean_node else None
+    if capacity is not None:
+        facts["capacity"] = capacity
     return facts
 
 
@@ -366,8 +376,11 @@ def validate_queued_command(hub: str, command: dict, integrity: dict, *,
     if command.get("action") in {"asr-update-start","asr-update-observe"} and not update_execution_enabled():
         raise IntegrityError("ASR update execution is not enabled")
     definition = member(hub)
-    # A restricted member takes only its listed actions plus signed updates.
-    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS:
+    if command.get("action") in CAPACITY_ACTIONS and not is_signed_command(command):
+        raise IntegrityError("a capacity restart must be signed")
+    # A restricted member takes only its listed actions plus signed updates
+    # and signed capacity restarts.
+    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
         raise IntegrityError(f"{definition.label} accepts {', '.join(sorted(definition.actions))} only")
     if command.get("permanent") is True and not definition.permanent_links:
         raise IntegrityError(f"{definition.label} permanent links not authorized")

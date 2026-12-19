@@ -44,6 +44,9 @@ from asrplus_command_integrity import (
 TALKER_HEARTBEAT_SECONDS = 5
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
 CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
+# The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
+CAPACITY_ACTIONS = frozenset({"capacity-restart"})
+CAPACITY_APPLY_UNIT = "asrplus-capacity-apply.service"
 DEFAULT_SITE_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_agent_hooks.py"
 SITE_HOOKS_OWNER = 0
 _SITE: dict[str, object] = {}
@@ -326,6 +329,52 @@ SELF_UPDATE = Path("/var/lib/asrplus/self-update.json")
 PACKAGE_AGENT = Path("/usr/local/lib/asrplus/asrplus-agent")
 
 
+def capacity_module():
+    """The capacity limit helpers, or None when this package has none."""
+    try:
+        import asrplus_capacity
+    except ImportError:
+        return None
+    return asrplus_capacity
+
+
+def capacity_facts() -> dict:
+    """What the optional capacity limit runs here, for the master (counts only)."""
+    module = capacity_module()
+    if module is None:
+        return {}
+    env = module.Env()
+    if not env.path(module.STATE).exists():
+        return {}
+    try:
+        return {"capacity": module.status(env)}
+    except (OSError, ValueError):
+        return {}
+
+
+def capacity_apply_soon(config: dict) -> None:
+    """Let the root capacity unit bring this node to its (new) settings. Never restarts Asterisk."""
+    module = capacity_module()
+    if module is None or not Path("/etc/systemd/system", CAPACITY_APPLY_UNIT).is_file():
+        return
+    wanted = active_policy(config)["settings"].get("capacity") == 1
+    if wanted or module.Env().path(module.STATE).exists():
+        subprocess.run(["systemctl", "start", "--no-block", CAPACITY_APPLY_UNIT],
+                       capture_output=True, timeout=20, check=False)
+
+
+def capacity_restart(config: dict) -> dict:
+    module = capacity_module()
+    if module is None:
+        return {"ok": False, "exitCode": 2, "message": "this node has no capacity limit"}
+    try:
+        result = module.restart(module.Env())
+    except (module.CapacityError, OSError) as error:
+        return {"ok": False, "exitCode": 1, "message": str(error)[:200]}
+    return {"ok": result.get("ok") is True, "exitCode": 0 if result.get("ok") else 1,
+            "message": str(result.get("message", ""))[:200]}
+
+
 def update_facts() -> dict:
     """ASR version and the last ASRPlus self-update, for the master's Update Manager."""
     facts = {"asr_version": "", "asrplus_managed": "unknown"}
@@ -379,6 +428,7 @@ def stamped_status(config: dict) -> dict:
         "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
         "asrplus_version": asrplus_version(),
         **update_facts(),
+        **capacity_facts(),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 
@@ -620,6 +670,15 @@ def execute_once(config: dict, command: dict) -> dict:
             return value
         acknowledgment = site(config, "agent_ack")(
             command, config, integrity, asrplus_command_integrity, central)
+    elif action in CAPACITY_ACTIONS:
+        if not signed:
+            outcome = {"ok": False, "exitCode": 2, "message": "a restart needs a signed command"}
+        elif command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
+            outcome = {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
+        else:
+            outcome = capacity_restart(config)
+        acknowledgment = sign_acknowledgment(
+            outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
     else:
         outcome = execute_action(config, command)
         acknowledgment = sign_acknowledgment(
@@ -796,6 +855,8 @@ def endpoint(config: dict, stdin=None) -> dict:
         audit_path=Path(config.get("policyAudit", asrplus_policy.AUDIT_FILE)), **policy_paths(config))
     # The next status must show the policy now in force, not a cached one.
     Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
+    if result.get("ok"):
+        capacity_apply_soon(config)
     return {"ok": True, "ack": asrplus_policy.sign_policy_ack(
         result, str(config["hub"]), integrity["key"], integrity["keyId"])}
 

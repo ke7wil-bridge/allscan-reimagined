@@ -37,6 +37,8 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 import asrplus_adopt  # noqa: E402
+import asrplus_capacity  # noqa: E402
+import asrplus_capacity_network  # noqa: E402
 import asrplus_network  # noqa: E402  (validates exactly as the controller tools do)
 import asrplus_policy  # noqa: E402
 import asrplus_policy_store  # noqa: E402
@@ -290,6 +292,17 @@ def known_hosts_without(address: str) -> list[str]:
     return [line for line in lines if line.split(" ", 1)[0] != address]
 
 
+def refresh_capacity() -> None:
+    """Nodes of this network never use a capacity slot: send the new node list."""
+    env = asrplus_capacity_network.Env()
+    if not env.path(asrplus_capacity_network.SETTINGS).is_file():
+        return
+    try:
+        asrplus_capacity_network.push(env)
+    except (asrplus_capacity.CapacityError, IntegrityError, asrplus_network.NetworkError, OSError) as error:
+        print(f"Note: the capacity limit's node list was not updated ({error}).", file=sys.stderr)
+
+
 def approve(args) -> int:
     require_root()
     payload = network()
@@ -321,6 +334,7 @@ def approve(args) -> int:
           + f"{address} {host_key}\n", 0o600)
     path(ENROLL).mkdir(parents=True, exist_ok=True, mode=0o700)
     write(f"{ENROLL}/{hub}", "", 0o600)
+    refresh_capacity()
     master_public = " ".join(Path(str(path(MASTER_KEY)) + ".pub").read_text(encoding="utf-8").split()[:2])
     controller = next(entry for entry in payload["hubs"] if entry.get("controller"))
     print(f"Approved {label} (node {node}). On that node, within one hour, run:")
@@ -346,6 +360,7 @@ def remove(args) -> int:
     for leftover in (f"{KEYS}/{hub}.key", f"{ENROLL}/{hub}", f"{REMOTE_STATUS}/{hub}.json",
                      f"{POLICY_STORE}/{hub}.json"):
         path(leftover).unlink(missing_ok=True)
+    refresh_capacity()
     print(f"Removed {entry['label']} (node {entry['node']}). The master no longer talks to it; "
           "on that node run 'sudo asrplus off --yes' to finish.")
     return 0
@@ -665,6 +680,11 @@ def off(args) -> int:
     if path(asrplus_adopt.STATE).is_file():
         raise SetupError("this node was adopted from an existing ASRPlus; "
                          "run: sudo asrplus adopt rollback --yes  (off would remove the network's own keys)")
+    capacity_state = asrplus_capacity.load_state(asrplus_capacity.Env())
+    if capacity_state.get("phase", "off") != "off":
+        raise SetupError("the capacity limit is still installed here. Turn it off for this node on the "
+                         "master's Capacity limit page (or run: sudo asrplus-capacity off), restart "
+                         "Asterisk when asked, then run this again")
     current = role()
     for unit in CONTROLLER_UNITS + MEMBER_UNITS + ["asrplus-update-manager.timer"]:
         if SYSTEM:
