@@ -346,6 +346,22 @@ class Alerts(unittest.TestCase):
         self.assertFalse(view["testOk"])
         self.assertIn("HTTP 403", view["message"])
 
+    def test_unencrypted_mail_goes_only_to_a_loopback_address(self):
+        self.assertIn(alerts.loopback_address("localhost"), {"127.0.0.1", "::1"})
+        self.assertEqual(alerts.loopback_address("127.0.0.1"), "127.0.0.1")
+        real = alerts.socket.getaddrinfo
+        self.addCleanup(setattr, alerts.socket, "getaddrinfo", real)
+        alerts.socket.getaddrinfo = lambda *a, **k: [(2, 1, 6, "", ("192.0.2.25", 0))]
+        with self.assertRaises(ValueError):
+            alerts.loopback_address("localhost")  # a hosts file pointing localhost elsewhere
+        for host in ("mail.example.com", "192.0.2.25"):
+            with self.assertRaises(ValueError):
+                alerts.loopback_address(host)
+        channel = {"type": "email", "security": "none", "host": "mail.example.com", "port": 25,
+                   "to": ["a@example.com"], "from": "b@example.com"}
+        self.env.alert_transport = alerts.Transport()
+        self.assertIn("could not reach", alerts.send_one(self.env, channel, "t", ["x"]))
+
     def test_redirects_are_not_followed(self):
         handler = alerts._NoRedirect()
         self.assertIsNone(handler.redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example/"))
