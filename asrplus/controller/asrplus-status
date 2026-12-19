@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 sys.path.insert(0, "/usr/local/lib/asrplus")
 import asrplus_network  # noqa: E402
 LOCAL_VERSION = asrplus_network.installed_version(__file__)
+import asrplus_policy_store  # noqa: E402
 import asrplus_site  # noqa: E402
 
 
@@ -1472,6 +1473,8 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
         "connections": connections, "talkers": talkers, "bridges": bridges,
         "admissionCapacity": capacity,
         "asrplusVersion": LOCAL_VERSION if is_local(hub) else asrplus_network.clean_version(status.get("asrplus_version")),
+        "settingsState": "" if is_local(hub) else asrplus_policy_store.badge(
+            asrplus_policy_store.read(text(hub.get("id"), 32)))["state"],
         "controlsAvailable": hub.get("controlsAvailable", True),
         "moderationAvailable": hub.get("controlsAvailable", True) is True and hub.get("moderationAvailable", True) is True,
     }

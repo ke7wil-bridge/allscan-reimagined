@@ -1,7 +1,8 @@
 # ASRPlus (in progress)
 
-ASRPlus lets one ASR node, the controller, show and manage several ASR nodes
-as one network. It is off by default and nothing here is packaged or installed
+ASRPlus lets one ASR node, the master (also called the controller), show and
+manage several ASR nodes as one network. The first node you set up is the
+master: it reaches out to the others over SSH. No member can log in to it. It is off by default and nothing here is packaged or installed
 yet. This folder is where the separately maintained ASRPlus code is being
 moved into ASR, one tested piece at a time.
 
@@ -13,13 +14,31 @@ moved into ASR, one tested piece at a time.
 - `controller/asrplus-control`: authorizes, signs and queues control requests.
   The controller node runs its own commands directly, and each ban reaches
   every node that allows bans.
-- `controller/asrplus-remote-endpoint`: the forced command behind each
-  member's pinned SSH key. It stores member status, hands out queued signed
-  commands and records signed acknowledgments. Optional site extensions load
+- `controller/asrplus-remote-endpoint`: the master's side. `--pull-loop`
+  (the `asrplus-puller` service) reaches each member over its pinned SSH key
+  (one thread per member, host key pinned, ControlMaster), stores its status,
+  delivers queued signed commands and the member's signed settings, and records
+  the signed acknowledgments. Its older push verbs (member to controller) stay
+  for installs set up before the pull model. Optional site extensions load
   only from a root-owned `/opt/asrplus-site/asrplus_site_hooks.py`.
 - `common/asrplus_update_status.py`, `common/asrplus_release_check_request.py`:
   update projection helpers used by the endpoint (to be re-synced when the
   Update Manager moves over).
+- `common/asrplus_policy.py`, `common/asrplus_policy_store.py`: signed per-node
+  settings. The master signs a numbered policy per member (HMAC under its own
+  command key and a tag no command uses); the member checks identity, signature
+  and that the revision only goes up, applies it atomically, keeps the last good
+  copy, enforces from verified files only, and reports its revision and hash.
+  The dashboard shows a note per node when settings are pending, failed or
+  different. Settings come from a fixed registry (`SETTINGS`); every future
+  toggle registers there and is enforced on the node, so it keeps working while
+  the master is offline. `asrplus policy show|set|rollback|reset` runs on the
+  master.
+- `member/asrplus-agent --endpoint`: the one command a member's pinned key can
+  run (through one exact sudo rule for the locked `asrplus` login). Requests:
+  `status`, `command`, `policy` and a one-time `enroll` that delivers the node's
+  command key inside the one-hour approval window. Commands and settings need a
+  valid signature; the SSH key alone changes nothing.
 - `member/asrplus-agent`: one agent for every member node. Config flags
   replace the separate per-site variants: `allowedActions`, `permanentLinks`,
   `pushStatus`, `controlPolling`, `banBroker`, `controlHelper` and an optional
