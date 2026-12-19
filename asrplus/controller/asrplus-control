@@ -31,12 +31,22 @@ RESULT_ROOT = Path("/var/lib/asrplus/results")
 AUDIT_PATH = Path("/var/log/asrplus-control.jsonl")
 INTEGRITY_CONFIG = Path(os.environ.get(
     "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
+BANS_FILE = Path(os.environ.get("ASRPLUS_BANS_FILE", "/etc/asrplus/bans.json"))
 MAX_QUEUE_DEPTH = 100
 REQUEST_ACTIONS = asrplus_network.CONTROL_ACTIONS | {"ban-result"}
 
 
 def load_network() -> asrplus_network.Network:
     return asrplus_network.load()
+
+
+def bans_enabled() -> bool:
+    """Network bans are off until the operator turns them on (Bans page)."""
+    try:
+        value = json.loads(BANS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(value, dict) and value.get("on") is True
 
 
 def utc_now() -> str:
@@ -241,6 +251,11 @@ def main() -> int:
             reason = re.sub(r"[\x00-\x1f\x7f]", " ", str(request.get("reason", ""))).strip()[:160]
             if verb not in {"ban", "unban"}:
                 raise ValueError("invalid fan-out action")
+            if not bans_enabled():
+                # The ban already applied here (ASR is the source of truth);
+                # it is just not sent to the other nodes.
+                print(json.dumps({"ok": True, "hubs": {}, "skipped": "network bans are off"}))
+                return 0
             moderation_target(kind, value, verb, duration, reason)
             hubs = fan_out(network, verb, kind, value, duration, reason, actor, "fanout")
             print(json.dumps({"ok": all(item["ok"] for item in hubs.values()), "hubs": hubs}))
@@ -251,6 +266,8 @@ def main() -> int:
         if not hub.allows(action, permanent) and not (hub.controller and action == "ban-result"):
             raise ValueError(refusal(hub, action, permanent) if action != "ban-result"
                              else "invalid result request")
+        if action in {"ban", "unban", "ban-list"} and not bans_enabled():
+            raise ValueError("Network bans are off. Turn them on on the Bans page first.")
         if action == "ban-result":
             identifier = str(request.get("id", ""))
             if not re.fullmatch(r"[a-f0-9]{32}", identifier) or hub.controller:

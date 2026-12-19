@@ -116,6 +116,8 @@ class ControlTests(unittest.TestCase):
         self.control.ARCHIVE_ROOT = base / "archive"
         self.control.RESULT_ROOT = base / "results"
         self.control.AUDIT_PATH = base / "audit.jsonl"
+        self.control.BANS_FILE = base / "bans.json"
+        self.control.BANS_FILE.write_text(json.dumps({"on": True}))
         self.keys = {}
         hubs = {}
         for hub in ("hub-b", "hub-c", "hub-d"):
@@ -198,6 +200,21 @@ class ControlTests(unittest.TestCase):
             [command] = self.queued(hub)
             self.assertEqual((command["action"], command["value"]), ("ban", "N0CALL"))
         self.assertEqual(self.queued("hub-d"), [])
+
+    def test_bans_are_refused_and_not_shared_while_off(self):
+        self.control.BANS_FILE.write_text(json.dumps({"on": False}))
+        code, response = self.run_control({"hub": "hub-c", "action": "ban", "kind": "allstar-call",
+                                           "value": "N0CALL", "duration": "1h"})
+        self.assertEqual(code, 1, response)
+        self.assertIn("off", response["error"])
+        code, response = self.run_control({"action": "fanout", "verb": "ban", "kind": "allstar-call",
+                                           "value": "N0CALL", "duration": "1h"})
+        self.assertEqual((code, response["ok"], response["hubs"]), (0, True, {}))
+        self.control.BANS_FILE.unlink()  # missing file also means off
+        code, response = self.run_control({"hub": "hub-b", "action": "unban", "kind": "node", "value": "2000"})
+        self.assertEqual(code, 1, response)
+        self.assertEqual(self.local_runs, [])
+        self.assertFalse(any(self.queued(hub) for hub in ("hub-b", "hub-c")))
 
     def test_unprovisioned_member_is_reported_not_failed(self):
         self.control.INTEGRITY_CONFIG.write_text(json.dumps({"hubs": {}}))
