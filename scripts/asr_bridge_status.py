@@ -1033,6 +1033,29 @@ def configured_standard_bridges(config: dict[str, Any]) -> dict[str, dict[str, A
     return {mode: rows[0] for mode, rows in by_mode.items() if len(rows) == 1}
 
 
+def bridge_protocol(bridge: dict[str, Any]) -> str:
+    compact = re.sub(r"[^a-z0-9]", "", str(bridge.get("mode", bridge.get("id", ""))).strip().lower())
+    for mode in ("dmr", "ysf", "p25", "nxdn", "dstar"):
+        if compact.startswith(mode):
+            return mode
+    return ""
+
+
+def managed_log_bridges(config: dict[str, Any]) -> dict[str, tuple[dict[str, Any], str]]:
+    """Map each managed card's own MMDVM log stem to that card.
+
+    A managed card logs as MMDVM_Bridge_<card id>, so the stem identifies the
+    card even when several cards share a protocol (several DMR networks, #123).
+    The one-card-per-mode rule applies only to generic, unnamed logs.
+    """
+    mapped: dict[str, tuple[dict[str, Any], str]] = {}
+    for bridge in all_configured_standard_bridges(config):
+        mode = bridge_protocol(bridge)
+        if mode and str(bridge.get("backendMode", "")) == "managed":
+            mapped[f"MMDVM_Bridge_{bridge['id']}"] = (bridge, mode)
+    return mapped
+
+
 def configured_net_log_stems(config: dict[str, Any]) -> frozenset[str]:
     """Return only MMDVM log stems explicitly named by DMR/YSF Net cards."""
     stems: set[str] = set()
@@ -1161,13 +1184,24 @@ class MmdvmFollower:
     ) -> list[str]:
         try:
             try:
-                permitted_owners = {0, pwd.getpwnam("asr-bridge").pw_uid}
+                bridge_account = pwd.getpwnam("asr-bridge")
+                permitted_owners = {0, bridge_account.pw_uid}
+                bridge_gid: int | None = bridge_account.pw_gid
             except KeyError:
                 permitted_owners = {0}
+                bridge_gid = None
             directory = self.log_dir.lstat()
+            # The direct DMR installer makes the shared log directory
+            # root:asr-bridge 0775 so the bridge services can write it. That
+            # group is already trusted for these logs; any other group or
+            # world write still makes the directory unsafe to follow.
+            group_write_ok = (
+                bridge_gid is not None and directory.st_uid == 0 and directory.st_gid == bridge_gid
+            )
             if (
                 not stat.S_ISDIR(directory.st_mode)
-                or stat.S_IMODE(directory.st_mode) & 0o022
+                or stat.S_IMODE(directory.st_mode) & 0o002
+                or (stat.S_IMODE(directory.st_mode) & 0o020 and not group_write_ok)
                 or (os.geteuid() == 0 and directory.st_uid not in permitted_owners)
             ):
                 return []
@@ -1970,7 +2004,9 @@ def standard_live_payload(
     # Every configured card needs an Idle/health entry, even when multiple
     # cards share a protocol and generic MMDVM logs cannot identify a card.
     visible = {str(bridge["id"]): bridge for bridge in all_configured_standard_bridges(config)}
+    managed_logs = managed_log_bridges(config)
     unambiguous_ids = {str(bridge["id"]) for bridge in bridges.values()}
+    unambiguous_ids |= {str(bridge["id"]) for bridge, _mode in managed_logs.values()}
     # ASTAPI identifies each transport by node, independently of protocol.
     # A shared node cannot safely attribute a keyed event to one card.
     node_counts: dict[str, int] = {}
@@ -2005,18 +2041,15 @@ def standard_live_payload(
         stem, sep, message = tagged.partition("\t")
         if not sep:
             continue
-        for mode in ("dmr", "ysf", "p25", "nxdn", "dstar"):
-            bridge = bridges.get(mode)
-            if bridge is None:
-                continue
-            # The managed per-card log stem is unambiguous; never route a
-            # similarly formatted message from another bridge to this card.
-            expected = f"MMDVM_Bridge_{bridge['id']}"
-            if stem == expected:
-                apply_activity_line(
-                    states.setdefault(str(bridge["id"]), initial_activity_state()),
-                    message, mode, now, local_identities, relay_identity,
-                )
+        # The managed per-card log stem is unambiguous; never route a
+        # similarly formatted message from another bridge to this card.
+        owner = managed_logs.get(stem)
+        if owner is not None:
+            bridge, mode = owner
+            apply_activity_line(
+                states.setdefault(str(bridge["id"]), initial_activity_state()),
+                message, mode, now, local_identities, relay_identity,
+            )
     for tagged in external_lines or []:
         bridge_id, sep, message = tagged.partition("\t")
         bridge = visible.get(bridge_id)
@@ -2660,10 +2693,7 @@ def watch_standard_status(
             m17_journal_lines=m17_journal_lines,
             tagged_lines=host_lines + managed_follower.read_lines(
                 allowed_stems=frozenset(
-                    f"MMDVM_Bridge_{bridge['id']}"
-                    for bridge in configured_standard_bridges(config).values()
-                    if str(bridge.get("backendMode", "")) == "managed"
-                    and f"MMDVM_Bridge_{bridge['id']}" not in host_stems
+                    stem for stem in managed_log_bridges(config) if stem not in host_stems
                 ),
                 tag_stem=True,
             ),
