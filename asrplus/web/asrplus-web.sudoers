@@ -5,3 +5,5 @@ www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-control ""
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web
 # The dashboard's capacity limit panel (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web
+# The dashboard's bans page (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web
