@@ -1183,6 +1183,7 @@ def exercise_rollback_keeps_maintenance_workers(installer: Path) -> None:
     for name in ("allscan-reimagined-update@.service", "allscan-reimagined-rollback@.service",
                  "allscan-reimagined-updater", "allscan-reimagined-rollback"):
         assert name in block.splitlines()[0], name
+    assert 'ASR_LIVE_SERVICE_FILES="allscan-reimagined-astapi.service"' in block
     rm_call = block[block.index("  rm -f \\"):]
     assert "/usr/local/sbin/allscan-reimagined-*" not in rm_call
     assert "/etc/systemd/system/allscan-reimagined-*.service" not in rm_call
@@ -1191,6 +1192,16 @@ def exercise_rollback_keeps_maintenance_workers(installer: Path) -> None:
     orphan = rollback[rollback.index('if [ "$PRIOR_ASR_WIRING_VALID" -eq 1 ]; then'):]
     assert orphan.index("if ! asr_maintenance_worker_active; then") < orphan.index(
         "Removed orphaned ASR persistence wiring")
+    assert 'systemctl disable --now "$managed_path"' in orphan
+    # The browser must say how to recover when the helpers are missing.
+    repair = "sudo bash /opt/allscan-reimagined/current/scripts/asr-reapply.sh"
+    root_dir = installer.parent
+    api = root_dir / "server/asr-api.php"
+    if api.is_file():
+        assert repair in api.read_text(encoding="utf-8")
+        assert "ASR updater is not installed." not in api.read_text(encoding="utf-8")
+    for controller in root_dir.glob("compat/*/asr-settings/settings-controller.php"):
+        assert repair in controller.read_text(encoding="utf-8"), controller
 
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -1202,8 +1213,9 @@ def exercise_rollback_keeps_maintenance_workers(installer: Path) -> None:
             (stubs / stub).chmod(0o755)
         kept = ["allscan-reimagined-updater", "allscan-reimagined-rollback"]
         removed = ["allscan-reimagined-release-check", "allscan-reimagined-bridge-control"]
-        kept_units = ["allscan-reimagined-update@.service", "allscan-reimagined-rollback@.service"]
-        removed_units = ["allscan-reimagined-astapi.service", "allscan-reimagined-reapply.service"]
+        kept_units = ["allscan-reimagined-update@.service", "allscan-reimagined-rollback@.service",
+                      "allscan-reimagined-astapi.service"]
+        removed_units = ["allscan-reimagined-reapply.service", "allscan-reimagined-release-check.service"]
         for name in kept + removed:
             (sbin / name).write_text("helper\n", encoding="utf-8")
         for name in kept_units + removed_units:

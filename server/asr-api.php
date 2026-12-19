@@ -857,7 +857,7 @@ function asr_updater_command(string $operation, string $jobId = '', ?array $offe
         && !preg_match('/^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$/D', $jobId)) {
         asr_error('Invalid update job ID.', 400);
     }
-    if (!is_executable(ASR_UPDATER_HELPER)) asr_error('ASR updater is not installed.', 503);
+    if (!is_executable(ASR_UPDATER_HELPER)) asr_error('Updates are unavailable because the ASR update tools are missing, usually after an interrupted update. To repair, run this once on the node: sudo bash /opt/allscan-reimagined/current/scripts/asr-reapply.sh', 503);
     $argv = ['sudo', '-n', ASR_UPDATER_HELPER, $allowed[$operation]];
     if (in_array($operation, ['status', 'diagnostic'], true)) $argv[] = $jobId;
     $process = @proc_open($argv, [

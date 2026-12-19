@@ -376,9 +376,13 @@ restore_bridge_owned_units() {
 # kills the whole job, including this rollback (#669). Keep those unit files
 # and helpers in place; the prior release's reapply rewrites them.
 ASR_MAINTENANCE_WORKER_FILES="allscan-reimagined-update@.service allscan-reimagined-rollback@.service allscan-reimagined-updater allscan-reimagined-rollback"
+# The ASTAPI collector keeps running through a rollback; deleting its unit
+# leaves a "not-found" service that nothing restarts. The prior reapply
+# rewrites it in place.
+ASR_LIVE_SERVICE_FILES="allscan-reimagined-astapi.service"
 
 asr_maintenance_worker_file() {
-  case " $ASR_MAINTENANCE_WORKER_FILES " in
+  case " $ASR_MAINTENANCE_WORKER_FILES $ASR_LIVE_SERVICE_FILES " in
     *" ${1##*/} "*) return 0 ;;
   esac
   return 1
@@ -672,6 +676,10 @@ rollback_on_error() {
       if [ "$ASR_FRIENDLY_NAMES_DROPIN_WAS_PRESENT" -eq 1 ]; then
         systemctl reset-failed asl3-update-astdb.service >/dev/null 2>&1 || true
       fi
+      for managed_path in $ASR_LIVE_SERVICE_FILES; do
+        systemctl disable --now "$managed_path" >/dev/null 2>&1 || true
+        rm -f -- "/etc/systemd/system/$managed_path"
+      done
       if ! asr_maintenance_worker_active; then
         for managed_path in $ASR_MAINTENANCE_WORKER_FILES; do
           case "$managed_path" in

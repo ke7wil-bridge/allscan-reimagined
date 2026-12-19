@@ -1852,7 +1852,7 @@ function asrSettingsRunRollbackHelper($operation, $id, &$error) {
 		return null;
 	}
 	if(!is_executable(ASR_ROLLBACK_HELPER)) {
-		$error = 'Rollback: Unavailable. Install or repair the current release to restore browser rollback.';
+		$error = 'Rollback: Unavailable. The ASR update tools are missing, usually after an interrupted update. To repair, run this once on the node: sudo bash /opt/allscan-reimagined/current/scripts/asr-reapply.sh';
 		return null;
 	}
 
