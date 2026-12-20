@@ -315,6 +315,31 @@ class FakeBackend:
         return None
 
 
+def test_m17_restarted_once(root: Path) -> None:
+    """A Docker install restarts an M17 connector once so its Kick filter starts (#708)."""
+    install = load("asr_container_host_install_m17", "asr-container-host-install.py")
+    install.STANDALONE_ADMIN_RUN = root / "admin-run"
+    (install.STANDALONE_ADMIN_RUN / "m17_done").mkdir(parents=True)
+    (install.STANDALONE_ADMIN_RUN / "m17_done" / "capabilities.json").write_text("{}")
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        out = ("allscan-reimagined-m17-bridge@m17_1005.service loaded active running M17\n"
+               "allscan-reimagined-m17-bridge@m17_done.service loaded active running M17\n"
+               "allscan-reimagined-m17-bridge@Bad!.service loaded active running M17\n")
+        return subprocess.CompletedProcess(args, 0, out if "list-units" in args else "", "")
+
+    real = install.subprocess.run
+    install.subprocess.run = run
+    try:
+        assert install.restart_m17_without_kick_admin() == ["m17_1005"]
+    finally:
+        install.subprocess.run = real
+    assert ["systemctl", "try-restart", "allscan-reimagined-m17-bridge@m17_1005.service"] in calls
+    assert not any("m17_done" in " ".join(call) for call in calls if "try-restart" in call)
+
+
 def test_real_backend_loads() -> None:
     """The real provisioning backend imports through setup's loader (641890 failed here)."""
     os.environ.pop("ASR_CONTAINER_PROVISIONING_PROFILE", None)
@@ -454,6 +479,7 @@ def main() -> int:
         test_dstar(root)
         test_relay_process(root)
         test_real_backend_loads()
+        test_m17_restarted_once(root)
         test_setup(root)
         test_api_hides_kicked(root)
     print("ASR bridge-path Kick/Ban filter self-test passed")
