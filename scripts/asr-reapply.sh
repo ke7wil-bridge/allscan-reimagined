@@ -549,7 +549,7 @@ if [ -f "$MASTER_DIR/scripts/bridge-relays/asr-tgif-standalone-relay.py" ]; then
 fi
 # Kick/Ban for YSF, P25 and NXDN bridges (#708): idempotent; a bridge moved
 # onto the filter for the first time has its gateway restarted once.
-if [ ! -e /.dockerenv ] && [ -f /usr/local/libexec/allscan-reimagined/asr-bridge-kick-filter-setup.py ]; then
+if [[ ! -e /.dockerenv && -f /usr/local/libexec/allscan-reimagined/asr-bridge-kick-filter-setup.py ]]; then
   python3 -I /usr/local/libexec/allscan-reimagined/asr-bridge-kick-filter-setup.py enable-all || true
 fi
 # Remove obsolete ASR-shipped program copies; leave user data untouched.

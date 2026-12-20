@@ -52,7 +52,10 @@ def kick_hold_seconds() -> int:
 
 def normalize(raw: Any) -> str:
     value = raw.decode("ascii", "ignore") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
-    value = re.sub(r"\s+[A-Z]$", "", value.replace("\0", " ").strip().upper())
+    value = value.replace("\0", " ").strip().upper()
+    parts = value.rsplit(None, 1)
+    if len(parts) == 2 and len(parts[1]) == 1 and parts[1].isalpha():
+        value = parts[0].rstrip()  # "KE7WIL B": a D-Star/M17 module letter
     return value if IDENTITY_RE.fullmatch(value) else ""
 
 
@@ -149,8 +152,9 @@ class KickAdmin:
         self.rules_epoch = 0
         self.last_manifest = 0.0
         self.dropped = 0
+        # systemd creates this directory (RuntimeDirectoryMode=0755); the web
+        # API reads the manifest in it, as it does every adapter's.
         self.runtime.mkdir(parents=True, exist_ok=True, mode=0o755)
-        os.chmod(self.runtime, 0o755)
         self.state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._load_policy()
 
