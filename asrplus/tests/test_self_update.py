@@ -148,6 +148,18 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertEqual(again.returncode, 0)
         self.assertIn("already current", again.stdout)
 
+    def test_optional_logging_upgrade_refuses_foreign_unit(self):
+        self.install_old()
+        unit = self.node / "etc/systemd/system/asrplus-echolink-logging.service"
+        unit.write_text("[Service]\n# locally managed, do not replace\n")
+        before = unit.read_bytes()
+        done = self.upgrade()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("not owned by this package", done.stdout)
+        self.assertEqual(unit.read_bytes(), before)
+        self.assertEqual(self.lib("VERSION").strip(), "0.1.0")
+        self.assertFalse((self.node / "var/backups").exists())
+
     def test_member_without_dashboard_gets_no_web_files(self):
         self.install_old(web=False)
         done = self.upgrade()

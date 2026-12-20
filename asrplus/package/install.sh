@@ -13,7 +13,7 @@ lib=/usr/local/lib/asrplus
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
 side=/var/www/html/asr/asrplus-next
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service"
 tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd asrplus-bans asrplus-alerts"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
@@ -47,6 +47,11 @@ if [ "${1:-}" = "--remove" ]; then
     echo "ASRPlus is still set up here. Run: sudo asrplus off --yes  (or: sudo asrplus adopt rollback --yes), then run this again" >&2
     exit 1
   fi
+  # A failed/partial off must not remove a service that still owns logging.
+  if cmp -s /etc/systemd/system/asrplus-echolink-logging.service "$lib/systemd/asrplus-echolink-logging.service" &&
+     { systemctl is-active --quiet asrplus-echolink-logging.service || systemctl is-enabled --quiet asrplus-echolink-logging.service; }; then
+    echo "Turn EchoLink identity logging off first: sudo asrplus echolink-logging off" >&2; exit 1
+  fi
   # Remove only what this package put here; an existing ASRPlus of the same names stays.
   for unit in $units; do
     if cmp -s "/etc/systemd/system/$unit" "$here/systemd/$unit"; then
@@ -68,6 +73,14 @@ if [ "${1:-}" = "--remove" ]; then
 fi
 
 [ -d /var/www/html/asr ] || { echo "ASR is not installed here (no /var/www/html/asr). Install ASR first." >&2; exit 1; }
+
+# This optional service is new; never replace a locally managed unit of the same name.
+echo_unit=asrplus-echolink-logging.service
+if [ "$install_mode" = normal ] && { [ -e "/etc/systemd/system/$echo_unit" ] || [ -L "/etc/systemd/system/$echo_unit" ]; }; then
+  if [ -L "/etc/systemd/system/$echo_unit" ] || ! cmp -s "/etc/systemd/system/$echo_unit" "$lib/systemd/$echo_unit"; then
+    echo "An existing EchoLink logging unit is not owned by this package. Stopping." >&2; exit 1
+  fi
+fi
 
 install -d -m 0755 -o root -g root "$lib"
 for file in "$here"/lib/*; do
