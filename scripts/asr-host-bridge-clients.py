@@ -17,6 +17,9 @@ from typing import Any
 
 DEFAULT_CONFIG = Path("/etc/allscan-reimagined/bridge-client-sources.json")
 DEFAULT_OUTPUT = Path("/run/allscan-reimagined-bridge-clients-host")
+# A reflector relay ASR runs in front of a local reflector (#708) publishes
+# its live sessions here; the reflector itself then sees every client as local.
+RELAY_ROOT = Path("/run/asr-standalone-admin")
 CALLSIGN = re.compile(r"[A-Z0-9][A-Z0-9/._ -]{0,19}")
 BRIDGE_ID = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -278,6 +281,36 @@ def dedupe(rows: list[dict[str, Any]], excludes: set[str]) -> list[dict[str, Any
         safe_callsign(item.get("callsign", "")), str(item.get("dmrid", ""))))
 
 
+def relay_rows(bridge_id: str, mode: str, now: int, root: Path = RELAY_ROOT) -> list[dict[str, Any]] | None:
+    """The relay's current clients, or None when this bridge has no live relay."""
+    path = root / bridge_id / "sessions.json"
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if path.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+        return None
+    try:
+        payload = read_json_file(path, 262144)
+    except (CollectorError, OSError, ValueError):
+        return None
+    updated = payload.get("updatedEpoch")
+    if (payload.get("schema") != 1 or payload.get("adapter") != "asr-reflector-relay"
+            or payload.get("bridgeId") != bridge_id or payload.get("mode") != mode
+            or type(updated) is not int or abs(now - updated) > 15
+            or not isinstance(payload.get("clients"), list)):
+        return None
+    rows = []
+    for client in payload["clients"][:500]:
+        callsign = safe_callsign(client.get("callsign")) if isinstance(client, dict) else ""
+        if callsign:
+            since = client.get("connected_since_epoch")
+            rows.append({"callsign": callsign, "connected": True,
+                         "last_seen_epoch": int(client.get("last_seen_epoch") or now),
+                         "connected_since_epoch": since if type(since) is int and 0 < since <= now else now})
+    return rows
+
+
 def collect_bridge(bridge_id: str, spec: dict[str, Any], now: int,
                    default_max_age: int) -> dict[str, Any]:
     mode = str(spec.get("mode", "")).lower()
@@ -288,7 +321,10 @@ def collect_bridge(bridge_id: str, spec: dict[str, Any], now: int,
     max_age = int(spec.get("maxSourceAge", default_max_age))
     if not 10 <= max_age <= 900:
         raise CollectorError(f"invalid source age for {bridge_id}")
-    if mode == "m17" and source_type == "docker_json":
+    live = relay_rows(bridge_id, mode, now) if mode in {"ysf", "p25", "nxdn", "m17"} else None
+    if live is not None:
+        rows = live
+    elif mode == "m17" and source_type == "docker_json":
         container = str(source.get("container", ""))
         path = str(source.get("path", ""))
         mtime = docker_file_mtime(container, path)
@@ -455,6 +491,20 @@ def self_test() -> None:
         pass
     else:
         raise AssertionError("malformed M17 roster was accepted")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "ysf_1002").mkdir()
+        relay = {"schema": 1, "adapter": "asr-reflector-relay", "bridgeId": "ysf_1002", "mode": "ysf",
+                 "updatedEpoch": now, "clients": [{"callsign": "KE7WIL", "connected_since_epoch": now - 9,
+                                                   "last_seen_epoch": now - 1}]}
+        (root / "ysf_1002" / "sessions.json").write_text(json.dumps(relay))
+        os.chmod(root / "ysf_1002" / "sessions.json", 0o644)
+        live = relay_rows("ysf_1002", "ysf", now, root)
+        assert live and live[0]["callsign"] == "KE7WIL" and live[0]["connected_since_epoch"] == now - 9
+        assert relay_rows("ysf_1002", "ysf", now + 60, root) is None, "stale relay list trusted"
+        assert relay_rows("p25_1003", "p25", now, root) is None
+        os.chmod(root / "ysf_1002" / "sessions.json", 0o666)
+        assert relay_rows("ysf_1002", "ysf", now, root) is None, "writable relay list trusted"
     print("host bridge-client source, freshness, sanitization, and DMR roster self-test: ok")
 
 
