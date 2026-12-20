@@ -79,6 +79,17 @@ moved into ASR, one tested piece at a time.
   ntfy, Telegram, Discord and Slack-style webhooks, all https only, no
   redirects. Settings and secrets stay in `/etc/asrplus/alerts.json` (0600);
   the page only learns whether a secret is set.
+- Network logo and name (`common/asrplus_branding.py`, `setup/asrplus-branding`,
+  `web/logo.php`, the Logo & name page under Theme in the menu): optional, off
+  by default, master only, never changes a node. The page takes a PNG, JPEG or
+  WebP up to 10 MB and shrinks it in the browser to at most 1536 by 512 pixels;
+  the helper then accepts only a plain 8-bit PNG within those limits, decodes
+  every pixel row and writes a new PNG with no metadata (no SVG, and nothing on
+  the node parses JPEG or WebP). While on, every ASRPlus header and the
+  dashboard footer show that logo and, if set, that name instead of ASR's logo
+  and the network's name. Reset goes back to the ASR logo. Files:
+  `/var/lib/asrplus/branding/branding.json` and `logo.png`, root:www-data 0640.
+  Sites that keep their own header through a site pack are not changed.
 - `common/asrplus_policy.py`, `common/asrplus_policy_store.py`: signed per-node
   settings. The master signs a numbered policy per member (HMAC under its own
   command key and a tag no command uses); the member checks identity, signature
