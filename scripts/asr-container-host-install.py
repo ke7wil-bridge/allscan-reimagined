@@ -537,6 +537,48 @@ def repair_dstar_dmrids(path: Path = Path("/opt/MMDVM_Bridge_dstar/DMRIds.dat"),
     return True
 
 
+def tune_ambe_stick_latency(
+    unit: Path = Path("/etc/systemd/system/asr-ambe-dstar.service"),
+    rules: Path = Path("/etc/udev/rules.d/90-asr-ambe-latency.rules"),
+    sysfs: Path = Path("/sys/bus/usb-serial/devices"),
+) -> bool:
+    """Set the D-Star AMBE stick's FTDI latency timer to 1 ms (#638).
+
+    FTDI serial chips default to a 16 ms latency timer. An AMBE vocoder stick
+    answers one 20 ms voice frame at a time, so the default makes decoded
+    audio choppy and robotic. Set it now and keep it after a replug or reboot
+    with a udev rule for this one stick. Returns True when anything changed.
+    """
+    try:
+        text = unit.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    match = re.search(r"--device (/dev/serial/by-id/usb-FTDI_[A-Za-z0-9_.:+-]{1,200}-if00-port0)(?:\s|$)", text)
+    if not match:
+        return False
+    serial = re.fullmatch(r"/dev/serial/by-id/usb-FTDI_.+_([A-Za-z0-9]{4,16})-if00-port0", match.group(1))
+    changed = False
+    if serial:
+        rule = ('ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", '
+                f'ATTRS{{serial}}=="{serial.group(1)}", ATTR{{latency_timer}}="1"\n')
+        try:
+            current = rules.read_text(encoding="utf-8")
+        except OSError:
+            current = ""
+        if current != rule:
+            atomic(rules, rule, 0o644)
+            changed = True
+    try:
+        node = Path(os.path.realpath(match.group(1))).name
+        timer = sysfs / node / "latency_timer"
+        if re.fullmatch(r"tty(?:USB|ACM)[0-9]{1,3}", node) and timer.is_file() and timer.read_text().strip() != "1":
+            timer.write_text("1\n")
+            changed = True
+    except OSError:
+        pass
+    return changed
+
+
 def install(profile, *, preserve_bridge_runtime: bool = False,
             m17_catalog_file: Path | None = None, m17_catalog_sha256: str | None = None) -> None:
     if os.geteuid() != 0:
@@ -986,6 +1028,8 @@ WantedBy=timers.target
     # its ID file is corrected; this is a file change plus a service try-restart.
     if repair_dstar_dmrids():
         print("Repaired the D-Star DMRIds.dat repeater-ID line.")
+    if tune_ambe_stick_latency():
+        print("Set the D-Star AMBE stick latency timer to 1 ms.")
     if not preserve_bridge_runtime:
         for mode in ("dmr", "ysf", "p25", "nxdn"):
             unit = f"allscan-reimagined-{mode}-net-live.service"
