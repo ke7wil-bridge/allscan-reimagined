@@ -325,10 +325,50 @@
     }
   });
 
+  // ---- exemptions
+  let exemptEdited = false;
+  ['exempt-bridges', 'exempt-on', 'exempt-list'].forEach((id) => $(id).addEventListener('input', () => { exemptEdited = true; }));
+
+  function renderExempt(info) {
+    $('exempt-network').textContent = info.network.length ? `Always exempt: this network's nodes (${info.network.join(' ')}).` : '';
+    if (exemptEdited) return;
+    $('exempt-bridges').value = info.bridges.join(' ');
+    $('exempt-on').checked = info.whitelist.on;
+    $('exempt-list').value = info.whitelist.nodes.join(' ');
+  }
+
+  function nodeList(id) {
+    return [...new Set($(id).value.split(/[\s,]+/).filter(Boolean))];
+  }
+
+  $('exempt-save').addEventListener('click', async () => {
+    if (busy) return;
+    const bridges = nodeList('exempt-bridges');
+    const nodes = nodeList('exempt-list');
+    if ([...bridges, ...nodes].some((item) => !/^[0-9]{3,10}$/.test(item))) {
+      notice('Bridges and whitelisted stations must be node numbers.');
+      return;
+    }
+    busy = true;
+    $('exempt-save').disabled = true;
+    try {
+      const data = await call({ action: 'exempt-save', exempt: { bridges, whitelist: { on: $('exempt-on').checked, nodes } } });
+      exemptEdited = false;
+      render(data);
+      notice(data.message || 'Saved.', 'info');
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      busy = false;
+      $('exempt-save').disabled = false;
+    }
+  });
+
   function render(data) {
     view = data;
     if (data.recording) renderRecording(data.recording);
     if (data.idle) renderIdle(data.idle);
+    if (data.exempt) renderExempt(data.exempt);
     if (!edited) {
       included = new Set(data.nodes.filter((node) => node.included).map((node) => node.id));
       $('limit').value = String(data.limit);

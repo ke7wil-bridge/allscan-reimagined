@@ -457,25 +457,30 @@ class Apply(unittest.TestCase):
         self.assertEqual(json.loads((self.root / idle.CONFIG).read_text())["archiveDigits"], 14)
 
 
+def network_fixture(case) -> None:
+    """A controller with two member hubs, all under one temporary root (shared by the network tests)."""
+    case.temp = tempfile.TemporaryDirectory()
+    case.root = Path(case.temp.name)
+    (case.root / "etc/allscan-reimagined").mkdir(parents=True)
+    (case.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
+        {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
+        {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"},
+        {"id": "hub-c", "node": "1997", "label": "Hub C", "address": "192.0.2.12"}]}))
+    keys = case.root / "etc/asrplus/keys"
+    keys.mkdir(parents=True)
+    hubs = {}
+    for hub in ("hub-b", "hub-c"):
+        (keys / f"{hub}.key").write_text(("ab" * 32) + "\n")
+        (keys / f"{hub}.key").chmod(0o600)
+        hubs[hub] = {"keyFile": str(keys / f"{hub}.key"), "keyId": f"{hub}-1", "mode": "required"}
+    (case.root / "etc/asrplus/command-integrity.json").write_text(json.dumps({"hubs": hubs}))
+    (case.root / capacity.ROLE).write_text("controller\n")
+    case.env = capnet.Env(case.root, runner=FakeAsterisk())
+
+
 class Network(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
-        (self.root / "etc/allscan-reimagined").mkdir(parents=True)
-        (self.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
-            {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
-            {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"},
-            {"id": "hub-c", "node": "1997", "label": "Hub C", "address": "192.0.2.12"}]}))
-        keys = self.root / "etc/asrplus/keys"
-        keys.mkdir(parents=True)
-        hubs = {}
-        for hub in ("hub-b", "hub-c"):
-            (keys / f"{hub}.key").write_text(("ab" * 32) + "\n")
-            (keys / f"{hub}.key").chmod(0o600)
-            hubs[hub] = {"keyFile": str(keys / f"{hub}.key"), "keyId": f"{hub}-1", "mode": "required"}
-        (self.root / "etc/asrplus/command-integrity.json").write_text(json.dumps({"hubs": hubs}))
-        (self.root / capacity.ROLE).write_text("controller\n")
-        self.env = capnet.Env(self.root, runner=FakeAsterisk())
+        network_fixture(self)
 
     def tearDown(self):
         self.temp.cleanup()
