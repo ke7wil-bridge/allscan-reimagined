@@ -219,6 +219,7 @@ with tempfile.TemporaryDirectory() as directory:
     try:
         module.publish_host_dmr_activity(config_path, output, root, once=True)
         feed = json.loads(output.read_text())
+        assert feed['dstar']['dstar'].pop('link_epoch') > 0
         assert feed['dstar']['dstar'] == {
             'linked': True, 'reflector': 'XLX641', 'module': 'A', 'link_protocol': 'DCS',
             'issues': ['The AMBE stick is not plugged in.'],
@@ -234,6 +235,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert entry['linked'] is True and entry['reflector'] == 'XLX641' and entry['module'] == 'A', entry
         assert entry['link_protocol'] == 'DCS' and entry['current_user'] == 'N0CALL', entry
         assert entry['warning'] == 'The AMBE stick is not plugged in.', entry
+        assert [(e['callsign'], e['event']) for e in entry['client_events']] == [('XLX641 A', 'connect')], entry
         # A republished header is applied once.
         states['dstar']['role'] = 'idle'
         module.standard_live_payload(container_cfg, states, [], now, cache_dir=root, dstar_host=host,
@@ -279,3 +281,12 @@ with tempfile.TemporaryDirectory() as directory:
     finally:
         module.DSTAR_LOG_DIR_RE, module._safe_json = original_dir_re, original_safe
 print('D-Star Docker host status feed: PASS')
+
+# Docker (#700 follow-up): the container's own collector cannot read host logs
+# and publishes empty YSF/P25/NXDN/M17 lists, so the API must fall back to the
+# host roster that the watcher relays as client_snapshot.
+_api = Path(__file__).resolve().parents[1].joinpath('server', 'asr-api.php').read_text()
+for _needle in ("'client_snapshot_source'", "!== 'host' || !is_array($entry['client_snapshot']",
+                "['ysf', 'p25', 'nxdn', 'm17'], true)) continue;"):
+    assert _needle in _api, _needle
+print('Docker host roster reaches Connected Clients: PASS (source check; live-verified on 641890)')

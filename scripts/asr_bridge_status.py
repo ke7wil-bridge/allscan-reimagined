@@ -1604,6 +1604,8 @@ def dstar_log_evidence(bridge: dict[str, Any], cursor: dict[str, Any], now: int)
         links = [m for row in text.splitlines() if (m := DSTAR_LINK_RE.fullmatch(row.strip()))]
         if links:
             protocol, reflector, module = links[-1].groups()
+            link_time = re.match(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})", [r.strip() for r in text.splitlines() if DSTAR_LINK_RE.fullmatch(r.strip())][-1])
+            evidence["link_epoch"] = match_epoch(link_time, 0) if link_time else 0
             evidence.update({"linked": True, "reflector": reflector.upper(), "module": module.upper(),
                              "link_protocol": DSTAR_PROTOCOL_LABELS[protocol.lower()]})
         else:
@@ -1650,6 +1652,9 @@ def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
         return None
     end_rows = [row for row in ends if isinstance(row, str) and len(row) <= 512
                 and (m := DSTAR_END_RE.fullmatch(row)) and now - match_epoch(m, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS]
+    link_epoch = value.get("link_epoch", 0)
+    if type(link_epoch) is not int or not 0 <= link_epoch <= now + 2:
+        link_epoch = 0
     rows = []
     for row in headers:
         match = DSTAR_SOURCE_RE.fullmatch(row) if isinstance(row, str) and len(row) <= 512 else None
@@ -1657,7 +1662,7 @@ def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
             rows.append(row)
     return {"linked": linked, "reflector": reflector, "module": module, "link_protocol": protocol,
             "issues": [clean_caller(issue, 200) for issue in issues if isinstance(issue, str) and clean_caller(issue, 200)],
-            "headers": rows, "ends": end_rows}
+            "headers": rows, "ends": end_rows, "link_epoch": link_epoch}
 
 
 def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
@@ -1683,6 +1688,15 @@ def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
             DSTAR_SOURCE_RE.fullmatch(row) or DSTAR_END_RE.fullmatch(row), 0))
         issues = list(host["issues"])
     state.update({key: evidence[key] for key in ("linked", "reflector", "module", "link_protocol")})
+    # The gateway logs only its own link to the reflector, never other clients.
+    link_epoch = int(evidence.get("link_epoch", 0) or 0)
+    if evidence.get("linked") and link_epoch > 0 and now - link_epoch <= BRIDGE_RECENT_MAX_AGE_SECONDS:
+        name = f"{evidence['reflector']} {evidence['module']}".strip()
+        events = [e for e in state.get("client_events", []) if isinstance(e, dict)]
+        if not any(e.get("callsign") == name and e.get("epoch") == link_epoch for e in events):
+            events.append({"callsign": name, "event": "connect", "epoch": link_epoch})
+            events.sort(key=lambda e: int(e.get("epoch", 0) or 0), reverse=True)
+            state["client_events"] = events[:100]
     for row in rows:
         apply_activity_line(state, row, "dstar", now, local_identities, dstar_end=host is not None)
     return issues
