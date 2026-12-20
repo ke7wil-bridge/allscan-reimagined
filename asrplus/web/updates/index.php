@@ -62,6 +62,6 @@ if ($ok): ?>
     </div>
     <p class="muted" id="fast-status"></p>
   </section>
-  <script src="../fast/fast.js?v=<?= $h($version(dirname(__DIR__) . '/fast/fast.js')) ?>"></script>
+  <script src="<?= asrplus_asset('../', 'fast/fast.js') ?>"></script>
 <?php endif;
 asrplus_settings_page_end('updates/', 'updates.js', $ok);
