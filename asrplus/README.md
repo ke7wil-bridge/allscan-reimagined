@@ -77,7 +77,12 @@ moved into ASR, one tested piece at a time.
   talker list and, when the set of linked stations or the current talker changes
   (at most twice a second), one full status that the master checks and stores like
   a status request, so the connected-stations table follows too. Commands and
-  settings keep using signed requests. If the feed drops, stalls or is switched off its file is
+  settings keep using signed requests. Limits: one feed per member, a full status at
+  most once a second (built beside the feed, so a slow Asterisk never stalls it),
+  frames capped (256 KB talkers, 1 MB status), a stalled feed is dropped after 4 s and
+  retried with a growing wait (2 s up to 60 s), and the member ends a feed after ten
+  minutes or if its write is stuck. A member can refuse feeds by creating
+  `/etc/asrplus/no-fast-feed`. If the feed drops, stalls or is switched off its file is
   removed and the dashboard goes back to status requests; an old talker is never
   shown as live. Nothing on a node is changed, and nothing needs installing on
   members beyond the normal ASRPlus package.
