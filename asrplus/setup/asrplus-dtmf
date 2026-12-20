@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""ASRPlus shared custom DTMF buttons (master only). Off by default.
+
+  asrplus-dtmf show            state, nodes and the shared list
+  asrplus-dtmf off             stop sharing; every node gets its own buttons back
+  asrplus-dtmf --web           one JSON request on stdin (the DTMF buttons page)
+
+The list is edited on the page. With sharing on, every node of the network
+(this one too) shows exactly that list in ASR's Custom Cmd menu.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_activity as activity  # noqa: E402
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as network  # noqa: E402
+import asrplus_dtmf as dtmf  # noqa: E402
+import asrplus_network  # noqa: E402
+from asrplus_command_integrity import IntegrityError  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "on", "commands"}
+ERRORS = (capacity.CapacityError, IntegrityError, asrplus_network.NetworkError)
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save": lambda r: ((f"Share {len(r.get('commands') or [])} DTMF buttons with every node")
+                       if r.get("on") is True else "Turn shared DTMF buttons off"),
+}
+
+
+def web(env: network.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid DTMF buttons request."}
+    action = request.get("action", "overview")
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "Shared DTMF buttons are managed on the master."}
+        if action == "save":
+            return dtmf.save(env, on=request.get("on"), commands=request.get("commands"),
+                             actor=str(request.get("actor", ""))[:80])
+        if action != "overview":
+            return {"ok": False, "error": "Unknown DTMF buttons action."}
+        return dtmf.overview(env)
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-dtmf", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("show")
+    commands.add_parser("off")
+    args = parser.parse_args(argv)
+    env = network.Env()
+    if args.web:
+        raw = sys.stdin.read(16384)
+        result = web(env, raw)
+        activity.log_web("dtmf", raw, result, ACTIVITY, activity.env_path(env))
+        print(json.dumps(result))
+        return 0
+    try:
+        if capacity.role(env) != "controller":
+            raise capacity.CapacityError("Run this on the master.")
+        if args.command == "off":
+            result = dtmf.save(env, on=False, commands=dtmf.settings(env)["commands"])
+        else:
+            result = dtmf.overview(env)
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    print(f"Shared DTMF buttons: {'on' if result['on'] else 'off'}")
+    for item in result["commands"]:
+        print(f"  {item['label']}: {item['command']}")
+    for node in result["nodes"]:
+        print(f"  {node['label']} ({node['node']}): {'master' if node['controller'] else node['settings']}")
+    if result.get("message"):
+        print(result["message"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

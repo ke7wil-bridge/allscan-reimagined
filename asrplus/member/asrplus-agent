@@ -366,6 +366,23 @@ def capacity_apply_soon(config: dict) -> None:
                        capture_output=True, timeout=20, check=False)
 
 
+def dtmf_apply(config: dict) -> dict:
+    """Show the master's shared DTMF buttons in ASR here, or put this node's own back.
+
+    Only when the signed policy names a list (or a list was shown before);
+    a node that never had sharing on is never touched.
+    """
+    try:
+        import asrplus_dtmf
+    except ImportError:
+        return {"ok": True, "message": "no shared buttons here"}
+    wanted = active_policy(config)["settings"].get("sharedDtmf")
+    keep = Path(config.get("dtmfKeep", "/var/lib/asrplus-agent/dtmf-own.json"))
+    if wanted is None and not keep.is_file():
+        return {"ok": True, "message": "this node keeps its own buttons"}
+    return asrplus_dtmf.apply_node(Path(config.get("asrDatabase", "/etc/allscan/allscan.db")), keep, wanted)
+
+
 def capacity_restart(config: dict) -> dict:
     module = capacity_module()
     if module is None:
@@ -897,6 +914,9 @@ def endpoint(config: dict, stdin=None) -> dict:
     Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
     if result.get("ok"):
         capacity_apply_soon(config)
+        buttons = dtmf_apply(config)
+        if not buttons.get("ok"):
+            result = result | {"message": str(buttons.get("message", ""))[:200]}
     return {"ok": True, "ack": asrplus_policy.sign_policy_ack(
         result, str(config["hub"]), integrity["key"], integrity["keyId"])}
 

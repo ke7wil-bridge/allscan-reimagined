@@ -169,6 +169,16 @@ reports_headers('text/html; charset=UTF-8');
     </div>
     <div id="station-results"></div>
   </section>
+  <section id="view-activity" class="view" hidden>
+    <div class="panel controls">
+      <label>From <input id="activity-from" type="date"></label>
+      <label>Through <input id="activity-to" type="date"></label>
+      <label>Account, hub or node <input id="activity-query" maxlength="40" autocomplete="off"></label>
+      <button id="activity-load" type="button">Show</button>
+    </div>
+    <p class="muted activity-note">Every button pressed on the ASRPlus pages: who pressed it, when, where, and what happened.</p>
+    <div id="activity-results"></div>
+  </section>
   <section id="view-export" class="view" hidden>
     <div class="panel">
       <h2>Download reports</h2>

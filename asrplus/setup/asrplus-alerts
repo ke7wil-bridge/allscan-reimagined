@@ -25,11 +25,20 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 import asrplus_alerts as alerts  # noqa: E402
 import asrplus_report_mail as report_mail  # noqa: E402
 import asrplus_capacity as capacity  # noqa: E402
+import asrplus_activity as activity  # noqa: E402
 import asrplus_capacity_network as network  # noqa: E402
 import asrplus_network  # noqa: E402
 
 WEB_KEYS = {"action", "actor", "settings", "channel"}
 ERRORS = (capacity.CapacityError, asrplus_network.NetworkError)
+
+
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save": lambda r: "Save alert and report email settings",
+    "test": lambda r: "Send a test alert" + (f" ({r.get('channel')})" if r.get("channel") else ""),
+    "reporttest": lambda r: "Send a test report email",
+}
 
 
 def web(env: network.Env, raw: str) -> dict:
@@ -75,7 +84,10 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     env = network.Env()
     if args.web:
-        print(json.dumps(web(env, sys.stdin.read(65536))))
+        raw = sys.stdin.read(65536)
+        result = web(env, raw)
+        activity.log_web("alerts", raw, result, ACTIVITY, activity.env_path(env))
+        print(json.dumps(result))
         return 0
     try:
         if args.command == "check":
