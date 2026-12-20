@@ -10,7 +10,8 @@ import { createServer } from 'vite'
 
 globalThis.DOMParser = class {
   parseFromString(value) {
-    return { body: { textContent: String(value).replace(/<[^>]*>/g, '') } }
+    // Test inputs carry no markup; this stub only needs the text.
+    return { body: { textContent: String(value) } }
   }
 }
 
