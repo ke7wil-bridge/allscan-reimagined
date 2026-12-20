@@ -1,42 +1,10 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
+require dirname(__DIR__) . '/asrplus-shell.php';
 
-$h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-$version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
-asrplus_page_headers();
-$allowed = asrplus_allowed();
-if (!$allowed) http_response_code(403);
-$network = $allowed ? asrplus_network() : ['state' => 'blocked'];
-$name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
-?><!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="robots" content="noindex,nofollow">
-  <title><?= $h($name) ?> Bans</title>
-  <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
-  <link rel="stylesheet" href="../reports/reports.css?v=<?= $h($version(dirname(__DIR__) . '/reports/reports.css')) ?>">
-  <link rel="stylesheet" href="../updates/updates.css?v=<?= $h($version(dirname(__DIR__) . '/updates/updates.css')) ?>">
-</head>
-<body>
-<header class="topbar">
-  <div>
-    <div class="eyebrow"><a href="../">&larr; Back to dashboard</a></div>
-    <h1><?= $h($name) ?> Bans</h1>
-    <p>Share bans across the whole network. Off unless you turn it on.</p>
-  </div>
-</header>
-<main>
-<?php if (!$allowed || $network['state'] !== 'ok'): ?>
-  <section class="panel" role="status">
-    <h2>Sign in needed</h2>
-    <p><?= $h(asrplus_signed_in() ? 'The Bans page needs an ASR administrator account.' : 'Sign in to ASR with an administrator account, then come back to this page.') ?></p>
-    <p><a href="/asr/">Open ASR</a></p>
-  </section>
-<?php else: ?>
-  <div id="notice" role="status" aria-live="polite"></div>
+$ok = asrplus_settings_page_begin('bans/', 'Bans', 'Share bans across the whole network. Off unless you turn it on.', 'The Bans page needs an ASR administrator account.');
+if ($ok): ?>
   <section class="panel" aria-labelledby="share-title">
     <h2 id="share-title">Share bans</h2>
     <p class="muted">Off by default. ASR keeps the ban lists on this node and always applies a ban here. When sharing is on, each new ban or unban made here is also sent to every other node of this network that allows bans. While it is off, nothing is sent and the other nodes refuse network bans. Bans already made stay where they are.</p>
@@ -68,8 +36,5 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
       <tbody></tbody>
     </table></div>
   </section>
-  <script src="bans.js?v=<?= $h($version(__DIR__ . '/bans.js')) ?>"></script>
-<?php endif; ?>
-</main>
-</body>
-</html>
+<?php endif;
+asrplus_settings_page_end('bans/', 'bans.js', $ok);

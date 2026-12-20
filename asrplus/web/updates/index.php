@@ -1,48 +1,10 @@
 <?php
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
+require dirname(__DIR__) . '/asrplus-shell.php';
 
-$h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-$version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
-header('Content-Type: text/html; charset=UTF-8');
-header('Cache-Control: no-store, private');
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: SAMEORIGIN');
-header('Referrer-Policy: same-origin');
-header('X-Robots-Tag: noindex, nofollow');
-header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
-$allowed = asrplus_allowed();
-if (!$allowed) http_response_code(403);
-$network = $allowed ? asrplus_network() : ['state' => 'blocked'];
-$name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
-?><!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="robots" content="noindex,nofollow">
-  <title><?= $h($name) ?> Updates</title>
-  <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
-  <link rel="stylesheet" href="../reports/reports.css?v=<?= $h($version(dirname(__DIR__) . '/reports/reports.css')) ?>">
-  <link rel="stylesheet" href="updates.css?v=<?= $h($version(__DIR__ . '/updates.css')) ?>">
-</head>
-<body>
-<header class="topbar">
-  <div>
-    <div class="eyebrow"><a href="../">&larr; Back to dashboard</a></div>
-    <h1><?= $h($name) ?> Updates</h1>
-    <p>Update ASR, and ASRPlus with it, on every node in the order you choose</p>
-  </div>
-</header>
-<main>
-<?php if (!$allowed || $network['state'] !== 'ok'): ?>
-  <section class="panel" role="status">
-    <h2>Sign in needed</h2>
-    <p><?= $h(asrplus_signed_in() ? 'Updates need an ASR administrator account.' : 'Sign in to ASR with an administrator account, then come back to this page.') ?></p>
-    <p><a href="/asr/">Open ASR</a></p>
-  </section>
-<?php else: ?>
-  <div id="notice" role="status" aria-live="polite"></div>
+$ok = asrplus_settings_page_begin('updates/', 'Updates', 'Update ASR, and ASRPlus with it, on every node in the order you choose', 'Updates need an ASR administrator account.');
+if ($ok): ?>
   <section class="panel" aria-labelledby="switch-title">
     <h2 id="switch-title">Rolling updates</h2>
     <p id="switch-state" class="muted">Loading…</p>
@@ -91,8 +53,5 @@ $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
     <h2 id="log-title">Recent activity</h2>
     <ul id="log" class="update-log"></ul>
   </section>
-  <script src="updates.js?v=<?= $h($version(__DIR__ . '/updates.js')) ?>"></script>
-<?php endif; ?>
-</main>
-</body>
-</html>
+<?php endif;
+asrplus_settings_page_end('updates/', 'updates.js', $ok);
