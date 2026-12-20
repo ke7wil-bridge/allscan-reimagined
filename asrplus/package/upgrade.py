@@ -39,10 +39,12 @@ TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
          "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
          "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer",
-         "asrplus-capacityd.service", "asrplus-capacity-apply.service", "asrplus-capacity-apply.timer"]
+         "asrplus-capacityd.service", "asrplus-capacity-apply.service", "asrplus-capacity-apply.timer",
+         "asrplus-idle.service", "asrplus-idle.timer"]
 # Long-running units are checked after the restart; the agent and Update
 # Manager services are oneshots their timers start, so never restarted directly.
-ONESHOTS = {"asrplus-agent.service", "asrplus-update-manager.service", "asrplus-capacity-apply.service"}
+ONESHOTS = {"asrplus-agent.service", "asrplus-update-manager.service", "asrplus-capacity-apply.service",
+            "asrplus-idle.service"}
 CHECKED = [unit for unit in UNITS if unit not in ONESHOTS]
 KEEP_BACKUPS = 3
 SETTLE_SECONDS = 8

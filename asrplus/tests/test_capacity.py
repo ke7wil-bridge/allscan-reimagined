@@ -426,7 +426,9 @@ class NetworkSettings(unittest.TestCase):
                          {"capacity": 1, "capacityEnforce": 1, "capacityLimit": 40, "capacityExempt": ["1997", "1998", "1999"]})
         self.assertEqual(store.read("hub-c", self.env.policy), {})   # never touched
         local = json.loads((self.root / capacity.LOCAL_SETTINGS).read_text())
-        self.assertEqual(local, {"capacity": 1, "capacityEnforce": 1, "capacityLimit": 40})
+        self.assertEqual({key: local[key] for key in ("capacity", "capacityEnforce", "capacityLimit")},
+                         {"capacity": 1, "capacityEnforce": 1, "capacityLimit": 40})
+        self.assertEqual(local["idleMode"], 0)   # idle disconnect stays off unless turned on
         self.assertEqual(capacity.desired(self.env)["exempt"], ["1997", "1998", "1999"])
         capnet.save(self.env, nodes=[])
         self.assertEqual(store.read("hub-b", self.env.policy)["settings"]["capacity"], 0)
