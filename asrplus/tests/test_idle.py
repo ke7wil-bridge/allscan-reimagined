@@ -196,6 +196,8 @@ class Pass(unittest.TestCase):
         (self.archive / NODE).mkdir(parents=True)
         self.log = self.archive / NODE / (time.strftime("%Y%m%d", time.localtime(self.now)) + ".txt")
         self.log.write_text("")
+        # the look-back reaches into yesterday when the test runs just after midnight
+        (self.archive / NODE / (time.strftime("%Y%m%d", time.localtime(self.now - 86400)) + ".txt")).write_text("")
         (self.root / "proc").mkdir(exist_ok=True)
         (self.root / "proc/locks").write_text("")
         self.config = {"mode": 1, "node": NODE, "limit": 4, "exempt": ["1998", NODE],
