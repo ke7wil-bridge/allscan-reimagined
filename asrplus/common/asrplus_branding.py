@@ -99,7 +99,8 @@ def _share(path: Path, folder: bool = False) -> None:
     gid = _web_group()
     if gid >= 0:
         os.chown(path, 0, gid)
-    os.chmod(path, 0o750 if folder else 0o640)
+    mode = 0o750 if folder else 0o640
+    os.chmod(path, mode & 0o750)  # owner and one group only
 
 
 def _folder(env: capacity.Env) -> Path:
