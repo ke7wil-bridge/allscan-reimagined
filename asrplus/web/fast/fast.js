@@ -49,6 +49,6 @@
       $('fast-save').disabled = false;
     }
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  refresh();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh().catch(() => {}); });
+  refresh().catch(() => {});
 })();
