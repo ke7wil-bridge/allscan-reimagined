@@ -315,6 +315,14 @@ class FakeBackend:
         return None
 
 
+def test_real_backend_loads() -> None:
+    """The real provisioning backend imports through setup's loader (641890 failed here)."""
+    os.environ.pop("ASR_CONTAINER_PROVISIONING_PROFILE", None)
+    backend = setup.load("asr_kick_backend_check", "asr-provisioning-backend.py")
+    assert backend.load_profile() is None
+    assert backend.systemd_exec(["/bin/true"]).endswith("/bin/true")
+
+
 def test_setup(root: Path) -> None:
     host_root = root / "host"
     calls = []
@@ -445,6 +453,7 @@ def main() -> int:
         test_nxdn(root)
         test_dstar(root)
         test_relay_process(root)
+        test_real_backend_loads()
         test_setup(root)
         test_api_hides_kicked(root)
     print("ASR bridge-path Kick/Ban filter self-test passed")

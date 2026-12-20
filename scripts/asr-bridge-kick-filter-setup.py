@@ -86,6 +86,8 @@ def load(name: str, filename: str):
         if path.is_file():
             spec = importlib.util.spec_from_file_location(name, path)
             module = importlib.util.module_from_spec(spec)
+            # Dataclasses in the provisioning backend look themselves up here.
+            sys.modules[name] = module
             spec.loader.exec_module(module)
             return module
     raise SetupError(f"required ASR helper is missing: {filename}")
