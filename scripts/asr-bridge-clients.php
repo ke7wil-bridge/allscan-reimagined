@@ -197,6 +197,39 @@ function asrStandaloneProxyManifestValid(
 		&& abs($now - $heartbeat) <= ASR_STANDALONE_MANIFEST_MAX_AGE;
 }
 
+// A reflector relay ASR runs on this host (#708) knows every client session
+// the moment it starts or ends, so its list is the current roster.
+function asrRelaySessionRows(string $bridgeId, string $mode, bool &$available): array {
+	$available = false;
+	if(!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $bridgeId)
+		|| !in_array($mode, ['ysf', 'p25', 'nxdn', 'm17'], true))
+		return [];
+	$path = asrTrustedReadableFile(ASR_STANDALONE_ADMIN_DIR . '/' . $bridgeId . '/sessions.json', true);
+	if($path === '' || (int) @filesize($path) > 262144)
+		return [];
+	return asrRelayRowsFromPayload(asrReadJson($path), $bridgeId, $mode, time(), $available);
+}
+function asrRelayRowsFromPayload(array $payload, string $bridgeId, string $mode, int $now, bool &$available): array {
+	$available = false;
+	if(($payload['schema'] ?? null) !== 1 || ($payload['adapter'] ?? '') !== 'asr-reflector-relay'
+		|| ($payload['bridgeId'] ?? '') !== $bridgeId || ($payload['mode'] ?? '') !== $mode
+		|| !is_int($payload['updatedEpoch'] ?? null) || abs($now - $payload['updatedEpoch']) > 15
+		|| !is_array($payload['clients'] ?? null))
+		return [];
+	$rows = [];
+	foreach(array_slice($payload['clients'], 0, 500) as $client) {
+		$callsign = is_array($client) ? asrSafeClientCallsign($client['callsign'] ?? '') : '';
+		if($callsign === '')
+			continue;
+		$since = (int) ($client['connected_since_epoch'] ?? 0);
+		$rows[] = ['callsign' => $callsign, 'name' => $callsign,
+			'last_seen_epoch' => (int) ($client['last_seen_epoch'] ?? $now),
+			'connected_since_epoch' => $since > 0 && $since <= $now ? $since : $now,
+			'connection_time_source' => 'native'];
+	}
+	$available = true;
+	return $rows;
+}
 function asrStandaloneProxyActive(string $bridgeId, string $mode): bool {
 	if(!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $bridgeId)
 		|| !in_array($mode, ['ysf', 'p25', 'nxdn', 'm17'], true))
@@ -831,6 +864,27 @@ INI);
 	asrAssertSelfTest(
 		$native[0]['connected_since_epoch'] === 990 && $native[0]['connection_time_source'] === 'native',
 		'Native connection timestamp did not replace the observed lower bound.'
+	);
+	// #708: a relay's live session list is the roster; stale or foreign lists are not.
+	$relayAvailable = false;
+	$relayPayload = ['schema' => 1, 'adapter' => 'asr-reflector-relay', 'bridgeId' => 'ysf_1002', 'mode' => 'ysf',
+		'updatedEpoch' => 1000, 'clients' => [
+			['callsign' => 'KE7WIL', 'connected_since_epoch' => 990, 'last_seen_epoch' => 999],
+			['callsign' => '<b>bad', 'connected_since_epoch' => 990]]];
+	$relayRows = asrRelayRowsFromPayload($relayPayload, 'ysf_1002', 'ysf', 1005, $relayAvailable);
+	asrAssertSelfTest(
+		$relayAvailable && array_column($relayRows, 'callsign') === ['KE7WIL']
+			&& $relayRows[0]['connected_since_epoch'] === 990 && $relayRows[0]['connection_time_source'] === 'native',
+		'Reflector relay session list was not used as the roster.'
+	);
+	asrRelayRowsFromPayload($relayPayload, 'ysf_1002', 'ysf', 1100, $relayAvailable);
+	asrAssertSelfTest(!$relayAvailable, 'A stale reflector relay session list was trusted.');
+	asrRelayRowsFromPayload($relayPayload, 'p25_1003', 'p25', 1005, $relayAvailable);
+	asrAssertSelfTest(!$relayAvailable, 'Another bridge\'s relay session list was trusted.');
+	$relayPayload['clients'] = [];
+	asrAssertSelfTest(
+		asrRelayRowsFromPayload($relayPayload, 'ysf_1002', 'ysf', 1005, $relayAvailable) === [] && $relayAvailable,
+		'An empty relay session list did not mean nobody is connected.'
 	);
 	echo "bridge-client source, freshness, owned-reflector, sorting, port, and redaction self-test: ok" . PHP_EOL;
 }
@@ -2080,6 +2134,8 @@ foreach($bridges as $bridge) {
 	$ports = asrConfiguredDmrPorts($bridge, $dmrBridgeCount <= 1);
 	$localCallsign = trim((string) ($config['callsign'] ?? ''));
 	$proxiedSessions = asrStandaloneProxyActive($id, $mode);
+	$relayAvailable = false;
+	$relayRows = asrRelaySessionRows($id, $mode, $relayAvailable);
 
 	$source = (string) ($bridge['clientSource'] ?? 'auto');
 	$payload = [];
@@ -2087,7 +2143,11 @@ foreach($bridges as $bridge) {
 	$feedKind = '';
 	$usedBuiltIn = false;
 	$usedTgifRoster = false;
-	if(asrUsesBuiltinTgifRoster($bridge) && $dmrBridgeCount === 1) {
+	if($relayAvailable) {
+		$rows = $relayRows;
+		$feedKind = 'current';
+		$usedBuiltIn = true;
+	} elseif(asrUsesBuiltinTgifRoster($bridge) && $dmrBridgeCount === 1) {
 		$usedTgifRoster = true;
 		$path = asrTrustedTgifRosterPath();
 		if($path !== '')
@@ -2120,7 +2180,7 @@ foreach($bridges as $bridge) {
 		$rows = asrBuiltinZelloRows();
 		$feedKind = $rows === [] ? 'empty' : 'fallback';
 	}
-	if($rows === [] && $mode === 'ysf') {
+	if($rows === [] && $mode === 'ysf' && !$relayAvailable) {
 		$ysfAvailable = false;
 		$ysfRows = asrBuiltinYsfRows(
 			$ysfAvailable,

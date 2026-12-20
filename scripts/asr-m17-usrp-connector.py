@@ -59,6 +59,7 @@ ASTERISK_BIN = Path(
     else "/usr/sbin/asterisk"
 )
 ASTERISK_TIMEOUT = 8.0
+RELAY_UNIT_DIR = Path("/etc/systemd/system")
 KICK_ADMIN_PATHS = (SCRIPT_DIR / "asr_kick_admin.py",
                     Path("/usr/local/libexec/allscan-reimagined/asr_kick_admin.py"))
 ALLSTAR_CONFIRM_ATTEMPTS = 40
@@ -582,6 +583,9 @@ def codec_readiness(bridge: dict[str, Any], library: str | None = None) -> tuple
 def load_kick_admin(bridge: dict[str, Any]) -> Any:
     """The bridge-path Kick/Ban adapter (#708), when this host has it."""
     if os.geteuid() != 0 or os.environ.get("ASR_M17_KICK_FILTER", "1") == "0":
+        return None
+    # A reflector relay on this host owns the bridge's Kick/Ban (real disconnect).
+    if (RELAY_UNIT_DIR / f"asr-reflector-relay-{bridge.get('id', '')}.service").exists():
         return None
     for path in KICK_ADMIN_PATHS:
         if path.is_file():
