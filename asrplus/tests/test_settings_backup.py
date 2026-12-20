@@ -1,5 +1,7 @@
 """Offline, synthetic settings backup tests. Never access installed node files."""
 import importlib.util
+import hashlib
+import hmac
 import json
 from datetime import datetime, timezone
 import os
@@ -15,6 +17,35 @@ import asrplus_settings_backup as backup
 spec = importlib.util.spec_from_file_location("fixture_asr_export", BASE.parent / "scripts/asr-config-export.py")
 crypto = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(crypto)
+try:
+    crypto.encryption_backend()
+except ValueError:
+    class SyntheticCrypto:
+        """Authenticated test envelope for hosts without python3-cryptography."""
+        ENCRYPTED_MAGIC = b"ASRPLUS-TEST\0"
+
+        @staticmethod
+        def encryption_backend():
+            return True
+
+        @classmethod
+        def encrypt_archive(cls, raw, key):
+            mask = hashlib.sha256(key).digest()
+            body = bytes(value ^ mask[index % len(mask)] for index, value in enumerate(raw))
+            return cls.ENCRYPTED_MAGIC + hmac.new(key, body, hashlib.sha256).digest() + body
+
+        @classmethod
+        def decrypt_archive(cls, value, key):
+            if not value.startswith(cls.ENCRYPTED_MAGIC):
+                raise ValueError("bad test envelope")
+            tag_at = len(cls.ENCRYPTED_MAGIC)
+            tag, body = value[tag_at:tag_at + 32], value[tag_at + 32:]
+            if not hmac.compare_digest(tag, hmac.new(key, body, hashlib.sha256).digest()):
+                raise ValueError("test envelope authentication failed")
+            mask = hashlib.sha256(key).digest()
+            return bytes(item ^ mask[index % len(mask)] for index, item in enumerate(body)), True
+
+    crypto = SyntheticCrypto
 
 
 class SettingsBackupTest(unittest.TestCase):
@@ -41,12 +72,22 @@ class SettingsBackupTest(unittest.TestCase):
         return path
 
     def day(self, n):
-        return datetime(2026, 1, n, 3, tzinfo=timezone.utc)
+        return datetime(2026, 1, n, 10, tzinfo=timezone.utc)  # 03:00 Arizona
 
     def test_defaults_off_no_key_no_archive(self):
         self.assertEqual(self.manager.run(self.day(1))["state"], "off")
         self.assertFalse((self.state / "encryption.key").exists())
         self.assertEqual(self.manager.archives(), [])
+
+    def test_schedule_and_bounded_retry_windows(self):
+        self.manager.configure(True, 2, 4)
+        outside = datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
+        self.assertEqual(self.manager.run(outside)["state"], "waiting")
+        first = datetime(2026, 1, 1, 11, 0, tzinfo=timezone.utc)
+        self.assertEqual(self.manager.run(first)["state"], "saved")
+        archive = self.manager.archives()[0]
+        self.assertEqual(self.manager.run(first.replace(minute=15))["state"], "saved")
+        self.assertEqual(self.manager.archives(), [archive])
 
     def test_encrypted_capture_retention_preview_and_tamper(self):
         self.manager.configure(True, 1)
@@ -90,6 +131,7 @@ class SettingsBackupTest(unittest.TestCase):
         (self.root / "etc/asterisk/rpt.conf").unlink()
         self.assertEqual(self.manager.run(self.day(2))["state"], "failed")
         self.assertEqual(self.manager.archives(), [first])
+        self.assertEqual(self.manager.run(self.day(2).replace(hour=12))["state"], "failed")
         (self.state / "encryption.key").unlink()
         with self.assertRaises(ValueError):
             self.manager.configure(True)

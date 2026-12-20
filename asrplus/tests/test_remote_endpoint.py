@@ -155,11 +155,17 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual((code, response["error"]), (1, "command not allowed"))
 
     def test_status_identity_is_bound_to_key(self):
-        code, response = self.call("hub-b", "asrplus-status", self.status("hub-b", "1998"))
+        backup = {"state": "saved", "enabled": True, "keep": 14, "hour": 4, "copies": 3,
+                  "checkedUtc": "2026-12-20T10:00:00+00:00", "latestUtc": "2026-12-20T10:00:00+00:00",
+                  "archive": "must-not-pass"}
+        code, response = self.call("hub-b", "asrplus-status",
+                                   self.status("hub-b", "1998", settings_backup=backup))
         self.assertEqual((code, response), (0, {"ok": True}))
         stored = json.loads((self.endpoint.STATUS_ROOT / "hub-b.json").read_text())
         self.assertEqual(stored["connection_status"]["nodes"][0]["node"], "2000")
         self.assertNotIn("maintenance_capacity", stored)
+        self.assertEqual(stored["settings_backup"]["copies"], 3)
+        self.assertNotIn("archive", stored["settings_backup"])
         code, response = self.call("hub-b", "asrplus-status", self.status("hub-c", "1997"))
         self.assertEqual((code, response["error"]), (1, "status identity mismatch"))
 

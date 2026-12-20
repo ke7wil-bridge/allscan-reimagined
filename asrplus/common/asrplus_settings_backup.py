@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import importlib.util
 import json
@@ -35,6 +35,8 @@ MESSAGE = {
     "saved": "Settings backup saved and verified.",
     "failed": "Settings backup failed. Check the local backup utility; a new copy was not confirmed.",
 }
+ARIZONA = timezone(timedelta(hours=-7), "Arizona")
+RETRY_MINUTES = (0, 15, 30, 45)
 
 
 def checked_dir(path: Path, owner: int, private=False):
@@ -107,9 +109,12 @@ def json_bytes(value):
 
 
 def validate_settings(value):
-    if (type(value) is not dict or set(value) != {"enabled", "keep"}
+    if type(value) is dict and set(value) == {"enabled", "keep"}:
+        value = value | {"hour": 3}
+    if (type(value) is not dict or set(value) != {"enabled", "keep", "hour"}
             or type(value["enabled"]) is not bool or type(value["keep"]) is not int
-            or not 1 <= value["keep"] <= 30):
+            or type(value["hour"]) is not int or not 1 <= value["keep"] <= 30
+            or not 0 <= value["hour"] <= 23):
         raise ValueError("Invalid backup settings")
     return value
 
@@ -237,7 +242,7 @@ class Backup:
 
     def settings(self):
         raw = optional(self.state / "settings.json", owner=self.owner, private=True)
-        return {"enabled": False, "keep": 7} if raw is None else validate_settings(json.loads(raw))
+        return {"enabled": False, "keep": 7, "hour": 3} if raw is None else validate_settings(json.loads(raw))
 
     def archives(self):
         result = []
@@ -268,16 +273,22 @@ class Backup:
 
     def report(self, state, settings, copies):
         value = {"state": state, "message": MESSAGE[state], "enabled": settings["enabled"],
-                 "keep": settings["keep"], "copies": [p.name for p in copies],
+                 "keep": settings["keep"], "hour": settings["hour"],
+                 "schedule": f"{settings['hour']:02d}:00 America/Phoenix",
+                 "copies": [p.name for p in copies],
                  "checkedUtc": datetime.now(timezone.utc).isoformat()}
+        if copies:
+            value["latestUtc"] = datetime.fromtimestamp(copies[0].stat().st_mtime, timezone.utc).isoformat()
         atomic(self.status_path, json_bytes(value), 0o644)
         return value
 
-    def configure(self, enabled, keep=None):
+    def configure(self, enabled, keep=None, hour=None):
         self.setup()
         with self.lock():
             old = self.settings()
-            settings = validate_settings({"enabled": enabled, "keep": old["keep"] if keep is None else keep})
+            settings = validate_settings({"enabled": enabled,
+                                          "keep": old["keep"] if keep is None else keep,
+                                          "hour": old["hour"] if hour is None else hour})
             if enabled:
                 self.crypto.encryption_backend()
                 self.key(create=True)
@@ -300,10 +311,22 @@ class Backup:
                 return self.report("off", settings, copies)
             now = now or datetime.now(timezone.utc)
             try:
-                if copies and copies[0].name[:8] > now.strftime("%Y%m%d"):
+                local = now.astimezone(ARIZONA)
+                day = local.strftime("%Y%m%d")
+                if local.hour != settings["hour"] or local.minute not in RETRY_MINUTES:
+                    previous = optional(self.status_path, limit=65536, owner=self.owner)
+                    try:
+                        held = json.loads(previous) if previous is not None else {}
+                    except ValueError:
+                        held = {}
+                    state = held.get("state") if (held.get("enabled") is True
+                        and held.get("keep") == settings["keep"] and held.get("hour", 3) == settings["hour"]
+                        and held.get("state") in {"waiting", "saved", "failed"}) else ("saved" if copies else "waiting")
+                    return self.report(state, settings, copies)
+                if copies and copies[0].name[:8] > day:
                     raise ValueError("Clock precedes the latest backup")
-                # Once per UTC date, including after timer catch-up; verify before reporting success.
-                if copies and copies[0].name.startswith(now.strftime("%Y%m%d")):
+                # Once per Arizona date. Later quarter-hour windows are bounded retries.
+                if copies and copies[0].name.startswith(day):
                     self.decode(copies[0])
                 else:
                     files = collect(self.root)
@@ -317,7 +340,7 @@ class Backup:
                     decrypted, authenticated = self.crypto.decrypt_archive(encrypted, self.key())
                     if not authenticated or unpack(decrypted, self.machine()) != files:
                         raise ValueError("Backup verification failed")
-                    path = self.state / (now.strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(4) + ".asrplus")
+                    path = self.state / (day + now.strftime("T%H%M%S%fZ") + "-" + secrets.token_hex(4) + ".asrplus")
                     atomic(path, encrypted, new=True)
                     if self.decode(path) != files:
                         raise ValueError("Saved backup verification failed")
@@ -357,6 +380,7 @@ def main():
     sub.add_parser("status")
     enable = sub.add_parser("enable")
     enable.add_argument("--keep", type=int)
+    enable.add_argument("--hour", type=int)
     sub.add_parser("disable")
     preview = sub.add_parser("preview")
     preview.add_argument("backup")
@@ -378,7 +402,7 @@ def main():
                     return 1
             result = manager.run()
         elif args.command == "enable":
-            result = manager.configure(True, args.keep)
+            result = manager.configure(True, args.keep, args.hour)
         elif args.command == "disable":
             result = manager.configure(False)
         elif args.command == "preview":

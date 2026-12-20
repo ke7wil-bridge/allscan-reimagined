@@ -199,6 +199,28 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(ack["ok"])
         self.assertEqual(self.links, [])
 
+    def test_settings_backup_policy_is_applied_and_reported_without_archive_names(self):
+        root = self.base / "node"
+        root.mkdir()
+        state = root / "backup"
+        status = root / "status" / "status.json"
+        config = self.config | {"settingsBackupRoot": str(root),
+                                "settingsBackupState": str(state),
+                                "settingsBackupStatus": str(status)}
+        class Crypto:
+            @staticmethod
+            def encryption_backend(): return True
+        settings = self.agent.asrplus_policy.effective({"settingsBackup": 1,
+            "settingsBackupHour": 4, "settingsBackupRetention": 14})
+        document = {"settings": {"settingsBackup": 1, "settingsBackupHour": 4,
+                                  "settingsBackupRetention": 14}}
+        with mock.patch.object(self.agent.asrplus_settings_backup, "load_asr_crypto", return_value=Crypto):
+            result = self.agent.apply_settings_backup_policy(config, document, settings)
+        self.assertEqual((result["state"], result["hour"], result["keep"]), ("waiting", 4, 14))
+        projected = self.agent.settings_backup_status(config)
+        self.assertEqual((projected["state"], projected["copies"]), ("waiting", 0))
+        self.assertNotIn("encryption", json.dumps(projected).lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

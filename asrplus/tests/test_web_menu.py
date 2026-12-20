@@ -22,7 +22,8 @@ PAGES = {
     "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
     "/dtmf/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
     "/alerts/": ("alerts", ["Alerts", "Where to send", "Report email", "Recent messages"]),
-    "/updates/": ("updates", ["Rolling updates", "Recent activity"]),
+    "/updates/": ("updates", ["Rolling updates", "Recent activity", "Settings backups"]),
+    "/settings-backups/": ("updates", ["Rolling updates", "Recent activity", "Settings backups"]),
 }
 
 

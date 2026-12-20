@@ -199,6 +199,16 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(built({"id": "hub-a", "node": "1999", "local": True,
                                 "statusFile": str(self.base / "x.json")})["settingsState"], "")
 
+    def test_dashboard_projects_read_only_backup_status(self):
+        self.collector.configure(self.network, {})
+        status = self.base / "b.json"
+        status.write_text(json.dumps({"generated_epoch": int(time.time()), "settings_backup": {
+            "state": "saved", "enabled": True, "keep": 14, "hour": 4, "copies": 3,
+            "checkedUtc": "2026-12-20T10:00:00+00:00", "latestUtc": "2026-12-20T10:00:00+00:00"}}))
+        member = {"id": "hub-b", "node": "1998", "local": False, "statusFile": str(status)}
+        backup = self.collector.build_hub(member, {}, {}, {}, int(time.time()), persist_echo=False)["settingsBackup"]
+        self.assertEqual((backup["state"], backup["retention"], backup["copies"]), ("stale", 14, 3))
+
     def test_missing_network_fails_closed(self):
         with self.assertRaises(asrplus_network.NetworkError):
             self.collector.load_config(self.base / "dashboard.json", self.base / "absent.json")
