@@ -39,7 +39,7 @@ if (!asrplus_allowed()) {
     exit;
 }
 
-$name = reports_network_name();
+$name = asrplus_display_name(reports_network_name());
 reports_headers('text/html; charset=UTF-8');
 ?><!doctype html>
 <html lang="en">

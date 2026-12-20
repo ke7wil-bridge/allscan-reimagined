@@ -18,7 +18,7 @@ if (!asrplus_signed_in()) {
     $network = asrplus_network();
     if ($network['state'] !== 'ok') $notice = asrplus_setup_message($network['state']);
 }
-$title = $network['state'] === 'ok' ? $network['name'] : 'ASRPlus';
+$title = $network['state'] === 'ok' ? asrplus_display_name($network['name']) : 'ASRPlus';
 $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
 ?><!doctype html>
 <html lang="en">
@@ -49,7 +49,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
 <?php exit; endif; ?>
 <body data-command-modify="1">
   <header class="topbar">
-    <div class="brand"><img src="/asr/asr-logo-bright-r-tight.png" alt="ASR"><div class="brand-copy"><h1><span class="brand-title-line"><?= $h($network['name']) ?></span> <span class="brand-title-line brand-title-secondary">Monitor</span></h1><div class="brand-subtitle">Real-Time Hub Status, Connections, Activity &amp; Controls</div><div class="brand-status" id="summary">Loading hub status…</div></div></div>
+    <div class="brand"><?= asrplus_logo_img('', 'ASR', asrplus_display_name($network['name']) . ' logo') ?><div class="brand-copy"><h1><span class="brand-title-line"><?= $h(asrplus_display_name($network['name'])) ?></span> <span class="brand-title-line brand-title-secondary">Monitor</span></h1><div class="brand-subtitle">Real-Time Hub Status, Connections, Activity &amp; Controls</div><div class="brand-status" id="summary">Loading hub status…</div></div></div>
     <?= asrplus_menu('', '') ?>
   </header>
   <dialog id="appearance-settings-dialog" class="ban-dialog" aria-labelledby="appearance-settings-title">
@@ -89,7 +89,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
       <div id="hubs" aria-live="polite"></div>
     </section>
   </main>
-  <footer><span id="updated">Waiting for connections…</span><span class="footer-brand"><img src="/asr/asr-logo-bright-r-tight.png" alt="ASR">ASRPlus</span></footer>
+  <footer><span id="updated">Waiting for connections…</span><span class="footer-brand"><?= asrplus_logo_img('', 'ASR', '') ?><?= $h(asrplus_branding() !== null ? asrplus_display_name($network['name']) : 'ASRPlus') ?></span></footer>
   <script src="asrplus.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/asrplus.js') ?: '', 0, 16)) ?>" defer></script>
 </body>
 </html>

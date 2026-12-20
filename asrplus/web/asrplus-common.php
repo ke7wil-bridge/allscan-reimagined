@@ -23,6 +23,7 @@ define('ASRPLUS_NETWORK_PATH', asrplus_path('ASRPLUS_NETWORK_PATH', '/etc/allsca
 define('ASRPLUS_STATUS_PATH', asrplus_path('ASRPLUS_STATUS_PATH', '/run/allscan-reimagined/asrplus-status.json'));
 define('ASRPLUS_CONTROL_HELPER', asrplus_path('ASRPLUS_CONTROL_HELPER', '/usr/local/sbin/asrplus-control'));
 define('ASRPLUS_CONTROL_ACTIONS', ['connect', 'disconnect', 'drop-client']);
+define('ASRPLUS_BRANDING_DIR', asrplus_path('ASRPLUS_BRANDING_DIR', '/var/lib/asrplus/branding'));
 
 if (!is_readable(ASRPLUS_ASR_COMMON)) {
     http_response_code(503);
@@ -104,6 +105,47 @@ function asrplus_network(): array {
     }
     if ($controllers !== 1) return ['state' => 'invalid'];
     return ['state' => 'ok', 'name' => $name, 'hubs' => $hubs];
+}
+
+// The Logo & name page's settings, whether on or off, or null when they are
+// not set up or the visitor may not use ASRPlus. Written by the
+// asrplus-branding helper; never throws. Returns ['on' => bool, 'name' =>
+// string ('' = the network's name), 'logo' => null or ['sha256', 'width',
+// 'height']].
+function asrplus_branding_settings(): ?array {
+    static $cached = false;
+    if ($cached !== false) return $cached;
+    $cached = null;
+    if (!asrplus_allowed()) return null;
+    $path = ASRPLUS_BRANDING_DIR . '/branding.json';
+    if (!is_file($path) || !is_readable($path) || filesize($path) > 4096) return null;
+    $raw = json_decode((string) file_get_contents($path), true);
+    if (!is_array($raw) || ($raw['schema'] ?? null) !== 1) return null;
+    $name = $raw['name'] ?? '';
+    if (!is_string($name) || !preg_match('/^[^\x00-\x1f\x7f]{0,48}$/uD', $name)) $name = '';
+    $logo = $raw['logo'] ?? null;
+    if (!is_array($logo) || !is_string($logo['sha256'] ?? null) || !preg_match('/^[0-9a-f]{64}$/D', $logo['sha256'])
+        || !is_int($logo['width'] ?? null) || !is_int($logo['height'] ?? null)
+        || $logo['width'] < 1 || $logo['width'] > 1536 || $logo['height'] < 1 || $logo['height'] > 512
+        || !is_file(ASRPLUS_BRANDING_DIR . '/logo.png')) {
+        $logo = null;
+    } else {
+        $logo = ['sha256' => $logo['sha256'], 'width' => $logo['width'], 'height' => $logo['height']];
+    }
+    return $cached = ['on' => ($raw['on'] ?? false) === true, 'name' => $name, 'logo' => $logo];
+}
+
+// The logo and name for the page headers, or null while they are off.
+function asrplus_branding(): ?array {
+    $settings = asrplus_branding_settings();
+    return $settings !== null && $settings['on'] ? $settings : null;
+}
+
+// The name shown in the headers: the Logo & name page's name when that is
+// on and set, otherwise the network's own name.
+function asrplus_display_name(string $networkName): string {
+    $brand = asrplus_branding();
+    return $brand !== null && $brand['name'] !== '' ? $brand['name'] : $networkName;
 }
 
 // Plain-language text for a network that is not ready.

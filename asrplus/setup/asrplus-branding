@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""ASRPlus network logo and name in the page headers. Optional, off by default.
+
+  asrplus-branding show                 on/off, the name, the logo
+  asrplus-branding on | off             use or stop using the logo and name
+  asrplus-branding name "My Network"    set the name shown in the header ("" for the network's own name)
+  asrplus-branding reset-logo           go back to the ASR logo
+  asrplus-branding --web                one JSON request on stdin (the Logo & name page)
+
+The logo is picked on the Logo & name page. This never changes a node.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_branding as branding  # noqa: E402
+import asrplus_capacity as capacity  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "settings", "image"}
+# A shrunk logo, base64, plus a little JSON around it.
+WEB_LIMIT = (branding.MAX_PNG_BYTES * 4) // 3 + 4096
+ERRORS = (branding.BrandingError, capacity.CapacityError, OSError)
+
+
+def web(env: capacity.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid logo and name request."}
+    action = request.get("action", "overview")
+    actor = str(request.get("actor", ""))[:80]
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "The logo and name are set on the master."}
+        if action == "save":
+            branding.save(env, request.get("settings"), actor)
+            message = "Saved."
+        elif action == "logo":
+            branding.set_logo(env, request.get("image"), actor)
+            message = "Logo saved."
+        elif action == "resetlogo":
+            branding.reset_logo(env, actor)
+            message = "Back to the ASR logo."
+        elif action == "overview":
+            message = ""
+        else:
+            return {"ok": False, "error": "Unknown logo and name action."}
+        return branding.overview(env) | ({"message": message} if message else {})
+    except branding.BrandingError as error:
+        return {"ok": False, "error": str(error)[:300]}
+    except ERRORS:
+        return {"ok": False, "error": "The logo and name could not be saved on this node. Run: sudo asrplus check"}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-branding", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    for name in ("show", "on", "off", "reset-logo"):
+        commands.add_parser(name)
+    commands.add_parser("name").add_argument("name")
+    args = parser.parse_args(argv)
+    env = capacity.Env()
+    if args.web:
+        print(json.dumps(web(env, sys.stdin.read(WEB_LIMIT))))
+        return 0
+    try:
+        if args.command not in (None, "show") and capacity.role(env) != "controller":
+            raise branding.BrandingError("Run this on the master.")
+        if args.command in {"on", "off"}:
+            branding.save(env, {"on": args.command == "on"}, "command line")
+        elif args.command == "name":
+            branding.save(env, {"name": args.name}, "command line")
+        elif args.command == "reset-logo":
+            branding.reset_logo(env, "command line")
+        result = branding.overview(env)
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    logo = result["logo"]
+    print(f"Logo and name: {'on' if result['on'] else 'off'}")
+    print(f"Name: {result['name'] or '(the network name)'}")
+    print("Logo: " + (f"custom, {logo['width']}x{logo['height']}" if logo else "ASR logo"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

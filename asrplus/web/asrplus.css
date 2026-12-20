@@ -513,6 +513,19 @@ html[data-theme="light"] .footer-brand img {
   border-radius: 5px;
   background: #263943;
 }
+/* The network's own logo (Logo & name page): keep its shape, no plate. */
+html .brand img.custom-logo,
+html .footer-brand img.custom-logo {
+  width: auto;
+  max-width: 220px;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 0;
+}
+html .footer-brand img.custom-logo {
+  max-width: 90px;
+}
 
 html[data-theme="ocean"] body {
   background: #03131f url("/asr/img/deep-blue-animated.gif") center top/cover
@@ -664,6 +677,12 @@ html .talker-card.is-current {
     width: 64px;
     height: 64px;
     justify-self: center;
+  }
+  .topbar:has(.custom-logo) {
+    grid-template-columns: auto minmax(0, 1fr) 44px;
+  }
+  html .brand img.custom-logo {
+    max-width: 110px;
   }
   .brand-copy h1 {
     grid-column: 2;
