@@ -1665,6 +1665,23 @@ function asr_bridge_status_payload(): array {
     $counts = (array) ($clientState['counts'] ?? []);
     $clientMeta = (array) ($clientState['meta'] ?? []);
 
+    // Docker: the web container cannot read the host's bridge logs, so its own
+    // collector publishes an empty list. The host's fresh roster, relayed by
+    // the status watcher, is the current connected-client list.
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $entry = is_array($bridge[$id] ?? null) ? $bridge[$id] : [];
+        if (($entry['client_snapshot_source'] ?? '') !== 'host' || !is_array($entry['client_snapshot'] ?? null)) continue;
+        if (!in_array(asr_bridge_mode($configuredBridge), ['ysf', 'p25', 'nxdn', 'm17'], true)) continue;
+        if (($clients[$id] ?? []) !== []) continue;
+        $rows = [];
+        foreach ($entry['client_snapshot'] as $name) $rows[] = ['callsign' => $name, 'name' => $name];
+        $clients[$id] = $rows;
+        $counts[$id] = count($rows);
+        $clientMeta[$id] = ['kind' => 'current', 'mode' => asr_bridge_mode($configuredBridge)];
+    }
+
     // D-Star has no client roster. The reflector link is the one thing this
     // bridge is connected to, so show that, and only while it is evidenced.
     foreach ($configuredBridges as $configuredBridge) {
@@ -2241,7 +2258,17 @@ function asr_standard_bridge_live_statuses(): array {
                 'connected' => true,
             ];
         }
+        $clientSnapshot = null;
+        if (is_array($entry['client_snapshot'] ?? null)) {
+            $clientSnapshot = [];
+            foreach (array_slice($entry['client_snapshot'], 0, 200) as $name) {
+                $name = strtoupper(substr(trim((string) $name), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $name) === 1) $clientSnapshot[] = $name;
+            }
+        }
         $clean[$id] = [
+            'client_snapshot' => $clientSnapshot,
+            'client_snapshot_source' => substr(preg_replace('/[^a-z_]/', '', strtolower((string) ($entry['client_snapshot_source'] ?? ''))), 0, 12),
             'active' => $role !== 'idle',
             'role' => $role,
             'state' => $role === 'source' ? 'TX ACTIVE' : ($role === 'relay' ? 'RELAY' : 'Idle'),
