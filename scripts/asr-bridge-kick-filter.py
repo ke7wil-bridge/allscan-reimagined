@@ -239,6 +239,7 @@ def run(args: argparse.Namespace) -> int:
 # listed. The relay publishes its live client list for the dashboard.
 RELAY_ADAPTER = "asr-reflector-relay"
 RELAY_SESSION_TIMEOUT = 180
+RELAY_MAX_SESSIONS = 400  # select() fails past 1024 sockets; a spoofed flood must not crash the relay
 M17_ALPHABET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/."
 
 
@@ -374,6 +375,8 @@ class ReflectorRelay:
                     self.drop(address)
                 return
             if session is None:
+                if len(self.sessions) >= RELAY_MAX_SESSIONS:
+                    return
                 session = RelaySession(address, identity, unlink, self.reflector, now)
                 self.sessions[address] = session
         if session is None:

@@ -358,6 +358,10 @@ def test_reflector_relay(root: Path) -> None:
     radio, bridge, other = ("203.0.113.5", 40000), ("127.0.0.1", 39104), ("198.51.100.7", 41000)
     poll = b"YSFP" + b"KE7WIL    "
     now = time.monotonic()
+    saved, relay.RELAY_MAX_SESSIONS = relay.RELAY_MAX_SESSIONS, 0
+    relay_core.from_client(poll, ("203.0.113.99", 40001), now)
+    relay.RELAY_MAX_SESSIONS = saved
+    assert not relay_core.sessions, "session cap not enforced"
     relay_core.from_client(poll, radio, now)
     assert heard() == poll
     relay_core.from_client(poll, bridge, now)  # the bridge uses the same callsign
