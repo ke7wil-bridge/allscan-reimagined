@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 from asrplus_native_link_result import execute_native_link
 from asrplus_drop_client import drop_client, normalize_callsign
@@ -794,6 +795,11 @@ def talkers_stream(config: dict, out=None) -> int:
     goes away.
     """
     out = out or sys.stdout
+    if asrplus_fast.REFUSE_MARKER.exists() or Path(config.get("fastRefuseMarker", "/nonexistent")).exists():
+        print(json.dumps({"ok": False, "message": "this node does not send a live feed"}), file=out, flush=True)
+        return 1
+    if hasattr(signal, "alarm"):
+        signal.alarm(asrplus_fast.HARD_STOP_SECONDS)  # ends the process even if a write is stuck
     lock_path = Path(config.get("fastStreamLock", "/run/asrplus/fast-stream.lock"))
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:

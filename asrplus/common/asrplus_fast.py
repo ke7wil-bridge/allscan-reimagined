@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -37,7 +38,9 @@ MAX_STREAM_SECONDS = 600       # the master simply reconnects
 MAX_SKEW_SECONDS = 5           # member clock may run this far ahead of the master's
 MAX_FRAME_BYTES = 256 * 1024
 MAX_STATUS_BYTES = 1024 * 1024
-STATUS_MIN_SECONDS = 0.5
+STATUS_MIN_SECONDS = 1.0   # at most one full status a second, even in a busy net
+HARD_STOP_SECONDS = MAX_STREAM_SECONDS + 30  # a stuck feed is killed even if a write blocks
+REFUSE_MARKER = Path("/etc/asrplus/no-fast-feed")  # a member can always opt out by creating this
 NODE = re.compile(r"[0-9]{3,10}")
 SNAPSHOT_KEYS = ("current_talker", "last_talkers", "talker_source_epoch", "talker_authority",
                  "talker_sequence")
@@ -137,7 +140,22 @@ def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
     started = clock()
     last_sent, last_key = 0.0, None
     last_status, status_key = 0.0, None
+    build = {"thread": None, "line": None}  # the status is built beside the loop, never in its way
+
+    def build_status():
+        try:
+            line = json.dumps({"schema": 1, "kind": "status", "node": node, "status": status()},
+                              sort_keys=True)
+        except Exception:  # a status that cannot be built now is simply skipped
+            line = ""
+        build["line"] = line if len(line) <= MAX_STATUS_BYTES else ""
+
     while clock() - started < seconds:
+        if build["thread"] is not None and not build["thread"].is_alive():
+            build["thread"] = None
+            if build["line"]:
+                yield build["line"]
+            build["line"] = None
         now = clock()
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -150,19 +168,15 @@ def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
             if len(line) <= MAX_FRAME_BYTES:
                 yield line
             last_key, last_sent = key, now
-        if links is not None and status is not None and now - last_status >= STATUS_MIN_SECONDS:
+        if (links is not None and status is not None and build["thread"] is None
+                and now - last_status >= STATUS_MIN_SECONDS):
             wanted = json.dumps([links(), frame["snapshot"].get("current_talker")], sort_keys=True)
             if status_key is None:
                 status_key = wanted  # the master's normal requests already cover the start
             elif wanted != status_key:
                 last_status, status_key = now, wanted
-                try:
-                    line = json.dumps({"schema": 1, "kind": "status", "node": node, "status": status()},
-                                      sort_keys=True)
-                except Exception:  # a status that cannot be built now is simply skipped
-                    line = ""
-                if line and len(line) <= MAX_STATUS_BYTES:
-                    yield line
+                build["thread"] = threading.Thread(target=build_status, daemon=True)
+                build["thread"].start()
         sleep(POLL_SECONDS)
 
 

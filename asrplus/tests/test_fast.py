@@ -187,6 +187,59 @@ class Fast(unittest.TestCase):
         # talker frames keep flowing the whole time
         self.assertGreaterEqual(len([x for x in out if "snapshot" in x]), 3)
 
+    def test_a_slow_status_build_never_stalls_the_talker_heartbeat(self):
+        import time
+        path = self.root / "talkers.json"
+        links = {"now": "a"}
+
+        def status():
+            time.sleep(1.2)  # e.g. Asterisk answering slowly
+            return {"connections": [links["now"]]}
+        stamps = []
+        steps = {"n": 0}
+
+        def sleep(seconds):
+            steps["n"] += 1
+            time.sleep(seconds)
+            if steps["n"] == 3:
+                links["now"] = "b"
+        for item in fast.stream(path, NODE, seconds=3.0, sleep=sleep, links=lambda: links["now"], status=status):
+            stamps.append((round(time.time(), 1), json.loads(item).get("kind", "talkers")))
+        talker_times = [t for t, kind in stamps if kind == "talkers"]
+        gaps = [b - a for a, b in zip(talker_times, talker_times[1:])]
+        self.assertLessEqual(max(gaps), 1.3)  # still at least one frame a second while the build ran
+        self.assertEqual([kind for _, kind in stamps].count("status"), 1)
+
+    def test_a_node_can_refuse_the_feed(self):
+        marker = self.root / "no-fast-feed"
+        marker.write_text("")
+        out = io.StringIO()
+        config = {"node": NODE, "fastRefuseMarker": str(marker), "talkerStatus": str(self.root / "t.json"),
+                  "fastStreamLock": str(self.root / "l.lock")}
+        self.assertEqual(AGENT.talkers_stream(config, out), 1)
+        self.assertIn("does not send", out.getvalue())
+
+    def test_a_feed_that_keeps_failing_backs_off(self):
+        waits = []
+
+        class Stop:
+            n = 0
+
+            def is_set(self):
+                return self.n >= 6
+
+            def wait(self, seconds):
+                waits.append(seconds)
+                self.n += 1
+        saved = (ENDPOINT.fast_stream_once, fast.is_on)
+        ENDPOINT.fast_stream_once = lambda definition, stop: None  # drops at once
+        fast.is_on = lambda path=None: True
+        try:
+            ENDPOINT.fast_loop(type("D", (), {"id": "hub-b", "node": NODE})(), Stop())
+        finally:
+            ENDPOINT.fast_stream_once, fast.is_on = saved
+        self.assertEqual(waits, [4.0, 8.0, 16.0, 32.0, 60.0, 60.0])
+
     def test_status_payload_checks(self):
         good = {"schema": 1, "kind": "status", "node": NODE, "status": {"a": 1}}
         self.assertEqual(fast.status_payload(good, NODE), {"a": 1})
@@ -298,6 +351,10 @@ sys.exit(agent.talkers_stream({{"node": {NODE!r}, "talkerStatus": {str(talkers)!
                 time.sleep(0.4)
         threading.Thread(target=keep_watcher_fresh, daemon=True).start()
         saved = (ENDPOINT.STATUS_ROOT, ENDPOINT.HUB_NODES, ENDPOINT.member_ssh_argv, fast.FAST_ROOT, fast.SETTINGS_PATH)
+        real_run = ENDPOINT.subprocess.run
+        ENDPOINT.subprocess.run = lambda command, *a, **k: (
+            subprocess.CompletedProcess(command, 0, "", "") if command[:2] == ["/usr/bin/systemctl", "start"]
+            else real_run(command, *a, **k))  # never touch this machine's services
         ENDPOINT.STATUS_ROOT, ENDPOINT.HUB_NODES = self.root / "remote-status", {"hub-b": NODE}
         ENDPOINT.member_ssh_argv = lambda definition: [sys.executable, str(shim)]
         fast.FAST_ROOT, fast.SETTINGS_PATH = self.root / "fast", self.root / "on.json"
@@ -330,6 +387,7 @@ sys.exit(agent.talkers_stream({{"node": {NODE!r}, "talkerStatus": {str(talkers)!
             keep.set()
             fast.SETTINGS_PATH.write_text('{"on": false}')
             worker.join(6)
+            ENDPOINT.subprocess.run = real_run
             ENDPOINT.STATUS_ROOT, ENDPOINT.HUB_NODES, ENDPOINT.member_ssh_argv, fast.FAST_ROOT, fast.SETTINGS_PATH = saved
 
     # entry points

@@ -716,6 +716,7 @@ def deliver_policy(definition, integrity: dict, now: float) -> None:
 
 
 FAST_STALL_SECONDS = 4.0
+FAST_RETRY_MIN, FAST_RETRY_MAX = 2.0, 60.0
 
 
 def fast_stream_once(definition, stop: threading.Event) -> None:
@@ -730,9 +731,9 @@ def fast_stream_once(definition, stop: threading.Event) -> None:
         process.stdin.flush()  # stdin stays open: closing it ends the stream
         while not stop.is_set() and asrplus_fast.is_on():
             ready = select.select([process.stdout], [], [], FAST_STALL_SECONDS)[0]
-            line = process.stdout.readline() if ready else ""
-            if not line:
-                return  # dropped or stalled; the caller reconnects
+            line = process.stdout.readline(asrplus_fast.MAX_STATUS_BYTES + 1) if ready else ""
+            if not line or len(line) > asrplus_fast.MAX_STATUS_BYTES or not line.endswith("\n"):
+                return  # dropped, stalled or oversized; the caller reconnects
             now_ms = time.time_ns() // 1_000_000
             try:
                 parsed = json.loads(line)
@@ -756,17 +757,22 @@ def fast_loop(definition, stop: threading.Event) -> None:
     """Keep the live talker connection to one member up while the switch is on."""
     hub = definition.id
     destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
+    delay = FAST_RETRY_MIN
     while not stop.is_set():
         if not asrplus_fast.is_on():
             destination.unlink(missing_ok=True)  # off: the dashboard uses plain status requests
+            delay = FAST_RETRY_MIN
             stop.wait(2.0)
             continue
+        began = time.monotonic()
         try:
             fast_stream_once(definition, stop)
         except Exception as error:
             security_audit(hub, "fast-talkers-failed", False, str(error)[:120])
         destination.unlink(missing_ok=True)  # a dropped feed must not keep showing an old talker
-        stop.wait(2.0)
+        # A feed that keeps failing backs off (2 s up to 60 s); one that ran a while starts fresh.
+        delay = FAST_RETRY_MIN if time.monotonic() - began > 30 else min(FAST_RETRY_MAX, delay * 2)
+        stop.wait(delay)
 
 
 def pull_member(definition) -> float:
