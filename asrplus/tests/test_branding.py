@@ -212,6 +212,19 @@ class SettingsTest(unittest.TestCase):
         self.assertFalse(self.web({"action": "save", "settings": {"on": True}})["ok"])
         self.assertFalse(self.env.path(branding.SETTINGS).exists())
 
+    def test_page_changes_go_to_the_activity_log(self):
+        import io
+        from unittest import mock
+        calls = []
+        fake = mock.Mock(env_path=lambda env: "log", log_web=lambda *args: calls.append(args))
+        for request in ({"action": "save", "settings": {"on": True}, "actor": "a"}, {}):
+            with mock.patch.object(cli, "activity", fake), mock.patch.object(cli.capacity, "Env", lambda: self.env), \
+                    mock.patch("sys.stdin", io.StringIO(json.dumps(request))), mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(cli.main(["--web"]), 0)
+        self.assertEqual([c[0] for c in calls], ["branding", "branding"])
+        self.assertEqual(cli.ACTIVITY["save"](json.loads(calls[0][1])), "Save logo and name settings (on)")
+        self.assertEqual(set(cli.ACTIVITY), {"save", "logo", "resetlogo"}, "overview is never logged")
+
     def test_damaged_settings_fall_back_to_off(self):
         path = self.env.path(branding.SETTINGS)
         path.parent.mkdir(parents=True)

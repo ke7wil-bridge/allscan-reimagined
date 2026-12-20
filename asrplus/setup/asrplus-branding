@@ -21,10 +21,21 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 
 import asrplus_branding as branding  # noqa: E402
 import asrplus_capacity as capacity  # noqa: E402
+try:
+    import asrplus_activity as activity  # noqa: E402
+except ImportError:  # the Activity log ships in its own change; log once both are in
+    activity = None
 
 WEB_KEYS = {"action", "actor", "settings", "image"}
 # A shrunk logo, base64, plus a little JSON around it.
 WEB_LIMIT = (branding.MAX_PNG_BYTES * 4) // 3 + 4096
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save": lambda r: "Save logo and name settings" + (
+        f" ({'on' if r['settings'].get('on') else 'off'})" if isinstance(r.get("settings"), dict) and "on" in r["settings"] else ""),
+    "logo": lambda r: "Upload a new network logo",
+    "resetlogo": lambda r: "Go back to the ASR logo",
+}
 ERRORS = (branding.BrandingError, capacity.CapacityError, OSError)
 
 
@@ -72,7 +83,11 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     env = capacity.Env()
     if args.web:
-        print(json.dumps(web(env, sys.stdin.read(WEB_LIMIT))))
+        raw = sys.stdin.read(WEB_LIMIT)
+        result = web(env, raw)
+        if activity is not None:
+            activity.log_web("branding", raw, result, ACTIVITY, activity.env_path(env))
+        print(json.dumps(result))
         return 0
     try:
         if args.command not in (None, "show") and capacity.role(env) != "controller":
