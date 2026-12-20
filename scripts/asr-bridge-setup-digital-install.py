@@ -415,7 +415,7 @@ def enable_kick_filter(identity: str, mode: str) -> dict | None:
     Runs after the bridge itself is installed and verified; a failure here
     leaves a working bridge without Kick and is reported, never raised.
     """
-    if mode not in ("ysf", "p25", "nxdn"):
+    if mode not in ("ysf", "p25", "nxdn", "dstar"):
         return None
     try:
         setup = load("asr_kick_filter_setup", "asr-bridge-kick-filter-setup.py")

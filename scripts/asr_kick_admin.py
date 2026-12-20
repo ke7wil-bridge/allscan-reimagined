@@ -1,6 +1,6 @@
 """Kick and Global Ban enforcement inside ASR's own bridge path (#708).
 
-ASR cannot assume it owns the reflector a YSF, P25, NXDN or M17 bridge talks
+ASR cannot assume it owns the reflector a YSF, P25, NXDN, M17 or D-Star bridge talks
 to: on Docker nodes it is often the owner's own container, and many nodes use
 a public reflector. So, like the DMR relay, ASR enforces Kick and Ban where it
 does own the traffic: between the gateway (or the M17 connector) and the
@@ -29,7 +29,7 @@ IDENTITY_RE = re.compile(r"^[A-Z0-9][A-Z0-9_.\/-]{0,14}$")
 NONCE_RE = re.compile(r"^[a-f0-9]{32}$")
 DIGEST_RE = re.compile(r"^[a-f0-9]{64}$")
 SUFFIX_RE = re.compile(r"[-/][A-Z0-9]{1,4}$")
-SUPPORTED = {"ysf", "p25", "nxdn", "m17"}
+SUPPORTED = {"ysf", "p25", "nxdn", "m17", "dstar"}
 # Paths may be moved only for the self-test; the units never set these.
 RUNTIME_ROOT = Path(os.environ.get("ASR_KICK_RUNTIME_ROOT", "/run/asr-standalone-admin"))
 STATE_ROOT = Path(os.environ.get("ASR_KICK_STATE_ROOT", "/var/lib/asr-kick-filter"))
@@ -39,6 +39,9 @@ HOST_ROSTER_DIR = Path(os.environ.get("ASR_KICK_HOST_ROSTER_DIR", "/run/allscan-
 MANAGED_ROSTER = Path(os.environ.get("ASR_KICK_MANAGED_ROSTER", "/var/www/html/asr/asr-connected-clients.json"))
 ROSTER_MAX_AGE = 90
 HEARD_SECONDS = 120
+# D-Star reflectors share no roster: its card lists stations heard in the last
+# 30 minutes, so any of those may be kicked.
+HEARD_SECONDS_BY_MODE = {"dstar": 1800}
 
 
 def kick_hold_seconds() -> int:
@@ -221,7 +224,8 @@ class KickAdmin:
     # -- administration -------------------------------------------------
     def current(self, identity: str, now: float) -> bool:
         key = base_identity(identity)
-        if now - self.heard.get(key, -HEARD_SECONDS - 1) <= HEARD_SECONDS:
+        window = HEARD_SECONDS_BY_MODE.get(self.mode, HEARD_SECONDS)
+        if now - self.heard.get(key, -window - 1) <= window:
             return True
         return key in _roster_identities(self.bridge_id, now, self.host_roster_dir, self.managed_roster)
 
@@ -289,7 +293,7 @@ class KickAdmin:
     def poll(self, healthy: bool = True, now: float | None = None) -> None:
         self.handle_requests()
         now = time.time() if now is None else now
-        cutoff = now - HEARD_SECONDS
+        cutoff = now - HEARD_SECONDS_BY_MODE.get(self.mode, HEARD_SECONDS)
         if len(self.heard) > 256:
             self.heard = {key: seen for key, seen in self.heard.items() if seen >= cutoff}
         if now - self.last_manifest >= 1 or now < self.last_manifest:

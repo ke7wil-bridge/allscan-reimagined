@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the bridge-path Kick/Ban filter on YSF, P25 and NXDN bridges (#708).
+"""Install the bridge-path Kick/Ban filter on YSF, P25, NXDN and D-Star bridges (#708).
 
 Places asr-bridge-kick-filter.py on the loopback link between a bridge's
 gateway and its MMDVM_Bridge by moving only the two "send to" ports in
@@ -30,8 +30,12 @@ HERE = Path(__file__).resolve().parent
 LIBEXEC = Path("/usr/local/libexec/allscan-reimagined")
 FILTER = LIBEXEC / "asr-bridge-kick-filter.py"
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
-GATEWAYS = {"ysf": "ysfgateway", "p25": "p25gateway", "nxdn": "nxdngateway"}
-MMDVM_SECTION = {"ysf": "System Fusion Network", "p25": "P25 Network", "nxdn": "NXDN Network"}
+GATEWAYS = {"ysf": "ysfgateway", "p25": "p25gateway", "nxdn": "nxdngateway", "dstar": "dstargateway"}
+MMDVM_SECTION = {"ysf": "System Fusion Network", "p25": "P25 Network", "nxdn": "NXDN Network",
+                 "dstar": "D-Star Network"}
+# Where each gateway keeps "send to MMDVM_Bridge" and "listen for MMDVM_Bridge".
+GATEWAY_KEYS = {mode: (("General", "RptPort"), ("General", "LocalPort")) for mode in ("ysf", "p25", "nxdn")}
+GATEWAY_KEYS["dstar"] = (("Repeater_1", "port"), ("Gateway", "hbPort"))
 FALLBACK_RANGE = range(47000, 47990, 2)
 
 
@@ -155,7 +159,7 @@ def ini_from_unit(host: Host, unit: str) -> Path:
     for line in text.splitlines():
         if line.startswith("ExecStart="):
             for token in reversed(shlex.split(line.split("=", 1)[1])):
-                if token.endswith(".ini"):
+                if token.endswith((".ini", ".cfg")):
                     return host.path(token)
     raise SetupError(f"{unit} names no configuration file")
 
@@ -222,7 +226,10 @@ def bridges(host: Host) -> list[dict]:
     found = []
     for bridge in config.get("bridges", []) if isinstance(config, dict) else []:
         mode = str(bridge.get("mode", "")).lower() if isinstance(bridge, dict) else ""
-        if mode in GATEWAYS and ID_RE.fullmatch(str(bridge.get("id", ""))):
+        # Net cards change destination through their own control path and
+        # are not kicked through the helper, so only standard cards are filtered.
+        card = str(bridge.get("cardType", "standard") or "standard") if isinstance(bridge, dict) else ""
+        if mode in GATEWAYS and card == "standard" and ID_RE.fullmatch(str(bridge.get("id", ""))):
             found.append({"id": str(bridge["id"]), "mode": mode})
     return found
 
@@ -236,7 +243,8 @@ def enable(host: Host, bridge_id: str, mode: str, restart: bool = True, taken: s
     section = MMDVM_SECTION[mode]
     if mode == "nxdn" and ini_get(gateway_text, "General", "RptProtocol").lower() not in ("", "icom"):
         raise SetupError("only the Icom gateway link is supported")
-    rpt, gateway_local = port(gateway_text, "General", "RptPort"), port(gateway_text, "General", "LocalPort")
+    (rpt_section, rpt_key), (local_section, local_key) = GATEWAY_KEYS[mode]
+    rpt, gateway_local = port(gateway_text, rpt_section, rpt_key), port(gateway_text, local_section, local_key)
     sends_to_gateway, mmdvm_local = port(mmdvm_text, section, "GatewayPort"), port(mmdvm_text, section, "LocalPort")
     record_path = state_path(host, bridge_id)
     try:
@@ -262,7 +270,7 @@ def enable(host: Host, bridge_id: str, mode: str, restart: bool = True, taken: s
         atomic(record_path, json.dumps({"schema": 1, "bridgeId": bridge_id, "mode": mode, "ports": ports,
                                         "original": {"gatewayRptPort": rpt, "mmdvmGatewayPort": sends_to_gateway},
                                         "updatedEpoch": int(time.time())}, sort_keys=True, indent=2) + "\n")
-        atomic(gateway_ini, ini_set(gateway_text, "General", "RptPort", str(filter_gateway)))
+        atomic(gateway_ini, ini_set(gateway_text, rpt_section, rpt_key, str(filter_gateway)))
         atomic(mmdvm_ini, ini_set(mmdvm_text, section, "GatewayPort", str(filter_mmdvm)))
         changed = True
     unit_path = host.path(f"/etc/systemd/system/{filter_name}")
@@ -309,8 +317,9 @@ def disable(host: Host, bridge_id: str) -> dict:
     gateway_unit, mmdvm_unit, filter_name = unit_names(bridge_id, mode)
     gateway_ini, mmdvm_ini = ini_from_unit(host, gateway_unit), ini_from_unit(host, mmdvm_unit)
     gateway_text, mmdvm_text = gateway_ini.read_text(encoding="utf-8"), mmdvm_ini.read_text(encoding="utf-8")
-    if port(gateway_text, "General", "RptPort") == ports["gatewayPort"]:
-        atomic(gateway_ini, ini_set(gateway_text, "General", "RptPort", str(original["gatewayRptPort"])))
+    rpt_section, rpt_key = GATEWAY_KEYS[mode][0]
+    if port(gateway_text, rpt_section, rpt_key) == ports["gatewayPort"]:
+        atomic(gateway_ini, ini_set(gateway_text, rpt_section, rpt_key, str(original["gatewayRptPort"])))
     if port(mmdvm_text, MMDVM_SECTION[mode], "GatewayPort") == ports["mmdvmPort"]:
         atomic(mmdvm_ini, ini_set(mmdvm_text, MMDVM_SECTION[mode], "GatewayPort", str(original["mmdvmGatewayPort"])))
     host.systemctl("disable", "--now", filter_name)
@@ -361,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 match = next((item for item in bridges(host) if item["id"] == args.bridge), None)
                 if match is None:
-                    raise SetupError("no YSF, P25 or NXDN bridge has that id")
+                    raise SetupError("no YSF, P25, NXDN or D-Star bridge has that id")
                 result = enable(host, args.bridge, match["mode"], not args.no_restart)
         print(json.dumps(result, sort_keys=True))
         return 0

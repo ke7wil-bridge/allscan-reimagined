@@ -400,7 +400,7 @@ function asr_global_ban_policy_digest(): string {
 }
 
 function asr_global_ban_admin_available(string $mode): bool {
-    return in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello'], true)
+    return in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar', 'zello'], true)
         && is_executable(ASR_GLOBAL_BAN_HELPER)
         && asr_global_ban_policy_digest() !== '';
 }
@@ -409,7 +409,7 @@ function asr_global_ban_admin_available(string $mode): bool {
 // adapter, or [] when there is none.
 function asr_runtime_admin_manifest(string $id, string $mode): array {
     if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
-        || !in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)
+        || !in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar'], true)
         || !is_executable(ASR_STANDALONE_ADMIN_HELPER)) return [];
 
     $root = @realpath(ASR_STANDALONE_ADMIN_DIR);
@@ -482,7 +482,7 @@ function asr_is_supported_bridge($bridge): bool {
 // for the hold (#708). Like DMR, it leaves the card's list until then.
 function asr_bridge_path_kicked(array $bridge): array {
     $mode = asr_bridge_mode($bridge);
-    if (!in_array($mode, ['ysf', 'p25', 'nxdn', 'm17'], true)) return [];
+    if (!in_array($mode, ['ysf', 'p25', 'nxdn', 'm17', 'dstar'], true)) return [];
     $cap = asr_runtime_admin_manifest((string) ($bridge['id'] ?? ''), $mode);
     if (($cap['adapter'] ?? '') !== 'asr-bridge-path-filter') return [];
     $now = time();

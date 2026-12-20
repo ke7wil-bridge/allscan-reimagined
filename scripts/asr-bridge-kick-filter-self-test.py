@@ -188,6 +188,41 @@ def test_nxdn(root: Path) -> None:
     assert streams.frames(b"not icom", now) == [b"not icom"]
 
 
+def dsrp_header(stream: int, my: str) -> bytes:
+    return (b"DSRP" + bytes([0x20]) + stream.to_bytes(2, "big") + b"\0" + bytes(3)
+            + b"XLX641 G" + b"KE7WIL B" + b"CQCQCQ  " + my.ljust(8).encode() + b"ID51" + bytes(2))
+
+
+def dsrp_voice(stream: int, sequence: int) -> bytes:
+    return b"DSRP" + bytes([0x21]) + stream.to_bytes(2, "big") + bytes([sequence, 0]) + bytes(12)
+
+
+def test_dstar(root: Path) -> None:
+    kick = make_admin(root / "dstar", "dstar", "dstar")
+    streams = relay.StreamFilter("dstar", kick)
+    now = time.time()
+    assert len(dsrp_header(1, "W1ABC")) == 49 and admin.normalize(dsrp_header(1, "W1ABC  B")[35:43]) == "W1ABC"
+    assert streams.frames(dsrp_header(1, "W1ABC  B"), now)  # heard: on the card's recent list
+    assert streams.frames(dsrp_voice(1, 0x40), now)
+    # A station heard 20 minutes ago is still on D-Star's 30-minute list, so kickable.
+    assert kick.kick("W1ABC", now=now + 1200)["removed"] == 1
+    later = now + 1201
+    assert streams.frames(dsrp_header(2, "W1ABC"), later) == []
+    assert streams.frames(dsrp_voice(2, 0), later) == [] and streams.frames(dsrp_voice(2, 0x41), later) == []
+    assert streams.frames(dsrp_header(3, "N0CALL"), later) and streams.frames(dsrp_voice(3, 0), later)
+    # Kicked mid-transmission: the rest of that stream stops.
+    kick.heard["N0CALL"] = later
+    kick.kick("N0CALL", now=later)
+    assert streams.frames(dsrp_voice(3, 1), later) == []
+    assert streams.frames(b"DSRP\x0apoll", later)  # polls and text always pass
+    try:
+        kick.kick("K9NEVER", now=later)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a station never heard was kickable")
+
+
 def free_ports(count: int) -> list[int]:
     sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(count)]
     for sock in sockets:
@@ -297,10 +332,13 @@ def test_setup(root: Path) -> None:
                                   f"--container allstarlink3 -- /opt/x/bin {ini}\n")
         host.path(ini).parent.mkdir(parents=True)
         host.path(ini).write_text(text)
+    # A Net card's gateway is never put behind the filter.
+    (units / "ysfgateway-ysf_net.service").write_text("[Service]\nExecStart=/opt/x/bin /opt/YSFGateway_ysf_1002/YSFGateway.ini\n")
     config = host_root / "etc/allscan-reimagined/config.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"bridges": [{"id": "ysf_1002", "mode": "ysf"}, {"id": "dstar", "mode": "dstar"},
-                                              {"id": "p25_1003", "mode": "p25"}]}))
+                                              {"id": "p25_1003", "mode": "p25"},
+                                              {"id": "ysf_net", "mode": "ysf", "cardType": "ysf_net"}]}))
     summary = setup.enable_all(host)
     assert [item["bridgeId"] for item in summary["bridges"]] == ["ysf_1002"], summary
     result = summary["bridges"][0]
@@ -338,6 +376,25 @@ def test_setup(root: Path) -> None:
     assert host.path("/opt/YSFGateway_ysf_1002/YSFGateway.ini").read_text() == GATEWAY_INI
     assert host.path("/opt/MMDVM_Bridge_ysf_1002/MMDVM_Bridge.ini").read_text() == MMDVM_INI
     assert not (units / "asr-kick-filter-ysf_1002.service").exists()
+    # D-Star: DStarGateway keeps its link in [Repeater_1] port and [Gateway] hbPort.
+    (units / "dstargateway-dstar.service").write_text(
+        "[Service]\nExecStart=/opt/DStarGateway_dstar/dstargateway /opt/DStarGateway_dstar/dstargateway.cfg\n")
+    (units / "mmdvm-bridge-dstar.service").write_text(
+        "[Service]\nExecStart=/opt/MMDVM_Bridge_dstar/MMDVM_Bridge /opt/MMDVM_Bridge_dstar/MMDVM_Bridge.ini\n")
+    dstar_cfg = "[Gateway]\naddress=0.0.0.0\nhbAddress=127.0.0.1\nhbPort=51422\n[Repeater_1]\naddress=127.0.0.1\nport=51423\n[Remote]\nport=51425\n"
+    host.path("/opt/DStarGateway_dstar").mkdir(parents=True)
+    host.path("/opt/DStarGateway_dstar/dstargateway.cfg").write_text(dstar_cfg)
+    host.path("/opt/MMDVM_Bridge_dstar").mkdir(parents=True)
+    host.path("/opt/MMDVM_Bridge_dstar/MMDVM_Bridge.ini").write_text(
+        "[D-Star Network]\nEnable=1\nGatewayAddress=127.0.0.1\nGatewayPort=51422\nLocalPort=51423\n")
+    dstar = setup.enable(host, "dstar", "dstar")
+    cfg = host.path("/opt/DStarGateway_dstar/dstargateway.cfg").read_text()
+    assert setup.ini_get(cfg, "Repeater_1", "port") == str(dstar["ports"]["gatewayPort"])
+    assert setup.ini_get(cfg, "Remote", "port") == "51425" and "hbPort=51422" in cfg
+    assert (dstar["ports"]["gatewayLocal"], dstar["ports"]["mmdvmLocal"]) == (51422, 51423)
+    assert "--mode dstar" in (units / "asr-kick-filter-dstar.service").read_text()
+    setup.disable(host, "dstar")
+    assert host.path("/opt/DStarGateway_dstar/dstargateway.cfg").read_text() == dstar_cfg
     # A link that is not the plain direct one is left alone.
     host.path("/opt/YSFGateway_ysf_1002/YSFGateway.ini").write_text(GATEWAY_INI.replace("RptPort=39103", "RptPort=40000"))
     try:
@@ -369,7 +426,7 @@ def test_api_hides_kicked(root: Path) -> None:
         "$rows = [['callsign' => 'KE7WIL-7'], ['callsign' => 'N0CALL'], ['callsign' => 'W1OLD'], ['callsign' => 'KE7WIL D']];\n"
         "$kept = array_values(array_filter($rows, fn($r) => !isset($k[asr_client_base_identity($r['callsign'])])));\n"
         "echo json_encode([array_keys($k), array_column($kept, 'callsign'),\n"
-        "  asr_bridge_path_kicked(['id' => 'dstar', 'mode' => 'dstar'])]);\n")
+        "  asr_bridge_path_kicked(['id' => 'zello', 'mode' => 'zello'])]);\n")
     try:
         output = subprocess.run(["php", str(script)], capture_output=True, text=True, check=True, timeout=30).stdout
     except FileNotFoundError:
@@ -386,6 +443,7 @@ def main() -> int:
         test_ysf(root)
         test_p25(root)
         test_nxdn(root)
+        test_dstar(root)
         test_relay_process(root)
         test_setup(root)
         test_api_hides_kicked(root)
