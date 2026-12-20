@@ -98,9 +98,49 @@
     $('quiet-end').value = data.quiet.end;
   }
 
+  const REPORT_IDS = ['r-on', 'r-daily', 'r-weekly', 'r-time', 'r-weekday', 'r-top'];
+  let reportEdited = false;
+
+  function renderReports() {
+    const options = data.reports;
+    $('r-on').checked = options.on;
+    $('r-daily').checked = options.daily;
+    $('r-weekly').checked = options.weekly;
+    $('r-time').value = options.time;
+    $('r-weekday').value = String(options.weekday);
+    $('r-top').value = options.top;
+    const list = $('r-channels');
+    list.replaceChildren();
+    const mail = data.channels.filter((channel) => channel.type === 'email');
+    for (const channel of mail) {
+      const wrap = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.dataset.channel = channel.id;
+      box.checked = options.channels.includes(channel.id);
+      wrap.append(box, ` ${channel.name}${channel.on ? '' : ' (off)'}`);
+      list.append(wrap);
+    }
+    if (!mail.length) list.textContent = 'No email channel yet. Add one under Where to send.';
+    const last = [data.reportState.lastDaily && `daily for ${data.reportState.lastDaily}`,
+      data.reportState.lastWeekly && `weekly for the week ending ${data.reportState.lastWeekly}`].filter(Boolean);
+    $('r-status').textContent = `${mail.length && !options.channels.length ? 'Nothing ticked sends to every email channel that is on. ' : ''}`
+      + (last.length ? `Last sent: ${last.join('; ')}.` : 'Nothing sent yet.');
+    $('r-test').disabled = !mail.some((channel) => channel.on);
+  }
+
+  function reportsForm() {
+    const channels = [...$('r-channels').querySelectorAll('input[data-channel]')]
+      .filter((box) => box.checked).map((box) => box.dataset.channel);
+    return { on: $('r-on').checked, daily: $('r-daily').checked, weekly: $('r-weekly').checked,
+      time: $('r-time').value, weekday: Number.parseInt($('r-weekday').value, 10),
+      top: Number.parseInt($('r-top').value, 10), channels };
+  }
+
   function render(answer, saved = false) {
     data = answer;
     if (!edited || saved) { renderSettings(); edited = false; }
+    if (!reportEdited || saved) { renderReports(); reportEdited = false; }
     const active = $('active');
     active.replaceChildren();
     for (const line of data.active.length ? data.active : ['Nothing wrong.']) {
@@ -211,6 +251,13 @@
   $('alerts-on').addEventListener('input', () => {
     if ($('alerts-on').checked) notice('Press Save to turn alerts on.', 'info');
   });
+  for (const id of REPORT_IDS) $(id).addEventListener('input', () => { reportEdited = true; });
+  $('r-channels').addEventListener('input', () => { reportEdited = true; });
+  $('r-on').addEventListener('input', () => {
+    if ($('r-on').checked) notice('Press Save to turn report email on.', 'info');
+  });
+  $('r-save').addEventListener('click', () => void act({ action: 'save', settings: { reports: reportsForm() } }, [$('r-save')]));
+  $('r-test').addEventListener('click', () => void act({ action: 'reporttest' }, [$('r-test')]));
   $('save').addEventListener('click', () => void act({ action: 'save', settings: settingsForm() }, [$('save')]));
   $('add').addEventListener('click', () => openEditor(null));
   $('test-all').addEventListener('click', () => void act({ action: 'test' }, [$('test-all')]));

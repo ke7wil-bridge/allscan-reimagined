@@ -48,6 +48,8 @@ EVENTS = {"down": "A node stops reporting", "stale": "This master's status feed 
 DEFAULT_EVENTS = {"down": True, "stale": True, "capacity": True, "refused": True, "idle": False, "cleared": True}
 THRESHOLDS = {"downMinutes": (5, 2, 120), "staleMinutes": (10, 2, 120),
               "capacityPercent": (90, 50, 100), "reminderHours": (0, 0, 48)}
+REPORT_DEFAULTS = {"on": False, "daily": True, "weekly": False, "time": "07:00", "weekday": 0, "top": 10,
+                   "channels": []}
 MAX_CHANNELS = 8
 HISTORY = 50
 TIMEOUT = 10
@@ -145,7 +147,8 @@ def _clean_channel(raw: Any, old: dict | None) -> dict:
 def _defaults() -> dict:
     return {"on": False, "events": dict(DEFAULT_EVENTS),
             "thresholds": {name: spec[0] for name, spec in THRESHOLDS.items()},
-            "quiet": {"on": False, "start": "22:00", "end": "07:00"}, "channels": []}
+            "quiet": {"on": False, "start": "22:00", "end": "07:00"}, "channels": [],
+            "reports": dict(REPORT_DEFAULTS)}
 
 
 def load(env: capnet.Env) -> dict:
@@ -168,7 +171,43 @@ def load(env: capnet.Env) -> dict:
     current["channels"] = [item for item in (saved.get("channels") or [])[:MAX_CHANNELS]
                            if isinstance(item, dict) and item.get("type") in TYPES
                            and CHANNEL_ID.fullmatch(str(item.get("id", "")))]
+    reports = saved.get("reports") if isinstance(saved.get("reports"), dict) else {}
+    mail_ids = {item["id"] for item in current["channels"] if item["type"] == "email"}
+    base = REPORT_DEFAULTS
+    current["reports"] = {
+        "on": reports.get("on") is True, "daily": reports.get("daily", base["daily"]) is True,
+        "weekly": reports.get("weekly") is True,
+        "time": reports["time"] if HHMM.fullmatch(str(reports.get("time"))) else base["time"],
+        "weekday": reports["weekday"] if type(reports.get("weekday")) is int and 0 <= reports["weekday"] <= 6 else 0,
+        "top": reports["top"] if type(reports.get("top")) is int and 0 <= reports["top"] <= 25 else base["top"],
+        "channels": [item for item in (reports.get("channels") or []) if item in mail_ids]
+        if isinstance(reports.get("channels"), list) else []}
     return current
+
+
+def report_channels(settings: dict) -> list[dict]:
+    """The email channels that carry reports: the ones picked, or every email channel that is on."""
+    picked = settings["reports"]["channels"]
+    return [item for item in settings["channels"] if item["type"] == "email" and item.get("on")
+            and (not picked or item["id"] in picked)]
+
+
+def _clean_reports(change: Any, current: dict) -> dict:
+    if not isinstance(change, dict) or set(change) - set(REPORT_DEFAULTS):
+        raise AlertsError("Invalid report email settings.")
+    merged = current | change
+    for name in ("on", "daily", "weekly"):
+        if type(merged[name]) is not bool:
+            raise AlertsError("Report email choices must be on or off.")
+    if not HHMM.fullmatch(str(merged["time"])):
+        raise AlertsError("Report email needs a send time (HH:MM).")
+    if type(merged["weekday"]) is not int or not 0 <= merged["weekday"] <= 6:
+        raise AlertsError("Pick a day of the week for the weekly report.")
+    if type(merged["top"]) is not int or not 0 <= merged["top"] <= 25:
+        raise AlertsError("The busiest-stations list can hold 0 to 25 stations.")
+    if not isinstance(merged["channels"], list) or any(not isinstance(item, str) for item in merged["channels"]):
+        raise AlertsError("Invalid report email addresses.")
+    return merged
 
 
 def save(env: capnet.Env, change: Any, actor: str = "") -> dict:
@@ -207,14 +246,35 @@ def save(env: capnet.Env, change: Any, actor: str = "") -> dict:
         old = {item["id"]: item for item in current["channels"]}
         current["channels"] = [_clean_channel(item, old.get(str(item.get("id", ""))) if isinstance(item, dict) else None)
                                for item in given]
+    if "channels" in change or "reports" in change:  # keep picks that still exist
+        mail_ids = {item["id"] for item in current["channels"] if item["type"] == "email"}
+        current["reports"] = current["reports"] | {"channels": [item for item in current["reports"]["channels"]
+                                                                if item in mail_ids]}
+    starting = False
+    if "reports" in change:
+        before = current["reports"]["on"]
+        current["reports"] = _clean_reports(change["reports"], current["reports"])
+        if set(current["reports"]["channels"]) - {item["id"] for item in current["channels"]
+                                                  if item["type"] == "email"}:
+            raise AlertsError("Pick only email channels that are saved.")
+        starting = current["reports"]["on"] and not before
     if current["on"] and not any(item.get("on") for item in current["channels"]):
         raise AlertsError("Add at least one channel that is on before turning alerts on.")
+    if current["reports"]["on"]:
+        if not (current["reports"]["daily"] or current["reports"]["weekly"]):
+            raise AlertsError("Choose a daily or a weekly report.")
+        if not report_channels(current):
+            raise AlertsError("Report email needs an email channel that is on. Add one under Where to send.")
+    if starting:
+        with _state(env) as state:  # reports start from now; nothing older is sent
+            state["reports"] = {"since": int(env.clock())}
     capacity._atomic_json(env.path(SETTINGS), current | {"changedBy": _plain(actor, 80),
                                                          "changedAt": int(env.clock())}, 0o600)
-    result = env.run("systemctl", "enable" if current["on"] else "disable", "--now", TIMER)
+    watching = current["on"] or current["reports"]["on"]
+    result = env.run("systemctl", "enable" if watching else "disable", "--now", TIMER)
     view = overview(env)
     if result.returncode != 0:
-        view["problem"] = "The alerts timer could not be " + ("started." if current["on"] else "stopped.")
+        view["problem"] = "The alerts timer could not be " + ("started." if watching else "stopped.")
     return view
 
 
@@ -228,7 +288,7 @@ def _state(env: capnet.Env):
         fcntl.flock(lock, fcntl.LOCK_EX)
         value = capacity._read_json(folder / "state.json")
         state = value if isinstance(value, dict) else {}
-        for key in ("conditions", "counters", "channels"):
+        for key in ("conditions", "counters", "channels", "reports"):
             if not isinstance(state.get(key), dict):
                 state[key] = {}
         if not isinstance(state.get("history"), list):
@@ -520,7 +580,10 @@ def overview(env: capnet.Env) -> dict:
     except (capacity.CapacityError, OSError, ValueError):
         active = {}
     history = [item for item in (stored.get("history") or []) if isinstance(item, dict)][:HISTORY]
-    return {"ok": True, "on": settings["on"], "events": settings["events"], "eventNames": EVENTS,
+    sent = stored.get("reports") if isinstance(stored.get("reports"), dict) else {}
+    return {"ok": True, "reports": settings["reports"],
+            "reportState": {key: str(sent.get(key) or "")[:20] for key in ("lastDaily", "lastWeekly")},
+            "on": settings["on"], "events": settings["events"], "eventNames": EVENTS,
             "thresholds": settings["thresholds"],
             "thresholdRange": {name: [low, high] for name, (_, low, high) in THRESHOLDS.items()},
             "quiet": settings["quiet"], "quietNow": quiet_now(settings, env.clock()),
@@ -528,4 +591,5 @@ def overview(env: capnet.Env) -> dict:
             "active": sorted(item["text"] for item in active.values()), "history": history}
 
 
-__all__ = ["AlertsError", "check", "load", "overview", "problems", "quiet_now", "save", "send_one", "test"]
+__all__ = ["AlertsError", "check", "load", "overview", "problems", "quiet_now", "report_channels", "save",
+           "send_one", "test"]
