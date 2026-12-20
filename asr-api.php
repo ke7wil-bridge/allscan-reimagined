@@ -405,7 +405,9 @@ function asr_global_ban_admin_available(string $mode): bool {
         && asr_global_ban_policy_digest() !== '';
 }
 
-function asr_runtime_client_admin(string $id, string $mode): array {
+// The validated, fresh capability manifest of a bridge's administration
+// adapter, or [] when there is none.
+function asr_runtime_admin_manifest(string $id, string $mode): array {
     if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
         || !in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)
         || !is_executable(ASR_STANDALONE_ADMIN_HELPER)) return [];
@@ -433,6 +435,12 @@ function asr_runtime_client_admin(string $id, string $mode): array {
         || ($cap['healthy'] ?? false) !== true
         || !preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/D', (string) ($cap['adapter'] ?? ''))
         || $heartbeat <= 0 || abs($now - $heartbeat) > 30) return [];
+    return $cap;
+}
+
+function asr_runtime_client_admin(string $id, string $mode): array {
+    $cap = asr_runtime_admin_manifest($id, $mode);
+    if ($cap === []) return [];
 
     $result = [];
     if (($cap['listClients'] ?? false) === true) $result[] = 'listClients';
@@ -468,6 +476,28 @@ function asr_runtime_client_admin(string $id, string $mode): array {
 
 function asr_is_supported_bridge($bridge): bool {
     return is_array($bridge) && in_array(asr_bridge_mode($bridge), ['dmr','ysf','p25','nxdn','m17','dstar','zello','beacon'], true);
+}
+
+// A kicked station stays on the reflector, but the bridge refuses its audio
+// for the hold (#708). Like DMR, it leaves the card's list until then.
+function asr_bridge_path_kicked(array $bridge): array {
+    $mode = asr_bridge_mode($bridge);
+    if (!in_array($mode, ['ysf', 'p25', 'nxdn', 'm17'], true)) return [];
+    $cap = asr_runtime_admin_manifest((string) ($bridge['id'] ?? ''), $mode);
+    if (($cap['adapter'] ?? '') !== 'asr-bridge-path-filter') return [];
+    $now = time();
+    $kicked = [];
+    foreach ((array) ($cap['appliedKicks'] ?? []) as $call => $until) {
+        $call = strtoupper((string) $call);
+        if (is_int($until) && $until > $now && preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $call)) $kicked[$call] = true;
+    }
+    return $kicked;
+}
+
+function asr_client_base_identity(string $value): string {
+    $value = strtoupper((string) (preg_split('/\s+/', trim($value))[0] ?? ''));
+    $base = (string) preg_replace('/[-\/][A-Z0-9]{1,4}$/', '', $value);
+    return $base !== '' ? $base : $value;
 }
 
 function asr_standalone_client_admin(array $bridge): array {
@@ -1680,6 +1710,15 @@ function asr_bridge_status_payload(): array {
         $clients[$id] = $rows;
         $counts[$id] = count($rows);
         $clientMeta[$id] = ['kind' => 'current', 'mode' => asr_bridge_mode($configuredBridge)];
+    }
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $kicked = asr_bridge_path_kicked($configuredBridge);
+        if ($kicked === [] || !is_array($clients[$id] ?? null)) continue;
+        $clients[$id] = array_values(array_filter($clients[$id], static fn($row): bool => !is_array($row)
+            || !isset($kicked[asr_client_base_identity((string) ($row['callsign'] ?? $row['name'] ?? ''))])));
+        $counts[$id] = count($clients[$id]);
     }
 
     // D-Star has no client roster. The reflector link is the one thing this
