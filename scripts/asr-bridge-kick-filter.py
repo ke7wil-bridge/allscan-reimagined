@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kick/Ban filter between a bridge's gateway and its MMDVM_Bridge (#708).
 
-The gateway (YSFGateway, P25Gateway or NXDNGateway) and MMDVM_Bridge talk
+The gateway (YSFGateway, P25Gateway, NXDNGateway or DStarGateway) and MMDVM_Bridge talk
 over two loopback UDP ports. This relay sits on that link: the gateway sends
 to --gateway-port, MMDVM_Bridge sends to --mmdvm-port, and the relay passes
 each packet on from the matching socket, so both programs still see the peer
@@ -88,6 +88,7 @@ class StreamFilter:
         self.active = False
         self.decision: bool | None = None  # True pass, False drop, None unknown yet
         self.source = 0
+        self.talker = ""
         self.last = 0.0
         self.pending: list[bytes] = []
 
@@ -106,6 +107,8 @@ class StreamFilter:
             return self._ysf(packet, now)
         if self.mode == "p25":
             return self._p25(packet, now)
+        if self.mode == "dstar":
+            return self._dstar(packet, now)
         return self._nxdn(packet, now)
 
     def _ysf(self, packet: bytes, now: float) -> list[bytes]:
@@ -114,6 +117,25 @@ class StreamFilter:
         if packet[:4] != b"YSFD" or len(packet) < 35:
             return [packet]
         return [] if self.kick.blocked([admin.normalize(packet[14:24])], now) else [packet]
+
+    def _dstar(self, packet: bytes, now: float) -> list[bytes]:
+        # Homebrew repeater protocol: "DSRP", 0x20 header (MY call at
+        # [35:43]) or 0x21 voice; [5:7] is the stream id, 0x40 in [7] ends it.
+        if len(packet) < 9 or packet[:4] != b"DSRP" or packet[4] not in (0x20, 0x21):
+            return [packet]
+        stream = int.from_bytes(packet[5:7], "big")
+        if packet[4] == 0x20 and len(packet) >= 43:
+            self.active, self.source, self.last = True, stream, now
+            self.talker = admin.normalize(packet[35:43])
+            self.decision = not self.kick.blocked([self.talker], now)
+            return [packet] if self.decision else []
+        if not self.active or stream != self.source:
+            return [packet]  # no header seen for it; nothing to judge
+        self.last = now
+        allowed = self.decision and not self.kick.blocked([self.talker], now)
+        if packet[7] & 0x40:
+            self._end()
+        return [packet] if allowed else []
 
     def _stream(self, packet: bytes, now: float, source: int | None, end: bool) -> list[bytes]:
         self.active, self.last = True, now
@@ -211,7 +233,7 @@ def run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bridge", required=True)
-    parser.add_argument("--mode", required=True, choices=("ysf", "p25", "nxdn"))
+    parser.add_argument("--mode", required=True, choices=("ysf", "p25", "nxdn", "dstar"))
     for name in ("gateway-port", "mmdvm-port", "gateway-local", "mmdvm-local"):
         parser.add_argument(f"--{name}", type=int, required=True)
     args = parser.parse_args(argv)

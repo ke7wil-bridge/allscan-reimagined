@@ -129,7 +129,7 @@ def reconcile_standalone_bans(actor="system"):
             config = json.load(handle)
         native = any(
             isinstance(bridge, dict)
-            and str(bridge.get("mode") or bridge.get("type") or bridge.get("id") or "").lower().startswith(("dmr", "ysf", "p25", "nxdn", "m17"))
+            and str(bridge.get("mode") or bridge.get("type") or bridge.get("id") or "").lower().startswith(("dmr", "ysf", "p25", "nxdn", "m17", "dstar"))
             for bridge in config.get("bridges", [])
         )
         if native:
