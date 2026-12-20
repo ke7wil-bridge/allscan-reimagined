@@ -58,6 +58,34 @@ moved into ASR, one tested piece at a time.
   weekly summary on the chosen weekday if wanted. One mail per report; reports
   from before it was turned on are never sent; a failed send is retried every
   15 minutes for two hours, then one note is kept in Recent messages.
+- Settings file guard (`common/asrplus_drift.py`, the Alerts page's Settings file
+  guard section, `asrplus-alerts drift on|off|accept`): optional, off by default,
+  master only, read-only. Watches up to 20 chosen files under /etc or /opt
+  (Asterisk and ASR settings are suggested) and alerts through the Alerts
+  channels when one changes, is removed, or changes owner or permissions. A file
+  is approved as it is when added; "Accept current files" approves the present
+  state. It never changes or restores a file.
+- Live talker updates (`common/asrplus_fast.py`, `setup/asrplus-fast`, the Updates
+  page's Live talker updates section): optional, off by default, master only,
+  read-only. While on, the puller keeps one extra SSH request open to each member
+  (same pinned key, same forced command, `talkers-stream`). The member sends its
+  talker list from its own watcher file the moment it changes, plus a one-second
+  heartbeat, one feed at a time, ten minutes per connection. The master checks
+  each frame (node, order, clock skew), cleans the rows exactly like a status
+  request, stamps arrival time itself, and writes `/var/lib/asrplus/fast-talkers/
+  <node>.json`, which the dashboard collector already prefers when fresh. Only the
+  talker list and, when the set of linked stations or the current talker changes
+  (at most twice a second), one full status that the master checks and stores like
+  a status request, so the connected-stations table follows too. Commands and
+  settings keep using signed requests. Limits: one feed per member, a full status at
+  most once a second (built beside the feed, so a slow Asterisk never stalls it),
+  frames capped (256 KB talkers, 1 MB status), a stalled feed is dropped after 4 s and
+  retried with a growing wait (2 s up to 60 s), and the member ends a feed after ten
+  minutes or if its write is stuck. A member can refuse feeds by creating
+  `/etc/asrplus/no-fast-feed`. If the feed drops, stalls or is switched off its file is
+  removed and the dashboard goes back to status requests; an old talker is never
+  shown as live. Nothing on a node is changed, and nothing needs installing on
+  members beyond the normal ASRPlus package.
 - Network alerts (`common/asrplus_alerts.py`, `setup/asrplus-alerts`,
   `asrplus-alerts.timer`, the dashboard's Alerts page): optional, off by
   default, master only, read-only. Every minute while on, the master reads what
@@ -72,6 +100,17 @@ moved into ASR, one tested piece at a time.
   ntfy, Telegram, Discord and Slack-style webhooks, all https only, no
   redirects. Settings and secrets stay in `/etc/asrplus/alerts.json` (0600);
   the page only learns whether a secret is set.
+- Network logo and name (`common/asrplus_branding.py`, `setup/asrplus-branding`,
+  `web/logo.php`, the Logo & name page under Theme in the menu): optional, off
+  by default, master only, never changes a node. The page takes a PNG, JPEG or
+  WebP up to 10 MB and shrinks it in the browser to at most 1536 by 512 pixels;
+  the helper then accepts only a plain 8-bit PNG within those limits, decodes
+  every pixel row and writes a new PNG with no metadata (no SVG, and nothing on
+  the node parses JPEG or WebP). While on, every ASRPlus header and the
+  dashboard footer show that logo and, if set, that name instead of ASR's logo
+  and the network's name. Reset goes back to the ASR logo. Files:
+  `/var/lib/asrplus/branding/branding.json` and `logo.png`, root:www-data 0640.
+  Sites that keep their own header through a site pack are not changed.
 - EchoLink identity logging (optional, off by default): on an ASRPlus node
   with EchoLink, use `sudo asrplus echolink-logging on|off|status`. This local
   administrator switch ships a module-scoped logging service; it does not

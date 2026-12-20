@@ -100,6 +100,8 @@ DSTAR_TX_OFF_RE = re.compile(LINE_PREFIX + r"D-Star,\s+TX state\s*=\s*OFF\b.*$",
 DSTAR_SOURCE_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}):\s+(?:DCS|DExtra|DPlus|G2)\s+header\s+-\s+"
     r"My:\s+([A-Z0-9]{3,8})\s*/[A-Z0-9 ]{0,4}\s+Your:.*$", re.I)
+DSTAR_END_RE = re.compile(
+    LINE_PREFIX + r"D-Star,\s+received network end of transmission,\s+([0-9]+(?:\.[0-9]+)?)\s+seconds\b.*$", re.I)
 DSTAR_LINK_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}:\s+(DCS|DExtra|DPlus)\s+link\s+-\s+Type:\s+Repeater\s+"
     r"Rptr:\s+[A-Z0-9 ]{1,8}\s+Refl:\s+([A-Z0-9]{3,7})\s+([A-Z])\s+Dir:\s+Outgoing\s*$", re.I)
@@ -530,6 +532,7 @@ def apply_activity_line(
     now: int,
     local_identities: frozenset[str] = frozenset(),
     relay_identity: str = "",
+    dstar_end: bool = False,
 ) -> None:
     """Apply only chronological, mode-scoped MMDVM evidence to a live state."""
     text = line.rstrip("\r\n")
@@ -545,7 +548,9 @@ def apply_activity_line(
         tx_off = YSF_TX_OFF_RE.fullmatch(text)
     elif mode == "dstar":
         source = DSTAR_SOURCE_RE.fullmatch(text)
-        end = None
+        # Only the Docker host snapshot supplies ordered end rows; native
+        # logs reach this parser through two unordered paths.
+        end = DSTAR_END_RE.fullmatch(text) if dstar_end else None
         tx_on = DSTAR_TX_ON_RE.fullmatch(text)
         tx_off = DSTAR_TX_OFF_RE.fullmatch(text)
     elif mode in ("p25", "nxdn"):
@@ -622,6 +627,15 @@ def apply_activity_line(
             state.get("role") == "source" or bool(state.get("network_relay"))
         ) and (mode != "dmr" or source_slot == 0 or source_slot == end_slot)
         source_user = clean_caller(state.get("current_user", ""), 120)
+        if mode == "dstar" and not same_stream:
+            # AllStar's keyed sample can idle the card before the gateway logs
+            # the end row. The header's caller still owns that transmission.
+            last_epoch = int(state.get("last_source_epoch", 0) or 0)
+            if 0 <= epoch - last_epoch <= 300:
+                source_user = clean_caller(state.get("last_source_user", ""), 120)
+                if source_user:
+                    same_stream = True
+                    active_epoch = last_epoch
         if same_stream and epoch >= active_epoch:
             state.update({
                 "role": "idle",
@@ -1590,6 +1604,8 @@ def dstar_log_evidence(bridge: dict[str, Any], cursor: dict[str, Any], now: int)
         links = [m for row in text.splitlines() if (m := DSTAR_LINK_RE.fullmatch(row.strip()))]
         if links:
             protocol, reflector, module = links[-1].groups()
+            link_time = re.match(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})", [r.strip() for r in text.splitlines() if DSTAR_LINK_RE.fullmatch(r.strip())][-1])
+            evidence["link_epoch"] = match_epoch(link_time, 0) if link_time else 0
             evidence.update({"linked": True, "reflector": reflector.upper(), "module": module.upper(),
                              "link_protocol": DSTAR_PROTOCOL_LABELS[protocol.lower()]})
         else:
@@ -1625,13 +1641,20 @@ def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
         return None
     linked, reflector, module = value.get("linked"), value.get("reflector"), value.get("module")
     protocol, issues, headers = value.get("link_protocol"), value.get("issues"), value.get("headers")
+    ends = value.get("ends", [])
     if (linked not in (True, False, None)
             or not isinstance(reflector, str) or not re.fullmatch(r"(?:[A-Z0-9]{3,7})?", reflector)
             or not isinstance(module, str) or not re.fullmatch(r"[A-Z]?", module)
             or protocol not in ("", *DSTAR_PROTOCOL_LABELS.values())
             or not isinstance(issues, list) or len(issues) > 2
-            or not isinstance(headers, list) or len(headers) > HOST_DMR_ACTIVITY_LIMIT):
+            or not isinstance(headers, list) or len(headers) > HOST_DMR_ACTIVITY_LIMIT
+            or not isinstance(ends, list) or len(ends) > HOST_DMR_ACTIVITY_LIMIT):
         return None
+    end_rows = [row for row in ends if isinstance(row, str) and len(row) <= 512
+                and (m := DSTAR_END_RE.fullmatch(row)) and now - match_epoch(m, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS]
+    link_epoch = value.get("link_epoch", 0)
+    if type(link_epoch) is not int or not 0 <= link_epoch <= now + 2:
+        link_epoch = 0
     rows = []
     for row in headers:
         match = DSTAR_SOURCE_RE.fullmatch(row) if isinstance(row, str) and len(row) <= 512 else None
@@ -1639,7 +1662,7 @@ def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
             rows.append(row)
     return {"linked": linked, "reflector": reflector, "module": module, "link_protocol": protocol,
             "issues": [clean_caller(issue, 200) for issue in issues if isinstance(issue, str) and clean_caller(issue, 200)],
-            "headers": rows}
+            "headers": rows, "ends": end_rows, "link_epoch": link_epoch}
 
 
 def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
@@ -1658,12 +1681,24 @@ def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
     else:
         evidence = host
         seen = set(state.get("dstar_host_seen") or [])
-        rows = [row for row in host["headers"] if row not in seen]
-        state["dstar_host_seen"] = list(host["headers"])
+        merged = list(host["headers"]) + list(host.get("ends", []))
+        rows = [row for row in merged if row not in seen]
+        state["dstar_host_seen"] = merged
+        rows.sort(key=lambda row: match_epoch(
+            DSTAR_SOURCE_RE.fullmatch(row) or DSTAR_END_RE.fullmatch(row), 0))
         issues = list(host["issues"])
     state.update({key: evidence[key] for key in ("linked", "reflector", "module", "link_protocol")})
+    # The gateway logs only its own link to the reflector, never other clients.
+    link_epoch = int(evidence.get("link_epoch", 0) or 0)
+    if evidence.get("linked") and link_epoch > 0 and now - link_epoch <= BRIDGE_RECENT_MAX_AGE_SECONDS:
+        name = f"{evidence['reflector']} {evidence['module']}".strip()
+        events = [e for e in state.get("client_events", []) if isinstance(e, dict)]
+        if not any(e.get("callsign") == name and e.get("epoch") == link_epoch for e in events):
+            events.append({"callsign": name, "event": "connect", "epoch": link_epoch})
+            events.sort(key=lambda e: int(e.get("epoch", 0) or 0), reverse=True)
+            state["client_events"] = events[:100]
     for row in rows:
-        apply_activity_line(state, row, "dstar", now, local_identities)
+        apply_activity_line(state, row, "dstar", now, local_identities, dstar_end=host is not None)
     return issues
 
 
@@ -2429,9 +2464,11 @@ def sanitize_host_dmr_line(line: str, now: int, *, resolve_id: bool = True) -> s
 def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVITY_PATH,
                               log_dir: Path = MMDVM_LOG_DIR, once: bool = False) -> None:
     follower = MmdvmFollower(log_dir)
+    dstar_follower = MmdvmFollower(log_dir)
     events: dict[str, list[str]] = {}
     dstar_cursors: dict[str, dict[str, Any]] = {}
     dstar_headers: dict[str, list[str]] = {}
+    dstar_ends: dict[str, list[str]] = {}
     while True:
         config = _safe_json(config_path, required_uid=0, forbidden_write_mask=0o002) or {}
         modes = managed_host_activity_modes(config)
@@ -2454,6 +2491,23 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
         # The Docker web container cannot read host D-Star gateway logs or
         # the AMBE stick status; publish only their canonical evidence.
         dstar: dict[str, dict[str, Any]] = {}
+        dstar_ids = [str(b["id"]) for b in all_configured_standard_bridges(config)
+                     if str(b.get("mode", "")).lower() == "dstar"]
+        for row in (dstar_follower.read_lines(
+                allowed_stems=frozenset(f"MMDVM_Bridge_{i}" for i in dstar_ids), tag_stem=True)
+                if dstar_ids else []):
+            stem, _, line = row.partition("\t")
+            match = DSTAR_END_RE.fullmatch(line.rstrip("\r\n")) if len(line) <= 512 else None
+            if match is None:
+                continue
+            ts = re.match(r"^[MIWEF]:\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})", line)
+            bridge_id = stem[len("MMDVM_Bridge_"):]
+            if ts and bridge_id in dstar_ids:
+                end_rows = dstar_ends.setdefault(bridge_id, [])
+                canonical = f"M: {ts.group(1)} D-Star, received network end of transmission, {float(match.group(3)):.1f} seconds"
+                if not end_rows or end_rows[-1] != canonical:
+                    end_rows.append(canonical)
+                    del end_rows[:-HOST_DMR_ACTIVITY_LIMIT]
         for bridge in all_configured_standard_bridges(config):
             bridge_id = str(bridge["id"])
             if str(bridge.get("mode", "")).lower() != "dstar":
@@ -2465,10 +2519,16 @@ def publish_host_dmr_activity(config_path: Path, output: Path = HOST_DMR_ACTIVIT
                        if (match := DSTAR_SOURCE_RE.fullmatch(row))
                        and now - match_epoch(match, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS]
             issue = dstar_stick_issue(bridge, now)
-            dstar[bridge_id] = {**evidence, "issues": [issue] if issue else [], "headers": list(rows)}
+            ends = dstar_ends.setdefault(bridge_id, [])
+            ends[:] = [row for row in ends[-HOST_DMR_ACTIVITY_LIMIT:]
+                       if (m := DSTAR_END_RE.fullmatch(row))
+                       and now - match_epoch(m, 0) <= ACTIVE_STATE_MAX_AGE_SECONDS]
+            dstar[bridge_id] = {**evidence, "issues": [issue] if issue else [], "headers": list(rows),
+                                "ends": list(ends)}
         for bridge_id in set(dstar_cursors) - set(dstar):
             dstar_cursors.pop(bridge_id, None)
             dstar_headers.pop(bridge_id, None)
+            dstar_ends.pop(bridge_id, None)
         atomic_json(output, {"schema": 1, "updated_epoch": now, "node": str(config.get("node", "")),
                              "events": events, "dstar": dstar})
         if once:

@@ -309,11 +309,35 @@ html[data-sticky-header="off"] .page-header {
   height: 58px;
   object-fit: contain;
 }
-html[data-theme="light"] .page-logo img {
+html[data-theme="light"] .page-logo img,
+html[data-theme="light"] .brand-preview img {
   padding: 2px 4px;
   border: 1px solid #40545e;
   border-radius: 5px;
   background: #263943;
+}
+/* The network's own logo (Logo & name page): keep its shape, no plate. */
+html .page-logo img.custom-logo,
+html .brand-preview img.custom-logo {
+  width: auto;
+  max-width: 180px;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 0;
+}
+.brand-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 4px 0 12px;
+}
+.brand-preview img {
+  height: 70px;
+  object-fit: contain;
+}
+html .brand-preview img.custom-logo {
+  max-width: min(100%, 360px);
 }
 .page-crumb {
   color: var(--accent);
@@ -429,6 +453,9 @@ html[data-theme="light"] .page-logo img {
   .page-logo img {
     width: 46px;
     height: 46px;
+  }
+  html .page-logo img.custom-logo {
+    max-width: 110px;
   }
   .page-header p {
     display: none;

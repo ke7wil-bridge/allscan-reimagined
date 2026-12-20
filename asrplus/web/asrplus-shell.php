@@ -91,13 +91,25 @@ function asrplus_menu(string $base, string $page): string {
         : $row('#preferences', 'Preferences');
     return $html
         . '<div class="menu-divider" role="separator"></div>'
-        . '<div class="menu-group"><button class="menu-row menu-group-toggle" type="button" aria-expanded="false" aria-controls="menu-group-theme">'
+        . '<div class="menu-group"><button class="menu-row menu-group-toggle" type="button" aria-expanded="' . ($page === 'branding/' ? 'true' : 'false') . '" aria-controls="menu-group-theme">'
         . '<span>Theme</span><span class="menu-chevron" aria-hidden="true"></span></button>'
-        . '<div id="menu-group-theme" class="menu-sub" role="group" aria-label="Theme" hidden>' . $themes . '</div></div>'
+        . '<div id="menu-group-theme" class="menu-sub" role="group" aria-label="Theme"' . ($page === 'branding/' ? '' : ' hidden') . '>' . $themes
+        . $row('branding/', 'Logo & name', ' data-menu-page="branding/"' . ($page === 'branding/' ? ' aria-current="page"' : '')) . '</div></div>'
         . $preferences
         . '<div class="menu-divider" role="separator"></div>'
         . '<a class="menu-row" role="menuitem" href="/asr/">Open ASR</a>'
         . '</div></nav>';
+}
+
+// The header logo: the network's own (Logo & name page) when that is on,
+// otherwise ASR's. $base: path from the page to the dashboard; $alt for
+// ASR's logo, $customAlt (default: the same) for the network's.
+function asrplus_logo_img(string $base, string $alt, ?string $customAlt = null): string {
+    $brand = asrplus_branding();
+    $logo = $brand['logo'] ?? null;
+    if ($logo === null) return '<img src="/asr/asr-logo-bright-r-tight.png" alt="' . asrplus_shell_escape($alt) . '">';
+    return '<img class="custom-logo" src="' . asrplus_shell_escape($base . 'logo.php?v=' . substr($logo['sha256'], 0, 16))
+        . '" width="' . $logo['width'] . '" height="' . $logo['height'] . '" alt="' . asrplus_shell_escape($customAlt ?? $alt) . '">';
 }
 
 // The header every page except the dashboard uses: logo back to the
@@ -119,10 +131,10 @@ function asrplus_page_header(string $page, string $network, string $title, strin
         break;
     }
     return '<header class="topbar page-header" data-page="' . $e($page) . '">'
-        . '<a class="page-logo" href="' . $base . '"><img src="/asr/asr-logo-bright-r-tight.png" alt="ASRPlus dashboard"></a>'
+        . '<a class="page-logo" href="' . $base . '">' . asrplus_logo_img($base, 'ASRPlus dashboard') . '</a>'
         . '<div class="page-title">'
         . '<div class="page-crumb">' . ($groupLabel !== '' && $groupLabel !== $title ? $e($groupLabel) . ' <span aria-hidden="true">›</span> ' : '') . '<span id="page-crumb-current">' . $e($title) . '</span></div>'
-        . '<h1>' . $e($network) . '</h1>'
+        . '<h1>' . $e(asrplus_display_name($network)) . '</h1>'
         . ($about !== '' ? '<p>' . $e($about) . '</p>' : '')
         . '</div>'
         . asrplus_menu($base, $page)
@@ -152,7 +164,7 @@ function asrplus_settings_page_begin(string $page, string $title, string $about,
     if (!$allowed) http_response_code(403);
     $network = $allowed ? asrplus_network() : ['state' => 'blocked'];
     $ok = $allowed && $network['state'] === 'ok';
-    $name = $network['state'] === 'ok' ? (string) $network['name'] : 'ASRPlus';
+    $name = $network['state'] === 'ok' ? asrplus_display_name((string) $network['name']) : 'ASRPlus';
     $e = 'asrplus_shell_escape';
     echo '<!doctype html>', "\n", '<html lang="en">', "\n<head>\n",
         '  <meta charset="utf-8">', "\n",
