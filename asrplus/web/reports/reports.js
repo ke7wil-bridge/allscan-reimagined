@@ -741,6 +741,7 @@
     updates: "Updates",
     rules: "Rules",
     alerts: "Alerts & email",
+    branding: "Logo & name",
   };
   function activityRows(rows) {
     return rows
