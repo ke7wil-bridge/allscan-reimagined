@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""ASRPlus live talker updates (off by default), offline.
+
+Covers: off by default and the switch, the member's feed (changes, heartbeat,
+unavailable when stale), one feed at a time, the master's checks of each frame
+(identity, order, clock skew, cleaning), what the dashboard collector accepts,
+the collector pointing members at the feed file, and the CLI/web entry.
+Documentation node numbers only. Run: python3 asrplus/tests/test_fast.py
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "common"))
+
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as capnet  # noqa: E402
+import asrplus_fast as fast  # noqa: E402
+import asrplus_network  # noqa: E402
+
+NOW = 2_000_000_000
+NODE = "1998"
+
+
+def load(name, relative):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / relative))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ENDPOINT = load("asrplus_endpoint_fast_test", "controller/asrplus-remote-endpoint")
+COLLECTOR = load("asrplus_status_fast_test", "controller/asrplus-status")
+AGENT = load("asrplus_agent_fast_test", "member/asrplus-agent")
+CLI = load("asrplus_fast_cli_test", "setup/asrplus-fast")
+
+
+def watcher(**changes):
+    return {"healthy": True, "talker_authority": "asr", "updated_epoch": NOW, "talker_source_epoch": NOW,
+            "current_talker": {"node": "2001", "callsign": "N0CALL", "info": "N0CALL", "started_epoch": NOW - 3},
+            "last_talkers": [{"node": "2002", "info": "N1TEST", "event_epoch": NOW - 20, "duration": 4}],
+            "talker_sequence": 7} | changes
+
+
+def line(snapshot=None, node=NODE, **changes):
+    snap = snapshot if snapshot is not None else {k: v for k, v in watcher().items() if k in fast.SNAPSHOT_KEYS}
+    return json.dumps({"schema": 1, "node": node, "observed_epoch_ms": NOW * 1000, "snapshot": snap} | changes)
+
+
+class Clock:
+    def __init__(self, start=float(NOW)):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Fast(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / "etc/allscan-reimagined").mkdir(parents=True)
+        (self.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
+            {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
+            {"id": "hub-b", "node": NODE, "label": "Hub B", "address": "192.0.2.11"}]}))
+        (self.root / capacity.ROLE).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / capacity.ROLE).write_text("controller\n")
+        self.clock = Clock()
+        self.env = capnet.Env(self.root, clock=self.clock)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    # switch
+    def test_off_by_default_then_on_and_off(self):
+        self.assertFalse(fast.overview(self.env)["on"])
+        self.assertFalse(fast.is_on(self.root / "missing.json"))
+        (self.root / "bad.json").write_text("not json")
+        self.assertFalse(fast.is_on(self.root / "bad.json"))
+        self.assertTrue(fast.save(self.env, on=True, actor="op")["on"])
+        self.assertTrue(fast.enabled(self.env))
+        self.assertEqual(json.loads((self.root / fast.SETTINGS).read_text())["changedBy"], "op")
+        self.assertFalse(fast.save(self.env, on=False)["on"])
+        with self.assertRaises(fast.FastError):
+            fast.save(self.env, on="yes")
+
+    def test_overview_shows_which_nodes_are_live(self):
+        fast.save(self.env, on=True)
+        folder = self.root / "var/lib/asrplus/fast-talkers"
+        folder.mkdir(parents=True)
+        (folder / "hub-b.json").write_text(json.dumps({"observed_epoch_ms": NOW * 1000 - 1000}))
+        self.assertEqual(fast.overview(self.env)["nodes"], [{"id": "hub-b", "name": "Hub B", "live": True}])
+        (folder / "hub-b.json").write_text(json.dumps({"observed_epoch_ms": (NOW - 60) * 1000}))
+        self.assertFalse(fast.overview(self.env)["nodes"][0]["live"])
+
+    # member feed
+    def test_snapshot_frame_stale_or_unhealthy_is_unavailable(self):
+        ok = fast.snapshot_frame(watcher(), NODE, NOW * 1000)
+        self.assertEqual(ok["snapshot"]["talker_authority"], "asr")
+        self.assertEqual(ok["snapshot"]["current_talker"]["info"], "N0CALL")
+        for bad in (None, [], watcher(healthy=False), watcher(talker_authority="unknown"),
+                    watcher(updated_epoch=NOW - 60), watcher(current_talker="x"), watcher(last_talkers=None)):
+            self.assertEqual(fast.snapshot_frame(bad, NODE, NOW * 1000)["snapshot"], {"talker_authority": "unavailable"})
+
+    def test_stream_sends_changes_at_once_and_a_heartbeat(self):
+        path = self.root / "talkers.json"
+        path.write_text(json.dumps(watcher()))
+        lines = []
+        steps = {"n": 0}
+
+        def sleep(seconds):
+            steps["n"] += 1
+            self.clock.sleep(seconds)
+            if steps["n"] == 3:  # a talker change shows up on the very next look
+                path.write_text(json.dumps(watcher(current_talker={}, talker_sequence=8, updated_epoch=NOW)))
+
+        for item in fast.stream(path, NODE, clock=self.clock, sleep=sleep, seconds=2.55):
+            lines.append((round(self.clock.now - NOW, 1), json.loads(item)))
+        times = [t for t, _ in lines]
+        self.assertEqual(times[0], 0.0)
+        self.assertIn(0.3, times)  # the change, not waiting for the one-second heartbeat
+        self.assertEqual(lines[1][1]["snapshot"]["current_talker"], {})
+        self.assertTrue(any(t >= 1.0 for t in times[2:]))  # and still a heartbeat after that
+        self.assertLessEqual(len(lines), 5)
+
+    def test_stream_reports_unavailable_when_the_file_goes_away(self):
+        out = list(fast.stream(self.root / "none.json", NODE, clock=self.clock, sleep=self.clock.sleep, seconds=0.5))
+        self.assertEqual(json.loads(out[0])["snapshot"], {"talker_authority": "unavailable"})
+
+    def test_member_allows_one_feed_at_a_time(self):
+        (self.root / "talkers.json").write_text(json.dumps(watcher(updated_epoch=int(__import__("time").time()))))
+        config = {"node": NODE, "talkerStatus": str(self.root / "talkers.json"),
+                  "fastStreamLock": str(self.root / "fast.lock")}
+        with (self.root / "fast.lock").open("a") as held:
+            __import__("fcntl").flock(held, __import__("fcntl").LOCK_EX)
+            out = io.StringIO()
+            self.assertEqual(AGENT.talkers_stream(config, out), 1)
+            self.assertIn("already open", out.getvalue())
+
+    # master checks
+    def clean(self, row, current, generated, fresh):
+        return ENDPOINT.clean_talker(row, current, generated, fresh)
+
+    def test_master_frame_cleans_and_stamps_on_arrival(self):
+        now_ms = NOW * 1000 + 250
+        frame = fast.master_frame(line(), NODE, now_ms, 0, self.clean)
+        self.assertEqual((frame["schema"], frame["node"], frame["observed_epoch_ms"]), (1, NODE, now_ms))
+        self.assertEqual(frame["talker_authority"], "asr")
+        self.assertEqual(frame["current_talker"]["info"], "N0CALL")
+        self.assertEqual(len(frame["last_talkers"]), 1)
+        self.assertEqual(frame["timing"], {"receiver_received_epoch_ms": now_ms, "talker_sequence": 7})
+
+    def test_master_frame_refuses_bad_frames(self):
+        now_ms = NOW * 1000
+        for bad in ("not json", "[]", line(node="1997"), line(schema=2), line(extra=1),
+                    line(snapshot={"surprise": 1}), line(snapshot="x")):
+            with self.assertRaises(ValueError, msg=bad):
+                fast.master_frame(bad, NODE, now_ms, 0, self.clean)
+        with self.assertRaises(ValueError):
+            fast.master_frame(line(), NODE, now_ms, now_ms, self.clean)  # out of order
+        with self.assertRaises(ValueError):
+            fast.master_frame("x" * (fast.MAX_FRAME_BYTES + 1), NODE, now_ms, 0, self.clean)
+
+    def test_master_frame_unavailable_and_clock_skew_fail_closed(self):
+        now_ms = NOW * 1000
+        gone = fast.master_frame(line(snapshot={"talker_authority": "unavailable"}), NODE, now_ms, 0, self.clean)
+        self.assertEqual((gone["talker_authority"], gone["current_talker"]), ("unavailable", {}))
+        ahead = {k: v for k, v in watcher(talker_source_epoch=NOW + 60).items() if k in fast.SNAPSHOT_KEYS}
+        self.assertEqual(fast.master_frame(line(snapshot=ahead), NODE, now_ms, 0, self.clean)["talker_authority"], "unavailable")
+        old = {k: v for k, v in watcher(talker_source_epoch=NOW - 60).items() if k in fast.SNAPSHOT_KEYS}
+        self.assertEqual(fast.master_frame(line(snapshot=old), NODE, now_ms, 0, self.clean)["talker_authority"], "unavailable")
+        near = {k: v for k, v in watcher(talker_source_epoch=NOW + 2).items() if k in fast.SNAPSHOT_KEYS}
+        self.assertEqual(fast.master_frame(line(snapshot=near), NODE, now_ms, 0, self.clean)["talker_authority"], "asr")
+
+    def test_master_frame_drops_bad_rows_like_a_status_request(self):
+        snap = {k: v for k, v in watcher(current_talker={"node": "bad node!"}).items() if k in fast.SNAPSHOT_KEYS}
+        frame = fast.master_frame(line(snapshot=snap), NODE, NOW * 1000, 0, self.clean)
+        self.assertEqual(frame["current_talker"], {})
+
+    # collector
+    def test_collector_accepts_the_master_frame(self):
+        now_ms = NOW * 1000 + 100
+        frame = fast.master_frame(line(), NODE, now_ms, 0, self.clean)
+        chosen, fresh = COLLECTOR.select_fast_talkers(
+            {"talker_authority": "asr", "talker_source_epoch": NOW - 4, "generated_epoch": NOW - 4}, {}, frame, now_ms + 200, NODE)
+        self.assertTrue(fresh)
+        self.assertEqual(chosen["current_talker"]["info"], "N0CALL")
+
+    def test_collector_ignores_a_feed_that_stopped(self):
+        now_ms = NOW * 1000
+        frame = fast.master_frame(line(), NODE, now_ms, 0, self.clean)
+        chosen, fresh = COLLECTOR.select_fast_talkers(
+            {"talker_authority": "unknown"}, {}, frame, now_ms + 10_000, NODE)
+        self.assertEqual((chosen, fresh), ({}, False))  # never shows an old talker as live
+
+    def test_collector_points_members_at_the_feed_file_and_never_the_master(self):
+        network = asrplus_network.load(self.root / capacity.NETWORK)
+        config = COLLECTOR.collector_config(network, {})
+        hubs = {hub["id"]: hub for hub in config["hubs"]}
+        self.assertEqual(hubs["hub-b"]["fastTalkerStatusFile"], str(COLLECTOR.FAST_ROOT / "hub-b.json"))
+        self.assertNotIn("fastTalkerStatusFile", hubs["hub-a"])
+        self.assertIn(str(COLLECTOR.FAST_ROOT / "hub-b.json"),
+                      COLLECTOR.watched_files(config, self.root / "collector.json"))
+
+    # entry points
+    def test_cli_web(self):
+        self.assertFalse(CLI.web(self.env, '{"action": "save", "x": 1}')["ok"])
+        self.assertFalse(CLI.web(self.env, '{"action": "save", "on": "yes"}')["ok"])
+        self.assertFalse(CLI.web(self.env, '{"action": "nope"}')["ok"])
+        result = CLI.web(self.env, '{"action": "save", "on": true, "actor": "op"}')
+        self.assertTrue(result["ok"] and result["on"], result)
+        self.assertTrue(fast.enabled(self.env))
+        (self.root / capacity.ROLE).write_text("member\n")
+        self.assertFalse(CLI.web(self.env, '{"action": "overview"}')["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

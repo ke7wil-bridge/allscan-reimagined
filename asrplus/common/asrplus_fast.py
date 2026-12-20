@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Live talker updates: optional, off by default, master only, read-only.
+
+Normally the master learns who is talking on a member when it next asks for that
+member's status (about once a second at best). With this switched on, the master
+also keeps one extra, read-only connection open to each member over the same
+pinned SSH key. The member sends its talker list the moment it changes, and
+once a second as a heartbeat, so the dashboard follows a talker within a
+fraction of a second instead of waiting for the next status request.
+
+Only the talker list travels this way. Links, capacity, commands and settings
+still use the normal status requests, and the dashboard falls back to them on
+its own if the live connection drops. Nothing here changes a node.
+
+Member side: `stream` (called from the agent's `talkers-stream` request).
+Master side: `master_frame` (check and clean one received frame) and the
+on/off switch in /etc/asrplus/fast-talkers.json.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+import asrplus_capacity as capacity
+import asrplus_capacity_network as capnet
+
+SETTINGS = "etc/asrplus/fast-talkers.json"
+SETTINGS_PATH = Path("/" + SETTINGS)
+FAST_ROOT = Path("/var/lib/asrplus/fast-talkers")
+HEARTBEAT_SECONDS = 1.0
+POLL_SECONDS = 0.1
+MAX_STREAM_SECONDS = 600       # the master simply reconnects
+MAX_SKEW_SECONDS = 5           # member clock may run this far ahead of the master's
+MAX_FRAME_BYTES = 256 * 1024
+NODE = re.compile(r"[0-9]{3,10}")
+SNAPSHOT_KEYS = ("current_talker", "last_talkers", "talker_source_epoch", "talker_authority",
+                 "talker_sequence")
+
+
+class FastError(capacity.CapacityError):
+    pass
+
+
+def is_on(path: Path = SETTINGS_PATH) -> bool:
+    """True only when the file says so; a missing or damaged file means off."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(value, dict) and value.get("on") is True
+
+
+def enabled(env: capnet.Env) -> bool:
+    return is_on(env.path(SETTINGS))
+
+
+def save(env: capnet.Env, *, on: Any, actor: str = "") -> dict:
+    if type(on) is not bool:
+        raise FastError("Live talker updates must be on or off.")
+    capnet.network(env)  # refuses on a node that is not part of a network
+    capacity._atomic_json(env.path(SETTINGS), {"on": on, "changedBy": str(actor)[:80],
+                                               "changedAt": int(env.clock())}, 0o600)
+    return overview(env) | {"message": "Live talker updates are on. The dashboard follows talkers as they change."
+                            if on else "Live talker updates are off. The dashboard uses the normal status requests."}
+
+
+def overview(env: capnet.Env) -> dict:
+    net = capnet.network(env)
+    on = enabled(env)
+    now = int(env.clock())
+    nodes = []
+    for hub in net.members():
+        frame = _read(env.path("var/lib/asrplus/fast-talkers") / f"{hub.id}.json")
+        seen = frame.get("observed_epoch_ms")
+        age = now - seen // 1000 if type(seen) is int and seen > 0 else None
+        nodes.append({"id": hub.id, "name": hub.label,
+                      "live": bool(on and age is not None and 0 <= age <= 4)})
+    return {"ok": True, "on": on, "nodes": nodes}
+
+
+def _read(path: Path) -> dict:
+    value = capacity._read_json(path)
+    return value if isinstance(value, dict) else {}
+
+
+# --- member side -----------------------------------------------------------------
+
+def snapshot_frame(raw: Any, node: str, now_ms: int) -> dict:
+    """One frame from the member's talker watcher file; unavailable if it is missing or stale."""
+    frame = {"schema": 1, "node": node, "observed_epoch_ms": now_ms,
+             "snapshot": {"talker_authority": "unavailable"}}
+    if not isinstance(raw, dict) or raw.get("healthy") is not True or raw.get("talker_authority") != "asr":
+        return frame
+    try:
+        if not -2 <= now_ms // 1000 - int(float(raw["updated_epoch"])) <= 12:
+            return frame
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return frame
+    kept = {key: raw[key] for key in SNAPSHOT_KEYS if key in raw}
+    if not isinstance(kept.get("current_talker"), dict) or not isinstance(kept.get("last_talkers"), list):
+        return frame
+    kept["last_talkers"] = kept["last_talkers"][:25]
+    kept["talker_authority"] = "asr"
+    frame["snapshot"] = kept
+    return frame
+
+
+def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
+           sleep: Callable[[float], None] = time.sleep, seconds: float = MAX_STREAM_SECONDS,
+           ) -> Iterator[str]:
+    """Yield one JSON line when the talker file changes, and at least once a second."""
+    started = clock()
+    last_sent, last_key = 0.0, None
+    while clock() - started < seconds:
+        now = clock()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        frame = snapshot_frame(raw, node, int(now * 1000))
+        key = json.dumps(frame["snapshot"], sort_keys=True)
+        if key != last_key or now - last_sent >= HEARTBEAT_SECONDS:
+            line = json.dumps(frame, sort_keys=True)
+            if len(line) <= MAX_FRAME_BYTES:
+                yield line
+            last_key, last_sent = key, now
+        sleep(POLL_SECONDS)
+
+
+# --- master side -----------------------------------------------------------------
+
+def master_frame(line: str, node: str, now_ms: int, previous_ms: int,
+                 clean: Callable[[Any, bool, int, bool], dict]) -> dict:
+    """Check one received line and return the frame the dashboard collector reads.
+
+    `clean(row, current, generated, source_fresh)` is the master's usual talker
+    cleaning (the same one the status requests go through), so a live talker row
+    looks exactly like one from a status request. Raises ValueError for a frame
+    that must not be used.
+    """
+    if len(line) > MAX_FRAME_BYTES:
+        raise ValueError("frame too large")
+    frame = json.loads(line)
+    if (not isinstance(frame, dict) or set(frame) != {"schema", "node", "observed_epoch_ms", "snapshot"}
+            or frame["schema"] != 1 or frame["node"] != node or not NODE.fullmatch(node)
+            or not isinstance(frame["snapshot"], dict) or set(frame["snapshot"]) - set(SNAPSHOT_KEYS)):
+        raise ValueError("frame is not valid")
+    if now_ms <= previous_ms:
+        raise ValueError("frame arrived out of order")
+    # The frame's own clock is never trusted; the master stamps when it arrived.
+    snapshot = frame["snapshot"]
+    out = {"schema": 1, "node": node, "observed_epoch_ms": now_ms, "talker_source_epoch": 0,
+           "talker_authority": "unavailable", "current_talker": {}, "last_talkers": [],
+           "timing": {"receiver_received_epoch_ms": now_ms}}
+    if snapshot.get("talker_authority") != "asr":
+        return out
+    source = snapshot.get("talker_source_epoch")
+    if type(source) not in (int, float) or not 0 < source <= 253402300799:
+        return out
+    source = int(source)
+    generated = now_ms // 1000
+    if source - generated > MAX_SKEW_SECONDS or generated - source > 15:
+        return out
+    source = min(source, generated)
+    current, history = snapshot.get("current_talker"), snapshot.get("last_talkers")
+    if not isinstance(current, dict) or not isinstance(history, list):
+        return out
+    fresh = generated - source <= 10
+    out["talker_authority"], out["talker_source_epoch"] = "asr", source
+    out["current_talker"] = clean(current, True, generated, fresh)
+    out["last_talkers"] = [row for row in (clean(item, False, generated, fresh) for item in history[:25]) if row]
+    sequence = snapshot.get("talker_sequence")
+    if type(sequence) is int and 0 <= sequence < 2**53:
+        out["timing"]["talker_sequence"] = sequence
+    return out

@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import tempfile
 import time
 import asrplus_update_status
 import asrplus_release_check_request
+import asrplus_fast
 import asrplus_network
 import asrplus_policy
 import asrplus_policy_store
@@ -115,6 +117,59 @@ def security_audit(hub: str, event: str, allowed: bool, reason: str = "",
     os.chmod(SECURITY_AUDIT_PATH, 0o640)
 
 
+def clean_talker(row: object, current: bool, generated: int, source_fresh: bool) -> dict:
+    """One talker row as the master keeps it (shared by status requests and the live feed)."""
+    if not isinstance(row, dict):
+        return {}
+    node = str(row.get("node", ""))[:16]
+    if not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", node):
+        return {}
+    network_node = str(row.get("network_node", ""))[:16]
+    if network_node and not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", network_node):
+        network_node = ""
+    event = int(row.get("event_epoch") or 0)
+    started = int(row.get("started_epoch") or row.get("keyed_started_epoch") or 0)
+    if current and (started <= 0 or abs(generated - started) > 86400):
+        return {}
+    if not current and (event <= 0 or event > generated + 30 or generated - event > 86400):
+        return {}
+    raw_duration = row.get("duration")
+    if type(raw_duration) not in (int, float):
+        raw_duration = row.get("duration_seconds")
+    seconds = max(0, min(86400, int(raw_duration))) if type(raw_duration) in (int, float) and 0 <= raw_duration <= 86400 else 0
+    cleaned = {
+        "node": node, "network_node": network_node,
+        "label": str(row.get("label", ""))[:140],
+        "callsign": str(row.get("callsign", ""))[:80],
+        "info": str(row.get("info", ""))[:140],
+        "source": str(row.get("source", ""))[:32],
+        "identity_provenance": str(row.get("identity_provenance", ""))[:64],
+        "started_epoch": started,
+        "description": str(row.get("description", ""))[:80],
+        "location": str(row.get("location", ""))[:80],
+        "event_epoch": event, "keyed_started_epoch": started,
+        "duration_seconds": seconds,
+        "last_keyed": str(row.get("last_keyed", ""))[:24],
+        "originated_locally": row.get("originated_locally") is True,
+    }
+    if row.get("identity_authority") == "asr_echolink_session_v1" and cleaned["source"].lower() == "echolink":
+        call = row.get("callsign", "")
+        provenance = row.get("identity_provenance")
+        valid_node = bool(re.fullmatch(r"3[0-9]{6}", node) and int(node[1:]))
+        valid = (valid_node and network_node == str(int(node[1:]))
+                 and source_fresh
+                 and isinstance(provenance, str)
+                 and provenance in ({"asr_echolink_session"} if current else {"asr_echolink_session", "asr_echolink_session_final"})
+                 and 0 < started <= generated and (current or started <= event <= generated + 30)
+                 and isinstance(call, str) and re.fullmatch(r"[A-Z0-9*][A-Z0-9*/-]{1,11}", call)
+                 and any(c.isalpha() for c in call) and call not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"}
+                 and row.get("info") == call)
+        cleaned.update(identity_authority="asr_echolink_session_v1",
+                       identity_provenance=provenance if valid else "echolink_transport",
+                       callsign=call if valid else "", info=call if valid else "Unknown EchoLink")
+    return cleaned
+
+
 def sanitize_status(hub: str, payload: dict) -> dict:
     if str(payload.get("hub")) != hub or str(payload.get("node")) != HUB_NODES[hub]:
         raise ValueError("status identity mismatch")
@@ -172,55 +227,8 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         })
     bridges = payload.get("bridges") if isinstance(payload.get("bridges"), dict) else {}
     def talker(row: object, current: bool) -> dict:
-        if not isinstance(row, dict):
-            return {}
-        node = str(row.get("node", ""))[:16]
-        if not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", node):
-            return {}
-        network_node = str(row.get("network_node", ""))[:16]
-        if network_node and not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", network_node):
-            network_node = ""
-        event = int(row.get("event_epoch") or 0)
-        started = int(row.get("started_epoch") or row.get("keyed_started_epoch") or 0)
-        if current and (started <= 0 or abs(generated - started) > 86400):
-            return {}
-        if not current and (event <= 0 or event > generated + 30 or generated - event > 86400):
-            return {}
-        raw_duration = row.get("duration")
-        if type(raw_duration) not in (int, float):
-            raw_duration = row.get("duration_seconds")
-        seconds = max(0, min(86400, int(raw_duration))) if type(raw_duration) in (int, float) and 0 <= raw_duration <= 86400 else 0
-        cleaned = {
-            "node": node, "network_node": network_node,
-            "label": str(row.get("label", ""))[:140],
-            "callsign": str(row.get("callsign", ""))[:80],
-            "info": str(row.get("info", ""))[:140],
-            "source": str(row.get("source", ""))[:32],
-            "identity_provenance": str(row.get("identity_provenance", ""))[:64],
-            "started_epoch": started,
-            "description": str(row.get("description", ""))[:80],
-            "location": str(row.get("location", ""))[:80],
-            "event_epoch": event, "keyed_started_epoch": started,
-            "duration_seconds": seconds,
-            "last_keyed": str(row.get("last_keyed", ""))[:24],
-            "originated_locally": row.get("originated_locally") is True,
-        }
-        if row.get("identity_authority") == "asr_echolink_session_v1" and cleaned["source"].lower() == "echolink":
-            call = row.get("callsign", "")
-            provenance = row.get("identity_provenance")
-            valid_node = bool(re.fullmatch(r"3[0-9]{6}", node) and int(node[1:]))
-            valid = (valid_node and network_node == str(int(node[1:]))
-                     and source_fresh
-                     and isinstance(provenance, str)
-                     and provenance in ({"asr_echolink_session"} if current else {"asr_echolink_session", "asr_echolink_session_final"})
-                     and 0 < started <= generated and (current or started <= event <= generated + 30)
-                     and isinstance(call, str) and re.fullmatch(r"[A-Z0-9*][A-Z0-9*/-]{1,11}", call)
-                     and any(c.isalpha() for c in call) and call not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"}
-                     and row.get("info") == call)
-            cleaned.update(identity_authority="asr_echolink_session_v1",
-                           identity_provenance=provenance if valid else "echolink_transport",
-                           callsign=call if valid else "", info=call if valid else "Unknown EchoLink")
-        return cleaned
+        return clean_talker(row, current, generated, source_fresh)
+
     current_talker = talker(payload.get("current_talker"), True)
     last_talkers = []
     for candidate in payload.get("last_talkers", [])[:25]:
@@ -618,19 +626,25 @@ MIN_PULL_SECONDS = 2
 RETRY_FAILED_POLICY_SECONDS = 30
 
 
-def member_request(definition, verb: str, body: dict | None = None) -> dict:
-    """One request to a member's endpoint over its pinned SSH key."""
+def member_ssh_argv(definition) -> list[str]:
+    """The pinned SSH command to a member (shared ControlMaster connection)."""
     if not definition.address:
         raise RuntimeError(f"{definition.label} has no address")
     control = str(CONTROL_DIR / f"ssh-{definition.id}")
     CONTROL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    result = subprocess.run([
+    return [
         "/usr/bin/ssh", "-i", str(MASTER_KEY), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
         "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={MASTER_KNOWN_HOSTS}",
         "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no",
         "-o", "ControlMaster=auto", "-o", "ControlPersist=30", "-o", f"ControlPath={control}",
         "-o", "ConnectTimeout=6", *MEMBER_SSH_OPTIONS, f"{MEMBER_USER}@{definition.address}",
-    ], input=verb + "\n" + (json.dumps(body) if body is not None else ""),
+    ]
+
+
+def member_request(definition, verb: str, body: dict | None = None) -> dict:
+    """One request to a member's endpoint over its pinned SSH key."""
+    result = subprocess.run(member_ssh_argv(definition),
+        input=verb + "\n" + (json.dumps(body) if body is not None else ""),
         capture_output=True, text=True, timeout=PULL_TIMEOUT, check=False)
     try:
         response = json.loads(result.stdout or "{}")
@@ -693,6 +707,53 @@ def deliver_policy(definition, integrity: dict, now: float) -> None:
     security_audit(definition.id, "policy-delivered", ack.get("ok") is True, str(ack.get("message", "")))
 
 
+FAST_STALL_SECONDS = 4.0
+
+
+def fast_stream_once(definition, stop: threading.Event) -> None:
+    """One live talker connection to a member, until it drops, stalls or is switched off."""
+    hub = definition.id
+    destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
+    process = subprocess.Popen(member_ssh_argv(definition), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    previous_ms = 0
+    try:
+        process.stdin.write("talkers-stream\n")
+        process.stdin.flush()  # stdin stays open: closing it ends the stream
+        while not stop.is_set() and asrplus_fast.is_on():
+            ready = select.select([process.stdout], [], [], FAST_STALL_SECONDS)[0]
+            line = process.stdout.readline() if ready else ""
+            if not line:
+                return  # dropped or stalled; the caller reconnects
+            now_ms = time.time_ns() // 1_000_000
+            try:
+                frame = asrplus_fast.master_frame(line, definition.node, now_ms, previous_ms, clean_talker)
+            except ValueError:
+                return
+            previous_ms = now_ms
+            atomic_json(destination, frame)
+    finally:
+        process.kill()
+        process.wait()
+
+
+def fast_loop(definition, stop: threading.Event) -> None:
+    """Keep the live talker connection to one member up while the switch is on."""
+    hub = definition.id
+    destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
+    while not stop.is_set():
+        if not asrplus_fast.is_on():
+            destination.unlink(missing_ok=True)  # off: the dashboard uses plain status requests
+            stop.wait(2.0)
+            continue
+        try:
+            fast_stream_once(definition, stop)
+        except Exception as error:
+            security_audit(hub, "fast-talkers-failed", False, str(error)[:120])
+        destination.unlink(missing_ok=True)  # a dropped feed must not keep showing an old talker
+        stop.wait(2.0)
+
+
 def pull_member(definition) -> float:
     """One pass for one member; returns how long to wait before the next."""
     hub = definition.id
@@ -723,6 +784,13 @@ def pull_loop(stop: threading.Event | None = None) -> int:
     global NETWORK, HUB_NODES, SITE
     stop = stop or threading.Event()
     running: dict[str, threading.Thread] = {}
+    live: dict[str, threading.Thread] = {}
+
+    def fast_worker(hub_id: str) -> None:
+        try:
+            fast_loop(member(hub_id), stop)
+        except ValueError:
+            return  # removed from the network
 
     def worker(hub_id: str) -> None:
         delay = 0.0
@@ -745,6 +813,9 @@ def pull_loop(stop: threading.Event | None = None) -> int:
                 if hub.address and not (running.get(hub.id) and running[hub.id].is_alive()):
                     running[hub.id] = threading.Thread(target=worker, args=(hub.id,), daemon=True)
                     running[hub.id].start()
+                if hub.address and not (live.get(hub.id) and live[hub.id].is_alive()):
+                    live[hub.id] = threading.Thread(target=fast_worker, args=(hub.id,), daemon=True)
+                    live[hub.id].start()
         except Exception as error:
             print(f"pull setup failed: {str(error)[:160]}", file=sys.stderr, flush=True)
         stop.wait(3.0)
