@@ -57,6 +57,20 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+
+class AtomicWriteModes(unittest.TestCase):
+    def test_fixed_modes_never_reach_other_users_and_edits_keep_the_file_as_it_was(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            capacity._atomic_bytes(folder / "secret", b"x", 0o777)
+            self.assertEqual((folder / "secret").stat().st_mode & 0o777, 0o640)
+            theirs = folder / "theirs.conf"
+            theirs.write_bytes(b"old")
+            theirs.chmod(0o644)
+            capacity._atomic_bytes(theirs, b"new", None)  # an edit to someone else's file
+            self.assertEqual((theirs.read_bytes(), theirs.stat().st_mode & 0o777), (b"new", 0o644))
+
+
 class FakeNode:
     """Just enough of dpkg, apt-mark, id and systemctl for the installer."""
 

@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
 import tempfile
 import time
 from typing import Any, Callable
@@ -109,7 +110,9 @@ def _read_json(path: Path) -> Any:
         return None
 
 
-def _atomic_bytes(path: Path, data: bytes, mode: int) -> None:
+def _atomic_bytes(path: Path, data: bytes, mode: int | None, group: str | None = None) -> None:
+    """Write a file in one step. A fixed mode never gives anyone outside root and one named group access;
+    mode None keeps the file's own owner and permissions (for edits to files other software owns)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
@@ -117,11 +120,29 @@ def _atomic_bytes(path: Path, data: bytes, mode: int) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, mode & 0o640)  # never world-accessible, whatever the caller asks
+        if mode is None:
+            if path.exists():
+                info = path.stat()
+                shutil.copymode(path, temporary)
+                if os.geteuid() == 0:
+                    os.chown(temporary, info.st_uid, info.st_gid)
+        else:
+            os.chmod(temporary, mode & 0o640)  # owner and one group only, whatever the caller asks
+            _set_group(temporary, group)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def _set_group(path: Any, group: str | None) -> None:
+    """Hand a file to one group, when running as root and the group exists."""
+    if group and os.geteuid() == 0:
+        import grp
+        try:
+            os.chown(path, -1, grp.getgrnam(group).gr_gid)
+        except KeyError:
+            pass
 
 
 def _atomic_json(path: Path, payload: Any, mode: int = 0o600) -> None:
@@ -426,7 +447,7 @@ def _write_service_config(env: Env, want: dict) -> bool:
             return False
     except OSError:
         pass
-    _atomic_bytes(target, payload, 0o644)
+    _atomic_bytes(target, payload, 0o640, "asterisk")  # the admission service runs as asterisk
     return True
 
 
@@ -455,7 +476,7 @@ def _install(env: Env, state: dict, want: dict) -> None:
             raise CapacityError(f"The stock module could not be set aside: {result.stderr.strip()[:160]}")
     if _sha256(env.path(DIVERTED)) != module["stock"]:
         raise CapacityError("The set-aside stock module does not match; stopping.")
-    _atomic_bytes(env.path(MODULE), module["path"].read_bytes(), 0o644)
+    _atomic_bytes(env.path(MODULE), module["path"].read_bytes(), 0o640, "asterisk")
     # 3. Hold ASL3 Asterisk so an upgrade cannot replace the module unseen.
     already = held_packages(env)
     newly = [name for name in HELD if name not in already]
@@ -470,7 +491,7 @@ def _install(env: Env, state: dict, want: dict) -> None:
         backup = conf_path.with_name("rpt.conf.asrplus-capacity.bak")
         if not backup.exists():
             _atomic_bytes(backup, text.encode(), 0o640)
-        _atomic_bytes(conf_path, updated.encode(), conf_path.stat().st_mode & 0o777)
+        _atomic_bytes(conf_path, updated.encode(), None)
     state.update(phase="installed", vendor=vendor, module=module["sha256"], message="")
     _mark_changed(env, state)
 
@@ -486,7 +507,7 @@ def _begin_removal(env: Env, state: dict, want: dict) -> None:
         text = conf_path.read_text(encoding="utf-8")
         updated = remove_rpt_conf_line(text)
         if updated != text:
-            _atomic_bytes(conf_path, updated.encode(), conf_path.stat().st_mode & 0o777)
+            _atomic_bytes(conf_path, updated.encode(), None)
     except OSError:
         pass
     if diverted_by_us(env):
@@ -566,7 +587,7 @@ def apply(env: Env, want: dict) -> dict:
                         and _sha256(env.path(MODULE)) == state.get("module")):
                     # A newer ASRPlus brought a rebuilt module: put it in place
                     # for the next Asterisk restart.
-                    _atomic_bytes(env.path(MODULE), shipped["path"].read_bytes(), 0o644)
+                    _atomic_bytes(env.path(MODULE), shipped["path"].read_bytes(), 0o640, "asterisk")
                     state["module"] = shipped["sha256"]
                     _mark_changed(env, state)
                 if vendor != state.get("vendor") or _sha256(env.path(MODULE)) != state.get("module"):
