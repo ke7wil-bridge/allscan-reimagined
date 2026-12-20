@@ -137,10 +137,26 @@
       top: Number.parseInt($('r-top').value, 10), channels };
   }
 
+  let driftEdited = false;
+
+  function renderDrift() {
+    $('d-on').checked = data.drift.on;
+    $('d-files').value = data.drift.files.join('\n');
+    const drifted = data.active.filter((line) => line.includes('since it was approved')).length;
+    $('d-status').textContent = !data.drift.on ? 'Not watching.'
+      : (drifted ? `${drifted} file${drifted === 1 ? '' : 's'} changed since approval.` : 'All watched files match what you approved.');
+    $('d-accept').disabled = !data.drift.on;
+  }
+
+  function driftForm() {
+    return { on: $('d-on').checked, files: $('d-files').value.split('\n').map((line) => line.trim()).filter(Boolean) };
+  }
+
   function render(answer, saved = false) {
     data = answer;
     if (!edited || saved) { renderSettings(); edited = false; }
     if (!reportEdited || saved) { renderReports(); reportEdited = false; }
+    if (!driftEdited || saved) { renderDrift(); driftEdited = false; }
     const active = $('active');
     active.replaceChildren();
     for (const line of data.active.length ? data.active : ['Nothing wrong.']) {
@@ -258,6 +274,9 @@
   });
   $('r-save').addEventListener('click', () => void act({ action: 'save', settings: { reports: reportsForm() } }, [$('r-save')]));
   $('r-test').addEventListener('click', () => void act({ action: 'reporttest' }, [$('r-test')]));
+  for (const id of ['d-on', 'd-files']) $(id).addEventListener('input', () => { driftEdited = true; });
+  $('d-save').addEventListener('click', () => void act({ action: 'save', settings: { drift: driftForm() } }, [$('d-save')]));
+  $('d-accept').addEventListener('click', () => void act({ action: 'driftaccept' }, [$('d-accept')]));
   $('save').addEventListener('click', () => void act({ action: 'save', settings: settingsForm() }, [$('save')]));
   $('add').addEventListener('click', () => openEditor(null));
   $('test-all').addEventListener('click', () => void act({ action: 'test' }, [$('test-all')]));

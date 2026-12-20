@@ -58,6 +58,13 @@ moved into ASR, one tested piece at a time.
   weekly summary on the chosen weekday if wanted. One mail per report; reports
   from before it was turned on are never sent; a failed send is retried every
   15 minutes for two hours, then one note is kept in Recent messages.
+- Settings file guard (`common/asrplus_drift.py`, the Alerts page's Settings file
+  guard section, `asrplus-alerts drift on|off|accept`): optional, off by default,
+  master only, read-only. Watches up to 20 chosen files under /etc or /opt
+  (Asterisk and ASR settings are suggested) and alerts through the Alerts
+  channels when one changes, is removed, or changes owner or permissions. A file
+  is approved as it is when added; "Accept current files" approves the present
+  state. It never changes or restores a file.
 - Network alerts (`common/asrplus_alerts.py`, `setup/asrplus-alerts`,
   `asrplus-alerts.timer`, the dashboard's Alerts page): optional, off by
   default, master only, read-only. Every minute while on, the master reads what
