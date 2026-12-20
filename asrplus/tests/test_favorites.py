@@ -8,8 +8,10 @@ import asrplus_favorites as fav
 
 
 def row(node="12345", label="Test", **kw):
-    return {"node": node, "label": label, "mode": 3,
-            "description": "", "color": ""} | kw
+    result = {"node": node, "label": label, "mode": 3,
+              "description": "", "color": ""}
+    result.update(kw)
+    return result
 
 
 class FavoritesTests(unittest.TestCase):
@@ -60,8 +62,23 @@ class FavoritesTests(unittest.TestCase):
         self.assertNotEqual(fav.fingerprint(a), fav.fingerprint(b))
         view = fav.preview(a, b)
         self.assertEqual(view["differences"], [])
+        self.assertTrue(view["orderDiffers"])
         self.assertEqual(fav.reconcile(a, b, view["token"], "merge", {}, order="member"),
                          fav.validate(b))
+
+    def test_confirmation_requires_exact_post_write_fingerprint(self):
+        old, desired = [row()], [row(label="Updated")]
+        confirmed = {"observed": fav.fingerprint(desired)}
+        self.assertEqual(fav.confirm_update(desired, confirmed),
+                         {"status": "in sync", "confirmed": fav.fingerprint(desired)})
+        self.assertEqual(fav.confirm_update(desired, {"observed": fav.fingerprint(old)}),
+                         {"status": "differs", "expected": fav.fingerprint(desired),
+                          "observed": fav.fingerprint(old)})
+        for bad in ({}, {"observed": "bad"},
+                    {"observed": fav.fingerprint(desired), "member": "12345"}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(fav.FavoritesError):
+                    fav.confirm_update(desired, bad)
 
     def test_malformed_lists_and_payloads(self):
         for bad in (None, {}, [row(), row()], [row("abc")], [row(mode=True)],

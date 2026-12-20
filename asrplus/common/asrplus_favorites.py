@@ -108,8 +108,10 @@ def preview(master: Any, member: Any) -> dict:
     differences = [{"node": node, "master": a.get(node), "member": b.get(node)}
                    for node in nodes if a.get(node) != b.get(node)]
     hashes = {"master": fingerprint(left), "member": fingerprint(right)}
+    master_order, member_order = list(a), list(b)
     return {"token": hashlib.sha256(_json(hashes)).hexdigest(), **hashes,
-            "differences": differences, "masterOrder": list(a), "memberOrder": list(b)}
+            "differences": differences, "masterOrder": master_order,
+            "memberOrder": member_order, "orderDiffers": master_order != member_order}
 
 
 def reconcile(master: Any, member: Any, token: str, choice: str,
@@ -168,3 +170,19 @@ def compare_update(enabled: bool, current: Any, update: Any) -> dict:
     if actual != change["expected"]:
         return {"status": "differs", "observed": actual}
     return {"status": "apply", "desired": change["desired"]}
+
+
+def confirm_update(desired: Any, confirmation: Any) -> dict:
+    """Verify a member's post-write, post-read fingerprint acknowledgment.
+
+    The caller must first authenticate the signed confirmation and bind it to
+    the intended member and policy revision. This pure check only prevents a
+    send or an acknowledgment of a different snapshot from being called sync.
+    """
+    if type(confirmation) is not dict or set(confirmation) != {"observed"}:
+        raise FavoritesError("Invalid Favorites confirmation.")
+    expected = fingerprint(desired)
+    observed = _hash(confirmation["observed"])
+    if observed != expected:
+        return {"status": "differs", "expected": expected, "observed": observed}
+    return {"status": "in sync", "confirmed": observed}

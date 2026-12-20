@@ -11,7 +11,8 @@ compare-before-apply decision. Nothing reads or changes a running node yet.
 - A master edit can push only to a member whose actual list matches its last
   confirmed baseline. A changed member prompts for reconciliation.
 - The operator can keep either list or merge with an explicit choice per
-  differing entry (including deletion) and an ordering choice.
+  differing entry (including deletion) and an ordering choice. Order-only
+  drift is reported separately from entry changes.
 - Revalidate both lists against the preview before acting; repeat the prompt if
   either changes. The member must independently compare its current list with
   the signed expected fingerprint under the same lock ASR uses.
@@ -21,7 +22,9 @@ compare-before-apply decision. Nothing reads or changes a running node yet.
   them. Node-local origins are normalized to the local-node placeholder;
   descriptions, colors, list order and link mode are preserved.
 - Never mark a node in sync based on a sent update alone. Re-read actual state
-  and verify the signed acknowledgment, then update the baseline.
+  and verify the signed acknowledgment's observed fingerprint against the
+  desired list, then update the baseline. The integration must authenticate
+  and bind that acknowledgment to the intended member and policy revision.
 
 ## Remaining integration after PR #693 merges
 
