@@ -37,6 +37,7 @@ import asrplus_command_integrity
 import asrplus_fast
 import asrplus_policy
 import asrplus_site
+import asrplus_favorites_transport as favorites_wire
 
 from asrplus_command_integrity import (
     IntegrityError, legacy_digest, load_agent_config, sign_acknowledgment,
@@ -903,13 +904,31 @@ def endpoint(config: dict, stdin=None) -> dict:
         return endpoint_enroll(config, payload)
     config = endpoint_config(config)
     if verb == "status":
-        return {"ok": True, "status": cached_status(config)}
+        status = cached_status(config)
+        active = active_policy(config)
+        reported = status.get("policy", {})
+        if (active["settings"].get(favorites_wire.ON) == 1 and active.get("source") == "applied"
+                and active["revision"] == reported.get("revision") and active["hash"] == reported.get("hash")):
+            observation = favorites_wire.observation(config, active, load_agent_config(config))
+            if observation is not None:
+                status = status | {"favorites": observation}
+        return {"ok": True, "status": status}
     integrity = load_agent_config(config)
     if verb == "command":
         return {"ok": True, "ack": execute_once(config, payload)}
-    result = asrplus_policy.apply_policy(
-        payload, integrity["key"], integrity["keyId"], str(config["hub"]), str(config["node"]),
-        audit_path=Path(config.get("policyAudit", asrplus_policy.AUDIT_FILE)), **policy_paths(config))
+    # Serialize signed policy acceptance with its one-shot Favorites CAS.
+    lock = policy_paths(config)["policy_path"].with_suffix(".apply.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        previous = active_policy(config)
+        result = asrplus_policy.apply_policy(
+            payload, integrity["key"], integrity["keyId"], str(config["hub"]), str(config["node"]),
+            audit_path=Path(config.get("policyAudit", asrplus_policy.AUDIT_FILE)), **policy_paths(config))
+        if result.get("ok") and result.get("message") == "applied":
+            active = active_policy(config)
+            if active["settings"].get(favorites_wire.ON) == 1:
+                result["favorites"] = favorites_wire.apply(config, active, previous)
     # The next status must show the policy now in force, not a cached one.
     Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
     if result.get("ok"):

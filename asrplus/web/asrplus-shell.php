@@ -26,6 +26,7 @@ rules Rules
   capacity/#exempt-title Whitelist & exemptions
   bans/ Bans
   dtmf/ DTMF buttons
+  favorites/ Shared Favorites
 alerts Alerts & email
   alerts/ Alerts
   alerts/#channels-title Where to send

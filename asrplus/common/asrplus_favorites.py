@@ -186,3 +186,13 @@ def confirm_update(desired: Any, confirmation: Any) -> dict:
     if observed != expected:
         return {"status": "differs", "expected": expected, "observed": observed}
     return {"status": "in sync", "confirmed": observed}
+
+def validate_delivery(value: Any) -> dict:
+    """A one-shot CAS bound to the member policy observed before delivery."""
+    if type(value) is not dict or set(value) != {"revision", "hash", "expires", "update"}:
+        raise FavoritesError("Invalid Favorites delivery.")
+    if (type(value["revision"]) is not int or not 1 <= value["revision"] < 2**31
+            or type(value["expires"]) is not int or not 0 < value["expires"] < 2**63):
+        raise FavoritesError("Invalid Favorites delivery revision or expiry.")
+    return {"revision": value["revision"], "hash": _hash(value["hash"]),
+            "expires": value["expires"], "update": validate_update(value["update"])}

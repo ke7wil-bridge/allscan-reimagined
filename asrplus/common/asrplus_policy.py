@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from asrplus_command_integrity import IntegrityError, canonical_json
+import asrplus_favorites
 
 PROTOCOL_VERSION = 1
 MAX_REVISION = 2**31
@@ -66,6 +67,7 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     # Optional network bans (off unless the operator turns them on). 1: this
     # node accepts signed ban, unban and ban-list commands from the master.
     "banSharing": (int, 0, 1, 0),
+    "sharedFavoritesOn": (int, 0, 1, 0),
 }
 # List settings: name -> (most entries, pattern of one entry). The master
 # fills capacityExempt with this network's node numbers; links between them
@@ -88,7 +90,7 @@ DTMF_LABEL = re.compile(r"[^,\x00-\x1f\x7f<>]{1,40}")
 DTMF_COMMAND = re.compile(r"\*[0-9A-Da-d#;]{1,40}")
 DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
     name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS} | {
-    name: None for name in DTMF_SETTINGS}
+    name: None for name in DTMF_SETTINGS} | {"sharedFavorites": None}
 
 
 def _valid_dtmf(name: str, value: Any) -> list[dict] | None:
@@ -142,6 +144,12 @@ def validate_settings(settings: Any) -> dict[str, Any]:
             continue
         if name in DTMF_SETTINGS:
             cleaned[name] = _valid_dtmf(name, value)
+            continue
+        if name == "sharedFavorites":
+            try:
+                cleaned[name] = None if value is None else asrplus_favorites.validate_delivery(value)
+            except asrplus_favorites.FavoritesError as error:
+                raise IntegrityError(str(error)) from None
             continue
         spec = SETTINGS.get(name)
         if spec is None:
