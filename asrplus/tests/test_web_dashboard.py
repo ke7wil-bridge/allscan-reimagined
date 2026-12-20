@@ -109,6 +109,14 @@ class WebDashboardTest(unittest.TestCase):
             f"open({str(cls.bans_log)!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read()]))\n"
             "print(json.dumps({'ok': True, 'on': False, 'bans': [], 'nodes': [], 'durations': {}}))\n")
         cls.bans_helper.chmod(0o755)
+        cls.alerts_log = cls.tmp / "alerts-request.json"
+        cls.alerts_helper = cls.tmp / "asrplus-alerts"
+        cls.alerts_helper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"open({str(cls.alerts_log)!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read()]))\n"
+            "print(json.dumps({'ok': True, 'on': False, 'channels': [], 'active': [], 'history': []}))\n")
+        cls.alerts_helper.chmod(0o755)
         cls.port = free_port()
         env = os.environ | {
             "ASRPLUS_ASR_COMMON": str(STUB),
@@ -116,6 +124,7 @@ class WebDashboardTest(unittest.TestCase):
             "ASRPLUS_STATUS_PATH": str(cls.status_path),
             "ASRPLUS_CONTROL_HELPER": str(cls.helper),
             "ASRPLUS_BANS_HELPER": str(cls.bans_helper),
+            "ASRPLUS_ALERTS_HELPER": str(cls.alerts_helper),
             "ASRPLUS_CONTROL_NO_SUDO": "1",
             "ASRPLUS_CACHE_DIR": str(cls.tmp),
         }
@@ -183,7 +192,8 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(lines, ['www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-control ""',
                                  'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web',
-                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web'])
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web'])
 
     # -- sign-in -------------------------------------------------------------
     def test_anonymous_and_non_admin_are_refused(self):
@@ -233,6 +243,40 @@ class WebDashboardTest(unittest.TestCase):
         arguments, request = json.loads(self.bans_log.read_text())
         self.assertEqual(arguments, ["--web"])
         self.assertEqual(json.loads(request)["actor"], "testeradmin")
+
+    def alerts_post(self, payload, user="admin", requested=True, origin=None):
+        headers = {"Content-Type": "application/json", "Origin": origin or f"http://127.0.0.1:{self.port}"}
+        if requested:
+            headers["X-ASRPlus-Requested-With"] = "control"
+        code, _, data = self.request("/alerts/api.php", user, "POST", json.dumps(payload), headers)
+        return code, json.loads(data)
+
+    def test_alerts_page_and_api_need_an_administrator(self):
+        self.alerts_log.unlink(missing_ok=True)
+        for user in (None, "readonly", "modify"):
+            self.assertEqual(self.request("/alerts/api.php", user)[0], 403, user)
+            code, _, page = self.request("/alerts/index.php", user)
+            self.assertEqual(code, 403, user)
+            self.assertNotIn("alerts.js", page)
+            self.assertEqual(self.alerts_post({"action": "test"}, user)[0], 403, user)
+        self.assertFalse(self.alerts_log.exists())
+        code, _, page = self.request("/alerts/index.php", "admin")
+        self.assertEqual(code, 200)
+        self.assertIn("alerts.js", page)
+
+    def test_alerts_api_checks_requests_before_the_helper_runs(self):
+        self.alerts_log.unlink(missing_ok=True)
+        for bad in ({"action": "check"}, {"action": "save", "actor": "x"}, ["test"],
+                    {"action": "save", "settings": {"x": "y" * 40000}}):
+            self.assertEqual(self.alerts_post(bad)[0], 400, bad)
+        self.assertEqual(self.alerts_post({"action": "test"}, requested=False)[0], 403)
+        self.assertEqual(self.alerts_post({"action": "test"}, origin="http://evil.example")[0], 403)
+        self.assertFalse(self.alerts_log.exists())
+        code, data = self.alerts_post({"action": "save", "settings": {"on": False}})
+        self.assertEqual(code, 200, data)
+        arguments, request = json.loads(self.alerts_log.read_text())
+        self.assertEqual(arguments, ["--web"])
+        self.assertEqual(json.loads(request), {"action": "save", "settings": {"on": False}, "actor": "testeradmin"})
 
     def test_shared_include_is_not_a_page(self):
         self.assertEqual(self.request("/asrplus-common.php")[0], 404)

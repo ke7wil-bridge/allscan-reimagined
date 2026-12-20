@@ -1,0 +1,29 @@
+[Unit]
+Description=ASRPlus network alerts: one check (sends a notice only when something starts or stops)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/asrplus/alerts.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/asrplus-alerts check
+TimeoutStartSec=120
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

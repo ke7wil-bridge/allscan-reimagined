@@ -7,3 +7,5 @@ www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web
 # The dashboard's bans page (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web
+# The dashboard's alerts page (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web

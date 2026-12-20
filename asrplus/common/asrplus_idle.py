@@ -848,7 +848,8 @@ def clean_view(value: Any) -> dict | None:
             "error": word(live.get("error")) if live.get("error") else "",
             "action": word(live.get("action")) if live.get("action") else "",
             "wouldDisconnect": would[:5],
-            "lastDisconnected": {"node": str(last["node"]), "at": number(last.get("at")),
+            "lastDisconnected": {"node": str(last["node"]), "at": last.get("at") if type(last.get("at")) is int
+                                 and 0 < last["at"] < 4_102_444_800 else None,
                                  "idleMinutes": number(last.get("idleMinutes"))}
             if isinstance(last, dict) and STATION.fullmatch(str(last.get("node", ""))) else None,
         }
