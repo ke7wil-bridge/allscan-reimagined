@@ -287,6 +287,6 @@ print('D-Star Docker host status feed: PASS')
 # host roster that the watcher relays as client_snapshot.
 _api = Path(__file__).resolve().parents[1].joinpath('server', 'asr-api.php').read_text()
 for _needle in ("'client_snapshot_source'", "!== 'host' || !is_array($entry['client_snapshot']",
-                "['ysf', 'p25', 'nxdn', 'm17'], true)) continue;"):
+                "['ysf', 'p25', 'nxdn', 'm17'], true)) continue;", "'kind' => 'recent', 'mode' => 'dstar'"):
     assert _needle in _api, _needle
 print('Docker host roster reaches Connected Clients: PASS (source check; live-verified on 641890)')

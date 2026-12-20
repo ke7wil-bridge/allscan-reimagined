@@ -1696,7 +1696,7 @@ function asr_bridge_status_payload(): array {
         $rows = [];
         if ($linkedNow) {
             // The reflector shares no roster, so list stations it has been
-            // heard from in the last 30 minutes, then the reflector link.
+            // heard from in the last 30 minutes.
             $heard = [];
             foreach ((array) ($entry['tx_events'] ?? []) as $event) {
                 if (!is_array($event) || time() - (int) ($event['epoch'] ?? 0) > 1800) continue;
@@ -1707,11 +1707,12 @@ function asr_bridge_status_payload(): array {
             if ($lastCall !== '' && time() - (int) ($entry['last_source_epoch'] ?? 0) <= 1800
                 && preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $lastCall) === 1) $heard[$lastCall] = true;
             foreach (array_keys($heard) as $call) $rows[] = ['callsign' => $call, 'name' => $call . ' via ' . $label];
-            if ($rows === []) $rows[] = ['callsign' => $label, 'name' => $label . ($protocol !== '' ? ' (' . $protocol . ')' : '')];
         }
+        // D-Star has no roster and no disconnect signal, so these are talkers
+        // heard recently, never "connected" clients.
         $clients[$id] = $rows;
-        $counts[$id] = count($rows);
-        $clientMeta[$id] = ['kind' => 'current', 'mode' => 'dstar'];
+        $counts[$id] = 0;
+        $clientMeta[$id] = ['kind' => 'recent', 'mode' => 'dstar'];
     }
 
     $externalZello = asr_zello_external_profile($configuredBridges);
