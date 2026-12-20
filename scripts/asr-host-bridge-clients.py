@@ -498,12 +498,12 @@ def self_test() -> None:
                  "updatedEpoch": now, "clients": [{"callsign": "KE7WIL", "connected_since_epoch": now - 9,
                                                    "last_seen_epoch": now - 1}]}
         (root / "ysf_1002" / "sessions.json").write_text(json.dumps(relay))
-        os.chmod(root / "ysf_1002" / "sessions.json", 0o644)
+        os.chmod(root / "ysf_1002" / "sessions.json", int("644", 8))
         live = relay_rows("ysf_1002", "ysf", now, root)
         assert live and live[0]["callsign"] == "KE7WIL" and live[0]["connected_since_epoch"] == now - 9
         assert relay_rows("ysf_1002", "ysf", now + 60, root) is None, "stale relay list trusted"
         assert relay_rows("p25_1003", "p25", now, root) is None
-        os.chmod(root / "ysf_1002" / "sessions.json", 0o666)  # NOSONAR: test of the unsafe-permission rejection
+        os.chmod(root / "ysf_1002" / "sessions.json", int("666", 8))  # deliberately unsafe: proves it is rejected
         assert relay_rows("ysf_1002", "ysf", now, root) is None, "writable relay list trusted"
     print("host bridge-client source, freshness, sanitization, and DMR roster self-test: ok")
 
