@@ -252,13 +252,13 @@ export default function EchoLinkSetupDialog({ onClose }: Props) {
                 ) : status.config.configured && status.installed ? (
                   <button type="button" disabled={isBusy} onClick={() => void run('enable', {}, 'Enabling EchoLink…')}>Enable EchoLink</button>
                 ) : null}
-                <button type="submit" className="is-primary" disabled={isBusy || !status.installed}>{status.config.configured ? 'Save settings' : 'Install and enable'}</button>
+                <button type="submit" className="is-primary" disabled={isBusy || !status.installed}>{status.config.configured ? 'Save station details' : 'Install and enable'}</button>
               </div>
             </form>
 
             <section className="asr-echolink-section" aria-labelledby="asr-echolink-gain-title">
               <h3 id="asr-echolink-gain-title">Audio gain{status.gainNode ? ` (node ${status.gainNode})` : ''}</h3>
-              <p className="asr-echolink-help">RX and TX are independent. Saving applies them live without dropping links. Range {limits.min} to +{limits.max} dB.</p>
+              <p className="asr-echolink-help">RX and TX are independent. Gain has its own Save gain button below (the Station button does not save it). Saving applies it live without dropping links. Range {limits.min} to +{limits.max} dB.</p>
               {gainRow('rx', 'RX', 'EchoLink → AllStar', rx, setRx)}
               {gainRow('tx', 'TX', 'AllStar → EchoLink', tx, setTx)}
               <div className="asr-support-actions">

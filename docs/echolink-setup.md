@@ -8,7 +8,7 @@ Admins open **Settings → Bridges → Open EchoLink Setup**.
   enabled in `modules.conf`, and running.
 - Shows the current `echolink.conf` settings. The password is never shown; the
   dialog only says whether one is saved. Leave the password blank to keep it.
-- **Install and enable / Save settings** writes `echolink.conf`, sets
+- **Install and enable / Save station details** writes `echolink.conf`, sets
   `load = chan_echolink.so` so EchoLink starts after a restart, and loads the
   driver. If the driver does not start, the previous files are restored.
 - **Disable EchoLink** unloads the driver and sets `noload`.
