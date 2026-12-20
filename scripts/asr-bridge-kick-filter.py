@@ -279,7 +279,9 @@ def relay_packet(mode: str, packet: bytes) -> tuple[str, str, bytes]:
 
 
 def is_local(address: tuple) -> bool:
-    host = str(address[0]).removeprefix("::ffff:")
+    host = str(address[0])
+    if host.startswith("::ffff:"):
+        host = host[len("::ffff:"):]
     return host.startswith("127.") or host == "::1"
 
 

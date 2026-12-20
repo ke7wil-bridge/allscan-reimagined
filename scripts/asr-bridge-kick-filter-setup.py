@@ -445,6 +445,15 @@ def enable_all(host: Host, restart: bool = True) -> dict:
             results.append({"bridgeId": bridge["id"], "mode": bridge["mode"], "error": str(exc)})
     return {"ok": all("error" not in item for item in results), "bridges": results}
 
+
+def enable_configured(host: Host, bridge: dict, restart: bool = True) -> dict:
+    """Enable the administration path selected by this bridge's configuration."""
+    if bridge.get("relayError"):
+        raise SetupError(bridge["relayError"])
+    if bridge.get("relay"):
+        return enable_relay(host, bridge["id"], bridge["mode"], bridge["relay"], restart)
+    return enable(host, bridge["id"], bridge["mode"], restart)
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ASR bridge-path Kick/Ban filter setup")
     parser.add_argument("action", choices=("enable", "enable-all", "disable", "status"))
@@ -457,17 +466,20 @@ def main(argv: list[str] | None = None) -> int:
             result = enable_all(host, not args.no_restart)
         elif args.action == "status":
             result = {"bridges": [
-                {**item, "enabled": state_path(host, item["id"]).is_file()} for item in bridges(host)]}
+                {**item, "enabled": (host.path(f"/etc/systemd/system/{relay_unit_name(item['id'])}").is_file()
+                                      if item.get("relay") else state_path(host, item["id"]).is_file())}
+                for item in bridges(host)]}
         else:
             if not args.bridge:
                 raise SetupError("a bridge id is required")
             if args.action == "disable":
-                result = disable(host, args.bridge)
+                relay_path = host.path(f"/etc/systemd/system/{relay_unit_name(args.bridge)}")
+                result = disable_relay(host, args.bridge) if relay_path.is_file() else disable(host, args.bridge)
             else:
                 match = next((item for item in bridges(host) if item["id"] == args.bridge), None)
                 if match is None:
-                    raise SetupError("no YSF, P25, NXDN or D-Star bridge has that id")
-                result = enable(host, args.bridge, match["mode"], not args.no_restart)
+                    raise SetupError("no YSF, P25, NXDN, M17 or D-Star bridge has that id")
+                result = enable_configured(host, match, not args.no_restart)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (SetupError, OSError) as exc:

@@ -493,6 +493,25 @@ def test_setup(root: Path) -> None:
     assert "--mode dstar" in (units / "asr-kick-filter-dstar.service").read_text()
     setup.disable(host, "dstar")
     assert host.path("/opt/DStarGateway_dstar/dstargateway.cfg").read_text() == dstar_cfg
+    # A configured reflector relay is installed by both enable-all (reapply)
+    # and the single-bridge path used by the setup wizard. It is reversible.
+    relay_config = {"id": "ysf_relay", "mode": "ysf",
+                    "reflectorRelay": {"publicPort": 42000, "reflectorPort": 42001}}
+    config.write_text(json.dumps({"bridges": [relay_config]}))
+    host._used_ports = {42001}
+    relay_summary = setup.enable_all(host)
+    assert relay_summary["ok"] and relay_summary["bridges"][0]["changed"], relay_summary
+    relay_path = units / "asr-reflector-relay-ysf_relay.service"
+    relay_text = relay_path.read_text()
+    assert "--relay --public-port 42000 --reflector-port 42001" in relay_text
+    assert "RuntimeDirectory=asr-standalone-admin/ysf_relay" in relay_text
+    assert "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" in relay_text
+    setup.disable_relay(host, "ysf_relay")
+    assert not relay_path.exists()
+    selected = setup.bridges(host)[0]
+    setup.enable_configured(host, selected)
+    assert relay_path.is_file(), "setup wizard path did not install the configured relay"
+    setup.disable_relay(host, "ysf_relay")
     # A link that is not the plain direct one is left alone.
     host.path("/opt/YSFGateway_ysf_1002/YSFGateway.ini").write_text(GATEWAY_INI.replace("RptPort=39103", "RptPort=40000"))
     try:
