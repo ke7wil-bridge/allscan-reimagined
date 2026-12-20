@@ -520,4 +520,17 @@ with _tf.TemporaryDirectory() as d:
     assert mod.repair_dstar_dmrids(Path(d) / "missing", restart=False, owner_uid=uid) is False
 
 
+
+# The D-Star AMBE stick's FTDI latency timer is set to 1 ms and kept by a udev rule for that one stick (#638).
+with _tf.TemporaryDirectory() as _d:
+    _unit = Path(_d) / "asr-ambe-dstar.service"
+    _rules = Path(_d) / "rules" / "90.rules"
+    _unit.write_text("ExecStart=/usr/bin/python3 relay.py --device /dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DT04SBYM-if00-port0 --speed auto --port 51426\n")
+    assert mod.tune_ambe_stick_latency(_unit, _rules, Path(_d) / "sys") is True
+    assert _rules.read_text() == 'ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTRS{serial}=="DT04SBYM", ATTR{latency_timer}="1"\n', _rules.read_text()
+    assert mod.tune_ambe_stick_latency(_unit, _rules, Path(_d) / "sys") is False  # idempotent
+    _unit.write_text("ExecStart=/usr/bin/python3 relay.py --device /dev/ttyUSB0\n")
+    _rules.unlink()
+    assert mod.tune_ambe_stick_latency(_unit, _rules, Path(_d) / "sys") is False and not _rules.exists()  # only FTDI by-id sticks
+    assert mod.tune_ambe_stick_latency(Path(_d) / "none", _rules, Path(_d) / "sys") is False
 print("digital provisioning plan self-test: PASS")
