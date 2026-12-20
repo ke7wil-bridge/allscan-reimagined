@@ -37,7 +37,7 @@ if ($method === 'POST') {
     }
     $raw = file_get_contents('php://input', false, null, 0, 32769);
     $body = is_string($raw) && strlen($raw) <= 32768 ? json_decode($raw, true) : null;
-    $actions = ['save', 'test', 'reporttest'];
+    $actions = ['save', 'test', 'reporttest', 'driftaccept'];
     if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'settings', 'channel'])
         || !in_array($body['action'] ?? null, $actions, true)) {
         alerts_json(['ok' => false, 'error' => 'Invalid request.'], 400);

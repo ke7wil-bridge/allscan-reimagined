@@ -33,6 +33,7 @@ from typing import Any
 
 import asrplus_capacity as capacity
 import asrplus_capacity_network as capnet
+import asrplus_drift as drift
 
 SETTINGS = "etc/asrplus/alerts.json"
 STATE_DIR = "var/lib/asrplus/alerts"
@@ -148,7 +149,7 @@ def _defaults() -> dict:
     return {"on": False, "events": dict(DEFAULT_EVENTS),
             "thresholds": {name: spec[0] for name, spec in THRESHOLDS.items()},
             "quiet": {"on": False, "start": "22:00", "end": "07:00"}, "channels": [],
-            "reports": dict(REPORT_DEFAULTS)}
+            "reports": dict(REPORT_DEFAULTS), "drift": dict(drift.DEFAULTS)}
 
 
 def load(env: capnet.Env) -> dict:
@@ -182,6 +183,7 @@ def load(env: capnet.Env) -> dict:
         "top": reports["top"] if type(reports.get("top")) is int and 0 <= reports["top"] <= 25 else base["top"],
         "channels": [item for item in (reports.get("channels") or []) if item in mail_ids]
         if isinstance(reports.get("channels"), list) else []}
+    current["drift"] = drift.normalize(saved.get("drift"))
     return current
 
 
@@ -258,6 +260,11 @@ def save(env: capnet.Env, change: Any, actor: str = "") -> dict:
                                                   if item["type"] == "email"}:
             raise AlertsError("Pick only email channels that are saved.")
         starting = current["reports"]["on"] and not before
+    if "drift" in change:
+        try:
+            current["drift"] = drift.clean(change["drift"], current["drift"])
+        except drift.DriftError as error:
+            raise AlertsError(str(error)) from None
     if current["on"] and not any(item.get("on") for item in current["channels"]):
         raise AlertsError("Add at least one channel that is on before turning alerts on.")
     if current["reports"]["on"]:
@@ -265,6 +272,11 @@ def save(env: capnet.Env, change: Any, actor: str = "") -> dict:
             raise AlertsError("Choose a daily or a weekly report.")
         if not report_channels(current):
             raise AlertsError("Report email needs an email channel that is on. Add one under Where to send.")
+    if current["drift"]["on"] and not current["on"]:
+        raise AlertsError("The drift guard sends its warnings through Alerts. Keep alerts on, or turn the drift guard off.")
+    if "drift" in change or "on" in change:
+        with _state(env) as state:  # newly watched files are approved as they are now
+            drift.capture(env, current, state)
     if starting:
         with _state(env) as state:  # reports start from now; nothing older is sent
             state["reports"] = {"since": int(env.clock())}
@@ -288,7 +300,7 @@ def _state(env: capnet.Env):
         fcntl.flock(lock, fcntl.LOCK_EX)
         value = capacity._read_json(folder / "state.json")
         state = value if isinstance(value, dict) else {}
-        for key in ("conditions", "counters", "channels", "reports"):
+        for key in ("conditions", "counters", "channels", "reports", "drift"):
             if not isinstance(state.get(key), dict):
                 state[key] = {}
         if not isinstance(state.get("history"), list):
@@ -493,7 +505,23 @@ def problems(env: capnet.Env, settings: dict, state: dict | None = None) -> tupl
             fresh = {name: value for name, value in fresh.items() if type(value) is int}
             sent = {name: value for name, value in mark.items() if name.startswith("sent")}
             counters[hub.id] = fresh | sent
+    active |= drift.problems(env, settings, state if state is not None else _stored(env))
     return active, happened
+
+
+def _stored(env: capnet.Env) -> dict:
+    value = capacity._read_json(env.path(STATE_DIR) / "state.json")
+    return value if isinstance(value, dict) else {}
+
+
+def accept_drift(env: capnet.Env) -> dict:
+    """Approve every watched file as it is now."""
+    settings = load(env)
+    with _state(env) as state:
+        drift.capture(env, settings, state, everything=True)
+    view = overview(env)
+    view["message"] = "Accepted. The watched files are now the approved versions."
+    return view
 
 
 def check(env: capnet.Env) -> dict:
@@ -506,6 +534,8 @@ def check(env: capnet.Env) -> dict:
     reminder = settings["thresholds"]["reminderHours"] * 3600
     with _state(env) as state:
         conditions = state["conditions"]
+        if settings["drift"]["on"]:
+            drift.capture(env, settings, state)
         active, happened = problems(env, settings, state)
         new, still, cleared = [], [], []
         for key, item in active.items():
@@ -582,6 +612,7 @@ def overview(env: capnet.Env) -> dict:
     history = [item for item in (stored.get("history") or []) if isinstance(item, dict)][:HISTORY]
     sent = stored.get("reports") if isinstance(stored.get("reports"), dict) else {}
     return {"ok": True, "reports": settings["reports"],
+            "drift": settings["drift"], "driftSuggested": drift.SUGGESTED,
             "reportState": {key: str(sent.get(key) or "")[:20] for key in ("lastDaily", "lastWeekly")},
             "on": settings["on"], "events": settings["events"], "eventNames": EVENTS,
             "thresholds": settings["thresholds"],
@@ -591,5 +622,5 @@ def overview(env: capnet.Env) -> dict:
             "active": sorted(item["text"] for item in active.values()), "history": history}
 
 
-__all__ = ["AlertsError", "check", "load", "overview", "problems", "quiet_now", "report_channels", "save",
+__all__ = ["AlertsError", "accept_drift", "check", "load", "overview", "problems", "quiet_now", "report_channels", "save",
            "send_one", "test"]
