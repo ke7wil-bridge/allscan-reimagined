@@ -332,10 +332,13 @@ def test_setup(root: Path) -> None:
                                   f"--container allstarlink3 -- /opt/x/bin {ini}\n")
         host.path(ini).parent.mkdir(parents=True)
         host.path(ini).write_text(text)
+    # A Net card's gateway is never put behind the filter.
+    (units / "ysfgateway-ysf_net.service").write_text("[Service]\nExecStart=/opt/x/bin /opt/YSFGateway_ysf_1002/YSFGateway.ini\n")
     config = host_root / "etc/allscan-reimagined/config.json"
     config.parent.mkdir(parents=True)
     config.write_text(json.dumps({"bridges": [{"id": "ysf_1002", "mode": "ysf"}, {"id": "dstar", "mode": "dstar"},
-                                              {"id": "p25_1003", "mode": "p25"}]}))
+                                              {"id": "p25_1003", "mode": "p25"},
+                                              {"id": "ysf_net", "mode": "ysf", "cardType": "ysf_net"}]}))
     summary = setup.enable_all(host)
     assert [item["bridgeId"] for item in summary["bridges"]] == ["ysf_1002"], summary
     result = summary["bridges"][0]

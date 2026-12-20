@@ -226,7 +226,10 @@ def bridges(host: Host) -> list[dict]:
     found = []
     for bridge in config.get("bridges", []) if isinstance(config, dict) else []:
         mode = str(bridge.get("mode", "")).lower() if isinstance(bridge, dict) else ""
-        if mode in GATEWAYS and ID_RE.fullmatch(str(bridge.get("id", ""))):
+        # Net cards change destination through their own control path and
+        # are not kicked through the helper, so only standard cards are filtered.
+        card = str(bridge.get("cardType", "standard") or "standard") if isinstance(bridge, dict) else ""
+        if mode in GATEWAYS and card == "standard" and ID_RE.fullmatch(str(bridge.get("id", ""))):
             found.append({"id": str(bridge["id"]), "mode": mode})
     return found
 
