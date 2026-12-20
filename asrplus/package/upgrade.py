@@ -34,12 +34,19 @@ import time
 ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint",
-         "asrplus-status", "asrplus-report-recorder"]
+         "asrplus-status", "asrplus-report-recorder", "asrplus-update-manager",
+         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
-         "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service"]
-# Long-running units are checked after the restart; the agent service is a
-# oneshot its timer starts, so it is never restarted directly.
-CHECKED = [unit for unit in UNITS if unit != "asrplus-agent.service"]
+         "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
+         "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer",
+         "asrplus-capacityd.service", "asrplus-capacity-apply.service", "asrplus-capacity-apply.timer",
+         "asrplus-idle.service", "asrplus-idle.timer", "asrplus-alerts.service", "asrplus-alerts.timer",
+         "asrplus-echolink-logging.service"]
+# Long-running units are checked after the restart; the agent and Update
+# Manager services are oneshots their timers start, so never restarted directly.
+ONESHOTS = {"asrplus-agent.service", "asrplus-update-manager.service", "asrplus-capacity-apply.service",
+            "asrplus-idle.service", "asrplus-alerts.service"}
+CHECKED = [unit for unit in UNITS if unit not in ONESHOTS]
 KEEP_BACKUPS = 3
 SETTLE_SECONDS = 8
 VERSION = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,31}$")
@@ -188,7 +195,8 @@ def install_tree(source: Path, destination: Path, *, file_mode) -> None:
 
 
 def lib_mode(item: Path) -> int:
-    return 0o644 if item.suffix == ".py" or item.name in {"VERSION", "PACKAGE-SHA256"} else 0o755
+    return 0o644 if item.suffix in {".py", ".service", ".timer", ".path"} \
+        or item.name in {"VERSION", "PACKAGE-SHA256"} else 0o755
 
 
 def validate_sudoers(file: Path) -> None:
@@ -203,6 +211,8 @@ def apply(package: Path, digest: str) -> None:
         lib = Path(scratch) / "lib"
         shutil.copytree(package / "lib", lib)
         shutil.copy2(package / "VERSION", lib / "VERSION")
+        if (package / "systemd").is_dir():  # adopt compares units in place with these
+            shutil.copytree(package / "systemd", lib / "systemd")
         (lib / "PACKAGE-SHA256").write_text(digest + "\n", encoding="utf-8")
         install_tree(lib, path(LIB), file_mode=lib_mode)
     for tool in TOOLS:
@@ -223,8 +233,12 @@ def apply(package: Path, digest: str) -> None:
             web = Path(scratch) / "web"
             shutil.copytree(web_source, web, ignore=shutil.ignore_patterns("*.sudoers", "*.md", "tests"))
             install_tree(web, path(WEB), file_mode=lambda _item: 0o644)
+        shutil.copyfile(package / "VERSION", path(WEB) / ".asrplus-package")
+        (path(WEB) / ".asrplus-package").chmod(0o644)
         link = path(LINK)
-        if link.parent.is_dir() and not (link.exists() or link.is_symlink()):
+        # A side-by-side install keeps its own page and leaves /asr/asrplus to what serves it now.
+        side = path("/var/www/html/asr/asrplus-next")
+        if link.parent.is_dir() and not (link.exists() or link.is_symlink() or side.is_symlink()):
             link.symlink_to(WEB)
     rule = web_source / "asrplus-web.sudoers"
     if rule.is_file() and path(SUDOERS).is_file() and rule.read_bytes() != path(SUDOERS).read_bytes():
@@ -329,6 +343,14 @@ def upgrade(package: Path) -> int:
     if old_version and version_key(new_version) < version_key(old_version):
         say(f"{old_version} is newer than the {new_version} in this release; it was left unchanged.")
         return 0
+    echo_unit = "asrplus-echolink-logging.service"
+    target = path(UNIT_DIR) / echo_unit
+    if (package / "systemd" / echo_unit).is_file() and (target.exists() or target.is_symlink()):
+        previous = path(LIB) / "systemd" / echo_unit
+        if (target.is_symlink() or not target.is_file() or
+                not any(item.is_file() and not item.is_symlink() and item.read_bytes() == target.read_bytes()
+                        for item in (previous, package / "systemd" / echo_unit))):
+            raise UpgradeError("existing EchoLink logging unit is not owned by this package")
     now = _dt.datetime.now(_dt.timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     states = unit_states()

@@ -1,0 +1,22 @@
+name: ASRPlus release-test tools
+
+on:
+  pull_request:
+    paths:
+      - 'tools/release-test/**'
+      - '.github/workflows/asrplus-release-test-tools.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate release-test tooling without VMs
+        working-directory: tools/release-test
+        run: |
+          bash -n guest.sh
+          python3 -m unittest -v test_release_test.py

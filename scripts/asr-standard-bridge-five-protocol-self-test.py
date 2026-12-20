@@ -180,3 +180,113 @@ with tempfile.TemporaryDirectory() as directory:
         module.DSTAR_LOG_DIR_RE = original_dir_re
         module.dstar_stick_issue = original_issue
 print('D-Star link, caller and stick status: PASS')
+
+# Docker (#638): the web container cannot read the host's gateway logs or the
+# stick status. The host publisher shares only canonical D-Star evidence and
+# the container watcher applies it to the card.
+import os
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    logs = root / 'DStarGateway_dstar'
+    logs.mkdir()
+    control = root / 'control'
+    control.mkdir(mode=0o755)
+    output = control / 'standard-dmr-activity.json'
+    status = root / 'status.json'
+    now = int(time.time())
+    day = time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(now))
+    bridge = dict(id='dstar', mode='dstar', node='1006', cardType='standard',
+                  backendMode='managed', dstarLogDirectory=str(logs),
+                  ambeService='asr-ambe-dstar.service', ambeStatusPath='/run/asr-ambe-dstar/status.json')
+    cfg = {'node': '641890', 'bridges': [bridge]}
+    config_path = root / 'config.json'
+    config_path.write_text(json.dumps(cfg))
+    (logs / 'Links.log').write_text(
+        f'{day}: DCS link - Type: Repeater Rptr: KE7WIL B Refl: XLX641 A Dir: Outgoing\n')
+    (logs / 'Headers.log').write_text(
+        f'{day}: DCS header - My: N0CALL  /ID51  Your: CQCQCQ    Rpt1: KE7WIL B  Rpt2: XLX641 A  Flags: 00 00 00 (1.2.3.4:30051)\n')
+    status.write_text(json.dumps({'schema': 1, 'state': 'missing', 'updatedAt': now,
+                                  'message': 'The AMBE stick is not plugged in.'}))
+    status.chmod(0o644)
+    original_dir_re, original_safe = module.DSTAR_LOG_DIR_RE, module._safe_json
+    module.DSTAR_LOG_DIR_RE = re.compile(re.escape(str(logs)))
+
+    def fixture_read(path, *args, **kwargs):
+        # Developer-owned fixtures stand in for root-owned files.
+        kwargs.pop('required_uid', None)
+        return original_safe(status if str(path) == bridge['ambeStatusPath'] else path, *args, **kwargs)
+    module._safe_json = fixture_read
+    try:
+        module.publish_host_dmr_activity(config_path, output, root, once=True)
+        feed = json.loads(output.read_text())
+        assert feed['dstar']['dstar'].pop('link_epoch') > 0
+        assert feed['dstar']['dstar'] == {
+            'linked': True, 'reflector': 'XLX641', 'module': 'A', 'link_protocol': 'DCS',
+            'issues': ['The AMBE stick is not plugged in.'],
+            'headers': [(logs / 'Headers.log').read_text().rstrip('\n')], 'ends': []}, feed['dstar']
+        host = module.host_dstar_evidence(cfg, now, output)
+        assert set(host) == {'dstar'}
+        # Inside the container the log directory does not exist.
+        container_bridge = dict(bridge, dstarLogDirectory='/var/log/mmdvm/DStarGateway_dstar')
+        container_cfg = {'node': '641890', 'bridges': [container_bridge]}
+        states = {}
+        entry = module.standard_live_payload(container_cfg, states, [], now, cache_dir=root, dstar_host=host,
+                                             health_snapshot={'dstar': {'units': [], 'issues': []}})['bridges']['dstar']
+        assert entry['linked'] is True and entry['reflector'] == 'XLX641' and entry['module'] == 'A', entry
+        assert entry['link_protocol'] == 'DCS' and entry['current_user'] == 'N0CALL', entry
+        assert entry['warning'] == 'The AMBE stick is not plugged in.', entry
+        assert [(e['callsign'], e['event']) for e in entry['client_events']] == [('XLX641 A', 'connect')], entry
+        # A republished header is applied once.
+        states['dstar']['role'] = 'idle'
+        module.standard_live_payload(container_cfg, states, [], now, cache_dir=root, dstar_host=host,
+                                     health_snapshot={'dstar': {'units': [], 'issues': []}})
+        assert states['dstar']['role'] == 'idle' and len(states['dstar']['tx_events']) <= 1
+        # Recent Activity: the host's end-of-transmission row completes the
+        # transmission with its reported duration.
+        tampered = json.loads(output.read_text())
+        end_row = f'M: {day} D-Star, received network end of transmission, 7.0 seconds'
+        tampered['dstar']['dstar']['ends'] = [end_row, 'M: nonsense', 'x' * 600]
+        module.atomic_json(output, tampered)
+        host_end = module.host_dstar_evidence(cfg, now, output)
+        assert host_end['dstar']['ends'] == [end_row], host_end
+        end_states = {}
+        end_entry = module.standard_live_payload(container_cfg, end_states, [], now, cache_dir=root, dstar_host=host_end,
+                                                 health_snapshot={'dstar': {'units': [], 'issues': []}})['bridges']['dstar']
+        assert end_entry['role'] == 'idle' and end_entry['last_source_user'] == 'N0CALL', end_entry
+        assert [(e['callsign'], e['duration_seconds']) for e in end_entry['tx_events']] == [('N0CALL', 7.0)], end_entry
+        # The keyed sample may idle the card before the end row is logged.
+        late_states = {}
+        module.standard_live_payload(container_cfg, late_states, [], now, cache_dir=root, dstar_host={'dstar': dict(host_end['dstar'], ends=[])},
+                                     health_snapshot={'dstar': {'units': [], 'issues': []}})
+        late_states['dstar']['role'] = 'idle'
+        late_entry = module.standard_live_payload(container_cfg, late_states, [], now, cache_dir=root, dstar_host=host_end,
+                                                  health_snapshot={'dstar': {'units': [], 'issues': []}})['bridges']['dstar']
+        assert [(e['callsign'], e['duration_seconds']) for e in late_entry['tx_events']] == [('N0CALL', 7.0)], late_entry
+        # Stale, foreign-node, malformed or world-writable feeds are ignored.
+        assert module.host_dstar_evidence(cfg, now + 10, output) == {}
+        assert module.host_dstar_evidence(dict(cfg, node='654321'), now, output) == {}
+        for bad in ({'linked': 'yes'}, {'reflector': 'XLX641; rm'}, {'headers': ['password secret']},
+                    {'link_protocol': 'HTTP'}):
+            tampered = json.loads(output.read_text())
+            tampered['dstar']['dstar'].update(bad)
+            module.atomic_json(output, tampered)
+            clean = module.host_dstar_evidence(cfg, now, output)
+            assert clean == {} or clean['dstar']['headers'] == [], (bad, clean)
+        output.chmod(0o666)
+        assert module.host_dstar_evidence(cfg, now, output) == {}
+        # Without a host snapshot the native log path is still used.
+        native = module.standard_live_payload(cfg, {}, [], now, cache_dir=root,
+                                              health_snapshot={'dstar': {'units': [], 'issues': []}})
+        assert native['bridges']['dstar']['reflector'] == 'XLX641'
+    finally:
+        module.DSTAR_LOG_DIR_RE, module._safe_json = original_dir_re, original_safe
+print('D-Star Docker host status feed: PASS')
+
+# Docker (#700 follow-up): the container's own collector cannot read host logs
+# and publishes empty YSF/P25/NXDN/M17 lists, so the API must fall back to the
+# host roster that the watcher relays as client_snapshot.
+_api = Path(__file__).resolve().parents[1].joinpath('server', 'asr-api.php').read_text()
+for _needle in ("'client_snapshot_source'", "!== 'host' || !is_array($entry['client_snapshot']",
+                "['ysf', 'p25', 'nxdn', 'm17'], true)) continue;", "'kind' => 'recent', 'mode' => 'dstar'"):
+    assert _needle in _api, _needle
+print('Docker host roster reaches Connected Clients: PASS (source check; live-verified on 641890)')

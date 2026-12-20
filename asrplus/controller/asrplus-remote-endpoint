@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import sys
@@ -23,8 +24,12 @@ import tempfile
 import time
 import asrplus_update_status
 import asrplus_release_check_request
+import asrplus_fast
 import asrplus_network
+import asrplus_policy
+import asrplus_policy_store
 import asrplus_site
+import threading
 
 from asrplus_command_integrity import (
     IntegrityError, legacy_digest, load_central_hub,
@@ -33,6 +38,8 @@ from asrplus_command_integrity import (
 
 
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+# Optional capacity limit: restart Asterisk only when a capacity change waits (signed only).
+CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 SITE_HOOKS_PATH = Path(os.environ.get("ASRPLUS_SITE_HOOKS", "/opt/asrplus-site/asrplus_site_hooks.py"))
 SITE_HOOKS_OWNER = 0
 HUB_NODES: dict[str, str] = {}
@@ -110,6 +117,59 @@ def security_audit(hub: str, event: str, allowed: bool, reason: str = "",
     os.chmod(SECURITY_AUDIT_PATH, 0o640)
 
 
+def clean_talker(row: object, current: bool, generated: int, source_fresh: bool) -> dict:
+    """One talker row as the master keeps it (shared by status requests and the live feed)."""
+    if not isinstance(row, dict):
+        return {}
+    node = str(row.get("node", ""))[:16]
+    if not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", node):
+        return {}
+    network_node = str(row.get("network_node", ""))[:16]
+    if network_node and not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", network_node):
+        network_node = ""
+    event = int(row.get("event_epoch") or 0)
+    started = int(row.get("started_epoch") or row.get("keyed_started_epoch") or 0)
+    if current and (started <= 0 or abs(generated - started) > 86400):
+        return {}
+    if not current and (event <= 0 or event > generated + 30 or generated - event > 86400):
+        return {}
+    raw_duration = row.get("duration")
+    if type(raw_duration) not in (int, float):
+        raw_duration = row.get("duration_seconds")
+    seconds = max(0, min(86400, int(raw_duration))) if type(raw_duration) in (int, float) and 0 <= raw_duration <= 86400 else 0
+    cleaned = {
+        "node": node, "network_node": network_node,
+        "label": str(row.get("label", ""))[:140],
+        "callsign": str(row.get("callsign", ""))[:80],
+        "info": str(row.get("info", ""))[:140],
+        "source": str(row.get("source", ""))[:32],
+        "identity_provenance": str(row.get("identity_provenance", ""))[:64],
+        "started_epoch": started,
+        "description": str(row.get("description", ""))[:80],
+        "location": str(row.get("location", ""))[:80],
+        "event_epoch": event, "keyed_started_epoch": started,
+        "duration_seconds": seconds,
+        "last_keyed": str(row.get("last_keyed", ""))[:24],
+        "originated_locally": row.get("originated_locally") is True,
+    }
+    if row.get("identity_authority") == "asr_echolink_session_v1" and cleaned["source"].lower() == "echolink":
+        call = row.get("callsign", "")
+        provenance = row.get("identity_provenance")
+        valid_node = bool(re.fullmatch(r"3[0-9]{6}", node) and int(node[1:]))
+        valid = (valid_node and network_node == str(int(node[1:]))
+                 and source_fresh
+                 and isinstance(provenance, str)
+                 and provenance in ({"asr_echolink_session"} if current else {"asr_echolink_session", "asr_echolink_session_final"})
+                 and 0 < started <= generated and (current or started <= event <= generated + 30)
+                 and isinstance(call, str) and re.fullmatch(r"[A-Z0-9*][A-Z0-9*/-]{1,11}", call)
+                 and any(c.isalpha() for c in call) and call not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"}
+                 and row.get("info") == call)
+        cleaned.update(identity_authority="asr_echolink_session_v1",
+                       identity_provenance=provenance if valid else "echolink_transport",
+                       callsign=call if valid else "", info=call if valid else "Unknown EchoLink")
+    return cleaned
+
+
 def sanitize_status(hub: str, payload: dict) -> dict:
     if str(payload.get("hub")) != hub or str(payload.get("node")) != HUB_NODES[hub]:
         raise ValueError("status identity mismatch")
@@ -167,55 +227,8 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         })
     bridges = payload.get("bridges") if isinstance(payload.get("bridges"), dict) else {}
     def talker(row: object, current: bool) -> dict:
-        if not isinstance(row, dict):
-            return {}
-        node = str(row.get("node", ""))[:16]
-        if not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", node):
-            return {}
-        network_node = str(row.get("network_node", ""))[:16]
-        if network_node and not re.fullmatch(r"[A-Za-z0-9*#-]{1,16}", network_node):
-            network_node = ""
-        event = int(row.get("event_epoch") or 0)
-        started = int(row.get("started_epoch") or row.get("keyed_started_epoch") or 0)
-        if current and (started <= 0 or abs(generated - started) > 86400):
-            return {}
-        if not current and (event <= 0 or event > generated + 30 or generated - event > 86400):
-            return {}
-        raw_duration = row.get("duration")
-        if type(raw_duration) not in (int, float):
-            raw_duration = row.get("duration_seconds")
-        seconds = max(0, min(86400, int(raw_duration))) if type(raw_duration) in (int, float) and 0 <= raw_duration <= 86400 else 0
-        cleaned = {
-            "node": node, "network_node": network_node,
-            "label": str(row.get("label", ""))[:140],
-            "callsign": str(row.get("callsign", ""))[:80],
-            "info": str(row.get("info", ""))[:140],
-            "source": str(row.get("source", ""))[:32],
-            "identity_provenance": str(row.get("identity_provenance", ""))[:64],
-            "started_epoch": started,
-            "description": str(row.get("description", ""))[:80],
-            "location": str(row.get("location", ""))[:80],
-            "event_epoch": event, "keyed_started_epoch": started,
-            "duration_seconds": seconds,
-            "last_keyed": str(row.get("last_keyed", ""))[:24],
-            "originated_locally": row.get("originated_locally") is True,
-        }
-        if row.get("identity_authority") == "asr_echolink_session_v1" and cleaned["source"].lower() == "echolink":
-            call = row.get("callsign", "")
-            provenance = row.get("identity_provenance")
-            valid_node = bool(re.fullmatch(r"3[0-9]{6}", node) and int(node[1:]))
-            valid = (valid_node and network_node == str(int(node[1:]))
-                     and source_fresh
-                     and isinstance(provenance, str)
-                     and provenance in ({"asr_echolink_session"} if current else {"asr_echolink_session", "asr_echolink_session_final"})
-                     and 0 < started <= generated and (current or started <= event <= generated + 30)
-                     and isinstance(call, str) and re.fullmatch(r"[A-Z0-9*][A-Z0-9*/-]{1,11}", call)
-                     and any(c.isalpha() for c in call) and call not in {"OUTBOUND", "INBOUND", "UNKNOWN", "RELAY"}
-                     and row.get("info") == call)
-            cleaned.update(identity_authority="asr_echolink_session_v1",
-                           identity_provenance=provenance if valid else "echolink_transport",
-                           callsign=call if valid else "", info=call if valid else "Unknown EchoLink")
-        return cleaned
+        return clean_talker(row, current, generated, source_fresh)
+
     current_talker = talker(payload.get("current_talker"), True)
     last_talkers = []
     for candidate in payload.get("last_talkers", [])[:25]:
@@ -232,7 +245,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         "agent_transmit_epoch_ms": max(0, int(payload.get("agent_transmit_epoch_ms") or 0)),
         "kentucky_received_epoch_ms": time.time_ns() // 1_000_000,
         "asrplus_version": asrplus_network.clean_version(payload.get("asrplus_version")),
-    }
+    } | update_facts(payload)
     status_extra = site("status_extra")
     extra = status_extra(hub, HUB_NODES[hub], payload) if status_extra else {}
     return {
@@ -247,6 +260,31 @@ def sanitize_status(hub: str, payload: dict) -> dict:
     } | (extra if isinstance(extra, dict) else {}) | telemetry
 
 
+def update_facts(payload: dict) -> dict:
+    """The bounded update facts a member reports (ASR version, ASRPlus self-update)."""
+    version = payload.get("asr_version")
+    facts = {"asr_version": version if isinstance(version, str)
+             and asrplus_update_status.VERSION.fullmatch(version) else "",
+             "asrplus_managed": payload.get("asrplus_managed")
+             if payload.get("asrplus_managed") in {"package", "adopted"} else "unknown"}
+    record = payload.get("asrplus_self_update")
+    if isinstance(record, dict) and record.get("result") in {"updated", "restored", "failed"}:
+        facts["asrplus_self_update"] = {"result": record["result"]} | {
+            key: record[key] for key in ("from", "to")
+            if asrplus_network.clean_version(record.get(key))} | (
+            {"at": record["at"]} if isinstance(record.get("at"), str)
+            and re.fullmatch(r"[0-9T:+.Z-]{10,32}", record["at"]) else {})
+    # The optional capacity limit: phase, restart needed and counts only.
+    try:
+        from asrplus_capacity_network import _clean_node
+    except ImportError:
+        _clean_node = None
+    capacity = _clean_node(payload.get("capacity")) if _clean_node else None
+    if capacity is not None:
+        facts["capacity"] = capacity
+    return facts
+
+
 def lifecycle_token(status: dict) -> tuple:
     connection = status.get("connection_status") if isinstance(status.get("connection_status"), dict) else {}
     current = connection.get("current_talker") if isinstance(connection.get("current_talker"), dict) else {}
@@ -258,7 +296,15 @@ def lifecycle_token(status: dict) -> tuple:
         int(recent.get("event_epoch") or 0))
 
 
+STORE_LOCK = threading.Lock()
+
+
 def store_status(hub: str, payload: dict) -> bool:
+    with STORE_LOCK:  # the pull and the live feed both store status for a node
+        return _store_status(hub, payload)
+
+
+def _store_status(hub: str, payload: dict) -> bool:
     destination = STATUS_ROOT / f"{hub}.json"
     cleaned = sanitize_status(hub, payload)
     previous = {}
@@ -346,8 +392,11 @@ def validate_queued_command(hub: str, command: dict, integrity: dict, *,
     if command.get("action") in {"asr-update-start","asr-update-observe"} and not update_execution_enabled():
         raise IntegrityError("ASR update execution is not enabled")
     definition = member(hub)
-    # A restricted member takes only its listed actions plus signed updates.
-    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS:
+    if command.get("action") in CAPACITY_ACTIONS and not is_signed_command(command):
+        raise IntegrityError("a capacity restart must be signed")
+    # A restricted member takes only its listed actions plus signed updates
+    # and signed capacity restarts.
+    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
         raise IntegrityError(f"{definition.label} accepts {', '.join(sorted(definition.actions))} only")
     if command.get("permanent") is True and not definition.permanent_links:
         raise IntegrityError(f"{definition.label} permanent links not authorized")
@@ -497,7 +546,7 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
             }
             optional = {
                 "installedVersion", "restoration", "manualInterventionRequired",
-                "message",
+                "message", "ok",
             }
             if (not isinstance(result, dict) or not required <= set(result)
                     or not set(result) <= required | optional):
@@ -569,11 +618,242 @@ def command_name(original: str) -> str:
     return CORE_COMMANDS.get(original, original)
 
 
+# ---------------------------------------------------------------- pull (master -> member)
+#
+# The master opens every connection. Each member only accepts the master's
+# pinned key, which can run one fixed command (the member endpoint) and nothing
+# else; the endpoint then needs a valid signature for anything but a status read.
+
+MASTER_KEY = Path(os.environ.get("ASRPLUS_MASTER_KEY", "/etc/asrplus/master-ssh-key"))
+MASTER_KNOWN_HOSTS = Path(os.environ.get("ASRPLUS_MASTER_KNOWN_HOSTS", "/etc/asrplus/known_hosts"))
+MEMBER_USER = "asrplus"
+MEMBER_SSH_OPTIONS: list[str] = []  # fixed by the code; offline tests add a port here
+CONTROL_DIR = Path("/run/asrplus")
+PULL_TIMEOUT = 15
+MIN_PULL_SECONDS = 2
+RETRY_FAILED_POLICY_SECONDS = 30
+
+
+def member_ssh_argv(definition) -> list[str]:
+    """The pinned SSH command to a member (shared ControlMaster connection)."""
+    if not definition.address:
+        raise RuntimeError(f"{definition.label} has no address")
+    control = str(CONTROL_DIR / f"ssh-{definition.id}")
+    CONTROL_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return [
+        "/usr/bin/ssh", "-i", str(MASTER_KEY), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={MASTER_KNOWN_HOSTS}",
+        "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no",
+        "-o", "ControlMaster=auto", "-o", "ControlPersist=30", "-o", f"ControlPath={control}",
+        "-o", "ConnectTimeout=6", *MEMBER_SSH_OPTIONS, f"{MEMBER_USER}@{definition.address}",
+    ]
+
+
+def member_request(definition, verb: str, body: dict | None = None) -> dict:
+    """One request to a member's endpoint over its pinned SSH key."""
+    result = subprocess.run(member_ssh_argv(definition),
+        input=verb + "\n" + (json.dumps(body) if body is not None else ""),
+        capture_output=True, text=True, timeout=PULL_TIMEOUT, check=False)
+    try:
+        response = json.loads(result.stdout or "{}")
+    except ValueError:
+        response = {}
+    if not isinstance(response, dict) or (result.returncode != 0 and not response):
+        raise RuntimeError("member did not answer")
+    return response
+
+
+def deliver_enrollment(definition, integrity: dict) -> bool:
+    """Give a newly approved member its command key, once, over the pinned channel."""
+    marker = ENROLL_ROOT / definition.id
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return True
+    if time.time() - info.st_mtime > ENROLL_WINDOW_SECONDS:
+        marker.unlink(missing_ok=True)
+        security_audit(definition.id, "enroll-expired", False)
+        return True
+    response = member_request(definition, "enroll", {"key": integrity["key"].hex(),
+                                                     "keyId": integrity["keyId"]})
+    if response.get("ok") is True:
+        marker.unlink(missing_ok=True)
+        security_audit(definition.id, "enroll-delivered", True)
+        return True
+    return False
+
+
+def store_reported_policy(hub: str, status: dict) -> None:
+    reported = status.get("policy")
+    asrplus_policy_store.note_reported(hub, reported if isinstance(reported, dict) else {})
+
+
+def deliver_policy(definition, integrity: dict, now: float) -> None:
+    """Send the desired policy when the node reports an older or different one."""
+    record = asrplus_policy_store.read(definition.id)
+    document = record.get("document")
+    if not isinstance(document, dict):
+        return
+    reported = record.get("reported") or {}
+    if (reported.get("revision") == document.get("revision")
+            and reported.get("hash") == document.get("digest") and reported.get("source") == "applied"):
+        return
+    last = record.get("lastResult") or {}
+    if (last.get("revision") == document.get("revision") and last.get("ok") is False
+            and now - float(last.get("epoch") or 0) < RETRY_FAILED_POLICY_SECONDS):
+        return
+    response = member_request(definition, "policy", document)
+    try:
+        ack = asrplus_policy.verify_policy_ack(response.get("ack"), integrity["key"],
+                                               integrity["keyId"], definition.id)
+    except IntegrityError as error:
+        asrplus_policy_store.note_result(definition.id, int(document["revision"]),
+                                         {"ok": False, "message": str(error)})
+        security_audit(definition.id, "policy-ack-rejected", False, str(error))
+        return
+    asrplus_policy_store.note_result(definition.id, int(document["revision"]), ack)
+    security_audit(definition.id, "policy-delivered", ack.get("ok") is True, str(ack.get("message", "")))
+
+
+FAST_STALL_SECONDS = 4.0
+FAST_RETRY_MIN, FAST_RETRY_MAX = 2.0, 60.0
+
+
+def fast_stream_once(definition, stop: threading.Event) -> None:
+    """One live talker connection to a member, until it drops, stalls or is switched off."""
+    hub = definition.id
+    destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
+    process = subprocess.Popen(member_ssh_argv(definition), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    previous_ms = 0
+    try:
+        process.stdin.write("talkers-stream\n")
+        process.stdin.flush()  # stdin stays open: closing it ends the stream
+        while not stop.is_set() and asrplus_fast.is_on():
+            ready = select.select([process.stdout], [], [], FAST_STALL_SECONDS)[0]
+            line = process.stdout.readline(asrplus_fast.MAX_STATUS_BYTES + 1) if ready else ""
+            if not line or len(line) > asrplus_fast.MAX_STATUS_BYTES or not line.endswith("\n"):
+                return  # dropped, stalled or oversized; the caller reconnects
+            now_ms = time.time_ns() // 1_000_000
+            try:
+                parsed = json.loads(line)
+                payload = asrplus_fast.status_payload(parsed, definition.node)
+                if payload is not None:
+                    # A full status sent the moment links or the talker changed: same checks and
+                    # storage as a status request (the nodes table follows without waiting).
+                    store_status(hub, payload)
+                    continue
+                frame = asrplus_fast.master_frame(parsed, definition.node, now_ms, previous_ms, clean_talker)
+            except ValueError:
+                return
+            previous_ms = now_ms
+            atomic_json(destination, frame)
+    finally:
+        process.kill()
+        process.wait()
+
+
+def fast_loop(definition, stop: threading.Event) -> None:
+    """Keep the live talker connection to one member up while the switch is on."""
+    hub = definition.id
+    destination = asrplus_fast.FAST_ROOT / f"{hub}.json"
+    delay = FAST_RETRY_MIN
+    while not stop.is_set():
+        if not asrplus_fast.is_on():
+            destination.unlink(missing_ok=True)  # off: the dashboard uses plain status requests
+            delay = FAST_RETRY_MIN
+            stop.wait(2.0)
+            continue
+        began = time.monotonic()
+        try:
+            fast_stream_once(definition, stop)
+        except Exception as error:
+            security_audit(hub, "fast-talkers-failed", False, str(error)[:120])
+        destination.unlink(missing_ok=True)  # a dropped feed must not keep showing an old talker
+        # A feed that keeps failing backs off (2 s up to 60 s); one that ran a while starts fresh.
+        delay = FAST_RETRY_MIN if time.monotonic() - began > 30 else min(FAST_RETRY_MAX, delay * 2)
+        stop.wait(delay)
+
+
+def pull_member(definition) -> float:
+    """One pass for one member; returns how long to wait before the next."""
+    hub = definition.id
+    integrity = load_central_hub(INTEGRITY_CONFIG, hub)
+    if not deliver_enrollment(definition, integrity):
+        return 5.0
+    status = member_request(definition, "status")
+    if status.get("ok") is not True or not isinstance(status.get("status"), dict):
+        raise RuntimeError(str(status.get("message", "member status was rejected"))[:120])
+    store_status(hub, status["status"])
+    store_reported_policy(hub, status["status"])
+    deliver_policy(definition, integrity, time.time())
+    delivered = poll(hub)
+    command = delivered.get("command")
+    if isinstance(command, dict):
+        response = member_request(definition, "command", command)
+        if response.get("ok") is True and isinstance(response.get("ack"), dict):
+            acknowledge(hub, str(command["id"]), response["ack"])
+        else:
+            security_audit(hub, "command-not-run", False, str(response.get("message", ""))[:120],
+                           str(command.get("id", "")))
+    interval = asrplus_policy_store.read(hub).get("settings") or {}
+    return float(max(MIN_PULL_SECONDS, asrplus_policy.effective(interval)["statusMinIntervalSeconds"]))
+
+
+def pull_loop(stop: threading.Event | None = None) -> int:
+    """Pull every member forever; one thread per member so one down node never delays another."""
+    global NETWORK, HUB_NODES, SITE
+    stop = stop or threading.Event()
+    running: dict[str, threading.Thread] = {}
+    live: dict[str, threading.Thread] = {}
+
+    def fast_worker(hub_id: str) -> None:
+        try:
+            fast_loop(member(hub_id), stop)
+        except ValueError:
+            return  # removed from the network
+
+    def worker(hub_id: str) -> None:
+        delay = 0.0
+        while not stop.wait(delay):
+            try:
+                definition = member(hub_id)
+                delay = pull_member(definition)
+            except ValueError:
+                return  # removed from the network
+            except Exception as error:
+                security_audit(hub_id, "pull-failed", False, str(error)[:120])
+                delay = 5.0
+
+    while not stop.is_set():
+        try:
+            NETWORK = asrplus_network.load()
+            HUB_NODES = {hub.id: hub.node for hub in NETWORK.members()}
+            SITE = load_site_hooks()
+            for hub in NETWORK.members():
+                if hub.address and not (running.get(hub.id) and running[hub.id].is_alive()):
+                    running[hub.id] = threading.Thread(target=worker, args=(hub.id,), daemon=True)
+                    running[hub.id].start()
+                if hub.address and not (live.get(hub.id) and live[hub.id].is_alive()):
+                    live[hub.id] = threading.Thread(target=fast_worker, args=(hub.id,), daemon=True)
+                    live[hub.id].start()
+        except Exception as error:
+            print(f"pull setup failed: {str(error)[:160]}", file=sys.stderr, flush=True)
+        stop.wait(3.0)
+    return 0
+
+
 def main() -> int:
     global NETWORK, HUB_NODES, SITE
     parser = argparse.ArgumentParser()
-    parser.add_argument("hub")
+    parser.add_argument("hub", nargs="?")
+    parser.add_argument("--pull-loop", action="store_true",
+                        help="master: pull every member over its pinned SSH key")
     args = parser.parse_args()
+    if args.pull_loop:
+        return pull_loop()
+    if not args.hub:
+        parser.error("a member id is required")
     original = os.environ.get("SSH_ORIGINAL_COMMAND", "").strip()
     try:
         NETWORK = asrplus_network.load()

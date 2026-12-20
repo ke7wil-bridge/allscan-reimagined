@@ -101,10 +101,11 @@ def main() -> int:
         and "if(!text && !isUnsaved && modeLabel)" in settings,
         "A new untitled bridge does not retain the New Digital Bridge label",
     )
+    # The API carries the D-Star Standard Bridge's default card title (#638);
+    # only the retired Beta 8 live-status panel must stay out of Settings.
     require(
-        "D-Star Live Status" not in settings
-        and "'dstar' => ['D-Star Bridge'" not in api,
-        "The retired Beta 8 D-Star status panel is exposed in Settings or API",
+        "D-Star Live Status" not in settings,
+        "The retired Beta 8 D-Star status panel is exposed in Settings",
     )
     # rc.1 (#638): D-Star is a guided Standard Bridge that needs a USB AMBE stick.
     require(

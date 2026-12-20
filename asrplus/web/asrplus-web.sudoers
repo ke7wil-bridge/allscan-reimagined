@@ -1,3 +1,15 @@
 # ASRPlus dashboard: the web server may run the ASRPlus control helper as root,
 # with no command-line arguments (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-control ""
+# The dashboard's rolling updates panel (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web
+# The dashboard's capacity limit panel (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web
+# The dashboard's bans page (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web
+# The dashboard's alerts page (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web
+# The dashboard's Logo & name page (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-branding --web
+# The dashboard live talker updates switch (the request is read as JSON on stdin).
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web

@@ -1,6 +1,6 @@
 # ASR CSS maintenance
 
-The 11 numbered modules are imported from `src/index.css` in cascade order.
+The numbered modules (the last, 14, is the shared two-line bridge title header) are imported from `src/index.css` in cascade order.
 Their ordering is intentional. The late `locked` responsive modules preserve
 previously approved mobile and tablet layouts; do not sort or merge them
 without comparing screenshots and testing controls.

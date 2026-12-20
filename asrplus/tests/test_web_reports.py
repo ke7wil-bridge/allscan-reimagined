@@ -222,7 +222,8 @@ class WebReportsTest(unittest.TestCase):
 
     def test_dashboard_menu_links_to_reports(self):
         page = self.request("/index.php")[2]
-        self.assertIn('<a id="reports-link" href="reports/">Reports</a>', page)
+        self.assertIn('href="reports/#latest" data-menu-page="reports/">Today so far</a>', page)
+        self.assertIn('aria-controls="menu-group-reports"', page)
 
     # -- sign-in -------------------------------------------------------------
     def test_signed_out_and_non_admin_are_refused(self):
@@ -249,8 +250,9 @@ class WebReportsTest(unittest.TestCase):
         code, headers, page = self.request("/reports/")
         self.assertEqual(code, 200)
         self.assertIn("<title>Test Network Reports</title>", page)
-        self.assertIn('href="../"', page)
-        self.assertIn("Back to dashboard", page)
+        self.assertIn('<a class="page-logo" href="../">', page)
+        self.assertIn('alt="ASRPlus dashboard"', page)
+        self.assertIn('href="../reports/#daily">Daily reports</a>', page)
         self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
         self.assertEqual(headers["Cache-Control"], "no-store, private")
 

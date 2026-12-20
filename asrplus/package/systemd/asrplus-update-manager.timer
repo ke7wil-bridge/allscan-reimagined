@@ -1,0 +1,10 @@
+[Unit]
+Description=ASRPlus master: fleet update rollout steps (on only while the Update Manager is on)
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=5
+AccuracySec=1
+
+[Install]
+WantedBy=timers.target

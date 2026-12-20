@@ -106,4 +106,42 @@ assert "systemctl restart allscan-reimagined-tgif-user-sessions.service" in reap
 assert "systemctl is-active --quiet allscan-reimagined-tgif-user-sessions.service" in integrity
 assert "[ ! -e /etc/systemd/system/allscan-reimagined-tgif-user-sessions.timer ]" in integrity
 
+# The unit declares a watchdog, so the helper must feed it (a deployed
+# WatchdogSec drop-in without notifications killed the monitor every 2 min).
+unit = reapply.split("cat > /etc/systemd/system/allscan-reimagined-tgif-user-sessions.service <<'EOF'", 1)[1].split("\nEOF\n", 1)[0]
+assert "WatchdogSec=120s" in unit and "NotifyAccess=main" in unit and "WatchdogSignal=SIGTERM" in unit
+helper_source = (ROOT / "scripts/asr-tgif-user-session.py").read_text()
+monitor_source = helper_source.split("def monitor_user(", 1)[1].split("def public_status(", 1)[0]
+assert monitor_source.count("notify_monitor_progress()") >= 3
+assert "INITIAL_SYNC_MAX" in monitor_source
+
+import os
+import socket
+with tempfile.TemporaryDirectory(prefix="asr-tgif-notify-") as notify_dir:
+    path = os.path.join(notify_dir, "notify")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(path)
+        receiver.settimeout(2)
+        previous = os.environ.get("NOTIFY_SOCKET")
+        os.environ["NOTIFY_SOCKET"] = path
+        try:
+            tgif._watchdog_last = None
+            tgif.notify_monitor_progress()
+            assert receiver.recv(64) == b"WATCHDOG=1"
+            tgif.notify_monitor_progress()  # rate limited: nothing sent
+            receiver.settimeout(0.2)
+            try:
+                receiver.recv(64)
+                raise AssertionError("watchdog ping was not rate limited")
+            except socket.timeout:
+                pass
+            del os.environ["NOTIFY_SOCKET"]
+            tgif._watchdog_last = None
+            tgif.notify_monitor_progress()  # no socket configured: silent no-op
+        finally:
+            if previous is None:
+                os.environ.pop("NOTIFY_SOCKET", None)
+            else:
+                os.environ["NOTIFY_SOCKET"] = previous
+
 print("persistent TGIF DMR transition monitor self-test: ok")

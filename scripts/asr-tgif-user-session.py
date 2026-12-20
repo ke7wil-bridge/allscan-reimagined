@@ -12,6 +12,7 @@ import http.cookiejar
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -34,6 +35,33 @@ EVENT_MAX_AGE = 86400
 EVENT_MAX_ROWS = 200
 INITIAL_SYNC_QUIET = 0.5
 SNAPSHOT_HEARTBEAT = 5.0
+INITIAL_SYNC_MAX = 30.0
+WATCHDOG_PING_INTERVAL = 10.0
+_watchdog_last: float | None = None
+
+
+def notify_monitor_progress() -> None:
+    """Tell systemd the monitor loop is still making progress (WatchdogSec).
+
+    Called only from the monitor control flow, never from a helper thread, so a
+    hung monitor stops feeding the watchdog and systemd restarts it.
+    """
+    global _watchdog_last
+    address = os.environ.get('NOTIFY_SOCKET', '')
+    if not address:
+        return
+    now = time.monotonic()
+    if _watchdog_last is not None and now - _watchdog_last < WATCHDOG_PING_INTERVAL:
+        return
+    target = '\0' + address[1:] if address.startswith('@') else address
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+            client.settimeout(0.5)
+            client.sendto(b'WATCHDOG=1', target)
+        _watchdog_last = now
+    except OSError:
+        # If notifications cannot be delivered, systemd enforces its deadline.
+        pass
 
 
 def valid_user_id(value: str) -> str:
@@ -583,6 +611,7 @@ def monitor_user(user_id: str) -> None:
     import socketio
     backoff = 1.0
     while True:
+        notify_monitor_progress()
         tracker = None
         sio = None
         try:
@@ -623,9 +652,12 @@ def monitor_user(user_id: str) -> None:
             next_snapshot = time.monotonic() + SNAPSHOT_HEARTBEAT
             auth_deadline = time.monotonic() + 12
             while sio.connected:
+                notify_monitor_progress()
                 clock = time.monotonic()
                 if not authenticated and clock >= auth_deadline:
                     raise RuntimeError('TGIF session authentication was rejected')
+                if authenticated and tracker.syncing and clock - auth_at >= INITIAL_SYNC_MAX:
+                    raise RuntimeError('TGIF initial roster sync did not settle')
                 if authenticated and tracker.syncing and clock - (last_message or auth_at) >= INITIAL_SYNC_QUIET:
                     tracker.finish_sync()
                     backoff = 1.0
@@ -649,6 +681,12 @@ def monitor_user(user_id: str) -> None:
                     sio.disconnect()
                 except Exception:
                     pass
+                shutdown = getattr(sio, 'shutdown', None)
+                if callable(shutdown):
+                    try:
+                        shutdown()
+                    except Exception:
+                        pass
         time.sleep(backoff)
         backoff = min(30.0, backoff * 2)
 
@@ -656,6 +694,7 @@ def monitor_user(user_id: str) -> None:
 def monitor_all() -> None:
     """Run the node-wide listener even before credentials are configured."""
     while True:
+        notify_monitor_progress()
         if token_path(NODE_SCOPE).is_file():
             monitor_user(NODE_SCOPE)
         time.sleep(5)
