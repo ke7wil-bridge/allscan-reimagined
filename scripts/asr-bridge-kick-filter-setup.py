@@ -220,6 +220,29 @@ def dropin(filter_name: str) -> str:
     return (f"# ASR-KICK-FILTER\n[Unit]\nWants={filter_name}\nAfter={filter_name}\n")
 
 
+RELAY_MODES = ("ysf", "p25", "nxdn", "m17")
+
+
+def relay_unit_name(bridge_id: str) -> str:
+    return f"asr-reflector-relay-{bridge_id}.service"
+
+
+def relay_settings(bridge: dict) -> dict | None:
+    """The bridge's reflector relay ports, when its owner runs the reflector here.
+
+    ``reflectorRelay`` names the reflector's public port (radios keep using it)
+    and the inside port the reflector was moved to. Both must be plain ports.
+    """
+    raw = bridge.get("reflectorRelay")
+    if not isinstance(raw, dict):
+        return None
+    public, inside = raw.get("publicPort"), raw.get("reflectorPort")
+    if (type(public) is not int or type(inside) is not int or public == inside
+            or not all(1 <= value <= 65535 for value in (public, inside))):
+        raise SetupError(f"{bridge.get('id')}: reflectorRelay needs two different UDP ports")
+    return {"publicPort": public, "reflectorPort": inside}
+
+
 def bridges(host: Host) -> list[dict]:
     try:
         config = json.loads(host.config_path().read_text(encoding="utf-8"))
@@ -231,10 +254,73 @@ def bridges(host: Host) -> list[dict]:
         # Net cards change destination through their own control path and
         # are not kicked through the helper, so only standard cards are filtered.
         card = str(bridge.get("cardType", "standard") or "standard") if isinstance(bridge, dict) else ""
-        if mode in GATEWAYS and card == "standard" and ID_RE.fullmatch(str(bridge.get("id", ""))):
-            found.append({"id": str(bridge["id"]), "mode": mode})
+        if (mode in GATEWAYS or mode in RELAY_MODES) and card == "standard" and ID_RE.fullmatch(str(bridge.get("id", ""))):
+            item = {"id": str(bridge["id"]), "mode": mode}
+            if mode in RELAY_MODES:
+                try:
+                    item["relay"] = relay_settings(bridge)
+                except SetupError as exc:
+                    item["relayError"] = str(exc)
+            found.append(item)
     return found
 
+
+def relay_unit(host: Host, bridge_id: str, mode: str, relay: dict) -> str:
+    command = ["/usr/bin/python3", "-I", str(FILTER), "--bridge", bridge_id, "--mode", mode, "--relay",
+               "--public-port", str(relay["publicPort"]), "--reflector-port", str(relay["reflectorPort"])]
+    hardening = "" if host.containerized() else "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n"
+    return (f"# ASR-REFLECTOR-RELAY: {bridge_id}\n[Unit]\nDescription=ASR reflector relay ({bridge_id})\n"
+            "After=network-online.target\n\n"
+            f"[Service]\nType=simple\nExecStart={host.exec_line(command)}\n"
+            "Restart=always\nRestartSec=2\nNoNewPrivileges=true\nPrivateTmp=true\n"
+            "ProtectHome=true\nProtectSystem=strict\n"
+            f"RuntimeDirectory=asr-standalone-admin/{bridge_id}\nRuntimeDirectoryMode=0755\n"
+            "RuntimeDirectoryPreserve=yes\n"
+            f"StateDirectory=asr-kick-filter/{bridge_id}\nStateDirectoryMode=0700\n"
+            f"{hardening}\n[Install]\nWantedBy=multi-user.target\n")
+
+
+def enable_relay(host: Host, bridge_id: str, mode: str, relay: dict, restart: bool = True) -> dict:
+    """Put the relay on the reflector's public port; the reflector must already be inside."""
+    if not ID_RE.fullmatch(bridge_id) or mode not in RELAY_MODES:
+        raise SetupError("invalid bridge")
+    name = relay_unit_name(bridge_id)
+    unit_path = host.path(f"/etc/systemd/system/{name}")
+    text = relay_unit(host, bridge_id, mode, relay)
+    changed = not unit_path.is_file() or unit_path.read_text(encoding="utf-8") != text
+    running = host.systemctl("is-active", "--quiet", name) == 0
+    used = host.used_ports()
+    if relay["reflectorPort"] not in used:
+        raise SetupError(f"no reflector is listening on port {relay['reflectorPort']}; move it there first")
+    if not running and relay["publicPort"] in used:
+        raise SetupError(f"port {relay['publicPort']} is still in use; move the reflector off it first")
+    # The relay owns this bridge's Kick/Ban now, so the gateway filter goes.
+    filtered = mode in GATEWAYS and state_path(host, bridge_id).is_file()
+    if filtered:
+        disable(host, bridge_id)
+    if changed:
+        atomic(unit_path, text)
+        host.systemctl("daemon-reload")
+    host.systemctl("enable", name)
+    if changed and restart or not running:
+        host.systemctl("restart", name)
+    if mode == "m17" and changed:
+        # The M17 connector stops publishing its own Kick/Ban once a relay exists.
+        unit = f"allscan-reimagined-m17-bridge@{bridge_id}.service"
+        if host.systemctl("is-active", "--quiet", unit) == 0:
+            host.systemctl("try-restart", unit)
+    return {"bridgeId": bridge_id, "mode": mode, "relay": relay, "changed": changed or filtered}
+
+
+def disable_relay(host: Host, bridge_id: str) -> dict:
+    name = relay_unit_name(bridge_id)
+    unit_path = host.path(f"/etc/systemd/system/{name}")
+    if not unit_path.is_file():
+        return {"bridgeId": bridge_id, "relay": None, "changed": False}
+    host.systemctl("disable", "--now", name)
+    unit_path.unlink()
+    host.systemctl("daemon-reload")
+    return {"bridgeId": bridge_id, "relay": None, "changed": True}
 
 def enable(host: Host, bridge_id: str, mode: str, restart: bool = True, taken: set[int] | None = None) -> dict:
     if not ID_RE.fullmatch(bridge_id) or mode not in GATEWAYS:
@@ -339,10 +425,19 @@ def disable(host: Host, bridge_id: str) -> dict:
 def enable_all(host: Host, restart: bool = True) -> dict:
     results, taken = [], set()
     for bridge in bridges(host):
-        gateway_unit = unit_names(bridge["id"], bridge["mode"])[0]
-        if not host.path(f"/etc/systemd/system/{gateway_unit}").is_file():
-            continue  # not a gateway-based install on this host
         try:
+            if bridge.get("relayError"):
+                raise SetupError(bridge["relayError"])
+            if bridge.get("relay"):
+                results.append(enable_relay(host, bridge["id"], bridge["mode"], bridge["relay"], restart))
+                continue
+            if host.path(f"/etc/systemd/system/{relay_unit_name(bridge['id'])}").is_file():
+                results.append(disable_relay(host, bridge["id"]))
+            if bridge["mode"] not in GATEWAYS:
+                continue  # M17 enforces in its own connector
+            gateway_unit = unit_names(bridge["id"], bridge["mode"])[0]
+            if not host.path(f"/etc/systemd/system/{gateway_unit}").is_file():
+                continue  # not a gateway-based install on this host
             result = enable(host, bridge["id"], bridge["mode"], restart, taken)
             taken |= {result["ports"]["gatewayPort"], result["ports"]["mmdvmPort"]}
             results.append(result)
@@ -350,6 +445,14 @@ def enable_all(host: Host, restart: bool = True) -> dict:
             results.append({"bridgeId": bridge["id"], "mode": bridge["mode"], "error": str(exc)})
     return {"ok": all("error" not in item for item in results), "bridges": results}
 
+
+def enable_configured(host: Host, bridge: dict, restart: bool = True) -> dict:
+    """Enable the administration path selected by this bridge's configuration."""
+    if bridge.get("relayError"):
+        raise SetupError(bridge["relayError"])
+    if bridge.get("relay"):
+        return enable_relay(host, bridge["id"], bridge["mode"], bridge["relay"], restart)
+    return enable(host, bridge["id"], bridge["mode"], restart)
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="ASR bridge-path Kick/Ban filter setup")
@@ -363,17 +466,20 @@ def main(argv: list[str] | None = None) -> int:
             result = enable_all(host, not args.no_restart)
         elif args.action == "status":
             result = {"bridges": [
-                {**item, "enabled": state_path(host, item["id"]).is_file()} for item in bridges(host)]}
+                {**item, "enabled": (host.path(f"/etc/systemd/system/{relay_unit_name(item['id'])}").is_file()
+                                      if item.get("relay") else state_path(host, item["id"]).is_file())}
+                for item in bridges(host)]}
         else:
             if not args.bridge:
                 raise SetupError("a bridge id is required")
             if args.action == "disable":
-                result = disable(host, args.bridge)
+                relay_path = host.path(f"/etc/systemd/system/{relay_unit_name(args.bridge)}")
+                result = disable_relay(host, args.bridge) if relay_path.is_file() else disable(host, args.bridge)
             else:
                 match = next((item for item in bridges(host) if item["id"] == args.bridge), None)
                 if match is None:
-                    raise SetupError("no YSF, P25, NXDN or D-Star bridge has that id")
-                result = enable(host, args.bridge, match["mode"], not args.no_restart)
+                    raise SetupError("no YSF, P25, NXDN, M17 or D-Star bridge has that id")
+                result = enable_configured(host, match, not args.no_restart)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (SetupError, OSError) as exc:

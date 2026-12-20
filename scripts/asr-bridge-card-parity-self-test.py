@@ -212,6 +212,8 @@ def test_install_paths() -> None:
         assert f'"{name}"' in docker, f"Docker host install does not ship {name}"
     assert re.search(r'asr-bridge-kick-filter-setup\.py.{0,200}"enable-all"', docker, re.S), \
         "Docker host install does not put its bridges behind the filter"
+    assert "enable_configured(host, match" in text("scripts/asr-bridge-kick-filter-setup.py"), \
+        "the setup wizard's single-bridge path bypasses a configured reflector relay"
     standard = text("scripts/asr-reapply.sh")
     for name in ("asr_kick_admin.py", "asr-bridge-kick-filter.py", "asr-bridge-kick-filter-setup.py"):
         assert name in standard, f"standard reapply does not install {name}"
