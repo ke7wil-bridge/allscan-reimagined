@@ -18,8 +18,9 @@ GROUPS = ["reports", "rules", "alerts", "updates", "theme"]
 # page -> (group that starts open, chip labels in order)
 PAGES = {
     "/reports/": ("reports", ["Today so far", "Daily reports", "Graphs", "Station history", "Activity log", "Download"]),
-    "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans"]),
-    "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans"]),
+    "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
+    "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
+    "/dtmf/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
     "/alerts/": ("alerts", ["Alerts", "Where to send", "Report email", "Recent messages"]),
     "/updates/": ("updates", ["Rolling updates", "Recent activity"]),
 }

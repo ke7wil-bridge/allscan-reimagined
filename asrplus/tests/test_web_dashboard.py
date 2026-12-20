@@ -195,7 +195,8 @@ class WebDashboardTest(unittest.TestCase):
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-branding --web',
-                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web'])
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-dtmf --web'])
 
     # -- sign-in -------------------------------------------------------------
     def test_anonymous_and_non_admin_are_refused(self):

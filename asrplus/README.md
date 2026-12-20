@@ -50,6 +50,15 @@ moved into ASR, one tested piece at a time.
   ASR's helpers, and shows each node's state. The ban helpers themselves ship
   with ASR (not with this package). Networks adopted from an older ASRPlus
   start with sharing off until the operator turns it on.
+- Shared DTMF buttons (`common/asrplus_dtmf.py`, `setup/asrplus-dtmf`, the
+  dashboard's DTMF buttons page): off by default, master only. The operator
+  keeps one list of up to 24 custom DTMF buttons (ASR's Custom Cmd menu, same
+  rules as ASR's own editor). With sharing on, the master sends it to every
+  member as the signed `sharedDtmf` setting, and every node (the master too)
+  writes exactly that list into ASR's settings database (`cfg` rows 12 and 15
+  only). Each node keeps its own list aside (root-only file) the first time and
+  puts it back when sharing is turned off. A node that never had sharing on is
+  never touched. Edits made in ASR on a node stay until the master next saves.
 - Report email (`common/asrplus_report_mail.py`, the Alerts page's Report email
   section, `asrplus-alerts reports on|off|test`): optional, off by default,
   master only, read-only. Rides the alerts timer and the alerts email channels

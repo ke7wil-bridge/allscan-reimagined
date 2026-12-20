@@ -123,6 +123,7 @@ class ActivityLog(unittest.TestCase):
         import importlib.util
         expected = {
             "setup/asrplus-bans": {"save", "ban", "unban"},
+            "setup/asrplus-dtmf": {"save"},
             "setup/asrplus-alerts": {"save", "test", "reporttest"},
             "setup/asrplus-capacity": {"save", "restart", "idle-save", "exempt-save", "recording-text",
                                        "recording-upload", "recording-on", "recording-off"},

@@ -25,6 +25,7 @@ rules Rules
   capacity/#idle-title Idle disconnect
   capacity/#exempt-title Whitelist & exemptions
   bans/ Bans
+  dtmf/ DTMF buttons
 alerts Alerts & email
   alerts/ Alerts
   alerts/#channels-title Where to send
