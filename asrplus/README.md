@@ -111,6 +111,19 @@ moved into ASR, one tested piece at a time.
   and the network's name. Reset goes back to the ASR logo. Files:
   `/var/lib/asrplus/branding/branding.json` and `logo.png`, root:www-data 0640.
   Sites that keep their own header through a site pack are not changed.
+- EchoLink identity logging (optional, off by default): on an ASRPlus node
+  with EchoLink, use `sudo asrplus echolink-logging on|off|status`. This local
+  administrator switch ships a module-scoped logging service; it does not
+  start the native ASR identity sampler or change existing callsign display.
+  It requires ASR 8.9 or later with the installed EchoLink session sampler
+  and an existing private dedicated Asterisk debug log
+  (`/var/log/asterisk/asr-echolink-identity.log`, root-owned mode 0640,
+  configured for DEBUG, with normal log rotation). It refuses to enable
+  when another logging service owns the feature or the logger cannot be
+  verified. Do not use it alongside independently managed EchoLink debug.
+  On members the existing ASR session authority must already be working to
+  supply verified callsigns. Turning it off stops only the package's logging
+  service; it does not remove old logs or turn off native ASR identity display.
 - `common/asrplus_policy.py`, `common/asrplus_policy_store.py`: signed per-node
   settings. The master signs a numbered policy per member (HMAC under its own
   command key and a tag no command uses); the member checks identity, signature
