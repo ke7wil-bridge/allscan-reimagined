@@ -7,6 +7,7 @@
   asrplus-alerts check                  one pass (the asrplus-alerts timer runs this every minute)
   asrplus-alerts reports on | off       start or stop the daily report email (off by default)
   asrplus-alerts reports test           email the newest report now to the report addresses
+  asrplus-alerts drift on | off | accept  watch settings files for unapproved changes (off by default)
   asrplus-alerts --web                  one JSON request on stdin (the Alerts page)
 
 Channels and thresholds are set on the Alerts page. This never changes a node.
@@ -49,6 +50,8 @@ def web(env: network.Env, raw: str) -> dict:
             return alerts.test(env, request.get("channel"))
         if action == "reporttest":
             return report_mail.test(env)
+        if action == "driftaccept":
+            return alerts.accept_drift(env)
         if action != "overview":
             return {"ok": False, "error": "Unknown alerts action."}
         return alerts.overview(env)
@@ -67,6 +70,8 @@ def main(argv: list[str]) -> int:
     commands.add_parser("test").add_argument("channel", nargs="?", default="")
     reports = commands.add_parser("reports")
     reports.add_argument("what", choices=["on", "off", "test"])
+    guard = commands.add_parser("drift")
+    guard.add_argument("what", choices=["on", "off", "accept"])
     args = parser.parse_args(argv)
     env = network.Env()
     if args.web:
@@ -85,6 +90,9 @@ def main(argv: list[str]) -> int:
         elif args.command == "reports":
             result = (report_mail.test(env) if args.what == "test"
                       else alerts.save(env, {"reports": {"on": args.what == "on"}}))
+        elif args.command == "drift":
+            result = (alerts.accept_drift(env) if args.what == "accept"
+                      else alerts.save(env, {"drift": {"on": args.what == "on"}}))
         else:
             result = alerts.overview(env)
     except ERRORS as error:
@@ -95,6 +103,7 @@ def main(argv: list[str]) -> int:
         return 0
     print(f"Network alerts: {'on' if result['on'] else 'off'}")
     print(f"Report email: {'on' if result['reports']['on'] else 'off'}")
+    print(f"Config drift guard: {'on' if result['drift']['on'] else 'off'}")
     for channel in result["channels"]:
         state = "on" if channel["on"] else "off"
         error = f" (last send failed: {channel['lastError']})" if channel["lastError"] else ""
