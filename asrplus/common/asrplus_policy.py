@@ -63,6 +63,9 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     "idleTier2Minutes": (int, 1, 1440, 60),
     "idleMinInterval": (int, 60, 3600, 120),
     "idleMaxPerHour": (int, 1, 30, 10),
+    # Optional network bans (off unless the operator turns them on). 1: this
+    # node accepts signed ban, unban and ban-list commands from the master.
+    "banSharing": (int, 0, 1, 0),
 }
 # List settings: name -> (most entries, pattern of one entry). The master
 # fills capacityExempt with this network's node numbers; links between them

@@ -51,6 +51,18 @@ function asrplus_signed_in(): bool {
     return isset($user->user_id) && validDbID($user->user_id);
 }
 
+/** The headers every ASRPlus page sends (new pages call this; older pages still carry their own copy). */
+function asrplus_page_headers(): void
+{
+    header('Content-Type: text/html; charset=UTF-8');
+    header('Cache-Control: no-store, private');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: SAMEORIGIN');
+    header('Referrer-Policy: same-origin');
+    header('X-Robots-Tag: noindex, nofollow');
+    header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
+}
+
 // The dashboard and its controls are for a signed-in ASR administrator only.
 function asrplus_allowed(): bool {
     return asrplus_signed_in() && adminUser() && modifyOk();

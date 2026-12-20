@@ -55,7 +55,9 @@ HUB = re.compile(r"^n[0-9]{3,10}$")
 ADDRESS = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9a-fA-F:]{2,39}$")
 ED25519 = re.compile(r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48}$")
 JOIN_PREFIX, APPROVE_PREFIX = "ASRPLUS-JOIN-1:", "ASRPLUS-OK-1:"
-ACTIONS = ["connect", "disconnect"]
+# Network bans are allowed in the definition but stay off (no fan-out, members
+# refuse them) until the operator turns them on in the Bans page.
+ACTIONS = ["connect", "disconnect", "ban", "unban", "ban-list"]
 MARK = "asrplus-member:"
 
 

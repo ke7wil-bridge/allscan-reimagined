@@ -39,6 +39,17 @@ moved into ASR, one tested piece at a time.
   The member side is `common/asrplus_update_executor.py` (checks) and
   `common/asrplus_update_broker_client.py` (hands the pinned release to ASR's
   own updater, which verifies its signature again).
+- Network bans (`common/asrplus_bans.py`, `setup/asrplus-bans`, the dashboard's
+  Bans page): off by default, master only. ASR keeps the ban lists and always
+  applies a ban on the node where it is made; ASRPlus never edits a list. While
+  sharing is on, ASR's own ban helpers on the master send each ban or unban to
+  every node that allows bans, as a signed command. The switch is the master's
+  `/etc/asrplus/bans.json` plus each member's signed `banSharing` setting, so
+  a member refuses network bans while it is off. The page shows the master's
+  current bans (callsigns and AllStar nodes), bans or removes one through
+  ASR's helpers, and shows each node's state. The ban helpers themselves ship
+  with ASR (not with this package). Networks adopted from an older ASRPlus
+  start with sharing off until the operator turns it on.
 - `common/asrplus_policy.py`, `common/asrplus_policy_store.py`: signed per-node
   settings. The master signs a numbered policy per member (HMAC under its own
   command key and a tag no command uses); the member checks identity, signature

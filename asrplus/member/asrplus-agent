@@ -489,6 +489,8 @@ def execute_action(config: dict, command: dict) -> dict:
         return {"ok": False, "exitCode": 2, "message": f"this node accepts {', '.join(sorted(allowed))} only"}
     if command.get("permanent") is True and config.get("permanentLinks", True) is False:
         return {"ok": False, "exitCode": 2, "message": "permanent links not authorized on this node"}
+    if action in {"ban", "unban", "ban-list"} and active_policy(config)["settings"].get("banSharing") != 1:
+        return {"ok": False, "exitCode": 2, "message": "network bans are off on this node"}
     if action in {"connect", "disconnect"}:
         if not re.fullmatch(r"[0-9]{3,10}", remote) or remote == str(config["node"]):
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
