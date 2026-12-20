@@ -24,28 +24,12 @@ import asrplus_capacity_network as capnet  # noqa: E402
 import asrplus_policy  # noqa: E402
 import asrplus_policy_store as store  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
-from test_idle import FakeAsterisk  # noqa: E402
+from test_idle import network_fixture  # noqa: E402
 
 
 class Exemptions(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
-        (self.root / "etc/allscan-reimagined").mkdir(parents=True)
-        (self.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
-            {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
-            {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"},
-            {"id": "hub-c", "node": "1997", "label": "Hub C", "address": "192.0.2.12"}]}))
-        keys = self.root / "etc/asrplus/keys"
-        keys.mkdir(parents=True)
-        hubs = {}
-        for hub in ("hub-b", "hub-c"):
-            (keys / f"{hub}.key").write_text(("ab" * 32) + "\n")
-            (keys / f"{hub}.key").chmod(0o600)
-            hubs[hub] = {"keyFile": str(keys / f"{hub}.key"), "keyId": f"{hub}-1", "mode": "required"}
-        (self.root / "etc/asrplus/command-integrity.json").write_text(json.dumps({"hubs": hubs}))
-        (self.root / capacity.ROLE).write_text("controller\n")
-        self.env = capnet.Env(self.root, runner=FakeAsterisk())
+        network_fixture(self)
 
     def tearDown(self):
         self.temp.cleanup()
