@@ -251,6 +251,18 @@ td.location {
 .dir-both {
   color: var(--warn);
 }
+.outcome-ok {
+  color: var(--ok);
+}
+.outcome-warn {
+  color: var(--warn);
+}
+.outcome-bad {
+  color: var(--error);
+}
+.activity-note {
+  margin: 0 0 12px;
+}
 .table-tools {
   display: flex;
   gap: 8px;

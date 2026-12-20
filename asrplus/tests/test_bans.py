@@ -108,6 +108,26 @@ class Bans(unittest.TestCase):
         self.assertEqual([self.sharing("hub-b"), self.sharing("hub-c")], [0, 0])
         self.assertEqual(view["bans"], [])
 
+    def test_page_presses_go_in_the_activity_log(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        import asrplus_activity as activity
+        cli = load_cli()
+        log = self.root / "var/lib/asrplus/activity/activity.jsonl"
+        for request in ({"action": "overview", "actor": "op"}, {"action": "save", "on": True, "actor": "op"},
+                        {"action": "ban", "kind": "callsign", "value": "n0call", "duration": "1h",
+                         "reason": "spam", "actor": "op2"}):
+            with mock.patch.object(cli.network, "Env", lambda: self.env), \
+                    mock.patch.object(sys, "stdin", io.StringIO(json.dumps(request))), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["--web"]), 0)
+        switched, banned = activity.read(log)
+        self.assertEqual((switched["account"], switched["page"], switched["summary"], switched["outcome"]),
+                         ("op", "bans", "Turn network bans on", "done"))
+        self.assertEqual((banned["account"], banned["summary"]),
+                         ("op2", "Ban callsign N0CALL on every node (1h): spam"))
+
     def test_turning_off_an_untouched_network_changes_nothing(self):
         bans.save(self.env, on=False)
         self.assertEqual([self.sharing("hub-b"), self.sharing("hub-c")], [None, None])

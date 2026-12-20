@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 
+import asrplus_activity as activity  # noqa: E402
 import asrplus_bans as bans  # noqa: E402
 import asrplus_capacity as capacity  # noqa: E402
 import asrplus_capacity_network as network  # noqa: E402
@@ -28,6 +29,16 @@ from asrplus_command_integrity import IntegrityError  # noqa: E402
 
 WEB_KEYS = {"action", "actor", "on", "kind", "value", "duration", "reason"}
 ERRORS = (capacity.CapacityError, IntegrityError, asrplus_network.NetworkError)
+KINDS = {"node": "node", "allstar-call": "AllStar callsign", "echolink-call": "EchoLink callsign",
+         "callsign": "callsign"}
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save": lambda r: "Turn network bans " + ("on" if r.get("on") is True else "off"),
+    "ban": lambda r: (f"Ban {KINDS.get(r.get('kind'), 'station')} {str(r.get('value', '')).upper()} on every node"
+                      + (f" ({r.get('duration')})" if r.get("duration") else "")
+                      + (f": {r.get('reason')}" if r.get("reason") else "")),
+    "unban": lambda r: f"Unban {KINDS.get(r.get('kind'), 'station')} {str(r.get('value', '')).upper()} on every node",
+}
 
 
 def web(env: network.Env, raw: str) -> dict:
@@ -75,7 +86,10 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     env = network.Env()
     if args.web:
-        print(json.dumps(web(env, sys.stdin.read(16384))))
+        raw = sys.stdin.read(16384)
+        result = web(env, raw)
+        activity.log_web("bans", raw, result, ACTIVITY, activity.env_path(env))
+        print(json.dumps(result))
         return 0
     try:
         if capacity.role(env) != "controller":

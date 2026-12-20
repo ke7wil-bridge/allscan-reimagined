@@ -6,7 +6,7 @@
   const networkName = document.body.dataset.networkName || "Network";
   const fileStem = networkName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "network";
   const zoneLabel = (z) => String(z || "").replaceAll("_", " ") || "this node's time zone";
-  const VIEWS = ["latest", "daily", "analytics", "station", "export"];
+  const VIEWS = ["latest", "daily", "analytics", "station", "activity", "export"];
   const esc = (v) =>
     String(v ?? "").replace(
       /[&<>'"]/g,
@@ -82,6 +82,9 @@
   function openView(view) {
     if (view === "latest") openLive();
     else { ++state.navToken; show(view); }
+    // Opening the log shows the last week at once.
+    if (view === "activity" && !$("#activity-results").childElementCount)
+      activitySearch().catch((e) => notice(e.message));
   }
   function card(label, value, detail = "") {
     return `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div>${detail ? `<div class="detail">${esc(detail)}</div>` : ""}</div>`;
@@ -725,6 +728,51 @@
       : `<div class="panel empty">${esc(data.message || "No matching activity in this date range.")}</div>`;
     bindTables($("#station-results"));
   }
+  const OUTCOMES = {
+    done: ["Done", "ok"],
+    queued: ["Sent", "ok"],
+    uncertain: ["No answer", "warn"],
+    refused: ["Refused", "bad"],
+    failed: ["Failed", "bad"],
+  };
+  const PAGES = {
+    dashboard: "Dashboard",
+    bans: "Bans",
+    updates: "Updates",
+    rules: "Rules",
+    alerts: "Alerts & email",
+    branding: "Logo & name",
+  };
+  function activityRows(rows) {
+    return rows
+      .map((r, i) => {
+        const [label, tone] = OUTCOMES[r.outcome] || ["Failed", "bad"];
+        const when = new Date(r.utc);
+        const where = r.hub ? `${r.hub}${r.node ? ` (${r.node})` : ""}` : "Whole network";
+        return `<tr data-default="${i}"><td data-value="${when.getTime() || 0}">${esc(when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" }))}</td><td>${esc(r.account || "Unknown account")}</td><td>${esc(r.summary || r.action)}</td><td>${esc(where)}</td><td>${esc(PAGES[r.page] || r.page || "—")}</td><td class="outcome-${tone}">${esc(label)}</td><td class="location">${esc(r.detail || "—")}</td></tr>`;
+      })
+      .join("");
+  }
+  function activityTable(rows) {
+    const headers = ["When", "Account", "What", "Where", "Page", "Result", "Details"];
+    return `<div class="table-tools"><input type="search" placeholder="Search these results" aria-label="Search these results"><button class="reset-sort" type="button">Reset sorting</button></div><div class="table-wrap"><table id="activity-table"><thead><tr>${headers.map((h, i) => `<th><button type="button" data-col="${i}">${h}</button></th>`).join("")}</tr></thead><tbody>${activityRows(rows)}</tbody></table></div>`;
+  }
+  async function activitySearch() {
+    notice();
+    if (!$("#activity-to").value) $("#activity-to").value = nodeToday();
+    if (!$("#activity-from").value) $("#activity-from").value = addDays($("#activity-to").value, -6);
+    const data = await api({
+      action: "activity",
+      from: $("#activity-from").value,
+      to: $("#activity-to").value,
+      q: $("#activity-query").value.trim(),
+    });
+    const more = data.more ? `<p class="muted">Showing the newest ${data.rows.length.toLocaleString()}. Pick a shorter date range to see the rest.</p>` : "";
+    $("#activity-results").innerHTML = data.rows.length
+      ? `<div class="hub"><h2>Activity log</h2>${more}${activityTable(data.rows)}</div>`
+      : `<div class="panel empty">${esc(data.message || "Nothing was pressed in this date range.")}</div>`;
+    bindTables($("#activity-results"));
+  }
   document.addEventListener("DOMContentLoaded", async () => {
     for (const node of document.querySelectorAll("[data-local-zone]")) {
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -761,6 +809,11 @@
       $("#station-to").value = newest;
       $("#station-from").value = oldest;
       $("#daily-date").value = historical ? requested : newest;
+      // The activity log does not wait for the first daily report.
+      $("#activity-to").value = today;
+      $("#activity-from").value = addDays(today, -6);
+      $("#activity-to").max = today;
+      $("#activity-from").max = today;
       const wanted = location.hash.slice(1);
       if (historical) await loadReport(requested, "daily");
       else openView(VIEWS.includes(wanted) ? wanted : "latest");
@@ -809,6 +862,12 @@
     $("#station-load").addEventListener("click", () =>
       stationSearch().catch((e) => notice(e.message)),
     );
+    $("#activity-load").addEventListener("click", () =>
+      activitySearch().catch((e) => notice(e.message)),
+    );
+    $("#activity-query").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") activitySearch().catch((err) => notice(err.message));
+    });
     $("#analytics-svg").addEventListener("click", svgChart);
     $("#analytics-png").addEventListener("click", () => {
       const a = document.createElement("a");

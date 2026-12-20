@@ -79,8 +79,28 @@ LIST_SETTINGS: dict[str, tuple[int, str]] = {
 # 8 kHz, the master renders it). Signed with the rest of the policy; the
 # node checks the hash before it uses it. None = no recording.
 BLOB_SETTINGS: dict[str, int] = {"capacityRecording": 130_000}
+# Optional shared custom DTMF buttons (off unless the operator turns them on).
+# None: the node keeps its own ASR buttons. A list: the node shows exactly
+# these buttons in ASR (up to 24, in order) and keeps its own list aside, to
+# put back when sharing is turned off. Same rules as ASR's own editor.
+DTMF_SETTINGS: dict[str, int] = {"sharedDtmf": 24}
+DTMF_LABEL = re.compile(r"[^,\x00-\x1f\x7f<>]{1,40}")
+DTMF_COMMAND = re.compile(r"\*[0-9A-Da-d#;]{1,40}")
 DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
-    name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS}
+    name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS} | {
+    name: None for name in DTMF_SETTINGS}
+
+
+def _valid_dtmf(name: str, value: Any) -> list[dict] | None:
+    if value is None:
+        return None
+    if type(value) is not list or len(value) > DTMF_SETTINGS[name] or any(
+            type(item) is not dict or set(item) != {"label", "command"}
+            or type(item["label"]) is not str or type(item["command"]) is not str
+            or item["label"] != item["label"].strip() or not DTMF_LABEL.fullmatch(item["label"])
+            or not DTMF_COMMAND.fullmatch(item["command"]) for item in value):
+        raise IntegrityError(f"policy setting {name} must be up to {DTMF_SETTINGS[name]} named DTMF commands")
+    return [{"label": item["label"], "command": item["command"]} for item in value]
 
 
 def _valid_blob(name: str, value: Any) -> dict | None:
@@ -119,6 +139,9 @@ def validate_settings(settings: Any) -> dict[str, Any]:
             continue
         if name in BLOB_SETTINGS:
             cleaned[name] = _valid_blob(name, value)
+            continue
+        if name in DTMF_SETTINGS:
+            cleaned[name] = _valid_dtmf(name, value)
             continue
         spec = SETTINGS.get(name)
         if spec is None:
@@ -298,7 +321,7 @@ def apply_policy(document: Any, key: bytes, key_id: str, hub: str, node: str, *,
 
 
 __all__ = [
-    "AUDIT_FILE", "BLOB_SETTINGS", "DEFAULTS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
+    "AUDIT_FILE", "BLOB_SETTINGS", "DEFAULTS", "DTMF_SETTINGS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
     "digest", "effective", "load_active", "sign_policy", "sign_policy_ack", "validate_settings",
     "verify_policy", "verify_policy_ack",
 ]

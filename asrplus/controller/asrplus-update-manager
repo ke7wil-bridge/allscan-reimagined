@@ -14,11 +14,27 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 
+import asrplus_activity as activity  # noqa: E402
 import asrplus_network  # noqa: E402
 import asrplus_update_manager as manager  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
 
 WEB_KEYS = {"action", "actor", "order", "window", "graceSeconds"}
+
+
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "check": lambda r: "Check for updates now",
+    "enable": lambda r: "Turn rolling updates on",
+    "disable": lambda r: "Turn rolling updates off",
+    "order": lambda r: "Change the node update order",
+    "window": lambda r: "Change the update time window",
+    "start": lambda r: "Start a rolling update",
+    "pause": lambda r: "Pause the rolling update",
+    "resume": lambda r: "Resume the rolling update",
+    "skip": lambda r: "Skip the current node in the rolling update",
+    "cancel": lambda r: "Cancel the rolling update",
+}
 
 
 def web(env: manager.Env, raw: str) -> dict:
@@ -54,6 +70,7 @@ def main(argv: list[str]) -> int:
         role = (env.root / "etc/asrplus/role").read_text(encoding="utf-8").strip()
     except OSError:
         role = ""
+    raw = None
     if role != "controller":
         print(json.dumps({"ok": False, "error": "Rolling updates run on the master only."}))
         return 1
@@ -61,7 +78,8 @@ def main(argv: list[str]) -> int:
         if argv == ["--tick"]:
             result = manager.tick(env)
         elif argv == ["--web"]:
-            result = web(env, sys.stdin.read(8193)[:8192])
+            raw = sys.stdin.read(8193)[:8192]
+            result = web(env, raw)
         else:
             print(__doc__, file=sys.stderr)
             return 2
@@ -69,6 +87,8 @@ def main(argv: list[str]) -> int:
         result = {"ok": False, "error": str(error)[:300]}
     except asrplus_network.NetworkError:
         result = {"ok": False, "error": "This node is not an ASRPlus master yet."}
+    if raw is not None:
+        activity.log_web("updates", raw, result, ACTIVITY, activity.env_path(env))
     print(json.dumps(result, separators=(",", ":")))
     return 0 if result.get("ok") else 1
 

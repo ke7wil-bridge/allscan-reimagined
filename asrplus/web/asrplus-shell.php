@@ -18,12 +18,14 @@ reports Reports
   reports/#daily Daily reports
   reports/#analytics Graphs
   reports/#station Station history
+  reports/#activity Activity log
   reports/#export Download
 rules Rules
   capacity/ Capacity limit
   capacity/#idle-title Idle disconnect
   capacity/#exempt-title Whitelist & exemptions
   bans/ Bans
+  dtmf/ DTMF buttons
 alerts Alerts & email
   alerts/ Alerts
   alerts/#channels-title Where to send

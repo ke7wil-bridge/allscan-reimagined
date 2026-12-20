@@ -53,6 +53,7 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 | Control | `sudo -n /usr/local/sbin/asrplus-control` | JSON on stdin: `{hub, action, node, permanent, actor}`. |
 | Report database | `/var/lib/asrplus/reports/analytics.sqlite3` | Written by `asrplus-report-recorder`; 0640 root:www-data. Opened read-only. Missing means no report yet. |
 | Today so far | `/var/lib/asrplus/reports/live-report.json` | Rewritten by the recorder every 30 seconds. |
+| Activity log | `/var/lib/asrplus/activity/activity.jsonl` (+ `.1`) | Written by the control, bans, updates, rules and alerts helpers (root) after each button press; 0640 root:www-data. About 1 MiB per file, two files kept. |
 | Map lookups | `https://stats.allstarlink.org/api/stats/<node>` | Public data only, cached 5 minutes, at most 12 lookups a minute. Cache in `/var/cache/asrplus-web` when the web server can write there, else its temp folder. |
 
 Hub names come from each hub's `label` and the page title from the network
@@ -79,6 +80,10 @@ Same sign-in rule as the dashboard: ASR administrators only; anyone else gets
 - **Graphs**: by day or by hour, per hub, most active stations, and which
   hours or days were recorded.
 - **Station history**: search by callsign or node number.
+- **Activity log**: every button pressed on the ASRPlus pages (connect,
+  disconnect, drop client, bans, rolling updates, rules, alerts): when, which
+  ASR account, what, on which hub, and whether it worked. Reading a page is not
+  logged. Same sign-in rule as the rest of Reports.
 - **Download**: daily totals or station activity as CSV.
 
 Report days follow the time zone stored with each report (the node's time
