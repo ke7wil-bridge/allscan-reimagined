@@ -223,7 +223,7 @@ def add_archive_lines(text: str, node: str) -> str:
         return text
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        header = re.fullmatch(r"\s*\[([^\]]+)\]\s*(?:\([^)]*\))?\s*(;.*)?", line)
+        header = re.fullmatch(r"\[([^\]]+)\](?:\s*\([^)]*\))?(?:\s*;.*)?", line.strip())
         if header and header[1].strip() == node:
             return "\n".join(lines[:index + 1] + [MARK, *OUR_LINES] + lines[index + 1:]) + "\n"
     raise capacity.CapacityError(f"Node {node} was not found in rpt.conf.")
@@ -316,7 +316,7 @@ def parse_alinks(text: str) -> dict[str, bool]:
 
 def archive_epoch(stamp: str, digits: int) -> float | None:
     """Archive stamps are local time; the later reading across a DST change."""
-    if not re.fullmatch(r"\d{%d}" % digits, stamp):
+    if len(stamp) != digits or not (stamp.isascii() and stamp.isdigit()):
         return None
     base = datetime.strptime(stamp[:14], "%Y%m%d%H%M%S")
     cents = int(stamp[14:]) / 100 if digits == 16 else 0.0
@@ -333,7 +333,9 @@ def read_archive(directory: Path, digits: int, since: float, now: float) -> dict
     open_key: dict[str, bool] = {}
     missing = []
     while day <= last_day:
-        path = directory / (day.strftime("%Y%m%d") + ".txt")
+        path = directory / f"{day.year:04d}{day.month:02d}{day.day:02d}.txt"
+        if path.parent != directory:
+            raise ValueError("archive file outside its folder")
         try:
             with path.open(errors="replace") as handle:
                 for line in handle:
@@ -776,7 +778,7 @@ def apply(env: capacity.Env, state: dict, want: dict) -> None:
         uid = capacity.asterisk_uid(env)
         if uid is not None:
             os.chown(folder, uid, -1)
-        os.chmod(folder, 0o750)
+        os.chmod(folder, 0o700)  # owned by asterisk (above); nobody else needs in
         updated = add_archive_lines(text, node)
         capacity._atomic_bytes(path, updated.encode(), path.stat().st_mode & 0o777)
         capacity._mark_changed(env, state)

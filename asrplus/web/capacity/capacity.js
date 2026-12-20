@@ -287,7 +287,7 @@
 
   function whole(id) {
     const value = Number($(id).value);
-    return Number.isInteger(value) ? value : NaN;
+    return Number.isInteger(value) ? value : Number.NaN;
   }
 
   idleFields.forEach((id) => $(id).addEventListener('input', () => { idleEdited = true; }));
