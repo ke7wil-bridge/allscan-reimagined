@@ -212,6 +212,7 @@ done
 python3 "$ROOT/scripts/asr-global-ban-storage-self-test.py"
 python3 "$ROOT/scripts/asr-standalone-admin-self-test.py"
 python3 "$ROOT/scripts/asr-native-udp-admin-self-test.py"
+python3 "$ROOT/scripts/asr-bridge-kick-filter-self-test.py"
 python3 "$ROOT/scripts/asr-zello-client-management-self-test.py"
 python3 "$ROOT/scripts/asr-asl-ban-self-test.py"
 python3 "$ROOT/scripts/asrplus-agent-ban-routing-self-test.py"
@@ -527,6 +528,10 @@ install -m 755 scripts/asr-apache-listeners.py "$STAGE/payload/scripts/asr-apach
 install -m 755 scripts/asr-standard-bridge-repair.py "$STAGE/payload/scripts/asr-standard-bridge-repair.py"
 install -m 755 scripts/asr-global-ban.py "$STAGE/payload/scripts/asr-global-ban.py"
 install -m 755 scripts/asr-native-udp-admin.py "$STAGE/payload/scripts/asr-native-udp-admin.py"
+# Bridge-path Kick/Ban for YSF, P25, NXDN and M17 (#708).
+for kick_script in asr_kick_admin.py asr-bridge-kick-filter.py asr-bridge-kick-filter-setup.py; do
+  install -m 755 "scripts/$kick_script" "$STAGE/payload/scripts/$kick_script"
+done
 mkdir -p "$STAGE/payload/ops/talker-authority"
 install -m 644 ops/talker-authority/allscan-reimagined-echolink-session.service "$STAGE/payload/ops/talker-authority/"
 install -m 644 ops/talker-authority/allscan-reimagined-echolink-docker-641890.service "$STAGE/payload/ops/talker-authority/"

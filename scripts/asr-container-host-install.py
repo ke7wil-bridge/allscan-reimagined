@@ -44,6 +44,7 @@ HOST_FILES = (
     "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py",
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
+    "asr_kick_admin.py", "asr-bridge-kick-filter.py", "asr-bridge-kick-filter-setup.py",
     "asr-host-bridge-clients.py",
     "asr-maintenance-coordinator.py",
     "asr-maintenance-adapters.py",
@@ -858,9 +859,11 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=read-only
 ProtectSystem=strict
-RuntimeDirectory=allscan-reimagined-m17
+RuntimeDirectory=allscan-reimagined-m17 asr-standalone-admin/%i
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+StateDirectory=asr-kick-filter/%i
+StateDirectoryMode=0700
 BindReadOnlyPaths={profile.asterisk_config} {profile.asr_config} {PROFILE}
 ReadWritePaths=/run/allscan-reimagined-m17 /var/log/allscan-reimagined /var/lib/allscan-reimagined/m17
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
@@ -1030,6 +1033,12 @@ WantedBy=timers.target
         print("Repaired the D-Star DMRIds.dat repeater-ID line.")
     if tune_ambe_stick_latency():
         print("Set the D-Star AMBE stick latency timer to 1 ms.")
+    # Kick/Ban for YSF, P25 and NXDN bridges (#708). Idempotent: only a bridge
+    # moved onto the filter for the first time has its gateway restarted once.
+    kick_filter = subprocess.run([sys.executable, "-I", str(DEST / "asr-bridge-kick-filter-setup.py"),
+                                  "enable-all"], check=False, capture_output=True, text=True,
+                                 env={**os.environ, "ASR_CONTAINER_PROVISIONING_PROFILE": str(PROFILE)})
+    print("Kick/Ban filter: " + (kick_filter.stdout.strip() or kick_filter.stderr.strip()[-300:]))
     if not preserve_bridge_runtime:
         for mode in ("dmr", "ysf", "p25", "nxdn"):
             unit = f"allscan-reimagined-{mode}-net-live.service"

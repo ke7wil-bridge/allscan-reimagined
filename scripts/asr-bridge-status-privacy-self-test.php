@@ -106,6 +106,7 @@ function asr_dmr_net_control_statuses() { return []; }
 function asr_ysf_net_control_statuses() { return []; }
 function asr_standard_link_control_available() { return false; }
 function asr_bridge_clients_state() { return []; }
+function asr_bridge_path_kicked($bridge) { return []; }  // no Kick filter on this fixture host (#708)
 loadWatcherApiRange($api, 'asr_standard_bridge_live_statuses', 'asr_zello_connection_evidence');
 loadWatcherApiRange($api, 'asr_bridge_status_payload', 'asr_fast_ysf_net_activity_payload');
 $watcherDir = sys_get_temp_dir() . '/asr-watcher-api-' . bin2hex(random_bytes(8));

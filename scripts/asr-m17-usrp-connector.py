@@ -59,6 +59,8 @@ ASTERISK_BIN = Path(
     else "/usr/sbin/asterisk"
 )
 ASTERISK_TIMEOUT = 8.0
+KICK_ADMIN_PATHS = (SCRIPT_DIR / "asr_kick_admin.py",
+                    Path("/usr/local/libexec/allscan-reimagined/asr_kick_admin.py"))
 ALLSTAR_CONFIRM_ATTEMPTS = 40
 ALLSTAR_CONFIRM_INTERVAL = 0.25
 CONFIG_NOT_READY_EXIT = 78
@@ -421,8 +423,11 @@ class AudioBridgeCore:
         link: Any,
         codec: Any,
         stream_id_factory: Callable[[], int] | None = None,
+        kick: Any = None,
     ) -> None:
         self.control = control
+        # Kick/Ban (#708): refuses a station's streams before they reach AllStar.
+        self.kick = kick
         self.bridge = bridge
         self.link = link
         self.codec = codec
@@ -524,6 +529,13 @@ class AudioBridgeCore:
             # including on a conflicting end-of-transmission frame.
             return []
         epoch = float(time.time() if now is None else now)
+        if self.kick is not None and self.kick.blocked([self.kick_identity(frame["source"])], epoch):
+            if self.inbound_stream_id:
+                # Kicked or banned mid-transmission: unkey AllStar once.
+                self.link.note_stream(self.inbound_source, self.inbound_stream_id, True, now=epoch)
+                self._finish_inbound(epoch)
+                return [self._next_usrp(False)]
+            return []
         if not self.inbound_stream_id:
             self.inbound_start_epoch = epoch
         self.inbound_stream_id = int(frame["streamId"])
@@ -541,6 +553,10 @@ class AudioBridgeCore:
             self._finish_inbound(epoch)
             output.append(self._next_usrp(False))
         return output
+
+    @staticmethod
+    def kick_identity(source: Any) -> str:
+        return re.sub(r"\s+", "-", str(source or "").strip().upper())
 
     def tick_audio(self, now: float | None = None) -> list[bytes]:
         epoch = float(time.time() if now is None else now)
@@ -563,6 +579,22 @@ def codec_readiness(bridge: dict[str, Any], library: str | None = None) -> tuple
         return None, str(exc)
 
 
+def load_kick_admin(bridge: dict[str, Any]) -> Any:
+    """The bridge-path Kick/Ban adapter (#708), when this host has it."""
+    if os.geteuid() != 0 or os.environ.get("ASR_M17_KICK_FILTER", "1") == "0":
+        return None
+    for path in KICK_ADMIN_PATHS:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("asr_kick_admin", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            try:
+                return module.KickAdmin(str(bridge.get("id", "")), "m17")
+            except (OSError, ValueError):
+                return None
+    return None
+
+
 class ConnectorRuntime:
     def __init__(
         self,
@@ -576,7 +608,8 @@ class ConnectorRuntime:
         self.codec = codec
         self.runner = runner
         self.link = control.M17LinkState()
-        self.core = AudioBridgeCore(control, bridge, self.link, codec)
+        self.kick = load_kick_admin(bridge)
+        self.core = AudioBridgeCore(control, bridge, self.link, codec, kick=self.kick)
         self.selector = selectors.DefaultSelector()
         self.m17_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.usrp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1012,6 +1045,11 @@ class ConnectorRuntime:
                             self.packet_counters["m17PacketsSent"] += 1
             except (ConnectorError, self.control.ControlError, OSError) as exc:
                 self.link.state["lastError"] = str(exc)[:160]
+        if self.kick is not None:
+            try:
+                self.kick.poll(healthy=self.remote is not None)
+            except OSError as exc:
+                self.link.state["lastError"] = f"Kick/Ban adapter: {exc}"[:160]
         self._enqueue_usrp_packets(self.core.tick_audio())
         self._drain_usrp_packets()
         if self.link.tick():
@@ -1250,6 +1288,36 @@ def self_test() -> None:
         pass
     else:
         raise AssertionError("inbound audio was accepted before link confirmation")
+
+    # Kick/Ban (#708): a refused station never keys AllStar, and a Kick that
+    # lands mid-transmission unkeys AllStar once.
+    class _Refusals:
+        def __init__(self) -> None:
+            self.refused: set[str] = set()
+
+        def blocked(self, identities: list[str], now: float) -> str:
+            return "kick" if any(item.split("-")[0] in self.refused for item in identities) else ""
+
+    refusals = _Refusals()
+    kick_link = control.M17LinkState()
+    kick_link.request(target, now=30.0)
+    kick_link.handle_control(b"ACKN", now=31.0)
+    kick_link.mark_combined_linked()
+    kick_core = AudioBridgeCore(control, bridge, kick_link, _FakeCodec(), kick=refusals)
+    assert AudioBridgeCore.kick_identity("ke7wil d") == "KE7WIL-D"
+    refusals.refused.add("AB1CD")
+    assert kick_core.handle_m17(build_m17_stream(
+        control, 0x7001, "M17-M17 C", "AB1CD", 1, bytes(range(16))), now=32.0) == []
+    assert kick_link.state["talker"] == "" and kick_core.inbound_stream_id == 0
+    assert len(kick_core.handle_m17(build_m17_stream(
+        control, 0x7002, "M17-M17 C", "N0CALL", 1, bytes(range(16))), now=33.0)) == 2
+    refusals.refused.add("N0CALL")
+    unkey = kick_core.handle_m17(build_m17_stream(
+        control, 0x7002, "M17-M17 C", "N0CALL", 2, bytes(range(16))), now=33.1)
+    assert len(unkey) == 1 and parse_usrp_packet(unkey[0])["ptt"] is False
+    assert kick_core.inbound_stream_id == 0 and kick_link.state["talker"] == ""
+    assert kick_core.handle_m17(build_m17_stream(
+        control, 0x7002, "M17-M17 C", "N0CALL", 3, bytes(range(16))), now=33.2) == []
 
     unqualified = dict(bridge, audioQualified=False)
     codec, error = codec_readiness(unqualified)

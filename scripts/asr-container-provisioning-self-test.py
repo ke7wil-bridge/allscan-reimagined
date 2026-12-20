@@ -1677,7 +1677,8 @@ def main() -> int:
     assert "SupplementaryGroups={SERVICE_USER}" in installer_source
     assert "RuntimeDirectoryMode=2750" in installer_source
     assert "RuntimeDirectoryPreserve=yes" in installer_source
-    m17_runtime = "RuntimeDirectory=allscan-reimagined-m17\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes"
+    m17_runtime = ("RuntimeDirectory=allscan-reimagined-m17 asr-standalone-admin/%i\nRuntimeDirectoryMode=0755\n"
+                   "RuntimeDirectoryPreserve=yes\nStateDirectory=asr-kick-filter/%i")
     assert m17_runtime in installer_source
     assert "allscan-reimagined-m17-hosts-update.timer" in installer_source
     backend = load("asr_container_test_backend", "asr-provisioning-backend.py")

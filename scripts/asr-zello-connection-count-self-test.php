@@ -38,6 +38,7 @@ function asr_secure_service_runtime_json($path, $directory) {
 function asr_zello_connection_evidence($runtime, $now) { return true; }
 function asr_bridge_mode($row) { return $row['mode'] ?? $row['id']; }
 function asr_tgif_node_status() { return []; }
+function asr_bridge_path_kicked($bridge) { return []; }  // no Kick filter on this fixture host (#708)
 function asrClientIdentityKeys($row) { return isset($row['name']) ? ['name:' . strtolower($row['name'])] : []; }
 load_api_range($api, 'asr_decode_json_payload', 'asr_extract_callsign');
 load_api_range($api, 'asr_bridge_status_payload', 'asr_fast_standard_activity_payload');
