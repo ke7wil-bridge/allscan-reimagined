@@ -6,21 +6,17 @@
   let shareEdited = false;
 
   function notice(text, kind = 'error') {
-    const box = $('notice');
-    box.className = kind;
-    box.textContent = text || '';
+    Object.assign($('notice'), { className: kind, textContent: text || '' });
   }
 
   async function call(body) {
-    const options = { credentials: 'same-origin', cache: 'no-store' };
-    if (body) {
-      options.method = 'POST';
-      options.headers = { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' };
-      options.body = JSON.stringify(body);
-    }
-    const response = await fetch('api.php', options);
-    let data;
-    try { data = await response.json(); } catch { data = { ok: false, error: 'The server gave no answer.' }; }
+    const init = body ? {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' },
+      body: JSON.stringify(body),
+    } : {};
+    const response = await fetch('api.php', { cache: 'no-store', credentials: 'same-origin', ...init });
+    const data = await response.json().catch(() => ({ ok: false, error: 'The server gave no answer.' }));
     if (!data.ok) throw new Error(data.error || 'Request failed.');
     return data;
   }

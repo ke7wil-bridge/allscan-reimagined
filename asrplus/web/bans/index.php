@@ -4,13 +4,7 @@ require dirname(__DIR__) . '/asrplus-common.php';
 
 $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $version = static fn(string $file): string => substr(hash_file('sha256', $file) ?: '', 0, 16);
-header('Content-Type: text/html; charset=UTF-8');
-header('Cache-Control: no-store, private');
-header('X-Content-Type-Options: nosniff');
-header('X-Frame-Options: SAMEORIGIN');
-header('Referrer-Policy: same-origin');
-header('X-Robots-Tag: noindex, nofollow');
-header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
+asrplus_page_headers();
 $allowed = asrplus_allowed();
 if (!$allowed) http_response_code(403);
 $network = $allowed ? asrplus_network() : ['state' => 'blocked'];
