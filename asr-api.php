@@ -1665,6 +1665,22 @@ function asr_bridge_status_payload(): array {
     $counts = (array) ($clientState['counts'] ?? []);
     $clientMeta = (array) ($clientState['meta'] ?? []);
 
+    // D-Star has no client roster. The reflector link is the one thing this
+    // bridge is connected to, so show that, and only while it is evidenced.
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge) || asr_bridge_mode($configuredBridge) !== 'dstar') continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $entry = is_array($bridge[$id] ?? null) ? $bridge[$id] : [];
+        $reflector = strtoupper(substr(trim((string) ($entry['reflector'] ?? '')), 0, 7));
+        $module = strtoupper(substr(trim((string) ($entry['module'] ?? '')), 0, 1));
+        $protocol = substr(trim((string) ($entry['link_protocol'] ?? '')), 0, 20);
+        $linkedNow = ($entry['linked'] ?? null) === true && preg_match('/^[A-Z0-9]{3,7}$/D', $reflector) === 1;
+        $label = $linkedNow ? trim($reflector . ' ' . $module) : '';
+        $clients[$id] = $linkedNow ? [['callsign' => $label, 'name' => $label . ($protocol !== '' ? ' (' . $protocol . ')' : '')]] : [];
+        $counts[$id] = $linkedNow ? 1 : 0;
+        $clientMeta[$id] = ['kind' => 'current', 'mode' => 'dstar'];
+    }
+
     $externalZello = asr_zello_external_profile($configuredBridges);
     $externalSnapshot = $externalZello ? asr_zello_external_dashboard() : null;
     if ($externalZello) {

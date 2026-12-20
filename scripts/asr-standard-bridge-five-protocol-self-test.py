@@ -222,7 +222,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert feed['dstar']['dstar'] == {
             'linked': True, 'reflector': 'XLX641', 'module': 'A', 'link_protocol': 'DCS',
             'issues': ['The AMBE stick is not plugged in.'],
-            'headers': [(logs / 'Headers.log').read_text().rstrip('\n')]}, feed['dstar']
+            'headers': [(logs / 'Headers.log').read_text().rstrip('\n')], 'ends': []}, feed['dstar']
         host = module.host_dstar_evidence(cfg, now, output)
         assert set(host) == {'dstar'}
         # Inside the container the log directory does not exist.
@@ -239,6 +239,19 @@ with tempfile.TemporaryDirectory() as directory:
         module.standard_live_payload(container_cfg, states, [], now, cache_dir=root, dstar_host=host,
                                      health_snapshot={'dstar': {'units': [], 'issues': []}})
         assert states['dstar']['role'] == 'idle' and len(states['dstar']['tx_events']) <= 1
+        # Recent Activity: the host's end-of-transmission row completes the
+        # transmission with its reported duration.
+        tampered = json.loads(output.read_text())
+        end_row = f'M: {day} D-Star, received network end of transmission, 7.0 seconds'
+        tampered['dstar']['dstar']['ends'] = [end_row, 'M: nonsense', 'x' * 600]
+        module.atomic_json(output, tampered)
+        host_end = module.host_dstar_evidence(cfg, now, output)
+        assert host_end['dstar']['ends'] == [end_row], host_end
+        end_states = {}
+        end_entry = module.standard_live_payload(container_cfg, end_states, [], now, cache_dir=root, dstar_host=host_end,
+                                                 health_snapshot={'dstar': {'units': [], 'issues': []}})['bridges']['dstar']
+        assert end_entry['role'] == 'idle' and end_entry['last_source_user'] == 'N0CALL', end_entry
+        assert [(e['callsign'], e['duration_seconds']) for e in end_entry['tx_events']] == [('N0CALL', 7.0)], end_entry
         # Stale, foreign-node, malformed or world-writable feeds are ignored.
         assert module.host_dstar_evidence(cfg, now + 10, output) == {}
         assert module.host_dstar_evidence(dict(cfg, node='654321'), now, output) == {}
