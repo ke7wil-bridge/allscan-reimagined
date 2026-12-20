@@ -627,6 +627,15 @@ def apply_activity_line(
             state.get("role") == "source" or bool(state.get("network_relay"))
         ) and (mode != "dmr" or source_slot == 0 or source_slot == end_slot)
         source_user = clean_caller(state.get("current_user", ""), 120)
+        if mode == "dstar" and not same_stream:
+            # AllStar's keyed sample can idle the card before the gateway logs
+            # the end row. The header's caller still owns that transmission.
+            last_epoch = int(state.get("last_source_epoch", 0) or 0)
+            if 0 <= epoch - last_epoch <= 300:
+                source_user = clean_caller(state.get("last_source_user", ""), 120)
+                if source_user:
+                    same_stream = True
+                    active_epoch = last_epoch
         if same_stream and epoch >= active_epoch:
             state.update({
                 "role": "idle",

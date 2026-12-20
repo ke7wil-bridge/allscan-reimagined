@@ -252,6 +252,14 @@ with tempfile.TemporaryDirectory() as directory:
                                                  health_snapshot={'dstar': {'units': [], 'issues': []}})['bridges']['dstar']
         assert end_entry['role'] == 'idle' and end_entry['last_source_user'] == 'N0CALL', end_entry
         assert [(e['callsign'], e['duration_seconds']) for e in end_entry['tx_events']] == [('N0CALL', 7.0)], end_entry
+        # The keyed sample may idle the card before the end row is logged.
+        late_states = {}
+        module.standard_live_payload(container_cfg, late_states, [], now, cache_dir=root, dstar_host={'dstar': dict(host_end['dstar'], ends=[])},
+                                     health_snapshot={'dstar': {'units': [], 'issues': []}})
+        late_states['dstar']['role'] = 'idle'
+        late_entry = module.standard_live_payload(container_cfg, late_states, [], now, cache_dir=root, dstar_host=host_end,
+                                                  health_snapshot={'dstar': {'units': [], 'issues': []}})['bridges']['dstar']
+        assert [(e['callsign'], e['duration_seconds']) for e in late_entry['tx_events']] == [('N0CALL', 7.0)], late_entry
         # Stale, foreign-node, malformed or world-writable feeds are ignored.
         assert module.host_dstar_evidence(cfg, now + 10, output) == {}
         assert module.host_dstar_evidence(dict(cfg, node='654321'), now, output) == {}
