@@ -494,4 +494,43 @@ with tempfile.TemporaryDirectory() as directory:
     fail(lambda: module.plan(root, p25), "unmanaged")
 dstar_self_test()
 dstar_docker_self_test()
+# The callsign must not also map to the repeater ID for D-Star: Analog_Bridge
+# exits on the first reflector voice stream when the two IDs are equal (#638).
+install_source = (Path(__file__).parent / "asr-bridge-setup-digital-install.py").read_text()
+assert 'if mode == "dstar" else' in install_source and "can not be the same" in install_source
+
+# Host reapply repairs a D-Star DMRIds.dat that maps the callsign to the repeater ID (#638).
+import importlib.util as _ilu, os as _os, tempfile as _tf
+_spec = _ilu.spec_from_file_location("hostinstall", Path(__file__).with_name("asr-container-host-install.py"))
+mod = _ilu.module_from_spec(_spec); _spec.loader.exec_module(mod)
+uid = _os.getuid()
+
+with _tf.TemporaryDirectory() as d:
+    f = Path(d) / "DMRIds.dat"
+    f.write_text("1 KE7WIL\n101 KE7WIL\n")
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid) is True
+    assert f.read_text() == "1 KE7WIL\n", f.read_text()
+    assert (Path(d) / "DMRIds.dat.bak-dstar-fix").read_text() == "1 KE7WIL\n101 KE7WIL\n"
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid) is False  # already fixed, idempotent
+    f.write_text("5 N0CALL\n7 OTHER\n")
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid) is False  # unrelated file untouched
+    assert f.read_text() == "5 N0CALL\n7 OTHER\n"
+    f.write_text("1 KE7WIL\n101 KE7WIL\n")
+    assert mod.repair_dstar_dmrids(f, restart=False, owner_uid=uid + 1) is False  # not root-owned
+    assert mod.repair_dstar_dmrids(Path(d) / "missing", restart=False, owner_uid=uid) is False
+
+
+
+# The D-Star AMBE stick's FTDI latency timer is set to 1 ms and kept by a udev rule for that one stick (#638).
+with _tf.TemporaryDirectory() as _d:
+    _unit = Path(_d) / "asr-ambe-dstar.service"
+    _rules = Path(_d) / "rules" / "90.rules"
+    _unit.write_text("ExecStart=/usr/bin/python3 relay.py --device /dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DT04SBYM-if00-port0 --speed auto --port 51426\n")
+    assert mod.tune_ambe_stick_latency(_unit, _rules, Path(_d) / "sys") is True
+    assert _rules.read_text() == 'ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTRS{serial}=="DT04SBYM", ATTR{latency_timer}="1"\n', _rules.read_text()
+    assert mod.tune_ambe_stick_latency(_unit, _rules, Path(_d) / "sys") is False  # idempotent
+    _unit.write_text("ExecStart=/usr/bin/python3 relay.py --device /dev/ttyUSB0\n")
+    _rules.unlink()
+    assert mod.tune_ambe_stick_latency(_unit, _rules, Path(_d) / "sys") is False and not _rules.exists()  # only FTDI by-id sticks
+    assert mod.tune_ambe_stick_latency(Path(_d) / "none", _rules, Path(_d) / "sys") is False
 print("digital provisioning plan self-test: PASS")

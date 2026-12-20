@@ -1,0 +1,25 @@
+[Unit]
+Description=ASRPlus idle disconnect: one pass (watch only unless turned on; at most one station)
+After=asterisk.service asrplus-capacityd.service
+ConditionPathExists=/etc/asrplus-idle/config.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/asrplus-capacity idle run
+TimeoutStartSec=90
+User=root
+Group=root
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+RuntimeDirectory=asrplus-idle
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes

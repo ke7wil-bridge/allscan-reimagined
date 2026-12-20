@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""ASRPlus Update Manager, offline: node order, fast check, rolling run, holds.
+
+No network, systemd or real updater: the release lookup, the master's own
+updater and the member's updater are fakes, and members' answers are written
+where the puller would store them. Documentation node numbers only.
+Run: python3 asrplus/tests/test_update_manager.py
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "common"))
+
+import asrplus_policy  # noqa: E402
+import asrplus_policy_store as store  # noqa: E402
+import asrplus_update_broker_client as broker  # noqa: E402
+import asrplus_update_executor as executor  # noqa: E402
+import asrplus_update_manager as manager  # noqa: E402
+from asrplus_command_integrity import IntegrityError, verify_command  # noqa: E402
+
+KEY = bytes.fromhex("ab" * 32)
+SHA = "c" * 64
+NETWORK = {"schema": 1, "networkId": "example-net", "hubs": [
+    {"id": "master", "node": "1999", "label": "Master", "controller": True},
+    {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"},
+    {"id": "hub-c", "node": "1997", "label": "Hub C", "address": "192.0.2.12"}]}
+
+
+class Clock:
+    def __init__(self, value=1_800_000_000):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+class ManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.base = Path(self.temp.name)
+        self.clock = Clock()
+        (self.base / "etc/allscan-reimagined").mkdir(parents=True)
+        (self.base / "etc/allscan-reimagined/asrplus-network.json").write_text(json.dumps(NETWORK))
+        keys = self.base / "keys"
+        keys.mkdir()
+        hubs = {}
+        for hub in ("hub-b", "hub-c"):
+            (keys / f"{hub}.key").write_text(KEY.hex() + "\n")
+            os.chmod(keys / f"{hub}.key", 0o600)
+            hubs[hub] = {"keyFile": str(keys / f"{hub}.key"), "keyId": f"{hub}-k1", "mode": "required"}
+        (self.base / "etc/asrplus").mkdir(parents=True)
+        (self.base / "etc/asrplus/command-integrity.json").write_text(json.dumps({"hubs": hubs}))
+        api = self.base / "opt/allscan-reimagined/current/server/asr-api.php"
+        api.parent.mkdir(parents=True)
+        self.set_master_version("1.2.0")
+        self.lookups = 0
+        self.local_calls = []
+        self.systemctl = []
+        self.env = self.make_env()
+
+    def make_env(self):
+        env = manager.Env(self.base, clock=self.clock, system=False)
+
+        def lookup():
+            self.lookups += 1
+            return {"version": "1.3.0", "sha256": SHA}
+
+        def local(arguments, stdin):
+            self.local_calls.append((arguments, stdin))
+            if arguments == ["--queue-update"]:
+                return {"ok": True, "jobId": "20260101-000000-abcdef01", "state": "queued"}
+            self.set_master_version("1.3.0")
+            return {"ok": True, "jobId": arguments[1], "state": "complete"}
+
+        env.release_lookup = lookup
+        env.local_updater = local
+        env.systemctl = lambda *args: self.systemctl.append(args)
+        return env
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    # helpers
+    def set_master_version(self, version):
+        api = self.base / "opt/allscan-reimagined/current/server/asr-api.php"
+        api.write_text(f"<?php\nconst ASR_VERSION = '{version}';\n")
+        os.chmod(api, 0o600)
+
+    def report(self, hub, version, **extra):
+        path = self.base / "var/lib/asrplus/remote-status" / f"{hub}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"generated_epoch": self.clock.value, "asr_version": version,
+                                    "asrplus_version": "0.4.0", "asrplus_managed": "package"} | extra))
+
+    def apply_policies(self):
+        """What the member does on its next pull: apply the signed settings and report them."""
+        root = self.env.policy
+        for hub in ("hub-b", "hub-c"):
+            record = store.read(hub, root)
+            if record.get("document"):
+                store.note_reported(hub, {"revision": record["revision"], "hash": record["document"]["digest"],
+                                          "source": "applied"}, root=root)
+
+    def queued(self, hub):
+        folder = self.env.queue / hub
+        return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+    def answer(self, hub, state, job="20260101-000000-abcdef02", **extra):
+        """The member's signed acknowledgment, as the puller stores it."""
+        source = self.queued(hub)[-1]
+        command = json.loads(source.read_text())
+        source.unlink()
+        ack = {"batchId": command["batchId"], "targetVersion": command["targetVersion"],
+               "targetSha256": command["targetSha256"], "updateState": state, "jobId": job} | extra
+        path = self.env.results / hub / f"{command['id']}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(command | {"remoteResult": {"ok": state != "failed", "updateAcknowledgment": ack}}))
+        return command
+
+    def ready(self):
+        manager.set_enabled(self.env, True, "tester")
+        manager.set_order(self.env, ["1998", "hub-c", "master"], "tester")
+        self.apply_policies()
+        self.report("hub-b", "1.2.0")
+        self.report("hub-c", "1.2.0")
+
+    def update_member(self, hub):
+        manager.tick(self.env)
+        command = self.answer(hub, "queued")
+        self.assertEqual(command["action"], "asr-update-start")
+        manager.tick(self.env)
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        observe = self.answer(hub, "complete")
+        self.assertEqual(observe["action"], "asr-update-observe")
+        manager.tick(self.env)
+        self.clock.value += manager.GRACE_DEFAULT
+        self.report(hub, "1.3.0")
+        manager.tick(self.env)
+
+    # tests
+    def test_off_by_default_and_tick_does_nothing(self):
+        self.assertFalse(manager.load_plan(self.env)["enabled"])
+        self.assertEqual(manager.tick(self.env), {"ok": True, "idle": True})
+        with self.assertRaisesRegex(manager.UpdateManagerError, "Turn the Update Manager on"):
+            manager.start(self.env)
+
+    def test_refuses_to_turn_on_where_another_update_system_runs(self):
+        foreign = self.base / "etc/asrplus/update-runner.json"
+        foreign.write_text("{}")
+        with self.assertRaisesRegex(manager.UpdateManagerError, "Another update system"):
+            manager.set_enabled(self.env, True)
+        self.assertFalse(self.env.marker.exists())
+        self.assertEqual(self.systemctl, [])
+
+    def test_another_sites_update_runner_unit_is_found_by_pattern(self):
+        unit = self.base / "etc/systemd/system/example-asr-update-runner.timer"
+        unit.parent.mkdir(parents=True)
+        unit.write_text("[Timer]\n")
+        with self.assertRaisesRegex(manager.UpdateManagerError, "Another update system"):
+            manager.set_enabled(self.env, True)
+
+    def test_enable_writes_marker_and_timer_disable_removes_them(self):
+        manager.set_enabled(self.env, True)
+        self.assertEqual(self.env.marker.read_text(), manager.MARKER_TEXT)
+        self.assertEqual(self.env.marker.stat().st_mode & 0o077, 0)
+        self.assertEqual(manager.load_plan(self.env)["order"], ["hub-b", "hub-c", "master"])
+        manager.set_enabled(self.env, False)
+        self.assertFalse(self.env.marker.exists())
+        self.assertEqual(self.systemctl, [("enable", "--now", manager.TIMER), ("disable", "--now", manager.TIMER)])
+
+    def test_order_sets_each_members_signed_setting(self):
+        manager.set_enabled(self.env, True)
+        manager.set_order(self.env, ["hub-c", "master"])
+        settings = {hub: asrplus_policy.effective(store.read(hub, self.env.policy).get("settings"))["fleetUpdates"]
+                    for hub in ("hub-b", "hub-c")}
+        self.assertEqual(settings, {"hub-b": 0, "hub-c": 1})
+        revision = store.read("hub-c", self.env.policy)["revision"]
+        manager.set_order(self.env, ["hub-c", "master"])   # unchanged: no new revision
+        self.assertEqual(store.read("hub-c", self.env.policy)["revision"], revision)
+        for bad in (["hub-c", "hub-c"], ["nowhere"], ["1997", "hub-c"]):
+            with self.assertRaises(manager.UpdateManagerError):
+                manager.set_order(self.env, bad)
+
+    def test_check_is_one_lookup_for_the_whole_network(self):
+        self.ready()
+        first = manager.check(self.env)
+        manager.check(self.env)
+        view = manager.overview(self.env)
+        self.assertEqual(self.lookups, 1)
+        self.assertTrue(first["ok"])
+        self.assertLess(first["checkSeconds"], 5)
+        self.assertEqual([node["needsUpdate"] for node in view["nodes"]], [True, True, True])
+        manager.check(self.env, force=True)
+        self.assertEqual(self.lookups, 2)
+
+    def test_rolling_run_in_operator_order_master_last(self):
+        self.ready()
+        run = manager.start(self.env, "tester")
+        self.assertEqual([node["id"] for node in run["nodes"]], ["hub-b", "hub-c", "master"])
+        manager.tick(self.env)
+        self.assertEqual(len(self.queued("hub-b")), 1)
+        self.assertEqual(self.queued("hub-c"), [])      # one node at a time
+        command = json.loads(self.queued("hub-b")[0].read_text())
+        verify_command(command, KEY, "hub-b-k1", "hub-b", "1998", now=self.clock.value)
+        self.assertEqual((command["targetVersion"], command["targetSha256"]), ("1.3.0", SHA))
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.answer("hub-b", "complete")
+        manager.tick(self.env)
+        state = manager.load_state(self.env)["run"]["nodes"][0]["state"]
+        self.assertEqual(state, "verifying")
+        self.report("hub-b", "1.3.0")
+        manager.tick(self.env)   # still settling
+        self.assertEqual(manager.load_state(self.env)["run"]["nodes"][0]["state"], "verifying")
+        self.clock.value += manager.GRACE_DEFAULT
+        self.report("hub-b", "1.3.0")
+        manager.tick(self.env)
+        self.assertEqual(manager.load_state(self.env)["run"]["nodes"][0]["state"], "done")
+        self.update_member("hub-c")
+        manager.tick(self.env)       # master: local updater
+        manager.tick(self.env)
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.clock.value += manager.GRACE_DEFAULT
+        manager.tick(self.env)
+        state = manager.load_state(self.env)
+        self.assertTrue(state["run"]["finishedEpoch"])
+        self.assertEqual(state["run"]["status"], "complete")
+        self.assertEqual([node["state"] for node in state["run"]["nodes"]], ["done", "done", "done"])
+        self.assertEqual(json.loads(self.local_calls[0][1]), {"version": "1.3.0", "sha256": SHA})
+        self.assertEqual(state["history"][0]["status"], "complete")
+
+    def test_failed_install_holds_then_retry_or_skip(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.answer("hub-b", "failed", restoration="succeeded", message="Health check failed")
+        manager.tick(self.env)
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual(run["status"], "held")
+        self.assertIn("previous version was put back", run["nodes"][0]["message"])
+        manager.tick(self.env)
+        self.assertEqual(self.queued("hub-c"), [])      # held: nothing else starts
+        manager.control(self.env, "resume")
+        manager.tick(self.env)
+        self.assertEqual(len(self.queued("hub-b")), 1)  # retried
+        self.answer("hub-b", "failed", job="", message="Release check unavailable")
+        manager.tick(self.env)
+        self.assertEqual(manager.load_state(self.env)["run"]["status"], "held")
+        manager.control(self.env, "skip")
+        manager.tick(self.env)
+        self.assertEqual(len(self.queued("hub-c")), 1)
+
+    def test_pause_stops_new_nodes_and_window_waits(self):
+        self.ready()
+        manager.start(self.env)
+        manager.control(self.env, "pause")
+        manager.tick(self.env)
+        self.assertEqual(self.queued("hub-b"), [])
+        manager.control(self.env, "resume")
+        # 1_800_000_000 is 08:00 UTC: a 15:00-16:00 Chicago window is closed.
+        manager.set_window(self.env, {"start": "15:00", "end": "16:00", "timezone": "America/Chicago"})
+        manager.tick(self.env)
+        self.assertEqual(self.queued("hub-b"), [])
+        self.assertEqual(manager.load_state(self.env)["run"]["reason"], "Waiting for the update window.")
+        manager.set_window(self.env, None)
+        manager.tick(self.env)
+        self.assertEqual(len(self.queued("hub-b")), 1)
+        with self.assertRaises(manager.UpdateManagerError):
+            manager.set_window(self.env, {"start": "25:00", "end": "16:00", "timezone": "America/Chicago"})
+
+    def test_busy_node_is_retried_not_failed(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "busy", job="", message="Another maintenance operation is running")
+        manager.tick(self.env)
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual((run["status"], run["nodes"][0]["state"]), ("running", "pending"))
+        manager.tick(self.env)
+        self.assertEqual(self.queued("hub-b"), [])
+        self.clock.value += manager.BUSY_RETRY
+        manager.tick(self.env)
+        self.assertEqual(len(self.queued("hub-b")), 1)
+
+    def test_unreachable_member_holds(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.clock.value += manager.DELIVERY_TIMEOUT + 1
+        manager.tick(self.env)
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual(run["status"], "held")
+        self.assertIn("could not reach", run["reason"])
+
+    def test_failed_asrplus_self_update_holds(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.answer("hub-b", "complete")
+        manager.tick(self.env)
+        self.clock.value += manager.GRACE_DEFAULT
+        self.report("hub-b", "1.3.0", asrplus_self_update={"result": "restored", "from": "0.4.0", "to": "0.5.0",
+                                                            "at": "2030-01-01T00:00:00+00:00"})
+        manager.tick(self.env)
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual(run["status"], "held")
+        self.assertIn("ASRPlus update", run["reason"])
+
+    def test_up_to_date_and_unincluded_nodes_are_passed_over(self):
+        self.ready()
+        self.report("hub-b", "1.3.0")
+        store.note_reported("hub-c", {"revision": 0, "hash": "", "source": "default"}, root=self.env.policy)
+        run = manager.start(self.env)
+        self.assertEqual(run["nodes"][0]["state"], "current")
+        manager.tick(self.env)
+        state = manager.load_state(self.env)["run"]["nodes"]
+        self.assertEqual(state[1]["state"], "excluded")
+
+    def test_disabling_pauses_a_running_rollout(self):
+        self.ready()
+        manager.start(self.env)
+        manager.set_enabled(self.env, False)
+        manager.tick(self.env)
+        self.assertEqual(manager.load_state(self.env)["run"]["status"], "paused")
+        with self.assertRaises(manager.UpdateManagerError):
+            manager.control(self.env, "resume")
+
+    def test_order_locked_during_rollout_and_cancel(self):
+        self.ready()
+        manager.start(self.env)
+        with self.assertRaisesRegex(manager.UpdateManagerError, "Finish or cancel"):
+            manager.set_order(self.env, ["hub-b"])
+        manager.control(self.env, "cancel")
+        state = manager.load_state(self.env)
+        self.assertEqual(state["run"]["status"], "cancelled")
+        manager.set_order(self.env, ["hub-b"])
+
+
+class MemberTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        (base / "command.key").write_text(KEY.hex() + "\n")
+        os.chmod(base / "command.key", 0o600)
+        self.config = {"hub": "hub-b", "node": "1998",
+                       "commandIntegrity": {"keyFile": str(base / "command.key"), "keyId": "hub-b-k1"},
+                       "policyFile": str(base / "policy.json"), "policyLastGoodFile": str(base / "lg.json")}
+        self.base = base
+        self.command = {"action": "asr-update-start", "batchId": "a" * 32, "targetVersion": "1.3.0",
+                        "targetSha256": SHA}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def allow(self, value=1):
+        document = asrplus_policy.sign_policy("hub-b", "1998", "hub-b-k1", 1, {"fleetUpdates": value}, KEY)
+        asrplus_policy.apply_policy(document, KEY, "hub-b-k1", "hub-b", "1998", audit_path=self.base / "a.jsonl",
+                                    policy_path=self.base / "policy.json", last_good_path=self.base / "lg.json")
+
+    def test_node_refuses_unless_its_own_settings_allow(self):
+        with self.assertRaisesRegex(IntegrityError, "do not accept"):
+            executor.validate(self.command, self.config, 0, foreign=())
+        self.allow(0)
+        with self.assertRaisesRegex(IntegrityError, "do not accept"):
+            executor.validate(self.command, self.config, 0, foreign=())
+
+    def test_node_checks_fields_and_other_update_systems(self):
+        self.allow()
+        executor.validate(self.command, self.config, 0, foreign=())
+        for change in ({"targetVersion": "latest"}, {"targetSha256": "x"}, {"batchId": "1"}):
+            with self.assertRaises(IntegrityError):
+                executor.validate(self.command | change, self.config, 0, foreign=())
+        with self.assertRaisesRegex(IntegrityError, "jobId"):
+            executor.validate(self.command | {"action": "asr-update-observe"}, self.config, 0, foreign=())
+        other = self.base / "runner.json"
+        other.write_text("{}")
+        with self.assertRaisesRegex(IntegrityError, "another update system"):
+            executor.validate(self.command, self.config, 0, foreign=(other,))
+
+    def fake_updater(self, reply):
+        script = self.base / "updater"
+        script.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, sys
+            data = sys.stdin.read()
+            reply = {reply!r}
+            reply["argv"] = sys.argv[1:]
+            reply["stdin"] = data
+            print(json.dumps(reply))
+            """))
+        os.chmod(script, 0o700)
+        return script
+
+    def test_broker_passes_exact_offer_and_maps_answers(self):
+        updater = self.fake_updater({"ok": True, "jobId": "20260101-000000-abcdef01", "state": "queued",
+                                     "offer": {"version": "1.3.0", "sha256": SHA}})
+        result = broker.broker_update({}, self.command, updater=updater)
+        self.assertEqual((result["updateState"], result["jobId"], result["ok"]),
+                         ("queued", "20260101-000000-abcdef01", True))
+        busy = self.fake_updater({"ok": False, "error": broker.BUSY})
+        self.assertEqual(broker.broker_update({}, self.command, updater=busy)["updateState"], "busy")
+        current = self.fake_updater({"ok": False, "error": broker.UP_TO_DATE})
+        self.assertEqual(broker.broker_update({}, self.command, updater=current)["updateState"], "current")
+        other = self.fake_updater({"ok": True, "jobId": "20260101-000000-abcdef01", "state": "installing",
+                                   "offer": {"version": "9.9.9", "sha256": SHA}})
+        self.assertEqual(broker.broker_update({}, self.command, updater=other)["updateState"], "failed")
+
+    def test_broker_observe_reports_restoration(self):
+        updater = self.fake_updater({"ok": False, "jobId": "20260101-000000-abcdef01", "state": "failed",
+                                     "restoration": "succeeded", "failureReason": "Health check failed"})
+        result = broker.broker_update({}, self.command | {"action": "asr-update-observe",
+                                                          "jobId": "20260101-000000-abcdef01"}, updater=updater)
+        self.assertEqual((result["updateState"], result["restoration"], result["message"]),
+                         ("failed", "succeeded", "Health check failed"))
+        allowed = {"batchId", "targetVersion", "targetSha256", "updateState", "jobId", "installedVersion",
+                   "restoration", "manualInterventionRequired", "message", "ok"}
+        self.assertLessEqual(set(result), allowed)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

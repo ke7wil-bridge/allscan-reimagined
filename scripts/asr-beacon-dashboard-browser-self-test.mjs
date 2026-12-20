@@ -63,7 +63,7 @@ try {
         return route.continue()
       })
       await page.goto(url,{waitUntil:'domcontentloaded'})
-      const card=page.locator('.allscan-bridge-card').filter({has:page.locator('.allscan-bridge-head-title',{hasText:/^Beacon Bridge$/})})
+      const card=page.locator('.allscan-bridge-card').filter({has:page.locator('.allscan-bridge-head-title',{hasText:/^Beacon$/})})
       await card.waitFor({timeout:30000})
       const close=page.getByRole('button',{name:'Close Update ASR'})
       if(await close.count())await close.click()
@@ -104,7 +104,7 @@ try {
       assert(requests.slice(0,4).every(r=>r.bridgeId==='beacon'&&r.method==='POST'&&r.header==='beacon-control'))
       assert.equal(requests[3].callsign,callsign)
       stale=true
-      await page.waitForFunction(()=>{const card=[...document.querySelectorAll('.allscan-bridge-card')].find(c=>c.querySelector('.allscan-bridge-head-title')?.textContent==='Beacon Bridge');return card&&[...card.querySelectorAll('button')].some(b=>b.textContent.trim()==='Disconnect'&&b.disabled)},null,{timeout:15000})
+      await page.waitForFunction(()=>{const card=[...document.querySelectorAll('.allscan-bridge-card')].find(c=>c.querySelector('.allscan-bridge-head-title')?.textContent==='Beacon');return card&&[...card.querySelectorAll('button')].some(b=>b.textContent.trim()==='Disconnect'&&b.disabled)},null,{timeout:15000})
       console.log('Beacon dashboard standard card, hold/reconnect, exact moderation and stale controls: PASS')
     }finally{await page.close()}
   }

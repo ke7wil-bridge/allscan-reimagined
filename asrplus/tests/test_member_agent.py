@@ -115,6 +115,13 @@ class AgentTests(unittest.TestCase):
         self.agent.execute_once(config, self.command("disconnect"))
         self.assertEqual(self.links, [["/usr/local/sbin/link-helper", "disconnect", "1998", "2000", "temporary"]])
 
+    def test_bans_refused_unless_policy_turns_them_on(self):
+        command = self.command("ban", kind="allstar-call", value="N0CALL", duration="1h", reason="x")
+        with mock.patch.object(self.agent, "active_policy", return_value={"settings": {"banSharing": 0}}), \
+                mock.patch.object(self.agent.subprocess, "run", side_effect=AssertionError("must not run")):
+            result = self.agent.execute_action(self.config, command)
+        self.assertEqual((result["ok"], result["message"]), (False, "network bans are off on this node"))
+
     def test_ban_broker(self):
         requests, results = self.base / "requests", self.base / "results"
         requests.mkdir()
@@ -123,8 +130,9 @@ class AgentTests(unittest.TestCase):
         command = self.command("ban", kind="allstar-call", value="N0CALL", duration="1h", reason="x")
         (results / f"{command['id']}.json").write_text(json.dumps(
             {"id": command["id"], "ok": True, "exitCode": 0, "message": "banned"}))
-        with mock.patch.object(self.agent.subprocess, "run",
-                               side_effect=AssertionError("ban helper must not run directly")):
+        with mock.patch.object(self.agent, "active_policy", return_value={"settings": {"banSharing": 1}}), \
+                mock.patch.object(self.agent.subprocess, "run",
+                                  side_effect=AssertionError("ban helper must not run directly")):
             ack = self.agent.execute_once(config, command)
         self.assertEqual((ack["ok"], ack["message"]), (True, "banned"))
         request = json.loads((requests / f"{command['id']}.json").read_text())

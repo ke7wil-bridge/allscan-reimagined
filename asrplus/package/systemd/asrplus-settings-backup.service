@@ -1,0 +1,25 @@
+[Unit]
+Description=ASRPlus local encrypted settings backup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py run
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=180
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+StateDirectory=asrplus-settings-backup
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/asrplus-settings-backup
+# The status directory is created by the integration installer, not by the service.
+ReadWritePaths=/var/lib/asrplus-settings-backup-status

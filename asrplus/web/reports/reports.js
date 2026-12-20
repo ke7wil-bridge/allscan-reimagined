@@ -6,7 +6,7 @@
   const networkName = document.body.dataset.networkName || "Network";
   const fileStem = networkName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "network";
   const zoneLabel = (z) => String(z || "").replaceAll("_", " ") || "this node's time zone";
-  const MOBILE_BREAKPOINT = 700;
+  const VIEWS = ["latest", "daily", "analytics", "station", "export"];
   const esc = (v) =>
     String(v ?? "").replace(
       /[&<>'"]/g,
@@ -74,15 +74,14 @@
   function show(view, activeView = view) {
     state.active = activeView;
     $$(".view").forEach((v) => (v.hidden = v.id !== `view-${view}`));
-    $$("nav [data-view]").forEach((button) => {
-      const active = button.dataset.view === activeView;
-      button.classList.toggle("active", active);
-      button.setAttribute("aria-pressed", String(active));
-    });
-    if (innerWidth <= MOBILE_BREAKPOINT) {
-      $("#nav").classList.remove("open");
-      $("#menu-button").setAttribute("aria-expanded", "false");
-    }
+    // The address names the view, so the shared menu and chips mark it.
+    if (location.hash !== `#${activeView}`)
+      history.replaceState(null, "", `${location.pathname}${location.search}#${activeView}`);
+    document.dispatchEvent(new Event("asrplus-nav-sync"));
+  }
+  function openView(view) {
+    if (view === "latest") openLive();
+    else { ++state.navToken; show(view); }
   }
   function card(label, value, detail = "") {
     return `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div>${detail ? `<div class="detail">${esc(detail)}</div>` : ""}</div>`;
@@ -762,25 +761,30 @@
       $("#station-to").value = newest;
       $("#station-from").value = oldest;
       $("#daily-date").value = historical ? requested : newest;
+      const wanted = location.hash.slice(1);
       if (historical) await loadReport(requested, "daily");
-      else openLive();
+      else openView(VIEWS.includes(wanted) ? wanted : "latest");
       loadAnalytics().catch((e) => notice(e.message));
     } catch (e) {
       notice(e.message);
     }
-    $$("nav [data-view]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const view = b.dataset.view;
-        if (view === "latest") openLive();
-        else { ++state.navToken; show(view); }
-      }),
-    );
+    // Chips and menu items are links to #view on this page; a click on
+    // the view already named in the address still opens it.
+    document.addEventListener("click", (e) => {
+      const link = e.target.closest("a[href]");
+      if (!link || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      const url = new URL(link.href);
+      const view = url.hash.slice(1);
+      if (url.pathname !== location.pathname || !VIEWS.includes(view)) return;
+      e.preventDefault();
+      openView(view);
+    });
+    addEventListener("hashchange", () => {
+      const view = location.hash.slice(1);
+      if (VIEWS.includes(view) && view !== state.active) openView(view);
+    });
     setInterval(() => { if (state.active === "latest" && !document.hidden) void loadLive(); }, 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && state.active === "latest") void loadLive(); });
-    $("#menu-button").addEventListener("click", (e) => {
-      const open = $("#nav").classList.toggle("open");
-      e.currentTarget.setAttribute("aria-expanded", String(open));
-    });
     $("#daily-open").addEventListener("click", () =>
       loadReport($("#daily-date").value, "daily").catch((e) =>
         notice(e.message),

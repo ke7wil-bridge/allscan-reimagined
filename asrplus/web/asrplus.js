@@ -4,24 +4,7 @@
   const summaryElement = document.querySelector('#summary')
   const updatedElement = document.querySelector('#updated')
   const talkerCardsElement = document.querySelector('#talker-cards')
-  const themeSelect = document.querySelector('#theme')
   const menuToggle = document.querySelector('#menu-toggle')
-  const menuPanel = document.querySelector('#menu-panel')
-  function setMenuOpen(open, restoreFocus = false) {
-    menuPanel.hidden = !open
-    menuToggle.setAttribute('aria-expanded', String(open))
-    if (restoreFocus) menuToggle.focus()
-  }
-  menuToggle.addEventListener('click', () => setMenuOpen(menuPanel.hidden))
-  document.addEventListener('click', event => {
-    if (!menuPanel.hidden && !event.target.closest('.menu-wrap')) setMenuOpen(false)
-  })
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !menuPanel.hidden) {
-      event.preventDefault()
-      setMenuOpen(false, true)
-    }
-  })
   const topbar = document.querySelector('.topbar')
   const preferencesMenu = document.querySelector('#preferences-menu')
   const appearanceDialog = document.querySelector('#appearance-settings-dialog')
@@ -33,10 +16,13 @@
     stickyHeaderToggle.checked = stickyHeader
     syncCompactHeader()
   }
-  preferencesMenu.addEventListener('click', () => {
-    setMenuOpen(false)
+  // The shared menu closes itself; Preferences opens here, also from
+  // another page's menu (#preferences).
+  preferencesMenu.addEventListener('click', () => appearanceDialog.showModal())
+  if (location.hash === '#preferences') {
+    history.replaceState(null, '', location.pathname + location.search)
     appearanceDialog.showModal()
-  })
+  }
   appearanceDialog.addEventListener('close', () => {
     if (document.querySelector('.topbar').getBoundingClientRect().bottom > 0) menuToggle.focus({preventScroll:true})
   })
@@ -1015,15 +1001,10 @@
     talkerCardsElement.replaceChildren(...cards)
     talkerRenderKey = key
   }
-  function applyTheme(theme) {
-    const allowed = ['standard', 'dark', 'light', 'ocean', 'matrix']
-    const selected = allowed.includes(theme) ? theme : 'standard'
-    const changed = document.documentElement.dataset.theme !== selected
-    document.documentElement.dataset.theme = selected
-    themeSelect.value = selected
-    try { localStorage.setItem('asrplus.theme', selected) } catch {}
-    if (changed && mapDialog.open && graphHub) void renderCustomGraph(String(mapTitle.textContent.split(' · ').pop()), graphHub)
-  }
+  // shell.js applies and saves the theme; the open map redraws in its colors.
+  document.addEventListener('asrplus-theme', () => {
+    if (mapDialog.open && graphHub) void renderCustomGraph(String(mapTitle.textContent.split(' · ').pop()), graphHub)
+  })
 
   function saveModuleOrder() {
     const order = [...moduleRoot.querySelectorAll('[data-module]')].map((module) => module.dataset.module)
@@ -1288,11 +1269,7 @@
       errorElement.textContent = error instanceof Error ? error.message : 'Status unavailable.'
     } finally { window.clearTimeout(timeout); refreshInFlight = false; scheduleHiddenPoll() }
   }
-  themeSelect.addEventListener('change', () => { applyTheme(themeSelect.value); setMenuOpen(false, true) })
-
-  let savedTheme = 'standard'
-  try { savedTheme = localStorage.getItem('asrplus.theme') || 'standard' } catch {}
-  initializeModuleOrder(); applyTheme(savedTheme)
+  initializeModuleOrder()
   // Keep foreground responsiveness. Background tabs still monitor the
   // favicon, but do not quadruple the request rate.
   let lastStatusPoll = -Infinity

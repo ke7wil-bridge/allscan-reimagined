@@ -1,0 +1,24 @@
+/* Bridge card titles: every bridge card header reserves room for two title lines,
+   and the title is centred in it, so a longer title (for example "DMR SystemX")
+   shows in full and all bridge cards stay exactly the same size. The height is
+   in em, so it follows the title size at every breakpoint and theme. */
+.allscan-bridge-grid .allscan-bridge-card .allscan-bridge-head .allscan-bridge-head-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 2.3em;
+  max-height: 2.3em;
+  overflow: hidden;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+}
+
+/* On narrow cards the badge leaves little room for the title, so the title shrinks
+   with the card instead of being cut off. Wider cards keep their normal size. */
+.allscan-bridge-grid .allscan-bridge-card .allscan-bridge-head { container-type: inline-size; }
+@container (max-width: 190px) {
+  .allscan-bridge-grid .allscan-bridge-card .allscan-bridge-head .allscan-bridge-head-title {
+    font-size: 7cqw !important;
+  }
+}

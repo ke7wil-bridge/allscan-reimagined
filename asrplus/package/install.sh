@@ -1,6 +1,9 @@
 #!/bin/sh
 # Install (or with --remove, uninstall) the ASRPlus test package on an ASR node.
 # Installing turns nothing on. Run `sudo asrplus create` or `sudo asrplus join` next.
+# --side-by-side: for a node that already runs its own ASRPlus. Installs the
+# files and a second page at /asr/asrplus-next/, and no services; nothing that
+# is already there is replaced. Then: sudo asrplus adopt scan
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 lib=/usr/local/lib/asrplus
@@ -9,8 +12,9 @@ lib=/usr/local/lib/asrplus
 # ASR's own updater keeps this link; asrplus-status.service restores it too.
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service"
-tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder"
+side=/var/www/html/asr/asrplus-next
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service"
+tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd asrplus-bans asrplus-alerts asrplus-branding asrplus-fast"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing." >&2; exit 1; }
@@ -22,8 +26,11 @@ if [ "${1:-}" = "--upgrade" ]; then
   exec python3 "$here/upgrade.py" "$here"
 fi
 
+install_mode=normal
+[ "${1:-}" = "--side-by-side" ] && install_mode=side
+
 # Never replace an ASRPlus that was set up some other way.
-for tool in $tools; do
+[ "$install_mode" = side ] || [ "${1:-}" = "--remove" ] || for tool in $tools; do
   target=/usr/local/sbin/$tool
   if [ -e "$target" ] && [ "$(readlink "$target" 2>/dev/null)" != "$lib/$tool" ]; then
     echo "$target already exists and was not installed by this package. Stopping." >&2
@@ -32,41 +39,109 @@ for tool in $tools; do
 done
 
 if [ "${1:-}" = "--remove" ]; then
-  if [ -f /etc/asrplus/role ]; then
-    echo "ASRPlus is still set up here. Run: sudo asrplus off --yes  (then run this again)" >&2
+  if [ -f /var/lib/asrplus-capacity-apply/state.json ] && ! grep -q '"phase": "off"' /var/lib/asrplus-capacity-apply/state.json; then
+    echo "The capacity limit is still installed here. Turn it off for this node on the master and restart Asterisk, then run this again." >&2
     exit 1
   fi
-  for unit in $units; do systemctl disable --now "$unit" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/$unit"; done
+  if [ -f /etc/asrplus/role ] || [ -f /etc/asrplus/adopted.json ]; then
+    echo "ASRPlus is still set up here. Run: sudo asrplus off --yes  (or: sudo asrplus adopt rollback --yes), then run this again" >&2
+    exit 1
+  fi
+  # A failed/partial off must not remove a service that still owns logging.
+  if cmp -s /etc/systemd/system/asrplus-echolink-logging.service "$lib/systemd/asrplus-echolink-logging.service" &&
+     { systemctl is-active --quiet asrplus-echolink-logging.service || systemctl is-enabled --quiet asrplus-echolink-logging.service; }; then
+    echo "Turn EchoLink identity logging off first: sudo asrplus echolink-logging off" >&2; exit 1
+  fi
+  # Remove only what this package put here; an existing ASRPlus of the same names stays.
+  for unit in $units; do
+    if cmp -s "/etc/systemd/system/$unit" "$here/systemd/$unit"; then
+      systemctl disable --now "$unit" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/$unit"
+    fi
+  done
   systemctl daemon-reload
-  for tool in $tools; do rm -f "/usr/local/sbin/$tool"; done
-  [ -L "$link" ] && rm -f "$link"
-  rm -rf "$lib" "$web" /etc/sudoers.d/asrplus-web /etc/sudoers.d/asrplus-member
+  for tool in $tools; do
+    if [ "$(readlink "/usr/local/sbin/$tool" 2>/dev/null)" = "$lib/$tool" ]; then rm -f "/usr/local/sbin/$tool"; fi
+  done
+  for route in "$link" "$side"; do
+    if [ -L "$route" ] && [ "$(readlink "$route")" = "$web" ]; then rm -f "$route"; fi
+  done
+  if cmp -s /etc/sudoers.d/asrplus-web "$here/web/asrplus-web.sudoers"; then rm -f /etc/sudoers.d/asrplus-web; fi
+  if [ -f "$web/.asrplus-package" ]; then rm -rf "$web"; fi
+  rm -rf "$lib" /etc/sudoers.d/asrplus-member
   echo "ASRPlus is removed from this node."
   exit 0
 fi
 
 [ -d /var/www/html/asr ] || { echo "ASR is not installed here (no /var/www/html/asr). Install ASR first." >&2; exit 1; }
 
+# This optional service is new; never replace a locally managed unit of the same name.
+echo_unit=asrplus-echolink-logging.service
+if [ "$install_mode" = normal ] && { [ -e "/etc/systemd/system/$echo_unit" ] || [ -L "/etc/systemd/system/$echo_unit" ]; }; then
+  if [ -L "/etc/systemd/system/$echo_unit" ] || ! cmp -s "/etc/systemd/system/$echo_unit" "$lib/systemd/$echo_unit"; then
+    echo "An existing EchoLink logging unit is not owned by this package. Stopping." >&2; exit 1
+  fi
+fi
+
 install -d -m 0755 -o root -g root "$lib"
 for file in "$here"/lib/*; do
+  [ -f "$file" ] || continue
   case "$file" in *.py) mode=0644 ;; *) mode=0755 ;; esac
   install -m "$mode" -o root -g root "$file" "$lib/"
 done
+# Capacity-limit modules (one per supported ASL3 release); used only if the
+# operator turns the capacity limit on for a node.
+rm -rf "$lib/capacity-modules"
+if [ -d "$here/lib/capacity-modules" ]; then
+  cp -R "$here/lib/capacity-modules" "$lib/capacity-modules"
+  chown -R root:root "$lib/capacity-modules"
+  find "$lib/capacity-modules" -type d -exec chmod 0755 {} +
+  find "$lib/capacity-modules" -type f -exec chmod 0644 {} +
+fi
 install -m 0644 -o root -g root "$here/VERSION" "$lib/VERSION"
 sha256sum "$here/SHA256SUMS" | cut -d' ' -f1 > "$lib/PACKAGE-SHA256"
 chmod 0644 "$lib/PACKAGE-SHA256"
-for tool in $tools; do ln -sfn "$lib/$tool" "/usr/local/sbin/$tool"; done
-for unit in $units; do install -m 0644 -o root -g root "$here/systemd/$unit" "/etc/systemd/system/$unit"; done
-systemctl daemon-reload
+# Adopt compares the units in place with these to tell the package's own apart.
+install -d -m 0755 -o root -g root "$lib/systemd"
+for unit in $units; do install -m 0644 -o root -g root "$here/systemd/$unit" "$lib/systemd/$unit"; done
+if [ "$install_mode" = side ]; then
+  # Only names nothing else uses; the setup tool is always reachable in $lib.
+  for tool in $tools; do
+    target=/usr/local/sbin/$tool
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then ln -s "$lib/$tool" "$target"; fi
+  done
+else
+  for tool in $tools; do ln -sfn "$lib/$tool" "/usr/local/sbin/$tool"; done
+  for unit in $units; do install -m 0644 -o root -g root "$here/systemd/$unit" "/etc/systemd/system/$unit"; done
+  systemctl daemon-reload
+fi
 
+# Ours: the marker, or (installs before 0.3.1) our own tool links.
+if [ -e "$web" ] && [ ! -f "$web/.asrplus-package" ] \
+    && [ "$(readlink /usr/local/sbin/asrplus-agent 2>/dev/null)" != "$lib/asrplus-agent" ]; then
+  echo "$web already exists and is not this package's page. Stopping." >&2; exit 1
+fi
 install -d -m 0755 -o root -g root "$web"
+install -m 0644 -o root -g root "$here/VERSION" "$web/.asrplus-package"
 (cd "$here/web" && find . -type f ! -name '*.sudoers' ! -name '*.md' | while read -r file; do
   install -D -m 0644 -o root -g root "$file" "$web/$file"
 done)
-if [ -e "$link" ] && [ ! -L "$link" ]; then
-  echo "$link already exists and is not this package's link. Stopping." >&2; exit 1
+if [ "$install_mode" = side ]; then
+  if [ -e "$side" ] && [ ! -L "$side" ]; then
+    echo "$side already exists and is not this package's link. Stopping." >&2; exit 1
+  fi
+  ln -sfn "$web" "$side"
+  if [ -e /etc/sudoers.d/asrplus-web ]; then
+    echo "Kept the existing /etc/sudoers.d/asrplus-web."
+    echo "ASRPlus $(cat "$here/VERSION") is installed side by side and off (page: /asr/asrplus-next/)."
+    echo "Next: sudo $lib/asrplus adopt scan --profile <your profile>"
+    exit 0
+  fi
+else
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    echo "$link already exists and is not this package's link. Stopping." >&2; exit 1
+  fi
+  ln -sfn "$web" "$link"
 fi
-ln -sfn "$web" "$link"
 sudoers=$(mktemp)
 cp "$here/web/asrplus-web.sudoers" "$sudoers"
 if visudo -cf "$sudoers" >/dev/null; then
@@ -76,6 +151,11 @@ else
 fi
 rm -f "$sudoers"
 
+if [ "$install_mode" = side ]; then
+  echo "ASRPlus $(cat "$here/VERSION") is installed side by side and off (page: /asr/asrplus-next/)."
+  echo "Next: sudo $lib/asrplus adopt scan --profile <your profile>"
+  exit 0
+fi
 echo "ASRPlus $(cat "$here/VERSION") is installed and off."
 echo "Controller node: sudo asrplus create --node <number> --name \"<network name>\""
 echo "Member node:     sudo asrplus join --node <number> --address <this node's address>"
