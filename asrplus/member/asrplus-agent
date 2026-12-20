@@ -804,7 +804,12 @@ def talkers_stream(config: dict, out=None) -> int:
             return 1
         path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
         try:
-            for line in asrplus_fast.stream(path, str(config["node"])):
+            cache = Path(config.get("authoritativeTalkerCache",
+                                    f"/run/allscan-reimagined/astapi-{config['node']}.json"))
+            for line in asrplus_fast.stream(
+                    path, str(config["node"]),
+                    links=lambda: asrplus_fast.link_signature(cache, str(config["node"])),
+                    status=lambda: stamped_status(config)):
                 print(line, file=out, flush=True)
         except (BrokenPipeError, ValueError):
             pass

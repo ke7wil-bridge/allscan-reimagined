@@ -296,7 +296,15 @@ def lifecycle_token(status: dict) -> tuple:
         int(recent.get("event_epoch") or 0))
 
 
+STORE_LOCK = threading.Lock()
+
+
 def store_status(hub: str, payload: dict) -> bool:
+    with STORE_LOCK:  # the pull and the live feed both store status for a node
+        return _store_status(hub, payload)
+
+
+def _store_status(hub: str, payload: dict) -> bool:
     destination = STATUS_ROOT / f"{hub}.json"
     cleaned = sanitize_status(hub, payload)
     previous = {}
@@ -727,7 +735,14 @@ def fast_stream_once(definition, stop: threading.Event) -> None:
                 return  # dropped or stalled; the caller reconnects
             now_ms = time.time_ns() // 1_000_000
             try:
-                frame = asrplus_fast.master_frame(line, definition.node, now_ms, previous_ms, clean_talker)
+                parsed = json.loads(line)
+                payload = asrplus_fast.status_payload(parsed, definition.node)
+                if payload is not None:
+                    # A full status sent the moment links or the talker changed: same checks and
+                    # storage as a status request (the nodes table follows without waiting).
+                    store_status(hub, payload)
+                    continue
+                frame = asrplus_fast.master_frame(parsed, definition.node, now_ms, previous_ms, clean_talker)
             except ValueError:
                 return
             previous_ms = now_ms

@@ -149,6 +149,52 @@ class Fast(unittest.TestCase):
             self.assertEqual(AGENT.talkers_stream(config, out), 1)
             self.assertIn("already open", out.getvalue())
 
+    def test_link_signature_ignores_clocks_and_counters(self):
+        cache = self.root / "astapi.json"
+
+        def write(rows):
+            cache.write_text(json.dumps({"current": {NODE: {"remote_nodes": rows}}}))
+        write([{"node": "2001", "direction": "OUT", "mode": "T", "elapsed": "00:00:01"}])
+        first = fast.link_signature(cache, NODE)
+        write([{"node": "2001", "direction": "OUT", "mode": "T", "elapsed": "00:09:59"}])
+        self.assertEqual(fast.link_signature(cache, NODE), first)
+        write([{"node": "2001", "direction": "OUT", "mode": "T"}, {"node": "2002", "direction": "IN", "mode": "T"}])
+        self.assertNotEqual(fast.link_signature(cache, NODE), first)
+        self.assertEqual(fast.link_signature(self.root / "none.json", NODE), "")
+
+    def test_stream_sends_a_full_status_when_links_change_and_not_before(self):
+        path = self.root / "talkers.json"
+        path.write_text(json.dumps(watcher()))
+        links = {"now": "a"}
+        built = []
+
+        def status():
+            built.append(links["now"])
+            if links["now"] == "boom":
+                raise RuntimeError("asterisk down")
+            return {"hub": "hub-b", "connections": [links["now"]]}
+        steps = {"n": 0}
+
+        def sleep(seconds):
+            steps["n"] += 1
+            self.clock.sleep(seconds)
+            links["now"] = {4: "b", 12: "boom", 20: "c"}.get(steps["n"], links["now"])
+        out = [json.loads(x) for x in fast.stream(path, NODE, clock=self.clock, sleep=sleep, seconds=3.0,
+                                                  links=lambda: links["now"], status=status)]
+        statuses = [x for x in out if x.get("kind") == "status"]
+        self.assertEqual([x["status"]["connections"] for x in statuses], [["b"], ["c"]])  # not at start; failure skipped
+        self.assertTrue(all(x["node"] == NODE for x in statuses))
+        # talker frames keep flowing the whole time
+        self.assertGreaterEqual(len([x for x in out if "snapshot" in x]), 3)
+
+    def test_status_payload_checks(self):
+        good = {"schema": 1, "kind": "status", "node": NODE, "status": {"a": 1}}
+        self.assertEqual(fast.status_payload(good, NODE), {"a": 1})
+        self.assertIsNone(fast.status_payload({"schema": 1, "node": NODE, "observed_epoch_ms": 1, "snapshot": {}}, NODE))
+        for bad in (good | {"node": "1997"}, good | {"status": []}, good | {"extra": 1}, good | {"schema": 2}):
+            with self.assertRaises(ValueError):
+                fast.status_payload(bad, NODE)
+
     # master checks
     def clean(self, row, current, generated, fresh):
         return ENDPOINT.clean_talker(row, current, generated, fresh)
@@ -213,6 +259,78 @@ class Fast(unittest.TestCase):
         self.assertNotIn("fastTalkerStatusFile", hubs["hub-a"])
         self.assertIn(str(COLLECTOR.FAST_ROOT / "hub-b.json"),
                       COLLECTOR.watched_files(config, self.root / "collector.json"))
+
+    # whole path: real member feed, real master receiver and storage
+    def test_a_new_link_reaches_the_stored_status_within_a_second(self):
+        import subprocess
+        import threading
+        import time
+        agent_path = ROOT / "member" / "asrplus-agent"
+        cache, talkers = self.root / "astapi.json", self.root / "talkers.json"
+        shim = self.root / "member.py"
+        shim.write_text(f"""
+import importlib.machinery, importlib.util, json, sys, time
+sys.path.insert(0, {str(ROOT / 'common')!r})
+loader = importlib.machinery.SourceFileLoader("agent", {str(agent_path)!r})
+spec = importlib.util.spec_from_loader("agent", loader)
+agent = importlib.util.module_from_spec(spec); loader.exec_module(agent)
+def status(config):
+    rows = json.load(open({str(cache)!r}))["current"][{NODE!r}]["remote_nodes"]
+    return {{"hub": "hub-b", "node": {NODE!r}, "generated_epoch": int(time.time()),
+            "connections": [{{"node": r["node"], "label": "n", "direction": r["direction"], "mode": "T",
+                              "connected": "00:00:01", "received": "", "keyed": False}} for r in rows],
+            "talker_authority": "asr", "talker_source_epoch": int(time.time()),
+            "current_talker": {{}}, "last_talkers": []}}
+agent.stamped_status = status
+sys.exit(agent.talkers_stream({{"node": {NODE!r}, "talkerStatus": {str(talkers)!r},
+    "authoritativeTalkerCache": {str(cache)!r}, "fastStreamLock": {str(self.root / 'l.lock')!r}}}))
+""")
+
+        def set_links(nodes):
+            cache.write_text(json.dumps({"current": {NODE: {"remote_nodes": [
+                {"node": n, "direction": "OUT", "mode": "T"} for n in nodes]}}}))
+        set_links(["2001"])
+        keep = threading.Event()
+
+        def keep_watcher_fresh():
+            while not keep.is_set():
+                talkers.write_text(json.dumps(watcher(updated_epoch=int(time.time()), talker_source_epoch=int(time.time()))))
+                time.sleep(0.4)
+        threading.Thread(target=keep_watcher_fresh, daemon=True).start()
+        saved = (ENDPOINT.STATUS_ROOT, ENDPOINT.HUB_NODES, ENDPOINT.member_ssh_argv, fast.FAST_ROOT, fast.SETTINGS_PATH)
+        ENDPOINT.STATUS_ROOT, ENDPOINT.HUB_NODES = self.root / "remote-status", {"hub-b": NODE}
+        ENDPOINT.member_ssh_argv = lambda definition: [sys.executable, str(shim)]
+        fast.FAST_ROOT, fast.SETTINGS_PATH = self.root / "fast", self.root / "on.json"
+        fast.SETTINGS_PATH.write_text('{"on": true}')
+        stop = threading.Event()
+        definition = type("Definition", (), {"id": "hub-b", "node": NODE, "label": "Hub B", "address": "x"})()
+        worker = threading.Thread(target=ENDPOINT.fast_stream_once, args=(definition, stop), daemon=True)
+        try:
+            worker.start()
+            time.sleep(1.0)  # feed is up; nothing stored yet because nothing changed
+            stored = self.root / "remote-status" / "hub-b.json"
+            self.assertFalse(stored.exists())
+            started = time.monotonic()
+            set_links(["2001", "2002"])
+            delay = None
+            while time.monotonic() - started < 3:
+                try:
+                    rows = json.loads(stored.read_text())["connection_status"]["nodes"]
+                except (OSError, ValueError, KeyError):
+                    rows = []
+                if {row["node"] for row in rows} == {"2001", "2002"}:
+                    delay = time.monotonic() - started
+                    break
+                time.sleep(0.01)
+            self.assertIsNotNone(delay, "the new link never reached the stored status")
+            print(f"\nlink change to stored status: {delay * 1000:.0f} ms", file=sys.stderr)
+            self.assertLess(delay, 1.0)
+        finally:
+            stop.set()
+            keep.set()
+            fast.SETTINGS_PATH.write_text('{"on": false}')
+            worker.join(6)
+            ENDPOINT.STATUS_ROOT, ENDPOINT.HUB_NODES, ENDPOINT.member_ssh_argv, fast.FAST_ROOT, fast.SETTINGS_PATH = saved
 
     # entry points
     def test_cli_web(self):

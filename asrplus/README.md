@@ -74,8 +74,10 @@ moved into ASR, one tested piece at a time.
   each frame (node, order, clock skew), cleans the rows exactly like a status
   request, stamps arrival time itself, and writes `/var/lib/asrplus/fast-talkers/
   <node>.json`, which the dashboard collector already prefers when fresh. Only the
-  talker list travels this way; links, capacity, commands and settings keep using
-  status requests. If the feed drops, stalls or is switched off its file is
+  talker list and, when the set of linked stations or the current talker changes
+  (at most twice a second), one full status that the master checks and stores like
+  a status request, so the connected-stations table follows too. Commands and
+  settings keep using signed requests. If the feed drops, stalls or is switched off its file is
   removed and the dashboard goes back to status requests; an old talker is never
   shown as live. Nothing on a node is changed, and nothing needs installing on
   members beyond the normal ASRPlus package.

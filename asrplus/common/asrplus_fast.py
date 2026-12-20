@@ -36,6 +36,8 @@ POLL_SECONDS = 0.1
 MAX_STREAM_SECONDS = 600       # the master simply reconnects
 MAX_SKEW_SECONDS = 5           # member clock may run this far ahead of the master's
 MAX_FRAME_BYTES = 256 * 1024
+MAX_STATUS_BYTES = 1024 * 1024
+STATUS_MIN_SECONDS = 0.5
 NODE = re.compile(r"[0-9]{3,10}")
 SNAPSHOT_KEYS = ("current_talker", "last_talkers", "talker_source_epoch", "talker_authority",
                  "talker_sequence")
@@ -45,10 +47,10 @@ class FastError(capacity.CapacityError):
     pass
 
 
-def is_on(path: Path = SETTINGS_PATH) -> bool:
+def is_on(path: Path | None = None) -> bool:
     """True only when the file says so; a missing or damaged file means off."""
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads((path or SETTINGS_PATH).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return isinstance(value, dict) and value.get("on") is True
@@ -109,12 +111,32 @@ def snapshot_frame(raw: Any, node: str, now_ms: int) -> dict:
     return frame
 
 
+def link_signature(cache_path: Path, node: str) -> str:
+    """Who is linked to this node, from ASR's own live cache (ignores clocks and counters)."""
+    try:
+        rows = json.loads(cache_path.read_text(encoding="utf-8"))["current"][node]["remote_nodes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    pairs = rows.items() if isinstance(rows, dict) else enumerate(rows) if isinstance(rows, list) else ()
+    kept = sorted((str(row.get("node", index)), str(row.get("direction", "")), str(row.get("mode", "")),
+                   str(row.get("link", row.get("state", "")))) for index, row in pairs if isinstance(row, dict))
+    return json.dumps(kept)
+
+
 def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
            sleep: Callable[[float], None] = time.sleep, seconds: float = MAX_STREAM_SECONDS,
+           links: Callable[[], str] | None = None, status: Callable[[], dict] | None = None,
            ) -> Iterator[str]:
-    """Yield one JSON line when the talker file changes, and at least once a second."""
+    """Yield one JSON line when the talker file changes, and at least once a second.
+
+    With `links` and `status`, also yield a full status frame (the same status a
+    status request returns) when the set of links or the current talker changes,
+    at most twice a second, so the node tables follow without waiting for the
+    next status request.
+    """
     started = clock()
     last_sent, last_key = 0.0, None
+    last_status, status_key = 0.0, None
     while clock() - started < seconds:
         now = clock()
         try:
@@ -128,12 +150,35 @@ def stream(path: Path, node: str, *, clock: Callable[[], float] = time.time,
             if len(line) <= MAX_FRAME_BYTES:
                 yield line
             last_key, last_sent = key, now
+        if links is not None and status is not None and now - last_status >= STATUS_MIN_SECONDS:
+            wanted = json.dumps([links(), frame["snapshot"].get("current_talker")], sort_keys=True)
+            if status_key is None:
+                status_key = wanted  # the master's normal requests already cover the start
+            elif wanted != status_key:
+                last_status, status_key = now, wanted
+                try:
+                    line = json.dumps({"schema": 1, "kind": "status", "node": node, "status": status()},
+                                      sort_keys=True)
+                except Exception:  # a status that cannot be built now is simply skipped
+                    line = ""
+                if line and len(line) <= MAX_STATUS_BYTES:
+                    yield line
         sleep(POLL_SECONDS)
 
 
 # --- master side -----------------------------------------------------------------
 
-def master_frame(line: str, node: str, now_ms: int, previous_ms: int,
+def status_payload(frame: Any, node: str) -> dict | None:
+    """The status inside a status frame for this node, or None when `frame` is not one."""
+    if not isinstance(frame, dict) or frame.get("kind") != "status":
+        return None
+    if (set(frame) != {"schema", "kind", "node", "status"} or frame["schema"] != 1
+            or frame["node"] != node or not isinstance(frame["status"], dict)):
+        raise ValueError("status frame is not valid")
+    return frame["status"]
+
+
+def master_frame(line: str | dict, node: str, now_ms: int, previous_ms: int,
                  clean: Callable[[Any, bool, int, bool], dict]) -> dict:
     """Check one received line and return the frame the dashboard collector reads.
 
@@ -142,9 +187,9 @@ def master_frame(line: str, node: str, now_ms: int, previous_ms: int,
     looks exactly like one from a status request. Raises ValueError for a frame
     that must not be used.
     """
-    if len(line) > MAX_FRAME_BYTES:
+    if isinstance(line, str) and len(line) > MAX_FRAME_BYTES:
         raise ValueError("frame too large")
-    frame = json.loads(line)
+    frame = json.loads(line) if isinstance(line, str) else line
     if (not isinstance(frame, dict) or set(frame) != {"schema", "node", "observed_epoch_ms", "snapshot"}
             or frame["schema"] != 1 or frame["node"] != node or not NODE.fullmatch(node)
             or not isinstance(frame["snapshot"], dict) or set(frame["snapshot"]) - set(SNAPSHOT_KEYS)):
