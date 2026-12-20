@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""ASRPlus live talker updates (master only). Optional, off by default.
+
+  asrplus-fast show        state and which nodes have a live feed right now
+  asrplus-fast on | off    follow talkers as they change (read-only extra feed)
+  asrplus-fast --web       one JSON request on stdin (the Updates page)
+
+When on, the master keeps a second, read-only connection open to each node and
+the node sends who is talking the moment it changes. Links, capacity, commands
+and settings still use the normal status requests. This never changes a node.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as network  # noqa: E402
+import asrplus_fast as fast  # noqa: E402
+import asrplus_network  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "on"}
+ERRORS = (capacity.CapacityError, asrplus_network.NetworkError)
+
+
+def web(env: network.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid live talker request."}
+    action = request.get("action", "overview")
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "Live talker updates are managed on the master."}
+        if action == "save":
+            return fast.save(env, on=request.get("on"), actor=str(request.get("actor", ""))[:80])
+        if action != "overview":
+            return {"ok": False, "error": "Unknown live talker action."}
+        return fast.overview(env)
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-fast", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    for name in ("show", "on", "off"):
+        commands.add_parser(name)
+    args = parser.parse_args(argv)
+    env = network.Env()
+    if args.web:
+        print(json.dumps(web(env, sys.stdin.read(4096))))
+        return 0
+    try:
+        if capacity.role(env) != "controller":
+            raise capacity.CapacityError("Run this on the master.")
+        result = (fast.save(env, on=args.command == "on") if args.command in {"on", "off"}
+                  else fast.overview(env))
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    print(f"Live talker updates: {'on' if result['on'] else 'off'}")
+    for node in result["nodes"]:
+        print(f"  {node['name']}: {'live' if node['live'] else 'normal status only'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

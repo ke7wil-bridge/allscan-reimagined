@@ -1,0 +1,120 @@
+"""Offline, synthetic settings backup tests. Never access installed node files."""
+import importlib.util
+import json
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+BASE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BASE / "common"))
+import asrplus_settings_backup as backup
+
+spec = importlib.util.spec_from_file_location("fixture_asr_export", BASE.parent / "scripts/asr-config-export.py")
+crypto = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(crypto)
+
+
+class SettingsBackupTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.state = self.root / "state"
+        self.status = self.root / "public" / "status.json"
+        self.manager = backup.Backup(self.root, self.state, self.status, crypto)
+        self.write("etc/machine-id", b"a" * 32)
+        self.write("etc/asterisk/rpt.conf", b"[123456]\npassword=fixture-secret\n")
+        self.write("etc/asterisk/custom/link.conf", b"test=1")
+        self.write("etc/allscan-reimagined/config.json", b'{"title":"Fixture"}')
+        self.write("etc/allscan-reimagined/secrets.json", b'{"token":"fixture-secret"}')
+        self.write("etc/asrplus/policy.json", b'{"settings":{}}')
+        self.write("etc/asrplus/command.key", b"excluded-fixture-key")
+        self.write("etc/asterisk/audio.wav", b"not settings")
+
+    def write(self, name, value):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(value)
+        return path
+
+    def day(self, n):
+        return datetime(2026, 1, n, 3, tzinfo=timezone.utc)
+
+    def test_defaults_off_no_key_no_archive(self):
+        self.assertEqual(self.manager.run(self.day(1))["state"], "off")
+        self.assertFalse((self.state / "encryption.key").exists())
+        self.assertEqual(self.manager.archives(), [])
+
+    def test_encrypted_capture_retention_preview_and_tamper(self):
+        self.manager.configure(True, 1)
+        self.assertEqual(self.manager.run(self.day(1))["state"], "saved")
+        first = self.manager.archives()[0]
+        self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.state / "encryption.key").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"fixture-secret", first.read_bytes())
+        self.assertTrue(first.read_bytes().startswith(crypto.ENCRYPTED_MAGIC))
+        self.assertEqual(self.manager.run(self.day(1))["state"], "saved")
+        self.assertEqual(self.manager.archives(), [first])
+        changed = self.write("etc/asterisk/rpt.conf", b"new-secret")
+        self.write("etc/asterisk/new.conf", b"new")
+        (self.root / "etc/asterisk/custom/link.conf").unlink()
+        preview = self.manager.preview(first.name)
+        changes = {item["file"]: item["change"] for item in preview["changes"]}
+        self.assertEqual(changes["etc/asterisk/rpt.conf"], "Would replace")
+        self.assertEqual(changes["etc/asterisk/custom/link.conf"], "Would add")
+        self.assertEqual(changes["etc/asterisk/new.conf"], "Not in backup; would leave alone")
+        self.assertNotIn("etc/asrplus/command.key", changes)
+        self.assertNotIn("etc/asterisk/audio.wav", changes)
+        self.assertNotIn("secret", json.dumps(preview).replace("secrets.json", ""))
+        self.assertEqual(changed.read_bytes(), b"new-secret")
+        self.assertEqual(self.manager.run(self.day(2))["state"], "saved")
+        self.assertFalse(first.exists())
+        second = self.manager.archives()[0]
+        raw = second.read_bytes()
+        second.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        with self.assertRaises(ValueError):
+            self.manager.preview(second.name)
+        self.assertEqual(self.manager.run(self.day(2))["state"], "failed")
+        self.assertEqual(self.manager.archives(), [second])
+        self.assertEqual(self.manager.configure(False)["state"], "off")
+        self.assertEqual(self.manager.run(self.day(3))["state"], "off")
+        self.assertEqual(self.manager.archives(), [second])
+
+    def test_capture_failure_keeps_previous_and_key_loss_fails_closed(self):
+        self.manager.configure(True, 1)
+        self.assertEqual(self.manager.run(self.day(1))["state"], "saved")
+        first = self.manager.archives()[0]
+        (self.root / "etc/asterisk/rpt.conf").unlink()
+        self.assertEqual(self.manager.run(self.day(2))["state"], "failed")
+        self.assertEqual(self.manager.archives(), [first])
+        (self.state / "encryption.key").unlink()
+        with self.assertRaises(ValueError):
+            self.manager.configure(True)
+        self.assertFalse((self.state / "encryption.key").exists())
+
+    def test_bad_settings_paths_and_symlink(self):
+        for keep in (0, 31, True, "7"):
+            with self.assertRaises(ValueError):
+                self.manager.configure(True, keep)
+        self.manager.configure(True)
+        self.write("outside", b"must not follow")
+        (self.root / "etc/asterisk/leak.conf").symlink_to(self.root / "outside")
+        self.assertEqual(self.manager.run(self.day(1))["state"], "failed")
+        self.assertEqual(self.manager.archives(), [])
+        with self.assertRaises(ValueError):
+            self.manager.preview("../../outside")
+
+    def test_bundle_identity_and_member_validation(self):
+        raw = backup.payload("x", self.day(1), {"etc/asterisk/rpt.conf": b"a"})
+        with self.assertRaises(ValueError):
+            backup.unpack(raw, "y")
+        raw = backup.payload("x", self.day(1), {"../../bad": b"a"})
+        with self.assertRaises(ValueError):
+            backup.unpack(raw, "x")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,12 +35,13 @@ ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint",
          "asrplus-status", "asrplus-report-recorder", "asrplus-update-manager",
-         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts"]
+         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
          "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
          "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer",
          "asrplus-capacityd.service", "asrplus-capacity-apply.service", "asrplus-capacity-apply.timer",
-         "asrplus-idle.service", "asrplus-idle.timer", "asrplus-alerts.service", "asrplus-alerts.timer"]
+         "asrplus-idle.service", "asrplus-idle.timer", "asrplus-alerts.service", "asrplus-alerts.timer",
+         "asrplus-echolink-logging.service"]
 # Long-running units are checked after the restart; the agent and Update
 # Manager services are oneshots their timers start, so never restarted directly.
 ONESHOTS = {"asrplus-agent.service", "asrplus-update-manager.service", "asrplus-capacity-apply.service",
@@ -342,6 +343,14 @@ def upgrade(package: Path) -> int:
     if old_version and version_key(new_version) < version_key(old_version):
         say(f"{old_version} is newer than the {new_version} in this release; it was left unchanged.")
         return 0
+    echo_unit = "asrplus-echolink-logging.service"
+    target = path(UNIT_DIR) / echo_unit
+    if (package / "systemd" / echo_unit).is_file() and (target.exists() or target.is_symlink()):
+        previous = path(LIB) / "systemd" / echo_unit
+        if (target.is_symlink() or not target.is_file() or
+                not any(item.is_file() and not item.is_symlink() and item.read_bytes() == target.read_bytes()
+                        for item in (previous, package / "systemd" / echo_unit))):
+            raise UpgradeError("existing EchoLink logging unit is not owned by this package")
     now = _dt.datetime.now(_dt.timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     states = unit_states()

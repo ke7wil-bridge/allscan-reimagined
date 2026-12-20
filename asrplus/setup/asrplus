@@ -37,6 +37,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
 import asrplus_adopt  # noqa: E402
+import asrplus_echolink_logging  # noqa: E402
 import asrplus_capacity  # noqa: E402
 import asrplus_capacity_network  # noqa: E402
 import asrplus_network  # noqa: E402  (validates exactly as the controller tools do)
@@ -677,6 +678,61 @@ def update(args) -> int:
     return 0
 
 
+def owns_echo_logging_unit() -> bool:
+    name = asrplus_echolink_logging.UNIT
+    installed = path('/etc/systemd/system/' + name)
+    canonical = path('/usr/local/lib/asrplus/systemd/' + name)
+    if (installed.is_symlink() or canonical.is_symlink() or not installed.is_file()
+            or not canonical.is_file() or installed.read_bytes() != canonical.read_bytes()):
+        return False
+    if SYSTEM:
+        result = run(['systemctl', 'show', '--property=FragmentPath', '--property=DropInPaths', name])
+        return (result.returncode == 0 and
+                set(result.stdout.splitlines()) == {'FragmentPath=' + str(installed), 'DropInPaths='})
+    return True
+
+
+def echo_logging(args) -> int:
+    """Local administrator switch; never changes another node or ASR's sampler."""
+    require_root()
+    name = asrplus_echolink_logging.UNIT
+    if args.action == 'status':
+        if not SYSTEM:
+            print('EchoLink identity logging: off (offline test)')
+        elif not owns_echo_logging_unit():
+            print('EchoLink identity logging: not managed by this package')
+        else:
+            enabled = run(['systemctl', 'is-enabled', '--quiet', name]).returncode == 0
+            active = run(['systemctl', 'is-active', '--quiet', name]).returncode == 0
+            print('EchoLink identity logging: ' + ('on' if enabled and active else
+                  'off' if not enabled and not active else 'needs administrator review'))
+        return 0
+    if not owns_echo_logging_unit():
+        raise SetupError('EchoLink identity logging unit is not owned by this package')
+    if path(asrplus_adopt.STATE).is_file():
+        raise SetupError('This node uses an adopted ASRPlus; keep its existing EchoLink logging setup')
+    if args.action == 'on':
+        if role() not in {'controller', 'member'}:
+            raise SetupError('Set up ASRPlus on this node first')
+        if SYSTEM:
+            try:
+                asrplus_echolink_logging.check_ready()
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                raise SetupError(str(exc) if isinstance(exc, RuntimeError) else
+                                 'EchoLink identity logging prerequisites are unavailable') from None
+        try:
+            systemctl('enable', '--now', name)
+            if SYSTEM and run(['systemctl', 'is-active', '--quiet', name]).returncode != 0:
+                raise SetupError('EchoLink identity logging did not start')
+        except SetupError:
+            systemctl('disable', '--now', name)
+            raise
+    else:
+        systemctl('disable', '--now', name)
+    print('EchoLink identity logging: ' + args.action)
+    return 0
+
+
 def off(args) -> int:
     require_root()
     if path(asrplus_adopt.STATE).is_file():
@@ -688,6 +744,8 @@ def off(args) -> int:
                          "master's Capacity limit page (or run: sudo asrplus-capacity off), restart "
                          "Asterisk when asked, then run this again")
     current = role()
+    if SYSTEM and owns_echo_logging_unit():
+        systemctl("disable", "--now", asrplus_echolink_logging.UNIT)
     for unit in CONTROLLER_UNITS + MEMBER_UNITS + ["asrplus-update-manager.timer"]:
         if SYSTEM:
             run(["systemctl", "disable", "--now", unit])
@@ -757,6 +815,9 @@ def main(argv: list[str] | None = None) -> int:
     item.add_argument("values", nargs="*", help="for order: node numbers or names in update order; "
                                                  "for window: start end timezone, or anytime")
     item.set_defaults(handler=update)
+    item = commands.add_parser("echolink-logging", help="EchoLink identity logging on this node (off by default)")
+    item.add_argument("action", choices=["on", "off", "status"])
+    item.set_defaults(handler=echo_logging)
     commands.add_parser("status", help="show this node's network").set_defaults(handler=status)
     commands.add_parser("check", help="look for setup problems").set_defaults(handler=check)
     item = commands.add_parser("off", help="turn ASRPlus off here and remove its settings and keys")

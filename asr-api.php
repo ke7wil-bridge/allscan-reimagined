@@ -1665,6 +1665,56 @@ function asr_bridge_status_payload(): array {
     $counts = (array) ($clientState['counts'] ?? []);
     $clientMeta = (array) ($clientState['meta'] ?? []);
 
+    // Docker: the web container cannot read the host's bridge logs, so its own
+    // collector publishes an empty list. The host's fresh roster, relayed by
+    // the status watcher, is the current connected-client list.
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $entry = is_array($bridge[$id] ?? null) ? $bridge[$id] : [];
+        if (($entry['client_snapshot_source'] ?? '') !== 'host' || !is_array($entry['client_snapshot'] ?? null)) continue;
+        if (!in_array(asr_bridge_mode($configuredBridge), ['ysf', 'p25', 'nxdn', 'm17'], true)) continue;
+        if (($clients[$id] ?? []) !== []) continue;
+        $rows = [];
+        foreach ($entry['client_snapshot'] as $name) $rows[] = ['callsign' => $name, 'name' => $name];
+        $clients[$id] = $rows;
+        $counts[$id] = count($rows);
+        $clientMeta[$id] = ['kind' => 'current', 'mode' => asr_bridge_mode($configuredBridge)];
+    }
+
+    // D-Star has no client roster. The reflector link is the one thing this
+    // bridge is connected to, so show that, and only while it is evidenced.
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge) || asr_bridge_mode($configuredBridge) !== 'dstar') continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $entry = is_array($bridge[$id] ?? null) ? $bridge[$id] : [];
+        $reflector = strtoupper(substr(trim((string) ($entry['reflector'] ?? '')), 0, 7));
+        $module = strtoupper(substr(trim((string) ($entry['module'] ?? '')), 0, 1));
+        $protocol = substr(trim((string) ($entry['link_protocol'] ?? '')), 0, 20);
+        $linkedNow = ($entry['linked'] ?? null) === true && preg_match('/^[A-Z0-9]{3,7}$/D', $reflector) === 1;
+        $label = $linkedNow ? trim($reflector . ' ' . $module) : '';
+        $rows = [];
+        if ($linkedNow) {
+            // The reflector shares no roster, so list stations it has been
+            // heard from in the last 30 minutes.
+            $heard = [];
+            foreach ((array) ($entry['tx_events'] ?? []) as $event) {
+                if (!is_array($event) || time() - (int) ($event['epoch'] ?? 0) > 1800) continue;
+                $call = strtoupper(substr(trim((string) ($event['callsign'] ?? '')), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $call) === 1) $heard[$call] = true;
+            }
+            $lastCall = strtoupper(substr(trim((string) ($entry['last_source_user'] ?? '')), 0, 20));
+            if ($lastCall !== '' && time() - (int) ($entry['last_source_epoch'] ?? 0) <= 1800
+                && preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $lastCall) === 1) $heard[$lastCall] = true;
+            foreach (array_keys($heard) as $call) $rows[] = ['callsign' => $call, 'name' => $call . ' via ' . $label];
+        }
+        // D-Star has no roster and no disconnect signal, so these are talkers
+        // heard recently, never "connected" clients.
+        $clients[$id] = $rows;
+        $counts[$id] = 0;
+        $clientMeta[$id] = ['kind' => 'recent', 'mode' => 'dstar'];
+    }
+
     $externalZello = asr_zello_external_profile($configuredBridges);
     $externalSnapshot = $externalZello ? asr_zello_external_dashboard() : null;
     if ($externalZello) {
@@ -2209,7 +2259,17 @@ function asr_standard_bridge_live_statuses(): array {
                 'connected' => true,
             ];
         }
+        $clientSnapshot = null;
+        if (is_array($entry['client_snapshot'] ?? null)) {
+            $clientSnapshot = [];
+            foreach (array_slice($entry['client_snapshot'], 0, 200) as $name) {
+                $name = strtoupper(substr(trim((string) $name), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $name) === 1) $clientSnapshot[] = $name;
+            }
+        }
         $clean[$id] = [
+            'client_snapshot' => $clientSnapshot,
+            'client_snapshot_source' => substr(preg_replace('/[^a-z_]/', '', strtolower((string) ($entry['client_snapshot_source'] ?? ''))), 0, 12),
             'active' => $role !== 'idle',
             'role' => $role,
             'state' => $role === 'source' ? 'TX ACTIVE' : ($role === 'relay' ? 'RELAY' : 'Idle'),

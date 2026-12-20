@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 from asrplus_native_link_result import execute_native_link
 from asrplus_drop_client import drop_client, normalize_callsign
@@ -32,6 +34,7 @@ import tempfile
 import threading
 import time
 import asrplus_command_integrity
+import asrplus_fast
 import asrplus_policy
 import asrplus_site
 
@@ -784,6 +787,41 @@ def cached_status(config: dict) -> dict:
 ENDPOINT_VERBS = ("status", "command", "policy", "enroll")
 
 
+def talkers_stream(config: dict, out=None) -> int:
+    """Live talker feed for the master (read-only): one JSON line per change, plus a heartbeat.
+
+    Only the talker list the watcher already keeps in /run/asrplus/talkers.json is sent. One feed
+    at a time per node; it ends after ten minutes (the master reconnects) or when the master
+    goes away.
+    """
+    out = out or sys.stdout
+    if asrplus_fast.REFUSE_MARKER.exists() or Path(config.get("fastRefuseMarker", "/nonexistent")).exists():
+        print(json.dumps({"ok": False, "message": "this node does not send a live feed"}), file=out, flush=True)
+        return 1
+    if hasattr(signal, "alarm"):
+        signal.alarm(asrplus_fast.HARD_STOP_SECONDS)  # ends the process even if a write is stuck
+    lock_path = Path(config.get("fastStreamLock", "/run/asrplus/fast-stream.lock"))
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print(json.dumps({"ok": False, "message": "a live feed is already open"}), file=out, flush=True)
+            return 1
+        path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
+        try:
+            cache = Path(config.get("authoritativeTalkerCache",
+                                    f"/run/allscan-reimagined/astapi-{config['node']}.json"))
+            for line in asrplus_fast.stream(
+                    path, str(config["node"]),
+                    links=lambda: asrplus_fast.link_signature(cache, str(config["node"])),
+                    status=lambda: stamped_status(config)):
+                print(line, file=out, flush=True)
+        except (BrokenPipeError, ValueError):
+            pass
+    return 0
+
+
 def endpoint_enroll(config: dict, payload: dict) -> dict:
     """Take this node's command key once, while the join approval window is open.
 
@@ -874,8 +912,11 @@ def main() -> int:
     if args.watch_talkers:
         return watch_talkers(config)
     if args.endpoint:
+        head = sys.stdin.readline(64)
+        if head.strip() == "talkers-stream":
+            return talkers_stream(config)
         try:
-            response = endpoint(config)
+            response = endpoint(config, stdin=io.StringIO(head + sys.stdin.read(1024 * 1024 + 1)))
         except Exception as error:
             response = {"ok": False, "message": str(error)[:200]}
         print(json.dumps(response))
