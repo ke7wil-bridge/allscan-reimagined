@@ -580,6 +580,31 @@ def tune_ambe_stick_latency(
     return changed
 
 
+STANDALONE_ADMIN_RUN = Path("/run/asr-standalone-admin")
+
+
+def restart_m17_without_kick_admin() -> list[str]:
+    """Restart, once, a running M17 connector that predates its Kick filter (#708).
+
+    The connector loads its Kick/Ban filter at start, and a preserved bridge
+    runtime is otherwise never restarted, so an upgraded node would keep
+    offering no Kick on its M17 card. Once it has published its manifest,
+    later installs leave it running.
+    """
+    listing = subprocess.run(
+        ["systemctl", "list-units", "allscan-reimagined-m17-bridge@*.service", "--state=active",
+         "--plain", "--no-legend"], check=False, capture_output=True, text=True, timeout=30)
+    restarted = []
+    for line in listing.stdout.splitlines():
+        unit = line.split()[0] if line.split() else ""
+        match = re.fullmatch(r"allscan-reimagined-m17-bridge@([a-z][a-z0-9_-]{1,31})\.service", unit)
+        if not match or (STANDALONE_ADMIN_RUN / match.group(1) / "capabilities.json").is_file():
+            continue
+        if subprocess.run(["systemctl", "try-restart", unit], check=False, timeout=60).returncode == 0:
+            restarted.append(match.group(1))
+    return restarted
+
+
 def install(profile, *, preserve_bridge_runtime: bool = False,
             m17_catalog_file: Path | None = None, m17_catalog_sha256: str | None = None) -> None:
     if os.geteuid() != 0:
@@ -1039,6 +1064,8 @@ WantedBy=timers.target
                                   "enable-all"], check=False, capture_output=True, text=True,
                                  env={**os.environ, "ASR_CONTAINER_PROVISIONING_PROFILE": str(PROFILE)})
     print("Kick/Ban filter: " + (kick_filter.stdout.strip() or kick_filter.stderr.strip()[-300:]))
+    for bridge_id in restart_m17_without_kick_admin():
+        print(f"Restarted M17 bridge {bridge_id} once to start its Kick/Ban filter.")
     if not preserve_bridge_runtime:
         for mode in ("dmr", "ysf", "p25", "nxdn"):
             unit = f"allscan-reimagined-{mode}-net-live.service"
