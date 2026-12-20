@@ -745,7 +745,7 @@ def _remove_lines(env: capacity.Env) -> None:
         return
     updated = remove_archive_lines(text)
     if updated != text:
-        capacity._atomic_bytes(path, updated.encode(), path.stat().st_mode & 0o777)
+        capacity._atomic_bytes(path, updated.encode(), None)
 
 
 def apply(env: capacity.Env, state: dict, want: dict) -> None:
@@ -780,7 +780,7 @@ def apply(env: capacity.Env, state: dict, want: dict) -> None:
             os.chown(folder, uid, -1)
         os.chmod(folder, 0o700)  # owned by asterisk (above); nobody else needs in
         updated = add_archive_lines(text, node)
-        capacity._atomic_bytes(path, updated.encode(), path.stat().st_mode & 0o777)
+        capacity._atomic_bytes(path, updated.encode(), None)
         capacity._mark_changed(env, state)
         found = archive_info(updated, node)
     if found["problem"]:
