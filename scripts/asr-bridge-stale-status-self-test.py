@@ -814,14 +814,31 @@ def test_docker_host_roster_transitions() -> None:
             assert all(not row["client_events"] for row in first["bridges"].values())
             for mode in modes: write(mode,["W1ABC","KF0WSS"],now+1)
             second=status.standard_live_payload(config,states,[],now+1,client_snapshots=status.host_client_snapshots(config,now+1,root),client_snapshot_source="host",health_snapshot={})
-            for row in second["bridges"].values():
+            for bid, row in second["bridges"].items():
+                if bid == "dmr_card":
+                    # Docker host has no TGIF roster; its list must not make DMR events.
+                    assert not row["client_events"]
+                    continue
                 assert {(e["callsign"],e["event"]) for e in row["client_events"]}=={("N0CALL","disconnect"),("W1ABC","connect")}
             assert status.host_client_snapshots(config,now+90,root)=={}
             (root/"dmr_card.json").chmod(0o666)
             assert "dmr_card" not in status.host_client_snapshots(config,now+1,root)
             third=status.standard_live_payload(config,states,[],now+2,client_snapshots={},client_snapshot_source="host",health_snapshot={})
-            assert all(len(row["client_events"])==2 for row in third["bridges"].values())
+            assert all(len(row["client_events"])==(0 if bid=="dmr_card" else 2) for bid,row in third["bridges"].items())
         state=status.initial_activity_state(); status.reconcile_client_snapshot(state,["N0CALL"],now,"native"); status.reconcile_client_snapshot(state,["W1ABC"],now+1,"host"); assert not state["client_events"]
+
+
+def test_current_tgif_session_activity_gate() -> None:
+    from unittest.mock import patch
+    now = 1_800_000_000
+    base = {"ok": True, "updatedEpoch": now - 5, "clients": []}
+    cases = [(base, True), ({**base, "reauthRequired": True}, False), ({**base, "stale": True}, False),
+             ({**base, "updatedEpoch": now - 200}, False), ({**base, "ok": False}, False)]
+    for payload, expect in cases:
+        with patch.object(status, "_safe_json", return_value=payload), \
+             patch.object(status, "tgif_session_activity", return_value={"sessions": []}):
+            got = status.current_tgif_session_activity(now, Path("/nonexistent"))
+            assert (got is not None) == expect, payload
 
 
 def test_client_snapshot_restart_baseline() -> None:
@@ -1389,6 +1406,7 @@ def main() -> None:
     test_client_snapshot_evidence()
     test_authoritative_client_rosters()
     test_docker_host_roster_transitions()
+    test_current_tgif_session_activity_gate()
     test_client_snapshot_restart_baseline()
     test_asrplus_recent_activity_parity()
     test_client_event_retention()

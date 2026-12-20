@@ -447,6 +447,23 @@ def tgif_session_activity(
     return {"events": events[:200], "clients": sorted(set(clients))}
 
 
+def current_tgif_session_activity(now: int, path: Path = TGIF_SESSION_SNAPSHOT_PATH) -> dict[str, Any] | None:
+    """TGIF session activity only while TGIF's own feed is signed in and fresh.
+
+    Docker nodes take other bridges' rosters from the host, but the TGIF roster
+    lives in the container. A signed-out or stale TGIF snapshot must not be read
+    as "nobody is connected", so it yields None and the previous roster stands.
+    """
+    payload = _safe_json(path, required_uid=0 if os.geteuid() == 0 else None, forbidden_write_mask=0o022)
+    if (not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("stale")
+            or payload.get("reauthRequired")):
+        return None
+    updated = payload.get("updatedEpoch")
+    if type(updated) is not int or not 0 <= now - updated <= 90:
+        return None
+    return tgif_session_activity(now, path)
+
+
 def merge_tgif_session_activity(state: dict[str, Any], activity: dict[str, Any]) -> None:
     """Replace snapshot-derived DMR events with the authoritative TGIF journal."""
     retained = [row for row in state.get("client_events", [])
@@ -2142,7 +2159,10 @@ def standard_live_payload(
         dmr_network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
         if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:
             merge_tgif_session_activity(state, dmr_session_activity)
-        elif client_snapshots is not None and bridge_id in client_snapshots:
+        elif (client_snapshots is not None and bridge_id in client_snapshots
+              and not (mode == "dmr" and dmr_network == "tgif" and client_snapshot_source == "host")):
+            # On Docker the host has no TGIF roster; its empty list is not
+            # evidence that TGIF clients left, so it must not make events.
             reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)
         active_start = int(state.get("active_start_epoch", 0) or 0)
         if (
@@ -2759,7 +2779,7 @@ def watch_standard_status(
             ),
             client_snapshots=snapshots,
             client_snapshot_source="host" if use_host_roster else "native",
-            dmr_session_activity=None if use_host_roster else tgif_session_activity(now),
+            dmr_session_activity=current_tgif_session_activity(now) if use_host_roster else tgif_session_activity(now),
             health_snapshot=health_snapshot if health_pool is not None else None,
             dstar_host=host_dstar_evidence(config, now) if docker_host_activity else None,
         ))
