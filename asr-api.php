@@ -1676,8 +1676,24 @@ function asr_bridge_status_payload(): array {
         $protocol = substr(trim((string) ($entry['link_protocol'] ?? '')), 0, 20);
         $linkedNow = ($entry['linked'] ?? null) === true && preg_match('/^[A-Z0-9]{3,7}$/D', $reflector) === 1;
         $label = $linkedNow ? trim($reflector . ' ' . $module) : '';
-        $clients[$id] = $linkedNow ? [['callsign' => $label, 'name' => $label . ($protocol !== '' ? ' (' . $protocol . ')' : '')]] : [];
-        $counts[$id] = $linkedNow ? 1 : 0;
+        $rows = [];
+        if ($linkedNow) {
+            // The reflector shares no roster, so list stations it has been
+            // heard from in the last 30 minutes, then the reflector link.
+            $heard = [];
+            foreach ((array) ($entry['tx_events'] ?? []) as $event) {
+                if (!is_array($event) || time() - (int) ($event['epoch'] ?? 0) > 1800) continue;
+                $call = strtoupper(substr(trim((string) ($event['callsign'] ?? '')), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $call) === 1) $heard[$call] = true;
+            }
+            $lastCall = strtoupper(substr(trim((string) ($entry['last_source_user'] ?? '')), 0, 20));
+            if ($lastCall !== '' && time() - (int) ($entry['last_source_epoch'] ?? 0) <= 1800
+                && preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $lastCall) === 1) $heard[$lastCall] = true;
+            foreach (array_keys($heard) as $call) $rows[] = ['callsign' => $call, 'name' => $call . ' via ' . $label];
+            if ($rows === []) $rows[] = ['callsign' => $label, 'name' => $label . ($protocol !== '' ? ' (' . $protocol . ')' : '')];
+        }
+        $clients[$id] = $rows;
+        $counts[$id] = count($rows);
         $clientMeta[$id] = ['kind' => 'current', 'mode' => 'dstar'];
     }
 
