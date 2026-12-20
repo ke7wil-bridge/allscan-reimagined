@@ -1779,6 +1779,7 @@ def run_loop(config_path, output, group, checkpoint=None, *, live=False):
 
 # Network-derived collector configuration.
 STATUS_ROOT = Path("/var/lib/asrplus/remote-status")
+FAST_ROOT = Path("/var/lib/asrplus/fast-talkers")
 DEFAULT_ASTDB_FILE = "/var/www/html/asr/astdb.txt"
 DEFAULT_COLLECTOR_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_collector_hooks.py"
 SITE_HOOKS_OWNER = 0
@@ -1836,6 +1837,8 @@ def collector_config(network, settings: dict) -> dict:
         entry = {"id": hub.id, "name": hub.label, "node": hub.node, "local": hub.controller}
         if not hub.controller and "statusUrl" not in extra:
             entry["statusFile"] = str(STATUS_ROOT / f"{hub.id}.json")
+            # The live talker feed (when switched on) writes here; no file means plain status.
+            entry["fastTalkerStatusFile"] = str(FAST_ROOT / f"{hub.id}.json")
         # A restricted hub without drop-client cannot be moderated from the
         # dashboard; the dispatcher enforces the same rule.
         if hub.restricted and "drop-client" not in hub.actions:
