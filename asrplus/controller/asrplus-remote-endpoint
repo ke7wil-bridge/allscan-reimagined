@@ -30,6 +30,8 @@ import asrplus_network
 import asrplus_policy
 import asrplus_policy_store
 import asrplus_site
+import asrplus_capacity_network as favorites_network
+import asrplus_favorites_master as favorites_master
 import threading
 
 from asrplus_command_integrity import (
@@ -805,7 +807,14 @@ def pull_member(definition) -> float:
         raise RuntimeError(str(status.get("message", "member status was rejected"))[:120])
     store_status(hub, status["status"])
     store_reported_policy(hub, status["status"])
-    deliver_policy(definition, integrity, time.time())
+    try:
+        favorites_master.tick(favorites_network.Env(), definition, integrity, status["status"])
+    except (OSError, ValueError, IntegrityError) as error:
+        # Never deliver a potentially stale Favorites update on a failed
+        # synchronization pass; ordinary signed commands still proceed.
+        security_audit(hub, "favorites-sync-failed", False, str(error)[:120])
+    else:
+        deliver_policy(definition, integrity, time.time())
     delivered = poll(hub)
     command = delivered.get("command")
     if isinstance(command, dict):

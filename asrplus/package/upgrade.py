@@ -35,7 +35,7 @@ ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint",
          "asrplus-status", "asrplus-report-recorder", "asrplus-update-manager",
-         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast", "asrplus-dtmf", "asrplus-backups"]
+         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast", "asrplus-dtmf", "asrplus-backups", "asrplus-favorites"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
          "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
          "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer",
