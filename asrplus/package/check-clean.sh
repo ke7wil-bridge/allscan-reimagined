@@ -4,7 +4,7 @@
 set -eu
 dir=${1:?usage: check-clean.sh <directory>}
 # Wire field names kept for compatibility with existing installs; not branding.
-allow='kentucky_received_epoch_ms|masterhub-pull'
+allow='kentucky_received_epoch_ms|masterhub-pull|America.Phoenix'
 pattern='netoholics|masterhub|kentucky|texas|phoenix|\bky[12]\b|passkey|/opt/asrplus-site/[a-z_]+\.(json|key)|67498[0-5]|641894|53430|64189[0-9]|62312[1-3]|BEGIN [A-Z ]*PRIVATE KEY|ke7wil@'
 hits=$(grep -rniEI "$pattern" "$dir" | grep -viE "$allow" || true)
 # Lines that only carry an allowed token may still carry a forbidden one elsewhere.

@@ -3766,7 +3766,7 @@ function App({ config }: { config: RuntimeConfig }) {
     return (
       <PasskeySignIn
         mode="signin"
-        passwordHref={asrPath('user/')}
+        passwordHref={asrPath('user/index.php')}
         onSignedIn={() => window.location.reload()}
         onSignOut={() => void logoutAllScan()}
         onCancel={authStatus.canRead ? () => setPasskeySignInOpen(false) : undefined}
@@ -3780,7 +3780,7 @@ function App({ config }: { config: RuntimeConfig }) {
       <PasskeySignIn
         mode="confirm"
         username={authStatus.username}
-        passwordHref={asrPath('user/?logout=1')}
+        passwordHref={asrPath('user/index.php?logout=1')}
         onSignedIn={() => window.location.reload()}
         onSignOut={() => void logoutAllScan()}
       />
