@@ -186,12 +186,12 @@
   toggle.addEventListener('change', () => {
     if (toggle.checked) { form.hidden = false; showKind(); return; }
     form.hidden = true;
-    run({action: 'destinationSave', destination: {enabled: false}});
+    void run({action: 'destinationSave', destination: {enabled: false}});
   });
-  form.addEventListener('submit', event => { event.preventDefault(); run({action: 'destinationSave', destination: settings()}); });
+  form.addEventListener('submit', event => { event.preventDefault(); void run({action: 'destinationSave', destination: settings()}); });
   field('destination-test').addEventListener('click', () => {
     notice.textContent = 'Testing the destination…';
-    run({action: 'destinationTest'});
+    void run({action: 'destinationTest'});
   });
   call({action: 'destination'}).then(render).catch(error => { statusText.textContent = error.message; });
 })();
