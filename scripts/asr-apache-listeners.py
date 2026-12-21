@@ -42,6 +42,50 @@ def active_config_files() -> list[Path]:
     return files
 
 
+POLL_LOG_EXPRESSION = (
+    "expr=!(%{REQUEST_STATUS} == 200 && %{REQUEST_METHOD} == 'GET' "
+    "&& %{REQUEST_URI} == '/asr/asr-api.php' "
+    "&& %{QUERY_STRING} =~ m#^action=(bridge-status|fast-standard-activity|"
+    "fast-ysf-net-activity|fast-next-mode-activity|zello-fast-relay)$#)"
+)
+DEFAULT_ACCESS_LOG = re.compile(
+    r'^([ \t]*CustomLog[ \t]+\$\{APACHE_LOG_DIR\}/'
+    r'(?:access\.log[ \t]+combined|other_vhosts_access\.log[ \t]+vhost_combined))'
+    r'([ \t]*)(\r?\n|$)', re.MULTILINE | re.IGNORECASE,
+)
+
+
+def polling_log_config(content: str) -> str:
+    # Only stock, unconditional access logs; preserve custom directives.
+    return DEFAULT_ACCESS_LOG.sub(
+        lambda m: m[1] + ' "' + POLL_LOG_EXPRESSION + '"' + m[2] + m[3], content,
+    )
+
+
+def configure_polling_logs() -> None:
+    changed = {}
+    try:
+        for entry in active_config_files():
+            path = entry.resolve()
+            if path in changed or CONFIG_ROOT.resolve() not in path.parents:
+                continue
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                continue
+            original = path.read_text(encoding="utf-8")
+            updated = polling_log_config(original)
+            if updated == original:
+                continue
+            changed[path] = (original, stat.S_IMODE(info.st_mode))
+            atomic_write(path, updated, stat.S_IMODE(info.st_mode))
+        if changed:
+            validate()
+    except Exception:
+        for path, (original, mode) in changed.items():
+            atomic_write(path, original, mode)
+        raise
+
+
 def configured_ports() -> set[int]:
     ports: set[int] = set()
     for path in active_config_files():
@@ -214,6 +258,20 @@ def self_test() -> None:
         (CONFIG_ROOT / "sites-enabled").mkdir(parents=True)
         (CONFIG_ROOT / "ports.conf").write_text("Listen 80\nListen 443\n", encoding="utf-8")
         os.environ["ASR_APACHE_LISTENER_SKIP_CONFIGTEST"] = "1"
+        log_line = '    CustomLog ${APACHE_LOG_DIR}/access.log combined\n'
+        customized = '    CustomLog ${APACHE_LOG_DIR}/access.log combined env=custom\n'
+        default_log = CONFIG_ROOT / "sites-enabled" / "000-default.conf"
+        default_log.write_text(log_line + customized, encoding="utf-8")
+        configure_polling_logs()
+        filtered = default_log.read_text(encoding="utf-8")
+        assert filtered == log_line.rstrip() + ' "' + POLL_LOG_EXPRESSION + '"\n' + customized
+        assert polling_log_config(filtered) == filtered
+        assert all(action in POLL_LOG_EXPRESSION for action in (
+            "bridge-status", "fast-standard-activity", "fast-ysf-net-activity",
+            "fast-next-mode-activity", "zello-fast-relay"))
+        assert "%{REQUEST_STATUS} == 200" in POLL_LOG_EXPRESSION
+        assert "%{REQUEST_METHOD} == 'GET'" in POLL_LOG_EXPRESSION
+        assert "%{REQUEST_URI} == '/asr/asr-api.php'" in POLL_LOG_EXPRESSION
         fake_ss = "\n".join(
             (
                 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("apache2",pid=10,fd=4))',
@@ -252,6 +310,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("capture")
+    subparsers.add_parser("configure-polling-logs")
     add_parser = subparsers.add_parser("add")
     add_parser.add_argument("port", type=int)
     subparsers.add_parser("apply")
@@ -265,6 +324,8 @@ def main() -> None:
         parser.error("root is required")
     if args.command == "capture":
         preserve()
+    elif args.command == "configure-polling-logs":
+        configure_polling_logs()
     elif args.command == "trust-tailscale-serve":
         try:
             status = json.loads(subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True,

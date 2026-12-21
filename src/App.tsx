@@ -108,16 +108,12 @@ import {
   type AslBanKind,
 } from './lib/allscanLive'
 
-// #562: two visible bridge reads at their former 250/500 ms cadences could
-// consume the ASL3 Pi image's 32 MiB Apache log tmpfs before daily rotation.
-// Four seconds keeps unattended monitoring bounded while visibility changes
-// and bridge commands still trigger immediate reads.
-const FAST_ACTIVITY_POLL_MS = 4000
+const FAST_ACTIVITY_POLL_MS = 250
 
 const FAVORITES_DISPLAY_CACHE_KEY = 'asrFavoritesDisplayCache.v2'
 const NODE_MESSAGE_LIVE_CACHE_KEY = 'asrNodeMessageState.liveOnly.v1'
 const NODE_MESSAGE_LIVE_TTL = 300000
-const BRIDGE_REFRESH_MS = 4000
+const BRIDGE_REFRESH_MS = 500
 const BRIDGE_REFRESH_TIMEOUT_MS = 5000
 const BRIDGE_REFRESH_ERROR_BACKOFF_MS = 5000
 const TALKER_HISTORY_MAX_AGE_SECONDS = 24 * 60 * 60

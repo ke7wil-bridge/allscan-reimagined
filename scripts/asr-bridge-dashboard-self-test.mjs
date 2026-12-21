@@ -1007,8 +1007,7 @@ try {
   )
   const fastCardPollSource = readFileSync('src/lib/fastCardPoll.ts', 'utf8')
   assert(
-    appSource.includes('const FAST_ACTIVITY_POLL_MS = 4000')
-      && appSource.includes('const BRIDGE_REFRESH_MS = 4000')
+    appSource.includes('const FAST_ACTIVITY_POLL_MS = 250')
       && (appSource.match(/startFastCardPoll\(/g) || []).length === 3
       && ['NextMode', 'YsfNet', 'Standard'].every((mode) => appSource.includes('startFastCardPoll(\n    fetchFast' + mode + 'Activity,'))
       && fastCardPollSource.includes('if (!cancelled && !document.hidden) timer = window.setTimeout(() => void tick(), Math.max(0, delayMs(started)))')
@@ -1020,7 +1019,7 @@ try {
       && (appSource.match(/\}, \(started\) => FAST_ACTIVITY_POLL_MS - \(performance\.now\(\) - started\)\)/g) || []).length === 1
       && !appSource.includes('document.hidden ? 1000')
       && !appSource.includes('window.setInterval(tick, 100)'),
-    'All four fast feeds must remain independent, single-flight, cancellable, at the bounded visible cadence, and stop while the tab is hidden (#562/#591)',
+    'All four fast feeds must remain independent, single-flight, cancellable, at the visible cadence, and stop while the tab is hidden (#591)',
   )
   assert(
     asrApiSource.includes("function asr_m17_runtime_status(string $bridgeId): array")
