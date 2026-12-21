@@ -221,13 +221,17 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   `system-iax` is never exempt. Bridges and the whitelist travel as a separate
   list signed with the master's Ed25519 key (`common/asrplus_exempt_list.py`,
   SSHSIG namespace `asrplus-exemptions-v1`; members pin that key at `finish`
-  in `/etc/asrplus/master-signing.pub`). A node refuses a list that is
+  in `/etc/asrplus/master-signing.pub`; a member that joined earlier takes it
+  from its login list only if that file and every folder up to `/` are
+  root-owned, not group/other-writable and not symlinks, otherwise it reports
+  that it needs to join again). A node refuses a list that is
   unsigned, damaged, signed by another key or older than the last one it
   verified, and keeps its last verified list; with none, it has no extra
   exemptions. Exemptions only ever name stations, so a bad list never admits
   everyone and never locks anyone out: at worst an exempt station uses an
   ordinary slot. The signature is checked when settings are applied, not while
-  a caller waits. Saving a list that cannot be signed changes nothing. Removing
+  a caller waits. Idle disconnect never disconnects a whitelisted EchoLink or
+  app station (same verified or last-good list). Saving a list that cannot be signed changes nothing. Removing
   an entry revokes it with the next signed revision. EchoLink exemptions are
   qualified by offline behavioral tests (`tests/test_exempt.py`), not yet on a
   live EchoLink node.

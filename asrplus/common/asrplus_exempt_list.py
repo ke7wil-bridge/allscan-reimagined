@@ -152,6 +152,8 @@ def signer_key(env, controller: bool) -> str | None:
     pinned = _read_key(env.path(PINNED_KEY))
     if pinned:
         return pinned
+    if not trusted_path(env.path(AUTHORIZED), env.root):
+        return None
     try:
         lines = env.path(AUTHORIZED).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
@@ -171,6 +173,37 @@ def signer_key(env, controller: bool) -> str | None:
     except OSError:
         pass
     return key
+
+
+NEEDS_REJOIN = ("This node has no trusted copy of the master's key, so it cannot check the "
+                "exemption list. Join it to the network again (sudo asrplus join).")
+TRUSTED_UID = 0
+
+
+def trusted_path(path: Path, root: Path | None = None) -> bool:
+    """True only if the file and every folder above it (up to /) are owned by root,
+    not writable by group or others, and none of them is a symlink (lstat).
+
+    Under a test root, the folders above that root are not checked and the owner
+    checked is TRUSTED_UID (tests set it to their own uid)."""
+    import stat
+    path = Path(os.path.abspath(path))
+    stop = Path(os.path.abspath(root)) if root is not None and Path(root) != Path("/") else None
+    current = path
+    while True:
+        try:
+            info = os.lstat(current)
+        except OSError:
+            return False
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != TRUSTED_UID or info.st_mode & 0o022:
+            return False
+        if current == path and not stat.S_ISREG(info.st_mode):
+            return False
+        if current != path and not stat.S_ISDIR(info.st_mode):
+            return False
+        if current.parent == current or (stop is not None and current == stop):
+            return True
+        current = current.parent
 
 
 def _write(path: Path, data: bytes, mode: int) -> None:
@@ -296,6 +329,8 @@ def effective(env, blob: Any, controller: bool, network: str | None = None) -> d
         if last_document and document["revision"] < last_document["revision"]:
             raise ListError("the list is older than the one already verified")
     except ListError as error:
+        if not controller and signer_key(env, controller) is None:
+            error = ListError(NEEDS_REJOIN)
         if last_document:
             return {"state": "last-good", "revision": last_document["revision"],
                     "entries": last_document["entries"], "problem": str(error)}

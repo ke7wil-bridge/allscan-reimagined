@@ -304,6 +304,45 @@ class Pass(unittest.TestCase):
         self.assertEqual(decisions.get("protected_transmitting"), 1)
         self.assertEqual(self.ast.hangups, ["IAX2/2001-0"])
 
+    def test_whitelisted_echolink_and_app_stations_are_never_idle_disconnected(self):
+        # Connected as ordinary, then whitelisted (the verified list reached the node later).
+        echolink = self.connect("3123456", 9000, ingress="echolink", identity="echolink:W1AW")
+        app = self.connect("2002", 9000, ingress="public", identity="public:k1abc")
+        self.connect("3654321", 9000, ingress="echolink", identity="echolink:KD0XYZ")   # not whitelisted
+        self.connect("2001", 9000)
+        self.connect("2003", 9000)
+        self.live()
+        self.write_config(mode=2, scoped={"echolink": ["W1AW"], "iax": ["K1ABC"]})
+        row = self.run_pass()
+        self.assertEqual(row["decisions"].get("protected_whitelist"), 2)
+        # The rest of EchoLink and app callers are never disconnected either (not node links).
+        self.assertEqual(row["decisions"].get("protected_not_a_node_link"), 1)
+        self.assertEqual(self.ast.hangups, ["IAX2/2001-3"])
+        self.assertNotIn(self.ast.channels[echolink][0], self.ast.hangups)
+        self.assertNotIn(self.ast.channels[app][0], self.ast.hangups)
+
+    def test_whitelisted_class_never_counts_or_goes(self):
+        uid = "1700000099.99"
+        self.assertEqual(self.ledger.reserve(token="tw", channel_id=uid, runtime_generation="g1", ingress="echolink",
+                                             admission_class="whitelist", identity="echolink:W1AW",
+                                             enforce=False)["decision"], "admit")
+        self.assertTrue(self.ledger.establish(token="tw", channel_id=uid, runtime_generation="g1"))
+        self.ast.channels[uid] = ("IAX2/3123456-9", "3123456")
+        self.three()
+        self.live(connected=3)
+        self.write_config(mode=2, scoped={"echolink": [], "iax": []})    # even after it is revoked
+        row = self.run_pass()
+        self.assertEqual(self.ast.hangups, ["IAX2/2002-2"])            # an ordinary idle station, not the whitelisted one
+        self.assertEqual(row["lastDisconnected"]["node"], "2002")
+
+    def test_bad_scoped_settings_never_act(self):
+        self.three()
+        for bad in ({"echolink": ["w1aw"], "iax": []}, {"echolink": ["*"], "iax": []}, {"echolink": []}, ["W1AW"]):
+            self.write_config(mode=2, scoped=bad)
+            row = self.run_pass()
+            self.assertIn("settings_problem", row["blockers"], bad)
+        self.assertEqual(self.ast.hangups, [])
+
     def test_identity_must_match_the_ledger(self):
         self.connect("2001", 9000, identity="native:2009")
         self.connect("2002", 9000, identity="native:2002")
@@ -404,6 +443,8 @@ class Apply(unittest.TestCase):
 
     def test_turns_on_with_an_activity_log_and_off_again(self):
         state = {"phase": "installed"}
+        idle.apply(self.env, state, self.want | {"scoped": {"echolink": ["W1AW"], "iax": []}})
+        self.assertEqual(json.loads((self.root / idle.CONFIG).read_text())["scoped"], {"echolink": ["W1AW"], "iax": []})
         idle.apply(self.env, state, self.want)
         conf = (self.root / capacity.RPT_CONF).read_text()
         self.assertIn(idle.MARK, conf)

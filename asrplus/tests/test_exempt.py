@@ -203,21 +203,80 @@ class Exemptions(unittest.TestCase):
         # Capacity settings still apply: the limit stays in force for everyone else.
         self.assertEqual((want["capacity"], want["enforce"]), (settings["capacity"], settings["capacityEnforce"]))
 
-    def test_member_pins_master_key_from_its_login_list_once(self):
-        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"]})
-        env = member_env(self, None)
+    def login_list(self, env, text: str) -> Path:
         login = env.path(exempt_list.AUTHORIZED)
         login.parent.mkdir(parents=True)
-        login.write_text(f'restrict,command="x" {self.master_key} asrplus-member:master\n')
+        login.write_text(text)
+        for item in (login, *login.parents):
+            if item == env.root.parent:
+                break
+            item.chmod(0o644 if item == login else 0o755)
+        return login
+
+    def test_member_pins_master_key_from_a_trusted_login_list_once(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"]})
+        original = exempt_list.TRUSTED_UID
+        exempt_list.TRUSTED_UID = os.getuid()   # stands in for root under the test root
+        self.addCleanup(setattr, exempt_list, "TRUSTED_UID", original)
+        env = member_env(self, None)
+        self.login_list(env, f'restrict,command="x" {self.master_key} asrplus-member:master\n')
         self.assertEqual(exempt_list.signer_key(env, False), self.master_key)
         self.assertEqual(env.path(exempt_list.PINNED_KEY).read_text().strip(), self.master_key)
         self.assertEqual(oct(env.path(exempt_list.PINNED_KEY).stat().st_mode & 0o777), "0o600")
+        want = capacity.desired(env, lambda config: {"settings": self.settings_of("hub-b")})
+        self.assertEqual((want["exemptList"]["state"], want["exempt"]), ("verified", ["1500", "1997", "1998", "1999"]))
         other = member_env(self, None)
-        two = other.path(exempt_list.AUTHORIZED)
-        two.parent.mkdir(parents=True)
         second = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "B" * 48
-        two.write_text(f"{self.master_key} asrplus-member:master\n{second} asrplus-member:master\n")
+        self.login_list(other, f"{self.master_key} asrplus-member:master\n{second} asrplus-member:master\n")
         self.assertIsNone(exempt_list.signer_key(other, False))        # ambiguous: pin nothing
+
+    def test_untrusted_login_list_pins_nothing_and_asks_for_a_rejoin(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"]})
+        original = exempt_list.TRUSTED_UID
+        self.addCleanup(setattr, exempt_list, "TRUSTED_UID", original)
+        line = f"{self.master_key} asrplus-member:master\n"
+
+        def check(env, why):
+            self.assertIsNone(exempt_list.signer_key(env, False), why)
+            self.assertFalse(env.path(exempt_list.PINNED_KEY).exists(), why)
+            want = capacity.desired(env, lambda config: {"settings": self.settings_of("hub-b")})
+            self.assertEqual((want["exemptList"]["state"], want["exempt"]), ("refused", ["1997", "1998", "1999"]), why)
+            self.assertIn("Join it to the network again", want["exemptList"]["problem"], why)
+
+        exempt_list.TRUSTED_UID = os.getuid()
+        env = member_env(self, None)
+        login = self.login_list(env, line)
+        login.parent.chmod(0o777)                                   # a folder others can write
+        check(env, "writable folder")
+        env = member_env(self, None)
+        login = self.login_list(env, line)
+        login.chmod(0o664)                                          # a group-writable file
+        check(env, "writable file")
+        env = member_env(self, None)
+        login = self.login_list(env, "")
+        real = Path(self.temp.name) / "elsewhere"
+        real.write_text(line)
+        login.unlink()
+        login.symlink_to(real)                                      # a symlink
+        check(env, "symlink")
+        env = member_env(self, None)
+        folder = env.path("var/lib/asrplus-ssh")
+        self.login_list(env, line)
+        moved = Path(self.temp.name) / f"moved-{self.members}"
+        folder.rename(moved)
+        folder.symlink_to(moved)                                    # a symlinked folder
+        check(env, "symlinked folder")
+        exempt_list.TRUSTED_UID = 0                                 # owned by someone other than root
+        env = member_env(self, None)
+        self.login_list(env, line)
+        check(env, "not root-owned")
+
+    def test_trusted_path_on_the_real_file_system(self):
+        self.assertTrue(exempt_list.trusted_path(Path("/etc/passwd")))
+        self.assertFalse(exempt_list.trusted_path(Path(self.temp.name) / "missing"))
+        sticky = Path("/tmp")
+        if sticky.stat().st_mode & 0o002:
+            self.assertFalse(exempt_list.trusted_path(sticky / "anything"))
 
     def test_unsignable_list_changes_nothing(self):
         capnet.save(self.env, nodes=["hub-b"])
