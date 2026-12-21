@@ -6,7 +6,8 @@ master: it reaches out to the others over SSH. No member can log in to it. It is
 yet. This folder is where the separately maintained ASRPlus code is being
 moved into ASR, one tested piece at a time.
 
-Before choosing the master, see [System requirements](docs/system-requirements.md).
+Start with the [Operator's Manual](docs/operators-manual.md) and review the
+[System requirements](docs/system-requirements.md) before choosing the master.
 
 - `common/asrplus_network.py`: the network definition. It lists which nodes
   form the network and what each one accepts. It replaces the hub names and
