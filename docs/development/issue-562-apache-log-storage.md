@@ -20,4 +20,10 @@ Obtain tester mount source/options and fstab provenance, platform/image/package 
 - Cause on the ASR side: one open dashboard tab polled four fast activity feeds every 250 ms. Test node 641893's access log shows about 7,300 lines (2.1 MB) an hour while a tab was open and about 12 lines an hour without one; the four fast feeds were 95% of the lines.
 - Fixed in #615: fast feeds run only for configured bridge kinds, and stop while the tab is hidden (#591). A node without bridges no longer polls them.
 - This PR adds the read-only "Web log storage" health check with plain-language guidance.
-- Still open: a node with bridges and a dashboard tab left open all day can still fill a 32 MiB tmpfs. Field confirmation from the original reporter after updating is requested on #562.
+- Remaining source-side mitigation: a configured bridge still performed one
+  full read every 500 ms and one matching activity read every 250 ms. Bound
+  both visible cadences to four seconds. That reduces their scheduled one-tab
+  request rate from 360 to 30 per minute (about 92%), while visibility changes
+  and bridge commands still refresh immediately. The fixture was not rerun;
+  field confirmation on a Debian 13 Pi appliance remains required. ASR does
+  not change the upstream tmpfs or package-owned logrotate policy.
