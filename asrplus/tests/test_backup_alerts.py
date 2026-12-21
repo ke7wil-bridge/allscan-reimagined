@@ -39,17 +39,17 @@ class BackupAlerts(unittest.TestCase):
         time.tzset()
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        (self.root / "etc/allscan-reimagined").mkdir(parents=True)
-        (self.root / "etc/asrplus").mkdir(parents=True)
-        (self.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "name": "Example Net", "hubs": [
-            {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
-            {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"}]}))
+        for folder in ("etc/allscan-reimagined", "etc/asrplus"):
+            (self.root / folder).mkdir(parents=True)
+        hubs = [dict(id="hub-a", node="1999", label="Hub A", controller=True),
+                dict(id="hub-b", node="1998", label="Hub B", address="192.0.2.11")]
+        document = dict(schema=1, networkId="example-net", name="Example Net", hubs=hubs)
+        (self.root / capacity.NETWORK).write_text(json.dumps(document))
         (self.root / capacity.ROLE).write_text("controller\n")
         self.now = NOON
-        self.env = capnet.Env(self.root, clock=lambda: self.now,
-                           runner=lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "", ""))
-        self.net = FakeTransport()
-        self.env.alert_transport = self.net
+        quiet_run = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "", "")  # noqa: E731
+        self.env = capnet.Env(self.root, clock=lambda: self.now, runner=quiet_run)
+        self.net = self.env.alert_transport = FakeTransport()
         self.backup = None
         self.age = 0
 
