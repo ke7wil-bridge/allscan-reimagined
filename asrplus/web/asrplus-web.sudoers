@@ -15,3 +15,5 @@ www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-branding --web
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web
 # The dashboard's DTMF buttons page (the request is read as JSON on stdin).
 www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-dtmf --web
+# Settings backups toggle; fixed helper and JSON request only.
+www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-backups --web

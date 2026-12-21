@@ -106,13 +106,26 @@ class PolicyTests(unittest.TestCase):
 
     def test_unknown_or_out_of_range_settings_cannot_even_be_signed_or_applied(self):
         for settings in ({"bogus": 1}, {"talkerHistoryRows": 0}, {"talkerHistoryRows": 26},
-                         {"talkerHistoryRows": True}, {"talkerHistoryRows": "5"}, "x"):
+                         {"talkerHistoryRows": True}, {"talkerHistoryRows": "5"},
+                         {"settingsBackup": 2}, {"settingsBackupHour": 24},
+                         {"settingsBackupRetention": 31}, "x"):
             with self.assertRaises(IntegrityError):
                 self.document(1, settings)
         forged = self.document(1, {"talkerHistoryRows": 5})
         forged["settings"] = {"statusMinIntervalSeconds": 600}
         forged["digest"] = asrplus_policy.digest(forged)
         self.assertFalse(self.apply(forged)["ok"])  # fails the signature, never reaching the setting
+
+    def test_backup_policy_defaults_off_with_arizona_schedule_and_retention(self):
+        active = asrplus_policy.effective({})
+        self.assertEqual((active["settingsBackup"], active["settingsBackupHour"],
+                          active["settingsBackupRetention"]), (0, 3, 7))
+        document = self.document(1, {"settingsBackup": 1, "settingsBackupHour": 4,
+                                     "settingsBackupRetention": 14})
+        self.assertTrue(self.apply(document)["ok"])
+        active = self.active()["settings"]
+        self.assertEqual((active["settingsBackup"], active["settingsBackupHour"],
+                          active["settingsBackupRetention"]), (1, 4, 14))
 
     def test_damaged_file_falls_back_to_last_good_then_defaults(self):
         self.apply(self.document(1, {"talkerHistoryRows": 5}))

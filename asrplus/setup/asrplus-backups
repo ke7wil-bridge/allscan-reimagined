@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Administrator-only backup settings helper, with signed member policies."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_capacity as capacity
+import asrplus_capacity_network as network
+import asrplus_network
+import asrplus_policy
+import asrplus_policy_store as store
+import asrplus_settings_backup as backup
+from asrplus_command_integrity import IntegrityError, load_central_hub
+
+
+def local_manager(env, enabled=False):
+    return backup.Backup(env.root, env.path(str(backup.STATE)), env.path(str(backup.STATUS)),
+                         backup.load_asr_crypto() if enabled else None)
+
+
+def overview(env, net):
+    rows = []
+    for hub in [net.controller] + net.members():
+        if hub.controller:
+            manager = local_manager(env)
+            settings = manager.settings()
+            enabled, hour, keep = settings["enabled"], settings["hour"], settings["keep"]
+            state = "Saved on this node"
+        else:
+            record = store.read(hub.id, env.policy)
+            settings = asrplus_policy.effective(record.get("settings"))
+            enabled, hour, keep = bool(settings["settingsBackup"]), settings["settingsBackupHour"], settings["settingsBackupRetention"]
+            state = {"applied": "Settings received", "pending": "Settings on the way",
+                     "failed": "Settings failed", "drift": "Settings differ"}.get(store.badge(record)["state"], "Default settings")
+        rows.append({"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
+                     "enabled": enabled, "hour": hour, "keep": keep, "settings": state})
+    return {"ok": True, "nodes": rows}
+
+
+def web(env, raw):
+    try:
+        request = json.loads(raw)
+        if type(request) is not dict or set(request) - {"action", "node", "enabled"}:
+            raise ValueError("Invalid backup settings request.")
+        if capacity.role(env) != "controller":
+            raise ValueError("Manage automatic backups on the network master.")
+        net = network.network(env)
+        action = request.get("action")
+        if action == "overview" and set(request) == {"action"}:
+            return overview(env, net)
+        if action != "save" or set(request) != {"action", "node", "enabled"} or type(request["enabled"]) is not bool:
+            raise ValueError("Invalid backup settings request.")
+        hub = next((hub for hub in net.hubs if hub.id == request["node"]), None)
+        if hub is None:
+            raise ValueError("Choose a node in this network.")
+        enabled = request["enabled"]
+        if hub.controller:
+            local_manager(env, enabled).configure(enabled)
+            message = "Backup setting saved on this node."
+        else:
+            integrity = load_central_hub(env.integrity, hub.id)
+            store.change(hub.id, hub.node, integrity["key"], integrity["keyId"],
+                         {"settingsBackup": int(enabled)}, root=env.policy)
+            message = "Backup setting sent when the node next contacts the master."
+        return overview(env, net) | {"message": message}
+    except (ValueError, OSError, RuntimeError, ImportError, IntegrityError, asrplus_network.NetworkError):
+        return {"ok": False, "error": "Backup settings could not be read or saved. Check that this is the network master and the node is enrolled."}
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--web"]:
+        sys.exit(2)
+    raw = sys.stdin.read(4097)
+    print(json.dumps(web(network.Env(), raw) if len(raw) <= 4096 else {"ok": False, "error": "Invalid request."}))
