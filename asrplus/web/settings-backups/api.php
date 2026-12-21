@@ -37,8 +37,8 @@ if ($method === 'POST') {
     }
     $raw = file_get_contents('php://input', false, null, 0, 8193);
     $body = is_string($raw) && strlen($raw) <= 8192 ? json_decode($raw, true) : null;
-    $actions = ['save'];
-    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'node', 'enabled'])
+    $actions = ['save', 'verify', 'restore'];
+    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'node', 'enabled', 'backup'])
         || !in_array($body['action'] ?? null, $actions, true)) {
         backup_json(['ok' => false, 'error' => 'Invalid request.'], 400);
     }
