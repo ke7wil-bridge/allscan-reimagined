@@ -1,8 +1,8 @@
 """ASRPlus Update Manager: update ASR, and with it ASRPlus, on every node in turn.
 
 Runs only on the master and is off until the operator turns it on. The
-operator chooses which nodes take part and in what order (the master last by
-default). A rollout updates one node at a time:
+operator chooses which nodes take part and in what order (the master first by
+default, then the members). A rollout updates one node at a time:
 
 1. The master looks up the newest signed ASR release once (no package
    download) and pins its exact version and checksum for the whole rollout.
@@ -338,7 +338,7 @@ def save_plan(env: Env, plan: dict) -> None:
 
 
 def default_order(net: asrplus_network.Network) -> list[str]:
-    return [hub.id for hub in net.members()] + [net.controller.id]
+    return [net.controller.id] + [hub.id for hub in net.members()]
 
 
 def in_window(window: dict | None, now: int) -> bool:
@@ -435,6 +435,36 @@ def node_view(env: Env, hub: asrplus_network.Hub, now: int) -> dict:
     return {"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
             "asrVersion": asr if VERSION.fullmatch(asr or "") else "", "asrplusVersion": plus,
             "asrplusManaged": managed, "online": online, "selfUpdate": self_update}
+
+
+LIGHT_TEXT = {
+    "current": "Up to date", "available": "Update available", "updating": "Updating",
+    "failed": "Update failed", "unknown": "Not known yet",
+}
+UPDATING_STATES = {"dispatched", "installing", "verifying"}
+
+
+def update_light(view: dict, item: dict | None, target: str) -> dict:
+    """One status light per node, from data the manager already holds (no remote calls).
+
+    A failed rollout step beats updating beats a failed ASRPlus self-update
+    beats available beats current. A node that is not reporting, or whose
+    version or the newest release is unknown, is grey.
+    """
+    state = item.get("state") if item else ""
+    if state == "failed":
+        light = "failed"
+    elif state in UPDATING_STATES:
+        light = "updating"
+    elif view["selfUpdate"].get("result") in {"failed", "restored"}:
+        light = "failed"
+    elif not view["online"] or not view["asrVersion"] or not target:
+        light = "unknown"
+    elif older(view["asrVersion"], target) is True:
+        light = "available"
+    else:
+        light = "current"
+    return {"state": light, "text": LIGHT_TEXT[light]}
 
 
 def _managed_here(env: Env) -> str:
@@ -918,6 +948,7 @@ def overview(env: Env) -> dict:
     nodes = []
     order = plan["order"] if plan["order"] else default_order(net)
     listed = order + [hub.id for hub in net.hubs if hub.id not in order]
+    run_items = {item["id"]: item for item in run["nodes"]} if run and run.get("status") in ACTIVE else {}
     for hub_id in listed:
         hub = net.resolve(hub_id)
         view = node_view(env, hub, now)
@@ -927,6 +958,7 @@ def overview(env: Env) -> dict:
         else:
             view["accepting"], view["acceptNote"] = True, ""
         view["needsUpdate"] = bool(target) and older(view["asrVersion"], target) is True
+        view["light"] = update_light(view, run_items.get(hub_id), target or "")
         nodes.append(view)
     if run:
         run = dict(run)

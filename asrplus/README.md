@@ -28,8 +28,10 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   update projection helpers used by the endpoint.
 - Rolling updates (`common/asrplus_update_manager.py`,
   `controller/asrplus-update-manager`, the dashboard's Updates page and
-  `asrplus update ...`): off by default, master only. The operator picks which
-  nodes take part and their order (master last by default); each member's
+  `asrplus update ...`): off by default, master only. Each node shows a status light
+  (up to date / update available / updating / update failed / not known yet) built
+  from data the manager already holds, with no extra remote calls. The operator picks which
+  nodes take part and their order (master first by default, then the members; the operator can reorder); each member's
   signed `fleetUpdates` setting follows that list and the member enforces it.
   A check is one signed release lookup for the whole network (no package
   download). A rollout pins that release's version and checksum, sends each

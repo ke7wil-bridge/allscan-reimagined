@@ -172,7 +172,7 @@ class ManagerTests(unittest.TestCase):
         manager.set_enabled(self.env, True)
         self.assertEqual(self.env.marker.read_text(), manager.MARKER_TEXT)
         self.assertEqual(self.env.marker.stat().st_mode & 0o077, 0)
-        self.assertEqual(manager.load_plan(self.env)["order"], ["hub-b", "hub-c", "master"])
+        self.assertEqual(manager.load_plan(self.env)["order"], ["master", "hub-b", "hub-c"])
         manager.set_enabled(self.env, False)
         self.assertFalse(self.env.marker.exists())
         self.assertEqual(self.systemctl, [("enable", "--now", manager.TIMER), ("disable", "--now", manager.TIMER)])
@@ -202,7 +202,7 @@ class ManagerTests(unittest.TestCase):
         manager.check(self.env, force=True)
         self.assertEqual(self.lookups, 2)
 
-    def test_rolling_run_in_operator_order_master_last(self):
+    def test_rolling_run_in_operator_order_when_master_is_moved_last(self):
         self.ready()
         run = manager.start(self.env, "tester")
         self.assertEqual([node["id"] for node in run["nodes"]], ["hub-b", "hub-c", "master"])
@@ -240,6 +240,70 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual([node["state"] for node in state["run"]["nodes"]], ["done", "done", "done"])
         self.assertEqual(json.loads(self.local_calls[0][1]), {"version": "1.3.0", "sha256": SHA})
         self.assertEqual(state["history"][0]["status"], "complete")
+
+    def test_default_order_is_master_first_then_members(self):
+        self.assertEqual(manager.default_order(manager.network(self.env)), ["master", "hub-b", "hub-c"])
+        manager.set_enabled(self.env, True, "tester")      # no order chosen: the default is stored
+        self.assertEqual(manager.load_plan(self.env)["order"], ["master", "hub-b", "hub-c"])
+        self.assertEqual([node["id"] for node in manager.overview(self.env)["nodes"]], ["master", "hub-b", "hub-c"])
+        self.apply_policies()
+        self.report("hub-b", "1.2.0")
+        self.report("hub-c", "1.2.0")
+        run = manager.start(self.env, "tester")
+        self.assertEqual([node["id"] for node in run["nodes"]], ["master", "hub-b", "hub-c"])
+        manager.tick(self.env)
+        self.assertTrue(self.local_calls)                   # the master starts first
+        self.assertEqual(self.queued("hub-b"), [])
+
+    def test_operator_can_still_reorder_after_the_default(self):
+        manager.set_enabled(self.env, True, "tester")
+        manager.set_order(self.env, ["hub-c", "master", "hub-b"], "tester")
+        self.assertEqual(manager.load_plan(self.env)["order"], ["hub-c", "master", "hub-b"])
+
+    def light(self, hub_id="hub-b"):
+        view = manager.overview(self.env)
+        return next(node for node in view["nodes"] if node["id"] == hub_id)["light"]["state"]
+
+    def test_light_up_to_date_available_and_unknown(self):
+        self.ready()
+        self.assertEqual(self.light(), "unknown")           # no release checked yet
+        manager.check(self.env)
+        self.assertEqual(self.light(), "available")
+        self.report("hub-b", "1.3.0")
+        self.assertEqual(self.light(), "current")
+        self.clock.value += manager.STATUS_FRESH + 5        # stopped reporting
+        self.assertEqual(self.light(), "unknown")
+        self.assertEqual(manager.overview(self.env)["nodes"][1]["light"]["text"], "Not known yet")
+
+    def test_light_updating_then_failed_during_a_rollout(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+        self.assertEqual(self.light(), "updating")
+        self.assertEqual(self.light("hub-c"), "available")
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.answer("hub-b", "failed", restoration="succeeded", message="Health check failed")
+        manager.tick(self.env)
+        self.assertEqual(self.light(), "failed")
+        manager.control(self.env, "cancel")
+        self.assertEqual(self.light(), "available")         # no longer in a rollout
+
+    def test_light_failed_after_asrplus_self_update_problem(self):
+        self.ready()
+        manager.check(self.env)
+        self.report("hub-b", "1.3.0", asrplus_self_update={"result": "failed", "from": "0.4.0", "to": "0.5.0",
+                                                            "at": "2030-01-01T00:00:00+00:00"})
+        self.assertEqual(self.light(), "failed")
+
+    def test_light_makes_no_remote_calls(self):
+        self.ready()
+        manager.check(self.env)
+        before = (self.lookups, len(self.local_calls))
+        manager.overview(self.env)
+        self.assertEqual((self.lookups, len(self.local_calls)), before)
 
     def test_failed_install_holds_then_retry_or_skip(self):
         self.ready()
