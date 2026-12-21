@@ -243,6 +243,43 @@ def age(seconds: float) -> str:
     return f"{seconds // 3600} h ago"
 
 
+def master_resource_warnings() -> list[str]:
+    """Advisory minimums only; never block setup from coarse hardware facts."""
+    if not SYSTEM:
+        try:
+            facts = json.loads(os.environ.get("ASRPLUS_TEST_RESOURCES", "{}"))
+        except ValueError:
+            facts = {}
+        if not facts:
+            return []
+        cpus = facts.get("cpus")
+        memory = facts.get("memoryBytes")
+        disk = facts.get("diskBytes")
+    else:
+        cpus = os.cpu_count()
+        memory = None
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+                if line.startswith("MemTotal:"):
+                    memory = int(line.split()[1]) * 1024
+                    break
+        except (OSError, ValueError, IndexError):
+            pass
+        try:
+            disk = shutil.disk_usage("/").total
+        except OSError:
+            disk = None
+    warnings = []
+    if type(cpus) is int and cpus < 2:
+        warnings.append(f"only {cpus} logical CPU is available; a master needs at least 2")
+    if type(memory) is int and memory < 2 * 1024**3:
+        warnings.append(f"only {memory / 1024**3:.1f} GB RAM is available; a master needs at least 2 GB")
+    # A nominal 32 GB device normally exposes about 29 GiB after formatting.
+    if type(disk) is int and disk < 28 * 1024**3:
+        warnings.append(f"the root filesystem is only {disk / 1024**3:.1f} GB; use nominal 32 GB or larger storage")
+    return warnings
+
+
 # ---------------------------------------------------------------- master
 
 def keygen(target: Path, comment: str) -> None:
@@ -265,6 +302,8 @@ def create(args) -> int:
         raise SetupError(f"this node is already set up as a {role()}; run: sudo asrplus off first")
     if not local_node_exists(node):
         raise SetupError(f"node {node} is not running on this machine")
+    for warning in master_resource_warnings():
+        print("Warning: " + warning + ". See /usr/local/lib/asrplus/docs/system-requirements.md.", file=sys.stderr)
     network_id = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:40] or "my-network"
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,47}", network_id):
         network_id = f"net-{node}"

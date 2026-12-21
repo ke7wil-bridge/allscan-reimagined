@@ -88,6 +88,13 @@ for file in "$here"/lib/*; do
   case "$file" in *.py) mode=0644 ;; *) mode=0755 ;; esac
   install -m "$mode" -o root -g root "$file" "$lib/"
 done
+rm -rf "$lib/docs"
+if [ -d "$here/lib/docs" ]; then
+  cp -R "$here/lib/docs" "$lib/docs"
+  chown -R root:root "$lib/docs"
+  find "$lib/docs" -type d -exec chmod 0755 {} +
+  find "$lib/docs" -type f -exec chmod 0644 {} +
+fi
 # Capacity-limit modules (one per supported ASL3 release); used only if the
 # operator turns the capacity limit on for a node.
 rm -rf "$lib/capacity-modules"
