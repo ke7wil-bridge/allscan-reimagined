@@ -7,6 +7,7 @@ Run: python3 asrplus/tests/test_web_menu.py
 from __future__ import annotations
 
 import re
+import http.client
 import sys
 import unittest
 from pathlib import Path
@@ -18,11 +19,13 @@ GROUPS = ["reports", "rules", "alerts", "updates", "theme"]
 # page -> (group that starts open, chip labels in order)
 PAGES = {
     "/reports/": ("reports", ["Today so far", "Daily reports", "Graphs", "Station history", "Activity log", "Download"]),
-    "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
-    "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
-    "/dtmf/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons"]),
+    "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites"]),
+    "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites"]),
+    "/dtmf/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites"]),
+    "/favorites/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites"]),
     "/alerts/": ("alerts", ["Alerts", "Where to send", "Report email", "Recent messages"]),
-    "/updates/": ("updates", ["Rolling updates", "Recent activity"]),
+    "/updates/": ("updates", ["Rolling updates", "Recent activity", "Settings backups"]),
+    "/settings-backups/": ("updates", ["Rolling updates", "Recent activity", "Settings backups"]),
 }
 
 
@@ -59,6 +62,21 @@ class WebMenuTest(WebServerMixin, unittest.TestCase):
                 self.assertNotIn("Back to dashboard", page)
                 nav = re.search(r'<nav id="nav" class="chips".*?</nav>', page, re.S).group(0)
                 self.assertEqual(re.findall(r'class="chip"[^>]*>([^<]*)</a>', nav), chips)
+
+    def test_backup_toggle_page_and_api_authorization(self):
+        _, page = self.request("/settings-backups/")
+        self.assertIn('id="backup-nodes"', page)
+        self.assertIn("backups.js", page)
+        self.assertNotIn('id="backup-nodes"', self.request("/settings-backups/", None)[1])
+        self.assertEqual(self.request("/settings-backups/api.php", None)[0], 403)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection.request("POST", "/settings-backups/api.php", body='{"action":"save","node":"hub-a","enabled":true}',
+                           headers={"Cookie": "stub_user=admin", "Origin": "https://example.invalid",
+                                    "Content-Type": "application/json", "X-ASRPlus-Requested-With": "control"})
+        response = connection.getresponse()
+        self.assertEqual(response.status, 403)
+        response.read()
+        connection.close()
 
     def test_signed_out_pages_keep_the_menu_but_no_data(self):
         for path in PAGES:

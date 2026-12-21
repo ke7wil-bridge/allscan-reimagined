@@ -4,7 +4,7 @@ require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
 
 // Only a bounded, root-owned status projection is readable by the web user.
-// No backup, key, config contents, shell command or restore action is exposed.
+// No backup, key, config contents or restore action is exposed.
 $ok = asrplus_settings_page_begin('settings-backups/', 'Settings backups',
     'Encrypted settings copies saved on this node.', 'An ASR administrator account is required.');
 if ($ok):
@@ -37,13 +37,23 @@ if ($ok):
     <h2 id="settings-backups-title">This node</h2>
     <p role="status"><?= asrplus_shell_escape($message) ?></p>
     <?php if ($checked !== false): ?>
-        <p>Last check: <?= asrplus_shell_escape(gmdate('Y-m-d H:i', $checked)) ?> UTC</p>
+        <p>Last check: <?= asrplus_shell_escape(is_string($status['checkedLocal'] ?? null) ? $status['checkedLocal'] : 'Local time not yet reported') ?></p>
+    <?php endif; ?>
+    <?php if (is_string($status['latestLocal'] ?? null) && $status['latestLocal'] !== ''): ?>
+        <p>Last verified: <?= asrplus_shell_escape($status['latestLocal']) ?></p>
     <?php endif; ?>
     <p>Saved copies: <?= count($copies) ?></p>
     <p>Settings only. Nothing is restored automatically.</p>
     <p>Local administrator preview is read-only; no restore action is available.</p>
 </section>
-<?php endif; ?>
-</main>
-</body>
-</html>
+<section class="panel" aria-labelledby="backup-control-title">
+    <h2 id="backup-control-title">Automatic backups</h2>
+    <p>On the network master, turn backups on or off for each node. Each node uses its own local time and keeps its own encrypted copies.</p>
+    <p id="backup-notice" role="status"></p>
+    <div class="table-wrap"><table id="backup-nodes">
+        <thead><tr><th scope="col">Node</th><th scope="col">Backups</th><th scope="col">Schedule (node local)</th><th scope="col">Copies kept</th><th scope="col">Settings</th></tr></thead>
+        <tbody></tbody>
+    </table></div>
+</section>
+<?php endif;
+asrplus_settings_page_end('settings-backups/', 'backups.js', $ok);
