@@ -28,10 +28,13 @@ RUN = subprocess.run
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "B" * 48
 
 
-def run(root: Path, *args: str, enroll: dict | None = None) -> subprocess.CompletedProcess[str]:
+def run(root: Path, *args: str, enroll: dict | None = None,
+        resources: dict | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ | {"ASRPLUS_ROOT": str(root), "ASRPLUS_NO_SYSTEM": "1"}
     if enroll is not None:
         env["ASRPLUS_TEST_ENROLL"] = json.dumps(enroll)
+    if resources is not None:
+        env["ASRPLUS_TEST_RESOURCES"] = json.dumps(resources)
     return RUN([sys.executable, str(SETUP), *args], capture_output=True, text=True,
                           env=env, check=False, timeout=30)
 
@@ -112,6 +115,15 @@ class SetupFlowTests(unittest.TestCase):
         self.assertEqual((self.member / "etc/asrplus-agent.json").stat().st_mode & 0o077, 0)
         status = run(self.master, "status")
         self.assertIn("Shack (node 2001): approved, not heard from yet", status.stdout)
+
+    def test_create_warns_below_master_minimum_without_blocking(self):
+        created = run(self.master, "create", "--node", "2000", "--name", "Small Net",
+                      resources={"cpus": 1, "memoryBytes": 1024**3, "diskBytes": 16 * 1024**3})
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertIn("Warning: only 1 logical CPU", created.stderr)
+        self.assertIn("only 1.0 GB RAM", created.stderr)
+        self.assertIn("root filesystem is only 16.0 GB", created.stderr)
+        self.assertTrue((self.master / "etc/allscan-reimagined/asrplus-network.json").is_file())
 
     def test_each_member_gets_its_own_key_and_reapproval_rotates_it(self):
         run(self.master, "create", "--node", "2000", "--name", "Test Net")
