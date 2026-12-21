@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 from asrplus_native_link_result import execute_native_link
 from asrplus_drop_client import drop_client, normalize_callsign
@@ -36,6 +37,7 @@ import time
 import asrplus_command_integrity
 import asrplus_fast
 import asrplus_policy
+import asrplus_settings_backup
 import asrplus_site
 
 from asrplus_command_integrity import (
@@ -435,6 +437,45 @@ def active_policy(config: dict) -> dict:
                                       str(config["node"]), **policy_paths(config))
 
 
+def settings_backup_status(config: dict) -> dict:
+    """Small credential-free projection; archive names and contents never leave the node."""
+    path = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
+    try:
+        parent, info = path.parent.lstat(), path.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o022
+                or not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or info.st_mode & 0o022 or info.st_size > 65536):
+            raise ValueError("unsafe status")
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "off", "enabled": False, "keep": 7, "hour": 3,
+                "copies": 0, "checkedUtc": "", "latestUtc": ""}
+    state = value.get("state") if value.get("state") in {"off", "waiting", "saved", "failed"} else "failed"
+    copies = value.get("copies") if isinstance(value.get("copies"), list) else []
+    return {"state": state, "enabled": value.get("enabled") is True,
+            "keep": value.get("keep") if type(value.get("keep")) is int and 1 <= value["keep"] <= 30 else 7,
+            "hour": value.get("hour") if type(value.get("hour")) is int and 0 <= value["hour"] <= 23 else 3,
+            "copies": min(30, len(copies)),
+            "checkedUtc": str(value.get("checkedUtc", ""))[:40],
+            "latestUtc": str(value.get("latestUtc", ""))[:40],
+            "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
+            "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+
+
+def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -> dict | None:
+    names = {"settingsBackup", "settingsBackupHour", "settingsBackupRetention"}
+    status = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
+    if not names.intersection(document.get("settings", {})) and not status.exists():
+        return None  # Old policies do not create new state; a later reset still turns it off.
+    root = Path(config.get("settingsBackupRoot", "/"))
+    state = Path(config.get("settingsBackupState", asrplus_settings_backup.STATE))
+    crypto = asrplus_settings_backup.load_asr_crypto() if settings["settingsBackup"] == 1 else None
+    manager = asrplus_settings_backup.Backup(root, state, status, crypto, owner=os.geteuid())
+    return manager.configure(settings["settingsBackup"] == 1,
+                             settings["settingsBackupRetention"], settings["settingsBackupHour"])
+
+
 def stamped_status(config: dict) -> dict:
     started_ms = time.time_ns() // 1_000_000
     status_extra = site(config, "status_extra")
@@ -446,6 +487,7 @@ def stamped_status(config: dict) -> dict:
         snapshot["last_talkers"] = snapshot["last_talkers"][:rows]
     return snapshot | {
         "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
+        "settings_backup": settings_backup_status(config),
         "asrplus_version": asrplus_version(),
         **update_facts(),
         **capacity_facts(),
@@ -917,6 +959,13 @@ def endpoint(config: dict, stdin=None) -> dict:
         buttons = dtmf_apply(config)
         if not buttons.get("ok"):
             result = result | {"message": str(buttons.get("message", ""))[:200]}
+        try:
+            applied = active_policy(config)
+            backup_result = apply_settings_backup_policy(config, payload, applied["settings"])
+            if backup_result is not None and backup_result.get("state") == "failed":
+                result = result | {"ok": False, "message": "settings backup policy could not be applied"}
+        except (OSError, ValueError, RuntimeError, ImportError):
+            result = result | {"ok": False, "message": "settings backup policy could not be applied"}
     return {"ok": True, "ack": asrplus_policy.sign_policy_ack(
         result, str(config["hub"]), integrity["key"], integrity["keyId"])}
 

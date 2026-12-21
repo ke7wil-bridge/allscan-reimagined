@@ -1,9 +1,13 @@
 # Node settings backups — draft integration slice
 
 This is a local node engine, not a full disk backup. It is disabled by default.
-A local administrator opts in once and chooses retention (1–30; default 7).
-The proposed timer checks daily at 03:00 local time, with a small randomized
-delay and missed-run catch-up. A saved copy is dated in UTC.
+The master distributes signed per-node `settingsBackup`, `settingsBackupHour`
+and `settingsBackupRetention` policy values. The default is off, 03:00 in each node’s local timezone, and seven copies. Retention is 1–30 copies. The installed
+timer offers four bounded windows at :00, :15, :30 and :45 in the selected
+hour; a verified copy prevents another copy in that node-local date. During
+a spring-forward gap the corresponding hour after the jump is used; a fall-back
+repeated hour does not create a second copy. Archives and internal timestamps
+use UTC; the page and card display node-local times with zone abbreviations.
 
 ## Scope and encryption
 
@@ -29,20 +33,19 @@ The archive is bound to the machine ID. The preview compares file content
 without exposing any values, never writes source files, and does not offer an
 apply/restore command. Files present only on the target would be left alone.
 
-## Integration follow-up (required before shipping)
+The package installer and upgrader install the timer and root-owned status
+directory. ASRPlus setup enables the timer, but the engine remains inert until
+the signed policy turns it on. Members report only bounded metadata (state,
+schedule, retention, count, check time and latest verified time); archive names,
+keys and contents never leave the node. The master records that projection in
+the existing per-member status record and shows a read-only light on each node
+card. The linked `/asr/asrplus/settings-backups/` page shows this node's local
+status. On the master open Settings backups and click the checkbox for a node
+(including the master itself) to enable or disable it. Members receive signed
+settings on their next contact; the master applies its own setting locally.
+There is no web backup preview or restore action.
 
-The package's assembler automatically includes the new Python module,
-systemd templates, and status page. The explicit installer/upgrade unit lists,
-signed policy registry, member status transport, shared navigation and web
-sudoers are being modified by the merge stack. Do not edit those in parallel.
-After the stack lands, rebase and wire the timer (install, enable on setup,
-disable on removal, retain off-by-default), root-owned public status directory,
-signed per-node setting and status projection, and authenticated admin toggle
-and preview route. No node installation or service activation was done here.
-The direct local admin status page is /asr/asrplus/settings-backups/;
-it is intentionally read-only and not yet linked in the menu.
-
-Candidate local commands, on an approved test node only after integration:
+Local diagnostic commands, on an approved test node only:
   python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py enable --keep 7
   python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py status
   python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py preview <listed-name>

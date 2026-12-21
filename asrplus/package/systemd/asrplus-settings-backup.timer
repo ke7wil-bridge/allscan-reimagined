@@ -1,10 +1,10 @@
 [Unit]
-Description=Daily ASRPlus settings backup (local time)
+Description=ASRPlus settings backup schedule and bounded retries (node local time)
 
 [Timer]
-OnCalendar=*-*-* 03:00:00
+OnCalendar=*-*-* *:00,15,30,45:00
 Persistent=true
-RandomizedDelaySec=10min
+AccuracySec=1min
 
 [Install]
 WantedBy=timers.target
