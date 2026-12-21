@@ -13,8 +13,8 @@ lib=/usr/local/lib/asrplus
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
 side=/var/www/html/asr/asrplus-next
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service asrplus-settings-backup.service asrplus-settings-backup.timer"
-tools="asrplus asrplus-agent asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd asrplus-bans asrplus-alerts asrplus-branding asrplus-fast asrplus-dtmf asrplus-backups asrplus-favorites"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-bridge-broker.service asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service asrplus-settings-backup.service asrplus-settings-backup.timer"
+tools="asrplus asrplus-agent asrplus-bridge-broker asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd asrplus-bans asrplus-alerts asrplus-branding asrplus-fast asrplus-dtmf asrplus-backups asrplus-favorites"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing." >&2; exit 1; }

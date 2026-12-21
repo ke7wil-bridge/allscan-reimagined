@@ -1,0 +1,21 @@
+[Unit]
+Description=ASRPlus verified bridge-control broker
+ConditionPathExists=/etc/asrplus-agent.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/asrplus-bridge-broker --config /etc/asrplus-agent.json
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/run/asrplus-bridge

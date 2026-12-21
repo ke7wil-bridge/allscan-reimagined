@@ -37,6 +37,7 @@ import time
 import asrplus_command_integrity
 import asrplus_fast
 import asrplus_policy
+import asrplus_bridge_control
 import asrplus_settings_backup
 import asrplus_site
 import asrplus_favorites_transport as favorites_wire
@@ -49,7 +50,8 @@ from asrplus_command_integrity import (
 
 TALKER_HEARTBEAT_SECONDS = 5
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
-CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
+CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "bridge-control",
+                             "ban", "unban", "ban-list"})
 # The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 CAPACITY_APPLY_UNIT = "asrplus-capacity-apply.service"
@@ -542,6 +544,46 @@ def broker_ban(config: dict, command: dict, *, wait_seconds: float = 50.0,
     return {"ok": False, "exitCode": 75, "message": "ban broker did not respond; ban state uncertain"}
 
 
+def broker_bridge(config: dict, command: dict, *, wait_seconds: float = 50.0,
+                  poll_seconds: float = 0.2) -> dict:
+    """Hand a signed request to the isolated root bridge broker."""
+    identifier = str(command.get("id", ""))
+    if not BROKER_ID.fullmatch(identifier):
+        return {"ok": False, "exitCode": 2, "message": "command ID is invalid"}
+    broker = config.get("bridgeBroker") if isinstance(config.get("bridgeBroker"), dict) else {}
+    requests = Path(broker.get("requests", "/run/asrplus-bridge/requests"))
+    results = Path(broker.get("results", "/run/asrplus-bridge/results"))
+    requests.mkdir(parents=True, exist_ok=True, mode=0o700)
+    results.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor, temporary = tempfile.mkstemp(prefix=".req-", dir=requests)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump({"command": command}, handle, sort_keys=True)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, requests / f"{identifier}.json")
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    started = subprocess.run(["/usr/bin/systemctl", "start", "asrplus-bridge-broker.service"],
+                             capture_output=True, text=True, timeout=10, check=False)
+    if started.returncode != 0:
+        return {"ok": False, "exitCode": 75, "message": "bridge broker did not start; result uncertain"}
+    deadline = time.monotonic() + wait_seconds
+    result_path = results / f"{identifier}.json"
+    while time.monotonic() < deadline:
+        try:
+            outcome = json.loads(result_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            time.sleep(poll_seconds)
+            continue
+        if (isinstance(outcome, dict) and outcome.get("id") == identifier
+                and isinstance(outcome.get("ok"), bool) and isinstance(outcome.get("exitCode"), int)):
+            return {"ok": outcome["ok"], "exitCode": outcome["exitCode"],
+                    "message": str(outcome.get("message", ""))[:300]}
+        return {"ok": False, "exitCode": 70, "message": "bridge broker result is invalid"}
+    return {"ok": False, "exitCode": 75, "message": "bridge broker did not respond; result uncertain"}
+
+
 def execute_action(config: dict, command: dict) -> dict:
     if command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
         return {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
@@ -573,6 +615,8 @@ def execute_action(config: dict, command: dict) -> dict:
         if not normalize_callsign(remote):
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
         return drop_client(remote, str(config["node"]))
+    if action == "bridge-control":
+        return broker_bridge(config, command)
     if action not in {"ban", "unban", "ban-list"}:
         return {"ok": False, "exitCode": 2, "message": "command validation failed"}
     helper = str(config.get("banHelper", "/usr/local/sbin/allscan-reimagined-asl-ban"))

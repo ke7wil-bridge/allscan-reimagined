@@ -58,7 +58,7 @@ ED25519 = re.compile(r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48}$")
 JOIN_PREFIX, APPROVE_PREFIX = "ASRPLUS-JOIN-1:", "ASRPLUS-OK-1:"
 # Network bans are allowed in the definition but stay off (no fan-out, members
 # refuse them) until the operator turns them on in the Bans page.
-ACTIONS = ["connect", "disconnect", "ban", "unban", "ban-list"]
+ACTIONS = ["connect", "disconnect", "bridge-control", "ban", "unban", "ban-list"]
 MARK = "asrplus-member:"
 
 
