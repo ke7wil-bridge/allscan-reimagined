@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Execute verified ASRPlus bridge commands outside the member-agent sandbox."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+from typing import Optional
+
+import asrplus_bridge_control
+from asrplus_command_integrity import IntegrityError, load_agent_config, verify_command
+
+
+REQUESTS = Path("/run/asrplus-bridge/requests")
+RESULTS = Path("/run/asrplus-bridge/results")
+IDENTIFIER = re.compile(r"^[a-f0-9]{32}$")
+
+
+def atomic_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor, temporary = tempfile.mkstemp(prefix=".result-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.write("\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def execute_request(source: Path, config: dict, *, now: Optional[int] = None) -> dict:
+    """Verify the signed member command again immediately before execution."""
+    identifier = source.stem
+    if not IDENTIFIER.fullmatch(identifier):
+        raise IntegrityError("bridge request filename is invalid")
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    command = payload.get("command") if isinstance(payload, dict) else None
+    if not isinstance(command, dict) or command.get("id") != identifier:
+        raise IntegrityError("bridge request identity is invalid")
+    integrity = load_agent_config(config)
+    verify_command(command, integrity["key"], integrity["keyId"], str(config["hub"]),
+                   str(config["node"]), now=int(time.time()) if now is None else now)
+    if command.get("action") != "bridge-control":
+        raise IntegrityError("signed command is not a bridge control")
+    actions = config.get("allowedActions", [])
+    if not isinstance(actions, list) or "bridge-control" not in actions:
+        raise IntegrityError("remote bridge control is off on this member")
+    outcome = asrplus_bridge_control.execute(
+        command, config_path=Path(config.get("asrConfig", "/etc/allscan-reimagined/config.json")))
+    return {"id": identifier, "ok": outcome["ok"], "exitCode": outcome["exitCode"],
+            "message": str(outcome.get("message", ""))[:300]}
+
+
+def run_once(config_path: Path, requests: Path = REQUESTS, results: Path = RESULTS) -> int:
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    requests.mkdir(parents=True, exist_ok=True, mode=0o700)
+    results.mkdir(parents=True, exist_ok=True, mode=0o700)
+    failed = False
+    for source in sorted(requests.glob("*.json"))[:100]:
+        target = results / source.name
+        try:
+            if target.exists():
+                source.unlink()
+                continue
+            result = execute_request(source, config)
+        except Exception as error:
+            failed = True
+            result = {"id": source.stem if IDENTIFIER.fullmatch(source.stem) else "",
+                      "ok": False, "exitCode": 2, "message": str(error)[:300]}
+        atomic_json(target, result)
+        source.unlink(missing_ok=True)
+    return 1 if failed else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("/etc/asrplus-agent.json"))
+    return run_once(parser.parse_args().config)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

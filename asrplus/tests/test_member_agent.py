@@ -90,6 +90,25 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.agent.execute_once(self.config, tampered)
 
+    def test_bridge_doorway_drop_holds(self):
+        # #685: the member's own ASR bridge doorway gets a durable hold, not a raw ilink 11.
+        import asrplus_bridge_hold
+        asr = self.base / "asr-config.json"
+        asr.write_text(json.dumps({"node": "1998", "bridges": [
+            {"id": "dmr", "mode": "dmr", "node": "1001", "cardType": "standard", "fixedBridgeRecovery": True}]}))
+        holds = []
+
+        def hold_run(arguments, **kwargs):
+            holds.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(
+                {"ok": True, "bridgeId": "dmr", "manualDisconnect": True}) + "\n", "")
+        with mock.patch.object(asrplus_bridge_hold, "ASR_CONFIG", asr), \
+                mock.patch.object(asrplus_bridge_hold.subprocess, "run", hold_run):
+            ack = self.agent.execute_once(self.config, self.command("disconnect", node="1001"))
+        self.assertTrue(ack["ok"], ack)
+        self.assertEqual(holds, [[asrplus_bridge_hold.RECOVERY, "--manual-link", "disconnect", "dmr"]])
+        self.assertEqual(self.links, [])
+
     def test_wrong_member_refused(self):
         command = sign_command({"id": os.urandom(16).hex(), "hub": "hub-c", "localNode": "1997",
                                 "action": "connect", "node": "2000"}, KEY, "hub-b-k1")
@@ -137,6 +156,30 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((ack["ok"], ack["message"]), (True, "banned"))
         request = json.loads((requests / f"{command['id']}.json").read_text())
         self.assertEqual(request["command"]["id"], command["id"])
+
+    def test_bridge_control_default_off(self):
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        with mock.patch.object(self.agent, "broker_bridge", side_effect=AssertionError("broker called")):
+            self.assertFalse(self.agent.execute_once(self.config, command)["ok"])
+
+    def test_bridge_control_uses_verified_broker(self):
+        requests, results = self.base / "bridge-requests", self.base / "bridge-results"
+        requests.mkdir()
+        results.mkdir()
+        config = self.config | {"allowedActions": ["bridge-control"], "bridgeBroker": {"requests": str(requests), "results": str(results)}}
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        (results / f"{command['id']}.json").write_text(json.dumps(
+            {"id": command["id"], "ok": True, "exitCode": 0, "message": "disconnected"}))
+        with mock.patch.object(self.agent.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            ack = self.agent.execute_once(config, command)
+        self.assertEqual((ack["ok"], ack["message"]), (True, "disconnected"))
+        self.assertEqual(run.call_args.args[0],
+                         ["/usr/bin/systemctl", "start", "--no-block", "asrplus-bridge-broker.service"])
+        request = json.loads((requests / f"{command['id']}.json").read_text())
+        self.assertEqual(request["command"]["bridgeId"], "ysf_wide")
 
     def test_update_action_without_update_manager_fails_closed(self):
         with mock.patch.dict(sys.modules, {"asrplus_update_executor": None}):

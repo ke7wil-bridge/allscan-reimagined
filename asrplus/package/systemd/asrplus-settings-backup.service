@@ -4,6 +4,8 @@ Description=ASRPlus local encrypted settings backup
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py run
+# Test-restore check of the newest copy (decrypt and validate only; changes nothing).
+ExecStartPost=-/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py verify
 User=root
 Group=root
 UMask=0077

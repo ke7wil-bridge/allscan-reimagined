@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import asrplus_settings_backup
+import asrplus_bridge_inventory
 import asrplus_update_status
 import asrplus_release_check_request
 import asrplus_fast
@@ -278,6 +279,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
             "last_talkers": last_talkers, "nodes": rows,
             "pending_nodes": pending_rows if isinstance(pending_input, list) else None},
         "bridges": dict(list(bridges.items())[:32]),
+        "bridge_inventory": asrplus_bridge_inventory.sanitize(payload.get("bridge_inventory")),
     } | (extra if isinstance(extra, dict) else {}) | telemetry
 
 
@@ -417,7 +419,7 @@ def validate_queued_command(hub: str, command: dict, integrity: dict, *,
         raise IntegrityError("a capacity restart must be signed")
     # A restricted member takes only its listed actions plus signed updates
     # and signed capacity restarts.
-    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
+    if (definition.restricted or command.get("action") == "bridge-control") and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
         raise IntegrityError(f"{definition.label} accepts {', '.join(sorted(definition.actions))} only")
     if command.get("permanent") is True and not definition.permanent_links:
         raise IntegrityError(f"{definition.label} permanent links not authorized")
@@ -651,6 +653,9 @@ MEMBER_USER = "asrplus"
 MEMBER_SSH_OPTIONS: list[str] = []  # fixed by the code; offline tests add a port here
 CONTROL_DIR = Path("/run/asrplus")
 PULL_TIMEOUT = 15
+# A signed command runs while the master waits; a bridge change may switch
+# the Net Bridge mode and then connect. Status and policy keep PULL_TIMEOUT.
+COMMAND_TIMEOUT = 180
 MIN_PULL_SECONDS = 2
 RETRY_FAILED_POLICY_SECONDS = 30
 
@@ -674,7 +679,8 @@ def member_request(definition, verb: str, body: dict | None = None) -> dict:
     """One request to a member's endpoint over its pinned SSH key."""
     result = subprocess.run(member_ssh_argv(definition),
         input=verb + "\n" + (json.dumps(body) if body is not None else ""),
-        capture_output=True, text=True, timeout=PULL_TIMEOUT, check=False)
+        capture_output=True, text=True,
+        timeout=COMMAND_TIMEOUT if verb == "command" else PULL_TIMEOUT, check=False)
     try:
         response = json.loads(result.stdout or "{}")
     except ValueError:
@@ -821,6 +827,10 @@ def pull_member(definition) -> float:
         response = member_request(definition, "command", command)
         if response.get("ok") is True and isinstance(response.get("ack"), dict):
             acknowledge(hub, str(command["id"]), response["ack"])
+        elif response.get("busy") is True:
+            # Still running from an earlier delivery: stay in flight; the
+            # member answers a later redelivery with the real result.
+            security_audit(hub, "command-still-running", True, command_id=str(command.get("id", "")))
         else:
             security_audit(hub, "command-not-run", False, str(response.get("message", ""))[:120],
                            str(command.get("id", "")))

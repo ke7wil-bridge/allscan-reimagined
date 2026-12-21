@@ -121,7 +121,8 @@ if (!asrplus_same_origin() || ($_SERVER['HTTP_X_ASRPLUS_REQUESTED_WITH'] ?? '') 
 $raw = file_get_contents('php://input', false, null, 0, 4097);
 $request = is_string($raw) && strlen($raw) <= 4096 ? json_decode($raw, true) : null;
 if (!is_array($request) || array_is_list($request)
-    || array_diff(array_keys($request), ['hub', 'action', 'node', 'permanent'])) {
+    || array_diff(array_keys($request), ['hub', 'action', 'node', 'permanent',
+        'operation', 'bridgeId', 'destination', 'client', 'clientId', 'bridgeMode'])) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid control request.'], 400);
 }
 $hubId = $request['hub'] ?? null;
@@ -133,14 +134,34 @@ if (!$hub || !is_string($action) || !in_array($action, ASRPLUS_CONTROL_ACTIONS, 
     || !is_string($node) || !is_bool($permanent)) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Unknown hub or action.'], 400);
 }
-$allowed = ['connect' => 'connect', 'disconnect' => 'disconnect', 'drop-client' => 'dropClient'][$action];
+$allowed = ['connect' => 'connect', 'disconnect' => 'disconnect', 'drop-client' => 'dropClient',
+    'bridge-control' => 'bridgeControl'][$action];
 if (!$hub['controls'][$allowed]) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'That action is turned off for ' . $hub['label'] . '.'], 403);
 }
 if ($permanent && ($action !== 'connect' || !$hub['controls']['permanent'])) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Permanent links are turned off for ' . $hub['label'] . '.'], 403);
 }
-if ($action === 'drop-client') {
+if ($action === 'bridge-control') {
+    $operation = $request['operation'] ?? null;
+    $bridgeId = $request['bridgeId'] ?? null;
+    $destination = $request['destination'] ?? '';
+    $client = $request['client'] ?? '';
+    $bridgeMode = $request['bridgeMode'] ?? '';
+    $clientId = $request['clientId'] ?? '';
+    if (!is_string($operation) || !in_array($operation, ['connect', 'disconnect', 'kick', 'mode'], true)
+        || !is_string($bridgeId) || !preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $bridgeId)
+        || !is_string($destination) || !is_string($client) || !is_string($bridgeMode) || !is_string($clientId)
+        || ($operation === 'connect' && !preg_match('/^[A-Za-z0-9][A-Za-z0-9 ._#:\/+\-]{0,79}$/D', $destination))
+        || ($operation !== 'connect' && $destination !== '')
+        || ($operation === 'kick' && !preg_match('/^[A-Za-z0-9][A-Za-z0-9 @._#\/+:\-]{0,47}$/D', $client))
+        || ($operation !== 'kick' && $client !== '')
+        || ($clientId !== '' && ($operation !== 'kick' || !preg_match('/^[1-9][0-9]{0,8}$/D', $clientId)))
+        || ($operation === 'mode' && !in_array($bridgeMode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true))
+        || ($operation !== 'mode' && $bridgeMode !== '')) {
+        asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid bridge control request.'], 400);
+    }
+} elseif ($action === 'drop-client') {
     if (!preg_match('/^[A-Za-z0-9]{1,3}[0-9][A-Za-z0-9]{1,7}(?:-[LR])?$/D', $node) || !preg_match('/[A-Za-z]/', $node)) {
         asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'That is not a web client callsign.'], 400);
     }
@@ -156,8 +177,13 @@ global $user;
 $actor = substr((string) preg_replace('/[^A-Za-z0-9_.@-]/', '', (string) ($user->name ?? '')), 0, 80);
 $command = asrplus_path('ASRPLUS_CONTROL_NO_SUDO', '') === '1'
     ? [ASRPLUS_CONTROL_HELPER] : ['sudo', '-n', ASRPLUS_CONTROL_HELPER];
-[$exitCode, $result, $stderr] = asrplus_run_helper($command,
-    ['hub' => $hubId, 'action' => $action, 'node' => $node, 'permanent' => $permanent, 'actor' => $actor]);
+$helperRequest = ['hub' => $hubId, 'action' => $action, 'node' => $node,
+    'permanent' => $permanent, 'actor' => $actor];
+if ($action === 'bridge-control') {
+    $helperRequest += ['operation' => $operation, 'bridgeId' => $bridgeId,
+        'destination' => $destination, 'client' => $client, 'clientId' => $clientId, 'bridgeMode' => $bridgeMode];
+}
+[$exitCode, $result, $stderr] = asrplus_run_helper($command, $helperRequest);
 if (!$result) {
     // A lost answer may follow a command that did run: never claim it failed.
     asrplus_json(['ok' => false, 'outcome' => 'uncertain',

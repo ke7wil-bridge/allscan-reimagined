@@ -61,6 +61,8 @@ class NetworkTests(unittest.TestCase):
         network = asrplus_network.parse(EXAMPLE)
         c, d = network.resolve("hub-c"), network.resolve("hub-d")
         self.assertTrue(c.allows("connect"))
+        self.assertFalse(network.resolve("hub-b").allows("bridge-control"))
+        self.assertTrue(network.controller.allows("bridge-control"))
         self.assertFalse(c.allows("connect", permanent=True))
         self.assertFalse(c.allows("drop-client"))
         self.assertFalse(d.allows("ban"))
@@ -165,6 +167,34 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(response["queued"])
         self.assertEqual(self.local_runs[-1][0], ["/usr/sbin/asterisk", "-rx", "rpt cmd 1999 ilink 13 2000"])
 
+    def test_controller_bridge_doorway_drop_holds(self):
+        # #685: a node-list drop of an ASR bridge doorway must not be relinked by recovery.
+        import asrplus_bridge_hold
+        asr = Path(self.temp.name) / "asr-config.json"
+        asr.write_text(json.dumps({"node": "1999", "bridges": [
+            {"id": "beacon", "mode": "beacon", "node": "1006", "cardType": "standard"}]}))
+        self.addCleanup(setattr, asrplus_bridge_hold, "ASR_CONFIG", asrplus_bridge_hold.ASR_CONFIG)
+        asrplus_bridge_hold.ASR_CONFIG = asr
+        holds = []
+
+        def hold_run(arguments, **kwargs):
+            holds.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(
+                {"ok": True, "bridgeId": "beacon", "manualDisconnect": arguments[2] == "disconnect"}) + "\n", "")
+        self.control.subprocess.run = hold_run
+        before = len(self.local_runs)
+        code, response = self.run_control({"hub": "main", "action": "disconnect", "node": "1006", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        self.assertIn("stays down", response["message"])
+        self.assertEqual(holds, [[asrplus_bridge_hold.RECOVERY, "--manual-link", "disconnect", "beacon"]])
+        self.assertEqual(len(self.local_runs), before, "raw ilink 11 sent for a held doorway")
+        code, response = self.run_control({"hub": "main", "action": "connect", "node": "1006", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        self.assertEqual(holds[-1][2:], ["connect", "beacon"])
+        code, response = self.run_control({"hub": "main", "action": "disconnect", "node": "2000", "actor": "op"})
+        self.assertEqual(self.local_runs[-1][0], ["/usr/sbin/asterisk", "-rx", "rpt cmd 1999 ilink 11 2000"])
+        self.assertEqual(len(holds), 2)
+
     def test_member_link_is_signed_and_queued(self):
         code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2000", "actor": "op"})
         self.assertEqual(code, 0, response)
@@ -172,6 +202,29 @@ class ControlTests(unittest.TestCase):
         self.assertEqual((command["hub"], command["localNode"]), ("hub-b", "1998"))
         verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
         self.assertEqual(self.notified, ["hub-b"])
+
+    def test_member_bridge_control_is_bounded_signed_and_queued(self):
+        request = {"hub": "hb", "action": "bridge-control", "operation": "connect",
+                   "bridgeId": "ysf_wide", "destination": "12345", "actor": "op"}
+        code, response = self.run_control(request)
+        self.assertEqual((code, response["ok"]), (1, False))
+        self.assertEqual(self.queued("hub-b"), [])
+        opted_in = json.loads(json.dumps(EXAMPLE))
+        opted_in["hubs"][1]["actions"] = ["bridge-control"]
+        self.control.load_network = lambda: asrplus_network.parse(opted_in)
+        code, response = self.run_control({"hub": "hb", "action": "bridge-control",
+                                           "operation": "connect", "bridgeId": "ysf_wide",
+                                           "destination": "12345", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        [command] = self.queued("hub-b")
+        self.assertEqual((command["operation"], command["bridgeId"], command["destination"]),
+                         ("connect", "ysf_wide", "12345"))
+        verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
+
+        code, response = self.run_control({"hub": "hb", "action": "bridge-control",
+                                           "operation": "connect", "bridgeId": "ysf_wide",
+                                           "destination": "12345; reboot"})
+        self.assertEqual((code, response["ok"]), (1, False))
 
     def activity(self):
         path = self.control.ACTIVITY_PATH
