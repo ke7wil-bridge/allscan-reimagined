@@ -405,6 +405,21 @@ class WebDashboardTest(unittest.TestCase):
         self.assertIn("bridge-control", script)
         self.assertIn("card.destinations", script)
 
+    def test_dashboard_reports_the_nodes_link_receipt(self):
+        script = (WEB / "asrplus.js").read_text()
+        self.assertIn("watchLinkReceipt", script)
+        self.assertIn("not confirmed by the node", script)
+        self.assertIn("did not verify and was ignored", script)
+
+    def test_receipt_check_is_read_only_and_validated(self):
+        for bad in ({"hub": "hub-a", "action": "link-result", "id": "../x"},
+                    {"hub": "hub-a", "action": "link-result", "id": "a" * 32, "node": "1999"},
+                    {"hub": "nope", "action": "link-result", "id": "a" * 32},
+                    {"hub": "hub-a", "action": "connect", "node": "2000", "id": "a" * 32}):
+            code, payload = self.post(bad)
+            self.assertEqual(code, 400, bad)
+        self.assertFalse(self.request_log.exists())
+
     def test_cross_site_and_malformed_requests_are_refused(self):
         good = {"hub": "hub-a", "action": "disconnect", "node": "1999"}
         self.assertEqual(self.post(good, origin=False)[0], 403)
