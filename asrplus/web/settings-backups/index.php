@@ -66,9 +66,51 @@ if ($ok):
     Opens the newest copy to make sure it can be read. Nothing is changed.</p>
     <p>Restore is available only for nodes with automatic backups turned on.</p>
     <div class="table-wrap"><table id="backup-nodes">
-        <thead><tr><th scope="col">Node</th><th scope="col">Backups</th><th scope="col">Schedule (node local)</th><th scope="col">Copies kept</th><th scope="col">Settings</th><th scope="col">Restore</th></tr></thead>
+        <thead><tr><th scope="col">Node</th><th scope="col">Backups</th><th scope="col">Schedule (node local)</th><th scope="col">Copies kept</th><th scope="col">Settings</th><th scope="col">Off-node copy</th><th scope="col">Restore</th></tr></thead>
         <tbody></tbody>
     </table></div>
+</section>
+<link rel="stylesheet" href="<?= asrplus_asset('../', 'settings-backups/backups.css') ?>">
+<section class="panel" aria-labelledby="destination-title">
+    <h2 id="destination-title">Off-node copies (optional)</h2>
+    <p>Copy this node's newest encrypted settings backup to another drive, an SFTP server, or S3-compatible storage such as Backblaze B2, Wasabi or AWS. Off by default. If a copy fails, the local backup is still kept.</p>
+    <p id="destination-status" class="upload-status is-off" role="status"><span class="upload-light" aria-hidden="true"></span> <span id="destination-status-text">Loading…</span></p>
+    <p><label><input id="destination-on" type="checkbox" disabled> Copy backups off this node</label></p>
+    <form id="destination-form" class="destination-form" hidden>
+        <p><label>Copy to
+            <select id="destination-type">
+                <option value="folder">A folder or USB drive on this node</option>
+                <option value="sftp">An SFTP server</option>
+                <option value="s3">S3-compatible storage (B2, Wasabi, AWS)</option>
+            </select></label></p>
+        <fieldset data-kind="folder">
+            <legend>Folder or drive</legend>
+            <p><label>Folder <input id="d-path" type="text" maxlength="200" placeholder="/media/usb/asrplus" autocomplete="off"></label></p>
+            <p><label><input id="d-removable" type="checkbox"> This is a removable drive. Skip the copy when it is not plugged in.</label></p>
+            <p>Use a folder under /media, /mnt or /srv.</p>
+        </fieldset>
+        <fieldset data-kind="sftp">
+            <legend>SFTP server</legend>
+            <p><label>Server <input id="d-host" type="text" maxlength="253" placeholder="backup.example.org" autocomplete="off"></label></p>
+            <p><label>Port <input id="d-port" type="number" min="1" max="65535" value="22" inputmode="numeric"></label></p>
+            <p><label>User name <input id="d-user" type="text" maxlength="32" autocomplete="off"></label></p>
+            <p><label>Folder on the server <input id="d-directory" type="text" maxlength="200" placeholder="backups/asrplus" autocomplete="off"></label></p>
+            <p>This node signs in with its own key, made when you save. Add this public key to the server user's authorized_keys file. The first successful test remembers the server's identity.</p>
+            <p><textarea id="d-public-key" rows="2" cols="60" readonly aria-label="This node's public SFTP key">Save to create this node's key.</textarea></p>
+        </fieldset>
+        <fieldset data-kind="s3">
+            <legend>S3-compatible storage</legend>
+            <p><label>Storage address <input id="d-endpoint" type="url" maxlength="200" placeholder="https://s3.us-west-004.backblazeb2.com" autocomplete="off"></label></p>
+            <p><label>Region <input id="d-region" type="text" maxlength="32" placeholder="us-west-004" autocomplete="off"></label></p>
+            <p><label>Bucket <input id="d-bucket" type="text" maxlength="63" autocomplete="off"></label></p>
+            <p><label>Folder in the bucket <input id="d-prefix" type="text" maxlength="200" placeholder="asrplus" autocomplete="off"></label></p>
+            <p><label>Key ID <input id="d-access" type="text" maxlength="128" autocomplete="off"></label></p>
+            <p><label>Secret key <input id="d-secret" type="password" maxlength="128" autocomplete="new-password"></label></p>
+            <p>Use a key limited to this bucket. Saved keys are kept only on this node and are never shown again; leave them blank to keep the saved ones.</p>
+        </fieldset>
+        <p><button type="submit">Save</button> <button id="destination-test" type="button">Test destination</button></p>
+    </form>
+    <p>Copies stay encrypted with this node's backup key. Keep a copy of that key somewhere safe; without it, off-node copies cannot be read. See the Settings backups guide.</p>
 </section>
 <?php endif;
 asrplus_settings_page_end('settings-backups/', 'backups.js', $ok);

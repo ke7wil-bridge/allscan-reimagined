@@ -78,6 +78,50 @@ Local diagnostic commands, on an approved test node only:
   python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py restore [<listed-name>]
   python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py disable
 
-Full backups to removable media, remote server or cloud; central collection
-of archive contents; alert integration;
-and VM qualification are deliberately not implemented in this draft.
+## Off-node copies (optional, off by default)
+
+Each node can copy its newest encrypted settings archive to one destination.
+Set it on that node's own Settings backups page (master or member), in the
+"Off-node copies" section; the form stays hidden until the box is ticked.
+Administrator accounts only; the root helper re-checks every field.
+
+- **Folder or USB drive:** a folder under /media, /mnt or /srv. Tick
+  "removable drive" to skip the copy when the drive is not mounted, so nothing
+  lands on the node's own disk. Symlinked folders are refused.
+- **SFTP server:** the node makes its own ed25519 key on save and shows only
+  the public key; add it to the server user's authorized_keys. "Test
+  destination" pins the server's identity; scheduled copies then require that
+  identity (a changed server key fails until tested again). Uses the OpenSSH
+  `sftp` client already on ASL3 nodes.
+- **S3-compatible (B2, Wasabi, AWS and others):** https storage address,
+  region, bucket, folder, key ID and secret key. Requests are signed in Python
+  (AWS Signature V4, path-style addressing); no extra packages.
+
+Copies go to `<folder>/<node host name>/<archive name>` and are never
+overwritten or deleted by ASRPlus; prune them at the destination.
+
+**Credentials.** Stored in `/var/lib/asrplus-settings-backup/destination.json`
+(root, 0600, inside the 0700 backup directory). They are never returned to the
+page (only "saved" and the last four characters of the key ID), never put on a
+command line, never logged, and never in the status file, member reports or
+the master's status feed. Leave key fields blank to keep the saved ones.
+
+**Schedule and retries.** `asrplus-settings-backup-upload.service` runs after
+each successful backup check (every 15 minutes, via `OnSuccess=`) in its own
+sandbox with network access; the local backup unit stays network-free. It
+copies each new archive once. Each run tries twice; after six failed runs the
+copy is marked failed until the next local archive. A failed copy never
+changes, prunes or blocks local backups and exits 0.
+
+**Status.** `/var/lib/asrplus-settings-backup-status/destination.json` holds
+state (off, waiting, uploaded, failed), destination type and node-local
+times. Members report the same bounded projection; the master's Automatic
+backups table shows an "Off-node copy" light per node.
+
+**Encryption key.** Copies stay encrypted with the node's own key in
+`/var/lib/asrplus-settings-backup/encryption.key`, which is never copied off
+the node. Keep a copy of it somewhere safe (as root, at the console); without
+it, off-node copies cannot be read.
+
+Full-disk (restic) backups, rclone remotes, restoring from an off-node copy,
+alert integration and VM qualification are not implemented in this slice.

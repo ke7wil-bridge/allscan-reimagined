@@ -1,0 +1,27 @@
+[Unit]
+Description=ASRPlus optional off-node copy of the newest settings backup
+# Started after each successful settings backup check (every 15 minutes).
+# Does nothing unless an administrator turned off-node copies on. Exits 0
+# even when a copy fails; the result is in its status file.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_backup_destination.py upload
+User=root
+Group=root
+UMask=0077
+TimeoutStartSec=600
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/asrplus-settings-backup
+ReadWritePaths=/var/lib/asrplus-settings-backup-status
+# Folder destinations are limited to these roots by the uploader itself.
+ReadWritePaths=-/media -/mnt -/srv

@@ -37,8 +37,10 @@ if ($method === 'POST') {
     }
     $raw = file_get_contents('php://input', false, null, 0, 8193);
     $body = is_string($raw) && strlen($raw) <= 8192 ? json_decode($raw, true) : null;
-    $actions = ['save', 'verify', 'restore'];
-    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'node', 'enabled', 'backup'])
+    // Off-node copy actions are per node; the root helper validates every field
+    // and never returns stored secrets.
+    $actions = ['save', 'verify', 'restore', 'destination', 'destinationSave', 'destinationTest'];
+    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'node', 'enabled', 'backup', 'destination'])
         || !in_array($body['action'] ?? null, $actions, true)) {
         backup_json(['ok' => false, 'error' => 'Invalid request.'], 400);
     }

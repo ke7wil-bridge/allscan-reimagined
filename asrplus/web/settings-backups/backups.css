@@ -1,0 +1,17 @@
+/* Off-node copy light and form; colors match the node-card backup light. */
+.upload-status { display: flex; align-items: center; gap: 6px; }
+.upload-light {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7d8990;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25);
+  flex: none;
+}
+.upload-status.is-uploaded .upload-light { background: #55d187; }
+.upload-status.is-waiting .upload-light { background: #f5c451; }
+.upload-status.is-failed .upload-light { background: #ff6b6b; }
+.destination-form fieldset { border: 1px solid var(--line, #445); margin: 0 0 12px; padding: 8px 12px; }
+.destination-form fieldset[hidden], .destination-form[hidden] { display: none; }
+.destination-form textarea { width: 100%; max-width: 640px; font-family: monospace; }
