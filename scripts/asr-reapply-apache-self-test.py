@@ -31,6 +31,11 @@ def main() -> None:
     assert "bridge" not in apache_block[restart:], (
         "The Apache refresh must not restart bridge services"
     )
+    assert "ServerTokens Prod" in apache_block and "ServerSignature Off" in apache_block
+    assert 'Header always set Referrer-Policy "same-origin"' in apache_block
+    assert 'Header always set X-Frame-Options "SAMEORIGIN"' in apache_block
+    assert 'Header onsuccess unset Referrer-Policy' in apache_block
+    assert 'Header onsuccess unset X-Frame-Options' in apache_block
     assert '<FilesMatch "^(index\\.html|asr-api\\.php)$">' in reapply
     assert 'Header always set Cache-Control "no-store, max-age=0"' in reapply
     assert 'Header set Cache-Control "public, max-age=31536000, immutable"' in reapply
