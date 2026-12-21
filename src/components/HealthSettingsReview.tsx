@@ -13,7 +13,7 @@ async function request(action: string, body: object) {
   return data
 }
 
-export default function HealthSettingsReview() {
+export default function HealthSettingsReview({ onApproved }: { onApproved?: () => Promise<void> }) {
   const [preview, setPreview] = useState<Preview | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -22,7 +22,7 @@ export default function HealthSettingsReview() {
     setBusy(true); setMessage(''); setConfirmed(false); setPreview(null)
     try {
       const data = await request('health-settings-preview', {})
-      if (data.alreadyApproved === true) setMessage('These settings are already approved. The automatic report will update at its next check.')
+      if (data.alreadyApproved === true) { setMessage('These settings are already approved.'); void onApproved?.() }
       else if (typeof data.ticket === 'string' && /^[a-f0-9]{64}$/.test(data.ticket) && Array.isArray(data.bridges) && typeof data.options === 'object') setPreview(data as Preview)
       else throw new Error('Invalid review')
     } catch { setMessage('Settings review is unavailable. Try again or contact your administrator. Nothing was approved.') }
@@ -34,7 +34,10 @@ export default function HealthSettingsReview() {
     try {
       const data = await request('health-settings-approve', { ticket: preview.ticket, confirm: true })
       if (data.approved !== true) throw new Error('Approval not confirmed')
-      setMessage('Settings approved. No settings were changed and no services were restarted. The automatic report will update at its next check.')
+      setMessage(data.refreshed === true
+        ? 'Settings approved and checked again. No settings were changed and no services were restarted.'
+        : 'Settings approved. No settings were changed and no services were restarted. The health report will update at its next automatic check.')
+      void onApproved?.()
     } catch { setMessage('Approval could not be confirmed. Settings may have changed or the review expired. Open a new review to check the current status.') }
     finally { setPreview(null); setConfirmed(false); setBusy(false) }
   }
