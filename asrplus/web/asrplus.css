@@ -264,6 +264,8 @@ html[data-theme="light"] .asrplus-version.is-behind {
 .backup-status.is-waiting .backup-light,
 .backup-status.is-stale .backup-light { background: #f5c451; }
 .backup-status.is-failed .backup-light { background: #ff6b6b; }
+.verify-light-good span { color: #55d187; }
+.verify-light-bad span { color: #ff6b6b; }
 
 .connection-count {
   justify-self: end;
