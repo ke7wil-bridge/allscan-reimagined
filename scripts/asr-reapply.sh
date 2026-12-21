@@ -1891,6 +1891,7 @@ ServerSignature Off
 EOF
   a2enmod headers deflate >/dev/null
   a2enconf allscan-reimagined >/dev/null
+  python3 "$MASTER_DIR/scripts/asr-apache-listeners.py" configure-polling-logs
   apache2ctl configtest
   # A graceful reload leaves long-lived PHP/SSE workers running with the
   # previous release code and shared-cache schema. Fully replace those
