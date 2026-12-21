@@ -20,9 +20,11 @@ def read_text(path: Path) -> str:
     # proc_root and comparison inputs can be supplied on the CLI. Refuse
     # symlinks so these reads cannot escape the selected filesystem tree.
     try:
-        if path.is_symlink():
+        resolved = path.resolve(strict=True)
+        if path.is_symlink() or resolved != path.absolute():
             raise QualificationError(f"refusing symlink input {path}")
-        return path.read_text(encoding="utf-8")
+        with resolved.open(encoding="utf-8") as handle:
+            return handle.read()
     except OSError as exc:
         raise QualificationError(f"cannot read {path}: {exc.strerror}") from exc
 
