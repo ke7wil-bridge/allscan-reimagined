@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local encrypted settings snapshots. No restore/write-back operation exists."""
+"""Local encrypted settings snapshots; restore lives in asrplus_settings_restore."""
 from __future__ import annotations
 
 import argparse
@@ -302,6 +302,11 @@ class Backup:
             latest = datetime.strptime(copies[0].name[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
             value["latestUtc"] = latest.isoformat()
             value["latestLocal"] = local_stamp(latest, self.zone)
+        try:
+            import asrplus_settings_restore
+            value.update(asrplus_settings_restore.read_results(self.status_path))
+        except ImportError:
+            pass
         atomic(self.status_path, json_bytes(value), 0o644)
         return value
 
@@ -401,7 +406,7 @@ class Backup:
                 else:
                     action = "Unchanged"
                 changes.append({"file": path, "change": action})
-            return {"message": "Preview only. No settings were changed. No restore is available.",
+            return {"message": "Preview only. No settings were changed.",
                     "backup": name, "changes": changes}
 
 
@@ -416,12 +421,15 @@ def main():
     sub.add_parser("disable")
     preview = sub.add_parser("preview")
     preview.add_argument("backup")
+    sub.add_parser("verify")
+    restore = sub.add_parser("restore")
+    restore.add_argument("backup", nargs="?")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run this local settings backup utility as root.")
     try:
         # Status and off must remain available even when encryption support fails.
-        crypto = load_asr_crypto() if args.command in ("enable", "preview") else None
+        crypto = load_asr_crypto() if args.command in ("enable", "preview", "verify", "restore") else None
         manager = Backup(Path("/"), STATE, STATUS, crypto, owner=0)
         if args.command == "run":
             manager.setup()
@@ -439,6 +447,12 @@ def main():
             result = manager.configure(False)
         elif args.command == "preview":
             result = manager.preview(args.backup)
+        elif args.command in ("verify", "restore"):
+            import asrplus_settings_restore as restoring
+            result = (restoring.verify_latest(manager) if args.command == "verify"
+                      else restoring.restore(manager, args.backup))
+            print(json.dumps(result, indent=2))
+            return 0 if result.get("ok") else 1
         else:
             raw = optional(STATUS, limit=65536, owner=0)
             result = json.loads(raw) if raw else {"state": "off", "message": MESSAGE["off"]}

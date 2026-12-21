@@ -4325,7 +4325,7 @@ if($asrTimerSelected !== '') {
 			<input name="filterServiceStations" type="checkbox" value="1"<?php echo $filterServiceStations ? ' checked' : ''; ?>>
 			<span>Hide service, probe, and filtered stations from bridge client and activity lists</span>
 		</label>
-		<p class="asr-settings-inline-note">ASR’s built-in list currently includes RFCKRD0, YSF-LIVE, KF0WSS, SRVPROB, and M7TEST. This changes display only; it does not kick or ban stations.</p>
+		<p class="asr-settings-inline-note">ASR’s built-in list currently includes RFCKRD0, YSF-LIVE, KF0WSS, SRVPROB (and names that start with it, such as SRVPROBA), and M7TEST. This changes display only; it does not kick or ban stations.</p>
 		<div class="asr-settings-row">
 			<label for="filteredStations">Custom Filtered Stations</label>
 			<textarea id="filteredStations" name="filteredStations" rows="5" maxlength="1024" placeholder="One station per line"><?php echo asrSettingsH(implode("\n", $filteredStations)); ?></textarea>
