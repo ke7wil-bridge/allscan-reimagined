@@ -268,6 +268,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         "kentucky_received_epoch_ms": time.time_ns() // 1_000_000,
         "asrplus_version": asrplus_network.clean_version(payload.get("asrplus_version")),
         "settings_backup": clean_settings_backup(payload.get("settings_backup")),
+        "link_modes": payload.get("link_modes") is True,
     } | update_facts(payload)
     status_extra = site("status_extra")
     extra = status_extra(hub, HUB_NODES[hub], payload) if status_extra else {}

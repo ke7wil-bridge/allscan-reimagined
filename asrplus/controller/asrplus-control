@@ -145,8 +145,24 @@ def notify_member(hub: asrplus_network.Hub) -> None:
         pass
 
 
+REMOTE_STATUS_ROOT = Path("/var/lib/asrplus/remote-status")
+NEEDS_UPDATE_FOR_MODES = "This node needs the ASRPlus update before monitor links"
+
+
+def member_supports_link_modes(member: asrplus_network.Hub) -> bool:
+    """True only if the member's own latest status says its agent understands link modes."""
+    try:
+        status = json.loads((REMOTE_STATUS_ROOT / f"{member.id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(status, dict) and status.get("link_modes") is True
+
+
 def queue_remote(command: dict, member: asrplus_network.Hub, requested_hub: str) -> dict:
     """Sign and queue one command for a member node's agent."""
+    if command.get("linkMode") and not member_supports_link_modes(member):
+        # An older agent would ignore the field and connect transceive: refuse instead.
+        raise ValueError(NEEDS_UPDATE_FOR_MODES)
     if not member.allows(str(command.get("action")), command.get("permanent") is True):
         raise ValueError(refusal(member, str(command.get("action")), command.get("permanent") is True))
     local_node = member.node

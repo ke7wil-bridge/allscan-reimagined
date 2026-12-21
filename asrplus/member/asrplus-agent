@@ -499,6 +499,7 @@ def stamped_status(config: dict) -> dict:
         "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
         "settings_backup": settings_backup_status(config),
         "asrplus_version": asrplus_version(),
+        "link_modes": True,  # this agent understands monitor / local-monitor links
         **update_facts(),
         **capacity_facts(),
         "agent_started_epoch_ms": started_ms,

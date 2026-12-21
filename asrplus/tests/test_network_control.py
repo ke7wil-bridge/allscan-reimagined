@@ -186,7 +186,32 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(code, 1, bad)
             self.assertEqual(len(self.local_runs), before)
 
+    def mark_member(self, hub, supported):
+        root = self.control.REMOTE_STATUS_ROOT
+        root.mkdir(parents=True, exist_ok=True)
+        (root / f"{hub}.json").write_text(json.dumps({"link_modes": True} if supported else {}))
+
+    def test_old_member_agent_is_refused_monitor_links(self):
+        self.control.REMOTE_STATUS_ROOT = Path(self.temp.name) / "remote-status"
+        for state in (None, False):  # no status at all, then status without the capability
+            if state is False:
+                self.mark_member("hub-b", False)
+            code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2000",
+                                               "linkMode": "monitor", "actor": "op"})
+            self.assertEqual(code, 1)
+            self.assertIn("needs the ASRPlus update before monitor links", response["error"])
+            self.assertEqual(self.queued("hub-b"), [])
+        # A plain connect still works for the same old member.
+        self.assertEqual(self.run_control({"hub": "hb", "action": "connect", "node": "2000",
+                                           "actor": "op"})[0], 0)
+        self.mark_member("hub-b", True)
+        code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2001",
+                                           "linkMode": "monitor", "actor": "op"})
+        self.assertEqual(code, 0, response)
+
     def test_member_monitor_is_signed_with_link_mode(self):
+        self.control.REMOTE_STATUS_ROOT = Path(self.temp.name) / "remote-status"
+        self.mark_member("hub-b", True)
         code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2000",
                                            "linkMode": "local-monitor", "actor": "op"})
         self.assertEqual(code, 0, response)
