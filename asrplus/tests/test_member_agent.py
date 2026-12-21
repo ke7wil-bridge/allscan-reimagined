@@ -265,6 +265,9 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("encryption", json.dumps(projected).lower())
         self.assertEqual(projected["checkedLocal"], result["checkedLocal"])
         self.assertEqual(projected["zone"], result["zone"])
+        # Off-node copy status is reported as a bounded, detail-free projection.
+        self.assertEqual(projected["upload"]["state"], "off")
+        self.assertNotIn("host", projected["upload"])
 
 
 if __name__ == "__main__":

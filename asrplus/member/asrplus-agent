@@ -41,6 +41,7 @@ import asrplus_policy
 import asrplus_bridge_control
 import asrplus_settings_backup
 import asrplus_settings_restore
+import asrplus_backup_destination
 import asrplus_bridge_inventory
 import asrplus_site
 import asrplus_favorites_transport as favorites_wire
@@ -508,7 +509,9 @@ def settings_backup_status(config: dict) -> dict:
             "latestUtc": str(value.get("latestUtc", ""))[:40],
             "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
             "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
-            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal")),
+            # Off-node copy: state, type and times only; never destination details.
+            "upload": asrplus_backup_destination.read_status(path.with_name(asrplus_backup_destination.STATUS_NAME))
             } | asrplus_settings_restore.read_results(path)
 
 
