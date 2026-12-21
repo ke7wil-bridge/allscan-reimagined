@@ -419,7 +419,7 @@ def validate_queued_command(hub: str, command: dict, integrity: dict, *,
         raise IntegrityError("a capacity restart must be signed")
     # A restricted member takes only its listed actions plus signed updates
     # and signed capacity restarts.
-    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
+    if (definition.restricted or command.get("action") == "bridge-control") and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
         raise IntegrityError(f"{definition.label} accepts {', '.join(sorted(definition.actions))} only")
     if command.get("permanent") is True and not definition.permanent_links:
         raise IntegrityError(f"{definition.label} permanent links not authorized")

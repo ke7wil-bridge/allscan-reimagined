@@ -137,6 +137,13 @@ class EndpointTests(unittest.TestCase):
         code, response = self.call("hub-c", "asrplus-poll")
         self.assertEqual(response["command"]["id"], allowed["id"])
 
+    def test_bridge_command_requires_explicit_member_permission(self):
+        self.enqueue("hub-b","1998",action="bridge-control",operation="disconnect",
+                     bridgeId="ysf_wide",destination="",client="",bridgeMode="")
+        code, response = self.call("hub-b","asrplus-poll")
+        self.assertEqual((code,response["command"]),(0,None))
+        self.assertEqual(len(list((self.endpoint.ARCHIVE_ROOT / "hub-b").glob("*.json"))),1)
+
     def test_unrestricted_member_accepts_site_actions(self):
         command = self.enqueue("hub-b", "1998", action="maintenance-probe")
         code, response = self.call("hub-b", "asrplus-poll")

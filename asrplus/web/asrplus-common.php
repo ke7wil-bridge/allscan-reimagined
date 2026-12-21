@@ -82,7 +82,9 @@ function asrplus_network(): array {
         $hubLabel = $entry['label'] ?? $id;
         $controller = $entry['controller'] ?? false;
         $permanent = $entry['permanentLinks'] ?? true;
-        $actions = $entry['actions'] ?? ['connect', 'disconnect', 'drop-client', 'bridge-control', 'ban', 'unban', 'ban-list'];
+        $actions = $entry['actions'] ?? ($controller === true
+            ? ['connect', 'disconnect', 'drop-client', 'bridge-control', 'ban', 'unban', 'ban-list']
+            : ['connect', 'disconnect', 'drop-client', 'ban', 'unban', 'ban-list']);
         if (!is_string($id) || !preg_match('/^[a-z][a-z0-9-]{1,31}$/D', $id) || isset($hubs[$id])
             || !is_string($node) || !preg_match('/^[0-9]{3,10}$/D', $node) || isset($nodes[$node])
             || !is_string($hubLabel) || !preg_match($label, $hubLabel)

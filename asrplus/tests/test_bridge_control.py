@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "common"))
 
 import asrplus_bridge_control as bridge  # noqa: E402
-from asrplus_command_integrity import sign_command  # noqa: E402
+from asrplus_command_integrity import IntegrityError, sign_command  # noqa: E402
 
 
 def load_broker():
@@ -95,7 +95,7 @@ class BridgeBrokerTests(unittest.TestCase):
             key.write_text("ab" * 32)
             key.chmod(0o600)
             config = root / "agent.json"
-            config.write_text(json.dumps({"hub": "hub-b", "node": "2002", "commandIntegrity": {
+            config.write_text(json.dumps({"hub": "hub-b", "node": "2002", "allowedActions": ["bridge-control"], "commandIntegrity": {
                 "mode": "required", "keyId": "hub-b-k1", "keyFile": str(key)}}))
             now = int(time.time())
             unsigned = {"id": "a" * 32, "hub": "hub-b", "localNode": "2002",
@@ -109,6 +109,10 @@ class BridgeBrokerTests(unittest.TestCase):
             broker.asrplus_bridge_control.execute = lambda *a, **k: (
                 calls.append((a, k)) or {"ok": True, "exitCode": 0, "message": "done"})
             try:
+                opted_in = json.loads(config.read_text())
+                with self.assertRaises(IntegrityError):
+                    broker.execute_request(requests / ("a" * 32 + ".json"),
+                                           dict(opted_in, allowedActions=[]), now=now)
                 self.assertEqual(broker.run_once(config, requests, results), 0)
                 self.assertTrue(json.loads((results / ("a" * 32 + ".json")).read_text())["ok"])
                 tampered = dict(command, bridgeId="other")

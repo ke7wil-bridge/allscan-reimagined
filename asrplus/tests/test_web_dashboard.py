@@ -367,6 +367,12 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(json.loads(self.request_log.read_text())["action"], "drop-client")
 
     def test_bridge_control_passes_only_bounded_fields(self):
+        request = {"hub": "hub-b", "action": "bridge-control", "node": "",
+                   "operation": "connect", "bridgeId": "ysf_wide",
+                   "destination": "12345", "client": "", "bridgeMode": ""}
+        self.assertEqual(self.post(request)[0], 403)
+        self.assertFalse(self.request_log.exists())
+        self.network_path.write_text(json.dumps(network(actions=["bridge-control"])))
         code, _ = self.post({"hub": "hub-b", "action": "bridge-control", "node": "",
                              "operation": "connect", "bridgeId": "ysf_wide",
                              "destination": "12345", "client": "", "bridgeMode": ""})

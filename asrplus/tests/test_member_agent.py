@@ -138,11 +138,17 @@ class AgentTests(unittest.TestCase):
         request = json.loads((requests / f"{command['id']}.json").read_text())
         self.assertEqual(request["command"]["id"], command["id"])
 
+    def test_bridge_control_default_off(self):
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        with mock.patch.object(self.agent, "broker_bridge", side_effect=AssertionError("broker called")):
+            self.assertFalse(self.agent.execute_once(self.config, command)["ok"])
+
     def test_bridge_control_uses_verified_broker(self):
         requests, results = self.base / "bridge-requests", self.base / "bridge-results"
         requests.mkdir()
         results.mkdir()
-        config = self.config | {"bridgeBroker": {"requests": str(requests), "results": str(results)}}
+        config = self.config | {"allowedActions": ["bridge-control"], "bridgeBroker": {"requests": str(requests), "results": str(results)}}
         command = self.command("bridge-control", node="", operation="disconnect",
                                bridgeId="ysf_wide", destination="", client="", bridgeMode="")
         (results / f"{command['id']}.json").write_text(json.dumps(

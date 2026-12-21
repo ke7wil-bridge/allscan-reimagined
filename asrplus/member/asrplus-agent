@@ -595,7 +595,7 @@ def execute_action(config: dict, command: dict) -> dict:
         return {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
     action = command.get("action")
     remote = str(command.get("node", ""))
-    allowed = frozenset(config.get("allowedActions", CONTROL_ACTIONS))
+    allowed = frozenset(config.get("allowedActions", CONTROL_ACTIONS - {"bridge-control"}))
     if action not in allowed:
         return {"ok": False, "exitCode": 2, "message": f"this node accepts {', '.join(sorted(allowed))} only"}
     if command.get("permanent") is True and config.get("permanentLinks", True) is False:

@@ -84,7 +84,7 @@ class SetupFlowTests(unittest.TestCase):
         member = network.resolve("n2001")
         self.assertEqual((member.node, member.label, member.address, member.restricted),
                          ("2001", "Shack", "192.0.2.11", True))
-        self.assertEqual(member.actions, frozenset({"connect", "disconnect", "bridge-control",
+        self.assertEqual(member.actions, frozenset({"connect", "disconnect",
                                                     "ban", "unban", "ban-list"}))
 
         # The master pins the member's host key and opens the enrollment window.
@@ -105,6 +105,7 @@ class SetupFlowTests(unittest.TestCase):
         agent = json.loads((self.member / "etc/asrplus-agent.json").read_text())
         self.assertEqual((agent["hub"], agent["node"], agent["eventPublishMode"]),
                          ("n2001", "2001", "masterhub-pull"))
+        self.assertNotIn("bridge-control", agent["allowedActions"])
         self.assertNotIn("server", agent)
         self.assertEqual(agent["commandIntegrity"]["mode"], "required")
         self.assertTrue((self.member / "etc/asrplus/enroll-open").is_file())
@@ -112,6 +113,24 @@ class SetupFlowTests(unittest.TestCase):
         self.assertEqual((self.member / "etc/asrplus-agent.json").stat().st_mode & 0o077, 0)
         status = run(self.master, "status")
         self.assertIn("Shack (node 2001): approved, not heard from yet", status.stdout)
+
+    def test_bridge_control_requires_member_opt_in(self):
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
+        joined = run(self.member, "join", "--node", "2001", "--address", "192.0.2.11",
+                     "--allow-bridge-control")
+        self.assertEqual(joined.returncode, 0, joined.stderr)
+        approved = run(self.master, "approve", code_from(joined.stdout, "approve"))
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertIn("bridge-control", asrplus_network.parse(self.network()).resolve("n2001").actions)
+        code = code_from(approved.stdout, "finish")
+        state_file = self.member / "etc/asrplus/join.json"
+        saved = json.loads(state_file.read_text())
+        state_file.write_text(json.dumps(dict(saved, bridgeControl=False)))
+        self.assertNotEqual(run(self.member, "finish", code).returncode, 0)
+        state_file.write_text(json.dumps(saved))
+        self.assertEqual(run(self.member, "finish", code).returncode, 0)
+        agent = json.loads((self.member / "etc/asrplus-agent.json").read_text())
+        self.assertIn("bridge-control", agent["allowedActions"])
 
     def test_each_member_gets_its_own_key_and_reapproval_rotates_it(self):
         run(self.master, "create", "--node", "2000", "--name", "Test Net")

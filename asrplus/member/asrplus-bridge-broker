@@ -48,6 +48,9 @@ def execute_request(source: Path, config: dict, *, now: Optional[int] = None) ->
                    str(config["node"]), now=int(time.time()) if now is None else now)
     if command.get("action") != "bridge-control":
         raise IntegrityError("signed command is not a bridge control")
+    actions = config.get("allowedActions", [])
+    if not isinstance(actions, list) or "bridge-control" not in actions:
+        raise IntegrityError("remote bridge control is off on this member")
     outcome = asrplus_bridge_control.execute(
         command, config_path=Path(config.get("asrConfig", "/etc/allscan-reimagined/config.json")))
     return {"id": identifier, "ok": outcome["ok"], "exitCode": outcome["exitCode"],

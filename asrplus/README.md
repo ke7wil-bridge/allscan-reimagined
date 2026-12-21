@@ -239,3 +239,15 @@ The older copies under `scripts/asrplus-*` and `ops/asrplus/` stay in place
 until each piece moves over. No site names, addresses or keys belong here:
 every key is generated on the node and the network file is local to each
 controller.
+
+
+### Remote bridge control
+
+New member nodes leave remote bridge control **off**. The local operator
+can opt in when joining with `sudo asrplus join --node <node> --address <address>
+--allow-bridge-control`. The join and approval codes carry the same choice;
+the member rejects an approval that changes it. Only an opted-in member
+advertises the corresponding master controls and accepts signed bridge
+commands. Local bridge operation and ordinary AllStar linking are unaffected.
+Network-wide ban sharing remains a separate, default-off setting. Existing
+explicitly authorized member configurations remain authorized.
