@@ -340,6 +340,75 @@ def test_m17_restarted_once(root: Path) -> None:
     assert not any("m17_done" in " ".join(call) for call in calls if "try-restart" in call)
 
 
+def test_reflector_relay(root: Path) -> None:
+    """Kick truly disconnects at a local reflector; ASR's own bridge is never touched."""
+    reflector = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    reflector.bind(("127.0.0.1", 0))
+    reflector.settimeout(0.5)
+    public = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    public.bind(("127.0.0.1", 0))
+    relay_core = relay.ReflectorRelay("ysf", public, reflector.getsockname())
+    kick = relay.RelayAdmin("ysf_1002", "ysf", relay_core, runtime_root=root / "relay-run",
+                            state_root=root / "relay-state", host_roster_dir=root / "none",
+                            managed_roster=root / "none.json")
+
+    def heard() -> bytes:
+        return reflector.recvfrom(2048)[0]
+
+    radio, bridge, other = ("203.0.113.5", 40000), ("127.0.0.1", 39104), ("198.51.100.7", 41000)
+    poll = b"YSFP" + b"KE7WIL    "
+    now = time.monotonic()
+    saved, relay.RELAY_MAX_SESSIONS = relay.RELAY_MAX_SESSIONS, 0
+    relay_core.from_client(poll, ("203.0.113.99", 40001), now)
+    relay.RELAY_MAX_SESSIONS = saved
+    assert not relay_core.sessions, "session cap not enforced"
+    relay_core.from_client(poll, radio, now)
+    assert heard() == poll
+    relay_core.from_client(poll, bridge, now)  # the bridge uses the same callsign
+    assert heard() == poll
+    relay_core.from_client(b"YSFP" + b"N0CALL    ", other, now)
+    assert heard().startswith(b"YSFPN0CALL")
+    kick.publish_clients(time.time(), now)
+    listed = json.loads((kick.runtime / "sessions.json").read_text())
+    assert [row["callsign"] for row in listed["clients"]] == ["KE7WIL", "N0CALL"], listed
+    result = request(kick, "kick", identity="KE7WIL")
+    assert result["ok"] and result["removed"] == 1 and result["enforcement"] == "disconnect-hold-v1"
+    assert heard() == b"YSFU" + b"KE7WIL    ", "the reflector was not told the station left"
+    assert radio not in relay_core.sessions and bridge in relay_core.sessions, "Kick touched ASR's own bridge"
+    relay_core.from_client(poll, radio, now + 2)  # the radio re-polls during the hold
+    try:
+        reflector.recvfrom(2048)
+    except socket.timeout:
+        pass
+    else:
+        raise AssertionError("a kicked station reconnected during the hold")
+    # Kicking a station that is only ASR's own bridge is refused.
+    assert request(kick, "kick", identity="KE7WIL")["ok"] is False
+    # Ban drops a connected station and refuses it at connect; never the bridge.
+    result = request(kick, "reconcile", policy={"rules": ["N0CALL", "KE7*"], "timedBans": {}, "digest": DIGEST})
+    assert result["ok"] and other not in relay_core.sessions and bridge in relay_core.sessions
+    relay_core.from_client(b"YSFP" + b"N0CALL    ", other, now + 3)
+    assert other not in relay_core.sessions
+    kick.poll(healthy=True)
+    manifest = json.loads((kick.runtime / "capabilities.json").read_text())
+    assert manifest["adapter"] == "asr-reflector-relay" and manifest["listClients"] is True
+    assert standalone.kick_terms_valid(manifest) and standalone.ADAPTER_RE.fullmatch(manifest["adapter"])
+    assert manifest["banClient"] is True and manifest["appliedPolicyDigest"] == DIGEST
+    # An unlink from the radio ends its session at once (instant leave).
+    relay_core.from_client(b"YSFP" + b"W1NEW     ", ("192.0.2.9", 5000), now)
+    relay_core.from_client(b"YSFU" + b"W1NEW     ", ("192.0.2.9", 5000), now)
+    assert ("192.0.2.9", 5000) not in relay_core.sessions
+    # M17, P25 and NXDN logins are recognized with the reflector's unlink.
+    assert relay.relay_packet("p25", bytes([0xF0]) + b"N6JET     ")[:2] == ("connect", "N6JET")
+    assert relay.relay_packet("nxdn", b"NXDNP" + b"N6JET     " + b"\x00\x01")[2].startswith(b"NXDNU")
+    call = 0
+    for char in reversed("KE7WIL-02"):
+        call = call * 40 + relay.M17_ALPHABET.index(char)
+    assert relay.relay_packet("m17", b"CONN" + call.to_bytes(6, "big") + b"A")[:2] == ("connect", "KE7WIL-02")
+    public.close()
+    reflector.close()
+
+
 def test_real_backend_loads() -> None:
     """The real provisioning backend imports through setup's loader (641890 failed here)."""
     os.environ.pop("ASR_CONTAINER_PROVISIONING_PROFILE", None)
@@ -428,6 +497,25 @@ def test_setup(root: Path) -> None:
     assert "--mode dstar" in (units / "asr-kick-filter-dstar.service").read_text()
     setup.disable(host, "dstar")
     assert host.path("/opt/DStarGateway_dstar/dstargateway.cfg").read_text() == dstar_cfg
+    # A configured reflector relay is installed by both enable-all (reapply)
+    # and the single-bridge path used by the setup wizard. It is reversible.
+    relay_config = {"id": "ysf_relay", "mode": "ysf",
+                    "reflectorRelay": {"publicPort": 42000, "reflectorPort": 42001}}
+    config.write_text(json.dumps({"bridges": [relay_config]}))
+    host._used_ports = {42001}
+    relay_summary = setup.enable_all(host)
+    assert relay_summary["ok"] and relay_summary["bridges"][0]["changed"], relay_summary
+    relay_path = units / "asr-reflector-relay-ysf_relay.service"
+    relay_text = relay_path.read_text()
+    assert "--relay --public-port 42000 --reflector-port 42001" in relay_text
+    assert "RuntimeDirectory=asr-standalone-admin/ysf_relay" in relay_text
+    assert "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" in relay_text
+    setup.disable_relay(host, "ysf_relay")
+    assert not relay_path.exists()
+    selected = setup.bridges(host)[0]
+    setup.enable_configured(host, selected)
+    assert relay_path.is_file(), "setup wizard path did not install the configured relay"
+    setup.disable_relay(host, "ysf_relay")
     # A link that is not the plain direct one is left alone.
     host.path("/opt/YSFGateway_ysf_1002/YSFGateway.ini").write_text(GATEWAY_INI.replace("RptPort=39103", "RptPort=40000"))
     try:
@@ -478,6 +566,7 @@ def main() -> int:
         test_nxdn(root)
         test_dstar(root)
         test_relay_process(root)
+        test_reflector_relay(root)
         test_real_backend_loads()
         test_m17_restarted_once(root)
         test_setup(root)

@@ -11,7 +11,7 @@ mkdir -p "$pkg/lib" "$pkg/systemd" "$pkg/web"
 cp "$src"/common/*.py "$pkg/lib/"
 cp "$src/controller/asrplus-control" "$src/controller/asrplus-remote-endpoint" \
    "$src/controller/asrplus-status" "$src/controller/asrplus-report-recorder" "$src/controller/asrplus-update-manager" "$src/member/asrplus-agent" "$src/setup/asrplus" \
-   "$src/member/asrplus-capacityd" "$src/setup/asrplus-capacity" "$src/setup/asrplus-bans" "$src/setup/asrplus-alerts" "$src/setup/asrplus-branding" "$src/setup/asrplus-fast" "$src/setup/asrplus-dtmf" "$src/setup/asrplus-favorites" "$pkg/lib/"
+   "$src/member/asrplus-capacityd" "$src/setup/asrplus-capacity" "$src/setup/asrplus-bans" "$src/setup/asrplus-alerts" "$src/setup/asrplus-branding" "$src/setup/asrplus-fast" "$src/setup/asrplus-dtmf" "$src/setup/asrplus-backups" "$src/setup/asrplus-favorites" "$pkg/lib/"
 # Capacity-limit modules: only the built module, its hash and the stock hash.
 for module in "$src"/capacity/modules/*/; do
   [ -f "$module/app_rpt.so" ] || continue

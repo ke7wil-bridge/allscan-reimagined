@@ -230,18 +230,276 @@ def run(args: argparse.Namespace) -> int:
                 print(f"Relay send failed: {exc}", flush=True)
 
 
+# -- reflector relay (real disconnect) -------------------------------------
+# Where ASR's bridge links to a reflector on this same machine, the relay sits
+# on the reflector's public port, like the Netoholics native proxy. Kick then
+# truly disconnects the station (the reflector is told it left and its radio is
+# refused for the hold), and a banned station cannot connect at all. Sessions
+# from this machine itself are ASR's own bridges: never kicked, banned or
+# listed. The relay publishes its live client list for the dashboard.
+RELAY_ADAPTER = "asr-reflector-relay"
+RELAY_SESSION_TIMEOUT = 180
+RELAY_MAX_SESSIONS = 400  # select() fails past 1024 sockets; a spoofed flood must not crash the relay
+M17_ALPHABET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/."
+
+
+def m17_identity(raw: bytes) -> str:
+    coded = int.from_bytes(raw, "big") if len(raw) == 6 else 0
+    if not coded or coded > 0xF46108FFFFFF:
+        return ""
+    chars = []
+    while coded:
+        chars.append(M17_ALPHABET[coded % 40])
+        coded //= 40
+    return admin.normalize("".join(chars))
+
+
+def relay_packet(mode: str, packet: bytes) -> tuple[str, str, bytes]:
+    """(kind, identity, unlink-for-reflector) of a client packet."""
+    if mode == "ysf" and len(packet) >= 14:
+        if packet[:4] == b"YSFP":
+            return "connect", admin.normalize(packet[4:14]), b"YSFU" + packet[4:14]
+        if packet[:4] == b"YSFU":
+            return "unlink", admin.normalize(packet[4:14]), b""
+    elif mode == "p25" and len(packet) >= 11:
+        if packet[0] == 0xF0:
+            return "connect", admin.normalize(packet[1:11]), bytes([0xF1]) + packet[1:11]
+        if packet[0] == 0xF1:
+            return "unlink", admin.normalize(packet[1:11]), b""
+    elif mode == "nxdn" and len(packet) >= 17:
+        if packet[:5] == b"NXDNP":
+            return "connect", admin.normalize(packet[5:15]), b"NXDNU" + packet[5:17]
+        if packet[:5] == b"NXDNU":
+            return "unlink", admin.normalize(packet[5:15]), b""
+    elif mode == "m17" and len(packet) >= 10:
+        if len(packet) == 11 and packet[:4] in (b"CONN", b"LSTN"):
+            return "connect", m17_identity(packet[4:10]), b"DISC" + packet[4:10]
+        if len(packet) == 10 and packet[:4] == b"DISC":
+            return "unlink", m17_identity(packet[4:10]), b""
+    return "data", "", b""
+
+
+def is_local(address: tuple) -> bool:
+    host = str(address[0])
+    if host.startswith("::ffff:"):
+        host = host[len("::ffff:"):]
+    return host.startswith("127.") or host == "::1"
+
+
+def port_listening(port: int) -> bool:
+    """True when this network namespace has a UDP socket on the port."""
+    wanted = f":{port:04X}"
+    for table in ("/proc/net/udp", "/proc/net/udp6"):
+        try:
+            with open(table, encoding="ascii") as handle:
+                next(handle, None)
+                if any(len(line.split()) > 1 and line.split()[1].endswith(wanted) for line in handle):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+class RelaySession:
+    def __init__(self, address: tuple, identity: str, unlink: bytes, reflector: tuple, now: float) -> None:
+        self.address, self.identity, self.unlink = address, identity, unlink
+        self.connected = self.last_seen = now
+        self.upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.upstream.connect(reflector)
+
+    def close(self, notify: bool) -> None:
+        if notify and self.unlink:
+            try:
+                self.upstream.send(self.unlink)
+            except OSError:
+                pass
+        self.upstream.close()
+
+
+class ReflectorRelay:
+    def __init__(self, mode: str, public: socket.socket, reflector: tuple) -> None:
+        self.mode, self.public, self.reflector = mode, public, reflector
+        self.sessions: dict[tuple, RelaySession] = {}
+        self.admin: "RelayAdmin | None" = None
+
+    def drop(self, address: tuple, notify: bool = True) -> int:
+        session = self.sessions.pop(address, None)
+        if session is None:
+            return 0
+        session.close(notify)
+        return 1
+
+    def drop_identity(self, identity: str) -> int:
+        key = admin.base_identity(identity)
+        return sum(self.drop(address) for address, session in list(self.sessions.items())
+                   if not is_local(address) and admin.base_identity(session.identity) == key)
+
+    def drop_refused(self, now: float) -> int:
+        return sum(self.drop(address) for address, session in list(self.sessions.items())
+                   if not is_local(address) and self.admin.blocked([session.identity], now))
+
+    def clients(self, now: float) -> list[dict]:
+        wall = time.time()
+        rows = [{"callsign": session.identity, "connected": True,
+                 "connected_since_epoch": int(wall - (now - session.connected)),
+                 "last_seen_epoch": int(wall - (now - session.last_seen))}
+                for address, session in self.sessions.items() if not is_local(address)]
+        return sorted(rows, key=lambda row: (row["callsign"], row["connected_since_epoch"]))
+
+    def from_client(self, packet: bytes, address: tuple, now: float) -> None:
+        if self.mode == "ysf" and packet[:4] == b"YSFS":
+            # A stateless reflector status query (RefCheck/DVRef), not a login.
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.settimeout(2.0)
+                probe.connect(self.reflector)
+                probe.send(packet)
+                reply = probe.recv(2048)
+                if reply:
+                    self.public.sendto(reply, address)
+            except OSError:
+                pass
+            finally:
+                probe.close()
+            return
+        kind, identity, unlink = relay_packet(self.mode, packet)
+        session = self.sessions.get(address)
+        local = is_local(address)
+        wall = time.time()  # Kick holds and bans are kept in wall-clock time
+        if kind == "connect" and identity:
+            if session is not None and session.identity != identity:
+                self.drop(address)
+                session = None
+            if not local and self.admin.blocked([identity], wall):
+                if session is not None:
+                    self.drop(address)
+                return
+            if session is None:
+                if len(self.sessions) >= RELAY_MAX_SESSIONS:
+                    return
+                session = RelaySession(address, identity, unlink, self.reflector, now)
+                self.sessions[address] = session
+        if session is None:
+            return
+        if not local and self.admin.blocked([session.identity], wall):
+            self.drop(address)
+            return
+        session.last_seen = now
+        try:
+            session.upstream.send(packet)
+        except OSError:
+            self.drop(address, False)
+            return
+        if kind == "unlink":
+            self.drop(address, False)
+
+    def from_reflector(self, session: RelaySession) -> None:
+        try:
+            packet = session.upstream.recv(4096)
+            if packet:
+                self.public.sendto(packet, session.address)
+        except OSError:
+            self.drop(session.address, False)
+
+    def expire(self, now: float) -> None:
+        for address, session in list(self.sessions.items()):
+            if now - session.last_seen > RELAY_SESSION_TIMEOUT:
+                self.drop(address, False)
+
+
+class RelayAdmin(admin.KickAdmin):
+    """Kick and Ban that act on the relay's live reflector sessions."""
+
+    def __init__(self, bridge_id: str, mode: str, relay: ReflectorRelay, **kwargs) -> None:
+        super().__init__(bridge_id, mode, **kwargs)
+        self.relay = relay
+        relay.admin = self
+
+    def current(self, identity: str, now: float) -> bool:
+        key = admin.base_identity(identity)
+        return any(admin.base_identity(session.identity) == key
+                   for address, session in self.relay.sessions.items() if not is_local(address))
+
+    def kick(self, identity: str, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        identity = admin.normalize(identity)
+        if not identity:
+            raise ValueError("Invalid bridge client identity.")
+        removed = self.relay.drop_identity(identity)
+        if removed < 1:
+            raise ValueError("Client was no longer connected or could not be kicked.")
+        self.kicked[admin.base_identity(identity)] = now + self.hold
+        return {"identity": identity, "removed": removed, "enforcement": admin.KICK_CONTRACT,
+                "holdSeconds": self.hold}
+
+    def apply_policy(self, policy) -> str:
+        digest = super().apply_policy(policy)
+        self.relay.drop_refused(time.time())
+        return digest
+
+    def manifest(self, healthy: bool, now: float | None = None) -> dict:
+        payload = super().manifest(healthy, now)
+        payload.update(adapter=RELAY_ADAPTER, enforcementPoint="reflector", listClients=True)
+        return payload
+
+    def publish_clients(self, now: float, monotonic: float) -> None:
+        admin.atomic_json(self.runtime / "sessions.json", {
+            "schema": 1, "bridgeId": self.bridge_id, "mode": self.mode, "adapter": RELAY_ADAPTER,
+            "updatedEpoch": int(now), "clients": self.relay.clients(monotonic)}, 0o644)
+
+
+def run_relay(args: argparse.Namespace) -> int:
+    public = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    public.bind(("0.0.0.0", args.public_port))
+    relay = ReflectorRelay(args.mode, public, ("127.0.0.1", args.reflector_port))
+    kick = RelayAdmin(args.bridge, args.mode, relay)
+    print(f"ASR {args.mode.upper()} reflector relay for {args.bridge}: public {args.public_port} "
+          f"-> reflector 127.0.0.1:{args.reflector_port}", flush=True)
+    last_published = 0.0
+    while True:
+        now, wall = time.monotonic(), time.time()
+        if now - last_published >= 1:
+            # Kick/Ban are offered only while the reflector is really there.
+            kick.poll(healthy=port_listening(args.reflector_port))
+            relay.drop_refused(wall)
+            relay.expire(now)
+            kick.publish_clients(wall, now)
+            last_published = now
+        else:
+            kick.handle_requests()
+        readable = [public] + [session.upstream for session in relay.sessions.values()]
+        ready, _, _ = select.select(readable, [], [], 0.1)
+        now = time.monotonic()
+        for current in ready:
+            if current is public:
+                try:
+                    packet, address = public.recvfrom(4096)
+                except OSError:
+                    continue
+                relay.from_client(packet, address, now)
+            else:
+                session = next((item for item in relay.sessions.values() if item.upstream is current), None)
+                if session is not None:
+                    relay.from_reflector(session)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bridge", required=True)
-    parser.add_argument("--mode", required=True, choices=("ysf", "p25", "nxdn", "dstar"))
-    for name in ("gateway-port", "mmdvm-port", "gateway-local", "mmdvm-local"):
-        parser.add_argument(f"--{name}", type=int, required=True)
+    parser.add_argument("--mode", required=True, choices=("ysf", "p25", "nxdn", "m17", "dstar"))
+    parser.add_argument("--relay", action="store_true", help="run as the reflector relay")
+    for name in ("gateway-port", "mmdvm-port", "gateway-local", "mmdvm-local", "public-port", "reflector-port"):
+        parser.add_argument(f"--{name}", type=int)
     args = parser.parse_args(argv)
+    if args.relay:
+        ports = [args.public_port, args.reflector_port]
+        if args.mode == "dstar" or None in ports or len(set(ports)) != 2 or not all(1 <= port <= 65535 for port in ports):
+            parser.error("the relay needs a YSF, P25, NXDN or M17 bridge and two distinct UDP ports")
+        return run_relay(args)
     ports = [args.gateway_port, args.mmdvm_port, args.gateway_local, args.mmdvm_local]
-    if len(set(ports)) != 4 or not all(1024 <= port <= 65535 for port in ports):
+    if args.mode == "m17" or None in ports or len(set(ports)) != 4 or not all(1024 <= port <= 65535 for port in ports):
         parser.error("the four relay ports must be distinct UDP ports from 1024 to 65535")
     return run(args)
-
 
 if __name__ == "__main__":
     sys.exit(main())

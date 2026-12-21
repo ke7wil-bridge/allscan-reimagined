@@ -35,6 +35,7 @@ alerts Alerts & email
 updates Updates
   updates/ Rolling updates
   updates/#log-title Recent activity
+  settings-backups/ Settings backups
 MENU;
 
 // [key => [label, [[href, label], ...]]]

@@ -73,7 +73,7 @@
         body.selections = Object.fromEntries(choices.map(([key,select]) => [key,select.value]));
         body.order = order.value;
       }
-      if (window.confirm('Apply this Favorites decision for ' + hub.label + '?')) run(body);
+      if (window.confirm('Apply this Favorites decision for ' + hub.label + '?')) void run(body);
     }
     button(actions, 'Keep master’s list', () => resolve('master'));
     button(actions, 'Keep hub’s list', () => resolve('member'));
@@ -103,7 +103,7 @@
   }
   $('share-on').addEventListener('change', () => run({action:'toggle', on:$('share-on').checked}));
   $('refresh').addEventListener('click', () => run());
-  run();
+  void run();
   // Do not discard choices while a reconciliation is being reviewed.
-  window.setInterval(() => { if (data && !data.nodes.some(hub => hub.preview)) run(); }, 5000);
+  window.setInterval(() => { if (data && !data.nodes.some(hub => hub.preview)) void run(); }, 5000);
 })();

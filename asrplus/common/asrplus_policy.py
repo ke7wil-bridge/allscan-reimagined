@@ -68,6 +68,11 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     # node accepts signed ban, unban and ban-list commands from the master.
     "banSharing": (int, 0, 1, 0),
     "sharedFavoritesOn": (int, 0, 1, 0),
+    # Optional encrypted node-settings backups. The timer checks four bounded
+    # quarter-hour windows in the selected node-local hour. Off by default.
+    "settingsBackup": (int, 0, 1, 0),
+    "settingsBackupHour": (int, 0, 23, 3),
+    "settingsBackupRetention": (int, 1, 30, 7),
 }
 # List settings: name -> (most entries, pattern of one entry). The master
 # fills capacityExempt with this network's node numbers; links between them
