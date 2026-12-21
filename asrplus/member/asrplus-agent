@@ -490,7 +490,13 @@ def stamped_status(config: dict) -> dict:
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
     policy = active_policy(config)
-    snapshot = collect(config) | (extra if isinstance(extra, dict) else {})
+    try:
+        snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        # app_rpt did not answer: still report in, so the master can tell "radio software down"
+        # from "node not reporting". Nothing else about the node is claimed.
+        snapshot = {"hub": config["hub"], "node": str(config["node"]), "generated_epoch": int(time.time()),
+                    "connections": [], "pending_connections": [], "app_rpt": "down"}
     rows = policy["settings"]["talkerHistoryRows"]
     if isinstance(snapshot.get("last_talkers"), list):
         snapshot["last_talkers"] = snapshot["last_talkers"][:rows]

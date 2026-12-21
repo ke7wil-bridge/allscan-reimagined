@@ -3,7 +3,8 @@
 
 Every minute while it is on, the master looks at what it already knows about
 the network (each member's pushed status, its own status feed, the capacity
-limit counts and idle disconnects) and sends a short notice when something
+limit counts, idle disconnects, whether each node's radio software is running and the Update
+Manager's record) and sends a short notice when something
 starts or stops: a node not reporting, the master's own status feed going
 stale, a node near its capacity limit, callers refused at the limit, or an
 idle disconnect. It never changes anything on a node.
@@ -45,8 +46,10 @@ SECRET_FIELDS = {"email": ("password",), "ntfy": ("token",), "telegram": ("token
                  "discord": ("url",), "slack": ("url",)}
 EVENTS = {"down": "A node stops reporting", "stale": "This master's status feed goes stale",
           "capacity": "A node nears its capacity limit", "refused": "Callers are refused at the limit",
-          "idle": "An idle station is disconnected", "cleared": "A problem clears"}
-DEFAULT_EVENTS = {"down": True, "stale": True, "capacity": True, "refused": True, "idle": False, "cleared": True}
+          "idle": "An idle station is disconnected", "apprpt": "A node's radio software (app_rpt) is not running",
+          "update": "An update failed", "cleared": "A problem clears"}
+DEFAULT_EVENTS = {"down": True, "stale": True, "capacity": True, "refused": True, "idle": False,
+                  "apprpt": False, "update": False, "cleared": True}
 THRESHOLDS = {"downMinutes": (5, 2, 120), "staleMinutes": (10, 2, 120),
               "capacityPercent": (90, 50, 100), "reminderHours": (0, 0, 48)}
 REPORT_DEFAULTS = {"on": False, "daily": True, "weekly": False, "time": "07:00", "weekday": 0, "top": 10,
@@ -466,6 +469,10 @@ def problems(env: capnet.Env, settings: dict, state: dict | None = None) -> tupl
         label = f"{hub.label} ({hub.node})"
         if hub.controller:
             node = capacity.status(env)
+            if events["apprpt"] and not capacity.asterisk_started(env)[2]:
+                active["apprpt:" + hub.id] = {
+                    "kind": "apprpt", "urgent": True,
+                    "text": f"{label}: its radio software (Asterisk/app_rpt) is not running."}
         else:
             status = capacity._read_json(env.remote_status / f"{hub.id}.json")
             status = status if isinstance(status, dict) else {}
@@ -476,6 +483,10 @@ def problems(env: capnet.Env, settings: dict, state: dict | None = None) -> tupl
                                                 "text": f"{label}: not reporting (last report {_minutes(age)})."}
                 continue  # its counts are old; judge nothing else on it
             node = status.get("capacity")
+            if events["apprpt"] and status.get("app_rpt") == "down":
+                active["apprpt:" + hub.id] = {
+                    "kind": "apprpt", "urgent": True,
+                    "text": f"{label}: its radio software (app_rpt) is not running."}
         view = capnet._clean_node(node) or {}
         live = view.get("live") or {}
         connected, limit = live.get("connected"), live.get("limit")
@@ -505,8 +516,42 @@ def problems(env: capnet.Env, settings: dict, state: dict | None = None) -> tupl
             fresh = {name: value for name, value in fresh.items() if type(value) is int}
             sent = {name: value for name, value in mark.items() if name.startswith("sent")}
             counters[hub.id] = fresh | sent
+    if events["update"]:
+        for hub_id, reason in _update_failures(env, {h.id: h.label for h in [net.controller] + net.members()}).items():
+            hub = next(h for h in [net.controller] + net.members() if h.id == hub_id)
+            active["update:" + hub_id] = {"kind": "update", "urgent": False,
+                                          "text": f"{hub.label} ({hub.node}): {reason}"}
     active |= drift.problems(env, settings, state if state is not None else _stored(env))
     return active, happened
+
+
+def _update_failures(env: capnet.Env, nodes: dict[str, str]) -> dict[str, str]:
+    """Nodes whose latest Update Manager record is a failure: {hub id: plain reason}.
+
+    The newest rollout counts (the running one, else the last finished one), so a later
+    good rollout clears it. A member's own failed ASRPlus self-update counts too.
+    """
+    import asrplus_update_manager as manager
+    umenv = manager.Env(env.root, clock=env.clock, system=False)
+    state = manager.load_state(umenv)
+    run = state.get("run") if isinstance(state.get("run"), dict) else None
+    if run is not None:
+        items = run.get("nodes") if isinstance(run.get("nodes"), list) else []
+    else:
+        history = state.get("history") if isinstance(state.get("history"), list) else []
+        items = (history[0].get("nodes") if history and isinstance(history[0], dict) else None) or []
+    failed: dict[str, str] = {}
+    for item in items:
+        if isinstance(item, dict) and item.get("state") == "failed" and item.get("id") in nodes:
+            reason = str(item.get("message") or "").strip()[:120]
+            failed[item["id"]] = f"the last ASR update failed{': ' + reason if reason else ''}."
+    for hub_id in nodes:
+        if hub_id in failed:
+            continue
+        record = manager.member_status(umenv, hub_id).get("asrplus_self_update")
+        if isinstance(record, dict) and record.get("result") == "failed":
+            failed[hub_id] = "its last ASRPlus self-update failed."
+    return failed
 
 
 def _stored(env: capnet.Env) -> dict:
