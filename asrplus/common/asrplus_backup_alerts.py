@@ -46,15 +46,15 @@ def _judge(backup: dict, label: str, now: int, since: int) -> str | None:
     if backup.get("enabled") is not True or backup.get("state") == "off":
         return None
     hour = backup.get("hour") if type(backup.get("hour")) is int and 0 <= backup["hour"] <= 23 else 3
-    zone = f" {backup['zone']}" if backup.get("zone") else ""
+    zone = f" {backup['zone']}" if re.fullmatch(r"[A-Za-z0-9+-]{1,12}", str(backup.get("zone") or "")) else ""
     at = f"{hour:02d}:00 node local time{zone}"
-    latest = backup.get("latestLocal") or ""
+    latest = backup["latestLocal"] if _local(backup.get("latestLocal")) else ""
     saved = f" Last saved copy: {latest}." if latest else " No copy has been saved yet."
     if backup.get("state") == "failed":
         return f"{label}: the settings backup failed (scheduled for {at}).{saved}"
     checked = _epoch(backup.get("checkedUtc"))
     if checked is None or now - checked >= CHECK_STALE:
-        seen = backup.get("checkedLocal") or "never"
+        seen = backup["checkedLocal"] if _local(backup.get("checkedLocal")) else "never"
         return (f"{label}: the settings backup has not checked in since {seen}, so it may not be running."
                 f"{saved}")
     # Compare in the node's own local clock: both stamps were written there.
