@@ -1,0 +1,167 @@
+"""Read and sanitize the bridge inventory ASRPlus may publish."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+
+CONFIG = Path("/etc/allscan-reimagined/config.json")
+CLIENTS = Path("/var/www/html/asr/asr-connected-clients.json")
+YSF_RUNTIME = Path("/run/allscan-reimagined-ysf-bridge-control")
+BRIDGE_ID = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
+MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17", "zello"})
+CARD_TYPES = frozenset({"standard", "dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})
+
+
+def _json(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _text(value: object, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _mode(row: dict) -> str:
+    mode = str(row.get("mode", "")).lower()
+    if mode in MODES:
+        return mode
+    mode = str(row.get("cardType", "")).lower().removesuffix("_net")
+    return mode if mode in MODES else ""
+
+
+def _destinations(row: dict, mode: str, ysf_root: Path) -> list[dict]:
+    values: list[tuple[str, str]] = []
+    approved = row.get("approvedDestinations")
+    for item in approved if isinstance(approved, list) else []:
+        value = (_text(f"{item.get('reflector', '')} {item.get('module', '')}", 80)
+                 if isinstance(item, dict) else _text(item, 80))
+        if value:
+            values.append((value, value))
+    if mode == "ysf":
+        payload = _json(ysf_root / f"destinations-{row.get('id', '')}.json")
+        source = payload.get("destinations")
+        for item in source if isinstance(source, list) else []:
+            if not isinstance(item, dict):
+                continue
+            ident, name = str(item.get("id", "")), _text(item.get("name"), 80)
+            if re.fullmatch(r"[0-9]{5}", ident) and name:
+                values.append((name, f"{name} ({ident})"))
+    seen, result = set(), []
+    for value, label in values:
+        if value.casefold() in seen:
+            continue
+        seen.add(value.casefold())
+        result.append({"value": value, "label": label})
+        if len(result) == 250:
+            break
+    return result
+
+
+def _clients(document: dict, row: dict, mode: str) -> list[dict]:
+    keys = [str(row.get("id", "")), "ysf_net" if mode == "ysf" else mode]
+    source = next((document.get(key) for key in keys if isinstance(document.get(key), list)), [])
+    result, seen = [], set()
+    for item in source:
+        if not isinstance(item, dict) or item.get("connected") is False:
+            continue
+        raw_identity = str(item.get("callsign") or item.get("name") or "")
+        if re.search(r"[\x00-\x1f\x7f]", raw_identity):
+            continue
+        identity = _text(raw_identity, 48)
+        if not identity or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 @._#/+:-]{0,47}", identity):
+            continue
+        if identity.casefold() in seen:
+            continue
+        seen.add(identity.casefold())
+        connected = item.get("connected_since_epoch")
+        result.append({"identity": identity,
+                       "connectedSinceEpoch": int(connected) if type(connected) in (int, float) and connected > 0 else 0})
+        if len(result) == 50:
+            break
+    return result
+
+
+def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
+            ysf_root: Path = YSF_RUNTIME) -> dict:
+    config, clients = _json(config_path), _json(clients_path)
+    active = str(config.get("netBridgeMode", "")).lower()
+    if active not in MODES - {"zello"}:
+        active = ""
+    cards = []
+    source = config.get("bridges")
+    for row in source if isinstance(source, list) else []:
+        if not isinstance(row, dict):
+            continue
+        bridge_id, mode = str(row.get("id", "")), _mode(row)
+        card_type = str(row.get("cardType", "standard"))
+        if not BRIDGE_ID.fullmatch(bridge_id) or not mode or card_type not in CARD_TYPES:
+            continue
+        node = str(row.get("node", ""))
+        if node and not re.fullmatch(r"[0-9]{3,10}", node):
+            node = ""
+        net = card_type != "standard"
+        permitted = str(row.get("bridgePermission", "")) in {"self_owned", "approved"}
+        cards.append({"id": bridge_id, "mode": mode, "node": node,
+                      "title": _text(row.get("title") or f"{mode.upper()} Bridge", 80),
+                      "cardType": card_type, "selected": net and active == mode,
+                      "linkControl": net and row.get("allowTune") is True and permitted,
+                      "kickControl": mode in MODES,
+                      "destinations": _destinations(row, mode, ysf_root) if net else [],
+                      "clients": _clients(clients, row, mode)})
+        if len(cards) == 32:
+            break
+    return {"activeMode": active, "cards": cards}
+
+
+def sanitize(value: object) -> dict:
+    """Fail closed while copying a member inventory into controller state."""
+    if not isinstance(value, dict):
+        return {"activeMode": "", "cards": []}
+    active = value.get("activeMode") if value.get("activeMode") in MODES - {"zello"} else ""
+    cards = []
+    source = value.get("cards")
+    for row in source[:32] if isinstance(source, list) else []:
+        if not isinstance(row, dict):
+            continue
+        bridge_id, mode, card_type = row.get("id"), row.get("mode"), row.get("cardType")
+        if not isinstance(bridge_id, str) or not BRIDGE_ID.fullmatch(bridge_id) or mode not in MODES or card_type not in CARD_TYPES:
+            continue
+        node = row.get("node") if isinstance(row.get("node"), str) and re.fullmatch(r"[0-9]{3,10}", row["node"]) else ""
+        destinations = []
+        destination_source = row.get("destinations")
+        for item in destination_source[:250] if isinstance(destination_source, list) else []:
+            if not isinstance(item, dict):
+                continue
+            raw_destination = str(item.get("value") or "")
+            if re.search(r"[\x00-\x1f\x7f]", raw_destination):
+                continue
+            destination, label = _text(raw_destination, 80), _text(item.get("label"), 100)
+            if destination and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._#:/+-]{0,79}", destination):
+                destinations.append({"value": destination, "label": label or destination})
+        client_rows = []
+        client_source = row.get("clients")
+        for item in client_source[:50] if isinstance(client_source, list) else []:
+            if not isinstance(item, dict):
+                continue
+            raw_identity = str(item.get("identity") or "")
+            if re.search(r"[\x00-\x1f\x7f]", raw_identity):
+                continue
+            identity = _text(raw_identity, 48)
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 @._#/+:-]{0,47}", identity):
+                continue
+            since = item.get("connectedSinceEpoch")
+            client_rows.append({"identity": identity,
+                                "connectedSinceEpoch": int(since) if type(since) is int and since > 0 else 0})
+        cards.append({"id": bridge_id, "mode": mode, "node": node,
+                      "title": _text(row.get("title"), 80), "cardType": card_type,
+                      "selected": row.get("selected") is True, "linkControl": row.get("linkControl") is True,
+                      "kickControl": row.get("kickControl") is True,
+                      "destinations": destinations, "clients": client_rows})
+    return {"activeMode": active, "cards": cards}
+
+
+__all__ = ["collect", "sanitize"]

@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import asrplus_settings_backup
+import asrplus_bridge_inventory
 import asrplus_update_status
 import asrplus_release_check_request
 import asrplus_fast
@@ -278,6 +279,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
             "last_talkers": last_talkers, "nodes": rows,
             "pending_nodes": pending_rows if isinstance(pending_input, list) else None},
         "bridges": dict(list(bridges.items())[:32]),
+        "bridge_inventory": asrplus_bridge_inventory.sanitize(payload.get("bridge_inventory")),
     } | (extra if isinstance(extra, dict) else {}) | telemetry
 
 

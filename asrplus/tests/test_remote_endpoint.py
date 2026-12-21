@@ -160,7 +160,14 @@ class EndpointTests(unittest.TestCase):
                   "zone": "EST", "checkedLocal": "2026-12-20 05:00 EST",
                   "latestLocal": "<invalid>", "archive": "must-not-pass"}
         code, response = self.call("hub-b", "asrplus-status",
-                                   self.status("hub-b", "1998", settings_backup=backup))
+                                   self.status("hub-b", "1998", settings_backup=backup,
+                                               bridge_inventory={"activeMode": "dmr", "cards": [{
+                                                   "id": "dmr_main", "mode": "dmr", "node": "1999",
+                                                   "title": "DMR Net", "cardType": "dmr_net",
+                                                   "selected": True, "linkControl": True, "kickControl": True,
+                                                   "destinations": [{"value": "3100", "label": "TG 3100"}],
+                                                   "clients": [{"identity": "N0CALL", "connectedSinceEpoch": 10}],
+                                               }]}))
         self.assertEqual((code, response), (0, {"ok": True}))
         stored = json.loads((self.endpoint.STATUS_ROOT / "hub-b.json").read_text())
         self.assertEqual(stored["connection_status"]["nodes"][0]["node"], "2000")
@@ -169,6 +176,7 @@ class EndpointTests(unittest.TestCase):
         self.assertNotIn("archive", stored["settings_backup"])
         self.assertEqual(stored["settings_backup"]["checkedLocal"], "2026-12-20 05:00 EST")
         self.assertEqual(stored["settings_backup"]["latestLocal"], "")
+        self.assertEqual(stored["bridge_inventory"]["cards"][0]["clients"][0]["identity"], "N0CALL")
         code, response = self.call("hub-b", "asrplus-status", self.status("hub-c", "1997"))
         self.assertEqual((code, response["error"]), (1, "status identity mismatch"))
 

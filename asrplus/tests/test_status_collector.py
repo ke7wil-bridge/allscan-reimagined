@@ -156,7 +156,13 @@ class CollectorTests(unittest.TestCase):
         (self.collector.STATUS_ROOT / "hub-b.json").write_text(json.dumps({
             "generated_epoch": now, "talker_authority": "asr", "talker_source_epoch": now,
             "connection_status": {"nodes": [{"node": "2001", "mode": "T", "direction": "IN"}],
-                                  "pending_nodes": []}}))
+                                  "pending_nodes": []},
+            "bridge_inventory": {"activeMode": "dmr", "cards": [{
+                "id": "dmr_main", "mode": "dmr", "node": "1999", "title": "DMR Net",
+                "cardType": "dmr_net", "selected": True, "linkControl": True, "kickControl": True,
+                "destinations": [{"value": "3100", "label": "TG 3100"}],
+                "clients": [{"identity": "N0CALL", "connectedSinceEpoch": now - 60}],
+            }]}}))
         config = self.collector.load_config(settings_path, network_path)
         self.assertIn(str(network_path), self.collector.watched_files(config, settings_path))
         snapshot = self.collector.build_snapshot(config, persist_echo=False)
@@ -165,6 +171,8 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(hubs["hub-a"]["local"])
         self.assertTrue(hubs["hub-b"]["available"])
         self.assertEqual([row["node"] for row in hubs["hub-b"]["connections"]], ["2001"])
+        self.assertEqual(hubs["hub-b"]["bridgeCards"][0]["destinations"][0]["value"], "3100")
+        self.assertEqual(hubs["hub-b"]["bridgeCards"][0]["clients"][0]["identity"], "N0CALL")
         self.assertFalse(hubs["hub-c"]["available"])
         self.assertFalse(hubs["hub-c"]["moderationAvailable"])
         self.assertIn("controllerReceivedEpochMs", snapshot["telemetry"])
