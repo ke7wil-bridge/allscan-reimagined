@@ -61,6 +61,8 @@ class NetworkTests(unittest.TestCase):
         network = asrplus_network.parse(EXAMPLE)
         c, d = network.resolve("hub-c"), network.resolve("hub-d")
         self.assertTrue(c.allows("connect"))
+        self.assertFalse(network.resolve("hub-b").allows("bridge-control"))
+        self.assertTrue(network.controller.allows("bridge-control"))
         self.assertFalse(c.allows("connect", permanent=True))
         self.assertFalse(c.allows("drop-client"))
         self.assertFalse(d.allows("ban"))
@@ -172,6 +174,29 @@ class ControlTests(unittest.TestCase):
         self.assertEqual((command["hub"], command["localNode"]), ("hub-b", "1998"))
         verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
         self.assertEqual(self.notified, ["hub-b"])
+
+    def test_member_bridge_control_is_bounded_signed_and_queued(self):
+        request = {"hub": "hb", "action": "bridge-control", "operation": "connect",
+                   "bridgeId": "ysf_wide", "destination": "12345", "actor": "op"}
+        code, response = self.run_control(request)
+        self.assertEqual((code, response["ok"]), (1, False))
+        self.assertEqual(self.queued("hub-b"), [])
+        opted_in = json.loads(json.dumps(EXAMPLE))
+        opted_in["hubs"][1]["actions"] = ["bridge-control"]
+        self.control.load_network = lambda: asrplus_network.parse(opted_in)
+        code, response = self.run_control({"hub": "hb", "action": "bridge-control",
+                                           "operation": "connect", "bridgeId": "ysf_wide",
+                                           "destination": "12345", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        [command] = self.queued("hub-b")
+        self.assertEqual((command["operation"], command["bridgeId"], command["destination"]),
+                         ("connect", "ysf_wide", "12345"))
+        verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
+
+        code, response = self.run_control({"hub": "hb", "action": "bridge-control",
+                                           "operation": "connect", "bridgeId": "ysf_wide",
+                                           "destination": "12345; reboot"})
+        self.assertEqual((code, response["ok"]), (1, False))
 
     def activity(self):
         path = self.control.ACTIVITY_PATH

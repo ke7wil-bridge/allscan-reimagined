@@ -138,6 +138,30 @@ class AgentTests(unittest.TestCase):
         request = json.loads((requests / f"{command['id']}.json").read_text())
         self.assertEqual(request["command"]["id"], command["id"])
 
+    def test_bridge_control_default_off(self):
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        with mock.patch.object(self.agent, "broker_bridge", side_effect=AssertionError("broker called")):
+            self.assertFalse(self.agent.execute_once(self.config, command)["ok"])
+
+    def test_bridge_control_uses_verified_broker(self):
+        requests, results = self.base / "bridge-requests", self.base / "bridge-results"
+        requests.mkdir()
+        results.mkdir()
+        config = self.config | {"allowedActions": ["bridge-control"], "bridgeBroker": {"requests": str(requests), "results": str(results)}}
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        (results / f"{command['id']}.json").write_text(json.dumps(
+            {"id": command["id"], "ok": True, "exitCode": 0, "message": "disconnected"}))
+        with mock.patch.object(self.agent.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            ack = self.agent.execute_once(config, command)
+        self.assertEqual((ack["ok"], ack["message"]), (True, "disconnected"))
+        self.assertEqual(run.call_args.args[0],
+                         ["/usr/bin/systemctl", "start", "--no-block", "asrplus-bridge-broker.service"])
+        request = json.loads((requests / f"{command['id']}.json").read_text())
+        self.assertEqual(request["command"]["bridgeId"], "ysf_wide")
+
     def test_update_action_without_update_manager_fails_closed(self):
         with mock.patch.dict(sys.modules, {"asrplus_update_executor": None}):
             with self.assertRaises(IntegrityError):

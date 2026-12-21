@@ -20,6 +20,7 @@ import tempfile
 import uuid
 
 import asrplus_activity
+import asrplus_bridge_control
 from asrplus_command_integrity import load_central_hub, sign_command, verify_command
 from asrplus_drop_client import drop_client, normalize_callsign
 from asrplus_native_link_result import execute_native_link
@@ -84,7 +85,7 @@ def audit_outcome(payload: dict) -> None:
 
 
 ACTIVITY_PATH = asrplus_activity.path_from_env()
-LOGGED_ACTIONS = {"connect", "disconnect", "drop-client", "ban", "unban"}
+LOGGED_ACTIONS = {"connect", "disconnect", "drop-client", "bridge-control", "ban", "unban"}
 
 
 def activity_summary(action: str, node: str, label: str, permanent: bool = False,
@@ -324,6 +325,9 @@ def main() -> int:
             node = normalize_callsign(node)
             if not node:
                 raise ValueError("invalid client callsign")
+        bridge_request = {}
+        if action == "bridge-control":
+            bridge_request = asrplus_bridge_control.clean_request(request)
         kind = value = ban_duration = reason = ""
         if action in {"ban", "unban", "ban-list"}:
             if hub.controller and action == "ban-list":
@@ -363,6 +367,8 @@ def main() -> int:
             "duration": ban_duration if action == "ban" else "",
             "reason": reason if action == "ban" else "",
         }
+        if action == "bridge-control":
+            command.update(bridge_request)
         # Preserve the audit actor; bind receipt ownership separately.
         if action in {"connect", "disconnect"} and ("receiptAccountId" in request or "receiptGrantDigest" in request):
             account_id = request.get("receiptAccountId")
@@ -376,6 +382,8 @@ def main() -> int:
             audit(command | {"result": "authorized"})
             if action == "drop-client":
                 result = drop_client(node, hub.node)
+            elif action == "bridge-control":
+                result = asrplus_bridge_control.execute(command)
             else:
                 ilink = "13" if action == "connect" and permanent else "3" if action == "connect" else "11"
                 result = execute_native_link(

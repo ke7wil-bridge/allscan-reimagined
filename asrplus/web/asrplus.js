@@ -470,6 +470,8 @@
   const commandLogs = new Map()
   const pendingLinkObservations = new Map()
   const activeLinkRequests = new Map()
+  const bridgeRequests = new Map()
+  const bridgeObservations = new Map()
   const linkObservationTimeout = 60000
   const canModify = document.body.dataset.commandModify === '1'
   let commandInventoryKey = ''
@@ -506,6 +508,7 @@
     if(commandMessageKey(selectedCommandHub())===key)updateCommandMessages()
   }
   function linkTargetKey(hub,node) { return commandMessageKey(hub)+':'+String(node) }
+  function bridgeTargetKey(hub,bridge) { return commandMessageKey(hub)+':bridge:'+String(bridge) }
   function linkBusy(hub,node) {
     const key=linkTargetKey(hub,node)
     return activeLinkRequests.has(key)||pendingLinkObservations.has(key)
@@ -663,6 +666,49 @@
       updateCommandControls()
     }
   }
+  function bridgeConfirmed(card, request) {
+    if (!card) return false
+    if (request.operation === 'connect') return request.matches.includes(String(card.destination || '').toLowerCase())
+    if (request.operation === 'disconnect') return !card.destination || card.status === 'offline'
+    if (request.operation === 'mode') return card.activeMode === request.value
+    if (request.operation === 'kick') return !(card.clients || []).some(client => client.identity === request.value)
+    return false
+  }
+  function updateBridgeObservations() {
+    for (const [key, request] of bridgeObservations) {
+      const hub=currentHubs.find(item=>commandMessageKey(item)===commandMessageKey(request.hub))
+      const card=hub?.bridgeCards?.find(item=>item.id===request.bridgeId)
+      if (!hub || Date.now() >= request.deadline) {
+        bridgeObservations.delete(key)
+        if (hub) recordCommandMessage(hub,`${request.label}: change not confirmed within 2 minutes; check live status before retrying.`)
+      } else if (Number(hub.statusGeneratedEpoch)>request.baseline && bridgeConfirmed(card,request)) {
+        bridgeObservations.delete(key)
+        recordCommandMessage(hub,`${request.label}: confirmed by newer bridge status.`)
+      }
+    }
+  }
+  async function bridgeControl(hub, card, operation, value='', extra={}) {
+    hub=currentHubs.find(item=>item.id===hub.id)
+    card=hub?.bridgeCards?.find(item=>item.id===card.id)
+    if (!commandAvailable(hub) || !hubAllows(hub,'bridgeControl') || !card) return
+    const key=bridgeTargetKey(hub,card.id)
+    if (bridgeRequests.has(key)||bridgeObservations.has(key)) return
+    const label=`${card.title} ${operation}`
+    bridgeRequests.set(key,true);recordCommandMessage(hub,`${label}: submitting request…`);renderHubs(currentHubs)
+    const request={hub:hub.id,action:'bridge-control',node:'',permanent:false,operation,
+      bridgeId:card.id,destination:operation==='connect'?value:'',client:operation==='kick'?value:'',bridgeMode:operation==='mode'?value:''}
+    if(operation==='kick'&&extra.clientId)request.clientId=extra.clientId
+    const matches=[value,...(extra.matches||[])].map(item=>String(item).toLowerCase())
+    const observe=()=>{bridgeObservations.set(key,{hub,bridgeId:card.id,operation,value,matches,label,
+      baseline:Number(hub.statusGeneratedEpoch)||0,deadline:Date.now()+120000});void refresh()}
+    try {
+      const response=await fetch('api.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ASRPlus-Requested-With':'control'},body:JSON.stringify(request)})
+      const payload=await response.json()
+      if(!response.ok||payload?.ok!==true){recordCommandMessage(hub,`${label}: ${payload?.error||'request refused.'}`);return}
+      recordCommandMessage(hub,`${label}: ${payload.message||'queued; awaiting live status.'}`);observe()
+    } catch {recordCommandMessage(hub,`${label}: no clear answer; checking live status. Do not retry yet.`);observe()}
+    finally {bridgeRequests.delete(key);renderHubs(currentHubs)}
+  }
   // Count user connections, not internal transport links or monitoring feeds.
   function hubUserConnections(hub, hubs) {
     if (!hub.available || hub.stale) return 0
@@ -730,7 +776,7 @@
       const pending = hub.txState === 'pending' && Date.now() < Number(hub.identityPendingUntilEpochMs || 0)
       const key = JSON.stringify([hub.name, hub.node, hub.available, hub.stale, hub.controlsAvailable, hub.controls, canModify,
         hub.txState, hub.txLabel, pending, hub.asrplusVersion, hub.settingsState, hub.settingsBackup, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
-        hub.connections, hub.pendingConnections, (hub.bridges || []).map(b => b.node),
+        hub.connections, hub.pendingConnections, hub.bridgeCards, (hub.bridges || []).map(b => b.node),
         hub.connections.map(c => digitalRowTransmitting(hub, c)), hub.connections.map(c => linkRowTransmitting(hub, c))])
       const previous = hubRenderCache.get(hub.id)
       if (previous?.key === key) {
@@ -758,6 +804,10 @@
           if (oldPending.outerHTML !== newPending.outerHTML) oldPending.replaceWith(newPending)
         } else if (oldPending) oldPending.remove()
         else if (newPending) node.insertBefore(newPending, node.querySelector('.table-shell'))
+        const oldBridges=node.querySelector('.bridge-grid'),newBridges=fresh.querySelector('.bridge-grid')
+        if(oldBridges&&newBridges)oldBridges.replaceWith(newBridges)
+        else if(oldBridges)oldBridges.remove()
+        else if(newBridges)node.insertBefore(newBridges,node.querySelector('.table-shell'))
         const shell = node.querySelector('.table-shell')
         const scrollLeft = shell.scrollLeft
         reconcileConnectionTable(shell.querySelector('.connection-table'),fresh.querySelector('.connection-table'))
@@ -844,6 +894,32 @@
           `${connection.node}${connection.label ? ` — ${connection.label}` : ''}: ${state}${connection.elapsed ? ` (${connection.elapsed})` : ''}`))
       })
       section.append(notice)
+    }
+    const visibleBridgeCards=(hub.bridgeCards||[]).filter(card=>card.cardType==='standard'||card.selected)
+    if(visibleBridgeCards.length) {
+      const grid=element('div','bridge-grid')
+      for(const card of visibleBridgeCards) {
+        const box=element('article',`bridge-card is-${card.status||'unknown'}`)
+        const head=element('div','bridge-card-heading')
+        head.append(element('strong','',card.title),element('span','bridge-card-state',card.bridgeState||card.status||'Unknown'))
+        box.append(head,element('div','bridge-card-destination',card.destination||'Disconnected'))
+        const key=bridgeTargetKey(hub,card.id),busy=bridgeRequests.has(key)||bridgeObservations.has(key)
+        const netModes=(hub.bridgeCards||[]).filter(item=>item.cardType!=='standard').map(item=>item.mode)
+        if(card.cardType!=='standard'&&card.linkControl&&hubAllows(hub,'bridgeControl')) {
+          const controls=element('div','bridge-card-controls')
+          if(netModes.length>1){const mode=element('select');mode.setAttribute('aria-label',`${card.title} mode`);for(const name of netModes){const option=element('option','',name.toUpperCase());option.value=name;mode.append(option)}mode.value=card.activeMode;mode.disabled=busy||!commandAvailable(hub);mode.addEventListener('change',()=>void bridgeControl(hub,card,'mode',mode.value));controls.append(mode)}
+          const destination=card.destinations?.length?element('select'):element('input')
+          destination.setAttribute('aria-label',`${card.title} destination`)
+          if(destination.tagName==='SELECT'){destination.append(element('option','','Destination'));destination.options[0].value='';for(const item of card.destinations){const option=element('option','',item.label);option.value=item.value;destination.append(option)}}else{destination.maxLength=80;destination.value=card.destination||''}
+          const connect=element('button','','Connect');connect.type='button';connect.disabled=busy||!commandAvailable(hub);connect.addEventListener('click',()=>{const value=destination.value.trim();const shown=destination.tagName==='SELECT'?destination.selectedOptions[0]?.textContent||'':'';if(value)void bridgeControl(hub,card,'connect',value,{matches:shown?[shown,shown.replace(/\s+\(\d{5}\)$/,'')]:[]})})
+          const disconnect=element('button','','Disconnect');disconnect.type='button';disconnect.disabled=busy||!commandAvailable(hub);disconnect.addEventListener('click',()=>void bridgeControl(hub,card,'disconnect'))
+          controls.append(destination,connect,disconnect);box.append(controls)
+        }
+        if((card.clients||[]).length){const clients=element('div','bridge-card-clients');for(const client of card.clients){const row=element('div','bridge-client-row');row.append(element('span','',client.identity));if(card.kickControl&&hubAllows(hub,'bridgeControl')){const kick=element('button','','Kick');kick.type='button';kick.disabled=busy||!commandAvailable(hub);kick.addEventListener('click',()=>void bridgeControl(hub,card,'kick',client.identity,{clientId:client.clientId||''}));row.append(kick)}clients.append(row)}box.append(clients)}
+        if(busy)box.append(element('div','bridge-card-pending','Pending confirmation…'))
+        grid.append(box)
+      }
+      section.append(grid)
     }
     const shell = element('div', 'table-shell')
     const table = element('table', 'connection-table')
@@ -1241,6 +1317,7 @@
       statusUsable = true
       summaryElement.classList.remove('status-unavailable')
       syncCommandHubs()
+      updateBridgeObservations()
       updateLinkObservations()
       updateCommandControls()
       renderHubs(payload.hubs)
