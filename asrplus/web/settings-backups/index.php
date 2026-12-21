@@ -4,7 +4,7 @@ require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
 
 // Only a bounded, root-owned status projection is readable by the web user.
-// No backup, key, config contents or restore action is exposed.
+// No backup, key or config contents are exposed; restore goes through the admin-only helper.
 $ok = asrplus_settings_page_begin('settings-backups/', 'Settings backups',
     'Encrypted settings copies saved on this node.', 'An ASR administrator account is required.');
 if ($ok):
@@ -44,14 +44,29 @@ if ($ok):
     <?php endif; ?>
     <p>Saved copies: <?= count($copies) ?></p>
     <p>Settings only. Nothing is restored automatically.</p>
-    <p>Local administrator preview is read-only; no restore action is available.</p>
+    <?php
+    $verify = is_array($status['verify'] ?? null) ? $status['verify'] : null;
+    $vok = is_array($verify) ? ($verify['result'] ?? '') : '';
+    if ($state !== 'off' && $state !== ''):
+        $light = $vok === 'ok' ? 'good' : ($vok === 'failed' ? 'bad' : 'unknown');
+        $vtext = $vok === 'ok' ? 'Newest backup checked and readable.' : ($vok === 'failed' ? 'Newest backup could not be read. Run a check.' : 'Newest backup not checked yet.');
+    ?>
+    <p id="backup-verify-light" class="verify-light verify-light-<?= $light ?>" role="status">
+        <span aria-hidden="true"><?= $light === 'good' ? '●' : ($light === 'bad' ? '●' : '○') ?></span>
+        <?= asrplus_shell_escape($vtext) ?>
+        <?php if (is_array($verify) && is_string($verify['atLocal'] ?? null) && $verify['atLocal'] !== ''): ?>(<?= asrplus_shell_escape($verify['atLocal']) ?>)<?php endif; ?>
+    </p>
+    <?php endif; ?>
 </section>
 <section class="panel" aria-labelledby="backup-control-title">
     <h2 id="backup-control-title">Automatic backups</h2>
     <p>On the network master, turn backups on or off for each node. Each node uses its own local time and keeps its own encrypted copies.</p>
     <p id="backup-notice" role="status"></p>
+    <p><button type="button" id="backup-verify">Check newest backup now</button>
+    Opens the newest copy to make sure it can be read. Nothing is changed.</p>
+    <p>Restore is available only for nodes with automatic backups turned on.</p>
     <div class="table-wrap"><table id="backup-nodes">
-        <thead><tr><th scope="col">Node</th><th scope="col">Backups</th><th scope="col">Schedule (node local)</th><th scope="col">Copies kept</th><th scope="col">Settings</th></tr></thead>
+        <thead><tr><th scope="col">Node</th><th scope="col">Backups</th><th scope="col">Schedule (node local)</th><th scope="col">Copies kept</th><th scope="col">Settings</th><th scope="col">Restore</th></tr></thead>
         <tbody></tbody>
     </table></div>
 </section>
