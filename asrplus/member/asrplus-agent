@@ -38,6 +38,7 @@ import asrplus_command_integrity
 import asrplus_fast
 import asrplus_policy
 import asrplus_bridge_control
+import asrplus_link_mode
 import asrplus_settings_backup
 import asrplus_bridge_inventory
 import asrplus_site
@@ -619,13 +620,18 @@ def execute_action(config: dict, command: dict) -> dict:
     if action in {"connect", "disconnect"}:
         if not re.fullmatch(r"[0-9]{3,10}", remote) or remote == str(config["node"]):
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
-        ilink = "13" if action == "connect" and command.get("permanent") is True else "3" if action == "connect" else "11"
+        try:
+            link_mode = asrplus_link_mode.clean(command.get("linkMode"), str(action))
+        except ValueError:
+            return {"ok": False, "exitCode": 2, "message": "command validation failed"}
+        ilink = asrplus_link_mode.ilink_code(str(action), link_mode, command.get("permanent") is True)
         configured_helper = config.get("controlHelper", "")
         helper = ([str(item) for item in configured_helper]
                   if isinstance(configured_helper, list) else
                   ([str(configured_helper).strip()] if str(configured_helper).strip() else []))
         arguments = (helper + [action, str(config["node"]), remote,
                       "permanent" if command.get("permanent") is True else "temporary"]
+                     + (["--link-mode", link_mode] if link_mode else [])
                      if helper else
                      ["/usr/sbin/asterisk", "-rx",
                       f"rpt cmd {config['node']} ilink {ilink} {remote}"])

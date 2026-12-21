@@ -608,11 +608,12 @@
   const isCallsignClientNode = node => /^[A-Za-z0-9]{1,3}[0-9][A-Za-z0-9]{1,7}$/.test(String(node)) && /[A-Za-z]/.test(String(node))
   const isCallsignClient = connection => isCallsignClientNode(connection?.node) &&
     (String(connection?.label || '') === 'IaxRpt / Web Transceiver client' || String(connection?.mode || '') === 'IAX')
-  async function control(hub, action, node, permanent = false) {
+  async function control(hub, action, node, permanent = false, linkMode = '') {
     // Resolve the latest hub state instead of trusting a captured table snapshot.
     hub = currentHubs.find(h => h.id === hub.id)
     if (!commandAvailable(hub)) { recordCommandMessage(hub,'Remote controls are not available for this hub.'); return }
     if (!['connect','disconnect','drop-client'].includes(action)) return
+    if (linkMode && (action !== 'connect' || !['monitor','local-monitor'].includes(linkMode))) return
     if (!hubAllows(hub, action)) { recordCommandMessage(hub,'That action is turned off for '+hub.name+'.'); return }
     if (permanent && hub.controls?.permanent !== true) { recordCommandMessage(hub,'Permanent links are turned off for '+hub.name+'.'); return }
     const verb = action === 'connect' ? 'Connect' : action === 'drop-client' ? 'Drop client' : 'Disconnect'
@@ -643,7 +644,7 @@
       const response = await fetch('api.php', {
         method: 'POST', credentials: 'same-origin', signal:abort.signal,
         headers: { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' },
-        body: JSON.stringify({ hub: hub.id, action, node, permanent }),
+        body: JSON.stringify(linkMode ? { hub: hub.id, action, node, permanent, linkMode } : { hub: hub.id, action, node, permanent }),
       })
       const payload = await response.json()
       if(!payload||typeof payload!=='object'||Array.isArray(payload)){uncertain();return}

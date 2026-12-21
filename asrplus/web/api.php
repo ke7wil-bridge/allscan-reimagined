@@ -122,16 +122,19 @@ $raw = file_get_contents('php://input', false, null, 0, 4097);
 $request = is_string($raw) && strlen($raw) <= 4096 ? json_decode($raw, true) : null;
 if (!is_array($request) || array_is_list($request)
     || array_diff(array_keys($request), ['hub', 'action', 'node', 'permanent',
-        'operation', 'bridgeId', 'destination', 'client', 'clientId', 'bridgeMode'])) {
+        'operation', 'bridgeId', 'destination', 'client', 'clientId', 'bridgeMode', 'linkMode'])) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid control request.'], 400);
 }
 $hubId = $request['hub'] ?? null;
 $action = $request['action'] ?? null;
 $node = $request['node'] ?? null;
 $permanent = $request['permanent'] ?? false;
+$linkMode = $request['linkMode'] ?? '';
 $hub = is_string($hubId) ? ($network['hubs'][$hubId] ?? null) : null;
 if (!$hub || !is_string($action) || !in_array($action, ASRPLUS_CONTROL_ACTIONS, true)
-    || !is_string($node) || !is_bool($permanent)) {
+    || !is_string($node) || !is_bool($permanent)
+    || !is_string($linkMode) || !in_array($linkMode, ['', 'transceive', 'monitor', 'local-monitor'], true)
+    || ($linkMode !== '' && $linkMode !== 'transceive' && $action !== 'connect')) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Unknown hub or action.'], 400);
 }
 $allowed = ['connect' => 'connect', 'disconnect' => 'disconnect', 'drop-client' => 'dropClient',
@@ -179,6 +182,7 @@ $command = asrplus_path('ASRPLUS_CONTROL_NO_SUDO', '') === '1'
     ? [ASRPLUS_CONTROL_HELPER] : ['sudo', '-n', ASRPLUS_CONTROL_HELPER];
 $helperRequest = ['hub' => $hubId, 'action' => $action, 'node' => $node,
     'permanent' => $permanent, 'actor' => $actor];
+if ($linkMode !== '' && $linkMode !== 'transceive') $helperRequest['linkMode'] = $linkMode;
 if ($action === 'bridge-control') {
     $helperRequest += ['operation' => $operation, 'bridgeId' => $bridgeId,
         'destination' => $destination, 'client' => $client, 'clientId' => $clientId, 'bridgeMode' => $bridgeMode];
