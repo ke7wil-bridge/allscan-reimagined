@@ -383,6 +383,13 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(self.post(bad)[0], 400)
         self.assertFalse(self.request_log.exists())
 
+    def test_dashboard_has_capability_discovered_bridge_controls(self):
+        script = (WEB / "asrplus.js").read_text()
+        self.assertIn("hub.bridgeCards", script)
+        self.assertIn("Pending confirmation", script)
+        self.assertIn("bridge-control", script)
+        self.assertIn("card.destinations", script)
+
     def test_cross_site_and_malformed_requests_are_refused(self):
         good = {"hub": "hub-a", "action": "disconnect", "node": "1999"}
         self.assertEqual(self.post(good, origin=False)[0], 403)

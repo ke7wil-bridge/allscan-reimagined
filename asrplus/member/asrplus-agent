@@ -39,6 +39,7 @@ import asrplus_fast
 import asrplus_policy
 import asrplus_bridge_control
 import asrplus_settings_backup
+import asrplus_bridge_inventory
 import asrplus_site
 
 from asrplus_command_integrity import (
@@ -314,7 +315,12 @@ def collect(config: dict) -> dict:
     telemetry = {key: talkers.get(key) for key in ("talker_sequence", "watcher_instance",
         "asterisk_event_epoch_ms", "watcher_detected_epoch_ms", "state_published_epoch_ms")}
     return {"hub": config["hub"], "node": str(config["node"]), "generated_epoch": int(time.time()),
-        "connections": rows, "pending_connections": pending, "bridges": bridges, "talker_authority": "asr", "talker_source_epoch": talkers.get("talker_source_epoch", 0), "current_talker": talkers.get("current_talker", {}),
+        "connections": rows, "pending_connections": pending, "bridges": bridges,
+        "bridge_inventory": asrplus_bridge_inventory.collect(
+            config_path=Path(config.get("asrRuntimeConfig", "/etc/allscan-reimagined/config.json")),
+            clients_path=Path(config.get("connectedClients", "/var/www/html/asr/asr-connected-clients.json")),
+            ysf_root=Path(config.get("ysfRuntime", "/run/allscan-reimagined-ysf-bridge-control"))),
+        "talker_authority": "asr", "talker_source_epoch": talkers.get("talker_source_epoch", 0), "current_talker": talkers.get("current_talker", {}),
         "last_talkers": talkers.get("last_talkers", [])} | telemetry
 
 
