@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Offline tests: hypervisor and SSH are mocked; no VM is ever touched."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vm_harness as h  # noqa: E402
+
+IPS = ["--ip", "josh-asl3-dev-1=192.168.122.11", "--ip", "josh-asl3-dev-2=192.168.122.12",
+       "--ip", "josh-asl3-dev-3=192.168.122.13"]
+
+
+class Fake:
+    def __init__(self, states=None, probe=None, wait_rc=0):
+        self.calls = []
+        self.states = dict(states or {})
+        self.probe = probe or {"limit": 1, "admitted": 1, "readmit": True,
+                               "overflow": {"ok": False, "decision": "deny", "reason": "capacity"}}
+        self.wait_rc = wait_rc
+
+    def __call__(self, args, data=None, timeout=0):
+        self.calls.append(list(args))
+        if args[0] == h.CAPACITY_WAIT:
+            return self.wait_rc, ""
+        if args[0] == "virsh":
+            vm = args[2] if len(args) > 2 else ""
+            if args[1] == "domstate":
+                return 0, self.states.get(vm, "running") + "\n"
+            if args[1] == "domifaddr":
+                return 0, " vnet0 52:54:00:00:00:01 ipv4 192.168.122.1%s/24\n" % vm[-1]
+            if args[1] == "start":
+                self.states[vm] = "running"
+            if args[1] == "shutdown":
+                self.states[vm] = "shut off"
+            return 0, ""
+        if args[0] == "ssh":
+            return 0, json.dumps(self.probe) + "\n"
+        raise AssertionError(args)
+
+    def virsh(self, verb):
+        return [c for c in self.calls if c[0] == "virsh" and c[1] == verb]
+
+
+def make(argv, fake):
+    root = tempfile.mkdtemp()
+    args = h.parse(["--evidence-root", root, "--issue-date", "20261221", *IPS, *argv])
+    return h.Harness(args, runner=fake, sleep=lambda s: None), root
+
+
+class Tests(unittest.TestCase):
+    def test_refuses_vm_outside_allowlist(self):
+        for bad in ("asr-qa-asl3-template", "asr-beta-test-641893", "josh-asl3-dev-4", "thomas-asl3-test-1"):
+            fake = Fake()
+            args = h.parse(["--vm", bad, "--ip", f"{bad}=192.168.122.9", "--dry-run"])
+            with self.assertRaises(h.Refused):
+                h.Harness(args, runner=fake)
+            self.assertEqual(fake.calls, [])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(h.main(["--vm", "asr-qa-asl3-template", "--ip", "x=1.2.3.4"]), 2)
+
+    def test_hypervisor_layer_refuses_directly(self):
+        fake = Fake()
+        hv = h.Hypervisor(fake)
+        for call in (hv.state, hv.start, hv.shutdown):
+            with self.assertRaises(h.Refused):
+                call("asr-qa-asl3-template")
+        self.assertEqual(fake.calls, [])
+
+    def test_public_or_loopback_ip_refused(self):
+        for ip in ("8.8.8.8", "127.0.0.1"):
+            args = h.parse(["--vm", "josh-asl3-dev-1", "--ip", f"josh-asl3-dev-1={ip}"])
+            with self.assertRaises(h.Refused):
+                h.Harness(args, runner=Fake())
+
+    def test_dry_run_prints_plan_and_runs_nothing(self):
+        fake = Fake()
+        args = h.parse(["--dry-run", "--evidence-root", "/nonexistent-root", *IPS])
+        harness = h.Harness(args, runner=fake)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(h.main(["--dry-run", "--evidence-root", "/nonexistent-root", *IPS]), 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan["vms"], list(h.ALLOWED_VMS))
+        self.assertEqual(plan["roles"]["josh-asl3-dev-1"], "controller")
+        self.assertTrue(any("capacity-cap on josh-asl3-dev-2" in s for s in plan["steps"]))
+        self.assertEqual(fake.calls, [])
+        self.assertFalse(Path("/nonexistent-root").exists())
+        harness.execute()
+        self.assertEqual(fake.calls, [])
+
+    def test_capacity_wait_before_start_and_state_restored(self):
+        fake = Fake(states={"josh-asl3-dev-2": "shut off"})
+        harness, root = make(["--start-stopped"], fake)
+        outcome = harness.execute()
+        names = [c[0] if c[0] != "virsh" else "virsh " + c[1] for c in fake.calls]
+        self.assertLess(names.index(h.CAPACITY_WAIT), names.index("virsh start"))
+        self.assertEqual(fake.calls[names.index(h.CAPACITY_WAIT)], [h.CAPACITY_WAIT, "120"])
+        self.assertEqual(fake.virsh("start"), [["virsh", "start", "josh-asl3-dev-2"]])
+        self.assertEqual(fake.virsh("shutdown"), [["virsh", "shutdown", "josh-asl3-dev-2"]])
+        self.assertEqual(fake.states["josh-asl3-dev-2"], "shut off")
+        self.assertFalse(fake.virsh("destroy") or fake.virsh("create") or fake.virsh("define"))
+        self.assertTrue(outcome["pass"])
+
+    def test_no_capacity_means_no_start(self):
+        fake = Fake(states={"josh-asl3-dev-3": "shut off"}, wait_rc=1)
+        harness, _ = make(["--start-stopped"], fake)
+        with self.assertRaises(h.Refused):
+            harness.execute()
+        self.assertEqual(fake.virsh("start"), [])
+        self.assertEqual(fake.virsh("shutdown"), [])
+
+    def test_stopped_vm_not_started_without_flag_and_fails(self):
+        fake = Fake(states={"josh-asl3-dev-3": "shut off"})
+        harness, _ = make([], fake)
+        outcome = harness.execute()
+        self.assertEqual(fake.virsh("start"), [])
+        self.assertFalse(outcome["pass"])
+
+    def test_evidence_layout_and_pass(self):
+        fake = Fake()
+        harness, root = make([], fake)
+        outcome = harness.execute()
+        self.assertTrue(outcome["pass"])
+        d = Path(root) / "20261221" / "asrplus-311-vm-harness" / harness.run_id
+        for name in ("plan.json", "steps.jsonl", "results.json", "summary.txt", "vm-states.json",
+                     "capacity-cap-josh-asl3-dev-1.json", "capacity-cap-josh-asl3-dev-3.json"):
+            self.assertTrue((d / name).is_file(), name)
+        self.assertEqual(json.loads((d / "vm-states.json").read_text())["started"], [])
+        self.assertEqual(sum(1 for c in fake.calls if c[0] == "ssh"), 3)
+        self.assertTrue(all("@192.168.122.1" in " ".join(c) for c in fake.calls if c[0] == "ssh"))
+
+    def test_capacity_cap_fails_when_over_limit_admitted(self):
+        bad = {"limit": 1, "admitted": 1, "readmit": True,
+               "overflow": {"ok": True, "decision": "admit", "reason": None}}
+        harness, root = make([], Fake(probe=bad))
+        outcome = harness.execute()
+        self.assertFalse(outcome["pass"])
+        summary = (Path(harness.evidence) / "summary.txt").read_text()
+        self.assertIn("FAIL", summary)
+
+    def test_evaluate_capacity_cases(self):
+        good = {"limit": 2, "admitted": 2, "readmit": True,
+                "overflow": {"ok": False, "decision": "deny", "reason": "capacity"}}
+        self.assertTrue(h.evaluate_capacity(good, 2)[0])
+        self.assertFalse(h.evaluate_capacity(good, 3)[0])
+        self.assertFalse(h.evaluate_capacity(dict(good, admitted=1), 2)[0])
+        self.assertFalse(h.evaluate_capacity(dict(good, readmit=False), 2)[0])
+        self.assertFalse(h.evaluate_capacity(dict(good, overflow={"ok": False, "decision": "deny",
+                                                                   "reason": "other"}), 2)[0])
+        self.assertFalse(h.evaluate_capacity(None, 2)[0])
+
+    def test_evaluate_archivedir(self):
+        self.assertTrue(h.evaluate_archivedir({"dir": "/var/log/asrplus-idle", "files": ["20261221.txt"]},
+                                              "/var/log/asrplus-idle")[0])
+        self.assertFalse(h.evaluate_archivedir({"dir": "/x", "files": ["20261221.txt"]}, "/y")[0])
+        self.assertFalse(h.evaluate_archivedir({"dir": "/y", "files": []}, "/y")[0])
+        self.assertFalse(h.evaluate_archivedir({}, "/y")[0])
+
+    def test_probe_scripts_compile(self):
+        compile(h.CAPACITY_PROBE, "probe", "exec")
+        compile(h.ARCHIVE_PROBE, "probe", "exec")
+
+
+if __name__ == "__main__":
+    unittest.main()
