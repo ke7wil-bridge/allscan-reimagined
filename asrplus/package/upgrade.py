@@ -35,17 +35,18 @@ ROOT = Path(os.environ.get("ASRPLUS_ROOT", "/"))
 SYSTEM = os.environ.get("ASRPLUS_NO_SYSTEM") != "1"
 TOOLS = ["asrplus", "asrplus-agent", "asrplus-control", "asrplus-remote-endpoint",
          "asrplus-status", "asrplus-report-recorder", "asrplus-update-manager",
-         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast", "asrplus-dtmf"]
+         "asrplus-capacity", "asrplus-capacityd", "asrplus-bans", "asrplus-alerts", "asrplus-branding", "asrplus-fast", "asrplus-dtmf", "asrplus-backups"]
 UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path",
          "asrplus-talker-watcher.service", "asrplus-status.service", "asrplus-report-recorder.service",
          "asrplus-puller.service", "asrplus-update-manager.service", "asrplus-update-manager.timer",
          "asrplus-capacityd.service", "asrplus-capacity-apply.service", "asrplus-capacity-apply.timer",
          "asrplus-idle.service", "asrplus-idle.timer", "asrplus-alerts.service", "asrplus-alerts.timer",
-         "asrplus-echolink-logging.service"]
+         "asrplus-echolink-logging.service", "asrplus-settings-backup.service",
+         "asrplus-settings-backup.timer"]
 # Long-running units are checked after the restart; the agent and Update
 # Manager services are oneshots their timers start, so never restarted directly.
 ONESHOTS = {"asrplus-agent.service", "asrplus-update-manager.service", "asrplus-capacity-apply.service",
-            "asrplus-idle.service", "asrplus-alerts.service"}
+            "asrplus-idle.service", "asrplus-alerts.service", "asrplus-settings-backup.service"}
 CHECKED = [unit for unit in UNITS if unit not in ONESHOTS]
 KEEP_BACKUPS = 3
 SETTLE_SECONDS = 8
@@ -261,6 +262,14 @@ def restart(states: dict) -> None:
             systemctl("restart", unit)
 
 
+def activate_backup_timer() -> None:
+    role = path("/etc/asrplus/role")
+    if SYSTEM and role.is_file() and role.read_text(encoding="utf-8").strip() in {"member", "controller"}:
+        path("/var/lib/asrplus-settings-backup").mkdir(parents=True, exist_ok=True, mode=0o700)
+        path("/var/lib/asrplus-settings-backup-status").mkdir(parents=True, exist_ok=True, mode=0o755)
+        systemctl("enable", "--now", "asrplus-settings-backup.timer")
+
+
 def health(states: dict) -> None:
     for item in sorted(path(LIB).iterdir()):
         if item.suffix == ".py" or item.name in TOOLS:
@@ -361,7 +370,10 @@ def upgrade(package: Path) -> int:
         apply(package, digest)
         restart(states)
         health(states)
+        activate_backup_timer()
     except (UpgradeError, OSError, subprocess.SubprocessError) as error:
+        if not states.get("asrplus-settings-backup.timer", {}).get("enabled"):
+            systemctl("disable", "--now", "asrplus-settings-backup.timer", check=False)
         say(f"update to {new_version} failed ({error}); putting {old_version or 'the previous version'} back.")
         try:
             restore(folder, states)

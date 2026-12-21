@@ -88,8 +88,9 @@ REMOTE_STATUS = "/var/lib/asrplus/remote-status"
 POLICY_STORE = "/var/lib/asrplus/policy"
 AGENT = "/usr/local/sbin/asrplus-agent"
 FORCED = f"sudo -n {AGENT} --config {AGENT_CONFIG} --endpoint"
-CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service", "asrplus-puller.service"]
-MEMBER_UNITS = ["asrplus-talker-watcher.service"]
+CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service", "asrplus-puller.service",
+                    "asrplus-settings-backup.timer"]
+MEMBER_UNITS = ["asrplus-talker-watcher.service", "asrplus-settings-backup.timer"]
 
 
 class SetupError(RuntimeError):
