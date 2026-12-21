@@ -82,6 +82,20 @@ class Hypervisor:
         self.run(["virsh", "shutdown", vm])
 
 
+def ssh_user(value):
+    # Plain login names only: no option injection into ssh, no remote shell text.
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a plain login name")
+    return value
+
+
+def node_number(value):
+    # Sent to the guest's remote shell, so digits only.
+    if value and not re.fullmatch(r"[0-9]{1,7}", value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a node number")
+    return value
+
+
 def private_ip(value):
     ip = ipaddress.IPv4Address(value)
     if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
@@ -308,10 +322,10 @@ def parse(argv):
     p.add_argument("--vm", action="append", default=None, help="repeatable; default all three")
     p.add_argument("--ip", action="append", default=[], metavar="VM=IPV4",
                    help="guest address for each selected VM (required)")
-    p.add_argument("--ssh-user", default="josh")
+    p.add_argument("--ssh-user", default="josh", type=ssh_user)
     p.add_argument("--scenario", action="append", choices=SCENARIOS, default=None)
     p.add_argument("--limit", type=int, default=1, help="capacity limit already set on every node")
-    p.add_argument("--node", default="", help="local node number for the archivedir scenario")
+    p.add_argument("--node", default="", type=node_number, help="local node number for the archivedir scenario")
     p.add_argument("--archivedir", default="/var/log/asrplus-idle")
     p.add_argument("--issue-date", default=time.strftime("%Y%m%d"))
     p.add_argument("--evidence-root", default="~/qa-evidence")

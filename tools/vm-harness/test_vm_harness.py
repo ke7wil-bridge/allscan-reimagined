@@ -166,5 +166,16 @@ class Tests(unittest.TestCase):
         compile(h.ARCHIVE_PROBE, "probe", "exec")
 
 
+class ArgumentHygieneTest(unittest.TestCase):
+    def test_rejects_shell_text_in_node_and_option_like_ssh_user(self):
+        import argparse as _ap
+        with self.assertRaises(_ap.ArgumentTypeError):
+            h.node_number("1; rm -rf /")
+        with self.assertRaises(_ap.ArgumentTypeError):
+            h.ssh_user("-oProxyCommand=sh")
+        self.assertEqual(h.node_number("1999"), "1999")
+        self.assertEqual(h.ssh_user("josh"), "josh")
+
+
 if __name__ == "__main__":
     unittest.main()
