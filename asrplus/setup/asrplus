@@ -642,7 +642,8 @@ def adopt(args) -> int:
     host = asrplus_adopt.Host(ROOT, SYSTEM)
     try:
         if args.action == "scan":
-            report = asrplus_adopt.scan(host, asrplus_adopt.load_profile(host, args.profile))
+            report = asrplus_adopt.scan(host, asrplus_adopt.load_profile(host, args.profile),
+                                        check_node(args.node) if args.node else None)
             if args.json:
                 print(json.dumps(report, indent=2, sort_keys=True))
             else:
@@ -659,6 +660,10 @@ def adopt(args) -> int:
             print(f"Adopted. Node {state['node']} is the master; backup {asrplus_adopt.ADOPT_DIR}/{state['stamp']}.")
             if state["legacyExtras"]:
                 print("Left running exactly as before: " + ", ".join(state["legacyExtras"]))
+            if state.get("imported"):
+                held = state["imported"]["held"]
+                print("Imported the existing capacity and idle values unchanged, with nothing enforced"
+                      + (f"; signed settings for {', '.join(held)}" if held else "") + ".")
             print("Check any time with: sudo asrplus adopt verify   Undo with: sudo asrplus adopt rollback --yes")
             return 0
         if args.action == "verify":
@@ -860,7 +865,7 @@ def main(argv: list[str] | None = None) -> int:
     item = commands.add_parser("adopt", help="take over an ASRPlus this network already runs, in place")
     item.add_argument("action", choices=["scan", "apply", "verify", "rollback"])
     item.add_argument("--profile", help="file describing this network's own pieces (see asrplus_adopt.py)")
-    item.add_argument("--node", help="for apply: this node's number")
+    item.add_argument("--node", help="for apply (and optionally scan): this node's number")
     item.add_argument("--name", help="for apply: the network's name")
     item.add_argument("--json", action="store_true", help="for scan: machine-readable output")
     item.add_argument("--yes", action="store_true", help="confirm apply or rollback")
