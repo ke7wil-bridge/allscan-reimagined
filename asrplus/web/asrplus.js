@@ -858,7 +858,8 @@
     label.append(element('span', 'backup-light'), document.createTextNode(text))
     const schedule = `${String(Number(backup.scheduleHour ?? 3)).padStart(2, '0')}:00 node local time${backup.zone ? ` (${backup.zone})` : ''}`
     const latest = backup.latestLocal ? ` Latest verified: ${backup.latestLocal}.` : ''
-    label.title = `${text}. Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
+    const checked = backup.verify && backup.verify.result ? ` Test restore check: ${backup.verify.result === 'ok' ? 'passed' : 'failed'}${backup.verify.atLocal ? ` (${backup.verify.atLocal})` : ''}.` : ''
+    label.title = `${text}.${checked} Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
     return label
   }
 
