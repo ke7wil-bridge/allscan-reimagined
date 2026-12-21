@@ -242,6 +242,29 @@ html[data-theme="light"] .asrplus-version.is-behind {
   color: #8a5a00;
 }
 
+.backup-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0.88;
+}
+
+.backup-light {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7d8990;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25);
+}
+
+.backup-status.is-saved .backup-light { background: #55d187; }
+.backup-status.is-waiting .backup-light,
+.backup-status.is-stale .backup-light { background: #f5c451; }
+.backup-status.is-failed .backup-light { background: #ff6b6b; }
+
 .connection-count {
   justify-self: end;
   padding: 4px 9px;
