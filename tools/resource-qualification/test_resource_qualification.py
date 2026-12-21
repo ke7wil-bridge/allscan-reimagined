@@ -1,5 +1,8 @@
 import importlib.util
+import json
+import os
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -11,6 +14,32 @@ SPEC.loader.exec_module(r)
 
 
 class ResourceQualificationTests(unittest.TestCase):
+    def test_read_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("private", encoding="utf-8")
+            link = root / "link"
+            link.symlink_to(target)
+            with self.assertRaises(r.QualificationError):
+                r.read_text(link)
+
+    def test_write_rejects_symlink_and_keeps_private_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target"
+            target.write_text("keep", encoding="utf-8")
+            link = root / "link"
+            link.symlink_to(target)
+            with self.assertRaises(r.QualificationError):
+                r.write_new(link, {"safe": True})
+            self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
+            output = root / "report.json"
+            r.write_new(output, {"safe": True})
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"safe": True})
+            self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
+
     def test_proc_cpu_and_pressure_parsing(self):
         before = r.proc_stat("cpu 100 0 100 800 0 0 0 0\nprocesses 1000\nprocs_running 2\n")
         after = r.proc_stat("cpu 150 0 150 900 0 0 0 0\nprocesses 1120\nprocs_running 3\n")

@@ -17,7 +17,11 @@ class QualificationError(RuntimeError):
 
 
 def read_text(path: Path) -> str:
+    # proc_root and comparison inputs can be supplied on the CLI. Refuse
+    # symlinks so these reads cannot escape the selected filesystem tree.
     try:
+        if path.is_symlink():
+            raise QualificationError(f"refusing symlink input {path}")
         return path.read_text(encoding="utf-8")
     except OSError as exc:
         raise QualificationError(f"cannot read {path}: {exc.strerror}") from exc
@@ -245,11 +249,13 @@ def comparison(before: dict[str, object], after: dict[str, object]) -> dict[str,
 
 def write_new(path: Path, value: dict[str, object]) -> None:
     try:
-        path.parent.resolve(strict=True)
+        parent = path.parent.resolve(strict=True)
     except OSError as exc:
         raise QualificationError(f"invalid output parent {path.parent}: {exc.strerror}") from exc
+    if path.is_symlink():
+        raise QualificationError(f"refusing symlink output {path}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    descriptor = os.open(path, flags, 0o600)
+    descriptor = os.open(parent / path.name, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         json.dump(value, handle, indent=2, sort_keys=True)
         handle.write("\n")
