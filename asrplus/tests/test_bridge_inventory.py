@@ -36,9 +36,11 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(result["activeMode"], "ysf")
             self.assertEqual(len(result["cards"]), 1)
             card = result["cards"][0]
-            self.assertTrue(card["selected"] and card["linkControl"] and card["kickControl"])
+            self.assertTrue(card["selected"] and card["linkControl"])
+            # Net Bridge cards have no Kick in ASR; never offer one remotely.
+            self.assertFalse(card["kickControl"])
             self.assertEqual(card["clients"], [{"identity": "N0CALL", "connectedSinceEpoch": 123}])
-            self.assertEqual([row["value"] for row in card["destinations"]], ["12345", "Reflector One"])
+            self.assertEqual([row["value"] for row in card["destinations"]], ["12345", "54321"])
 
     def test_member_payload_is_sanitized(self):
         result = inventory.sanitize({"activeMode": "dmr", "cards": [{

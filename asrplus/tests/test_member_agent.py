@@ -158,7 +158,7 @@ class AgentTests(unittest.TestCase):
             ack = self.agent.execute_once(config, command)
         self.assertEqual((ack["ok"], ack["message"]), (True, "disconnected"))
         self.assertEqual(run.call_args.args[0],
-                         ["/usr/bin/systemctl", "start", "asrplus-bridge-broker.service"])
+                         ["/usr/bin/systemctl", "start", "--no-block", "asrplus-bridge-broker.service"])
         request = json.loads((requests / f"{command['id']}.json").read_text())
         self.assertEqual(request["command"]["bridgeId"], "ysf_wide")
 

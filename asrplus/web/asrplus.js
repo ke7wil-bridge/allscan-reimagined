@@ -668,7 +668,7 @@
   }
   function bridgeConfirmed(card, request) {
     if (!card) return false
-    if (request.operation === 'connect') return String(card.destination || '').toLowerCase() === request.value.toLowerCase()
+    if (request.operation === 'connect') return request.matches.includes(String(card.destination || '').toLowerCase())
     if (request.operation === 'disconnect') return !card.destination || card.status === 'offline'
     if (request.operation === 'mode') return card.activeMode === request.value
     if (request.operation === 'kick') return !(card.clients || []).some(client => client.identity === request.value)
@@ -680,14 +680,14 @@
       const card=hub?.bridgeCards?.find(item=>item.id===request.bridgeId)
       if (!hub || Date.now() >= request.deadline) {
         bridgeObservations.delete(key)
-        if (hub) recordCommandMessage(hub,`${request.label}: change not confirmed within 60 seconds; check live status before retrying.`)
+        if (hub) recordCommandMessage(hub,`${request.label}: change not confirmed within 2 minutes; check live status before retrying.`)
       } else if (Number(hub.statusGeneratedEpoch)>request.baseline && bridgeConfirmed(card,request)) {
         bridgeObservations.delete(key)
         recordCommandMessage(hub,`${request.label}: confirmed by newer bridge status.`)
       }
     }
   }
-  async function bridgeControl(hub, card, operation, value='') {
+  async function bridgeControl(hub, card, operation, value='', extra={}) {
     hub=currentHubs.find(item=>item.id===hub.id)
     card=hub?.bridgeCards?.find(item=>item.id===card.id)
     if (!commandAvailable(hub) || !hubAllows(hub,'bridgeControl') || !card) return
@@ -697,8 +697,10 @@
     bridgeRequests.set(key,true);recordCommandMessage(hub,`${label}: submitting request…`);renderHubs(currentHubs)
     const request={hub:hub.id,action:'bridge-control',node:'',permanent:false,operation,
       bridgeId:card.id,destination:operation==='connect'?value:'',client:operation==='kick'?value:'',bridgeMode:operation==='mode'?value:''}
-    const observe=()=>{bridgeObservations.set(key,{hub,bridgeId:card.id,operation,value,label,
-      baseline:Number(hub.statusGeneratedEpoch)||0,deadline:Date.now()+60000});void refresh()}
+    if(operation==='kick'&&extra.clientId)request.clientId=extra.clientId
+    const matches=[value,...(extra.matches||[])].map(item=>String(item).toLowerCase())
+    const observe=()=>{bridgeObservations.set(key,{hub,bridgeId:card.id,operation,value,matches,label,
+      baseline:Number(hub.statusGeneratedEpoch)||0,deadline:Date.now()+120000});void refresh()}
     try {
       const response=await fetch('api.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ASRPlus-Requested-With':'control'},body:JSON.stringify(request)})
       const payload=await response.json()
@@ -909,11 +911,11 @@
           const destination=card.destinations?.length?element('select'):element('input')
           destination.setAttribute('aria-label',`${card.title} destination`)
           if(destination.tagName==='SELECT'){destination.append(element('option','','Destination'));destination.options[0].value='';for(const item of card.destinations){const option=element('option','',item.label);option.value=item.value;destination.append(option)}}else{destination.maxLength=80;destination.value=card.destination||''}
-          const connect=element('button','','Connect');connect.type='button';connect.disabled=busy||!commandAvailable(hub);connect.addEventListener('click',()=>{const value=destination.value.trim();if(value)void bridgeControl(hub,card,'connect',value)})
+          const connect=element('button','','Connect');connect.type='button';connect.disabled=busy||!commandAvailable(hub);connect.addEventListener('click',()=>{const value=destination.value.trim();const shown=destination.tagName==='SELECT'?destination.selectedOptions[0]?.textContent||'':'';if(value)void bridgeControl(hub,card,'connect',value,{matches:shown?[shown,shown.replace(/\s+\(\d{5}\)$/,'')]:[]})})
           const disconnect=element('button','','Disconnect');disconnect.type='button';disconnect.disabled=busy||!commandAvailable(hub);disconnect.addEventListener('click',()=>void bridgeControl(hub,card,'disconnect'))
           controls.append(destination,connect,disconnect);box.append(controls)
         }
-        if((card.clients||[]).length){const clients=element('div','bridge-card-clients');for(const client of card.clients){const row=element('div','bridge-client-row');row.append(element('span','',client.identity));if(card.kickControl&&hubAllows(hub,'bridgeControl')){const kick=element('button','','Kick');kick.type='button';kick.disabled=busy||!commandAvailable(hub);kick.addEventListener('click',()=>{if(confirm(`Kick ${client.identity} from ${card.title}?`))void bridgeControl(hub,card,'kick',client.identity)});row.append(kick)}clients.append(row)}box.append(clients)}
+        if((card.clients||[]).length){const clients=element('div','bridge-card-clients');for(const client of card.clients){const row=element('div','bridge-client-row');row.append(element('span','',client.identity));if(card.kickControl&&hubAllows(hub,'bridgeControl')){const kick=element('button','','Kick');kick.type='button';kick.disabled=busy||!commandAvailable(hub);kick.addEventListener('click',()=>void bridgeControl(hub,card,'kick',client.identity,{clientId:client.clientId||''}));row.append(kick)}clients.append(row)}box.append(clients)}
         if(busy)box.append(element('div','bridge-card-pending','Pending confirmation…'))
         grid.append(box)
       }

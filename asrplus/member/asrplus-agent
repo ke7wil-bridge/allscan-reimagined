@@ -550,7 +550,16 @@ def broker_ban(config: dict, command: dict, *, wait_seconds: float = 50.0,
     return {"ok": False, "exitCode": 75, "message": "ban broker did not respond; ban state uncertain"}
 
 
-def broker_bridge(config: dict, command: dict, *, wait_seconds: float = 50.0,
+# A bridge request can switch the Net Bridge mode and then connect (two ASR
+# helper runs); wait for the broker's own bound plus slack.
+BRIDGE_WAIT_SECONDS = asrplus_bridge_control.MAX_SECONDS + 10
+
+
+class CommandBusy(RuntimeError):
+    """A redelivered command is still running here; its real result is not known yet."""
+
+
+def broker_bridge(config: dict, command: dict, *, wait_seconds: float = BRIDGE_WAIT_SECONDS,
                   poll_seconds: float = 0.2) -> dict:
     """Hand a signed request to the isolated root bridge broker."""
     identifier = str(command.get("id", ""))
@@ -570,9 +579,14 @@ def broker_bridge(config: dict, command: dict, *, wait_seconds: float = 50.0,
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-    started = subprocess.run(["/usr/bin/systemctl", "start", "asrplus-bridge-broker.service"],
-                             capture_output=True, text=True, timeout=10, check=False)
-    if started.returncode != 0:
+    # The broker is a oneshot unit: a blocking start would wait for the whole
+    # bridge operation. Queue it and wait for its result file instead.
+    try:
+        started = subprocess.run(["/usr/bin/systemctl", "start", "--no-block", "asrplus-bridge-broker.service"],
+                                 capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        started = None
+    if started is None or started.returncode != 0:
         return {"ok": False, "exitCode": 75, "message": "bridge broker did not start; result uncertain"}
     deadline = time.monotonic() + wait_seconds
     result_path = results / f"{identifier}.json"
@@ -720,6 +734,11 @@ def prune_ledger(ledger: dict, now: int) -> None:
         commands.pop(completed.pop(0), None)
 
 
+# Longest a first delivery may still be running before a redelivery reports
+# its outcome as uncertain (the agent was killed or the host restarted).
+COMMAND_BUSY_SECONDS = BRIDGE_WAIT_SECONDS + 60
+
+
 def execute_once(config: dict, command: dict) -> dict:
     action = command.get("action")
     if action in UPDATE_ACTIONS:
@@ -756,6 +775,12 @@ def execute_once(config: dict, command: dict) -> dict:
                 raise IntegrityError("command ID was replayed with different content")
             if record.get("state") == "complete" and isinstance(record.get("acknowledgment"), dict):
                 return record["acknowledgment"]
+            started = record.get("updatedEpoch")
+            if (record.get("state") == "executing" and type(started) is int
+                    and 0 <= now - started <= COMMAND_BUSY_SECONDS):
+                # The first delivery is still running (a slow bridge change can
+                # outlast the master's lease). Answer later with its real result.
+                raise CommandBusy("command is still executing")
             outcome = {"ok": False, "exitCode": 75,
                        "message": "prior command execution outcome is uncertain; duplicate execution refused"}
             acknowledgment = sign_acknowledgment(
@@ -820,7 +845,10 @@ def poll_only(config: dict) -> int:
         raise SystemExit("command poll was rejected")
     command = response.get("command")
     if isinstance(command, dict):
-        outcome = execute_once(config, command)
+        try:
+            outcome = execute_once(config, command)
+        except CommandBusy:
+            return 0  # the first run acknowledges with the real result
         ack = run_ssh(config, "asrplus-ack " + command["id"], json.dumps(outcome))
         if ack.returncode or json.loads(ack.stdout or "{}").get("ok") is not True:
             raise SystemExit("command acknowledgement was rejected")
@@ -849,7 +877,10 @@ def sync_once(config: dict) -> int:
         raise SystemExit("status sync was rejected")
     command = response.get("command")
     if isinstance(command, dict):
-        outcome = execute_once(config, command)
+        try:
+            outcome = execute_once(config, command)
+        except CommandBusy:
+            return 0  # the first run acknowledges with the real result
         acknowledged = run_ssh(config, f"asrplus-ack {command['id']}", json.dumps(outcome))
         # Preserve live hub behavior: publish confirmed link transitions
         # promptly, without treating a queued command as confirmed state.
@@ -1007,7 +1038,10 @@ def endpoint(config: dict, stdin=None) -> dict:
         return {"ok": True, "status": status}
     integrity = load_agent_config(config)
     if verb == "command":
-        return {"ok": True, "ack": execute_once(config, payload)}
+        try:
+            return {"ok": True, "ack": execute_once(config, payload)}
+        except CommandBusy:
+            return {"ok": False, "busy": True, "message": "command is still executing"}
     # Serialize signed policy acceptance with its one-shot Favorites CAS.
     lock = policy_paths(config)["policy_path"].with_suffix(".apply.lock")
     lock.parent.mkdir(parents=True, exist_ok=True)

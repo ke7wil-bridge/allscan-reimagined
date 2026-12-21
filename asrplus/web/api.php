@@ -122,7 +122,7 @@ $raw = file_get_contents('php://input', false, null, 0, 4097);
 $request = is_string($raw) && strlen($raw) <= 4096 ? json_decode($raw, true) : null;
 if (!is_array($request) || array_is_list($request)
     || array_diff(array_keys($request), ['hub', 'action', 'node', 'permanent',
-        'operation', 'bridgeId', 'destination', 'client', 'bridgeMode'])) {
+        'operation', 'bridgeId', 'destination', 'client', 'clientId', 'bridgeMode'])) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid control request.'], 400);
 }
 $hubId = $request['hub'] ?? null;
@@ -148,13 +148,15 @@ if ($action === 'bridge-control') {
     $destination = $request['destination'] ?? '';
     $client = $request['client'] ?? '';
     $bridgeMode = $request['bridgeMode'] ?? '';
+    $clientId = $request['clientId'] ?? '';
     if (!is_string($operation) || !in_array($operation, ['connect', 'disconnect', 'kick', 'mode'], true)
         || !is_string($bridgeId) || !preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $bridgeId)
-        || !is_string($destination) || !is_string($client) || !is_string($bridgeMode)
+        || !is_string($destination) || !is_string($client) || !is_string($bridgeMode) || !is_string($clientId)
         || ($operation === 'connect' && !preg_match('/^[A-Za-z0-9][A-Za-z0-9 ._#:\/+\-]{0,79}$/D', $destination))
         || ($operation !== 'connect' && $destination !== '')
         || ($operation === 'kick' && !preg_match('/^[A-Za-z0-9][A-Za-z0-9 @._#\/+:\-]{0,47}$/D', $client))
         || ($operation !== 'kick' && $client !== '')
+        || ($clientId !== '' && ($operation !== 'kick' || !preg_match('/^[1-9][0-9]{0,8}$/D', $clientId)))
         || ($operation === 'mode' && !in_array($bridgeMode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true))
         || ($operation !== 'mode' && $bridgeMode !== '')) {
         asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid bridge control request.'], 400);
@@ -179,7 +181,7 @@ $helperRequest = ['hub' => $hubId, 'action' => $action, 'node' => $node,
     'permanent' => $permanent, 'actor' => $actor];
 if ($action === 'bridge-control') {
     $helperRequest += ['operation' => $operation, 'bridgeId' => $bridgeId,
-        'destination' => $destination, 'client' => $client, 'bridgeMode' => $bridgeMode];
+        'destination' => $destination, 'client' => $client, 'clientId' => $clientId, 'bridgeMode' => $bridgeMode];
 }
 [$exitCode, $result, $stderr] = asrplus_run_helper($command, $helperRequest);
 if (!$result) {

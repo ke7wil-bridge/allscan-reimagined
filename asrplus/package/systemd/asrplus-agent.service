@@ -7,7 +7,8 @@ ConditionPathExists=/etc/asrplus-agent.json
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/asrplus-agent --config /etc/asrplus-agent.json
-TimeoutStartSec=30
+# A signed bridge change may switch the Net Bridge mode and then connect.
+TimeoutStartSec=180
 User=root
 Group=root
 RuntimeDirectory=asrplus asrplus-bridge

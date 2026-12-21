@@ -381,7 +381,7 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(sent, {"hub": "hub-b", "action": "bridge-control", "node": "",
                                 "permanent": False, "actor": "testeradmin", "operation": "connect",
                                 "bridgeId": "ysf_wide", "destination": "12345", "client": "",
-                                "bridgeMode": ""})
+                                "clientId": "", "bridgeMode": ""})
 
         self.request_log.unlink()
         bad = {"hub": "hub-b", "action": "bridge-control", "node": "",
@@ -389,6 +389,14 @@ class WebDashboardTest(unittest.TestCase):
                "destination": "12345; reboot", "client": "", "bridgeMode": ""}
         self.assertEqual(self.post(bad)[0], 400)
         self.assertFalse(self.request_log.exists())
+        # A DMR client ID rides only on a Kick, and only as a plain number.
+        for extra in ({"clientId": "3101234"},
+                      {"operation": "kick", "destination": "", "client": "K7ABC", "clientId": "1; reboot"}):
+            self.assertEqual(self.post(dict(bad, destination="12345") | extra)[0], 400)
+        self.assertFalse(self.request_log.exists())
+        code, _ = self.post(dict(bad, operation="kick", destination="", client="K7ABC", clientId="3101234"))
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(self.request_log.read_text())["clientId"], "3101234")
 
     def test_dashboard_has_capability_discovered_bridge_controls(self):
         script = (WEB / "asrplus.js").read_text()

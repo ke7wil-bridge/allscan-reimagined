@@ -4,6 +4,8 @@ ConditionPathExists=/etc/asrplus-agent.json
 
 [Service]
 Type=oneshot
+# Two bounded ASR helper runs (mode switch, then connect) of 45 s each.
+TimeoutStartSec=120
 ExecStart=/usr/local/sbin/asrplus-bridge-broker --config /etc/asrplus-agent.json
 User=root
 Group=root

@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from typing import Callable
+
+import asrplus_bridge_control
 
 CONFIG = Path("/etc/allscan-reimagined/config.json")
 CLIENTS = Path("/var/www/html/asr/asr-connected-clients.json")
@@ -49,7 +52,7 @@ def _destinations(row: dict, mode: str, ysf_root: Path) -> list[dict]:
                 continue
             ident, name = str(item.get("id", "")), _text(item.get("name"), 80)
             if re.fullmatch(r"[0-9]{5}", ident) and name:
-                values.append((name, f"{name} ({ident})"))
+                values.append((ident, f"{name} ({ident})"))
     seen, result = set(), []
     for value, label in values:
         if value.casefold() in seen:
@@ -78,15 +81,21 @@ def _clients(document: dict, row: dict, mode: str) -> list[dict]:
             continue
         seen.add(identity.casefold())
         connected = item.get("connected_since_epoch")
-        result.append({"identity": identity,
-                       "connectedSinceEpoch": int(connected) if type(connected) in (int, float) and connected > 0 else 0})
+        client = {"identity": identity,
+                  "connectedSinceEpoch": int(connected) if type(connected) in (int, float) and connected > 0 else 0}
+        # ASR's DMR Kick needs the current radio/hotspot ID (allscanLive.ts).
+        client_id = str(item.get("dmrid") or item.get("dmr_id") or item.get("id") or "").strip()
+        if mode == "dmr" and re.fullmatch(r"[0-9]{1,9}", client_id) and int(client_id) > 0:
+            client["clientId"] = client_id
+        result.append(client)
         if len(result) == 50:
             break
     return result
 
 
 def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
-            ysf_root: Path = YSF_RUNTIME) -> dict:
+            ysf_root: Path = YSF_RUNTIME,
+            kick_supported: Callable[[dict], bool] = asrplus_bridge_control.kick_supported) -> dict:
     config, clients = _json(config_path), _json(clients_path)
     active = str(config.get("netBridgeMode", "")).lower()
     if active not in MODES - {"zello"}:
@@ -109,7 +118,7 @@ def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
                       "title": _text(row.get("title") or f"{mode.upper()} Bridge", 80),
                       "cardType": card_type, "selected": net and active == mode,
                       "linkControl": net and row.get("allowTune") is True and permitted,
-                      "kickControl": mode in MODES,
+                      "kickControl": kick_supported(row),
                       "destinations": _destinations(row, mode, ysf_root) if net else [],
                       "clients": _clients(clients, row, mode)})
         if len(cards) == 32:
@@ -154,8 +163,13 @@ def sanitize(value: object) -> dict:
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 @._#/+:-]{0,47}", identity):
                 continue
             since = item.get("connectedSinceEpoch")
-            client_rows.append({"identity": identity,
-                                "connectedSinceEpoch": int(since) if type(since) is int and since > 0 else 0})
+            client = {"identity": identity,
+                      "connectedSinceEpoch": int(since) if type(since) is int and since > 0 else 0}
+            client_id = item.get("clientId")
+            if (mode == "dmr" and isinstance(client_id, str) and re.fullmatch(r"[0-9]{1,9}", client_id)
+                    and int(client_id) > 0):
+                client["clientId"] = client_id
+            client_rows.append(client)
         cards.append({"id": bridge_id, "mode": mode, "node": node,
                       "title": _text(row.get("title"), 80), "cardType": card_type,
                       "selected": row.get("selected") is True, "linkControl": row.get("linkControl") is True,
