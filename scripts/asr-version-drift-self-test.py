@@ -229,3 +229,32 @@ for verb in ("--review-preview", "--review-approve"):
     assert line in policy.splitlines()
     assert policy.count(line) == 1
 print("Health settings review API and least-privilege wiring: PASS")
+
+# Approval re-runs the audit at once so the health item does not stay yellow
+# until the 30-minute timer (Josh, 2026-12-19).
+import io
+import sys
+calls = []
+class Done:
+    def __init__(self, code): self.returncode = code
+def fake_run(cmd, **kw):
+    calls.append(cmd); return Done(0)
+assert module.refresh_report(fake_run) is True and calls[-1] == ["systemctl", "start", module.DRIFT_SERVICE]
+assert module.refresh_report(lambda *a, **k: Done(1)) is False
+def slow(*a, **k): raise subprocess.TimeoutExpired("systemctl", 10)
+assert module.refresh_report(slow) is False
+saved = (module.review_settings, os.geteuid, sys.stdin, sys.stdout)
+try:
+    for reply, expect in (({"ok": True, "approved": True}, True), ({"ok": True, "alreadyApproved": True}, True),
+                          ({"ok": True, "ticket": "t"}, False)):
+        calls.clear()
+        module.review_settings = lambda *a, **k: dict(reply)
+        os.geteuid = lambda: 0
+        sys.stdin = io.TextIOWrapper(io.BytesIO(b'{"session": "x"}'))
+        sys.stdout = io.StringIO()
+        assert module.review_command("approve", fake_run) == 0
+        out = json.loads(sys.stdout.getvalue())
+        assert bool(calls) is expect and (out.get("refreshed") is True) is expect, out
+finally:
+    module.review_settings, os.geteuid, sys.stdin, sys.stdout = saved
+print("Approval refreshes the drift report: PASS")

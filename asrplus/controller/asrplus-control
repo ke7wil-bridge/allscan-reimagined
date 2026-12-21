@@ -25,6 +25,7 @@ import asrplus_link_mode
 from asrplus_command_integrity import load_central_hub, sign_command, verify_command
 from asrplus_drop_client import drop_client, normalize_callsign
 from asrplus_native_link_result import execute_native_link
+from asrplus_bridge_hold import link_or_hold
 import asrplus_network
 
 
@@ -409,8 +410,9 @@ def main() -> int:
                 result = asrplus_bridge_control.execute(command)
             else:
                 ilink = asrplus_link_mode.ilink_code(action, link_mode, permanent)
-                result = execute_native_link(
-                    ["/usr/sbin/asterisk", "-rx", f"rpt cmd {hub.node} ilink {ilink} {node}"])
+                # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
+                result = link_or_hold(action, hub.node, node, lambda: execute_native_link(
+                    ["/usr/sbin/asterisk", "-rx", f"rpt cmd {hub.node} ilink {ilink} {node}"]))
             outcome = ("acknowledged" if result["ok"] else
                        "uncertain" if result["exitCode"] == 75 else "rejected")
             command.update({"result": "accepted" if result["ok"] else

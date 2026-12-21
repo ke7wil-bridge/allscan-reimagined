@@ -29,6 +29,7 @@ import signal
 import stat
 import subprocess
 from asrplus_native_link_result import execute_native_link
+from asrplus_bridge_hold import link_or_hold
 from asrplus_drop_client import drop_client, normalize_callsign
 import sys
 import tempfile
@@ -40,6 +41,8 @@ import asrplus_policy
 import asrplus_bridge_control
 import asrplus_link_mode
 import asrplus_settings_backup
+import asrplus_settings_restore
+import asrplus_backup_destination
 import asrplus_bridge_inventory
 import asrplus_site
 import asrplus_favorites_transport as favorites_wire
@@ -470,11 +473,14 @@ def settings_backup_status(config: dict) -> dict:
             "latestUtc": str(value.get("latestUtc", ""))[:40],
             "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
             "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
-            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal")),
+            # Off-node copy: state, type and times only; never destination details.
+            "upload": asrplus_backup_destination.read_status(path.with_name(asrplus_backup_destination.STATUS_NAME))
+            } | asrplus_settings_restore.read_results(path)
 
 
 def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -> dict | None:
-    names = {"settingsBackup", "settingsBackupHour", "settingsBackupRetention"}
+    names = {"settingsBackup", "settingsBackupHour", "settingsBackupRetention", "settingsRestoreRequest"}
     status = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
     if not names.intersection(document.get("settings", {})) and not status.exists():
         return None  # Old policies do not create new state; a later reset still turns it off.
@@ -482,8 +488,11 @@ def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -
     state = Path(config.get("settingsBackupState", asrplus_settings_backup.STATE))
     crypto = asrplus_settings_backup.load_asr_crypto() if settings["settingsBackup"] == 1 else None
     manager = asrplus_settings_backup.Backup(root, state, status, crypto, owner=os.geteuid())
-    return manager.configure(settings["settingsBackup"] == 1,
-                             settings["settingsBackupRetention"], settings["settingsBackupHour"])
+    result = manager.configure(settings["settingsBackup"] == 1,
+                               settings["settingsBackupRetention"], settings["settingsBackupHour"])
+    if settings["settingsBackup"] == 1 and settings.get("settingsRestoreRequest", 0):
+        asrplus_settings_restore.apply_request(manager, settings["settingsRestoreRequest"])
+    return result
 
 
 def stamped_status(config: dict) -> dict:
@@ -636,7 +645,8 @@ def execute_action(config: dict, command: dict) -> dict:
                      if helper else
                      ["/usr/sbin/asterisk", "-rx",
                       f"rpt cmd {config['node']} ilink {ilink} {remote}"])
-        return execute_native_link(arguments)
+        # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
+        return link_or_hold(action, str(config["node"]), remote, lambda: execute_native_link(arguments))
     if action == "drop-client":
         # Drop one callsign-only web/IaxRpt client on this node.
         if not normalize_callsign(remote):
