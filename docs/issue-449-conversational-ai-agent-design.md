@@ -204,3 +204,15 @@ states, known limitations, and a tested uninstall. Claims must distinguish Pi
 3B, Pi 3B+, Pi 4, and companion-host results.
 
 Issue context: [#449](https://github.com/ke7wil-bridge/allscan-reimagined/issues/449).
+
+## Phase 2 protocol fixture (implemented)
+
+`src/lib/aiCompanionProtocol.ts` is a pure module with no runtime effect while
+the feature is off; `scripts/asr-449-ai-protocol-self-test.mjs` exercises it
+against a fake companion in CI. Frozen V1 limits (Pi 3B/3B+/Pi 4 results are
+still **untested**; KJ5IRQ owns the plain-3B run, due about Jan 10): request
+2 KB, companion reply 16 KB, tool result 8 KB, 4 tool calls and 30 s per turn,
+6 turns/minute, reply 2000 chars, 25 list items, 64-char strings, 30 s audio.
+Tools: node_identity, connections, current_talker, recent_talkers,
+bridge_status. Companion URLs must be https (http only for loopback), on a
+private network, and exactly match an operator-approved origin.

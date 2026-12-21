@@ -396,6 +396,7 @@ run_commands() (
 node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
 node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
 node "$ROOT/scripts/asr-passkeys-browser-self-test.mjs"
+node "$ROOT/scripts/asr-449-ai-protocol-self-test.mjs"
 
 )
 
