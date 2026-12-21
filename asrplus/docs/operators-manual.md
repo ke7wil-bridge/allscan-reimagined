@@ -115,6 +115,13 @@ For each member, one at a time:
 8. On the master run `sudo asrplus status`. Confirm the member becomes online.
 9. Repeat for the next member.
 
+Remote bridge controls are off for each new member. The member's operator
+opts in by adding `--allow-bridge-control` to `sudo asrplus join` on the
+member. Only then can the master change that member's Net Bridge mode, connect
+or disconnect a bridge, or kick a listed bridge client. The choice travels in
+the join and approval codes and is checked on both nodes; joining again
+without the option turns it off.
+
 Approving the same member again rotates its command key. Removing a member
 revokes its master-side key and status.
 
@@ -196,9 +203,17 @@ For an installed Net Bridge, administrators can:
 
 1. Select an installed mode.
 2. Pick an approved destination or catalog entry.
-3. Connect or disconnect.
-4. Kick a listed client when ASR exposes a supported backend.
+3. Connect or disconnect. Connecting a card whose mode is not the active Net
+   Bridge mode switches the mode first, the same way ASR does.
 
+Administrators can also Kick a listed client on the same bridges where ASR
+itself shows Kick: Zello, and standard bridge cards whose ASR Kick adapter is
+running. Net Bridge cards have no Kick button.
+
+These remote controls are available only for members whose operator turned on
+bridge control when joining.
+
+A mode switch plus connect can take up to about two minutes on a slow node.
 The page waits for newer ASR bridge status before confirming the requested
 result. A queued request is not proof that the digital network accepted it.
 
