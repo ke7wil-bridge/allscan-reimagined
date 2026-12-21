@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import asrplus_settings_backup
+import asrplus_backup_destination
 import asrplus_bridge_inventory
 import asrplus_update_status
 import asrplus_release_check_request
@@ -188,7 +189,8 @@ def clean_settings_backup(value: object) -> dict:
             "checkedUtc": stamp("checkedUtc"), "latestUtc": stamp("latestUtc"),
             "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
             "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
-            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal")),
+            "upload": asrplus_backup_destination.project_status(value.get("upload"))}
 
 
 def sanitize_status(hub: str, payload: dict) -> dict:
