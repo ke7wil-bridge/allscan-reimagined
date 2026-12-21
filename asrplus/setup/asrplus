@@ -82,6 +82,9 @@ KEY_ID_FILE = "/etc/asrplus/command.key-id"
 ENROLL_OPEN = "/etc/asrplus/enroll-open"
 JOIN_STATE = "/etc/asrplus/join.json"
 MASTER_KEY = "/etc/asrplus/master-ssh-key"
+# On a member: the master's Ed25519 public key, pinned at finish, that the
+# network's exemption list must be signed with (root-only).
+MASTER_SIGNING_KEY = "/etc/asrplus/master-signing.pub"
 MEMBER_USER = "asrplus"
 MEMBER_HOME = "/var/lib/asrplus-ssh"
 AUTHORIZED = MEMBER_HOME + "/.ssh/authorized_keys"
@@ -487,6 +490,7 @@ def finish(args) -> int:
         source = f'from="{args.allow_from}",'
     make_member_user()
     save_authorized([f'{source}restrict,command="{FORCED}" {master_key} {MARK}master'])
+    write(MASTER_SIGNING_KEY, master_key + "\n", 0o600)
     sudoers = f"{MEMBER_USER} ALL=(root) NOPASSWD: {AGENT} --config {AGENT_CONFIG} --endpoint\n"
     if SYSTEM:
         probe = path(SUDOERS + ".new")
@@ -816,7 +820,8 @@ def off(args) -> int:
             run(["userdel", MEMBER_USER])
     removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, MASTER_KEY, MASTER_KEY + ".pub",
                KNOWN_HOSTS, COMMAND_KEY, KEY_ID_FILE, ENROLL_OPEN, JOIN_STATE,
-               "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json"]
+               "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json", MASTER_SIGNING_KEY,
+               "/etc/asrplus/capacity-exemptions.signed.json", "/etc/asrplus/capacity-exemptions.last-good.json"]
     for item in removed:
         path(item).unlink(missing_ok=True)
     for directory in (KEYS, "/var/lib/asrplus", "/var/lib/asrplus-agent", MEMBER_HOME):

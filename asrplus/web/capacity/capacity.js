@@ -327,7 +327,7 @@
 
   // ---- exemptions
   let exemptEdited = false;
-  ['exempt-bridges', 'exempt-on', 'exempt-list'].forEach((id) => $(id).addEventListener('input', () => { exemptEdited = true; }));
+  ['exempt-bridges', 'exempt-on', 'exempt-list', 'exempt-echolink', 'exempt-iax'].forEach((id) => $(id).addEventListener('input', () => { exemptEdited = true; }));
 
   function renderExempt(info) {
     $('exempt-network').textContent = info.network.length ? `Always exempt: this network's nodes (${info.network.join(' ')}).` : '';
@@ -335,6 +335,19 @@
     $('exempt-bridges').value = info.bridges.join(' ');
     $('exempt-on').checked = info.whitelist.on;
     $('exempt-list').value = info.whitelist.nodes.join(' ');
+    $('exempt-echolink').value = (info.whitelist.echolink || []).join(' ');
+    $('exempt-iax').value = (info.whitelist.iax || []).join(' ');
+  }
+
+  const LIST_STATES = {
+    'last-good': 'kept its last verified list',
+    refused: 'could not verify the list and uses no extra exemptions',
+  };
+
+  function renderExemptNodes(nodes) {
+    const notes = nodes.filter((node) => node.node_status && node.node_status.exemptList && LIST_STATES[node.node_status.exemptList.state])
+      .map((node) => `${node.label} ${LIST_STATES[node.node_status.exemptList.state]}.`);
+    $('exempt-nodes').textContent = notes.join(' ');
   }
 
   function nodeList(id) {
@@ -345,14 +358,20 @@
     if (busy) return;
     const bridges = nodeList('exempt-bridges');
     const nodes = nodeList('exempt-list');
+    const echolink = nodeList('exempt-echolink').map((item) => item.toUpperCase());
+    const iax = nodeList('exempt-iax').map((item) => item.toUpperCase());
     if ([...bridges, ...nodes].some((item) => !/^[0-9]{3,10}$/.test(item))) {
-      notice('Bridges and whitelisted stations must be node numbers.');
+      notice('Bridges and whitelisted AllStar nodes must be node numbers.');
+      return;
+    }
+    if ([...echolink, ...iax].some((item) => !/^[A-Z0-9][A-Z0-9/_.@:-]{0,39}$/.test(item))) {
+      notice('EchoLink and app stations must be callsigns or account names (letters, digits, - / _ . @ :).');
       return;
     }
     busy = true;
     $('exempt-save').disabled = true;
     try {
-      const data = await call({ action: 'exempt-save', exempt: { bridges, whitelist: { on: $('exempt-on').checked, nodes } } });
+      const data = await call({ action: 'exempt-save', exempt: { bridges, whitelist: { on: $('exempt-on').checked, nodes, echolink, iax } } });
       exemptEdited = false;
       render(data);
       notice(data.message || 'Saved.', 'info');
@@ -369,6 +388,7 @@
     if (data.recording) renderRecording(data.recording);
     if (data.idle) renderIdle(data.idle);
     if (data.exempt) renderExempt(data.exempt);
+    if (data.nodes) renderExemptNodes(data.nodes);
     if (!edited) {
       included = new Set(data.nodes.filter((node) => node.included).map((node) => node.id));
       $('limit').value = String(data.limit);
