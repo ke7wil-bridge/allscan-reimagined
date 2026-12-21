@@ -362,6 +362,23 @@ def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any, recordi
             "recording": _clean_recording(recording), "idle": _clean_idle(idle)}
 
 
+LEGACY_PROBLEM = "Using the older settings check; join again to use the signed exemption list."
+
+
+def _no_key(env: Env, controller: bool) -> bool:
+    import asrplus_exempt_list
+    try:
+        return asrplus_exempt_list.signer_key(env, controller) is None
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _legacy(rejoin: bool) -> dict:
+    import asrplus_exempt_list
+    return {"state": "legacy", "revision": 0, "entries": asrplus_exempt_list.empty(),
+            "problem": LEGACY_PROBLEM if rejoin else ""}
+
+
 def _signed_exemptions(env: Env, blob: Any, controller: bool) -> dict:
     """The verified exemption list for this node (never raises: a failure means no extra exemptions)."""
     import asrplus_exempt_list
@@ -424,22 +441,40 @@ def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> di
         local = _read_json(env.path(LOCAL_SETTINGS))
         signed = _signed_exemptions(env, local.get("capacityExemptList"), True) if isinstance(local, dict) else None
         local = local if isinstance(local, dict) else {}
+        exempt = network_nodes(env)
+        if signed is not None and _no_key(env, True):
+            # This master has no Ed25519 key: the older local list, as before.
+            extra = local.get("capacityExtraExempt")
+            exempt = exempt + [item for item in (extra if isinstance(extra, list) else []) if isinstance(item, str)]
+            signed = _legacy(False)
         return _clean_desired(local.get("capacity", 0), local.get("capacityEnforce", 0),
-                              local.get("capacityLimit", 60), network_nodes(env), _local_recording(env, local),
+                              local.get("capacityLimit", 60), exempt, _local_recording(env, local),
                               local, signed)
     config = _read_json(env.path(AGENT_CONFIG))
     if not isinstance(config, dict) or active_policy is None:
         return _clean_desired(0, 0, 60, [])
     settings, signed = asrplus_policy.effective(None), None
+    exempt = []
     try:
         policy = active_policy(config)
         if isinstance(policy, dict) and isinstance(policy.get("settings"), dict):
             settings = policy["settings"]
-            signed = _signed_exemptions(env, settings.get("capacityExemptList"), False)
+            exempt = settings.get("capacityExempt")
+            own = settings.get("capacityNetwork")
+            if _no_key(env, False):
+                # No pinned Ed25519 key (joined before keys were pinned, or the
+                # pin is not trustworthy): exactly as before, from the HMAC
+                # settings alone. EchoLink and app entries need the signed list.
+                signed = _legacy(True)
+            elif not isinstance(own, list):
+                signed = _legacy(False)   # a master that does not send the network's own nodes apart
+            else:
+                exempt = own              # the extras come only from the signed list
+                signed = _signed_exemptions(env, settings.get("capacityExemptList"), False)
     except Exception:  # an unreadable policy means defaults: off (the last verified list is kept)
         pass
     return _clean_desired(settings.get("capacity"), settings.get("capacityEnforce"),
-                          settings.get("capacityLimit"), settings.get("capacityExempt"),
+                          settings.get("capacityLimit"), exempt,
                           settings.get("capacityRecording"), settings, signed)
 
 
@@ -640,7 +675,7 @@ def _list_view(value: Any) -> dict:
     """How this node's exemption list stands (counts and state only, no stations)."""
     value = value if isinstance(value, dict) else {}
     revision = value.get("revision")
-    return {"state": value.get("state") if value.get("state") in {"none", "verified", "last-good", "refused"} else "none",
+    return {"state": value.get("state") if value.get("state") in {"none", "verified", "last-good", "refused", "legacy"} else "none",
             "revision": revision if type(revision) is int and 0 <= revision < 2**53 else 0,
             "problem": str(value.get("problem") or "")[:160]}
 

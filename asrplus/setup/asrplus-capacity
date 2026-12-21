@@ -212,7 +212,8 @@ def exempt_command(env: network.Env, args) -> int:
     for node in result.get("nodes") or []:
         listed = (node.get("node_status") or {}).get("exemptList") or {}
         state = {"verified": "signed list verified", "last-good": "kept the last verified list",
-                 "refused": "list refused, no extra exemptions", "none": "no extra exemptions"}.get(listed.get("state"), "")
+                 "refused": "list refused, no extra exemptions", "none": "no extra exemptions",
+                 "legacy": "using the older settings check; join again to use the signed exemption list"}.get(listed.get("state"), "")
         if state:
             print(f"  {node['label']} ({node['node']}): {state}" + (f" - {listed['problem']}" if listed.get("problem") else ""))
     return 0

@@ -96,10 +96,11 @@ class Exemptions(unittest.TestCase):
         self.assertIsNone(self.settings_of("hub-b")["capacityExemptList"])
         self.assertFalse((self.root / exempt_list.SIGNED).exists())   # nothing to sign
 
-    def test_bridges_travel_only_in_the_signed_list(self):
+    def test_bridges_travel_signed_and_in_the_older_form(self):
         capnet.save(self.env, nodes=["hub-a", "hub-b"], exempt={"bridges": ["1500"], "whitelist": {"nodes": ["2001"]}})
         settings = self.settings_of("hub-b")
-        self.assertEqual(settings["capacityExempt"], ["1997", "1998", "1999"])   # the policy alone adds nothing
+        self.assertEqual(settings["capacityExempt"], ["1500", "1997", "1998", "1999"])   # same form as before
+        self.assertEqual(settings["capacityNetwork"], ["1997", "1998", "1999"])
         document = exempt_list.verify(settings["capacityExemptList"], self.master_key)
         self.assertEqual(document["entries"]["bridges"], ["1500"])
         self.assertEqual(document["entries"]["whitelist"]["allstar"], [])      # whitelist still off
@@ -197,9 +198,6 @@ class Exemptions(unittest.TestCase):
         want = self.member_desired(settings | {"capacityExemptList": bad})
         self.assertEqual(want["exemptList"]["state"], "refused")
         self.assertEqual((want["exempt"], want["scoped"]), (["1997", "1998", "1999"], {"echolink": [], "iax": []}))
-        # No pinned key: nothing verifies, so again only the network's own nodes.
-        unpinned = self.member_desired(settings, key=None)
-        self.assertEqual((unpinned["exemptList"]["state"], unpinned["exempt"]), ("refused", ["1997", "1998", "1999"]))
         # Capacity settings still apply: the limit stays in force for everyone else.
         self.assertEqual((want["capacity"], want["enforce"]), (settings["capacity"], settings["capacityEnforce"]))
 
@@ -240,8 +238,9 @@ class Exemptions(unittest.TestCase):
             self.assertIsNone(exempt_list.signer_key(env, False), why)
             self.assertFalse(env.path(exempt_list.PINNED_KEY).exists(), why)
             want = capacity.desired(env, lambda config: {"settings": self.settings_of("hub-b")})
-            self.assertEqual((want["exemptList"]["state"], want["exempt"]), ("refused", ["1997", "1998", "1999"]), why)
-            self.assertIn("Join it to the network again", want["exemptList"]["problem"], why)
+            # Exactly as before this change: the older HMAC-carried list, no EchoLink/app scopes.
+            self.assertEqual((want["exemptList"]["state"], want["exempt"]), ("legacy", ["1500", "1997", "1998", "1999"]), why)
+            self.assertEqual(want["exemptList"]["problem"], capacity.LEGACY_PROBLEM, why)
 
         exempt_list.TRUSTED_UID = os.getuid()
         env = member_env(self, None)
@@ -277,6 +276,34 @@ class Exemptions(unittest.TestCase):
         sticky = Path("/tmp")
         if sticky.stat().st_mode & 0o002:
             self.assertFalse(exempt_list.trusted_path(sticky / "anything"))
+
+    def test_unpinned_member_keeps_the_older_bridge_and_whitelist_exemptions(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"], "whitelist": {
+            "on": True, "nodes": ["2001"], "echolink": ["W1AW"], "iax": ["K1ABC"]}})
+        settings = self.settings_of("hub-b")
+        want = self.member_desired(settings, key=None)
+        self.assertEqual(want["exempt"], ["1500", "1997", "1998", "1999", "2001"])     # as main does today
+        self.assertEqual(want["scoped"], {"echolink": [], "iax": []})                  # new scopes need the signed list
+        self.assertEqual(want["exemptList"], {"state": "legacy", "revision": 0, "problem": capacity.LEGACY_PROBLEM})
+        capacity.apply(self.member, want)
+        self.assertEqual(capacity.status(self.member)["exemptList"]["problem"],
+                         "Using the older settings check; join again to use the signed exemption list.")
+        # A policy from main itself (no capacityExemptList, no capacityNetwork) works the same way.
+        main_form = {key: value for key, value in settings.items() if key not in {"capacityExemptList", "capacityNetwork"}}
+        self.assertEqual(self.member_desired(main_form, key=None)["exempt"], want["exempt"])
+
+    def test_pinned_member_ignores_an_exemption_only_the_older_form_carries(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"]})
+        settings = self.settings_of("hub-b")
+        sneaky = settings | {"capacityExempt": sorted(settings["capacityExempt"] + ["2999"])}
+        want = self.member_desired(sneaky)
+        self.assertEqual(want["exemptList"]["state"], "verified")
+        self.assertEqual(want["exempt"], ["1500", "1997", "1998", "1999"])            # 2999 is not in the signed list
+        # Bridges and whitelist come only from the signed list: with that list refused, only the network's nodes.
+        bad = {"document": settings["capacityExemptList"]["document"],
+               "signature": settings["capacityExemptList"]["signature"].replace("A", "B", 3)}
+        refused = self.member_desired(sneaky | {"capacityExemptList": bad})
+        self.assertEqual((refused["exemptList"]["state"], refused["exempt"]), ("refused", ["1997", "1998", "1999"]))
 
     def test_unsignable_list_changes_nothing(self):
         capnet.save(self.env, nodes=["hub-b"])

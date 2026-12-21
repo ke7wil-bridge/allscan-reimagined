@@ -223,8 +223,13 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   SSHSIG namespace `asrplus-exemptions-v1`; members pin that key at `finish`
   in `/etc/asrplus/master-signing.pub`; a member that joined earlier takes it
   from its login list only if that file and every folder up to `/` are
-  root-owned, not group/other-writable and not symlinks, otherwise it reports
-  that it needs to join again). A node refuses a list that is
+  root-owned, not group/other-writable and not symlinks). A member with no
+  pinned key works exactly as before: it uses bridges and whitelisted node
+  numbers from the HMAC-signed `capacityExempt` (the master still sends that
+  form) and shows "Using the older settings check; join again to use the
+  signed exemption list." EchoLink and app entries need the signed list. A
+  pinned member takes only the network's own nodes (`capacityNetwork`) from
+  the HMAC settings and everything else from the signed list. A node refuses a list that is
   unsigned, damaged, signed by another key or older than the last one it
   verified, and keeps its last verified list; with none, it has no extra
   exemptions. Exemptions only ever name stations, so a bad list never admits

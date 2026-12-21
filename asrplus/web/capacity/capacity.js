@@ -342,6 +342,7 @@
   const LIST_STATES = {
     'last-good': 'kept its last verified list',
     refused: 'could not verify the list and uses no extra exemptions',
+    legacy: 'is using the older settings check; join it again to use the signed exemption list',
   };
 
   function renderExemptNodes(nodes) {

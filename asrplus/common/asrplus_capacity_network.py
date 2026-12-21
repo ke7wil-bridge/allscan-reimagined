@@ -121,6 +121,12 @@ def merge_exempt(current: dict, change: dict) -> dict:
     return merged
 
 
+def legacy_extra(exempt: dict) -> list[str]:
+    """Bridges and whitelisted node numbers in the older, HMAC-only form (whitelist only while on)."""
+    whitelist = exempt["whitelist"]
+    return sorted(set(exempt["bridges"]) | (set(whitelist["nodes"]) if whitelist["on"] else set()))
+
+
 def signed_entries(exempt: dict) -> dict:
     """What the signed list carries: bridges always, the whitelist only while it is on."""
     whitelist = exempt["whitelist"]
@@ -297,17 +303,23 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
     current = current or load_settings(env, net)
     if signed is _UNSIGNED:
         signed = signed_list(env, net, current["exempt"])
-    exempt = sorted({hub.node for hub in net.hubs})
+    own = sorted({hub.node for hub in net.hubs})
+    # Still sent in the same form as before, for members that have no pinned
+    # key yet (they keep working as they did); pinned members ignore the extras.
+    extra = legacy_extra(current["exempt"])
+    exempt = sorted(set(own) | set(extra))
     for hub in net.hubs:
         on = 1 if hub.id in current["nodes"] else 0
         sound = recording.blob(env) if on else None
         wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
-                  "capacityLimit": current["limit"], "capacityExempt": exempt, "capacityRecording": sound,
+                  "capacityLimit": current["limit"], "capacityExempt": exempt, "capacityNetwork": own,
+                  "capacityRecording": sound,
                   "capacityExemptList": signed}
         wanted |= idle_policy(current["idle"], on)
         if hub.controller:
             local = {key: value for key, value in wanted.items()
-                     if key not in {"capacityExempt", "capacityRecording"}}
+                     if key not in {"capacityExempt", "capacityNetwork", "capacityRecording"}} \
+                | {"capacityExtraExempt": extra}
             if sound:
                 local["capacityRecording"] = sound["sha256"]
                 capacity._atomic_bytes(env.path("etc/asrplus/capacity-recording.ulaw"),
@@ -335,7 +347,7 @@ def migrate_signed_list(env: Env) -> bool:
     if capacity.role(env) != "controller":
         return False
     local = capacity._read_json(env.path(capacity.LOCAL_SETTINGS))
-    if not isinstance(local, dict) or "capacityExemptList" in local or "capacityExtraExempt" not in local:
+    if not isinstance(local, dict) or "capacityExemptList" in local:
         return False
     try:
         push(env)

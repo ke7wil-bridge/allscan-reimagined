@@ -80,6 +80,11 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
 # never use a capacity slot.
 LIST_SETTINGS: dict[str, tuple[int, str]] = {
     "capacityExempt": (500, r"[0-9]{3,10}"),
+    # This network's own nodes alone. A member that pinned the master's
+    # Ed25519 key exempts only these from capacityExempt and takes bridges and
+    # the whitelist from the signed capacityExemptList. A member without a
+    # pinned key (or a master that does not send this) uses capacityExempt as is.
+    "capacityNetwork": (500, r"[0-9]{3,10}"),
     # Stations idle disconnect never touches (the operator's own list).
     "idleProtected": (200, r"[0-9]{3,10}"),
 }
