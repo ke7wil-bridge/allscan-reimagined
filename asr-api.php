@@ -400,14 +400,16 @@ function asr_global_ban_policy_digest(): string {
 }
 
 function asr_global_ban_admin_available(string $mode): bool {
-    return in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'zello'], true)
+    return in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar', 'zello'], true)
         && is_executable(ASR_GLOBAL_BAN_HELPER)
         && asr_global_ban_policy_digest() !== '';
 }
 
-function asr_runtime_client_admin(string $id, string $mode): array {
+// The validated, fresh capability manifest of a bridge's administration
+// adapter, or [] when there is none.
+function asr_runtime_admin_manifest(string $id, string $mode): array {
     if (!preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)
-        || !in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)
+        || !in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17', 'dstar'], true)
         || !is_executable(ASR_STANDALONE_ADMIN_HELPER)) return [];
 
     $root = @realpath(ASR_STANDALONE_ADMIN_DIR);
@@ -433,6 +435,12 @@ function asr_runtime_client_admin(string $id, string $mode): array {
         || ($cap['healthy'] ?? false) !== true
         || !preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/D', (string) ($cap['adapter'] ?? ''))
         || $heartbeat <= 0 || abs($now - $heartbeat) > 30) return [];
+    return $cap;
+}
+
+function asr_runtime_client_admin(string $id, string $mode): array {
+    $cap = asr_runtime_admin_manifest($id, $mode);
+    if ($cap === []) return [];
 
     $result = [];
     if (($cap['listClients'] ?? false) === true) $result[] = 'listClients';
@@ -468,6 +476,28 @@ function asr_runtime_client_admin(string $id, string $mode): array {
 
 function asr_is_supported_bridge($bridge): bool {
     return is_array($bridge) && in_array(asr_bridge_mode($bridge), ['dmr','ysf','p25','nxdn','m17','dstar','zello','beacon'], true);
+}
+
+// A kicked station stays on the reflector, but the bridge refuses its audio
+// for the hold (#708). Like DMR, it leaves the card's list until then.
+function asr_bridge_path_kicked(array $bridge): array {
+    $mode = asr_bridge_mode($bridge);
+    if (!in_array($mode, ['ysf', 'p25', 'nxdn', 'm17', 'dstar'], true)) return [];
+    $cap = asr_runtime_admin_manifest((string) ($bridge['id'] ?? ''), $mode);
+    if (($cap['adapter'] ?? '') !== 'asr-bridge-path-filter') return [];
+    $now = time();
+    $kicked = [];
+    foreach ((array) ($cap['appliedKicks'] ?? []) as $call => $until) {
+        $call = strtoupper((string) $call);
+        if (is_int($until) && $until > $now && preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $call)) $kicked[$call] = true;
+    }
+    return $kicked;
+}
+
+function asr_client_base_identity(string $value): string {
+    $value = strtoupper((string) (preg_split('/\s+/', trim($value))[0] ?? ''));
+    $base = (string) preg_replace('/[-\/][A-Z0-9]{1,4}$/', '', $value);
+    return $base !== '' ? $base : $value;
 }
 
 function asr_standalone_client_admin(array $bridge): array {
@@ -1665,6 +1695,65 @@ function asr_bridge_status_payload(): array {
     $counts = (array) ($clientState['counts'] ?? []);
     $clientMeta = (array) ($clientState['meta'] ?? []);
 
+    // Docker: the web container cannot read the host's bridge logs, so its own
+    // collector publishes an empty list. The host's fresh roster, relayed by
+    // the status watcher, is the current connected-client list.
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $entry = is_array($bridge[$id] ?? null) ? $bridge[$id] : [];
+        if (($entry['client_snapshot_source'] ?? '') !== 'host' || !is_array($entry['client_snapshot'] ?? null)) continue;
+        if (!in_array(asr_bridge_mode($configuredBridge), ['ysf', 'p25', 'nxdn', 'm17'], true)) continue;
+        if (($clients[$id] ?? []) !== []) continue;
+        $rows = [];
+        foreach ($entry['client_snapshot'] as $name) $rows[] = ['callsign' => $name, 'name' => $name];
+        $clients[$id] = $rows;
+        $counts[$id] = count($rows);
+        $clientMeta[$id] = ['kind' => 'current', 'mode' => asr_bridge_mode($configuredBridge)];
+    }
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge)) continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $kicked = asr_bridge_path_kicked($configuredBridge);
+        if ($kicked === [] || !is_array($clients[$id] ?? null)) continue;
+        $clients[$id] = array_values(array_filter($clients[$id], static fn($row): bool => !is_array($row)
+            || !isset($kicked[asr_client_base_identity((string) ($row['callsign'] ?? $row['name'] ?? ''))])));
+        $counts[$id] = count($clients[$id]);
+    }
+
+    // D-Star has no client roster. The reflector link is the one thing this
+    // bridge is connected to, so show that, and only while it is evidenced.
+    foreach ($configuredBridges as $configuredBridge) {
+        if (!is_array($configuredBridge) || asr_bridge_mode($configuredBridge) !== 'dstar') continue;
+        $id = (string) ($configuredBridge['id'] ?? '');
+        $entry = is_array($bridge[$id] ?? null) ? $bridge[$id] : [];
+        $reflector = strtoupper(substr(trim((string) ($entry['reflector'] ?? '')), 0, 7));
+        $module = strtoupper(substr(trim((string) ($entry['module'] ?? '')), 0, 1));
+        $protocol = substr(trim((string) ($entry['link_protocol'] ?? '')), 0, 20);
+        $linkedNow = ($entry['linked'] ?? null) === true && preg_match('/^[A-Z0-9]{3,7}$/D', $reflector) === 1;
+        $label = $linkedNow ? trim($reflector . ' ' . $module) : '';
+        $rows = [];
+        if ($linkedNow) {
+            // The reflector shares no roster, so list stations it has been
+            // heard from in the last 30 minutes.
+            $heard = [];
+            foreach ((array) ($entry['tx_events'] ?? []) as $event) {
+                if (!is_array($event) || time() - (int) ($event['epoch'] ?? 0) > 1800) continue;
+                $call = strtoupper(substr(trim((string) ($event['callsign'] ?? '')), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $call) === 1) $heard[$call] = true;
+            }
+            $lastCall = strtoupper(substr(trim((string) ($entry['last_source_user'] ?? '')), 0, 20));
+            if ($lastCall !== '' && time() - (int) ($entry['last_source_epoch'] ?? 0) <= 1800
+                && preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $lastCall) === 1) $heard[$lastCall] = true;
+            foreach (array_keys($heard) as $call) $rows[] = ['callsign' => $call, 'name' => $call . ' via ' . $label];
+        }
+        // D-Star has no roster and no disconnect signal, so these are talkers
+        // heard recently, never "connected" clients.
+        $clients[$id] = $rows;
+        $counts[$id] = 0;
+        $clientMeta[$id] = ['kind' => 'recent', 'mode' => 'dstar'];
+    }
+
     $externalZello = asr_zello_external_profile($configuredBridges);
     $externalSnapshot = $externalZello ? asr_zello_external_dashboard() : null;
     if ($externalZello) {
@@ -2209,7 +2298,17 @@ function asr_standard_bridge_live_statuses(): array {
                 'connected' => true,
             ];
         }
+        $clientSnapshot = null;
+        if (is_array($entry['client_snapshot'] ?? null)) {
+            $clientSnapshot = [];
+            foreach (array_slice($entry['client_snapshot'], 0, 200) as $name) {
+                $name = strtoupper(substr(trim((string) $name), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $name) === 1) $clientSnapshot[] = $name;
+            }
+        }
         $clean[$id] = [
+            'client_snapshot' => $clientSnapshot,
+            'client_snapshot_source' => substr(preg_replace('/[^a-z_]/', '', strtolower((string) ($entry['client_snapshot_source'] ?? ''))), 0, 12),
             'active' => $role !== 'idle',
             'role' => $role,
             'state' => $role === 'source' ? 'TX ACTIVE' : ($role === 'relay' ? 'RELAY' : 'Idle'),
@@ -5095,8 +5194,9 @@ if ($action === 'beacon-control') {
     asr_require_same_origin();
     $verb = (string)($_POST['verb'] ?? '');
     if (in_array($verb, ['ban','unban'], true)) { asr_require_admin(); asr_error('Use Global Ban controls for all ASR bans and unbans.', 400); }
-    if (in_array($verb, ['kick','bans','gain'], true)) asr_require_admin();
-    else asr_require_modify();
+    // Every Beacon control changes the shared room link or its moderation:
+    // ASR administrators only (node-control accounts cannot, not just hidden).
+    asr_require_admin();
     if (($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'beacon-control'
         || !in_array($verb, ['connect','disconnect','kick','bans','gain'], true)
         || ($_POST['bridgeId'] ?? '') !== 'beacon') asr_error('Invalid Beacon control request.', 400);

@@ -13,16 +13,19 @@ policy. Revisions only go up, so an old policy cannot be replayed.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any
 
 from asrplus_command_integrity import IntegrityError, canonical_json
+import asrplus_favorites
 
 PROTOCOL_VERSION = 1
 MAX_REVISION = 2**31
@@ -37,16 +40,122 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     # The node answers status requests no more often than this (a small board
     # such as a Raspberry Pi 3B can ask the master to poll it more gently).
     "statusMinIntervalSeconds": (int, 1, 60, 1),
+    # 1: this node accepts signed fleet updates from the master's Update
+    # Manager. Off unless the operator includes the node.
+    "fleetUpdates": (int, 0, 1, 0),
+    # Optional capacity limit (off unless the operator turns it on for this
+    # node). capacity: install the patched app_rpt and admission service here.
+    # capacityEnforce: refuse new callers at the limit (0 = count only).
+    "capacity": (int, 0, 1, 0),
+    "capacityEnforce": (int, 0, 1, 0),
+    "capacityLimit": (int, 1, 999, 60),
+    # Optional idle disconnect, only where the capacity limit runs (off unless
+    # the operator turns it on). idleMode: 0 off, 1 monitor (shows who would
+    # be disconnected, never acts), 2 enforce. Each tier has its own switch:
+    # at or above Percent of the limit, a station that has not transmitted
+    # for Minutes may be disconnected. Rate limits: one station per
+    # MinInterval seconds, at most MaxPerHour an hour.
+    "idleMode": (int, 0, 2, 0),
+    "idleTier1": (int, 0, 1, 0),
+    "idleTier1Percent": (int, 50, 100, 90),
+    "idleTier1Minutes": (int, 1, 1440, 120),
+    "idleTier2": (int, 0, 1, 0),
+    "idleTier2Percent": (int, 50, 100, 96),
+    "idleTier2Minutes": (int, 1, 1440, 60),
+    "idleMinInterval": (int, 60, 3600, 120),
+    "idleMaxPerHour": (int, 1, 30, 10),
+    # Optional network bans (off unless the operator turns them on). 1: this
+    # node accepts signed ban, unban and ban-list commands from the master.
+    "banSharing": (int, 0, 1, 0),
+    "sharedFavoritesOn": (int, 0, 1, 0),
+    # Optional encrypted node-settings backups. The timer checks four bounded
+    # quarter-hour windows in the selected node-local hour. Off by default.
+    "settingsBackup": (int, 0, 1, 0),
+    "settingsBackupHour": (int, 0, 23, 3),
+    "settingsBackupRetention": (int, 1, 30, 7),
 }
-DEFAULTS = {name: spec[3] for name, spec in SETTINGS.items()}
+# List settings: name -> (most entries, pattern of one entry). The master
+# fills capacityExempt with this network's node numbers; links between them
+# never use a capacity slot.
+LIST_SETTINGS: dict[str, tuple[int, str]] = {
+    "capacityExempt": (500, r"[0-9]{3,10}"),
+    # Stations idle disconnect never touches (the operator's own list).
+    "idleProtected": (200, r"[0-9]{3,10}"),
+}
+# One small recording the network plays to a caller it refuses (raw u-law,
+# 8 kHz, the master renders it). Signed with the rest of the policy; the
+# node checks the hash before it uses it. None = no recording.
+BLOB_SETTINGS: dict[str, int] = {"capacityRecording": 130_000}
+# Optional shared custom DTMF buttons (off unless the operator turns them on).
+# None: the node keeps its own ASR buttons. A list: the node shows exactly
+# these buttons in ASR (up to 24, in order) and keeps its own list aside, to
+# put back when sharing is turned off. Same rules as ASR's own editor.
+DTMF_SETTINGS: dict[str, int] = {"sharedDtmf": 24}
+DTMF_LABEL = re.compile(r"[^,\x00-\x1f\x7f<>]{1,40}")
+DTMF_COMMAND = re.compile(r"\*[0-9A-Da-d#;]{1,40}")
+DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
+    name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS} | {
+    name: None for name in DTMF_SETTINGS} | {"sharedFavorites": None}
 
 
-def validate_settings(settings: Any) -> dict[str, int]:
+def _valid_dtmf(name: str, value: Any) -> list[dict] | None:
+    if value is None:
+        return None
+    if type(value) is not list or len(value) > DTMF_SETTINGS[name] or any(
+            type(item) is not dict or set(item) != {"label", "command"}
+            or type(item["label"]) is not str or type(item["command"]) is not str
+            or item["label"] != item["label"].strip() or not DTMF_LABEL.fullmatch(item["label"])
+            or not DTMF_COMMAND.fullmatch(item["command"]) for item in value):
+        raise IntegrityError(f"policy setting {name} must be up to {DTMF_SETTINGS[name]} named DTMF commands")
+    return [{"label": item["label"], "command": item["command"]} for item in value]
+
+
+def _valid_blob(name: str, value: Any) -> dict | None:
+    if value is None:
+        return None
+    if type(value) is not dict or set(value) != {"sha256", "data"} \
+            or type(value["sha256"]) is not str or type(value["data"]) is not str \
+            or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) or len(value["data"]) > BLOB_SETTINGS[name] * 4 // 3 + 8:
+        raise IntegrityError(f"policy setting {name} must be a recording with its hash")
+    try:
+        raw = base64.b64decode(value["data"], validate=True)
+    except ValueError:
+        raise IntegrityError(f"policy setting {name} is not valid data") from None
+    if not 0 < len(raw) <= BLOB_SETTINGS[name] or hashlib.sha256(raw).hexdigest() != value["sha256"]:
+        raise IntegrityError(f"policy setting {name} does not match its hash")
+    return {"sha256": value["sha256"], "data": value["data"]}
+
+
+def _valid_list(name: str, value: Any) -> list[str]:
+    most, pattern = LIST_SETTINGS[name]
+    if (type(value) is not list or len(value) > most
+            or any(type(item) is not str or not re.fullmatch(pattern, item) for item in value)
+            or value != sorted(set(value))):
+        raise IntegrityError(f"policy setting {name} must be a sorted list of up to {most} node numbers")
+    return list(value)
+
+
+def validate_settings(settings: Any) -> dict[str, Any]:
     """Only registered settings, within their limits. Anything else is refused."""
     if not isinstance(settings, dict):
         raise IntegrityError("policy settings must be an object")
-    cleaned: dict[str, int] = {}
+    cleaned: dict[str, Any] = {}
     for name, value in settings.items():
+        if name in LIST_SETTINGS:
+            cleaned[name] = _valid_list(name, value)
+            continue
+        if name in BLOB_SETTINGS:
+            cleaned[name] = _valid_blob(name, value)
+            continue
+        if name in DTMF_SETTINGS:
+            cleaned[name] = _valid_dtmf(name, value)
+            continue
+        if name == "sharedFavorites":
+            try:
+                cleaned[name] = None if value is None else asrplus_favorites.validate_delivery(value)
+            except asrplus_favorites.FavoritesError as error:
+                raise IntegrityError(str(error)) from None
+            continue
         spec = SETTINGS.get(name)
         if spec is None:
             raise IntegrityError(f"unknown policy setting: {str(name)[:40]}")
@@ -57,7 +166,7 @@ def validate_settings(settings: Any) -> dict[str, int]:
     return cleaned
 
 
-def effective(settings: dict | None) -> dict[str, int]:
+def effective(settings: dict | None) -> dict[str, Any]:
     return DEFAULTS | validate_settings(settings or {})
 
 
@@ -225,7 +334,7 @@ def apply_policy(document: Any, key: bytes, key_id: str, hub: str, node: str, *,
 
 
 __all__ = [
-    "AUDIT_FILE", "DEFAULTS", "LAST_GOOD_FILE", "POLICY_FILE", "SETTINGS", "apply_policy",
+    "AUDIT_FILE", "BLOB_SETTINGS", "DEFAULTS", "DTMF_SETTINGS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
     "digest", "effective", "load_active", "sign_policy", "sign_policy_ack", "validate_settings",
     "verify_policy", "verify_policy_ack",
 ]

@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -60,7 +61,10 @@ class SelfUpdateTests(unittest.TestCase):
         lib = self.node / "usr/local/lib/asrplus"
         lib.mkdir(parents=True)
         for item in (self.old / "lib").iterdir():
-            (lib / item.name).write_bytes(item.read_bytes())
+            if item.is_dir():  # capacity-modules, as install.sh copies it
+                shutil.copytree(item, lib / item.name)
+            else:
+                (lib / item.name).write_bytes(item.read_bytes())
         (lib / "VERSION").write_text("0.1.0\n")
         sbin = self.node / "usr/local/sbin"
         sbin.mkdir(parents=True)
@@ -143,6 +147,18 @@ class SelfUpdateTests(unittest.TestCase):
         again = self.upgrade()
         self.assertEqual(again.returncode, 0)
         self.assertIn("already current", again.stdout)
+
+    def test_optional_logging_upgrade_refuses_foreign_unit(self):
+        self.install_old()
+        unit = self.node / "etc/systemd/system/asrplus-echolink-logging.service"
+        unit.write_text("[Service]\n# locally managed, do not replace\n")
+        before = unit.read_bytes()
+        done = self.upgrade()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("not owned by this package", done.stdout)
+        self.assertEqual(unit.read_bytes(), before)
+        self.assertEqual(self.lib("VERSION").strip(), "0.1.0")
+        self.assertFalse((self.node / "var/backups").exists())
 
     def test_member_without_dashboard_gets_no_web_files(self):
         self.install_old(web=False)

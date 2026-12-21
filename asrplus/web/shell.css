@@ -1,0 +1,473 @@
+/* ASRPlus shared shell: theme tokens, the grouped menu, and the header and
+   section chips of every page other than the dashboard. */
+
+/* Theme tokens: controls, menus, dialogs and the network map. :root so
+   the page palette outranks reports.css's own :root defaults. */
+:root {
+  --asrp-control-bg: #2d4553;
+  --asrp-control-hover: #3a596b;
+  --asrp-control-text: #f1f8ff;
+  --asrp-control-border: #496779;
+  --asrp-menu-bg: #1b2b34;
+  --asrp-menu-text: #d5e5ee;
+  --asrp-menu-active: #1d4e6b;
+  --asrp-menu-accent: #53c6ff;
+  --asrp-input-bg: #17252e;
+  --asrp-map-bg: #172833;
+  --asrp-map-toolbar: #243c4b;
+  --asrp-map-info: #203745;
+  --asrp-map-help-bg: #dcecf3;
+  --asrp-map-help-text: #183448;
+  --asrp-header-bg: linear-gradient(#1f2a33, #151c22);
+  --asrp-panel-head: linear-gradient(90deg, #315269, #253c4c 58%, #1d2e39);
+  /* Page palette (reports.css and the settings pages). */
+  --bg: #151515;
+  --surface: #121c23;
+  --surface-raised: #1c2c36;
+  --surface-active: #2d4553;
+  --head: #253c4c;
+  --text: #eaf4f8;
+  --muted: #b6c7d1;
+  --accent: #53c6ff;
+  --line: #31495a;
+  --control-line: #496779;
+}
+html[data-theme="dark"] {
+  --asrp-control-bg: #30343a;
+  --asrp-control-hover: #454b54;
+  --asrp-control-text: #f3f5f7;
+  --asrp-control-border: #69727c;
+  --asrp-menu-bg: #1b1e23;
+  --asrp-menu-text: #e2e6ea;
+  --asrp-menu-active: #3a4048;
+  --asrp-menu-accent: #c3c9d1;
+  --asrp-input-bg: #292e34;
+  --asrp-map-bg: #141b29;
+  --asrp-map-toolbar: #292f39;
+  --asrp-map-info: #303841;
+  --asrp-map-help-bg: #303841;
+  --asrp-map-help-text: #f1f6fa;
+  --asrp-header-bg: linear-gradient(#202225, #101112);
+  --asrp-panel-head: linear-gradient(90deg, #30383d, #24292c 58%, #181b1d);
+  --bg: #0d0e0f;
+  --surface: #17191c;
+  --surface-raised: #23262a;
+  --surface-active: #30343a;
+  --head: #2a2f34;
+  --text: #eef1f4;
+  --muted: #b8bec5;
+  --accent: #9fd3ff;
+  --line: #34393f;
+  --control-line: #69727c;
+}
+html[data-theme="light"] {
+  color-scheme: light;
+  --asrp-control-bg: #e1ebf1;
+  --asrp-control-hover: #c7dce8;
+  --asrp-control-text: #193747;
+  --asrp-control-border: #8aaab9;
+  --asrp-menu-bg: #f7fafc;
+  --asrp-menu-text: #193747;
+  --asrp-menu-active: #cfe4ef;
+  --asrp-menu-accent: #006b9b;
+  --asrp-input-bg: #ffffff;
+  --asrp-map-bg: #f4f8fc;
+  --asrp-map-toolbar: #dce9ef;
+  --asrp-map-info: #edf3f6;
+  --asrp-map-help-bg: #dce9ef;
+  --asrp-map-help-text: #173644;
+  --asrp-header-bg: linear-gradient(#f7fafb, #d9e5ea);
+  --asrp-panel-head: linear-gradient(90deg, #c4d8e2, #d8e5eb 58%, #e8eff2);
+  --bg: #eef3f5;
+  --surface: #ffffff;
+  --surface-raised: #eef4f7;
+  --surface-active: #d6e6ee;
+  --head: #d9e5ea;
+  --text: #17232a;
+  --muted: #4b5f6a;
+  --accent: #006b9b;
+  --ok: #1d7a46;
+  --warn: #875900;
+  --error: #b3261e;
+  --line: #b7c8d0;
+  --control-line: #8aaab9;
+}
+html[data-theme="ocean"] {
+  --asrp-control-bg: #084363;
+  --asrp-control-hover: #0c6288;
+  --asrp-control-text: #d8faff;
+  --asrp-control-border: #2589ad;
+  --asrp-menu-bg: #05253a;
+  --asrp-menu-text: #b7f3ff;
+  --asrp-menu-active: #0c6288;
+  --asrp-menu-accent: #5fe0ff;
+  --asrp-input-bg: #07344e;
+  --asrp-map-bg: #0a2c40;
+  --asrp-map-toolbar: #104363;
+  --asrp-map-info: #07344e;
+  --asrp-map-help-bg: #104363;
+  --asrp-map-help-text: #e3faff;
+  --asrp-header-bg: #071d2a;
+  --asrp-panel-head: linear-gradient(90deg, #0c6288, #084363 58%, #05253a);
+  --bg: #03131f;
+  --surface: rgba(2, 18, 31, 0.86);
+  --surface-raised: #07344e;
+  --surface-active: #0c6288;
+  --head: #104363;
+  --text: #d8faff;
+  --muted: #9fd6e6;
+  --accent: #5fe0ff;
+  --line: #1d5f80;
+  --control-line: #2589ad;
+}
+html[data-theme="matrix"] {
+  --asrp-control-bg: #0a3015;
+  --asrp-control-hover: #155528;
+  --asrp-control-text: #b8ffbe;
+  --asrp-control-border: #308f49;
+  --asrp-menu-bg: #031407;
+  --asrp-menu-text: #b8ffbe;
+  --asrp-menu-active: #155528;
+  --asrp-menu-accent: #50ff76;
+  --asrp-input-bg: #061f0c;
+  --asrp-map-bg: #07180e;
+  --asrp-map-toolbar: #123d20;
+  --asrp-map-info: #0a3015;
+  --asrp-map-help-bg: #123d20;
+  --asrp-map-help-text: #c4ffce;
+  --asrp-header-bg: #061b0c;
+  --asrp-panel-head: linear-gradient(90deg, #0b5225, #082d17, #04190c);
+  --bg: #020704;
+  --surface: rgba(0, 12, 4, 0.9);
+  --surface-raised: #0a3015;
+  --surface-active: #155528;
+  --head: #123d20;
+  --text: #b8ffbe;
+  --muted: #84d68f;
+  --accent: #50ff76;
+  --line: #1f5f30;
+  --control-line: #308f49;
+}
+
+/* Menu: groups open in place, like ASR's menu. */
+.menu-panel[hidden],
+.menu-sub[hidden] {
+  display: none;
+}
+.menu-wrap {
+  position: relative;
+  z-index: 20;
+}
+.menu-toggle {
+  position: relative;
+  min-width: 116px;
+  padding: 13px 20px;
+  border: 1px solid var(--asrp-control-border);
+  border-radius: 7px;
+  background: var(--asrp-control-bg);
+  color: var(--asrp-control-text);
+  font: 800 15px/1.2 Inter, Arial, sans-serif;
+  cursor: pointer;
+}
+.menu-toggle:hover {
+  background: var(--asrp-control-hover);
+}
+.menu-icon {
+  margin-right: 3px;
+  font-size: 1.15em;
+  font-weight: 900;
+  line-height: 1;
+  vertical-align: -0.02em;
+}
+.menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 9px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 280px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--asrp-control-border);
+  border-radius: 10px;
+  background: var(--asrp-menu-bg);
+  color: var(--asrp-menu-text);
+  box-shadow: 0 12px 34px #000a;
+  font-family: Inter, Arial, sans-serif;
+}
+.menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--asrp-menu-text);
+  font: 750 14px/1.2 Inter, Arial, sans-serif;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.menu-row:hover,
+.menu-group-toggle[aria-expanded="true"] {
+  background: var(--asrp-control-bg);
+  color: var(--asrp-control-text);
+}
+.menu-row[aria-current] {
+  background: var(--asrp-menu-active);
+  color: var(--asrp-control-text);
+  box-shadow: inset 3px 0 0 var(--asrp-menu-accent);
+}
+.menu-chevron::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 10px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  opacity: 0.75;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+}
+.menu-group-toggle[aria-expanded="true"] .menu-chevron::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+.menu-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 6px 14px;
+  padding-left: 8px;
+  border-left: 2px solid var(--asrp-control-border);
+}
+.menu-sub .menu-row {
+  min-height: 36px;
+  font-weight: 600;
+}
+.menu-row[aria-checked]::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.6;
+}
+.menu-row[aria-checked="true"]::after {
+  background: var(--asrp-menu-accent);
+  border-color: var(--asrp-menu-accent);
+  opacity: 1;
+}
+.menu-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--asrp-control-border);
+  opacity: 0.6;
+}
+.menu-toggle:focus-visible,
+.menu-row:focus-visible,
+.chip:focus-visible {
+  outline: 2px solid var(--asrp-menu-accent);
+  outline-offset: 2px;
+}
+
+/* Header of every page except the dashboard. */
+body.asrp-page {
+  background: var(--bg);
+  font-family: Inter, Arial, sans-serif;
+}
+html[data-theme="ocean"] body.asrp-page {
+  background: #03131f url("/asr/img/deep-blue-animated.gif") center top/cover fixed;
+}
+html[data-theme="matrix"] body.asrp-page {
+  background: #020704 url("/asr/img/matrix-rain.gif") center top/cover fixed;
+}
+.page-header {
+  position: sticky;
+  z-index: 10;
+  top: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 16px;
+  padding: 14px max(20px, calc((100% - 1440px) / 2)) 0;
+  background: var(--asrp-header-bg);
+  border-bottom: 1px solid var(--line);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+html[data-sticky-header="off"] .page-header {
+  position: relative;
+}
+.page-logo img {
+  display: block;
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+}
+html[data-theme="light"] .page-logo img,
+html[data-theme="light"] .brand-preview img {
+  padding: 2px 4px;
+  border: 1px solid #40545e;
+  border-radius: 5px;
+  background: #263943;
+}
+/* The network's own logo (Logo & name page): keep its shape, no plate. */
+html .page-logo img.custom-logo,
+html .brand-preview img.custom-logo {
+  width: auto;
+  max-width: 180px;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 0;
+}
+.brand-preview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 4px 0 12px;
+}
+.brand-preview img {
+  height: 70px;
+  object-fit: contain;
+}
+html .brand-preview img.custom-logo {
+  max-width: min(100%, 360px);
+}
+.page-crumb {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+}
+.page-header h1 {
+  margin: 1px 0 0;
+  font-family: Georgia, serif;
+  font-size: clamp(21px, 3vw, 29px);
+  color: var(--text);
+}
+.page-header p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.page-header > :not(.chips) {
+  margin-bottom: 14px;
+}
+.chips {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  padding: 2px 0 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.chips::-webkit-scrollbar {
+  display: none;
+}
+.chip {
+  flex: none;
+  padding: 7px 14px;
+  border: 1px solid var(--control-line);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.chip:hover {
+  background: var(--surface-active);
+}
+.chip[aria-current] {
+  background: var(--asrp-menu-active);
+  border-color: var(--asrp-menu-accent);
+  color: var(--asrp-control-text);
+}
+
+/* Panels take the dashboard's square sections with a title bar. */
+.asrp-page .panel {
+  border-radius: 2px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+.asrp-page .panel > h2:first-child {
+  margin: -16px -16px 14px;
+  padding: 9px 16px;
+  background: var(--asrp-panel-head);
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: 18px;
+}
+.asrp-page [id] {
+  scroll-margin-top: calc(var(--page-header-h, 0px) + 12px);
+}
+
+/* Settings forms: a short number box, so the words around it never squeeze. */
+.asrp-page .updates-row input[type="number"] {
+  width: 6em;
+}
+
+@media (max-width: 760px) {
+  .menu-toggle {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    min-width: 0;
+    height: 44px;
+    padding: 0;
+  }
+  .menu-toggle .menu-icon {
+    margin: 0;
+    font-size: 23px;
+  }
+  .menu-toggle .menu-label {
+    display: none;
+  }
+  /* A full-width sheet with finger-sized rows. */
+  .menu-panel {
+    position: fixed;
+    top: var(--menu-top, 70px);
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: calc(100vh - var(--menu-top, 70px) - 12px);
+  }
+  .menu-row {
+    min-height: 48px;
+    font-size: 16px;
+  }
+  .menu-sub .menu-row {
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .page-header {
+    gap: 0 10px;
+    padding: 10px 12px 0;
+  }
+  .page-logo img {
+    width: 46px;
+    height: 46px;
+  }
+  html .page-logo img.custom-logo {
+    max-width: 110px;
+  }
+  .page-header p {
+    display: none;
+  }
+  .page-header > :not(.chips) {
+    margin-bottom: 10px;
+  }
+  .chips {
+    margin: 0 -12px;
+    padding: 0 12px 10px;
+  }
+  .asrp-page .updates-row > label {
+    flex: 1 1 100%;
+  }
+}

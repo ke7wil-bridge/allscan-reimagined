@@ -4,24 +4,7 @@
   const summaryElement = document.querySelector('#summary')
   const updatedElement = document.querySelector('#updated')
   const talkerCardsElement = document.querySelector('#talker-cards')
-  const themeSelect = document.querySelector('#theme')
   const menuToggle = document.querySelector('#menu-toggle')
-  const menuPanel = document.querySelector('#menu-panel')
-  function setMenuOpen(open, restoreFocus = false) {
-    menuPanel.hidden = !open
-    menuToggle.setAttribute('aria-expanded', String(open))
-    if (restoreFocus) menuToggle.focus()
-  }
-  menuToggle.addEventListener('click', () => setMenuOpen(menuPanel.hidden))
-  document.addEventListener('click', event => {
-    if (!menuPanel.hidden && !event.target.closest('.menu-wrap')) setMenuOpen(false)
-  })
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !menuPanel.hidden) {
-      event.preventDefault()
-      setMenuOpen(false, true)
-    }
-  })
   const topbar = document.querySelector('.topbar')
   const preferencesMenu = document.querySelector('#preferences-menu')
   const appearanceDialog = document.querySelector('#appearance-settings-dialog')
@@ -33,10 +16,13 @@
     stickyHeaderToggle.checked = stickyHeader
     syncCompactHeader()
   }
-  preferencesMenu.addEventListener('click', () => {
-    setMenuOpen(false)
+  // The shared menu closes itself; Preferences opens here, also from
+  // another page's menu (#preferences).
+  preferencesMenu.addEventListener('click', () => appearanceDialog.showModal())
+  if (location.hash === '#preferences') {
+    history.replaceState(null, '', location.pathname + location.search)
     appearanceDialog.showModal()
-  })
+  }
   appearanceDialog.addEventListener('close', () => {
     if (document.querySelector('.topbar').getBoundingClientRect().bottom > 0) menuToggle.focus({preventScroll:true})
   })
@@ -743,7 +729,7 @@
     const nodes = hubs.map(hub => {
       const pending = hub.txState === 'pending' && Date.now() < Number(hub.identityPendingUntilEpochMs || 0)
       const key = JSON.stringify([hub.name, hub.node, hub.available, hub.stale, hub.controlsAvailable, hub.controls, canModify,
-        hub.txState, hub.txLabel, pending, hub.asrplusVersion, hub.settingsState, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
+        hub.txState, hub.txLabel, pending, hub.asrplusVersion, hub.settingsState, hub.settingsBackup, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
         hub.connections, hub.pendingConnections, (hub.bridges || []).map(b => b.node),
         hub.connections.map(c => digitalRowTransmitting(hub, c)), hub.connections.map(c => linkRowTransmitting(hub, c))])
       const previous = hubRenderCache.get(hub.id)
@@ -812,6 +798,20 @@
     return label
   }
 
+  function backupLabel(hub) {
+    const backup = hub.settingsBackup && typeof hub.settingsBackup === 'object' ? hub.settingsBackup : {state: 'off'}
+    const state = ['off', 'waiting', 'saved', 'failed', 'stale'].includes(backup.state) ? backup.state : 'failed'
+    if (state === 'off') return null
+    const text = {waiting: 'Backup waiting', saved: 'Backup current',
+      failed: 'Backup failed', stale: 'Backup stale'}[state]
+    const label = element('small', `backup-status is-${state}`)
+    label.append(element('span', 'backup-light'), document.createTextNode(text))
+    const schedule = `${String(Number(backup.scheduleHour ?? 3)).padStart(2, '0')}:00 node local time${backup.zone ? ` (${backup.zone})` : ''}`
+    const latest = backup.latestLocal ? ` Latest verified: ${backup.latestLocal}.` : ''
+    label.title = `${text}. Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
+    return label
+  }
+
   function renderHub(hub, hubs) {
     const section = element('section', 'node-section')
     const heading = element('header', 'node-heading')
@@ -826,6 +826,8 @@
     if (version) title.append(' ', version)
     const settings = settingsLabel(hub)
     if (settings) title.append(' ', settings)
+    const backup = backupLabel(hub)
+    if (backup) title.append(' ', backup)
     heading.append(title, status,
       element('span', 'connection-count', `${count} ${count === 1 ? 'connection' : 'connections'}`))
     section.append(heading)
@@ -1015,15 +1017,10 @@
     talkerCardsElement.replaceChildren(...cards)
     talkerRenderKey = key
   }
-  function applyTheme(theme) {
-    const allowed = ['standard', 'dark', 'light', 'ocean', 'matrix']
-    const selected = allowed.includes(theme) ? theme : 'standard'
-    const changed = document.documentElement.dataset.theme !== selected
-    document.documentElement.dataset.theme = selected
-    themeSelect.value = selected
-    try { localStorage.setItem('asrplus.theme', selected) } catch {}
-    if (changed && mapDialog.open && graphHub) void renderCustomGraph(String(mapTitle.textContent.split(' · ').pop()), graphHub)
-  }
+  // shell.js applies and saves the theme; the open map redraws in its colors.
+  document.addEventListener('asrplus-theme', () => {
+    if (mapDialog.open && graphHub) void renderCustomGraph(String(mapTitle.textContent.split(' · ').pop()), graphHub)
+  })
 
   function saveModuleOrder() {
     const order = [...moduleRoot.querySelectorAll('[data-module]')].map((module) => module.dataset.module)
@@ -1288,11 +1285,7 @@
       errorElement.textContent = error instanceof Error ? error.message : 'Status unavailable.'
     } finally { window.clearTimeout(timeout); refreshInFlight = false; scheduleHiddenPoll() }
   }
-  themeSelect.addEventListener('change', () => { applyTheme(themeSelect.value); setMenuOpen(false, true) })
-
-  let savedTheme = 'standard'
-  try { savedTheme = localStorage.getItem('asrplus.theme') || 'standard' } catch {}
-  initializeModuleOrder(); applyTheme(savedTheme)
+  initializeModuleOrder()
   // Keep foreground responsiveness. Background tabs still monitor the
   // favicon, but do not quadruple the request rate.
   let lastStatusPoll = -Infinity

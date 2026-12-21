@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""ASRPlus network bans (master only). Off by default.
+
+  asrplus-bans show                     state, nodes and the master's current bans
+  asrplus-bans on | off                 share bans with every node of the network
+  asrplus-bans ban CALLSIGN|NODE [--for 15m|1h|1w|30d|permanent] [--reason TEXT]
+  asrplus-bans unban CALLSIGN|NODE
+  asrplus-bans --web                    one JSON request on stdin (the Bans page)
+
+ASR keeps the ban lists; this only asks ASR's own ban helpers to ban or unban,
+and turns the sharing on or off.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_activity as activity  # noqa: E402
+import asrplus_bans as bans  # noqa: E402
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as network  # noqa: E402
+import asrplus_network  # noqa: E402
+from asrplus_command_integrity import IntegrityError  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "on", "kind", "value", "duration", "reason"}
+ERRORS = (capacity.CapacityError, IntegrityError, asrplus_network.NetworkError)
+KINDS = {"node": "node", "allstar-call": "AllStar callsign", "echolink-call": "EchoLink callsign",
+         "callsign": "callsign"}
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save": lambda r: "Turn network bans " + ("on" if r.get("on") is True else "off"),
+    "ban": lambda r: (f"Ban {KINDS.get(r.get('kind'), 'station')} {str(r.get('value', '')).upper()} on every node"
+                      + (f" ({r.get('duration')})" if r.get("duration") else "")
+                      + (f": {r.get('reason')}" if r.get("reason") else "")),
+    "unban": lambda r: f"Unban {KINDS.get(r.get('kind'), 'station')} {str(r.get('value', '')).upper()} on every node",
+}
+
+
+def web(env: network.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid bans request."}
+    action = request.get("action", "overview")
+    actor = str(request.get("actor", ""))[:80]
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "Network bans are managed on the master."}
+        if action == "save":
+            result = bans.save(env, on=request.get("on"), actor=actor)
+            return result | {"message": "Network bans are on. Nodes get this shortly." if result["on"]
+                             else "Network bans are off. Bans stay on each node where they are."}
+        if action == "ban":
+            return bans.ban(env, request.get("kind"), request.get("value"), request.get("duration"),
+                            request.get("reason"), actor)
+        if action == "unban":
+            return bans.unban(env, request.get("kind"), request.get("value"), actor)
+        if action != "overview":
+            return {"ok": False, "error": "Unknown bans action."}
+        return bans.overview(env)
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-bans", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    for name in ("show", "on", "off"):
+        commands.add_parser(name)
+    item = commands.add_parser("ban")
+    item.add_argument("target")
+    item.add_argument("--for", dest="duration", default="1w", choices=sorted(bans.DURATIONS))
+    item.add_argument("--reason", default="")
+    item = commands.add_parser("unban")
+    item.add_argument("target")
+    args = parser.parse_args(argv)
+    env = network.Env()
+    if args.web:
+        raw = sys.stdin.read(16384)
+        result = web(env, raw)
+        activity.log_web("bans", raw, result, ACTIVITY, activity.env_path(env))
+        print(json.dumps(result))
+        return 0
+    try:
+        if capacity.role(env) != "controller":
+            raise capacity.CapacityError("Run this on the master.")
+        if args.command in {"on", "off"}:
+            result = bans.save(env, on=args.command == "on")
+        elif args.command in {"ban", "unban"}:
+            kind = "node" if args.target.isdigit() else "callsign"
+            result = (bans.ban(env, kind, args.target, args.duration, args.reason) if args.command == "ban"
+                      else bans.unban(env, kind, args.target))
+        else:
+            result = bans.overview(env)
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    print(f"Network bans: {'on' if result['on'] else 'off'}")
+    for node in result["nodes"]:
+        print(f"  {node['label']} ({node['node']}): {'master' if node['controller'] else node['settings']}")
+    for row in result["bans"]:
+        print(f"  ban {row['kind']} {row['value']}" + (f" - {row['reason']}" if row["reason"] else ""))
+    if result.get("message"):
+        print(result["message"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

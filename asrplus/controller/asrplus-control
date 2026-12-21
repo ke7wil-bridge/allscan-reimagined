@@ -19,6 +19,7 @@ import sys
 import tempfile
 import uuid
 
+import asrplus_activity
 from asrplus_command_integrity import load_central_hub, sign_command, verify_command
 from asrplus_drop_client import drop_client, normalize_callsign
 from asrplus_native_link_result import execute_native_link
@@ -31,12 +32,22 @@ RESULT_ROOT = Path("/var/lib/asrplus/results")
 AUDIT_PATH = Path("/var/log/asrplus-control.jsonl")
 INTEGRITY_CONFIG = Path(os.environ.get(
     "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
+BANS_FILE = Path(os.environ.get("ASRPLUS_BANS_FILE", "/etc/asrplus/bans.json"))
 MAX_QUEUE_DEPTH = 100
 REQUEST_ACTIONS = asrplus_network.CONTROL_ACTIONS | {"ban-result"}
 
 
 def load_network() -> asrplus_network.Network:
     return asrplus_network.load()
+
+
+def bans_enabled() -> bool:
+    """Network bans are off until the operator turns them on (Bans page)."""
+    try:
+        value = json.loads(BANS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(value, dict) and value.get("on") is True
 
 
 def utc_now() -> str:
@@ -70,6 +81,35 @@ def audit_outcome(payload: dict) -> None:
         audit(payload)
     except OSError:
         pass
+
+
+ACTIVITY_PATH = asrplus_activity.path_from_env()
+LOGGED_ACTIONS = {"connect", "disconnect", "drop-client", "ban", "unban"}
+
+
+def activity_summary(action: str, node: str, label: str, permanent: bool = False,
+                     kind: str = "", value: str = "", duration: str = "") -> str:
+    if action == "connect":
+        return f"Connect {node} to {label}" + (" (permanent link)" if permanent else "")
+    if action == "disconnect":
+        return f"Disconnect {node} from {label}"
+    if action == "drop-client":
+        return f"Drop web client {node} from {label}"
+    what = {"node": "node", "allstar-call": "AllStar callsign", "echolink-call": "EchoLink callsign"}.get(kind, kind)
+    if action == "ban":
+        return f"Ban {what} {value} on every node" + (f" ({duration})" if duration else "")
+    if action == "unban":
+        return f"Unban {what} {value} on every node"
+    return f"{action} on {label}"
+
+
+def log_activity(actor: str, action: str, outcome: str, summary: str, hub=None,
+                 target: str = "", detail: str = "") -> None:
+    """Record a dashboard button press in the activity log (never raises)."""
+    asrplus_activity.record(actor=actor, page="dashboard", action=action, summary=summary,
+                            outcome=outcome, hub=hub.label if hub else "",
+                            node=hub.node if hub else "", target=target, detail=detail,
+                            path=ACTIVITY_PATH)
 
 
 def refusal(hub: asrplus_network.Hub, action: str, permanent: bool) -> str:
@@ -241,6 +281,11 @@ def main() -> int:
             reason = re.sub(r"[\x00-\x1f\x7f]", " ", str(request.get("reason", ""))).strip()[:160]
             if verb not in {"ban", "unban"}:
                 raise ValueError("invalid fan-out action")
+            if not bans_enabled():
+                # The ban already applied here (ASR is the source of truth);
+                # it is just not sent to the other nodes.
+                print(json.dumps({"ok": True, "hubs": {}, "skipped": "network bans are off"}))
+                return 0
             moderation_target(kind, value, verb, duration, reason)
             hubs = fan_out(network, verb, kind, value, duration, reason, actor, "fanout")
             print(json.dumps({"ok": all(item["ok"] for item in hubs.values()), "hubs": hubs}))
@@ -251,6 +296,8 @@ def main() -> int:
         if not hub.allows(action, permanent) and not (hub.controller and action == "ban-result"):
             raise ValueError(refusal(hub, action, permanent) if action != "ban-result"
                              else "invalid result request")
+        if action in {"ban", "unban", "ban-list"} and not bans_enabled():
+            raise ValueError("Network bans are off. Turn them on on the Bans page first.")
         if action == "ban-result":
             identifier = str(request.get("id", ""))
             if not re.fullmatch(r"[a-f0-9]{32}", identifier) or hub.controller:
@@ -300,6 +347,10 @@ def main() -> int:
             message = (f"{action.title()} applied on {controller.label} and queued to {', '.join(queued) or 'no other hubs'}."
                        + (f" Moderation not enabled: {', '.join(skipped)}." if skipped else "")
                        if not failed else f"{action.title()} NOT applied everywhere; failed: {', '.join(failed)}.")
+            log_activity(actor, action, "queued" if not failed else "failed",
+                         activity_summary(action, node, hub.label, kind=kind, value=value,
+                                          duration=ban_duration if action == "ban" else ""),
+                         hub, value, message)
             print(json.dumps({"ok": not failed, "queued": True, "hubs": hubs, "message": message,
                               "id": hubs.get(hub.id, {}).get("id", "")}))
             return 0 if not failed else 1
@@ -338,9 +389,14 @@ def main() -> int:
             response = {"ok": result["ok"], "queued": False, "id": command_id,
                         "outcome": outcome}
             response["message" if result["ok"] else "error"] = result["message"]
+            log_activity(actor, action, {"acknowledged": "done", "uncertain": "uncertain"}.get(outcome, "failed"),
+                         activity_summary(action, node, hub.label, permanent), hub, node,
+                         str(result.get("message", "")))
         else:
             command = queue_remote(command, hub, hub_name)
             response = {"ok": True, "queued": True, "id": command_id, "message": f"{action.title()} command queued; awaiting confirmed link state."}
+            log_activity(actor, action, "queued", activity_summary(action, node, hub.label, permanent),
+                         hub, node, "Sent to the node; it carries it out within a few seconds.")
         print(json.dumps(response))
         return 0 if response["ok"] else 1
     except Exception as error:
@@ -349,6 +405,17 @@ def main() -> int:
                        "action": str(locals().get("action", ""))[:32],
                        "actor": str(locals().get("actor", ""))[:80],
                        "error": str(error)[:200]})
+        logged_action = str(locals().get("action", ""))
+        if logged_action in LOGGED_ACTIONS:
+            logged_hub = locals().get("hub")
+            label = logged_hub.label if logged_hub else str(locals().get("hub_name", ""))[:32]
+            target = str(locals().get("value", "") or "") or str(locals().get("node", ""))
+            log_activity(str(locals().get("actor", "")), logged_action,
+                         "refused" if isinstance(error, ValueError) else "failed",
+                         activity_summary(logged_action, target[:16], label,
+                                          locals().get("permanent") is True,
+                                          str(locals().get("kind", "") or ""), target[:64]),
+                         logged_hub, target[:64], str(error))
         print(json.dumps({"ok": False, "error": str(error)[:200]}))
         return 1
 

@@ -1,0 +1,21 @@
+[Unit]
+Description=ASRPlus optional EchoLink identity logging
+After=asterisk.service
+PartOf=asterisk.service
+ConditionPathExists=/etc/asrplus/role
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_echolink_logging.py start
+ExecStop=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_echolink_logging.py stop
+RemainAfterExit=yes
+TimeoutStartSec=35
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0027
+
+[Install]
+WantedBy=asterisk.service

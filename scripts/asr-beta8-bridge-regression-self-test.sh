@@ -56,6 +56,8 @@ python3 scripts/asr-zello-stream-clear-self-test.py
 python3 scripts/asr-zello-exact-ban-storage-self-test.py
 python3 scripts/asr-bridge-recent-activity-labels-self-test.py  # CONN / DISC / TX
 node scripts/asr-bridge-recent-activity-self-test.mjs           # real dashboard code
+node scripts/asr-bridge-card-parity-self-test.mjs              # every card: clients, last talker, activity
+python3 scripts/asr-bridge-card-parity-self-test.py              # every card: Kick/Ban on every node type
 python3 scripts/asr-deployment-source-consistency-self-test.py
 # Always test repository Talker code. Never substitute the deployed copy.
 if command -v php >/dev/null 2>&1; then

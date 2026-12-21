@@ -115,6 +115,13 @@ class AgentTests(unittest.TestCase):
         self.agent.execute_once(config, self.command("disconnect"))
         self.assertEqual(self.links, [["/usr/local/sbin/link-helper", "disconnect", "1998", "2000", "temporary"]])
 
+    def test_bans_refused_unless_policy_turns_them_on(self):
+        command = self.command("ban", kind="allstar-call", value="N0CALL", duration="1h", reason="x")
+        with mock.patch.object(self.agent, "active_policy", return_value={"settings": {"banSharing": 0}}), \
+                mock.patch.object(self.agent.subprocess, "run", side_effect=AssertionError("must not run")):
+            result = self.agent.execute_action(self.config, command)
+        self.assertEqual((result["ok"], result["message"]), (False, "network bans are off on this node"))
+
     def test_ban_broker(self):
         requests, results = self.base / "requests", self.base / "results"
         requests.mkdir()
@@ -123,8 +130,9 @@ class AgentTests(unittest.TestCase):
         command = self.command("ban", kind="allstar-call", value="N0CALL", duration="1h", reason="x")
         (results / f"{command['id']}.json").write_text(json.dumps(
             {"id": command["id"], "ok": True, "exitCode": 0, "message": "banned"}))
-        with mock.patch.object(self.agent.subprocess, "run",
-                               side_effect=AssertionError("ban helper must not run directly")):
+        with mock.patch.object(self.agent, "active_policy", return_value={"settings": {"banSharing": 1}}), \
+                mock.patch.object(self.agent.subprocess, "run",
+                                  side_effect=AssertionError("ban helper must not run directly")):
             ack = self.agent.execute_once(config, command)
         self.assertEqual((ack["ok"], ack["message"]), (True, "banned"))
         request = json.loads((requests / f"{command['id']}.json").read_text())
@@ -190,6 +198,30 @@ class AgentTests(unittest.TestCase):
         ack = self.agent.execute_once(self.config, self.command("site-check"))
         self.assertFalse(ack["ok"])
         self.assertEqual(self.links, [])
+
+    def test_settings_backup_policy_is_applied_and_reported_without_archive_names(self):
+        root = self.base.resolve() / "node"
+        root.mkdir()
+        state = root / "backup"
+        status = root / "status" / "status.json"
+        config = self.config | {"settingsBackupRoot": str(root),
+                                "settingsBackupState": str(state),
+                                "settingsBackupStatus": str(status)}
+        class Crypto:
+            @staticmethod
+            def encryption_backend(): return True
+        settings = self.agent.asrplus_policy.effective({"settingsBackup": 1,
+            "settingsBackupHour": 4, "settingsBackupRetention": 14})
+        document = {"settings": {"settingsBackup": 1, "settingsBackupHour": 4,
+                                  "settingsBackupRetention": 14}}
+        with mock.patch.object(self.agent.asrplus_settings_backup, "load_asr_crypto", return_value=Crypto):
+            result = self.agent.apply_settings_backup_policy(config, document, settings)
+        self.assertEqual((result["state"], result["hour"], result["keep"]), ("waiting", 4, 14))
+        projected = self.agent.settings_backup_status(config)
+        self.assertEqual((projected["state"], projected["copies"]), ("waiting", 0))
+        self.assertNotIn("encryption", json.dumps(projected).lower())
+        self.assertEqual(projected["checkedLocal"], result["checkedLocal"])
+        self.assertEqual(projected["zone"], result["zone"])
 
 
 if __name__ == "__main__":

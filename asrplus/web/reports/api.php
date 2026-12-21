@@ -89,4 +89,19 @@ if ($action === 'station') {
     $send(['rows' => $rows("SELECT day,hub,callsign,node_id,mode,direction,location,connected_seconds,keyups,airtime_seconds FROM stations WHERE day BETWEEN ? AND ? AND (callsign LIKE ? ESCAPE '\\' OR node_id LIKE ? ESCAPE '\\') ORDER BY day DESC,keyups DESC LIMIT 1000", [$from, $to, $like, $like])]);
 }
 
+if ($action === 'activity') {
+    [$from, $to] = reports_range();
+    $query = trim((string) ($_GET['q'] ?? ''));
+    if (strlen($query) > 40 || preg_match('/[\x00-\x1f\x7f]/', $query)) reports_error('Search for up to 40 letters or digits.');
+    // Dates follow this node's time zone; entries are stored in UTC.
+    $local = new DateTimeZone($zone);
+    $utc = new DateTimeZone('UTC');
+    $start = (new DateTimeImmutable($from . ' 00:00:00', $local))->setTimezone($utc)->format('Y-m-d\TH:i:s\Z');
+    $end = (new DateTimeImmutable($to . ' 00:00:00', $local))->modify('+1 day')->setTimezone($utc)->format('Y-m-d\TH:i:s\Z');
+    $found = reports_activity($start, $end, $query);
+    $messages = ['none' => 'No buttons have been pressed since the activity log started.',
+                 'unreadable' => 'The web server cannot read the activity log. Run: sudo asrplus check'];
+    $send($found + ['timezone' => $zone, 'message' => $messages[$found['state']] ?? '']);
+}
+
 reports_error('Unknown request.', 404);

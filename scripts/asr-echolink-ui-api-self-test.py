@@ -144,4 +144,9 @@ assert "EchoLink → AllStar" in dialog and "AllStar → EchoLink" in dialog, "R
 assert "onCloseRef.current()" in dialog and "if (returnFocus?.isConnected) returnFocus.focus() }\n  }, [])" in dialog, "focus effect runs once"
 assert 'role="dialog"' in dialog and 'aria-modal="true"' in dialog and "Escape" in dialog
 
+# Two save buttons must not look alike: the Station one is named for what it
+# saves, and the gain section says it saves separately.
+assert "'Save station details'" in dialog and "'Save settings'" not in dialog, "station save button is named"
+assert ">Save gain</button>" in dialog and "Save gain button below" in dialog, "gain save is explained"
+
 print("EchoLink UI/API wiring self-test: PASS")

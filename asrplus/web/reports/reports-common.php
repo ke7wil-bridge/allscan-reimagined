@@ -14,6 +14,9 @@ require dirname(__DIR__) . '/asrplus-common.php';
 define('ASRPLUS_REPORTS_DIR', asrplus_path('ASRPLUS_REPORTS_DIR', '/var/lib/asrplus/reports'));
 define('ASRPLUS_REPORTS_DB', ASRPLUS_REPORTS_DIR . '/analytics.sqlite3');
 define('ASRPLUS_REPORTS_LIVE', ASRPLUS_REPORTS_DIR . '/live-report.json');
+// Written by the ASRPlus control helpers (root), one JSON line per button
+// press; 0640 root:www-data. The older half is kept as activity.jsonl.1.
+define('ASRPLUS_ACTIVITY_LOG', asrplus_path('ASRPLUS_ACTIVITY_LOG', '/var/lib/asrplus/activity/activity.jsonl'));
 
 function reports_headers(string $type = 'application/json; charset=UTF-8'): void {
     header('Content-Type: ' . $type);
@@ -104,4 +107,37 @@ function reports_days(mixed $value): array {
 function reports_network_name(): string {
     $network = asrplus_network();
     return $network['state'] === 'ok' ? $network['name'] : 'ASRPlus';
+}
+
+// Activity log entries whose time falls in [$start, $end) (UTC, ISO), newest
+// first, at most $limit. $query matches account, place, target or summary.
+// State: ok, none (nothing pressed yet) or unreadable.
+function reports_activity(string $start, string $end, string $query, int $limit = 1000): array {
+    $files = [ASRPLUS_ACTIVITY_LOG . '.1', ASRPLUS_ACTIVITY_LOG];
+    $present = array_values(array_filter($files, 'is_file'));
+    if (!$present) return ['state' => 'none', 'rows' => [], 'more' => false];
+    $rows = [];
+    $fields = ['utc', 'account', 'page', 'action', 'summary', 'outcome', 'hub', 'node', 'target', 'detail'];
+    foreach ($present as $file) {
+        if (!is_readable($file)) return ['state' => 'unreadable', 'rows' => [], 'more' => false];
+        $text = file_get_contents($file, false, null, 0, 4 * 1024 * 1024);
+        if (!is_string($text)) return ['state' => 'unreadable', 'rows' => [], 'more' => false];
+        foreach (explode("\n", $text) as $line) {
+            if ($line === '') continue;
+            $entry = json_decode($line, true);
+            if (!is_array($entry) || !is_string($entry['utc'] ?? null)
+                || !preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/D', $entry['utc'])
+                || $entry['utc'] < $start || $entry['utc'] >= $end) continue;
+            $row = [];
+            foreach ($fields as $field) $row[$field] = is_scalar($entry[$field] ?? null) ? (string) $entry[$field] : '';
+            if ($query !== '') {
+                $haystack = implode(' ', [$row['account'], $row['hub'], $row['node'], $row['target'], $row['summary']]);
+                if (stripos($haystack, $query) === false) continue;
+            }
+            $rows[] = $row;
+        }
+    }
+    // Lines are written in time order; the rotated file is older.
+    $rows = array_reverse($rows);
+    return ['state' => 'ok', 'rows' => array_slice($rows, 0, $limit), 'more' => count($rows) > $limit];
 }

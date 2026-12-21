@@ -48,7 +48,9 @@ check("$clientAdmin = array_merge($clientAdmin, ['banClient', 'unbanClient', 'li
 check("$id === $mode . '_net'" in API
       and "$capabilities = asr_runtime_client_admin($mode, $mode);" in API,
       "historical mode_net cards cannot resolve their protocol capability adapter")
-check("dstar" not in GLOBAL_BAN.lower(), "D-Star administration remains in the Global Ban helper")
+# D-Star Kick/Ban is enforced by the bridge-path filter (#708), reconciled
+# like every other standalone digital adapter.
+check('"m17", "dstar"))' in GLOBAL_BAN, "Global Ban does not reconcile the D-Star bridge-path filter")
 check("write_zello_kick" in GLOBAL_BAN and 'enforcement="zello-mute-hold-v1"' in GLOBAL_BAN
       and "expiresSeconds=60" in GLOBAL_BAN,
       "ASR-managed one-minute Zello Kick mute is missing")

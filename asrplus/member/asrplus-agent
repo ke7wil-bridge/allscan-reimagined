@@ -20,10 +20,13 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import re
+import signal
+import stat
 import subprocess
 from asrplus_native_link_result import execute_native_link
 from asrplus_drop_client import drop_client, normalize_callsign
@@ -32,8 +35,11 @@ import tempfile
 import threading
 import time
 import asrplus_command_integrity
+import asrplus_fast
 import asrplus_policy
+import asrplus_settings_backup
 import asrplus_site
+import asrplus_favorites_transport as favorites_wire
 
 from asrplus_command_integrity import (
     IntegrityError, legacy_digest, load_agent_config, sign_acknowledgment,
@@ -44,6 +50,9 @@ from asrplus_command_integrity import (
 TALKER_HEARTBEAT_SECONDS = 5
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
 CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "ban", "unban", "ban-list"})
+# The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
+CAPACITY_ACTIONS = frozenset({"capacity-restart"})
+CAPACITY_APPLY_UNIT = "asrplus-capacity-apply.service"
 DEFAULT_SITE_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_agent_hooks.py"
 SITE_HOOKS_OWNER = 0
 _SITE: dict[str, object] = {}
@@ -321,6 +330,98 @@ def asrplus_version() -> str:
     return ""
 
 
+ASR_API = Path("/opt/allscan-reimagined/current/server/asr-api.php")
+SELF_UPDATE = Path("/var/lib/asrplus/self-update.json")
+PACKAGE_AGENT = Path("/usr/local/lib/asrplus/asrplus-agent")
+
+
+def capacity_module():
+    """The capacity limit helpers, or None when this package has none."""
+    try:
+        import asrplus_capacity
+    except ImportError:
+        return None
+    return asrplus_capacity
+
+
+def capacity_facts() -> dict:
+    """What the optional capacity limit runs here, for the master (counts only)."""
+    module = capacity_module()
+    if module is None:
+        return {}
+    env = module.Env()
+    if not env.path(module.STATE).exists():
+        return {}
+    try:
+        return {"capacity": module.status(env)}
+    except (OSError, ValueError):
+        return {}
+
+
+def capacity_apply_soon(config: dict) -> None:
+    """Let the root capacity unit bring this node to its (new) settings. Never restarts Asterisk."""
+    module = capacity_module()
+    if module is None or not Path("/etc/systemd/system", CAPACITY_APPLY_UNIT).is_file():
+        return
+    wanted = active_policy(config)["settings"].get("capacity") == 1
+    if wanted or module.Env().path(module.STATE).exists():
+        subprocess.run(["systemctl", "start", "--no-block", CAPACITY_APPLY_UNIT],
+                       capture_output=True, timeout=20, check=False)
+
+
+def dtmf_apply(config: dict) -> dict:
+    """Show the master's shared DTMF buttons in ASR here, or put this node's own back.
+
+    Only when the signed policy names a list (or a list was shown before);
+    a node that never had sharing on is never touched.
+    """
+    try:
+        import asrplus_dtmf
+    except ImportError:
+        return {"ok": True, "message": "no shared buttons here"}
+    wanted = active_policy(config)["settings"].get("sharedDtmf")
+    keep = Path(config.get("dtmfKeep", "/var/lib/asrplus-agent/dtmf-own.json"))
+    if wanted is None and not keep.is_file():
+        return {"ok": True, "message": "this node keeps its own buttons"}
+    return asrplus_dtmf.apply_node(Path(config.get("asrDatabase", "/etc/allscan/allscan.db")), keep, wanted)
+
+
+def capacity_restart(config: dict) -> dict:
+    module = capacity_module()
+    if module is None:
+        return {"ok": False, "exitCode": 2, "message": "this node has no capacity limit"}
+    try:
+        result = module.restart(module.Env())
+    except (module.CapacityError, OSError) as error:
+        return {"ok": False, "exitCode": 1, "message": str(error)[:200]}
+    return {"ok": result.get("ok") is True, "exitCode": 0 if result.get("ok") else 1,
+            "message": str(result.get("message", ""))[:200]}
+
+
+def update_facts() -> dict:
+    """ASR version and the last ASRPlus self-update, for the master's Update Manager."""
+    facts = {"asr_version": "", "asrplus_managed": "unknown"}
+    try:
+        with ASR_API.open("r", encoding="utf-8") as handle:
+            match = re.search(r"^const ASR_VERSION = '([^']{1,80})';", handle.read(4096), re.M)
+        facts["asr_version"] = match[1] if match else ""
+    except (OSError, UnicodeError):
+        pass
+    try:
+        record = json.loads(SELF_UPDATE.read_text(encoding="utf-8"))
+        if isinstance(record, dict):
+            facts["asrplus_self_update"] = {key: str(record[key])[:40] for key in ("result", "from", "to", "at")
+                                            if key in record}
+    except (OSError, ValueError):
+        pass
+    here = Path(__file__).resolve()
+    if Path("/etc/asrplus/adopted.json").exists():
+        facts["asrplus_managed"] = "adopted"
+    elif here == PACKAGE_AGENT:
+        facts["asrplus_managed"] = "package"
+    return facts
+
+
 def policy_paths(config: dict) -> dict:
     return {"policy_path": Path(config.get("policyFile", asrplus_policy.POLICY_FILE)),
             "last_good_path": Path(config.get("policyLastGoodFile", asrplus_policy.LAST_GOOD_FILE))}
@@ -337,6 +438,45 @@ def active_policy(config: dict) -> dict:
                                       str(config["node"]), **policy_paths(config))
 
 
+def settings_backup_status(config: dict) -> dict:
+    """Small credential-free projection; archive names and contents never leave the node."""
+    path = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
+    try:
+        parent, info = path.parent.lstat(), path.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o022
+                or not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or info.st_mode & 0o022 or info.st_size > 65536):
+            raise ValueError("unsafe status")
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "off", "enabled": False, "keep": 7, "hour": 3,
+                "copies": 0, "checkedUtc": "", "latestUtc": ""}
+    state = value.get("state") if value.get("state") in {"off", "waiting", "saved", "failed"} else "failed"
+    copies = value.get("copies") if isinstance(value.get("copies"), list) else []
+    return {"state": state, "enabled": value.get("enabled") is True,
+            "keep": value.get("keep") if type(value.get("keep")) is int and 1 <= value["keep"] <= 30 else 7,
+            "hour": value.get("hour") if type(value.get("hour")) is int and 0 <= value["hour"] <= 23 else 3,
+            "copies": min(30, len(copies)),
+            "checkedUtc": str(value.get("checkedUtc", ""))[:40],
+            "latestUtc": str(value.get("latestUtc", ""))[:40],
+            "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
+            "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+
+
+def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -> dict | None:
+    names = {"settingsBackup", "settingsBackupHour", "settingsBackupRetention"}
+    status = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
+    if not names.intersection(document.get("settings", {})) and not status.exists():
+        return None  # Old policies do not create new state; a later reset still turns it off.
+    root = Path(config.get("settingsBackupRoot", "/"))
+    state = Path(config.get("settingsBackupState", asrplus_settings_backup.STATE))
+    crypto = asrplus_settings_backup.load_asr_crypto() if settings["settingsBackup"] == 1 else None
+    manager = asrplus_settings_backup.Backup(root, state, status, crypto, owner=os.geteuid())
+    return manager.configure(settings["settingsBackup"] == 1,
+                             settings["settingsBackupRetention"], settings["settingsBackupHour"])
+
+
 def stamped_status(config: dict) -> dict:
     started_ms = time.time_ns() // 1_000_000
     status_extra = site(config, "status_extra")
@@ -348,7 +488,10 @@ def stamped_status(config: dict) -> dict:
         snapshot["last_talkers"] = snapshot["last_talkers"][:rows]
     return snapshot | {
         "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
+        "settings_backup": settings_backup_status(config),
         "asrplus_version": asrplus_version(),
+        **update_facts(),
+        **capacity_facts(),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 
@@ -409,6 +552,8 @@ def execute_action(config: dict, command: dict) -> dict:
         return {"ok": False, "exitCode": 2, "message": f"this node accepts {', '.join(sorted(allowed))} only"}
     if command.get("permanent") is True and config.get("permanentLinks", True) is False:
         return {"ok": False, "exitCode": 2, "message": "permanent links not authorized on this node"}
+    if action in {"ban", "unban", "ban-list"} and active_policy(config)["settings"].get("banSharing") != 1:
+        return {"ok": False, "exitCode": 2, "message": "network bans are off on this node"}
     if action in {"connect", "disconnect"}:
         if not re.fullmatch(r"[0-9]{3,10}", remote) or remote == str(config["node"]):
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
@@ -590,6 +735,15 @@ def execute_once(config: dict, command: dict) -> dict:
             return value
         acknowledgment = site(config, "agent_ack")(
             command, config, integrity, asrplus_command_integrity, central)
+    elif action in CAPACITY_ACTIONS:
+        if not signed:
+            outcome = {"ok": False, "exitCode": 2, "message": "a restart needs a signed command"}
+        elif command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
+            outcome = {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
+        else:
+            outcome = capacity_restart(config)
+        acknowledgment = sign_acknowledgment(
+            outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
     else:
         outcome = execute_action(config, command)
         acknowledgment = sign_acknowledgment(
@@ -693,6 +847,41 @@ def cached_status(config: dict) -> dict:
 ENDPOINT_VERBS = ("status", "command", "policy", "enroll")
 
 
+def talkers_stream(config: dict, out=None) -> int:
+    """Live talker feed for the master (read-only): one JSON line per change, plus a heartbeat.
+
+    Only the talker list the watcher already keeps in /run/asrplus/talkers.json is sent. One feed
+    at a time per node; it ends after ten minutes (the master reconnects) or when the master
+    goes away.
+    """
+    out = out or sys.stdout
+    if asrplus_fast.REFUSE_MARKER.exists() or Path(config.get("fastRefuseMarker", "/nonexistent")).exists():
+        print(json.dumps({"ok": False, "message": "this node does not send a live feed"}), file=out, flush=True)
+        return 1
+    if hasattr(signal, "alarm"):
+        signal.alarm(asrplus_fast.HARD_STOP_SECONDS)  # ends the process even if a write is stuck
+    lock_path = Path(config.get("fastStreamLock", "/run/asrplus/fast-stream.lock"))
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print(json.dumps({"ok": False, "message": "a live feed is already open"}), file=out, flush=True)
+            return 1
+        path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
+        try:
+            cache = Path(config.get("authoritativeTalkerCache",
+                                    f"/run/allscan-reimagined/astapi-{config['node']}.json"))
+            for line in asrplus_fast.stream(
+                    path, str(config["node"]),
+                    links=lambda: asrplus_fast.link_signature(cache, str(config["node"])),
+                    status=lambda: stamped_status(config)):
+                print(line, file=out, flush=True)
+        except (BrokenPipeError, ValueError):
+            pass
+    return 0
+
+
 def endpoint_enroll(config: dict, payload: dict) -> dict:
     """Take this node's command key once, while the join approval window is open.
 
@@ -757,15 +946,45 @@ def endpoint(config: dict, stdin=None) -> dict:
         return endpoint_enroll(config, payload)
     config = endpoint_config(config)
     if verb == "status":
-        return {"ok": True, "status": cached_status(config)}
+        status = cached_status(config)
+        active = active_policy(config)
+        reported = status.get("policy", {})
+        if (active["settings"].get(favorites_wire.ON) == 1 and active.get("source") == "applied"
+                and active["revision"] == reported.get("revision") and active["hash"] == reported.get("hash")):
+            observation = favorites_wire.observation(config, active, load_agent_config(config))
+            if observation is not None:
+                status = status | {"favorites": observation}
+        return {"ok": True, "status": status}
     integrity = load_agent_config(config)
     if verb == "command":
         return {"ok": True, "ack": execute_once(config, payload)}
-    result = asrplus_policy.apply_policy(
-        payload, integrity["key"], integrity["keyId"], str(config["hub"]), str(config["node"]),
-        audit_path=Path(config.get("policyAudit", asrplus_policy.AUDIT_FILE)), **policy_paths(config))
+    # Serialize signed policy acceptance with its one-shot Favorites CAS.
+    lock = policy_paths(config)["policy_path"].with_suffix(".apply.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        previous = active_policy(config)
+        result = asrplus_policy.apply_policy(
+            payload, integrity["key"], integrity["keyId"], str(config["hub"]), str(config["node"]),
+            audit_path=Path(config.get("policyAudit", asrplus_policy.AUDIT_FILE)), **policy_paths(config))
+        if result.get("ok") and result.get("message") == "applied":
+            active = active_policy(config)
+            if active["settings"].get(favorites_wire.ON) == 1:
+                result["favorites"] = favorites_wire.apply(config, active, previous)
     # The next status must show the policy now in force, not a cached one.
     Path(config.get("statusCache", "/run/asrplus/status-cache.json")).unlink(missing_ok=True)
+    if result.get("ok"):
+        capacity_apply_soon(config)
+        buttons = dtmf_apply(config)
+        if not buttons.get("ok"):
+            result = result | {"message": str(buttons.get("message", ""))[:200]}
+        try:
+            applied = active_policy(config)
+            backup_result = apply_settings_backup_policy(config, payload, applied["settings"])
+            if backup_result is not None and backup_result.get("state") == "failed":
+                result = result | {"ok": False, "message": "settings backup policy could not be applied"}
+        except (OSError, ValueError, RuntimeError, ImportError):
+            result = result | {"ok": False, "message": "settings backup policy could not be applied"}
     return {"ok": True, "ack": asrplus_policy.sign_policy_ack(
         result, str(config["hub"]), integrity["key"], integrity["keyId"])}
 
@@ -781,8 +1000,11 @@ def main() -> int:
     if args.watch_talkers:
         return watch_talkers(config)
     if args.endpoint:
+        head = sys.stdin.readline(64)
+        if head.strip() == "talkers-stream":
+            return talkers_stream(config)
         try:
-            response = endpoint(config)
+            response = endpoint(config, stdin=io.StringIO(head + sys.stdin.read(1024 * 1024 + 1)))
         except Exception as error:
             response = {"ok": False, "message": str(error)[:200]}
         print(json.dumps(response))

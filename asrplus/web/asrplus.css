@@ -45,23 +45,6 @@ h1 {
   font-size: clamp(21px, 3vw, 31px);
 }
 
-.theme-control {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.theme-control select {
-  padding: 7px 8px;
-  border: 1px solid #4f7082;
-  border-radius: 6px;
-  background: #17252e;
-  color: #f2fbff;
-  font-weight: 800;
-}
-
 main {
   width: min(1500px, 100%);
   margin: auto;
@@ -259,6 +242,29 @@ html[data-theme="light"] .asrplus-version.is-behind {
   color: #8a5a00;
 }
 
+.backup-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0.88;
+}
+
+.backup-light {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7d8990;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25);
+}
+
+.backup-status.is-saved .backup-light { background: #55d187; }
+.backup-status.is-waiting .backup-light,
+.backup-status.is-stale .backup-light { background: #f5c451; }
+.backup-status.is-failed .backup-light { background: #ff6b6b; }
+
 .connection-count {
   justify-self: end;
   padding: 4px 9px;
@@ -448,7 +454,6 @@ html[data-theme="light"] .brand img {
   box-shadow: 0 2px 7px rgba(23, 41, 50, 0.24);
 }
 
-html[data-theme="light"] .theme-control,
 html[data-theme="light"] #summary {
   color: #263e49 !important;
 }
@@ -530,6 +535,19 @@ html[data-theme="light"] .footer-brand img {
   padding: 2px 4px;
   border-radius: 5px;
   background: #263943;
+}
+/* The network's own logo (Logo & name page): keep its shape, no plate. */
+html .brand img.custom-logo,
+html .footer-brand img.custom-logo {
+  width: auto;
+  max-width: 220px;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 0;
+}
+html .footer-brand img.custom-logo {
+  max-width: 90px;
 }
 
 html[data-theme="ocean"] body {
@@ -652,58 +670,6 @@ html .talker-card.is-current {
   margin-top: 3px;
 }
 
-.menu-wrap {
-  position: relative;
-  z-index: 20;
-}
-
-.menu-toggle {
-  min-width: 116px;
-  padding: 13px 20px;
-  border: 1px solid #496779;
-  border-radius: 7px;
-  background: linear-gradient(#334e5e,#233b49);
-  color: #f1f8ff;
-  font-size: 15px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.menu-panel {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 9px);
-  display: flex;
-  flex-direction: column;
-  border: 1px solid #4b6979;
-  border-radius: 9px;
-  background: #1b2b34;
-  box-shadow: 0 10px 32px #0009;
-}
-
-.menu-panel[hidden] {
-  display: none!important;
-}
-
-.menu-panel button,.menu-panel a {
-  display: block;
-  text-align: left;
-  padding: 10px 12px;
-  border: 1px solid #496779;
-  border-radius: 6px;
-  background: #2d4553;
-  color: #fff;
-  font-weight: 750;
-  text-decoration: none;
-  cursor: pointer;
-}
-
-.menu-panel .theme-control {
-  display: flex;
-  justify-content: space-between;
-  color: #d5e5ee;
-}
-
 /* Mobile app-style branding with a separate status strip. */
 @media (max-width: 760px) {
   main {
@@ -735,6 +701,12 @@ html .talker-card.is-current {
     height: 64px;
     justify-self: center;
   }
+  .topbar:has(.custom-logo) {
+    grid-template-columns: auto minmax(0, 1fr) 44px;
+  }
+  html .brand img.custom-logo {
+    max-width: 110px;
+  }
   .brand-copy h1 {
     grid-column: 2;
     grid-row: 1;
@@ -750,22 +722,6 @@ html .talker-card.is-current {
     grid-column: 3;
     grid-row: 1;
     justify-self: center;
-  }
-  .menu-toggle {
-    display: grid;
-    place-items: center;
-    width: 44px;
-    min-width: 0;
-    height: 44px;
-    padding: 0;
-  }
-  .topbar .menu-toggle .menu-icon {
-    margin: 0;
-    font-size: 23px;
-    line-height: 1;
-  }
-  .menu-toggle .menu-label {
-    display: none;
   }
   .brand-subtitle {
     grid-column: 1 / -1;
@@ -981,40 +937,6 @@ html .talker-card.is-current {
 .connection-table .node-map-link:hover {
   text-decoration: underline;
   color: inherit;
-}
-
-/* Compact menu controls; preserve existing theme value. */
-.menu-panel {
-  min-width: 185px;
-  width: 195px;
-  padding: 9px;
-  gap: 6px;
-}
-
-.menu-panel button,.menu-panel a {
-  padding: 7px 9px;
-  font-size: 13px;
-  line-height: 1.2;
-}
-
-.menu-panel .theme-control {
-  gap: 8px;
-  align-items: center;
-  font-size: 12px;
-}
-
-.menu-panel select {
-  max-width: 110px;
-  font-size: 12px;
-  padding: 5px;
-}
-
-.menu-toggle .menu-icon {
-  font-size: 1.15em;
-  font-weight: 900;
-  line-height: 1;
-  vertical-align: -.02em;
-  margin-right: 3px;
 }
 
 /* #206: Network map modal, graph, and instructions. */
@@ -1252,96 +1174,13 @@ html.network-map-open, body.network-map-open {
   }
 }
 
-/* Theme tokens: controls, menus, dialogs, and network map. */
-html {
-  --asrp-control-bg: #2d4553;
-  --asrp-control-hover: #3a596b;
-  --asrp-control-text: #f1f8ff;
-  --asrp-control-border: #496779;
-  --asrp-menu-bg: #1b2b34;
-  --asrp-menu-text: #d5e5ee;
-  --asrp-input-bg: #17252e;
-  --asrp-map-bg: #172833;
-  --asrp-map-toolbar: #243c4b;
-  --asrp-map-info: #203745;
-  --asrp-map-help-bg: #dcecf3;
-  --asrp-map-help-text: #183448;
-}
-
-html[data-theme="dark"] {
-  --asrp-control-bg: #30343a;
-  --asrp-control-hover: #454b54;
-  --asrp-control-text: #f3f5f7;
-  --asrp-control-border: #69727c;
-  --asrp-menu-bg: #1b1e23;
-  --asrp-menu-text: #e2e6ea;
-  --asrp-input-bg: #292e34;
-  --asrp-map-bg: #141b29;
-  --asrp-map-toolbar: #292f39;
-  --asrp-map-info: #303841;
-  --asrp-map-help-bg: #303841;
-  --asrp-map-help-text: #f1f6fa;
-}
-
-html[data-theme="light"] {
-  --asrp-control-bg: #e1ebf1;
-  --asrp-control-hover: #c7dce8;
-  --asrp-control-text: #193747;
-  --asrp-control-border: #8aaab9;
-  --asrp-menu-bg: #f7fafc;
-  --asrp-menu-text: #193747;
-  --asrp-input-bg: #ffffff;
-  --asrp-map-bg: #f4f8fc;
-  --asrp-map-toolbar: #dce9ef;
-  --asrp-map-info: #edf3f6;
-  --asrp-map-help-bg: #dce9ef;
-  --asrp-map-help-text: #173644;
-}
-
-html[data-theme="ocean"] {
-  --asrp-control-bg: #084363;
-  --asrp-control-hover: #0c6288;
-  --asrp-control-text: #d8faff;
-  --asrp-control-border: #2589ad;
-  --asrp-menu-bg: #05253a;
-  --asrp-menu-text: #b7f3ff;
-  --asrp-input-bg: #07344e;
-  --asrp-map-bg: #0a2c40;
-  --asrp-map-toolbar: #104363;
-  --asrp-map-info: #07344e;
-  --asrp-map-help-bg: #104363;
-  --asrp-map-help-text: #e3faff;
-}
-
-html[data-theme="matrix"] {
-  --asrp-control-bg: #0a3015;
-  --asrp-control-hover: #155528;
-  --asrp-control-text: #b8ffbe;
-  --asrp-control-border: #308f49;
-  --asrp-menu-bg: #031407;
-  --asrp-menu-text: #b8ffbe;
-  --asrp-input-bg: #061f0c;
-  --asrp-map-bg: #07180e;
-  --asrp-map-toolbar: #123d20;
-  --asrp-map-info: #0a3015;
-  --asrp-map-help-bg: #123d20;
-  --asrp-map-help-text: #c4ffce;
-}
-
-html .menu-panel,
+/* Dialog and map controls follow the theme tokens in shell.css. */
 html .ban-dialog {
   background: var(--asrp-menu-bg);
   color: var(--asrp-menu-text);
   border-color: var(--asrp-control-border);
 }
 
-html .menu-panel .theme-control {
-  color: var(--asrp-menu-text);
-}
-
-html .menu-toggle,
-html .menu-panel button,
-html .menu-panel a,
 html .ban-dialog button,
 html .network-map-actions button,
 html .network-node-info button {
@@ -1350,25 +1189,18 @@ html .network-node-info button {
   border: 1px solid var(--asrp-control-border);
 }
 
-html .menu-toggle:hover,
-html .menu-panel button:hover,
-html .menu-panel a:hover,
 html .ban-dialog button:hover,
 html .network-map-actions button:hover,
 html .network-node-info button:hover {
   background: var(--asrp-control-hover);
 }
 
-html .theme-control select,
-html .menu-panel select,
 html .ban-dialog select {
   background: var(--asrp-input-bg);
   color: var(--asrp-control-text);
   border-color: var(--asrp-control-border);
 }
 
-html .menu-panel :focus-visible,
-html .menu-toggle:focus-visible,
 html button:focus-visible,
 html select:focus-visible {
   outline: 2px solid var(--asrp-control-border);
@@ -1578,9 +1410,6 @@ html .connection-table button.disconnect:hover {
   .network-command-messages { order: 1; flex: 1 1 0; max-width: none; }
 }
 
-/* Moderation panel only; preserve locked toolbar widths. */
-
-
 /* #39: timestamped node feedback, inside the existing floating history. */
 .command-history-note { font-size: 10px; opacity: .8; margin-bottom: 5px; }
 .command-history-entry { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px; padding: 3px 0; border-top: 1px solid var(--asrp-control-border); }
@@ -1590,31 +1419,6 @@ html .connection-table button.disconnect:hover {
 html .connection-table button.disconnect { touch-action: manipulation; }
 html .connection-table button.disconnect[aria-busy="true"] { cursor: progress; opacity: .75; }
 
-/* Match the actual ST:ASL desktop shell: the segmented arm and elbow
-   follow the approved standard ASR dimensions and Picard colors. */
-
-@media (min-width: 851px) {
-
-  /* Continue the upper horizontal rail on ultrawide screens. */
-
-  :nth-child(8)) { background: var(--picard-cyan); color: #000; }
-  :nth-child(9)) { background: var(--picard-coral); color: #000; }
-  /* Same stationary Picard arm palette as standard ASR. */
-  :nth-child(10)) { background: #777e94; color: #000; }
-
-  }
-
-/* Compact disclosure menu shared by all themes, with Picard styling. */
-.system-access { flex: 0 0 auto; min-width: 0; }
-
-.system-access .menu-panel { width: 164px; min-width: 0; max-width: calc(100vw - 24px); padding: 7px; }
-.system-access .menu-panel .theme-control { gap: 5px; }
-.system-access .menu-panel select { min-width: 0; max-width: 99px; }
-.system-access .menu-panel :is(button,a) { min-height: 34px; }
-
-@media (max-width: 760px) {
-  .system-access .menu-panel :is(button,a,select) { min-height: 44px; }
-}
 
 /* Shared theme tokens: solid grid lines and contrasting module drag handles. */
 html { --asrp-grid-line: #343c41; --asrp-drag-color: #8fcde9; --asrp-check-accent: #55c7ff; --asrp-sort-accent: #82dcff; }
@@ -1639,7 +1443,6 @@ html[data-theme="matrix"] .topbar { background: #061b0c; }
   .topbar.is-compact .brand-status { grid-column: 1; grid-row: 1; text-align: left; align-items: flex-start; margin: 0; font-size: clamp(10px,2.7vw,13px); gap: 1px; }
   .topbar.is-compact .menu-wrap { grid-column: 2; grid-row: 1; }
   .topbar.is-compact .menu-toggle { width: 40px; height: 40px; }
-  .topbar.is-compact .menu-panel { top: calc(100% + 5px); }
   .header-space { display: block; height: var(--asrp-full-header-height,0px); }
 }
 @media (min-width: 761px) { .header-space { display: none; } }
@@ -1669,8 +1472,6 @@ html[data-theme] .connection-table tbody tr:not(.is-keyed):hover { background: v
 
 /* #75: six equal desktop slots, independent of enabled bridge count. */
 
-html .menu-toggle {position:relative}
-
 /* #117: sticky by default; non-sticky header retains its original geometry. */
 html[data-sticky-header="off"] .topbar { position: relative; top: auto; }
 .header-space[hidden] { display: none; }
@@ -1684,11 +1485,6 @@ html[data-sticky-header="off"] .topbar { position: relative; top: auto; }
 #appearance-settings-dialog form { display: flex; justify-content: flex-end; }
 #appearance-settings-dialog button { min-height: 44px; padding: 8px 18px; margin: 12px 0 0; }
 
-/* #140: disclosure preserves existing menu handlers and header geometry. */
-
-#menu-toggle { position: relative; }
-
- .menu-panel [hidden] { display: none!important; }
 
 /* Notice page: not signed in, or ASRPlus not set up yet. */
 .asrplus-notice { max-width: 760px; margin: 24px auto; padding: 18px 22px; }

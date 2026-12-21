@@ -151,6 +151,7 @@ class WebReportsTest(unittest.TestCase):
             "ASRPLUS_STATUS_PATH": str(cls.tmp / "status.json"),
             "ASRPLUS_CACHE_DIR": str(cls.tmp),
             "ASRPLUS_REPORTS_DIR": str(cls.data),
+            "ASRPLUS_ACTIVITY_LOG": str(cls.tmp / "activity" / "activity.jsonl"),
         }
         cls.server = subprocess.Popen([PHP, "-S", f"127.0.0.1:{cls.port}", "-t", str(WEB)], env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -222,7 +223,8 @@ class WebReportsTest(unittest.TestCase):
 
     def test_dashboard_menu_links_to_reports(self):
         page = self.request("/index.php")[2]
-        self.assertIn('<a id="reports-link" href="reports/">Reports</a>', page)
+        self.assertIn('href="reports/#latest" data-menu-page="reports/">Today so far</a>', page)
+        self.assertIn('aria-controls="menu-group-reports"', page)
 
     # -- sign-in -------------------------------------------------------------
     def test_signed_out_and_non_admin_are_refused(self):
@@ -241,6 +243,58 @@ class WebReportsTest(unittest.TestCase):
                 self.assertNotIn("N0CALL", data)
         self.assertTrue(json.loads(self.request("/reports/api.php", None)[2])["signIn"])
 
+    # -- activity log --------------------------------------------------------
+    def write_activity(self, rotated=(), current=()):
+        folder = self.tmp / "activity"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        for name, entries in (("activity.jsonl.1", rotated), ("activity.jsonl", current)):
+            if entries:
+                (folder / name).write_text("".join(json.dumps(e) + "\n" for e in entries) + "not json\n")
+
+    @staticmethod
+    def press(utc, account, summary, hub="Hub A", outcome="done"):
+        return {"utc": utc, "account": account, "page": "dashboard", "action": "connect", "summary": summary,
+                "outcome": outcome, "hub": hub, "node": "2001", "target": "1999", "detail": "", "extra": "x"}
+
+    def test_activity_log_newest_first_in_node_dates(self):
+        # Node zone is America/Denver (UTC-7): 2026-12-12 runs 07:00Z to 07:00Z next day.
+        self.write_activity(rotated=[self.press("2026-12-12T06:59:59Z", "early", "Before the day")],
+                            current=[self.press("2026-12-12T07:00:00Z", "op1", "Connect 1999 to Hub A"),
+                                     self.press("2026-12-13T06:00:00Z", "op2", "Disconnect 1999 from Hub B",
+                                                hub="Hub B", outcome="queued"),
+                                     self.press("2026-12-13T07:00:00Z", "late", "After the day")])
+        data = self.api("action=activity&from=2026-12-12&to=2026-12-12")
+        self.assertEqual(data["state"], "ok")
+        self.assertEqual([row["account"] for row in data["rows"]], ["op2", "op1"])
+        self.assertNotIn("extra", data["rows"][0])
+        self.assertEqual(data["rows"][0]["outcome"], "queued")
+        both = self.api("action=activity&from=2026-12-11&to=2026-12-13")
+        self.assertEqual([row["account"] for row in both["rows"]], ["late", "op2", "op1", "early"])
+        found = self.api("action=activity&from=2026-12-11&to=2026-12-13&q=hub%20b")
+        self.assertEqual([row["account"] for row in found["rows"]], ["op2"])
+
+    def test_activity_log_empty_and_bad_requests(self):
+        shutil.rmtree(self.tmp / "activity", ignore_errors=True)
+        data = self.api("action=activity&from=2026-12-12&to=2026-12-12")
+        self.assertEqual((data["state"], data["rows"]), ("none", []))
+        self.assertIn("No buttons", data["message"])
+        self.api("action=activity&from=2026-12-13&to=2026-12-12", status=400)
+        self.api("action=activity&from=2026-12-12&to=2026-12-12&q=" + "x" * 41, status=400)
+
+    def test_activity_log_needs_the_same_sign_in_as_reports(self):
+        self.write_activity(current=[self.press("2026-12-12T12:00:00Z", "op1", "Connect 1999 to Hub A")])
+        for user in (None, "readonly", "modify"):
+            code, _, data = self.request("/reports/api.php?action=activity&from=2026-12-12&to=2026-12-12", user)
+            self.assertEqual(code, 403, user)
+            self.assertNotIn("op1", data)
+
+    def test_activity_tab_sits_after_station_history(self):
+        page = self.request("/reports/")[2]
+        self.assertIn('id="view-activity"', page)
+        station = page.index('href="../reports/#station">Station history</a>')
+        self.assertLess(station, page.index('href="../reports/#activity">Activity log</a>'))
+
     def test_helper_include_is_not_a_page(self):
         self.assertEqual(self.request("/reports/reports-common.php")[0], 404)
 
@@ -249,8 +303,9 @@ class WebReportsTest(unittest.TestCase):
         code, headers, page = self.request("/reports/")
         self.assertEqual(code, 200)
         self.assertIn("<title>Test Network Reports</title>", page)
-        self.assertIn('href="../"', page)
-        self.assertIn("Back to dashboard", page)
+        self.assertIn('<a class="page-logo" href="../">', page)
+        self.assertIn('alt="ASRPlus dashboard"', page)
+        self.assertIn('href="../reports/#daily">Daily reports</a>', page)
         self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
         self.assertEqual(headers["Cache-Control"], "no-store, private")
 

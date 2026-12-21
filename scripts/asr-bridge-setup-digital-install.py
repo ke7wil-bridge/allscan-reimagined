@@ -409,6 +409,21 @@ def restore_services(plan: dict, existed: bool, restart_asterisk: bool) -> None:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def enable_kick_filter(identity: str, mode: str) -> dict | None:
+    """Put the bridge-path Kick/Ban filter on a new YSF, P25 or NXDN bridge (#708).
+
+    Runs after the bridge itself is installed and verified; a failure here
+    leaves a working bridge without Kick and is reported, never raised.
+    """
+    if mode not in ("ysf", "p25", "nxdn", "dstar"):
+        return None
+    try:
+        setup = load("asr_kick_filter_setup", "asr-bridge-kick-filter-setup.py")
+        return setup.enable(setup.Host(), identity, mode)
+    except Exception as exc:  # the bridge is already live; report only
+        return {"bridgeId": identity, "mode": mode, "error": str(exc)[:200]}
+
+
 def add_native_net_ysf_catalog(root,plan,outputs):
     """Render only the new Net YSF catalog inside the install transaction."""
     identity=plan["settings"]["bridge_id"]
@@ -572,7 +587,9 @@ def install(root: Path, settings, stage: Path, credentials: dict | None = None,
             journal.commit()
         else:
             atomic(existing, record_bytes, 0o600)
+        kick_filter = enable_kick_filter(identity, settings.mode) if manage_services else None
         return {
+            "kickFilter": kick_filter,
             "ok": True, "digest": plan["digest"], "bridgeId": identity,
             "bridgeNode": plan["bridgeNode"], "services": plan["services"],
             "changedFiles": changed, "backup": str(backup_dir),

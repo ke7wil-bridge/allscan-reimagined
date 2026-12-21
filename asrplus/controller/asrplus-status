@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 sys.path.insert(0, "/usr/local/lib/asrplus")
+import asrplus_settings_backup
 import asrplus_network  # noqa: E402
 LOCAL_VERSION = asrplus_network.installed_version(__file__)
 import asrplus_policy_store  # noqa: E402
@@ -948,6 +949,27 @@ def select_fast_talkers(status, connection_status, frame, now_ms, expected_node)
             "_talker_observed_epoch_ms": observed}, True
 
 
+def settings_backup_projection(value: object, now: int) -> dict:
+    if not isinstance(value, dict):
+        value = {}
+    state = value.get("state") if value.get("state") in {"off", "waiting", "saved", "failed"} else "off"
+    copies = value.get("copies", 0)
+    if isinstance(copies, list):
+        copies = len(copies)
+    copies = copies if type(copies) is int and 0 <= copies <= 30 else 0
+    checked = text(value.get("checkedUtc"), 40)
+    latest = text(value.get("latestUtc"), 40)
+    if value.get("enabled") is True and state in {"waiting", "saved"} and (not epoch(checked) or now - epoch(checked) > 7200):
+        state = "stale"
+    return {"state": state, "enabled": value.get("enabled") is True,
+            "retention": value.get("keep") if type(value.get("keep")) is int and 1 <= value["keep"] <= 30 else 7,
+            "scheduleHour": value.get("hour") if type(value.get("hour")) is int and 0 <= value["hour"] <= 23 else 3,
+            "copies": copies, "checkedUtc": checked, "latestUtc": latest,
+            "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
+            "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+
+
 def build_hub(hub: dict, state: dict, astdb: dict[str, str],
               astdb_details: dict[str, dict[str, str]], now: int,
               display_policy: dict | None = None, *, clock=None, persist_echo=True, probe_cache=None, echo_state=None) -> dict:
@@ -1445,6 +1467,8 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
     def timing_value(stream_key, status_key):
         value = fast_timing[stream_key] if stream_key in fast_timing else status.get(status_key)
         return max(0, int(value or 0))
+    backup_source = (read_json_file(str(SETTINGS_BACKUP_STATUS)) if is_local(hub)
+                     else status.get("settings_backup"))
     return {
         "id": text(hub.get("id"), 32), "name": text(hub.get("name"), 80),
         "location": text(hub.get("location"), 80), "node": local_node, "local": is_local(hub),
@@ -1475,6 +1499,7 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
         "asrplusVersion": LOCAL_VERSION if is_local(hub) else asrplus_network.clean_version(status.get("asrplus_version")),
         "settingsState": "" if is_local(hub) else asrplus_policy_store.badge(
             asrplus_policy_store.read(text(hub.get("id"), 32)))["state"],
+        "settingsBackup": settings_backup_projection(backup_source, now),
         "controlsAvailable": hub.get("controlsAvailable", True),
         "moderationAvailable": hub.get("controlsAvailable", True) is True and hub.get("moderationAvailable", True) is True,
     }
@@ -1779,6 +1804,8 @@ def run_loop(config_path, output, group, checkpoint=None, *, live=False):
 
 # Network-derived collector configuration.
 STATUS_ROOT = Path("/var/lib/asrplus/remote-status")
+SETTINGS_BACKUP_STATUS = Path("/var/lib/asrplus-settings-backup-status/status.json")
+FAST_ROOT = Path("/var/lib/asrplus/fast-talkers")
 DEFAULT_ASTDB_FILE = "/var/www/html/asr/astdb.txt"
 DEFAULT_COLLECTOR_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_collector_hooks.py"
 SITE_HOOKS_OWNER = 0
@@ -1836,6 +1863,8 @@ def collector_config(network, settings: dict) -> dict:
         entry = {"id": hub.id, "name": hub.label, "node": hub.node, "local": hub.controller}
         if not hub.controller and "statusUrl" not in extra:
             entry["statusFile"] = str(STATUS_ROOT / f"{hub.id}.json")
+            # The live talker feed (when switched on) writes here; no file means plain status.
+            entry["fastTalkerStatusFile"] = str(FAST_ROOT / f"{hub.id}.json")
         # A restricted hub without drop-client cannot be moderated from the
         # dashboard; the dispatcher enforces the same rule.
         if hub.restricted and "drop-client" not in hub.actions:

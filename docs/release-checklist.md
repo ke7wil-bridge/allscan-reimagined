@@ -24,6 +24,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Install the exact package; check version, health, failed units and node links.
 - [ ] Roll back, check again (including the reapply service), then reinstall.
 - [ ] Reboot persistence and two-way audio where the release touches them.
+- [ ] For bridge-client changes, verify DMR, YSF, P25, NXDN, M17 and D-Star cards on both standard and Docker installs: roster, Last Talker, CONN/DISC activity, and a real connected-client Kick plus Ban/Unban.
 - [ ] Run the [pre-publish visual review](pre-publish-visual-review.md) on the test node. Any failure blocks publishing.
 - [ ] Save evidence under `~/qa-evidence/<issue-date>/`.
 

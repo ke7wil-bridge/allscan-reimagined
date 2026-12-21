@@ -44,6 +44,7 @@ HOST_FILES = (
     "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py",
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
+    "asr_kick_admin.py", "asr-bridge-kick-filter.py", "asr-bridge-kick-filter-setup.py",
     "asr-host-bridge-clients.py",
     "asr-maintenance-coordinator.py",
     "asr-maintenance-adapters.py",
@@ -507,6 +508,103 @@ WantedBy=multi-user.target
 """
 
 
+def repair_dstar_dmrids(path: Path = Path("/opt/MMDVM_Bridge_dstar/DMRIds.dat"), *, restart: bool = True,
+                        owner_uid: int = 0) -> bool:
+    """Drop the repeater-ID line from an existing D-Star DMRIds.dat (#638).
+
+    Early D-Star installs mapped the callsign to both the digital ID and the
+    repeater ID. Analog_Bridge then exits ("Repeater ID can not be the same as
+    subscriber ID") on the first reflector voice stream. New installs write one
+    line; this fixes a bridge installed before that. Returns True if changed.
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_size > 4096:
+        return False
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(lines) != 2:
+        return False
+    first, second = (line.split(None, 1) for line in lines)
+    if (len(first) != 2 or len(second) != 2 or first[1] != second[1]
+            or not first[0].isdigit() or not second[0].isdigit()
+            or int(second[0]) != int(first[0]) * 100 + 1):
+        return False
+    shutil.copy2(path, path.with_name(path.name + ".bak-dstar-fix"))
+    atomic(path, lines[0] + "\n", 0o644)
+    for unit in (() if not restart else ("mmdvm-bridge-dstar.service", "analog-bridge-dstar.service")):
+        subprocess.run(["systemctl", "try-restart", unit], check=False)
+    return True
+
+
+def tune_ambe_stick_latency(
+    unit: Path = Path("/etc/systemd/system/asr-ambe-dstar.service"),
+    rules: Path = Path("/etc/udev/rules.d/90-asr-ambe-latency.rules"),
+    sysfs: Path = Path("/sys/bus/usb-serial/devices"),
+) -> bool:
+    """Set the D-Star AMBE stick's FTDI latency timer to 1 ms (#638).
+
+    FTDI serial chips default to a 16 ms latency timer. An AMBE vocoder stick
+    answers one 20 ms voice frame at a time, so the default makes decoded
+    audio choppy and robotic. Set it now and keep it after a replug or reboot
+    with a udev rule for this one stick. Returns True when anything changed.
+    """
+    try:
+        text = unit.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    match = re.search(r"--device (/dev/serial/by-id/usb-FTDI_[A-Za-z0-9_.:+-]{1,200}-if00-port0)(?:\s|$)", text)
+    if not match:
+        return False
+    serial = re.fullmatch(r"/dev/serial/by-id/usb-FTDI_.+_([A-Za-z0-9]{4,16})-if00-port0", match.group(1))
+    changed = False
+    if serial:
+        rule = ('ACTION=="add", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", '
+                f'ATTRS{{serial}}=="{serial.group(1)}", ATTR{{latency_timer}}="1"\n')
+        try:
+            current = rules.read_text(encoding="utf-8")
+        except OSError:
+            current = ""
+        if current != rule:
+            atomic(rules, rule, 0o644)
+            changed = True
+    try:
+        node = Path(os.path.realpath(match.group(1))).name
+        timer = sysfs / node / "latency_timer"
+        if re.fullmatch(r"tty(?:USB|ACM)[0-9]{1,3}", node) and timer.is_file() and timer.read_text().strip() != "1":
+            timer.write_text("1\n")
+            changed = True
+    except OSError:
+        pass
+    return changed
+
+
+STANDALONE_ADMIN_RUN = Path("/run/asr-standalone-admin")
+
+
+def restart_m17_without_kick_admin() -> list[str]:
+    """Restart, once, a running M17 connector that predates its Kick filter (#708).
+
+    The connector loads its Kick/Ban filter at start, and a preserved bridge
+    runtime is otherwise never restarted, so an upgraded node would keep
+    offering no Kick on its M17 card. Once it has published its manifest,
+    later installs leave it running.
+    """
+    listing = subprocess.run(
+        ["systemctl", "list-units", "allscan-reimagined-m17-bridge@*.service", "--state=active",
+         "--plain", "--no-legend"], check=False, capture_output=True, text=True, timeout=30)
+    restarted = []
+    for line in listing.stdout.splitlines():
+        unit = line.split()[0] if line.split() else ""
+        match = re.fullmatch(r"allscan-reimagined-m17-bridge@([a-z][a-z0-9_-]{1,31})\.service", unit)
+        if not match or (STANDALONE_ADMIN_RUN / match.group(1) / "capabilities.json").is_file():
+            continue
+        if subprocess.run(["systemctl", "try-restart", unit], check=False, timeout=60).returncode == 0:
+            restarted.append(match.group(1))
+    return restarted
+
+
 def install(profile, *, preserve_bridge_runtime: bool = False,
             m17_catalog_file: Path | None = None, m17_catalog_sha256: str | None = None) -> None:
     if os.geteuid() != 0:
@@ -786,9 +884,11 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=read-only
 ProtectSystem=strict
-RuntimeDirectory=allscan-reimagined-m17
+RuntimeDirectory=allscan-reimagined-m17 asr-standalone-admin/%i
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+StateDirectory=asr-kick-filter/%i
+StateDirectoryMode=0700
 BindReadOnlyPaths={profile.asterisk_config} {profile.asr_config} {PROFILE}
 ReadWritePaths=/run/allscan-reimagined-m17 /var/log/allscan-reimagined /var/lib/allscan-reimagined/m17
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
@@ -952,6 +1052,20 @@ WantedBy=timers.target
     subprocess.run(["systemctl", "restart", "allscan-reimagined-m17-hosts-update.timer"], check=True)
     subprocess.run(["systemctl", "enable", "allscan-reimagined-standard-dmr-activity.service"], check=True)
     subprocess.run(["systemctl", "restart", "allscan-reimagined-standard-dmr-activity.service"], check=True)
+    # A D-Star bridge installed before the fix keeps crashing Analog_Bridge until
+    # its ID file is corrected; this is a file change plus a service try-restart.
+    if repair_dstar_dmrids():
+        print("Repaired the D-Star DMRIds.dat repeater-ID line.")
+    if tune_ambe_stick_latency():
+        print("Set the D-Star AMBE stick latency timer to 1 ms.")
+    # Kick/Ban for YSF, P25 and NXDN bridges (#708). Idempotent: only a bridge
+    # moved onto the filter for the first time has its gateway restarted once.
+    kick_filter = subprocess.run([sys.executable, "-I", str(DEST / "asr-bridge-kick-filter-setup.py"),
+                                  "enable-all"], check=False, capture_output=True, text=True,
+                                 env={**os.environ, "ASR_CONTAINER_PROVISIONING_PROFILE": str(PROFILE)})
+    print("Kick/Ban filter: " + (kick_filter.stdout.strip() or kick_filter.stderr.strip()[-300:]))
+    for bridge_id in restart_m17_without_kick_admin():
+        print(f"Restarted M17 bridge {bridge_id} once to start its Kick/Ban filter.")
     if not preserve_bridge_runtime:
         for mode in ("dmr", "ysf", "p25", "nxdn"):
             unit = f"allscan-reimagined-{mode}-net-live.service"

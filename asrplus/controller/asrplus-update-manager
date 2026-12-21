@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""ASRPlus Update Manager on the master.
+
+--tick  advance the rollout one step (asrplus-update-manager.timer, every 5 s)
+--web   one dashboard request as JSON on stdin (run by the web server through
+        one exact sudo rule); answers with the Update Manager overview
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_activity as activity  # noqa: E402
+import asrplus_network  # noqa: E402
+import asrplus_update_manager as manager  # noqa: E402
+from asrplus_command_integrity import IntegrityError  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "order", "window", "graceSeconds"}
+
+
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "check": lambda r: "Check for updates now",
+    "enable": lambda r: "Turn rolling updates on",
+    "disable": lambda r: "Turn rolling updates off",
+    "order": lambda r: "Change the node update order",
+    "window": lambda r: "Change the update time window",
+    "start": lambda r: "Start a rolling update",
+    "pause": lambda r: "Pause the rolling update",
+    "resume": lambda r: "Resume the rolling update",
+    "skip": lambda r: "Skip the current node in the rolling update",
+    "cancel": lambda r: "Cancel the rolling update",
+}
+
+
+def web(env: manager.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid Update Manager request."}
+    action = request.get("action", "overview")
+    actor = str(request.get("actor", ""))[:80]
+    if action == "check":
+        manager.check(env, force=True)
+    elif action in {"enable", "disable"}:
+        manager.set_enabled(env, action == "enable", actor)
+    elif action == "order":
+        manager.set_order(env, request.get("order"), actor)
+    elif action == "window":
+        grace = request.get("graceSeconds")
+        manager.set_window(env, request.get("window"), grace if grace is not None else None, actor)
+    elif action == "start":
+        manager.start(env, actor)
+    elif action in {"pause", "resume", "skip", "cancel"}:
+        manager.control(env, action, actor)
+    elif action != "overview":
+        return {"ok": False, "error": "Unknown Update Manager action."}
+    return manager.overview(env)
+
+
+def main(argv: list[str]) -> int:
+    env = manager.Env()
+    try:
+        role = (env.root / "etc/asrplus/role").read_text(encoding="utf-8").strip()
+    except OSError:
+        role = ""
+    raw = None
+    if role != "controller":
+        print(json.dumps({"ok": False, "error": "Rolling updates run on the master only."}))
+        return 1
+    try:
+        if argv == ["--tick"]:
+            result = manager.tick(env)
+        elif argv == ["--web"]:
+            raw = sys.stdin.read(8193)[:8192]
+            result = web(env, raw)
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    except (manager.UpdateManagerError, IntegrityError) as error:
+        result = {"ok": False, "error": str(error)[:300]}
+    except asrplus_network.NetworkError:
+        result = {"ok": False, "error": "This node is not an ASRPlus master yet."}
+    if raw is not None:
+        activity.log_web("updates", raw, result, ACTIVITY, activity.env_path(env))
+    print(json.dumps(result, separators=(",", ":")))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
