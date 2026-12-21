@@ -1,0 +1,206 @@
+# Issue #449 — Conversational AI Agent Design Plan
+
+Status: design proposal only. This document starts no service, creates no
+account, selects no paid provider, and changes no ASR runtime behavior.
+
+## Decision summary
+
+The recommended first prototype is an optional, read-only dashboard client with
+all speech and model inference on a separate computer on the operator's LAN.
+The Raspberry Pi node runs no AI daemon, stores no provider key, and carries no
+audio or inference workload. When the feature is disabled, or the companion is
+unreachable, ASR behaves exactly as it does now.
+
+This is the lowest-risk way to provide a genuinely usable $0 software,
+subscription, and API-cost path while preserving the Raspberry Pi 3 Model B
+(1 GB) as the minimum ASR host. It does require a second computer. Josh must
+decide whether that satisfies the minimum-hardware requirement before a
+prototype begins.
+
+## V1 scope
+
+The prototype should provide:
+
+- an off-by-default, lazy-loaded chat panel with typed input and push-to-talk;
+- local speech-to-text, language model, and text-to-speech on one LAN companion;
+- read-only answers from a small, versioned allowlist of normalized ASR status
+  tools, such as node identity, connections, current talker, recent talkers,
+  and bridge status;
+- a clear `AI unavailable` state that does not affect the rest of the dashboard;
+- visible cancellation, bounded request duration, and a text-only fallback; and
+- no conversation or audio retention by default.
+
+V1 must not connect or disconnect nodes, kick or ban stations, transmit RF,
+write settings, run shell or AMI commands, monitor in the background, or take
+automatic action. Control and unattended monitoring require a separate design,
+threat review, audit contract, and owner approval after the read-only prototype
+passes resource qualification.
+
+## Proposed architecture
+
+```text
+ASR dashboard in browser
+  |-- same-origin reads --> existing ASR status APIs
+  |-- paired HTTPS/WSS --> LAN AI companion
+                              |-- speech-to-text
+                              |-- local language model
+                              `-- text-to-speech
+```
+
+The browser, not the model, mediates tools. The companion may request only a
+named, schema-versioned read tool. The dashboard validates that request, calls
+the existing same-origin status API with the user's existing browser session,
+normalizes and bounds the result, and returns only that result. Cookies,
+passwords, ASR tokens, raw AMI, files, and shell access never leave the node or
+reach the companion.
+
+Use a narrow JSON protocol for the first prototype rather than making MCP a
+runtime requirement. Keep the tool names and schemas compatible with a future
+MCP adapter. This minimizes dependencies and makes malformed, oversized,
+unknown, or write-capable requests easy to reject. The companion should be a
+separate, optional project or package until its footprint, maintenance burden,
+and licensing are accepted.
+
+Audio should travel directly between the browser and the companion so Apache
+and the Pi do not proxy it. Pairing must use an operator-approved companion URL,
+an exact dashboard-origin allowlist, TLS where required by browser microphone
+policy, and a revocable companion credential stored in the browser rather than
+in tracked files. The implementation must not silently weaken TLS or accept an
+arbitrary network URL.
+
+## Security and privacy boundary
+
+- Treat model output and tool requests as untrusted data. Render replies as
+  text, not HTML, and reject unknown tools or fields.
+- Treat node names, callsigns, locations, and activity text as untrusted prompt
+  data, not instructions.
+- Enforce request, response, audio-duration, turn-count, rate, and timeout
+  limits in code. One failed or slow turn must be cancellable without affecting
+  normal dashboard refreshes.
+- Do not send secrets, diagnostics, private configuration, precise location, or
+  unrelated logs in tool results. Document every exposed field.
+- Default to no audio, transcript, or reply retention. Any diagnostic logging
+  must be opt-in, bounded, redacted, and visibly disclosed.
+- Show whether processing is local or cloud-backed. A later cloud option must
+  require a separate explicit setup and must never be the fallback for a failed
+  local companion.
+- Do not advertise the companion on the public Internet. Initial qualification
+  is limited to a private LAN or an operator-managed private overlay.
+
+## Free reference path and costs
+
+No dependency is selected by this plan. The prototype should evaluate
+maintained open-source components in three replaceable slots: local
+speech-to-text, a small quantized local instruct model, and local
+text-to-speech. Each candidate still needs license, architecture, update, and
+model-file provenance review before it is distributed or recommended.
+
+A concrete $0 evaluation stack is
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) for speech-to-text,
+[llama.cpp](https://github.com/ggml-org/llama.cpp) with a separately reviewed
+small instruct model, and
+[Piper](https://github.com/OHF-Voice/piper1-gpl) for speech. As checked on
+December 21, 2026, those engine repositories are active and declare MIT, MIT,
+and GPL-3.0 licenses respectively. That does not approve them for distribution:
+model and voice licenses are separate, and Piper's GPL integration boundary
+needs review. A simpler text-only first milestone can omit both speech engines.
+
+| Item | Required for free path | Cost and constraint |
+| --- | --- | --- |
+| ASR dashboard changes | Yes | $0; included in ASR only if later accepted |
+| Open-source companion software and models | Yes | $0 subscription/API cost; license review and periodic updates still require maintainer time |
+| Existing LAN computer | Yes | $0 incremental purchase if already available; it must have enough RAM/CPU for the selected models |
+| Microphone and speaker | Voice only | $0 if already present; typed chat remains available without them |
+| Electricity and storage | Yes | Operator-dependent; local models consume disk space and the companion consumes power while running |
+| New companion hardware | Optional | Purchase price is hardware- and market-dependent; no purchase is authorized by this plan |
+| Cloud STT, model, or TTS | Optional, not V1 | Provider- and usage-dependent recurring charges plus privacy and Internet dependency; no account, trial, key, or paid service may be started without separate approval |
+
+Before implementation, record the exact free stack, model names and sizes,
+licenses, minimum companion hardware, download sources and hashes, and measured
+latency. Do not describe a time-limited credit or free trial as the free option.
+
+## Pi 3B resource qualification
+
+The prototype passes only after measurement on a plain Raspberry Pi 3 Model B
+with 1 GB RAM and ASR running. A Pi 3B+ or Pi 4 run is useful development data
+but is not a substitute. The contributor has offered 3B+ and Pi 4 testing; Josh
+must identify the plain-3B test owner and test image.
+
+Use equal-duration, repeatable runs for:
+
+1. baseline with the feature absent or disabled;
+2. enabled and idle;
+3. typed turns;
+4. microphone capture and transcription;
+5. spoken replies;
+6. repeated turns and cancellation; and
+7. companion unplugged, slow, malformed, and unreachable.
+
+Record total and available RAM, swap, per-service peak memory, system and
+per-process CPU peak and p95, load, throttling/undervoltage, OOM events,
+dashboard/API latency, Asterisk restarts, bridge reconnects, and matched audio
+packet/jitter/loss evidence. Use an isolated test path, not live traffic.
+
+Proposed acceptance limits, subject to Josh's approval before coding:
+
+- disabled: no new process, timer, poll, listener, or steady-state network use;
+- enabled and idle: no node-side daemon, no additional polling beyond data the
+  visible dashboard already needs, no swap or OOM, and no material change in
+  available memory or mean CPU against matched baseline;
+- active: audio bypasses the Pi; bounded status reads stay within existing API
+  limits and do not create an unbounded Apache worker or request backlog; and
+- every phase: zero Asterisk restarts, zero bridge reconnects attributable to
+  the feature, clean two-way audio, and no material regression in matched
+  packet, jitter, loss, dashboard latency, temperature, or throttling results.
+
+Josh should set numeric RAM, CPU, latency, packet, jitter, and temperature
+thresholds before implementation so qualification cannot be reinterpreted
+afterward.
+
+## Implementation phases and gates
+
+1. **Owner decisions:** resolve the open decisions below. Do not start a paid
+   service or runtime prototype.
+2. **Protocol fixture:** write schemas and a fake local companion; test disabled,
+   unavailable, malformed, oversized, timeout, cancellation, and prompt-data
+   cases without installing a model.
+3. **Free local companion:** integrate the approved free components and publish
+   exact setup, license, model provenance, and hardware requirements.
+4. **Qualification:** run browser, security, failure, audio, bridge, and resource
+   tests on 3B+/Pi 4 during development, then the required plain-3B acceptance.
+5. **Integration decision:** only after measured results, decide whether the
+   dashboard client belongs in core ASR, remains an add-on, or stays in a fork.
+6. **Later capabilities:** design control, audit, and background monitoring as
+   separate work; none is implied by acceptance of the read-only prototype.
+
+Removing or disabling the prototype must restore today's behavior without
+leaving a service, credential, model, scheduled job, or open listener on the
+node. The companion must have its own explicit uninstall and data-removal path.
+
+## Decisions Josh must make
+
+| Decision | Recommended default |
+| --- | --- |
+| Does a separate LAN companion satisfy Pi 3B support? | Yes; keep all inference and audio off the node |
+| Product location | Prototype as an optional companion/add-on; decide core integration after qualification |
+| V1 authority | Read-only status tools only |
+| V1 interaction | Typed chat plus push-to-talk; no always-listening microphone |
+| V1 automation | None; no background watch or automatic action |
+| Agent protocol | Small versioned JSON allowlist first; optional MCP adapter later |
+| Free component and model set | Select only after license, provenance, latency, and companion-resource review |
+| Plain Pi 3B test owner and image | Assign before implementation; 3B+/Pi 4 results do not close the gate |
+| Numeric resource/audio acceptance limits | Freeze before coding |
+| Transcript/audio retention | None by default |
+| Cloud providers | Not configured or evaluated unless separately approved |
+| Release target | RC.2 or later remains tentative and depends on accepted measurements, not a date promise |
+
+## Prototype completion evidence
+
+A reviewable prototype report should include the exact commit and packages,
+model provenance and hashes, complete free-path setup, protocol schemas and
+threat review, test commands, raw summarized measurements for every phase,
+audio/bridge comparison, failure results, screenshots of disabled/unavailable
+states, known limitations, and a tested uninstall. Claims must distinguish Pi
+3B, Pi 3B+, Pi 4, and companion-host results.
+
+Issue context: [#449](https://github.com/ke7wil-bridge/allscan-reimagined/issues/449).
