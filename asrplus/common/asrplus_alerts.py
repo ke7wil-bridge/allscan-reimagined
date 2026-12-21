@@ -32,6 +32,7 @@ import urllib.request
 from typing import Any
 
 import asrplus_capacity as capacity
+import asrplus_backup_alerts as backup_alerts
 import asrplus_capacity_network as capnet
 import asrplus_drift as drift
 
@@ -45,8 +46,10 @@ SECRET_FIELDS = {"email": ("password",), "ntfy": ("token",), "telegram": ("token
                  "discord": ("url",), "slack": ("url",)}
 EVENTS = {"down": "A node stops reporting", "stale": "This master's status feed goes stale",
           "capacity": "A node nears its capacity limit", "refused": "Callers are refused at the limit",
-          "idle": "An idle station is disconnected", "cleared": "A problem clears"}
-DEFAULT_EVENTS = {"down": True, "stale": True, "capacity": True, "refused": True, "idle": False, "cleared": True}
+          "idle": "An idle station is disconnected",
+          "backup": "A settings backup fails or is missed", "cleared": "A problem clears"}
+DEFAULT_EVENTS = {"down": True, "stale": True, "capacity": True, "refused": True, "idle": False, "backup": True,
+                  "cleared": True}
 THRESHOLDS = {"downMinutes": (5, 2, 120), "staleMinutes": (10, 2, 120),
               "capacityPercent": (90, 50, 100), "reminderHours": (0, 0, 48)}
 REPORT_DEFAULTS = {"on": False, "daily": True, "weekly": False, "time": "07:00", "weekday": 0, "top": 10,
@@ -300,7 +303,7 @@ def _state(env: capnet.Env):
         fcntl.flock(lock, fcntl.LOCK_EX)
         value = capacity._read_json(folder / "state.json")
         state = value if isinstance(value, dict) else {}
-        for key in ("conditions", "counters", "channels", "reports", "drift"):
+        for key in ("conditions", "counters", "channels", "reports", "drift", "backups"):
             if not isinstance(state.get(key), dict):
                 state[key] = {}
         if not isinstance(state.get("history"), list):
@@ -506,6 +509,7 @@ def problems(env: capnet.Env, settings: dict, state: dict | None = None) -> tupl
             sent = {name: value for name, value in mark.items() if name.startswith("sent")}
             counters[hub.id] = fresh | sent
     active |= drift.problems(env, settings, state if state is not None else _stored(env))
+    active |= backup_alerts.problems(env, settings, state, [net.controller] + net.members())
     return active, happened
 
 
