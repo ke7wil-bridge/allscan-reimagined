@@ -2,6 +2,7 @@
 """Administrator-only backup settings helper, with signed member policies."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,8 @@ import asrplus_network
 import asrplus_policy
 import asrplus_policy_store as store
 import asrplus_settings_backup as backup
+import asrplus_settings_restore as restoring
+import time
 from asrplus_command_integrity import IntegrityError, load_central_hub
 
 
@@ -37,15 +40,55 @@ def overview(env, net):
             enabled, hour, keep = bool(settings["settingsBackup"]), settings["settingsBackupHour"], settings["settingsBackupRetention"]
             state = {"applied": "Settings received", "pending": "Settings on the way",
                      "failed": "Settings failed", "drift": "Settings differ"}.get(store.badge(record)["state"], "Default settings")
-        rows.append({"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
+        extra = {}
+        if hub.controller:
+            extra = restoring.read_results(env.path(str(backup.STATUS)))
+            extra = {"verify": extra.get("verify"), "restore": extra.get("restore")}
+            try:
+                names = [c.name for c in manager.archives()] if enabled else []
+            except OSError:
+                names = []
+            extra["copies"] = [{"id": n[:21], "label": backup.local_stamp(
+                datetime.strptime(n[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc), manager.zone)} for n in names]
+        rows.append(extra | {"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
                      "enabled": enabled, "hour": hour, "keep": keep, "settings": state})
     return {"ok": True, "nodes": rows}
+
+
+def restore_action(env, net, request, overview):
+    """Admin-only. Master restores locally from a listed copy; members get a
+    signed one-shot request and restore their newest copy at next contact."""
+    allowed = {"verify": {"action"}, "restore": {"action", "node", "backup"}}[request["action"]]
+    if not set(request) <= allowed or (request["action"] == "restore" and "node" not in request):
+        raise ValueError("Invalid backup settings request.")
+    if request["action"] == "verify":
+        result = restoring.verify_latest(local_manager(env, True))
+        return overview(env, net) | {"message": result["message"], "verified": bool(result.get("ok"))}
+    hub = next((hub for hub in net.hubs if hub.id == request["node"]), None)
+    if hub is None:
+        raise ValueError("Choose a node in this network.")
+    if hub.controller:
+        manager = local_manager(env, True)
+        name = request.get("backup")
+        if name is not None:
+            name = next((p.name for p in manager.archives() if p.name[:21] == name), None)
+            if name is None:
+                raise ValueError("Choose a saved backup.")
+        result = restoring.restore(manager, name)
+        return overview(env, net) | {"message": result["message"], "restored": bool(result.get("ok"))}
+    record = store.read(hub.id, env.policy)
+    if not asrplus_policy.effective(record.get("settings"))["settingsBackup"]:
+        raise ValueError("Turn automatic backups on for this node first.")
+    integrity = load_central_hub(env.integrity, hub.id)
+    store.change(hub.id, hub.node, integrity["key"], integrity["keyId"],
+                 {"settingsRestoreRequest": int(time.time())}, root=env.policy)
+    return overview(env, net) | {"message": "Restore sent. The node restores its newest backup when it next contacts the master."}
 
 
 def web(env, raw):
     try:
         request = json.loads(raw)
-        if type(request) is not dict or set(request) - {"action", "node", "enabled"}:
+        if type(request) is not dict or set(request) - {"action", "node", "enabled", "backup"}:
             raise ValueError("Invalid backup settings request.")
         if capacity.role(env) != "controller":
             raise ValueError("Manage automatic backups on the network master.")
@@ -53,6 +96,8 @@ def web(env, raw):
         action = request.get("action")
         if action == "overview" and set(request) == {"action"}:
             return overview(env, net)
+        if action in ("verify", "restore"):
+            return restore_action(env, net, request, overview)
         if action != "save" or set(request) != {"action", "node", "enabled"} or type(request["enabled"]) is not bool:
             raise ValueError("Invalid backup settings request.")
         hub = next((hub for hub in net.hubs if hub.id == request["node"]), None)
