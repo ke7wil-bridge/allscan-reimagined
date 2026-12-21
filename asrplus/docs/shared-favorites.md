@@ -2,7 +2,7 @@
 
 Tracking issue: https://github.com/ke7wil-bridge/netoholics-vps/issues/326.
 
-This is the draft source implementation, tested offline only. No live nodes
+This is the source implementation, tested offline only. No live nodes
 have been installed or changed.
 
 ## Operator behavior
@@ -62,7 +62,8 @@ than the freshness window apart will not receive a Favorites update.
 
 ## Verification
 
-Offline tests: `python3 -m unittest discover -s asrplus/tests -p 'test_favorites*.py' -v`.
+Offline tests (including `test_favorites_behavior.py`, a two-member walk through
+off-by-default, master edit, offline catch-up, drift prompt, reconcile and off): `python3 -m unittest discover -s asrplus/tests -p 'test_favorites*.py' -v`.
 Coverage includes actual ASR parser/lock/writer in temporary roots, signed
 master/member policy exchange and real member endpoint, wrong identity and
 signature, stale decisions, replay, concurrent list edits, off/on, interrupted

@@ -167,6 +167,34 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(response["queued"])
         self.assertEqual(self.local_runs[-1][0], ["/usr/sbin/asterisk", "-rx", "rpt cmd 1999 ilink 13 2000"])
 
+    def test_controller_bridge_doorway_drop_holds(self):
+        # #685: a node-list drop of an ASR bridge doorway must not be relinked by recovery.
+        import asrplus_bridge_hold
+        asr = Path(self.temp.name) / "asr-config.json"
+        asr.write_text(json.dumps({"node": "1999", "bridges": [
+            {"id": "beacon", "mode": "beacon", "node": "1006", "cardType": "standard"}]}))
+        self.addCleanup(setattr, asrplus_bridge_hold, "ASR_CONFIG", asrplus_bridge_hold.ASR_CONFIG)
+        asrplus_bridge_hold.ASR_CONFIG = asr
+        holds = []
+
+        def hold_run(arguments, **kwargs):
+            holds.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(
+                {"ok": True, "bridgeId": "beacon", "manualDisconnect": arguments[2] == "disconnect"}) + "\n", "")
+        self.control.subprocess.run = hold_run
+        before = len(self.local_runs)
+        code, response = self.run_control({"hub": "main", "action": "disconnect", "node": "1006", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        self.assertIn("stays down", response["message"])
+        self.assertEqual(holds, [[asrplus_bridge_hold.RECOVERY, "--manual-link", "disconnect", "beacon"]])
+        self.assertEqual(len(self.local_runs), before, "raw ilink 11 sent for a held doorway")
+        code, response = self.run_control({"hub": "main", "action": "connect", "node": "1006", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        self.assertEqual(holds[-1][2:], ["connect", "beacon"])
+        code, response = self.run_control({"hub": "main", "action": "disconnect", "node": "2000", "actor": "op"})
+        self.assertEqual(self.local_runs[-1][0], ["/usr/sbin/asterisk", "-rx", "rpt cmd 1999 ilink 11 2000"])
+        self.assertEqual(len(holds), 2)
+
     def test_member_link_is_signed_and_queued(self):
         code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2000", "actor": "op"})
         self.assertEqual(code, 0, response)

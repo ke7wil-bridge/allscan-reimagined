@@ -30,8 +30,11 @@ VENDOR_TIMEOUT = 180
 RETRY_SECONDS = 24 * 3600
 
 def digest(path):
+    value = hashlib.sha256()
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
 
 def syncdir(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
