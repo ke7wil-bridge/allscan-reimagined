@@ -7,8 +7,9 @@ version=${1:?usage: assemble.sh <version> <dest>}
 pkg=${2:?usage: assemble.sh <version> <dest>}
 src=$(cd "$(dirname "$0")/.." && pwd)
 case "$version" in [0-9]*) ;; *) echo "assemble: bad version $version" >&2; exit 1 ;; esac
-mkdir -p "$pkg/lib" "$pkg/systemd" "$pkg/web"
+mkdir -p "$pkg/lib/docs" "$pkg/systemd" "$pkg/web"
 cp "$src"/common/*.py "$pkg/lib/"
+cp "$src/docs/system-requirements.md" "$pkg/lib/docs/"
 cp "$src/controller/asrplus-control" "$src/controller/asrplus-remote-endpoint" \
    "$src/controller/asrplus-status" "$src/controller/asrplus-report-recorder" "$src/controller/asrplus-update-manager" "$src/member/asrplus-agent" "$src/member/asrplus-bridge-broker" "$src/setup/asrplus" \
    "$src/member/asrplus-capacityd" "$src/setup/asrplus-capacity" "$src/setup/asrplus-bans" "$src/setup/asrplus-alerts" "$src/setup/asrplus-branding" "$src/setup/asrplus-fast" "$src/setup/asrplus-dtmf" "$src/setup/asrplus-backups" "$src/setup/asrplus-favorites" "$pkg/lib/"
