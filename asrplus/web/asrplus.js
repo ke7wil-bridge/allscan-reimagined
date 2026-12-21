@@ -729,7 +729,7 @@
     const nodes = hubs.map(hub => {
       const pending = hub.txState === 'pending' && Date.now() < Number(hub.identityPendingUntilEpochMs || 0)
       const key = JSON.stringify([hub.name, hub.node, hub.available, hub.stale, hub.controlsAvailable, hub.controls, canModify,
-        hub.txState, hub.txLabel, pending, hub.asrplusVersion, hub.settingsState, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
+        hub.txState, hub.txLabel, pending, hub.asrplusVersion, hub.settingsState, hub.settingsBackup, controllerVersion, hubUserConnections(hub, hubs), currentSort(hub.id),
         hub.connections, hub.pendingConnections, (hub.bridges || []).map(b => b.node),
         hub.connections.map(c => digitalRowTransmitting(hub, c)), hub.connections.map(c => linkRowTransmitting(hub, c))])
       const previous = hubRenderCache.get(hub.id)
@@ -798,6 +798,20 @@
     return label
   }
 
+  function backupLabel(hub) {
+    const backup = hub.settingsBackup && typeof hub.settingsBackup === 'object' ? hub.settingsBackup : {state: 'off'}
+    const state = ['off', 'waiting', 'saved', 'failed', 'stale'].includes(backup.state) ? backup.state : 'failed'
+    if (state === 'off') return null
+    const text = {waiting: 'Backup waiting', saved: 'Backup current',
+      failed: 'Backup failed', stale: 'Backup stale'}[state]
+    const label = element('small', `backup-status is-${state}`)
+    label.append(element('span', 'backup-light'), document.createTextNode(text))
+    const schedule = `${String(Number(backup.scheduleHour ?? 3)).padStart(2, '0')}:00 node local time${backup.zone ? ` (${backup.zone})` : ''}`
+    const latest = backup.latestLocal ? ` Latest verified: ${backup.latestLocal}.` : ''
+    label.title = `${text}. Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
+    return label
+  }
+
   function renderHub(hub, hubs) {
     const section = element('section', 'node-section')
     const heading = element('header', 'node-heading')
@@ -812,6 +826,8 @@
     if (version) title.append(' ', version)
     const settings = settingsLabel(hub)
     if (settings) title.append(' ', settings)
+    const backup = backupLabel(hub)
+    if (backup) title.append(' ', backup)
     heading.append(title, status,
       element('span', 'connection-count', `${count} ${count === 1 ? 'connection' : 'connections'}`))
     section.append(heading)
