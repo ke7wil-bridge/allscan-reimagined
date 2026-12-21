@@ -365,6 +365,24 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(self.request_log.read_text())["action"], "drop-client")
 
+    def test_bridge_control_passes_only_bounded_fields(self):
+        code, _ = self.post({"hub": "hub-b", "action": "bridge-control", "node": "",
+                             "operation": "connect", "bridgeId": "ysf_wide",
+                             "destination": "12345", "client": "", "bridgeMode": ""})
+        self.assertEqual(code, 200)
+        sent = json.loads(self.request_log.read_text())
+        self.assertEqual(sent, {"hub": "hub-b", "action": "bridge-control", "node": "",
+                                "permanent": False, "actor": "testeradmin", "operation": "connect",
+                                "bridgeId": "ysf_wide", "destination": "12345", "client": "",
+                                "bridgeMode": ""})
+
+        self.request_log.unlink()
+        bad = {"hub": "hub-b", "action": "bridge-control", "node": "",
+               "operation": "connect", "bridgeId": "ysf_wide",
+               "destination": "12345; reboot", "client": "", "bridgeMode": ""}
+        self.assertEqual(self.post(bad)[0], 400)
+        self.assertFalse(self.request_log.exists())
+
     def test_cross_site_and_malformed_requests_are_refused(self):
         good = {"hub": "hub-a", "action": "disconnect", "node": "1999"}
         self.assertEqual(self.post(good, origin=False)[0], 403)
@@ -397,7 +415,8 @@ class WebDashboardTest(unittest.TestCase):
         self.assertFalse(self.request_log.exists())
         self.assertEqual(self.post({"hub": "hub-b", "action": "connect", "node": "1999"})[0], 200)
         controls = json.loads(self.request("/api.php")[2])["hubs"][1]["controls"]
-        self.assertEqual(controls, {"connect": True, "disconnect": False, "dropClient": False, "permanent": False})
+        self.assertEqual(controls, {"connect": True, "disconnect": False, "dropClient": False,
+                                    "bridgeControl": False, "permanent": False})
 
 
 if __name__ == "__main__":

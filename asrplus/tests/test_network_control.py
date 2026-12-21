@@ -173,6 +173,21 @@ class ControlTests(unittest.TestCase):
         verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
         self.assertEqual(self.notified, ["hub-b"])
 
+    def test_member_bridge_control_is_bounded_signed_and_queued(self):
+        code, response = self.run_control({"hub": "hb", "action": "bridge-control",
+                                           "operation": "connect", "bridgeId": "ysf_wide",
+                                           "destination": "12345", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        [command] = self.queued("hub-b")
+        self.assertEqual((command["operation"], command["bridgeId"], command["destination"]),
+                         ("connect", "ysf_wide", "12345"))
+        verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
+
+        code, response = self.run_control({"hub": "hb", "action": "bridge-control",
+                                           "operation": "connect", "bridgeId": "ysf_wide",
+                                           "destination": "12345; reboot"})
+        self.assertEqual((code, response["ok"]), (1, False))
+
     def activity(self):
         path = self.control.ACTIVITY_PATH
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
