@@ -2,10 +2,12 @@
 
 This is a local node engine, not a full disk backup. It is disabled by default.
 The master distributes signed per-node `settingsBackup`, `settingsBackupHour`
-and `settingsBackupRetention` policy values. The default is off, 03:00 Arizona
-(fixed MST / UTC-07), and seven copies. Retention is 1–30 copies. The installed
+and `settingsBackupRetention` policy values. The default is off, 03:00 in each node’s local timezone, and seven copies. Retention is 1–30 copies. The installed
 timer offers four bounded windows at :00, :15, :30 and :45 in the selected
-hour; a verified copy prevents another copy in that Arizona date.
+hour; a verified copy prevents another copy in that node-local date. During
+a spring-forward gap the corresponding hour after the jump is used; a fall-back
+repeated hour does not create a second copy. Archives and internal timestamps
+use UTC; the page and card display node-local times with zone abbreviations.
 
 ## Scope and encryption
 
@@ -38,7 +40,10 @@ schedule, retention, count, check time and latest verified time); archive names,
 keys and contents never leave the node. The master records that projection in
 the existing per-member status record and shows a read-only light on each node
 card. The linked `/asr/asrplus/settings-backups/` page shows this node's local
-status. There is no web backup, preview, restore or policy-write action.
+status. On the master open Settings backups and click the checkbox for a node
+(including the master itself) to enable or disable it. Members receive signed
+settings on their next contact; the master applies its own setting locally.
+There is no web backup preview or restore action.
 
 Local diagnostic commands, on an approved test node only:
   python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py enable --keep 7

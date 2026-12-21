@@ -457,7 +457,10 @@ def settings_backup_status(config: dict) -> dict:
             "hour": value.get("hour") if type(value.get("hour")) is int and 0 <= value["hour"] <= 23 else 3,
             "copies": min(30, len(copies)),
             "checkedUtc": str(value.get("checkedUtc", ""))[:40],
-            "latestUtc": str(value.get("latestUtc", ""))[:40]}
+            "latestUtc": str(value.get("latestUtc", ""))[:40],
+            "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
+            "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
 
 
 def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -> dict | None:

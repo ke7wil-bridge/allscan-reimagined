@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import fcntl
 import importlib.util
 import json
@@ -14,6 +14,7 @@ import re
 import secrets
 import stat
 import tempfile
+from zoneinfo import ZoneInfo
 
 STATE = Path("/var/lib/asrplus-settings-backup")
 STATUS = Path("/var/lib/asrplus-settings-backup-status/status.json")
@@ -35,7 +36,23 @@ MESSAGE = {
     "saved": "Settings backup saved and verified.",
     "failed": "Settings backup failed. Check the local backup utility; a new copy was not confirmed.",
 }
-ARIZONA = timezone(timedelta(hours=-7), "Arizona")
+def node_timezone():
+    # Read the node's actual zone (including historical DST), not the browser's.
+    with open("/etc/localtime", "rb") as stream:
+        return ZoneInfo.from_file(stream)
+
+
+def local_stamp(value, zone):
+    return value.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def safe_local_stamp(value):
+    return value if isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} [A-Za-z0-9+:-]{1,12}", value) else ""
+
+
+def safe_zone(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9+:-]{1,12}", value) else ""
 RETRY_MINUTES = (0, 15, 30, 45)
 
 
@@ -215,9 +232,10 @@ def load_asr_crypto():
 
 
 class Backup:
-    def __init__(self, root, state, status, crypto, owner=None):
+    def __init__(self, root, state, status, crypto, owner=None, zone=None):
         self.root, self.state, self.status_path, self.crypto = root, state, status, crypto
         self.owner = os.getuid() if owner is None else owner
+        self.zone = zone if zone is not None else node_timezone()
 
     def setup(self):
         self.state.mkdir(mode=0o700, exist_ok=True)
@@ -272,13 +290,18 @@ class Backup:
         return raw.decode()
 
     def report(self, state, settings, copies):
+        checked = datetime.now(timezone.utc)
+        zone = checked.astimezone(self.zone).tzname()
         value = {"state": state, "message": MESSAGE[state], "enabled": settings["enabled"],
                  "keep": settings["keep"], "hour": settings["hour"],
-                 "schedule": f"{settings['hour']:02d}:00 America/Phoenix",
+                 "schedule": f"{settings['hour']:02d}:00 node local time",
                  "copies": [p.name for p in copies],
-                 "checkedUtc": datetime.now(timezone.utc).isoformat()}
+                 "checkedUtc": checked.isoformat(), "checkedLocal": local_stamp(checked, self.zone),
+                 "zone": safe_zone(zone)}
         if copies:
-            value["latestUtc"] = datetime.fromtimestamp(copies[0].stat().st_mtime, timezone.utc).isoformat()
+            latest = datetime.strptime(copies[0].name[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+            value["latestUtc"] = latest.isoformat()
+            value["latestLocal"] = local_stamp(latest, self.zone)
         atomic(self.status_path, json_bytes(value), 0o644)
         return value
 
@@ -311,9 +334,16 @@ class Backup:
                 return self.report("off", settings, copies)
             now = now or datetime.now(timezone.utc)
             try:
-                local = now.astimezone(ARIZONA)
-                day = local.strftime("%Y%m%d")
-                if local.hour != settings["hour"] or local.minute not in RETRY_MINUTES:
+                now = now.astimezone(timezone.utc)
+                local = now.astimezone(self.zone)
+                day = local.date()
+                # A spring-forward gap can remove the requested hour. Use the
+                # first corresponding hour after the jump; repeated hours
+                # are deduplicated by the local date of the UTC archive.
+                wanted = local.replace(hour=settings["hour"], minute=0, second=0, microsecond=0, fold=0)
+                resolved = wanted.astimezone(timezone.utc).astimezone(self.zone)
+                hour = resolved.hour if resolved.date() == day else settings["hour"]
+                if local.hour != hour or local.minute not in RETRY_MINUTES:
                     previous = optional(self.status_path, limit=65536, owner=self.owner)
                     try:
                         held = json.loads(previous) if previous is not None else {}
@@ -323,10 +353,12 @@ class Backup:
                         and held.get("keep") == settings["keep"] and held.get("hour", 3) == settings["hour"]
                         and held.get("state") in {"waiting", "saved", "failed"}) else ("saved" if copies else "waiting")
                     return self.report(state, settings, copies)
-                if copies and copies[0].name[:8] > day:
+                last = (datetime.strptime(copies[0].name[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+                        if copies else None)
+                if last and last > now:
                     raise ValueError("Clock precedes the latest backup")
-                # Once per Arizona date. Later quarter-hour windows are bounded retries.
-                if copies and copies[0].name.startswith(day):
+                # Once per node-local date, including during a repeated DST hour.
+                if last and last.astimezone(self.zone).date() == day:
                     self.decode(copies[0])
                 else:
                     files = collect(self.root)
@@ -340,7 +372,7 @@ class Backup:
                     decrypted, authenticated = self.crypto.decrypt_archive(encrypted, self.key())
                     if not authenticated or unpack(decrypted, self.machine()) != files:
                         raise ValueError("Backup verification failed")
-                    path = self.state / (day + now.strftime("T%H%M%S%fZ") + "-" + secrets.token_hex(4) + ".asrplus")
+                    path = self.state / (now.strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(4) + ".asrplus")
                     atomic(path, encrypted, new=True)
                     if self.decode(path) != files:
                         raise ValueError("Saved backup verification failed")

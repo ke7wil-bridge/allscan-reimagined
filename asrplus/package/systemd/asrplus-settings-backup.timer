@@ -1,8 +1,8 @@
 [Unit]
-Description=ASRPlus settings backup schedule and bounded retries (Arizona time)
+Description=ASRPlus settings backup schedule and bounded retries (node local time)
 
 [Timer]
-OnCalendar=*-*-* *:00,15,30,45:00 America/Phoenix
+OnCalendar=*-*-* *:00,15,30,45:00
 Persistent=true
 AccuracySec=1min
 

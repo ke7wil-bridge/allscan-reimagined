@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from zoneinfo import ZoneInfo
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE / "common"))
@@ -52,10 +53,10 @@ class SettingsBackupTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.state = self.root / "state"
         self.status = self.root / "public" / "status.json"
-        self.manager = backup.Backup(self.root, self.state, self.status, crypto)
+        self.manager = backup.Backup(self.root, self.state, self.status, crypto, zone=ZoneInfo("America/Phoenix"))
         self.write("etc/machine-id", b"a" * 32)
         self.write("etc/asterisk/rpt.conf", b"[123456]\npassword=fixture-secret\n")
         self.write("etc/asterisk/custom/link.conf", b"test=1")
@@ -72,7 +73,7 @@ class SettingsBackupTest(unittest.TestCase):
         return path
 
     def day(self, n):
-        return datetime(2026, 1, n, 10, tzinfo=timezone.utc)  # 03:00 Arizona
+        return datetime(2026, 1, n, 10, tzinfo=timezone.utc)  # 03:00 in fixture node zone
 
     def test_defaults_off_no_key_no_archive(self):
         self.assertEqual(self.manager.run(self.day(1))["state"], "off")
@@ -88,6 +89,30 @@ class SettingsBackupTest(unittest.TestCase):
         archive = self.manager.archives()[0]
         self.assertEqual(self.manager.run(first.replace(minute=15))["state"], "saved")
         self.assertEqual(self.manager.archives(), [archive])
+
+    def test_local_zone_dst_and_utc_archive_order(self):
+        self.manager.zone = ZoneInfo("America/New_York")
+        self.manager.configure(True, 7, 2)
+        # 02:00 is skipped on Mar 8, so 03:00 EDT is the retry hour.
+        self.assertEqual(self.manager.run(datetime(2026, 3, 8, 7, tzinfo=timezone.utc))["state"], "saved")
+        self.assertEqual(self.manager.archives()[0].name[:15], "20260308T070000")
+        self.manager.configure(True, 7, 1)
+        first = datetime(2026, 11, 1, 5, tzinfo=timezone.utc)
+        result = self.manager.run(first)
+        self.assertEqual(result["latestLocal"], "2026-11-01 01:00 EDT")
+        count = len(self.manager.archives())
+        self.assertEqual(self.manager.run(first.replace(hour=6))["state"], "saved")
+        self.assertEqual(len(self.manager.archives()), count)
+
+    def test_east_of_utc_local_day_uses_previous_utc_date(self):
+        self.manager.zone = ZoneInfo("Asia/Tokyo")
+        self.manager.configure(True, 7)
+        now = datetime(2026, 1, 1, 18, tzinfo=timezone.utc)
+        result = self.manager.run(now)
+        self.assertEqual(result["state"], "saved")
+        self.assertEqual(result["latestLocal"], "2026-01-02 03:00 JST")
+        self.assertEqual(self.manager.run(now.replace(minute=15))["state"], "saved")
+        self.assertEqual(len(self.manager.archives()), 1)
 
     def test_encrypted_capture_retention_preview_and_tamper(self):
         self.manager.configure(True, 1)

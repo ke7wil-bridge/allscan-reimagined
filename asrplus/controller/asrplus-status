@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 sys.path.insert(0, "/usr/local/lib/asrplus")
+import asrplus_settings_backup
 import asrplus_network  # noqa: E402
 LOCAL_VERSION = asrplus_network.installed_version(__file__)
 import asrplus_policy_store  # noqa: E402
@@ -963,7 +964,10 @@ def settings_backup_projection(value: object, now: int) -> dict:
     return {"state": state, "enabled": value.get("enabled") is True,
             "retention": value.get("keep") if type(value.get("keep")) is int and 1 <= value["keep"] <= 30 else 7,
             "scheduleHour": value.get("hour") if type(value.get("hour")) is int and 0 <= value["hour"] <= 23 else 3,
-            "copies": copies, "checkedUtc": checked, "latestUtc": latest}
+            "copies": copies, "checkedUtc": checked, "latestUtc": latest,
+            "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
+            "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
 
 
 def build_hub(hub: dict, state: dict, astdb: dict[str, str],

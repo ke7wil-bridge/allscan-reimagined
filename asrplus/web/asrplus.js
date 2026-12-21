@@ -801,12 +801,13 @@
   function backupLabel(hub) {
     const backup = hub.settingsBackup && typeof hub.settingsBackup === 'object' ? hub.settingsBackup : {state: 'off'}
     const state = ['off', 'waiting', 'saved', 'failed', 'stale'].includes(backup.state) ? backup.state : 'failed'
-    const text = {off: 'Backup off', waiting: 'Backup waiting', saved: 'Backup current',
+    if (state === 'off') return null
+    const text = {waiting: 'Backup waiting', saved: 'Backup current',
       failed: 'Backup failed', stale: 'Backup stale'}[state]
     const label = element('small', `backup-status is-${state}`)
     label.append(element('span', 'backup-light'), document.createTextNode(text))
-    const schedule = `${String(Number(backup.scheduleHour ?? 3)).padStart(2, '0')}:00 MST (UTC-07)`
-    const latest = backup.latestUtc ? ` Latest verified: ${backup.latestUtc}.` : ''
+    const schedule = `${String(Number(backup.scheduleHour ?? 3)).padStart(2, '0')}:00 node local time${backup.zone ? ` (${backup.zone})` : ''}`
+    const latest = backup.latestLocal ? ` Latest verified: ${backup.latestLocal}.` : ''
     label.title = `${text}. Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
     return label
   }
@@ -825,7 +826,8 @@
     if (version) title.append(' ', version)
     const settings = settingsLabel(hub)
     if (settings) title.append(' ', settings)
-    title.append(' ', backupLabel(hub))
+    const backup = backupLabel(hub)
+    if (backup) title.append(' ', backup)
     heading.append(title, status,
       element('span', 'connection-count', `${count} ${count === 1 ? 'connection' : 'connections'}`))
     section.append(heading)

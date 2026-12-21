@@ -200,7 +200,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.links, [])
 
     def test_settings_backup_policy_is_applied_and_reported_without_archive_names(self):
-        root = self.base / "node"
+        root = self.base.resolve() / "node"
         root.mkdir()
         state = root / "backup"
         status = root / "status" / "status.json"
@@ -220,6 +220,8 @@ class AgentTests(unittest.TestCase):
         projected = self.agent.settings_backup_status(config)
         self.assertEqual((projected["state"], projected["copies"]), ("waiting", 0))
         self.assertNotIn("encryption", json.dumps(projected).lower())
+        self.assertEqual(projected["checkedLocal"], result["checkedLocal"])
+        self.assertEqual(projected["zone"], result["zone"])
 
 
 if __name__ == "__main__":
