@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_settings_backup as _engine
 
 backup, BASE, crypto = _engine.backup, _engine.BASE, _engine.crypto
