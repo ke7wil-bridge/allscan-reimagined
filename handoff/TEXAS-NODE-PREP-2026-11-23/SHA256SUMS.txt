@@ -1,0 +1,17 @@
+c368b116c486f92d149be3cba7bbd79bc7e00ae768d4087b54c728c3febbb64a  ./00-READ-ME-FIRST.md
+406eff48f79f43b979e838c83a5c7c6dd503b5a38bc7cc2cf380ed0b2191420d  ./01-LOCAL-VERIFICATION.md
+4864415fac207f3f2c2eac6140e203a0e5156773e0c3e0471ab4ef084549bc44  ./02-MAC-TRANSFER.txt
+c7127f04c207969cc22310dffe98210b12da2383389895198094588c60e38714  ./SOURCE-STATE.txt
+bb548ab46b5fba6a1eca0539345658044ed8e1ce17a2f02adde2beb23a3ecb68  ./config/command-integrity.example.json
+d0e8a81ccd798033e4a10f8559e0ec3cb7391860ee03fb2211ebef7f37c6010f  ./config/ky2-security-hardening.conf
+03ef36a06b95af3ed5d2a0778d08d41bc1f0d09999b8ca236367980a997e6ea4  ./config/texas-agent.json
+fcc831187d285881baf9f1ee3cbbc8afd4561445bc5613cb9702637c9090d79a  ./docs/asrplus-command-integrity-test-report.md
+53019bf8bafb0bbb7ddea882f8b41b12b1c60272fabc828947a1ebfd55b1f158  ./docs/asrplus-live-deployment-inventory-2026-11-23.md
+4f8b953d0059fa4789e780ba62efeeef3c4667e109885b3a021a9dd4a482b405  ./docs/asrplus-security-activation-gates.md
+9e2747532612a293195aa4bfc44814278c8eda62fac5c0919992831734e25fe1  ./docs/asrplus-security-inspection-evidence-2026-11-23.json
+428abbb0411bc1706fa79041dc0cf7949f42d9e19f619632b385681f7791e0c1  ./docs/texas-hub-674984-readiness-254.md
+a2a43f98689dcbcad57f1ee8cbeaa59fcede5c64e527fdb9e01d58a2b327b699  ./release-gate-129/README.md
+13317ac8e3f8366f0e5c33e0379657fda7de794b8a29606f067c1b7794de008d  ./release-gate-129/asr-qa-gate-self-test.py.txt
+b35b3d90d05d764f753b561a265dae38734061a7ee1de189c0399cc9ff323290  ./tests/asrplus-required-mode-readiness-self-test.py.txt
+261fd3801e77a8da53886f3ea6b233416eecf0ef47e063c48acf4a9e2986d4c2  ./tests/asrplus-texas-agent-config-self-test.py.txt
+b03f6700d4228712b343cb6b286867ebcc4ac75a7c388eed575cc6c45105fc0e  03-RELEASE-BUILD-VALIDATION-2026-11-23.md

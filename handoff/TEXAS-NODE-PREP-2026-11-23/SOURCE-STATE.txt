@@ -1,0 +1,10 @@
+Repository: allscan-reimagined
+Worktree: /home/josh/worktrees/asrplus-security-completion
+Branch: security/asrplus-security-completion
+Commit: 97134aad3b587fdd9168c9fd0eaf4c4a336f3a86
+Origin branch at inspection: origin/security/asrplus-security-completion
+Origin main basis: e9641b7416a0a22372e6e8fb728aeced7438df31
+Prepared: 2026-11-23 America/Phoenix
+Production mutation: no
+Push/merge/deploy/release approval: no
+

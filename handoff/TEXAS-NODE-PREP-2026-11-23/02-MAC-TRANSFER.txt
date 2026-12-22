@@ -1,0 +1,38 @@
+MAC DESKTOP TRANSFER STATUS
+===========================
+
+The handoff was NOT copied to the MacBook Air Desktop.
+
+What was checked:
+- No Mac filesystem or Desktop share is mounted on this Linux host.
+- SSH aliases `mac` and `mac-vpn` exist.
+- Read-only batch verification of both aliases was attempted with a five-second
+  connection timeout.
+
+Exact blocker for both aliases:
+  Bad owner or permissions on /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf
+
+Because the local SSH client rejects its system configuration before making a
+connection, macOS identity and the remote Desktop path could not be verified.
+No transfer was attempted and no remote files were created, replaced, or
+deleted.
+
+Staged source folder:
+  /home/josh/worktrees/asrplus-security-completion/handoff/TEXAS-NODE-PREP-2026-11-23
+
+After an administrator corrects the ownership/permissions of the named local
+SSH configuration file according to the host's SSH packaging policy, verify:
+
+  ssh -o BatchMode=yes -o ConnectTimeout=5 mac \
+    'test "$(uname -s)" = Darwin && test -d "$HOME/Desktop"'
+
+Only after that succeeds, copy without deleting or replacing unrelated files.
+Choose a new destination name if one already exists, for example:
+
+  scp -r \
+    /home/josh/worktrees/asrplus-security-completion/handoff/TEXAS-NODE-PREP-2026-11-23 \
+    mac:Desktop/TEXAS-NODE-PREP-2026-11-23
+
+Then verify the copied SHA256SUMS.txt on the Mac. Do not use rsync --delete,
+do not overwrite an existing handoff folder, and do not add credentials.
+
