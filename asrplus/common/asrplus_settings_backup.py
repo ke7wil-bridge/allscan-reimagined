@@ -125,6 +125,72 @@ def json_bytes(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
+# "Back up now": the administrator helper (root) leaves one small request file in the
+# root-only state directory and starts the existing service. The service consumes the
+# request and runs outside its schedule. No other privilege is involved.
+NOW_FILES = {"settings": "backup-now-settings.json", "full": "full-backup-now.json"}
+NOW_LAST = "backup-now-last.json"
+NOW_FRESH = 1800    # seconds a request stays valid if the service never picks it up
+NOW_GAP = 600       # at least this long between requests of the same kind
+
+
+class NowError(ValueError):
+    """A plain-English, secret-free reason that is safe to show an administrator."""
+
+
+def _now_record(state, owner, name):
+    raw = optional(state / name, limit=4096, owner=owner, private=True)
+    try:
+        value = json.loads(raw) if raw else {}
+    except ValueError:
+        value = {}
+    return value if type(value) is dict else {}
+
+
+def _now_age(value, now):
+    try:
+        return (now - datetime.fromisoformat(value)).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def request_now(state, kind, owner, now=None):
+    """Record one run-now request, rate limited per kind. Raises NowError."""
+    now = now or datetime.now(timezone.utc)
+    last = _now_record(state, owner, NOW_LAST)
+    age = _now_age(last.get(kind), now)
+    if age is not None and 0 <= age < NOW_GAP:
+        raise NowError("A backup was just requested. Wait a few minutes before asking again.")
+    pending = _now_age(_now_record(state, owner, NOW_FILES[kind]).get("requestedUtc"), now)
+    if pending is not None and 0 <= pending < NOW_FRESH:
+        raise NowError("A backup is already queued.")
+    atomic(state / NOW_FILES[kind], json_bytes({"requestedUtc": now.isoformat()}))
+    atomic(state / NOW_LAST, json_bytes(last | {kind: now.isoformat()}))
+
+
+def cancel_now(state, kind, owner):
+    """Withdraw a request that could not be started, so the rate limit does not punish it."""
+    try:
+        (state / NOW_FILES[kind]).unlink()
+    except FileNotFoundError:
+        pass
+    last = _now_record(state, owner, NOW_LAST)
+    last.pop(kind, None)
+    atomic(state / NOW_LAST, json_bytes(last))
+
+
+def take_now(state, kind, owner, now=None):
+    """Consume a run-now request; True only for a fresh one."""
+    now = now or datetime.now(timezone.utc)
+    path = state / NOW_FILES[kind]
+    try:
+        age = _now_age(_now_record(state, owner, NOW_FILES[kind]).get("requestedUtc"), now)
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return age is not None and -300 <= age < NOW_FRESH
+
+
 def validate_settings(value):
     if type(value) is dict and set(value) == {"enabled", "keep"}:
         value = value | {"hour": 3}
@@ -330,7 +396,7 @@ class Backup:
             raise ValueError("Expected authenticated encryption")
         return unpack(raw, self.machine())
 
-    def run(self, now=None):
+    def run(self, now=None, force=False):
         self.setup()
         with self.lock():
             settings = self.settings()
@@ -348,7 +414,7 @@ class Backup:
                 wanted = local.replace(hour=settings["hour"], minute=0, second=0, microsecond=0, fold=0)
                 resolved = wanted.astimezone(timezone.utc).astimezone(self.zone)
                 hour = resolved.hour if resolved.date() == day else settings["hour"]
-                if local.hour != hour or local.minute not in RETRY_MINUTES:
+                if not force and (local.hour != hour or local.minute not in RETRY_MINUTES):
                     previous = optional(self.status_path, limit=65536, owner=self.owner)
                     try:
                         held = json.loads(previous) if previous is not None else {}
@@ -363,7 +429,7 @@ class Backup:
                 if last and last > now:
                     raise ValueError("Clock precedes the latest backup")
                 # Once per node-local date, including during a repeated DST hour.
-                if last and last.astimezone(self.zone).date() == day:
+                if last and last.astimezone(self.zone).date() == day and not force:
                     self.decode(copies[0])
                 else:
                     files = collect(self.root)
@@ -440,7 +506,7 @@ def main():
                     with manager.lock():
                         print(json.dumps(manager.report("failed", manager.settings(), manager.archives())))
                     return 1
-            result = manager.run()
+            result = manager.run(force=take_now(STATE, "settings", 0))
         elif args.command == "enable":
             result = manager.configure(True, args.keep, args.hour)
         elif args.command == "disable":

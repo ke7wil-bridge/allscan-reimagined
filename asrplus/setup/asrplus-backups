@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 import subprocess
 from pathlib import Path
 import sys
@@ -146,6 +147,63 @@ def full_web(env, request):
     return {"ok": False, "error": "Invalid backup settings request."}
 
 
+SERVICES = {"settings": "asrplus-settings-backup.service", "full": "asrplus-full-backup.service"}
+SYSTEMCTL = "/usr/bin/systemctl"
+NOW_TEXT = {"queued": "Waiting for the backup to start.", "running": "A backup is running."}
+
+
+def now_state(env, target):
+    """(enabled, status dict) for this node's own settings or full backup. Read only."""
+    if target == "full":
+        place = local_full(env)
+        view = place.view()
+        status = view["fullStatus"]
+        busy = False
+        try:
+            place.lock(wait=False).close()
+        except full.FullError:
+            busy = True
+        return view["full"].get("enabled") is True and status["state"] != "notinstalled", status, busy
+    manager = local_manager(env)
+    raw = backup.optional(env.path(str(backup.STATUS)), limit=65536, owner=os.getuid())
+    status = json.loads(raw) if raw else {}
+    return manager.settings()["enabled"], {key: status.get(key, "") for key in
+        ("message", "checkedUtc", "checkedLocal", "latestLocal", "zone")} | {"state": status.get("state") or "off"}, False
+
+
+def now_web(env, request):
+    """Admin-only "Back up now" for this node's own backups. Queues one run of the
+    existing service (which consumes the request and ignores its schedule); no new
+    privilege, rate limited, and refused while that backup is switched off."""
+    target = request.get("target")
+    if type(target) is not str or target not in SERVICES or set(request) != {"action", "target"}:
+        return {"ok": False, "error": "Invalid backup settings request."}
+    try:
+        enabled, status, busy = now_state(env, target)
+        state = env.path(str(backup.STATE))
+        queued = backup.optional(state / backup.NOW_FILES[target], limit=4096, owner=os.getuid(), private=True) is not None
+        word = "Settings backups" if target == "settings" else "Full backups"
+        if request["action"] == "backupNowStatus":
+            shown = "running" if busy else ("queued" if queued else status.get("state", "off"))
+            return {"ok": True, "target": target, "enabled": enabled, "status": status | {
+                "state": shown, "message": NOW_TEXT.get(shown, status.get("message", ""))}}
+        if not enabled:
+            return {"ok": False, "error": f"{word} are off or not ready on this node. Turn them on first."}
+        if busy:
+            return {"ok": False, "error": "A full backup is running right now. Try again when it finishes."}
+        backup.request_now(state, target, os.getuid())
+        result = subprocess.run([SYSTEMCTL, "start", "--no-block", SERVICES[target]], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        if result.returncode != 0:
+            backup.cancel_now(state, target, os.getuid())
+            return {"ok": False, "error": "The backup could not be started. Nothing was changed."}
+        return {"ok": True, "target": target, "message": "Backup requested. It starts in a moment; this page shows the result."}
+    except backup.NowError as error:
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The backup could not be requested on this node."}
+
+
 def destination_web(env, request):
     # Off-node copies are set per node, on that node's own page (master or member).
     # Secrets are accepted here but never returned; see public_view().
@@ -197,6 +255,8 @@ def web(env, raw):
         if (type(request) is dict and isinstance(request.get("action"), str)
                 and request["action"] in ("full", "fullSave", "fullTest")):
             return full_web(env, request)
+        if (type(request) is dict and request.get("action") in ("backupNow", "backupNowStatus")):
+            return now_web(env, request)
         if (type(request) is dict and isinstance(request.get("action"), str)
                 and request["action"].startswith("destination")):
             return destination_web(env, request)

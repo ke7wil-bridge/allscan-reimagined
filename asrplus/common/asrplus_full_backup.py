@@ -458,14 +458,30 @@ class FullBackup:
             except FullError:
                 return self.report("running", config, self.read_private(STATE_NAME).get("okUtc"))
             with guard:
-                return self.tick(config)
+                return self.tick(config, backup.take_now(self.state, "full", self.owner, self.clock()))
         except (OSError, ValueError, subprocess.SubprocessError):
             try:
                 return self.report("failed", {"enabled": True}, detail="The full backup could not be started.")
             except (OSError, ValueError):
                 return {"state": "failed"}
 
-    def tick(self, config):
+    def hold(self, record, config, local, now, last_ok):
+        """Why a scheduled (not requested) run must not start yet: a report, or None."""
+        today = local.date().isoformat()
+        if record.get("okDate") == today:
+            return self.report("ok", config, last_ok, record.get("note") and ("Newest full backup saved." + record["note"]) or "")
+        if local.hour < config["hour"] or record.get("skipDate") == today:
+            return self.report("waiting", config, last_ok)
+        if record.get("date") == today and (
+                record["attempts"] >= MAX_ATTEMPTS
+                or (record.get("failedUtc")
+                    and (now - dt.datetime.fromisoformat(record["failedUtc"])).total_seconds() < RETRY_WAIT)):
+            return self.report("failed", config, last_ok, record.get("error", ""))
+        return None
+
+    def tick(self, config, forced=False):
+        """One service run. `forced` is an administrator's "Back up now" request: it ignores
+        the schedule, the once-a-day rule and the retry limits, but not a missing restic."""
         record = self.read_private(STATE_NAME)
         now = self.clock()
         local = now.astimezone(self.tz())
@@ -476,17 +492,12 @@ class FullBackup:
         if config.get("type") == "rclone" and not find_tool("rclone", self.bin_dirs):
             return self.report("notinstalled", config, last_ok,
                                "rclone is not installed on this node, so full backups cannot run. ASRPlus never installs it for you.")
-        if record.get("okDate") == today:
-            return self.report("ok", config, last_ok, record.get("note") and ("Newest full backup saved." + record["note"]) or "")
-        if local.hour < config["hour"] or record.get("skipDate") == today:
-            return self.report("waiting", config, last_ok)
         if record.get("date") != today:
-            record = {k: v for k, v in record.items() if k in ("okDate", "okUtc", "note")} | {"date": today, "attempts": 0}
-        if record["attempts"] >= MAX_ATTEMPTS:
-            return self.report("failed", config, last_ok, record.get("error", ""))
-        if record.get("failedUtc") and (now - dt.datetime.fromisoformat(record["failedUtc"])).total_seconds() < RETRY_WAIT:
-            return self.report("failed", config, last_ok, record.get("error", ""))
-        record["attempts"] += 1
+            record = {k: v for k, v in record.items() if k in ("okDate", "okUtc", "note", "skipDate")} | {"date": today, "attempts": 0}
+        held = None if forced else self.hold(record, config, local, now, last_ok)
+        if held:
+            return held
+        record["attempts"] += 0 if forced else 1
         backup.atomic(self.state / STATE_NAME, backup.json_bytes(record))
         self.report("running", config, last_ok)
         try:
