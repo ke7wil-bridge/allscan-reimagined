@@ -21,6 +21,7 @@ import uuid
 
 import asrplus_activity
 import asrplus_bridge_control
+import asrplus_link_receipt
 from asrplus_command_integrity import load_central_hub, sign_command, verify_command
 from asrplus_drop_client import drop_client, normalize_callsign
 from asrplus_native_link_result import execute_native_link
@@ -37,7 +38,7 @@ INTEGRITY_CONFIG = Path(os.environ.get(
 BANS_FILE = Path(os.environ.get("ASRPLUS_BANS_FILE", "/etc/asrplus/bans.json"))
 MAX_QUEUE_DEPTH = 100
 # schedule-set is queued only by the schedule control page, never by this request.
-REQUEST_ACTIONS = (asrplus_network.CONTROL_ACTIONS - {"schedule-set"}) | {"ban-result"}
+REQUEST_ACTIONS = (asrplus_network.CONTROL_ACTIONS - {"schedule-set"}) | {"ban-result", "link-result"}
 
 
 def load_network() -> asrplus_network.Network:
@@ -296,6 +297,16 @@ def main() -> int:
         hub = network.resolve(hub_name)
         if hub is None or action not in REQUEST_ACTIONS:
             raise ValueError("invalid hub or action")
+        if action == "link-result":
+            # Read-only: what the member reported for a queued connect/disconnect.
+            if hub.controller:
+                raise ValueError("invalid result request")
+            integrity = load_central_hub(INTEGRITY_CONFIG, hub.id)
+            receipt = asrplus_link_receipt.evaluate(
+                hub.id, hub.node, str(request.get("id", "")), RESULT_ROOT, QUEUE_ROOT,
+                integrity["key"])
+            print(json.dumps({"ok": True} | receipt))
+            return 0
         if not hub.allows(action, permanent) and not (hub.controller and action == "ban-result"):
             raise ValueError(refusal(hub, action, permanent) if action != "ban-result"
                              else "invalid result request")

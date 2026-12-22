@@ -29,6 +29,7 @@ import asrplus_update_status
 import asrplus_release_check_request
 import asrplus_fast
 import asrplus_network
+import asrplus_link_receipt
 import asrplus_policy
 import asrplus_policy_store
 import asrplus_site
@@ -550,7 +551,7 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
         if duplicate:
             existing_record = json.loads(existing_path.read_text(encoding="utf-8"))
             command = {key: value for key, value in existing_record.items()
-                       if key not in {"acknowledgedEpoch", "ackDigest", "remoteResult"}}
+                       if key not in {"acknowledgedEpoch", "ackDigest", "remoteResult", "receiptSeal"}}
         elif source.is_file():
             command = read_queue_file(source)
         else:
@@ -616,6 +617,9 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
             health = central_health(command, result, hub, integrity)
             if health is not None:
                 record["remoteResult"]["maintenanceHealth"] = health
+        if is_signed_command(command) and command.get("action") in asrplus_link_receipt.LINK_ACTIONS:
+            # Seal the verified result so it cannot be edited or swapped later.
+            record = asrplus_link_receipt.seal(record, integrity["key"])
         atomic_json(RESULT_ROOT / hub / f"{command_id}.json", record, 0o600)
         source.unlink()
         security_audit(hub, "acknowledgment-accepted", True, command_id=command_id)
