@@ -209,5 +209,34 @@ class BackupAlerts(unittest.TestCase):
         self.assertIn("Still: Hub B (1998): the settings backup failed", self.bodies()[1])
 
 
+    def test_a_failed_full_backup_alerts_even_with_settings_backups_off_and_clears(self):
+        off = {"state": "off", "enabled": False, "keep": 7, "hour": 3, "copies": 0, "checkedUtc": "", "latestUtc": ""}
+        full = {"state": "failed", "enabled": True, "hour": 4, "zone": "EST", "checkedUtc": utc(self.now),
+                "checkedLocal": "2026-01-01 07:00 EST", "lastOkLocal": "2025-12-31 04:30 EST",
+                "lastOkUtc": "2025-12-31T09:30:00+00:00"}
+        self.backup = off | {"full": full}
+        self.write()
+        self.turn_on()
+        self.tick()
+        self.assertEqual(len(self.net.posts), 1)
+        self.assertIn("Hub B (1998): the full backup failed (scheduled for 04:00 node local time EST)", self.bodies()[0])
+        self.assertIn("Last full backup: 2025-12-31 04:30 EST", self.bodies()[0])
+        self.tick()
+        self.assertEqual(len(self.net.posts), 1)
+        self.tick(full=dict(full, state="ok", lastOkUtc=utc(self.now), lastOkLocal="2026-01-01 07:00 EST"))
+        self.assertIn("Cleared: Hub B (1998): the full backup failed", self.bodies()[-1])
+
+    def test_full_backups_off_or_event_switch_off_raise_nothing(self):
+        self.backup = {"state": "off", "enabled": False, "full": {"state": "off", "enabled": False}}
+        self.write()
+        self.turn_on()
+        self.tick()
+        self.assertEqual(self.net.posts, [])
+        self.backup = {"state": "off", "enabled": False, "full": {"state": "failed", "enabled": True}}
+        alerts.save(self.env, {"events": {"backup": False}}, "op")
+        self.tick()
+        self.assertEqual(self.net.posts, [])
+
+
 if __name__ == "__main__":
     unittest.main()

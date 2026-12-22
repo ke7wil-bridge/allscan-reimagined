@@ -123,8 +123,6 @@ backups table shows an "Off-node copy" light per node.
 the node. Keep a copy of it somewhere safe (as root, at the console); without
 it, off-node copies cannot be read.
 
-Full-disk (restic) backups, rclone remotes and VM qualification are not implemented in this slice.
-
 ## Restore from an off-node copy (optional, needs off-node copies on)
 
 When off-node copies are on, the page shows "Restore from an off-node copy".
@@ -155,6 +153,57 @@ them. If it is missing, the page says so plainly and changes nothing; ASRPlus
 never makes a replacement key to try to read an existing copy. A copy that
 fails authentication (damaged, other key, or from another node) is refused the
 same way. Put the saved key back as root, or accept that those copies are lost.
+## Full backups with restic (optional, off by default)
+
+A separate, bigger job: an automatic FULL backup of the node (not just its
+settings) with restic, which gives encryption and de-duplication. Set it on
+that node's own Settings backups page (master or member), in "Full backups with
+restic"; the form stays hidden until the box is ticked. Administrator accounts
+only; the root helper re-checks every field.
+
+- **restic and rclone are optional tools.** ASRPlus only detects them and never
+  installs them. Without restic the page and the master's light say "restic is
+  not installed" in plain English and nothing runs. Install restic (and rclone
+  if you use it) yourself, for example `apt install restic`.
+- **Destination:** a folder or USB drive (same rules as off-node copies), an
+  SFTP server (its own key, shown as a public key; first Test destination pins
+  the server identity), S3-compatible storage (key ID and secret, write-only),
+  or an rclone remote. For rclone, put the remote in
+  `/var/lib/asrplus-settings-backup/rclone.conf` as root (0600); ASRPlus never
+  asks for rclone passwords or tokens in the web page.
+- **What is saved:** the whole node (`/`, one file system) except volatile or
+  recoverable folders (/proc, /sys, /dev, /run, /tmp, /var/tmp, /var/cache,
+  mounted drives, /mnt, /media, /srv) and this feature's own secrets
+  (`full-*` files in the backup directory).
+- **Schedule:** once per node-local day, starting at the hour you choose
+  (default 04:00), in node local time. The service ticks every 15 minutes, runs
+  at the lowest CPU and disk priority, and turning the box on does not start a
+  backup straight away; the first one runs at the next scheduled hour.
+- **Retention:** keep the most recent N, one per day for N days, one per week
+  for N weeks (defaults 3 / 7 / 4). Old backups are pruned from the destination
+  after each successful backup; a cleanup failure never fails the backup.
+- **Retries:** at most 4 runs per node-local day, at least 20 minutes apart; after
+  that it stays "Failed" until the next day. A failed full backup never changes,
+  delays or blocks local settings backups (separate service, lock and files).
+- **Secrets:** the restic repository password is made on the node, kept
+  root-only (0600) in `/var/lib/asrplus-settings-backup/full-restic-password`,
+  and never replaced. It reaches restic only as a root-only file path. Storage
+  keys reach restic only through environment variables. Nothing secret is put on
+  a command line, logged, shown on the page, or placed in the status file, the
+  member report or the master's status feed. Keep a copy of the password somewhere
+  safe (as root, at the console): without it the backups cannot be opened.
+- **Status:** `/var/lib/asrplus-settings-backup-status/full.json` (state: off,
+  restic not installed, waiting, running, saved, failed; node-local times). The
+  master's page shows a light per node once any node has it on. Failures raise
+  the existing "A settings backup fails or is missed" alert (one plain-English
+  alert per node, with the usual quiet hours, reminders and "cleared" notice):
+  failed, restic missing, stopped reporting, or no good backup for two days.
+- **Test destination** creates the encrypted repository if it is not there yet
+  (and nothing else).
+
+Not implemented here: restoring a full backup (use restic directly, with the
+password above), a "Back up now" button, and VM qualification. This slice is tested offline with fake restic/rclone
+programs only; it has not been run against a real restic or a live node.
 
 Alerts (optional, off unless network Alerts are on): the master raises one plain-English
 alert per node, through the existing Alerts channels, quiet hours and reminders, when
