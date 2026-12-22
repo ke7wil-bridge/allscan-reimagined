@@ -1,11 +1,11 @@
 # AllScan Reimagined
 
 AllScan Reimagined is a configurable interface and security layer for David
-Gleason's AllScan. Beta 8.9.7 carries compatibility overlays for AllScan
+Gleason's AllScan. The current series carries compatibility overlays for AllScan
 v1.02–v1.10 and v1.14, uses the official backend at `/allscan/`, and installs the
 Reimagined interface separately at `/asr/`. The exact installed AllScan
 version must have its matching overlay; v1.07–v1.14 remain release-candidate
-scope pending final exact-head qualification.
+scope pending final exact-head qualification. The first 1.0 release candidate (RC.1) is planned for December 28.
 The two interfaces share the node's existing AllScan accounts and data without
 copying credentials between nodes.
 
@@ -13,7 +13,7 @@ AllScan Reimagined is customized by KE7WIL.
 
 If you're using AllScan Reimagined, I'd appreciate a quick email letting me know you're running it. It helps me understand how ASR is being used and support its continued development. [Email KE7WIL](mailto:ke7wil@gmail.com).
 
-This archive is **Beta 8.9.7**, a maintenance update that removes BrandMeister from DMR networks (BrandMeister does not allow bridging), lets EchoLink and D-Star be set up on Docker installs, adds D-Star bridges with a USB AMBE stick and fixes Net Bridge, P25 and YSF connect and disconnect. It keeps Beta 8.9.6's multiple DMR networks, optional passkey sign-in and signed release checksums, and preserves the complete Beta 8.9 series with version-labeled cumulative release notes. Publication requires qualification and approval.
+The latest published release is **Beta 8.9.7**, a maintenance update that removes BrandMeister from DMR networks (BrandMeister does not allow bridging), lets EchoLink and D-Star be set up on Docker installs, adds D-Star bridges with a USB AMBE stick and fixes Net Bridge, P25 and YSF connect and disconnect. It keeps Beta 8.9.6's multiple DMR networks, optional passkey sign-in and signed release checksums, and preserves the complete Beta 8.9 series with version-labeled cumulative release notes. Beta 8.9.8 is being prepared (see `release-notes/`). Publication requires qualification and approval.
 
 Beta 8.5 improves installer recovery, Favorites management, Support and
 Feedback, read-only diagnostics, and release-note accessibility. It preserves
