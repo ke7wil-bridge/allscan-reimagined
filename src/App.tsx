@@ -2949,7 +2949,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
   async function handleBeaconControl(verb: 'connect' | 'disconnect' | 'kick' | 'bans' | 'gain', fields: Record<string,string> = {}) {
     const owner = 'beacon-control'
-    if (!authStatus.canModify || (!['connect','disconnect'].includes(verb) && !authStatus.isAdmin)) return
+    if (!authStatus.canModify || !authStatus.isAdmin) return
     if (!beginBridgeControl(owner)) return
     try {
       const result = await controlBeacon(verb, fields)
@@ -2969,7 +2969,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
   async function controlStandardLink(card: BridgeCardView, verb: 'connect' | 'disconnect') {
     const owner = `standard-link-${card.id}`
-    if (!authStatus.canModify || !card.standardLinkControl || !beginBridgeControl(owner)) return
+    if (!authStatus.canModify || !authStatus.isAdmin || !card.standardLinkControl || !beginBridgeControl(owner)) return
     try {
       const result = await setStandardBridgeLink(card.id, verb)
       appendNodeMessage(result.message)
@@ -4519,7 +4519,7 @@ function App({ config }: { config: RuntimeConfig }) {
                       </button>
                     </div>
                   ) : null}
-                  {card.cardType === 'standard' && card.standardLinkControl && authStatus.canModify && connectionFeedReady ? (
+                  {card.cardType === 'standard' && card.standardLinkControl && authStatus.canModify && authStatus.isAdmin && connectionFeedReady ? (
                     <div className="allscan-bridge-row allscan-bridge-status-row allscan-standard-link-row">
                       <span title={`AllStar link · Node ${card.node}`}>Node {card.node}</span>
                       <i className="allscan-standard-link-dot" aria-hidden="true" />

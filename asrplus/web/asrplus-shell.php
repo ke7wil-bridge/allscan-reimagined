@@ -27,6 +27,7 @@ rules Rules
   bans/ Bans
   dtmf/ DTMF buttons
   favorites/ Shared Favorites
+  schedules/ Schedules
 alerts Alerts & email
   alerts/ Alerts
   alerts/#channels-title Where to send

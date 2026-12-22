@@ -567,9 +567,11 @@ function asr_protected_ban_identities(): array {
 
 // Display-only station filter (#608): ASR's built-in service/probe list plus
 // the Settings list, sent only while the Settings toggle is on (the default).
+// A built-in entry ending in "*" is a prefix family: probe servers append
+// letters to SRVPROB (SRVPROBA, SRVPROBB...). Settings entries stay exact.
 function asr_hidden_station_identities(array $stored): array {
     if (array_key_exists('filterServiceStations', $stored) && empty($stored['filterServiceStations'])) return [];
-    $hidden = ['RFCKRD0' => true, 'YSF-LIVE' => true, 'KF0WSS' => true, 'SRVPROB' => true, 'M7TEST' => true];
+    $hidden = ['RFCKRD0' => true, 'YSF-LIVE' => true, 'KF0WSS' => true, 'SRVPROB' => true, 'SRVPROB*' => true, 'M7TEST' => true];
     foreach (array_slice((array) ($stored['filteredStations'] ?? []), 0, 64) as $station) {
         $station = strtoupper(trim((string) $station));
         if (preg_match('/^[A-Z0-9][A-Z0-9_.\/-]{0,14}$/D', $station)) $hidden[$station] = true;
@@ -5229,7 +5231,7 @@ if ($action === 'beacon-control') {
 if ($action === 'standard-bridge-link') {
     asr_require_post();
     asr_require_same_origin();
-    asr_require_modify();
+    asr_require_admin();
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'asr-standard-link') asr_error('Invalid bridge link request.', 403);
     if (!asr_standard_link_control_available()) asr_error('Persistent Standard Bridge link control is unavailable on this installation.', 503);
     if (asr_bridge_mode(asr_bridge_config_by_id((string)($_POST['bridgeId'] ?? '')) ?? []) === 'beacon') asr_error('Use Beacon room controls.',400);
