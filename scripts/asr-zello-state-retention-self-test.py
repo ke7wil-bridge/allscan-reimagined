@@ -17,8 +17,6 @@ assert 'last_time_epoch' in reducer and '$relayFresh' in reducer
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / 'runner.php'
     php = '''<?php
-function asr_secure_service_runtime_json($path, $directory) { return []; }
-function asr_pcm_audio_meter($payload, $now) { return null; }
 $payload = json_decode($argv[1], true);
 $relayPayload = $payload['relay'];
 $zelloOnline = null;
