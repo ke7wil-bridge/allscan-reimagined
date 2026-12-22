@@ -183,7 +183,7 @@ def ensure_empty_roster():
         return
     try:
         os.makedirs(os.path.dirname(ROSTER_FILE), exist_ok=True)
-        fd = os.open(ROSTER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        fd = os.open(ROSTER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except OSError:
         return  # already present (or unwritable): leave it alone
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
