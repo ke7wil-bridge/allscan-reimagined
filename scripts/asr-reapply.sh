@@ -1810,6 +1810,9 @@ if command -v apache2ctl >/dev/null 2>&1; then
     if [ "${APACHE_EXISTING:-0}" -gt "$APACHE_WORKERS" ] && [ "${APACHE_TOTAL_KB:-0}" -ge 1800000 ]; then APACHE_WORKERS=$APACHE_EXISTING; fi
   done < <(find /etc/apache2 -type f \( -name '*.conf' -o -name '*.load' \) -print 2>/dev/null)
   cat > /etc/apache2/conf-available/allscan-reimagined.conf <<EOF
+ServerTokens Prod
+ServerSignature Off
+
 <Directory "$ALLSCAN_DIR">
     Options -Indexes
 </Directory>
@@ -1847,6 +1850,8 @@ if command -v apache2ctl >/dev/null 2>&1; then
         Header always set X-Content-Type-Options "nosniff"
         Header always set Referrer-Policy "same-origin"
         Header always set X-Frame-Options "SAMEORIGIN"
+        Header onsuccess unset Referrer-Policy
+        Header onsuccess unset X-Frame-Options
         Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
         Header always set X-Robots-Tag "noindex, nofollow"
     </Location>
@@ -1886,6 +1891,7 @@ if command -v apache2ctl >/dev/null 2>&1; then
 EOF
   a2enmod headers deflate >/dev/null
   a2enconf allscan-reimagined >/dev/null
+  python3 "$MASTER_DIR/scripts/asr-apache-listeners.py" configure-polling-logs
   apache2ctl configtest
   # A graceful reload leaves long-lived PHP/SSE workers running with the
   # previous release code and shared-cache schema. Fully replace those

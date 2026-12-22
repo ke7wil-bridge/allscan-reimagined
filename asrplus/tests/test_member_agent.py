@@ -90,6 +90,58 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.agent.execute_once(self.config, tampered)
 
+    def test_signed_link_modes_run_the_matching_ilink(self):
+        cases = [("monitor", False, "2"), ("monitor", True, "12"),
+                 ("local-monitor", False, "8"), ("local-monitor", True, "18")]
+        for mode, permanent, number in cases:
+            self.links.clear()
+            ack = self.agent.execute_once(self.config, self.command(linkMode=mode, permanent=permanent))
+            self.assertTrue(ack["ok"], ack)
+            self.assertEqual(self.links, [["/usr/sbin/asterisk", "-rx", f"rpt cmd 1998 ilink {number} 2000"]])
+
+    def test_link_mode_refused_when_invalid_or_not_a_connect(self):
+        for extra in ({"linkMode": "listen"}, {"linkMode": "monitor", "_action": "disconnect"}):
+            self.links.clear()
+            action = extra.pop("_action", "connect")
+            ack = self.agent.execute_once(self.config, self.command(action, **extra))
+            self.assertFalse(ack["ok"])
+            self.assertEqual(self.links, [])
+
+    def test_monitor_permanent_still_needs_permanent_authorization(self):
+        config = self.config | {"permanentLinks": False}
+        ack = self.agent.execute_once(config, self.command(linkMode="monitor", permanent=True))
+        self.assertFalse(ack["ok"])
+        self.assertEqual(self.links, [])
+        self.assertTrue(self.agent.execute_once(config, self.command(linkMode="monitor"))["ok"])
+        self.assertEqual(self.links[-1][-1], "rpt cmd 1998 ilink 2 2000")
+
+    def test_custom_helper_gets_link_mode_argument(self):
+        config = self.config | {"controlHelper": ["/usr/local/sbin/custom-link"]}
+        self.agent.execute_once(config, self.command(linkMode="monitor"))
+        self.assertEqual(self.links[-1], ["/usr/local/sbin/custom-link", "connect", "1998", "2000",
+                                          "temporary", "--link-mode", "monitor"])
+        self.agent.execute_once(config, self.command())
+        self.assertNotIn("--link-mode", self.links[-1])
+
+    def test_bridge_doorway_drop_holds(self):
+        # #685: the member's own ASR bridge doorway gets a durable hold, not a raw ilink 11.
+        import asrplus_bridge_hold
+        asr = self.base / "asr-config.json"
+        asr.write_text(json.dumps({"node": "1998", "bridges": [
+            {"id": "dmr", "mode": "dmr", "node": "1001", "cardType": "standard", "fixedBridgeRecovery": True}]}))
+        holds = []
+
+        def hold_run(arguments, **kwargs):
+            holds.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(
+                {"ok": True, "bridgeId": "dmr", "manualDisconnect": True}) + "\n", "")
+        with mock.patch.object(asrplus_bridge_hold, "ASR_CONFIG", asr), \
+                mock.patch.object(asrplus_bridge_hold.subprocess, "run", hold_run):
+            ack = self.agent.execute_once(self.config, self.command("disconnect", node="1001"))
+        self.assertTrue(ack["ok"], ack)
+        self.assertEqual(holds, [[asrplus_bridge_hold.RECOVERY, "--manual-link", "disconnect", "dmr"]])
+        self.assertEqual(self.links, [])
+
     def test_wrong_member_refused(self):
         command = sign_command({"id": os.urandom(16).hex(), "hub": "hub-c", "localNode": "1997",
                                 "action": "connect", "node": "2000"}, KEY, "hub-b-k1")
@@ -137,6 +189,30 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((ack["ok"], ack["message"]), (True, "banned"))
         request = json.loads((requests / f"{command['id']}.json").read_text())
         self.assertEqual(request["command"]["id"], command["id"])
+
+    def test_bridge_control_default_off(self):
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        with mock.patch.object(self.agent, "broker_bridge", side_effect=AssertionError("broker called")):
+            self.assertFalse(self.agent.execute_once(self.config, command)["ok"])
+
+    def test_bridge_control_uses_verified_broker(self):
+        requests, results = self.base / "bridge-requests", self.base / "bridge-results"
+        requests.mkdir()
+        results.mkdir()
+        config = self.config | {"allowedActions": ["bridge-control"], "bridgeBroker": {"requests": str(requests), "results": str(results)}}
+        command = self.command("bridge-control", node="", operation="disconnect",
+                               bridgeId="ysf_wide", destination="", client="", bridgeMode="")
+        (results / f"{command['id']}.json").write_text(json.dumps(
+            {"id": command["id"], "ok": True, "exitCode": 0, "message": "disconnected"}))
+        with mock.patch.object(self.agent.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            ack = self.agent.execute_once(config, command)
+        self.assertEqual((ack["ok"], ack["message"]), (True, "disconnected"))
+        self.assertEqual(run.call_args.args[0],
+                         ["/usr/bin/systemctl", "start", "--no-block", "asrplus-bridge-broker.service"])
+        request = json.loads((requests / f"{command['id']}.json").read_text())
+        self.assertEqual(request["command"]["bridgeId"], "ysf_wide")
 
     def test_update_action_without_update_manager_fails_closed(self):
         with mock.patch.dict(sys.modules, {"asrplus_update_executor": None}):
@@ -198,6 +274,33 @@ class AgentTests(unittest.TestCase):
         ack = self.agent.execute_once(self.config, self.command("site-check"))
         self.assertFalse(ack["ok"])
         self.assertEqual(self.links, [])
+
+    def test_settings_backup_policy_is_applied_and_reported_without_archive_names(self):
+        root = self.base.resolve() / "node"
+        root.mkdir()
+        state = root / "backup"
+        status = root / "status" / "status.json"
+        config = self.config | {"settingsBackupRoot": str(root),
+                                "settingsBackupState": str(state),
+                                "settingsBackupStatus": str(status)}
+        class Crypto:
+            @staticmethod
+            def encryption_backend(): return True
+        settings = self.agent.asrplus_policy.effective({"settingsBackup": 1,
+            "settingsBackupHour": 4, "settingsBackupRetention": 14})
+        document = {"settings": {"settingsBackup": 1, "settingsBackupHour": 4,
+                                  "settingsBackupRetention": 14}}
+        with mock.patch.object(self.agent.asrplus_settings_backup, "load_asr_crypto", return_value=Crypto):
+            result = self.agent.apply_settings_backup_policy(config, document, settings)
+        self.assertEqual((result["state"], result["hour"], result["keep"]), ("waiting", 4, 14))
+        projected = self.agent.settings_backup_status(config)
+        self.assertEqual((projected["state"], projected["copies"]), ("waiting", 0))
+        self.assertNotIn("encryption", json.dumps(projected).lower())
+        self.assertEqual(projected["checkedLocal"], result["checkedLocal"])
+        self.assertEqual(projected["zone"], result["zone"])
+        # Off-node copy status is reported as a bounded, detail-free projection.
+        self.assertEqual(projected["upload"]["state"], "off")
+        self.assertNotIn("host", projected["upload"])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,9 @@ ledger holds one slot for every ordinary connection, so the limit is exact.
 Nodes of this ASRPlus network are always exempt: a link between them never
 uses a slot. The node's own settings (limit, enforce on/off, exempt nodes) are
 in a root-owned config file the ASRPlus agent writes from the signed policy;
-this service re-reads it when it changes. With enforce off it counts and never
+this service re-reads it when it changes. Whitelisted EchoLink and app
+stations are exempt only when they arrive that way (the config's "scoped"
+lists, already checked against the master's Ed25519 signature by the agent). With enforce off it counts and never
 refuses. It never refuses a connection that is already in.
 
 A small status file (counts only, no identities) is kept for the dashboard.
@@ -45,6 +47,11 @@ STATUS = "/run/asrplus-capacity/status.json"
 INGRESSES = frozenset(("native", "echolink", "public", "iaxrpt", "iax-client",
                        "system-iax", "outbound"))
 EXEMPT_INGRESSES = frozenset(("native", "outbound"))
+# Whitelist entries scoped to one way in. system-iax has no station behind it
+# and is never exempt. Identities match without regard to case.
+SCOPED_INGRESSES = {"echolink": "echolink", "public": "iax", "iaxrpt": "iax", "iax-client": "iax"}
+SCOPES = ("echolink", "iax")
+STATION_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_.@:-")
 NODE_DIGITS = frozenset("0123456789")
 
 
@@ -55,7 +62,8 @@ def canonical(value) -> bytes:
 def load_config(path: Path) -> dict:
     """The node's settings. Anything malformed is refused (the caller keeps the last good)."""
     value = json.loads(path.read_bytes())
-    if type(value) is not dict or set(value) != {"allowedUids", "enforce", "limit", "exempt"}:
+    base = {"allowedUids", "enforce", "limit", "exempt"}
+    if type(value) is not dict or set(value) not in (base, base | {"scoped"}):
         raise ValueError("invalid capacity config")
     uids = value["allowedUids"]
     if (type(uids) is not list or not uids or len(uids) > 8
@@ -70,8 +78,15 @@ def load_config(path: Path) -> dict:
             type(node) is not str or not 3 <= len(node) <= 10 or not set(node) <= NODE_DIGITS
             for node in exempt):
         raise ValueError("invalid exempt list")
+    scoped = value.get("scoped", {scope: [] for scope in SCOPES})
+    if type(scoped) is not dict or set(scoped) != set(SCOPES) or any(
+            type(items) is not list or len(items) > 200 or any(
+                type(item) is not str or not 1 <= len(item) <= 40 or not set(item) <= STATION_CHARS
+                for item in items) for items in scoped.values()):
+        raise ValueError("invalid scoped exemptions")
     return {"allowedUids": frozenset(uids), "enforce": value["enforce"],
-            "limit": value["limit"], "exempt": frozenset(exempt)}
+            "limit": value["limit"], "exempt": frozenset(exempt),
+            "scoped": {scope: frozenset(items) for scope, items in scoped.items()}}
 
 
 class AdmissionService:
@@ -119,6 +134,9 @@ class AdmissionService:
             return None
         if ingress in EXEMPT_INGRESSES and identity in self.config["exempt"]:
             return "infrastructure"
+        scope = SCOPED_INGRESSES.get(ingress)
+        if scope and identity.upper() in self.config.get("scoped", {}).get(scope, ()):
+            return "whitelist"
         return "ordinary"
 
     def handle(self, request, uid: int) -> dict:
@@ -182,7 +200,7 @@ class AdmissionService:
         snap = self.ledger.snapshot()
         counts = snap.get("counts") or {}
         ordinary = sum((counts.get("ordinary") or {}).values())
-        exempt = sum((counts.get("infrastructure") or {}).values())
+        exempt = sum((counts.get("infrastructure") or {}).values()) + sum((counts.get("whitelist") or {}).values())
         return {
             "schema": 1, "updated": int(now), "available": bool(snap.get("available")),
             "enforce": bool(self.config and self.config["enforce"]),

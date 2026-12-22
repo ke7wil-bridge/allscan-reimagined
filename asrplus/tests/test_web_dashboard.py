@@ -109,6 +109,14 @@ class WebDashboardTest(unittest.TestCase):
             f"open({str(cls.bans_log)!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read()]))\n"
             "print(json.dumps({'ok': True, 'on': False, 'bans': [], 'nodes': [], 'durations': {}}))\n")
         cls.bans_helper.chmod(0o755)
+        cls.schedules_log = cls.tmp / "schedules-request.json"
+        cls.schedules_helper = cls.tmp / "asrplus-schedules"
+        cls.schedules_helper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            f"open({str(cls.schedules_log)!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read()]))\n"
+            "print(json.dumps({'ok': True, 'on': False, 'nodes': []}))\n")
+        cls.schedules_helper.chmod(0o755)
         cls.alerts_log = cls.tmp / "alerts-request.json"
         cls.alerts_helper = cls.tmp / "asrplus-alerts"
         cls.alerts_helper.write_text(
@@ -125,6 +133,7 @@ class WebDashboardTest(unittest.TestCase):
             "ASRPLUS_CONTROL_HELPER": str(cls.helper),
             "ASRPLUS_BANS_HELPER": str(cls.bans_helper),
             "ASRPLUS_ALERTS_HELPER": str(cls.alerts_helper),
+            "ASRPLUS_SCHEDULES_HELPER": str(cls.schedules_helper),
             "ASRPLUS_CONTROL_NO_SUDO": "1",
             "ASRPLUS_CACHE_DIR": str(cls.tmp),
         }
@@ -193,10 +202,13 @@ class WebDashboardTest(unittest.TestCase):
                                  'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-update-manager --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-capacity --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-bans --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-schedules --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-alerts --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-branding --web',
                              'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-fast --web',
-                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-dtmf --web'])
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-dtmf --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-favorites --web',
+                             'www-data ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-backups --web'])
 
     # -- sign-in -------------------------------------------------------------
     def test_anonymous_and_non_admin_are_refused(self):
@@ -244,6 +256,34 @@ class WebDashboardTest(unittest.TestCase):
         code, data = self.bans_post({"action": "ban", "kind": "callsign", "value": "N0CALL", "duration": "1h"})
         self.assertEqual(code, 200, data)
         arguments, request = json.loads(self.bans_log.read_text())
+        self.assertEqual(arguments, ["--web"])
+        self.assertEqual(json.loads(request)["actor"], "testeradmin")
+
+    def schedules_post(self, payload, user="admin", requested=True):
+        headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}"}
+        if requested:
+            headers["X-ASRPlus-Requested-With"] = "control"
+        code, _, data = self.request("/schedules/api.php", user, "POST", json.dumps(payload), headers)
+        return code, json.loads(data)
+
+    def test_schedules_page_and_api_need_an_administrator_and_check_requests(self):
+        self.schedules_log.unlink(missing_ok=True)
+        for user in (None, "readonly", "modify"):
+            self.assertEqual(self.request("/schedules/api.php", user)[0], 403, user)
+            code, _, page = self.request("/schedules/index.php", user)
+            self.assertEqual(code, 403, user)
+            self.assertNotIn("schedules.js", page)
+            self.assertEqual(self.schedules_post({"action": "save", "on": True}, user)[0], 403, user)
+        for bad in ({"action": "wipe"}, {"action": "act", "extra": 1}, ["act"], {"action": "save"} | {"x" * 5000: 1}):
+            self.assertEqual(self.schedules_post(bad)[0], 400, bad)
+        self.assertEqual(self.schedules_post({"action": "save", "on": True}, requested=False)[0], 403)
+        self.assertFalse(self.schedules_log.exists())
+        code, _, page = self.request("/schedules/index.php", "admin")
+        self.assertEqual(code, 200)
+        self.assertIn("schedules.js", page)
+        code, data = self.schedules_post({"action": "act", "node": "hub-b", "kind": "schedule", "name": "net", "op": "pause"})
+        self.assertEqual(code, 200, data)
+        arguments, request = json.loads(self.schedules_log.read_text())
         self.assertEqual(arguments, ["--web"])
         self.assertEqual(json.loads(request)["actor"], "testeradmin")
 
@@ -364,6 +404,60 @@ class WebDashboardTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(self.request_log.read_text())["action"], "drop-client")
 
+    def test_bridge_control_passes_only_bounded_fields(self):
+        request = {"hub": "hub-b", "action": "bridge-control", "node": "",
+                   "operation": "connect", "bridgeId": "ysf_wide",
+                   "destination": "12345", "client": "", "bridgeMode": ""}
+        self.assertEqual(self.post(request)[0], 403)
+        self.assertFalse(self.request_log.exists())
+        self.network_path.write_text(json.dumps(network(actions=["bridge-control"])))
+        code, _ = self.post({"hub": "hub-b", "action": "bridge-control", "node": "",
+                             "operation": "connect", "bridgeId": "ysf_wide",
+                             "destination": "12345", "client": "", "bridgeMode": ""})
+        self.assertEqual(code, 200)
+        sent = json.loads(self.request_log.read_text())
+        self.assertEqual(sent, {"hub": "hub-b", "action": "bridge-control", "node": "",
+                                "permanent": False, "actor": "testeradmin", "operation": "connect",
+                                "bridgeId": "ysf_wide", "destination": "12345", "client": "",
+                                "clientId": "", "bridgeMode": ""})
+
+        self.request_log.unlink()
+        bad = {"hub": "hub-b", "action": "bridge-control", "node": "",
+               "operation": "connect", "bridgeId": "ysf_wide",
+               "destination": "12345; reboot", "client": "", "bridgeMode": ""}
+        self.assertEqual(self.post(bad)[0], 400)
+        self.assertFalse(self.request_log.exists())
+        # A DMR client ID rides only on a Kick, and only as a plain number.
+        for extra in ({"clientId": "3101234"},
+                      {"operation": "kick", "destination": "", "client": "K7ABC", "clientId": "1; reboot"}):
+            self.assertEqual(self.post(dict(bad, destination="12345") | extra)[0], 400)
+        self.assertFalse(self.request_log.exists())
+        code, _ = self.post(dict(bad, operation="kick", destination="", client="K7ABC", clientId="3101234"))
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(self.request_log.read_text())["clientId"], "3101234")
+
+    def test_dashboard_has_capability_discovered_bridge_controls(self):
+        script = (WEB / "asrplus.js").read_text()
+        self.assertIn("hub.bridgeCards", script)
+        self.assertIn("Pending confirmation", script)
+        self.assertIn("bridge-control", script)
+        self.assertIn("card.destinations", script)
+
+    def test_dashboard_reports_the_nodes_link_receipt(self):
+        script = (WEB / "asrplus.js").read_text()
+        self.assertIn("watchLinkReceipt", script)
+        self.assertIn("not confirmed by the node", script)
+        self.assertIn("did not verify and was ignored", script)
+
+    def test_receipt_check_is_read_only_and_validated(self):
+        for bad in ({"hub": "hub-a", "action": "link-result", "id": "../x"},
+                    {"hub": "hub-a", "action": "link-result", "id": "a" * 32, "node": "1999"},
+                    {"hub": "nope", "action": "link-result", "id": "a" * 32},
+                    {"hub": "hub-a", "action": "connect", "node": "2000", "id": "a" * 32}):
+            code, payload = self.post(bad)
+            self.assertEqual(code, 400, bad)
+        self.assertFalse(self.request_log.exists())
+
     def test_cross_site_and_malformed_requests_are_refused(self):
         good = {"hub": "hub-a", "action": "disconnect", "node": "1999"}
         self.assertEqual(self.post(good, origin=False)[0], 403)
@@ -396,7 +490,8 @@ class WebDashboardTest(unittest.TestCase):
         self.assertFalse(self.request_log.exists())
         self.assertEqual(self.post({"hub": "hub-b", "action": "connect", "node": "1999"})[0], 200)
         controls = json.loads(self.request("/api.php")[2])["hubs"][1]["controls"]
-        self.assertEqual(controls, {"connect": True, "disconnect": False, "dropClient": False, "permanent": False})
+        self.assertEqual(controls, {"connect": True, "disconnect": False, "dropClient": False,
+                                    "bridgeControl": False, "permanent": False})
 
 
 if __name__ == "__main__":

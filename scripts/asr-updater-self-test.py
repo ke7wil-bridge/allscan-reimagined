@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -579,6 +580,9 @@ def self_test():
             recovery.assert_called_once_with("1.0.0-beta.7.5", set())
         assert up.read_status(job)["message"] == "Update failed; previous installation restored."
 
+    # Release and repair scripts the gate used to skip (Dec 2026 coverage audit).
+    subprocess.run([sys.executable, str(Path(__file__).resolve().with_name("asr-script-coverage-self-test.py"))],
+                   check=True)
     print("ASR updater self-test: ok")
 
 

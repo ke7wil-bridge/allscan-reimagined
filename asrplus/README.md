@@ -6,6 +6,9 @@ master: it reaches out to the others over SSH. No member can log in to it. It is
 yet. This folder is where the separately maintained ASRPlus code is being
 moved into ASR, one tested piece at a time.
 
+Start with the [Operator's Manual](docs/operators-manual.md) and review the
+[System requirements](docs/system-requirements.md) before choosing the master.
+
 - `common/asrplus_network.py`: the network definition. It lists which nodes
   form the network and what each one accepts. It replaces the hub names and
   node numbers that were hard-coded in the helpers. A missing or invalid file
@@ -25,8 +28,10 @@ moved into ASR, one tested piece at a time.
   update projection helpers used by the endpoint.
 - Rolling updates (`common/asrplus_update_manager.py`,
   `controller/asrplus-update-manager`, the dashboard's Updates page and
-  `asrplus update ...`): off by default, master only. The operator picks which
-  nodes take part and their order (master last by default); each member's
+  `asrplus update ...`): off by default, master only. Each node shows a status light
+  (up to date / update available / updating / update failed / not known yet) built
+  from data the manager already holds, with no extra remote calls. The operator picks which
+  nodes take part and their order (master first by default, then the members; the operator can reorder); each member's
   signed `fleetUpdates` setting follows that list and the member enforces it.
   A check is one signed release lookup for the whole network (no package
   download). A rollout pins that release's version and checksum, sends each
@@ -59,6 +64,25 @@ moved into ASR, one tested piece at a time.
   only). Each node keeps its own list aside (root-only file) the first time and
   puts it back when sharing is turned off. A node that never had sharing on is
   never touched. Edits made in ASR on a node stay until the master next saves.
+- Schedule control (`common/asrplus_schedules.py`, `setup/asrplus-schedules`,
+  `asrplus-schedules-apply.service`, the dashboard's Schedules page): optional,
+  off by default, master only. While on, the master can pause and resume the
+  cron schedules, and enable, disable, pause or resume the systemd timers, that
+  each node lists, from one page. What may be touched is decided on each node,
+  never by the master: the node's root-owned `/etc/asrplus/schedule-control.json`
+  lists schedule names (each one plain file directly in `/etc/cron.d`) and timer
+  units, set with `asrplus-schedules allow schedule|timer ...` (`suggest` shows
+  candidates). The timers that keep a node connected to the master (agent,
+  puller, capacity apply, update manager) can never be listed. A pause only
+  prefixes each job line with `#asrplus-paused# `; resume removes exactly that
+  marker, so nothing is lost. Pausing a timer stops it until the node
+  restarts; disabling it also stops it at boot. The switch is the master's
+  `/etc/asrplus/schedules.json` plus each member's signed `scheduleControl`
+  setting. A change to a member is one signed `schedule-set` command (the
+  request helper never accepts it); the sandboxed agent hands it to a root
+  oneshot unit, and the page shows the result in the member's next report.
+  The Netoholics Monday net-link crontab entries can be moved to a file in
+  `/etc/cron.d` and listed here (site setup, not part of the package).
 - Report email (`common/asrplus_report_mail.py`, the Alerts page's Report email
   section, `asrplus-alerts reports on|off|test`): optional, off by default,
   master only, read-only. Rides the alerts timer and the alerts email channels
@@ -183,6 +207,17 @@ moved into ASR, one tested piece at a time.
   (`--profile`) and are always left alone, so no feature stops on the switch.
   Because pieces left alone are not this package's, an adopted node does not
   self-update with ASR until it is fully on the package.
+  The profile's optional `import` block (`common/asrplus_adopt_import.py`)
+  says where the network's own capacity limit, exemptions, refusal recording
+  (with its pinned hash) and idle tiers live. The scan shows those values;
+  apply copies exactly those values into the master's capacity settings and
+  each keyed member's signed settings as "held": capacity, refusing and idle
+  enforcement stay off, so the network's own system keeps doing the work.
+  Tiers given in stations must convert to a percent exactly, or the import is
+  refused. A malformed or changed source refuses the whole apply with a plain
+  message and changes nothing; existing ASRPlus capacity files are never
+  overwritten; `adopt verify` re-reads the sources and checks the signed
+  settings; `adopt rollback --yes` removes it all.
 - Capacity limit (optional, off by default; `common/asrplus_capacity*.py`,
   `member/asrplus-capacityd`, `setup/asrplus-capacity`, `capacity/`): caps
   how many stations can connect to each chosen node, checked by app_rpt
@@ -208,13 +243,35 @@ moved into ASR, one tested piece at a time.
   `asrplus-capacity off` turns it off on a node whose master is gone.
 - Exemptions (`asrplus-capacity exempt ...` or the Capacity limit page): this
   network's own nodes are always exempt from the capacity limit and idle
-  disconnect. The operator also lists their bridge nodes (always exempt) and an
-  optional whitelist of stations (off by default; exempt only while it is on).
-  Both travel to every node inside the signed per-node settings
-  (`capacityExempt`), so removing a node revokes it with the next revision, and
-  a node that cannot reach the master keeps the last list it verified. Applies
-  to native and outbound links; EchoLink and public callers are never exempted
-  by node number.
+  disconnect (`capacityExempt` in each node's settings, from the network
+  definition). The operator also lists their bridge nodes (always exempt) and an
+  optional whitelist (off by default; exempt only while it is on). Whitelist
+  entries are scoped per ingress: AllStar node numbers (native and outbound
+  links), EchoLink callsigns (EchoLink callers only) and app stations
+  (callsigns from the AllStar web/phone apps and IAX accounts; `public`,
+  `iaxrpt`, `iax-client`). A station is exempt only for the way it is listed;
+  `system-iax` is never exempt. Bridges and the whitelist travel as a separate
+  list signed with the master's Ed25519 key (`common/asrplus_exempt_list.py`,
+  SSHSIG namespace `asrplus-exemptions-v1`; members pin that key at `finish`
+  in `/etc/asrplus/master-signing.pub`; a member that joined earlier takes it
+  from its login list only if that file and every folder up to `/` are
+  root-owned, not group/other-writable and not symlinks). A member with no
+  pinned key works exactly as before: it uses bridges and whitelisted node
+  numbers from the HMAC-signed `capacityExempt` (the master still sends that
+  form) and shows "Using the older settings check; join again to use the
+  signed exemption list." EchoLink and app entries need the signed list. A
+  pinned member takes only the network's own nodes (`capacityNetwork`) from
+  the HMAC settings and everything else from the signed list. A node refuses a list that is
+  unsigned, damaged, signed by another key or older than the last one it
+  verified, and keeps its last verified list; with none, it has no extra
+  exemptions. Exemptions only ever name stations, so a bad list never admits
+  everyone and never locks anyone out: at worst an exempt station uses an
+  ordinary slot. The signature is checked when settings are applied, not while
+  a caller waits. Idle disconnect never disconnects a whitelisted EchoLink or
+  app station (same verified or last-good list). Saving a list that cannot be signed changes nothing. Removing
+  an entry revokes it with the next signed revision. EchoLink exemptions are
+  qualified by offline behavioral tests (`tests/test_exempt.py`), not yet on a
+  live EchoLink node.
 - Idle disconnect (optional, off by default; `common/asrplus_idle.py`,
   `asrplus-idle.timer`, the Capacity limit page or `asrplus-capacity idle ...`):
   only on nodes with the capacity limit. Two tiers, each with its own switch
@@ -239,3 +296,15 @@ The older copies under `scripts/asrplus-*` and `ops/asrplus/` stay in place
 until each piece moves over. No site names, addresses or keys belong here:
 every key is generated on the node and the network file is local to each
 controller.
+
+
+### Remote bridge control
+
+New member nodes leave remote bridge control **off**. The local operator
+can opt in when joining with `sudo asrplus join --node <node> --address <address>
+--allow-bridge-control`. The join and approval codes carry the same choice;
+the member rejects an approval that changes it. Only an opted-in member
+advertises the corresponding master controls and accepts signed bridge
+commands. Local bridge operation and ordinary AllStar linking are unaffected.
+Network-wide ban sharing remains a separate, default-off setting. Existing
+explicitly authorized member configurations remain authorized.

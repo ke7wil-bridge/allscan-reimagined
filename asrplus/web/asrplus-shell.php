@@ -26,6 +26,8 @@ rules Rules
   capacity/#exempt-title Whitelist & exemptions
   bans/ Bans
   dtmf/ DTMF buttons
+  favorites/ Shared Favorites
+  schedules/ Schedules
 alerts Alerts & email
   alerts/ Alerts
   alerts/#channels-title Where to send
@@ -34,6 +36,7 @@ alerts Alerts & email
 updates Updates
   updates/ Rolling updates
   updates/#log-title Recent activity
+  settings-backups/ Settings backups
 MENU;
 
 // [key => [label, [[href, label], ...]]]

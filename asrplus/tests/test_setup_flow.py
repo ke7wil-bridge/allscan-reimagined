@@ -28,10 +28,13 @@ RUN = subprocess.run
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "B" * 48
 
 
-def run(root: Path, *args: str, enroll: dict | None = None) -> subprocess.CompletedProcess[str]:
+def run(root: Path, *args: str, enroll: dict | None = None,
+        resources: dict | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ | {"ASRPLUS_ROOT": str(root), "ASRPLUS_NO_SYSTEM": "1"}
     if enroll is not None:
         env["ASRPLUS_TEST_ENROLL"] = json.dumps(enroll)
+    if resources is not None:
+        env["ASRPLUS_TEST_RESOURCES"] = json.dumps(resources)
     return RUN([sys.executable, str(SETUP), *args], capture_output=True, text=True,
                           env=env, check=False, timeout=30)
 
@@ -84,7 +87,7 @@ class SetupFlowTests(unittest.TestCase):
         member = network.resolve("n2001")
         self.assertEqual((member.node, member.label, member.address, member.restricted),
                          ("2001", "Shack", "192.0.2.11", True))
-        self.assertEqual(member.actions, frozenset({"connect", "disconnect", "ban", "unban", "ban-list"}))
+        self.assertEqual(member.actions, frozenset({"connect", "disconnect", "ban", "unban", "ban-list", "schedule-set"}))
 
         # The master pins the member's host key and opens the enrollment window.
         self.assertEqual((self.master / "etc/asrplus/known_hosts").read_text(), f"192.0.2.11 {HOST_KEY}\n")
@@ -98,12 +101,17 @@ class SetupFlowTests(unittest.TestCase):
         self.assertTrue(line.startswith(
             'from="192.0.2.10",restrict,command="sudo -n /usr/local/sbin/asrplus-agent '
             '--config /etc/asrplus-agent.json --endpoint" ssh-ed25519 '), line)
+        # The same master key is pinned (root-only) for the signed exemption list.
+        pinned = self.member / "etc/asrplus/master-signing.pub"
+        self.assertEqual(pinned.read_text().split(), line.split()[-3:-1])
+        self.assertEqual(pinned.stat().st_mode & 0o777, 0o600)
         sudoers = (self.member / "etc/sudoers.d/asrplus-member").read_text()
         self.assertEqual(sudoers, "asrplus ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-agent "
                                   "--config /etc/asrplus-agent.json --endpoint\n")
         agent = json.loads((self.member / "etc/asrplus-agent.json").read_text())
         self.assertEqual((agent["hub"], agent["node"], agent["eventPublishMode"]),
                          ("n2001", "2001", "masterhub-pull"))
+        self.assertNotIn("bridge-control", agent["allowedActions"])
         self.assertNotIn("server", agent)
         self.assertEqual(agent["commandIntegrity"]["mode"], "required")
         self.assertTrue((self.member / "etc/asrplus/enroll-open").is_file())
@@ -111,6 +119,33 @@ class SetupFlowTests(unittest.TestCase):
         self.assertEqual((self.member / "etc/asrplus-agent.json").stat().st_mode & 0o077, 0)
         status = run(self.master, "status")
         self.assertIn("Shack (node 2001): approved, not heard from yet", status.stdout)
+
+    def test_bridge_control_requires_member_opt_in(self):
+        run(self.master, "create", "--node", "2000", "--name", "Test Net")
+        joined = run(self.member, "join", "--node", "2001", "--address", "192.0.2.11",
+                     "--allow-bridge-control")
+        self.assertEqual(joined.returncode, 0, joined.stderr)
+        approved = run(self.master, "approve", code_from(joined.stdout, "approve"))
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertIn("bridge-control", asrplus_network.parse(self.network()).resolve("n2001").actions)
+        code = code_from(approved.stdout, "finish")
+        state_file = self.member / "etc/asrplus/join.json"
+        saved = json.loads(state_file.read_text())
+        state_file.write_text(json.dumps(dict(saved, bridgeControl=False)))
+        self.assertNotEqual(run(self.member, "finish", code).returncode, 0)
+        state_file.write_text(json.dumps(saved))
+        self.assertEqual(run(self.member, "finish", code).returncode, 0)
+        agent = json.loads((self.member / "etc/asrplus-agent.json").read_text())
+        self.assertIn("bridge-control", agent["allowedActions"])
+
+    def test_create_warns_below_master_minimum_without_blocking(self):
+        created = run(self.master, "create", "--node", "2000", "--name", "Small Net",
+                      resources={"cpus": 1, "memoryBytes": 1024**3, "diskBytes": 16 * 1024**3})
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertIn("Warning: only 1 logical CPU", created.stderr)
+        self.assertIn("only 1.0 GB RAM", created.stderr)
+        self.assertIn("root filesystem is only 16.0 GB", created.stderr)
+        self.assertTrue((self.master / "etc/allscan-reimagined/asrplus-network.json").is_file())
 
     def test_each_member_gets_its_own_key_and_reapproval_rotates_it(self):
         run(self.master, "create", "--node", "2000", "--name", "Test Net")
@@ -188,6 +223,7 @@ class SetupFlowTests(unittest.TestCase):
         run(self.member, "finish", self.join_member_code_for_off())
         self.assertEqual(run(self.member, "off", "--yes").returncode, 0)
         self.assertFalse((self.member / "etc/sudoers.d/asrplus-member").exists())
+        self.assertFalse((self.member / "etc/asrplus/master-signing.pub").exists())
         self.assertFalse((self.member / "var/lib/asrplus-ssh/.ssh/authorized_keys").exists())
 
     def join_member_code_for_off(self) -> str:

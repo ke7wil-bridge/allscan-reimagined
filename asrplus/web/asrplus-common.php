@@ -22,7 +22,7 @@ define('ASRPLUS_ASR_COMMON', asrplus_path('ASRPLUS_ASR_COMMON', '/var/www/html/a
 define('ASRPLUS_NETWORK_PATH', asrplus_path('ASRPLUS_NETWORK_PATH', '/etc/allscan-reimagined/asrplus-network.json'));
 define('ASRPLUS_STATUS_PATH', asrplus_path('ASRPLUS_STATUS_PATH', '/run/allscan-reimagined/asrplus-status.json'));
 define('ASRPLUS_CONTROL_HELPER', asrplus_path('ASRPLUS_CONTROL_HELPER', '/usr/local/sbin/asrplus-control'));
-define('ASRPLUS_CONTROL_ACTIONS', ['connect', 'disconnect', 'drop-client']);
+define('ASRPLUS_CONTROL_ACTIONS', ['connect', 'disconnect', 'drop-client', 'bridge-control']);
 define('ASRPLUS_BRANDING_DIR', asrplus_path('ASRPLUS_BRANDING_DIR', '/var/lib/asrplus/branding'));
 
 if (!is_readable(ASRPLUS_ASR_COMMON)) {
@@ -82,7 +82,9 @@ function asrplus_network(): array {
         $hubLabel = $entry['label'] ?? $id;
         $controller = $entry['controller'] ?? false;
         $permanent = $entry['permanentLinks'] ?? true;
-        $actions = $entry['actions'] ?? ['connect', 'disconnect', 'drop-client', 'ban', 'unban', 'ban-list'];
+        $actions = $entry['actions'] ?? ($controller === true
+            ? ['connect', 'disconnect', 'drop-client', 'bridge-control', 'ban', 'unban', 'ban-list']
+            : ['connect', 'disconnect', 'drop-client', 'ban', 'unban', 'ban-list']);
         if (!is_string($id) || !preg_match('/^[a-z][a-z0-9-]{1,31}$/D', $id) || isset($hubs[$id])
             || !is_string($node) || !preg_match('/^[0-9]{3,10}$/D', $node) || isset($nodes[$node])
             || !is_string($hubLabel) || !preg_match($label, $hubLabel)
@@ -99,6 +101,7 @@ function asrplus_network(): array {
                 'connect' => in_array('connect', $actions, true),
                 'disconnect' => in_array('disconnect', $actions, true),
                 'dropClient' => in_array('drop-client', $actions, true),
+                'bridgeControl' => in_array('bridge-control', $actions, true),
                 'permanent' => $permanent && in_array('connect', $actions, true),
             ],
         ];

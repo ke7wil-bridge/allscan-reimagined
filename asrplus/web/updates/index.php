@@ -16,9 +16,9 @@ if ($ok): ?>
   </section>
   <section class="panel" aria-labelledby="order-title">
     <h2 id="order-title">Nodes and order</h2>
-    <p class="muted">Ticked nodes are updated one at a time, top to bottom. Each must finish and settle before the next starts.</p>
+    <p class="muted">Ticked nodes are updated one at a time, top to bottom (the master first by default). Each must finish and settle before the next starts.</p>
     <div class="table-wrap"><table id="nodes">
-      <thead><tr><th scope="col">Order</th><th scope="col">Include</th><th scope="col">Node</th><th scope="col">ASR</th><th scope="col">ASRPlus</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Move</span></th></tr></thead>
+      <thead><tr><th scope="col">Order</th><th scope="col">Include</th><th scope="col">Node</th><th scope="col">ASR</th><th scope="col">ASRPlus</th><th scope="col">Update light</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Move</span></th></tr></thead>
       <tbody></tbody>
     </table></div>
     <div class="updates-row"><button id="save-order" type="button" disabled>Save order</button></div>

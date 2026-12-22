@@ -312,7 +312,8 @@ class Installer(unittest.TestCase):
         self.assertEqual(capacity.rpt_conf_line(conf), "ours")
         self.assertTrue(conf.startswith("[general]\n" + capacity.MARK + "\n" + capacity.SOCKET_LINE))
         config = json.loads((self.root / capacity.CONFIG).read_text())
-        self.assertEqual(config, {"allowedUids": [107], "enforce": True, "limit": 2, "exempt": ["1998", "1999"]})
+        self.assertEqual(config, {"allowedUids": [107], "enforce": True, "limit": 2, "exempt": ["1998", "1999"],
+                                  "scoped": {"echolink": [], "iax": []}})
         self.assertFalse(any(call[:2] == ["systemctl", "restart"] for call in node.calls))
         # Settings change: no restart, no reinstall.
         capacity.apply(env, ON | {"limit": 5, "enforce": 0})

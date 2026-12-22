@@ -16,7 +16,8 @@ try {
   for(let i=0;i<120;i++){try{if((await fetch(url,{signal:AbortSignal.timeout(1000)})).ok){ready=true;break}}catch{} await new Promise(r=>setTimeout(r,100))}
   assert(ready,'Vite unavailable')
   browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{})})
-  for(const admin of [true,false]){
+  for(const role of ['admin','modify','none']){
+    const admin=role==='admin'
     const page=await browser.newPage({viewport:{width:390,height:844}})
     // Kick and Ban are immediate: record any dialog so the test can prove none appeared.
     const confirms=[]
@@ -57,7 +58,9 @@ try {
         }
         if(action==='auth-status'&&!admin){
           const response=await route.fetch(), payload=await response.json()
-          return route.fulfill({response,json:{...payload,loggedIn:false,isAdmin:false,canModify:false,canWrite:false,permission:0}})
+          // #685: a read-modify account gets no bridge link controls either.
+          const auth=role==='modify'?{loggedIn:true,isAdmin:false,canModify:true,canWrite:true,permission:4}:{loggedIn:false,isAdmin:false,canModify:false,canWrite:false,permission:0}
+          return route.fulfill({response,json:{...payload,...auth}})
         }
         if(!['GET','HEAD','OPTIONS'].includes(req.method()) && !u.pathname.endsWith('/stats/stats.php'))return route.fulfill({status:403,json:{ok:false,error:'Isolated fixture'}})
         return route.continue()
@@ -73,7 +76,7 @@ try {
       if(!admin){
         assert.equal(await card.getByRole('button',{name:/^(Kick|Ban|Manage|Connect|Reconnect|Disconnect)$/}).count(),0)
         assert.equal(requests.length,0)
-        console.log('Beacon dashboard read-only authorization: PASS')
+        console.log('Beacon dashboard '+role+' authorization (no link controls): PASS')
         continue
       }
       const click=async name=>card.getByRole('button',{name,exact:true}).click()

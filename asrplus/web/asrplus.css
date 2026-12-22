@@ -242,6 +242,31 @@ html[data-theme="light"] .asrplus-version.is-behind {
   color: #8a5a00;
 }
 
+.backup-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0.88;
+}
+
+.backup-light {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #7d8990;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25);
+}
+
+.backup-status.is-saved .backup-light { background: #55d187; }
+.backup-status.is-waiting .backup-light,
+.backup-status.is-stale .backup-light { background: #f5c451; }
+.backup-status.is-failed .backup-light { background: #ff6b6b; }
+.verify-light-good span { color: #55d187; }
+.verify-light-bad span { color: #ff6b6b; }
+
 .connection-count {
   justify-self: end;
   padding: 4px 9px;
@@ -1270,6 +1295,19 @@ html .connection-table button.disconnect:hover {
 #command-message-history { position: absolute; top: 100%; left: -1px; right: -1px; z-index: 5; box-sizing: border-box; max-height: 240px; overflow-y: auto; padding: 6px; background: var(--asrp-input-bg); color: var(--asrp-control-text); border: 1px solid var(--asrp-control-border); border-radius: 0 0 5px 5px; font-size: 12px; overflow-wrap: anywhere; }
 .connection-table .command-node-select { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
 .connection-table .command-node-select:is(:hover,:focus,:focus-visible,:active) { text-decoration: none; }
+.bridge-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(240px,1fr)); gap: 8px; padding: 8px; border-bottom: 1px solid var(--asrp-control-border); }
+.bridge-card { min-width: 0; padding: 8px; border: 1px solid var(--asrp-control-border); border-radius: 7px; background: var(--asrp-input-bg); color: var(--asrp-control-text); }
+.bridge-card-heading,.bridge-client-row,.bridge-card-controls { display: flex; align-items: center; gap: 6px; }
+.bridge-card-heading { justify-content: space-between; }
+.bridge-card-state { font-size: 11px; text-transform: uppercase; opacity: .8; }
+.bridge-card-destination { margin: 4px 0 7px; font-size: 12px; overflow-wrap: anywhere; }
+.bridge-card-controls { flex-wrap: wrap; }
+.bridge-card-controls :is(select,input) { min-width: 0; flex: 1 1 105px; }
+.bridge-card-controls button,.bridge-client-row button { flex: 0 0 auto; }
+.bridge-card-clients { margin-top: 7px; border-top: 1px solid var(--asrp-control-border); }
+.bridge-client-row { justify-content: space-between; padding-top: 5px; font-size: 12px; }
+.bridge-card-pending { margin-top: 6px; font-size: 11px; opacity: .85; }
+@media (max-width: 520px) { .bridge-grid { grid-template-columns: minmax(0,1fr); padding-inline: 5px; } }
 .node-heading > .mobile-sort { display: none; }
 @media (max-width: 850px) {
   #connections .node-heading {

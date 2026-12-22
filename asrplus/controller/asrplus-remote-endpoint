@@ -22,13 +22,21 @@ import subprocess
 import sys
 import tempfile
 import time
+import asrplus_orphan_temp
+import asrplus_settings_backup
+import asrplus_backup_destination
+import asrplus_full_backup
+import asrplus_bridge_inventory
 import asrplus_update_status
 import asrplus_release_check_request
 import asrplus_fast
 import asrplus_network
+import asrplus_link_receipt
 import asrplus_policy
 import asrplus_policy_store
 import asrplus_site
+import asrplus_capacity_network as favorites_network
+import asrplus_favorites_master as favorites_master
 import threading
 
 from asrplus_command_integrity import (
@@ -40,6 +48,7 @@ from asrplus_command_integrity import (
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
 # Optional capacity limit: restart Asterisk only when a capacity change waits (signed only).
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
+CRON_ACTIONS = frozenset({"schedule-set"})
 SITE_HOOKS_PATH = Path(os.environ.get("ASRPLUS_SITE_HOOKS", "/opt/asrplus-site/asrplus_site_hooks.py"))
 SITE_HOOKS_OWNER = 0
 HUB_NODES: dict[str, str] = {}
@@ -170,6 +179,25 @@ def clean_talker(row: object, current: bool, generated: int, source_fresh: bool)
     return cleaned
 
 
+def clean_settings_backup(value: object) -> dict:
+    if not isinstance(value, dict):
+        return {"state": "off", "enabled": False, "keep": 7, "hour": 3,
+                "copies": 0, "checkedUtc": "", "latestUtc": ""}
+    state = value.get("state") if value.get("state") in {"off", "waiting", "saved", "failed"} else "failed"
+    stamp = lambda name: (value.get(name) if isinstance(value.get(name), str)
+                          and re.fullmatch(r"[0-9T:+.Z-]{10,40}", value[name]) else "")
+    return {"state": state, "enabled": value.get("enabled") is True,
+            "keep": value.get("keep") if type(value.get("keep")) is int and 1 <= value["keep"] <= 30 else 7,
+            "hour": value.get("hour") if type(value.get("hour")) is int and 0 <= value["hour"] <= 23 else 3,
+            "copies": value.get("copies") if type(value.get("copies")) is int and 0 <= value["copies"] <= 30 else 0,
+            "checkedUtc": stamp("checkedUtc"), "latestUtc": stamp("latestUtc"),
+            "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
+            "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal")),
+            "upload": asrplus_backup_destination.project_status(value.get("upload")),
+            "full": asrplus_full_backup.project_status(value.get("full"))}
+
+
 def sanitize_status(hub: str, payload: dict) -> dict:
     if str(payload.get("hub")) != hub or str(payload.get("node")) != HUB_NODES[hub]:
         raise ValueError("status identity mismatch")
@@ -245,6 +273,8 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         "agent_transmit_epoch_ms": max(0, int(payload.get("agent_transmit_epoch_ms") or 0)),
         "kentucky_received_epoch_ms": time.time_ns() // 1_000_000,
         "asrplus_version": asrplus_network.clean_version(payload.get("asrplus_version")),
+        "settings_backup": clean_settings_backup(payload.get("settings_backup")),
+        "link_modes": payload.get("link_modes") is True,
     } | update_facts(payload)
     status_extra = site("status_extra")
     extra = status_extra(hub, HUB_NODES[hub], payload) if status_extra else {}
@@ -257,6 +287,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
             "last_talkers": last_talkers, "nodes": rows,
             "pending_nodes": pending_rows if isinstance(pending_input, list) else None},
         "bridges": dict(list(bridges.items())[:32]),
+        "bridge_inventory": asrplus_bridge_inventory.sanitize(payload.get("bridge_inventory")),
     } | (extra if isinstance(extra, dict) else {}) | telemetry
 
 
@@ -267,6 +298,7 @@ def update_facts(payload: dict) -> dict:
              and asrplus_update_status.VERSION.fullmatch(version) else "",
              "asrplus_managed": payload.get("asrplus_managed")
              if payload.get("asrplus_managed") in {"package", "adopted"} else "unknown"}
+    facts["app_rpt"] = payload.get("app_rpt") if payload.get("app_rpt") in {"running", "down"} else "unknown"
     record = payload.get("asrplus_self_update")
     if isinstance(record, dict) and record.get("result") in {"updated", "restored", "failed"}:
         facts["asrplus_self_update"] = {"result": record["result"]} | {
@@ -282,6 +314,14 @@ def update_facts(payload: dict) -> dict:
     capacity = _clean_node(payload.get("capacity")) if _clean_node else None
     if capacity is not None:
         facts["capacity"] = capacity
+    # The optional schedule control: the schedules and timers the node lists, bounded.
+    try:
+        from asrplus_schedules import clean_facts
+    except ImportError:
+        clean_facts = None
+    cron = clean_facts(payload.get("scheduleControl")) if clean_facts else None
+    if cron is not None:
+        facts["scheduleControl"] = cron
     return facts
 
 
@@ -394,9 +434,11 @@ def validate_queued_command(hub: str, command: dict, integrity: dict, *,
     definition = member(hub)
     if command.get("action") in CAPACITY_ACTIONS and not is_signed_command(command):
         raise IntegrityError("a capacity restart must be signed")
+    if command.get("action") in CRON_ACTIONS and not is_signed_command(command):
+        raise IntegrityError("a schedule change must be signed")
     # A restricted member takes only its listed actions plus signed updates
     # and signed capacity restarts.
-    if definition.restricted and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
+    if (definition.restricted or command.get("action") == "bridge-control") and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
         raise IntegrityError(f"{definition.label} accepts {', '.join(sorted(definition.actions))} only")
     if command.get("permanent") is True and not definition.permanent_links:
         raise IntegrityError(f"{definition.label} permanent links not authorized")
@@ -513,7 +555,7 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
         if duplicate:
             existing_record = json.loads(existing_path.read_text(encoding="utf-8"))
             command = {key: value for key, value in existing_record.items()
-                       if key not in {"acknowledgedEpoch", "ackDigest", "remoteResult"}}
+                       if key not in {"acknowledgedEpoch", "ackDigest", "remoteResult", "receiptSeal"}}
         elif source.is_file():
             command = read_queue_file(source)
         else:
@@ -579,6 +621,9 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
             health = central_health(command, result, hub, integrity)
             if health is not None:
                 record["remoteResult"]["maintenanceHealth"] = health
+        if is_signed_command(command) and command.get("action") in asrplus_link_receipt.LINK_ACTIONS:
+            # Seal the verified result so it cannot be edited or swapped later.
+            record = asrplus_link_receipt.seal(record, integrity["key"])
         atomic_json(RESULT_ROOT / hub / f"{command_id}.json", record, 0o600)
         source.unlink()
         security_audit(hub, "acknowledgment-accepted", True, command_id=command_id)
@@ -630,6 +675,9 @@ MEMBER_USER = "asrplus"
 MEMBER_SSH_OPTIONS: list[str] = []  # fixed by the code; offline tests add a port here
 CONTROL_DIR = Path("/run/asrplus")
 PULL_TIMEOUT = 15
+# A signed command runs while the master waits; a bridge change may switch
+# the Net Bridge mode and then connect. Status and policy keep PULL_TIMEOUT.
+COMMAND_TIMEOUT = 180
 MIN_PULL_SECONDS = 2
 RETRY_FAILED_POLICY_SECONDS = 30
 
@@ -653,7 +701,8 @@ def member_request(definition, verb: str, body: dict | None = None) -> dict:
     """One request to a member's endpoint over its pinned SSH key."""
     result = subprocess.run(member_ssh_argv(definition),
         input=verb + "\n" + (json.dumps(body) if body is not None else ""),
-        capture_output=True, text=True, timeout=PULL_TIMEOUT, check=False)
+        capture_output=True, text=True,
+        timeout=COMMAND_TIMEOUT if verb == "command" else PULL_TIMEOUT, check=False)
     try:
         response = json.loads(result.stdout or "{}")
     except ValueError:
@@ -786,13 +835,24 @@ def pull_member(definition) -> float:
         raise RuntimeError(str(status.get("message", "member status was rejected"))[:120])
     store_status(hub, status["status"])
     store_reported_policy(hub, status["status"])
-    deliver_policy(definition, integrity, time.time())
+    try:
+        favorites_master.tick(favorites_network.Env(), definition, integrity, status["status"])
+    except (OSError, ValueError, IntegrityError) as error:
+        # Never deliver a potentially stale Favorites update on a failed
+        # synchronization pass; ordinary signed commands still proceed.
+        security_audit(hub, "favorites-sync-failed", False, str(error)[:120])
+    else:
+        deliver_policy(definition, integrity, time.time())
     delivered = poll(hub)
     command = delivered.get("command")
     if isinstance(command, dict):
         response = member_request(definition, "command", command)
         if response.get("ok") is True and isinstance(response.get("ack"), dict):
             acknowledge(hub, str(command["id"]), response["ack"])
+        elif response.get("busy") is True:
+            # Still running from an earlier delivery: stay in flight; the
+            # member answers a later redelivery with the real result.
+            security_audit(hub, "command-still-running", True, command_id=str(command.get("id", "")))
         else:
             security_audit(hub, "command-not-run", False, str(response.get("message", ""))[:120],
                            str(command.get("id", "")))
@@ -825,7 +885,16 @@ def pull_loop(stop: threading.Event | None = None) -> int:
                 security_audit(hub_id, "pull-failed", False, str(error)[:120])
                 delay = 5.0
 
+    next_cleanup = 0.0
     while not stop.is_set():
+        if time.time() >= next_cleanup:
+            next_cleanup = time.time() + 3600
+            try:
+                removed = sum(len(v) for v in asrplus_orphan_temp.clean(apply=True).values())
+                if removed:
+                    print(f"removed {removed} orphaned temp file(s)", file=sys.stderr, flush=True)
+            except Exception as error:
+                print(f"temp cleanup failed: {str(error)[:120]}", file=sys.stderr, flush=True)
         try:
             NETWORK = asrplus_network.load()
             HUB_NODES = {hub.id: hub.node for hub in NETWORK.members()}

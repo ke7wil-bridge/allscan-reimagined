@@ -58,8 +58,12 @@ ED25519 = re.compile(r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]{48}$")
 JOIN_PREFIX, APPROVE_PREFIX = "ASRPLUS-JOIN-1:", "ASRPLUS-OK-1:"
 # Network bans are allowed in the definition but stay off (no fan-out, members
 # refuse them) until the operator turns them on in the Bans page.
-ACTIONS = ["connect", "disconnect", "ban", "unban", "ban-list"]
+ACTIONS = ["connect", "disconnect", "ban", "unban", "ban-list", "schedule-set"]
 MARK = "asrplus-member:"
+
+
+def member_actions(bridge_control: bool) -> list[str]:
+    return ACTIONS + (["bridge-control"] if bridge_control is True else [])
 
 
 def path(value: str) -> Path:
@@ -78,6 +82,9 @@ KEY_ID_FILE = "/etc/asrplus/command.key-id"
 ENROLL_OPEN = "/etc/asrplus/enroll-open"
 JOIN_STATE = "/etc/asrplus/join.json"
 MASTER_KEY = "/etc/asrplus/master-ssh-key"
+# On a member: the master's Ed25519 public key, pinned at finish, that the
+# network's exemption list must be signed with (root-only).
+MASTER_SIGNING_KEY = "/etc/asrplus/master-signing.pub"
 MEMBER_USER = "asrplus"
 MEMBER_HOME = "/var/lib/asrplus-ssh"
 AUTHORIZED = MEMBER_HOME + "/.ssh/authorized_keys"
@@ -88,8 +95,9 @@ REMOTE_STATUS = "/var/lib/asrplus/remote-status"
 POLICY_STORE = "/var/lib/asrplus/policy"
 AGENT = "/usr/local/sbin/asrplus-agent"
 FORCED = f"sudo -n {AGENT} --config {AGENT_CONFIG} --endpoint"
-CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service", "asrplus-puller.service"]
-MEMBER_UNITS = ["asrplus-talker-watcher.service"]
+CONTROLLER_UNITS = ["asrplus-status.service", "asrplus-report-recorder.service", "asrplus-puller.service",
+                    "asrplus-settings-backup.timer"]
+MEMBER_UNITS = ["asrplus-talker-watcher.service", "asrplus-settings-backup.timer"]
 
 
 class SetupError(RuntimeError):
@@ -238,6 +246,43 @@ def age(seconds: float) -> str:
     return f"{seconds // 3600} h ago"
 
 
+def master_resource_warnings() -> list[str]:
+    """Advisory minimums only; never block setup from coarse hardware facts."""
+    if not SYSTEM:
+        try:
+            facts = json.loads(os.environ.get("ASRPLUS_TEST_RESOURCES", "{}"))
+        except ValueError:
+            facts = {}
+        if not facts:
+            return []
+        cpus = facts.get("cpus")
+        memory = facts.get("memoryBytes")
+        disk = facts.get("diskBytes")
+    else:
+        cpus = os.cpu_count()
+        memory = None
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+                if line.startswith("MemTotal:"):
+                    memory = int(line.split()[1]) * 1024
+                    break
+        except (OSError, ValueError, IndexError):
+            pass
+        try:
+            disk = shutil.disk_usage("/").total
+        except OSError:
+            disk = None
+    warnings = []
+    if type(cpus) is int and cpus < 2:
+        warnings.append(f"only {cpus} logical CPU is available; a master needs at least 2")
+    if type(memory) is int and memory < 2 * 1024**3:
+        warnings.append(f"only {memory / 1024**3:.1f} GB RAM is available; a master needs at least 2 GB")
+    # A nominal 32 GB device normally exposes about 29 GiB after formatting.
+    if type(disk) is int and disk < 28 * 1024**3:
+        warnings.append(f"the root filesystem is only {disk / 1024**3:.1f} GB; use nominal 32 GB or larger storage")
+    return warnings
+
+
 # ---------------------------------------------------------------- master
 
 def keygen(target: Path, comment: str) -> None:
@@ -260,6 +305,8 @@ def create(args) -> int:
         raise SetupError(f"this node is already set up as a {role()}; run: sudo asrplus off first")
     if not local_node_exists(node):
         raise SetupError(f"node {node} is not running on this machine")
+    for warning in master_resource_warnings():
+        print("Warning: " + warning + ". See /usr/local/lib/asrplus/docs/system-requirements.md.", file=sys.stderr)
     network_id = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:40] or "my-network"
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,47}", network_id):
         network_id = f"net-{node}"
@@ -315,11 +362,14 @@ def approve(args) -> int:
     label = check_label(str(join.get("label") or f"Node {node}"))
     if not ED25519.fullmatch(host_key) or not ADDRESS.fullmatch(address):
         raise SetupError("that join code is damaged; copy the whole line again")
+    bridge_control = join.get("bridgeControl", False)
+    if not isinstance(bridge_control, bool):
+        raise SetupError("invalid bridge control preference")
     hub = f"n{node}"
     if any(entry["node"] == node and entry.get("controller") for entry in payload["hubs"]):
         raise SetupError(f"node {node} is this master")
     payload["hubs"] = [entry for entry in payload["hubs"] if entry["node"] != node]
-    payload["hubs"].append({"id": hub, "node": node, "label": label, "actions": ACTIONS,
+    payload["hubs"].append({"id": hub, "node": node, "label": label, "actions": member_actions(bridge_control),
                             "address": address})
     if len(payload["hubs"]) > 64:
         raise SetupError("a network holds at most 64 nodes")
@@ -341,7 +391,7 @@ def approve(args) -> int:
     master_public = " ".join(Path(str(path(MASTER_KEY)) + ".pub").read_text(encoding="utf-8").split()[:2])
     controller = next(entry for entry in payload["hubs"] if entry.get("controller"))
     print(f"Approved {label} (node {node}). On that node, within one hour, run:")
-    print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'], 'controllerNode': controller['node']})}")
+    print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'], 'controllerNode': controller['node'], 'bridgeControl': bridge_control})}")
     return 0
 
 
@@ -389,9 +439,11 @@ def join(args) -> int:
     else:
         host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5" + "B" * 48
     label = check_label(args.label or f"Node {node}")
-    write_json(JOIN_STATE, {"node": node, "address": address, "label": label}, 0o600)
+    write_json(JOIN_STATE, {"node": node, "address": address, "label": label,
+                            "bridgeControl": args.allow_bridge_control}, 0o600)
+    print("Remote bridge control is " + ("ON" if args.allow_bridge_control else "OFF") + " for this member.")
     print("Copy this join code to the master and run there:")
-    print(f"  sudo asrplus approve {encode(JOIN_PREFIX, {'node': node, 'address': address, 'label': label, 'hostKey': host_key})}")
+    print(f"  sudo asrplus approve {encode(JOIN_PREFIX, {'node': node, 'address': address, 'label': label, 'hostKey': host_key, 'bridgeControl': args.allow_bridge_control})}")
     return 0
 
 
@@ -426,6 +478,11 @@ def finish(args) -> int:
         raise SetupError(f"that approval is for node {node}, not {state['node']}")
     if not ED25519.fullmatch(master_key):
         raise SetupError("that approval code is damaged; copy the whole line again")
+    bridge_control = state.get("bridgeControl", False)
+    approved_bridge_control = approval.get("bridgeControl", False)
+    if (not isinstance(bridge_control, bool) or not isinstance(approved_bridge_control, bool)
+            or approved_bridge_control != bridge_control):
+        raise SetupError("bridge control preference differs from the local join; repeat join and approval")
     source = ""
     if args.allow_from:
         if not re.fullmatch(r"[0-9A-Fa-f:.]{2,45}(/[0-9]{1,3})?", args.allow_from):
@@ -433,6 +490,7 @@ def finish(args) -> int:
         source = f'from="{args.allow_from}",'
     make_member_user()
     save_authorized([f'{source}restrict,command="{FORCED}" {master_key} {MARK}master'])
+    write(MASTER_SIGNING_KEY, master_key + "\n", 0o600)
     sudoers = f"{MEMBER_USER} ALL=(root) NOPASSWD: {AGENT} --config {AGENT_CONFIG} --endpoint\n"
     if SYSTEM:
         probe = path(SUDOERS + ".new")
@@ -444,7 +502,7 @@ def finish(args) -> int:
     else:
         write(SUDOERS, sudoers, 0o440)
     write_json(AGENT_CONFIG, {
-        "hub": hub, "node": node, "allowedActions": ACTIONS, "eventPublishMode": "masterhub-pull",
+        "hub": hub, "node": node, "allowedActions": member_actions(bridge_control), "eventPublishMode": "masterhub-pull",
         "commandIntegrity": {"keyFile": COMMAND_KEY, "keyId": "pending", "mode": "required"},
     }, 0o600)
     write(ENROLL_OPEN, "", 0o600)  # the master delivers this node's command key once, within an hour
@@ -588,7 +646,8 @@ def adopt(args) -> int:
     host = asrplus_adopt.Host(ROOT, SYSTEM)
     try:
         if args.action == "scan":
-            report = asrplus_adopt.scan(host, asrplus_adopt.load_profile(host, args.profile))
+            report = asrplus_adopt.scan(host, asrplus_adopt.load_profile(host, args.profile),
+                                        check_node(args.node) if args.node else None)
             if args.json:
                 print(json.dumps(report, indent=2, sort_keys=True))
             else:
@@ -605,6 +664,10 @@ def adopt(args) -> int:
             print(f"Adopted. Node {state['node']} is the master; backup {asrplus_adopt.ADOPT_DIR}/{state['stamp']}.")
             if state["legacyExtras"]:
                 print("Left running exactly as before: " + ", ".join(state["legacyExtras"]))
+            if state.get("imported"):
+                held = state["imported"]["held"]
+                print("Imported the existing capacity and idle values unchanged, with nothing enforced"
+                      + (f"; signed settings for {', '.join(held)}" if held else "") + ".")
             print("Check any time with: sudo asrplus adopt verify   Undo with: sudo asrplus adopt rollback --yes")
             return 0
         if args.action == "verify":
@@ -762,7 +825,8 @@ def off(args) -> int:
             run(["userdel", MEMBER_USER])
     removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, MASTER_KEY, MASTER_KEY + ".pub",
                KNOWN_HOSTS, COMMAND_KEY, KEY_ID_FILE, ENROLL_OPEN, JOIN_STATE,
-               "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json"]
+               "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json", MASTER_SIGNING_KEY,
+               "/etc/asrplus/capacity-exemptions.signed.json", "/etc/asrplus/capacity-exemptions.last-good.json"]
     for item in removed:
         path(item).unlink(missing_ok=True)
     for directory in (KEYS, "/var/lib/asrplus", "/var/lib/asrplus-agent", MEMBER_HOME):
@@ -785,6 +849,8 @@ def main(argv: list[str] | None = None) -> int:
     item.add_argument("--node", required=True)
     item.add_argument("--address", required=True, help="this node's address, as the master reaches it")
     item.add_argument("--label", help="name for this node (default: Node <number>)")
+    item.add_argument("--allow-bridge-control", action="store_true",
+                      help="allow the master to control this member’s bridges (off by default)")
     item.set_defaults(handler=join)
     item = commands.add_parser("approve", help="on the master: approve a join code")
     item.add_argument("code")
@@ -804,7 +870,7 @@ def main(argv: list[str] | None = None) -> int:
     item = commands.add_parser("adopt", help="take over an ASRPlus this network already runs, in place")
     item.add_argument("action", choices=["scan", "apply", "verify", "rollback"])
     item.add_argument("--profile", help="file describing this network's own pieces (see asrplus_adopt.py)")
-    item.add_argument("--node", help="for apply: this node's number")
+    item.add_argument("--node", help="for apply (and optionally scan): this node's number")
     item.add_argument("--name", help="for apply: the network's name")
     item.add_argument("--json", action="store_true", help="for scan: machine-readable output")
     item.add_argument("--yes", action="store_true", help="confirm apply or rollback")

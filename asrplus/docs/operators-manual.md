@@ -1,0 +1,606 @@
+# ASRPlus Operator's Manual
+
+## 1. About ASRPlus
+
+ASRPlus lets an administrator monitor and manage several AllScan Reimagined
+(ASR) nodes as one network. One node is the **master**. Every other node is a
+**member**.
+
+List servers in this order when planning or recording the network:
+
+1. Master.
+2. Members in the order in which they should appear on the dashboard.
+
+The master reads status from each member and sends signed settings or commands
+when an administrator asks for them. Members keep running their last verified
+settings if the master is temporarily unavailable.
+
+```text
+Administrator browser
+        |
+        v
+ASR sign-in on the master
+        |
+        v
+ASRPlus master  ---- locked SSH connection ---->  Member 1
+       |          status <---- / ----> command      ASR
+       |
+       +--------- locked SSH connection -------->  Member 2
+                  status <---- / ----> command      ASR
+```
+
+The master opens each connection. A member does not log in to the master. ASR
+remains the source of truth for node links, talkers, digital bridges,
+Favorites, bridge clients, and bridge destinations.
+
+## 2. System requirements
+
+Use the detailed [System requirements](system-requirements.md) when choosing a
+machine. The practical baseline is:
+
+| Role | Minimum | Recommended |
+|---|---|---|
+| Member | 2 CPU cores, 1 GB RAM, 8 GB storage | Pi 3B+ or newer, 2 GB RAM, reliable flash or SSD |
+| Master, up to 5 nodes without local digital bridges | 2 x86-class or 4 Pi 4-class cores, 2 GB RAM, nominal 32 GB SSD/eMMC | 4 modern cores, 4 GB RAM, 32 GB or larger SSD/eMMC |
+| Master with local digital bridges | 4 real x86 cores, 4 GB RAM, 32 GB SSD | 4–8 x86 cores, 8 GB RAM, 64 GB or larger SSD |
+
+A 1 GB Raspberry Pi 3B is suitable as a member, not as a multi-node master.
+Digital bridges and vocoder emulation normally use more CPU than ASRPlus.
+
+Each node also needs:
+
+1. A working ASL3 and ASR installation.
+2. Python 3.9 or newer, PHP, systemd, and OpenSSH.
+3. A stable node number and address reachable from the master.
+4. Correct time synchronization. Signed commands reject excessive clock skew.
+5. An ASR administrator account for the web pages.
+
+## 3. Install and create a network
+
+Installing the package turns every optional feature off. It does not create a
+network until the setup command is run.
+
+### 3.1 Install the package
+
+On the master first, then on each member:
+
+1. Install ASR and verify its dashboard and local node.
+2. Unpack the ASRPlus package delivered with the signed ASR release.
+3. Run `sudo ./install.sh` from that package directory.
+4. Confirm the installer says ASRPlus is installed and off.
+5. Run `sudo asrplus check`.
+
+An installed ASRPlus is updated with the node's later signed ASR updates. The
+updater backs up the previous ASRPlus files and restores them automatically if
+the package check fails.
+
+### 3.2 Create the master
+
+On the first node:
+
+1. Run:
+
+   ```sh
+   sudo asrplus create --node 2000 --name "My Network"
+   ```
+
+2. Replace `2000` with the local node number.
+3. Read any hardware warning. Setup continues because CPU class and external
+   storage cannot be judged from totals alone.
+4. Run `sudo asrplus status` and confirm the node is shown as the master.
+5. Open `/asr/asrplus/` and sign in with an ASR administrator account.
+
+### 3.3 Join a member
+
+For each member, one at a time:
+
+1. On the member run:
+
+   ```sh
+   sudo asrplus join --node 2001 --address 192.168.1.11 --label "Workshop"
+   ```
+
+2. Copy the complete join code to the master.
+3. On the master run `sudo asrplus approve <join-code>`.
+4. Copy the complete approval code back to that member within one hour.
+5. On the member run:
+
+   ```sh
+   sudo asrplus finish <approval-code> --allow-from 192.168.1.10
+   ```
+
+6. Use the master's address in `--allow-from` when a fixed address is
+   available. This restricts the member's key to that source.
+7. On both machines run `sudo asrplus check`.
+8. On the master run `sudo asrplus status`. Confirm the member becomes online.
+9. Repeat for the next member.
+
+Remote bridge controls are off for each new member. The member's operator
+opts in by adding `--allow-bridge-control` to `sudo asrplus join` on the
+member. Only then can the master change that member's Net Bridge mode, connect
+or disconnect a bridge, or kick a listed bridge client. The choice travels in
+the join and approval codes and is checked on both nodes; joining again
+without the option turns it off.
+
+Approving the same member again rotates its command key. Removing a member
+revokes its master-side key and status.
+
+### 3.4 Set node order
+
+The master is always listed first. Add or reorder members from the network
+configuration workflow, then verify the Dashboard and Updates page use the
+same order. Rolling updates default to the master first and then the members in that
+order; you can reorder them on the Updates page. Never edit generated key or integrity files to change display order.
+
+### 3.5 Adopt an existing network
+
+Use adoption when the nodes already run another ASRPlus layout.
+
+1. Install side by side:
+
+   ```sh
+   sudo ./install.sh --side-by-side
+   ```
+
+2. Describe site-owned features in the root-owned adoption profile.
+3. Run `sudo asrplus adopt scan --profile <profile>`.
+4. Review every **adopt**, **replace**, and **leave alone** decision.
+5. Run apply only after the scan is correct:
+
+   ```sh
+   sudo asrplus adopt apply --node 2000 --name "My Network" \
+     --profile <profile> --yes
+   ```
+
+6. Run `sudo asrplus adopt verify`.
+7. Confirm the old features marked **leave alone** still work unchanged.
+
+Adoption keeps existing command keys, backs up changed files, and leaves
+unsupported site features alone. To undo it, use
+`sudo asrplus adopt rollback --yes`.
+
+## 4. Dashboard
+
+Open `/asr/asrplus/` on the master and sign in through ASR.
+
+### 4.1 Header and status
+
+The header shows how many hubs are online and the number of user connections.
+Internal links between the network's own hubs and configured bridge transports
+are not counted as users. A stale or missing feed is shown as unavailable; it
+is never presented as live.
+
+### 4.2 Talkers
+
+Talker cards show current and recent transmitters from ASR's authoritative
+feed. The hub name says where the station was heard. **TX** means the station
+originated on that hub. **RELAY** means that hub is carrying traffic that
+originated elsewhere. An unknown identity remains unknown rather than being
+guessed from a directory or old event.
+
+### 4.3 Hub cards and connection tables
+
+Each hub card shows:
+
+1. Hub name and node number.
+2. Online, stale, TX, relay, or idle state.
+3. ASRPlus version and pending settings or backup warnings.
+4. Established connections and connections still trying to form.
+5. Disconnect or client-drop controls allowed for that hub.
+
+Use the column headings to sort a desktop table. On a phone, use the Sort
+picker. Selecting a node places it in Command Center. A connection command is
+not reported as successful until a newer status snapshot confirms the link
+change.
+
+### 4.4 Bridge cards
+
+Bridge cards are discovered from each node's ASR configuration. They show the
+current destination, bridge state, and current connected-client roster when
+ASR has an authoritative roster.
+
+For an installed Net Bridge, administrators can:
+
+1. Select an installed mode.
+2. Pick an approved destination or catalog entry.
+3. Connect or disconnect. Connecting a card whose mode is not the active Net
+   Bridge mode switches the mode first, the same way ASR does.
+
+Administrators can also Kick a listed client on the same bridges where ASR
+itself shows Kick: Zello, and standard bridge cards whose ASR Kick adapter is
+running. Net Bridge cards have no Kick button.
+
+These remote controls are available only for members whose operator turned on
+bridge control when joining.
+
+A mode switch plus connect can take up to about two minutes on a slow node.
+The page waits for newer ASR bridge status before confirming the requested
+result. A queued request is not proof that the digital network accepted it.
+
+### 4.5 Menu
+
+The menu groups pages under Reports, Rules, Alerts & email, Updates, and Theme.
+Preferences controls browser-only display choices. Open ASR returns to the
+ordinary ASR dashboard.
+
+## 5. Optional features
+
+Every feature in this section is **off by default**. Enable only the features
+the network needs, then verify every selected node reports the applied setting.
+
+### 5.1 Capacity limit and refusal message
+
+The capacity limit is **off by default**. It limits ordinary stations on each
+selected node before a new link is admitted. The network's own nodes and
+configured bridge nodes do not consume a slot.
+
+1. Open **Rules > Capacity limit**.
+2. Select the nodes and limit.
+3. Choose count-only or enforce.
+4. Review the exact app_rpt change shown for each node.
+5. Apply the setting.
+6. If **Restart needed** appears, use the page's restart action at a safe time.
+
+ASRPlus never restarts Asterisk merely because the limit changed. If the
+admission service is unavailable while enforcement is on, new stations are
+refused and existing stations stay connected.
+
+The refusal recording is **off by default**. The administrator may type text
+and choose an installed voice, or upload a supported recording. ASRPlus makes
+one bounded u-law file, distributes it by signed hash, plays it once to a
+capacity-refused caller, then hangs up. It is never played for a ban or other
+security refusal.
+
+### 5.2 Whitelist and exemptions
+
+Whitelist sharing is **off by default**. Open **Rules > Whitelist &
+exemptions** to list bridge nodes and optional allowed stations. The network's
+own nodes are always exempt. Exemptions are signed and stored on every member,
+so the last verified list continues to work during a master outage.
+
+### 5.3 Idle disconnect
+
+Idle disconnect is **off by default** and requires the capacity engine.
+
+1. Open **Rules > Idle disconnect**.
+2. Start with **Watch only**.
+3. Set the first and second utilization thresholds and idle times.
+4. Review the protected nodes, minimum interval, and hourly maximum.
+5. Observe candidates before selecting **On**.
+
+ASRPlus never disconnects a network node, configured bridge, outbound link,
+EchoLink station, protected node, station currently transmitting, or station
+whose activity cannot be proved. A missing log, unsynchronized clock,
+maintenance lock, or mismatched ledger stops action. Use
+`sudo asrplus-capacity idle pause` for an immediate local pause.
+
+### 5.4 Rolling updates
+
+Rolling updates are **off by default**.
+
+1. Open **Updates > Rolling updates**.
+2. Turn the feature on for the participating nodes.
+3. The master is first by default, then the members. Reorder them if you
+   need a different rollout order. Each node shows a light: green up to date,
+   amber update available or updating, red update failed, grey not known yet.
+4. Check for an update. A check does not download or install it.
+5. Review the pinned version and checksum.
+6. Start the rollout.
+
+Only one node starts at a time. The next node waits for the previous node to
+report the new ASR version and healthy ASRPlus status. Pause stops new nodes
+from starting. Retry, skip, or cancel a held node only after reading its
+result. Another maintenance owner or update system causes a refusal.
+
+### 5.5 Schedule control
+
+Schedule control is **off by default** and master-only. It controls only cron
+files and systemd timers explicitly allowed in each node's root-owned schedule
+list.
+
+1. On each node, use the schedule helper to review suggested candidates and
+   allow only the required named schedule or timer.
+2. Open **Schedules** on the master.
+3. Turn schedule control on.
+4. Pause or resume a listed cron schedule, or enable, disable, pause, or resume
+   a listed timer.
+
+ASRPlus does not accept arbitrary unit names or commands. Timers required to
+keep the node reachable or to apply updates and capacity settings cannot be
+listed.
+
+### 5.6 Network bans
+
+Network ban sharing is **off by default**.
+
+1. Open **Rules > Bans**.
+2. Turn sharing on.
+3. Choose a callsign or node, duration, and optional reason.
+4. Verify each node's state.
+
+ASR owns the actual ban lists. ASRPlus asks ASR's installed helpers to apply or
+remove the rule on participating nodes. A member whose signed ban-sharing
+setting is off refuses the network ban.
+
+### 5.7 Shared DTMF buttons
+
+Shared DTMF buttons are **off by default**.
+
+1. Open **Rules > DTMF buttons**.
+2. Import one node's current ASR buttons if desired.
+3. Add, remove, and order up to 24 buttons.
+4. Turn sharing on and save.
+
+Each node preserves its own previous list before the first shared list is
+applied. Turning sharing off restores that node's saved list. Changes made
+locally while sharing is on are replaced by the next master save.
+
+### 5.8 Shared Favorites
+
+Shared Favorites are **off by default**.
+
+1. Open **Rules > Favorites**.
+2. Review each node's fingerprint and state: in sync, differs, or offline.
+3. When lists differ, open reconciliation.
+4. Select the winning entries or choose one complete node list.
+5. Review the resulting list and apply it.
+
+ASRPlus compares the expected fingerprint again before writing. It never
+silently overwrites a locally changed list. An offline node receives the
+approved list after it returns.
+
+### 5.9 Alerts and report email
+
+Alerts are **off by default** and master-only.
+
+1. Open **Alerts & email > Where to send**.
+2. Configure at least one supported encrypted email or HTTPS channel.
+3. Send a test message.
+4. Set thresholds, reminders, and quiet hours.
+5. Turn alerts on.
+
+ASRPlus sends one notice when a problem begins and one when it clears. Quiet
+hours delay notices; they do not discard an active problem.
+
+Daily and weekly report email is **off by default**. It uses configured email
+channels, never sends old reports from before it was enabled, and retries a
+failed report for a bounded period.
+
+The settings file guard is **off by default**. It reports content, ownership,
+mode, removal, or replacement changes in selected `/etc` or `/opt` files. It
+does not repair them. Use **Accept current files** only after verifying the
+change is intended.
+
+### 5.10 Live talker updates
+
+Live talker updates are **off by default**. When enabled, the master opens one
+extra read-only feed to each member. If a feed stalls or ends, ASRPlus deletes
+its live cache and returns to ordinary polling. Turn this feature off first on
+a constrained master.
+
+### 5.11 Settings backups
+
+Automatic settings backups are **off by default** on every node.
+
+1. Open **Updates > Settings backups**.
+2. Enable the required nodes.
+3. Set the node-local backup hour and retention from 1 to 30 copies.
+4. Verify each node shows a current backup and local timestamp.
+
+These backups contain selected Asterisk, ASR, and ASRPlus settings. They are
+encrypted with a node-local key and bound to that machine. They are not full
+disk backups, do not include signing or SSH keys, do not leave the node unless
+off-node copies are turned on, and do not provide a web restore button. Losing
+the node-local encryption key loses access to the copies. Keep a separate
+tested full-system backup.
+
+Optional **off-node copies** (off by default) are set on each node's own
+Settings backups page: a folder or USB drive under /media, /mnt or /srv, an
+SFTP server, or S3-compatible storage (B2, Wasabi, AWS). Use **Test
+destination** after saving. Credentials stay root-only on the node and are
+never shown again. A failed copy never affects the local backup. Keep a copy
+of the node's backup encryption key somewhere safe. See
+`docs/settings-backups.md` in the source tree for details.
+
+Optional **full backups with restic** (off by default, separate section on the
+same page) make an encrypted, de-duplicated backup of the whole node once a day
+at the hour you choose (node local time) to a folder or drive, SFTP, S3-compatible
+storage or an rclone remote, keeping the most recent, daily and weekly copies you
+set. restic (and rclone) are optional tools you install yourself; ASRPlus only
+detects them and says "restic is not installed" until they are present. The
+repository password is made on the node and kept root-only; keep a copy. A failed
+full backup raises the existing backup alert and never affects the local settings
+backups.
+
+### 5.12 Network logo and name
+
+The custom logo and name are **off by default**.
+
+1. Open **Theme > Logo & name**.
+2. Choose a PNG, JPEG, or WebP no larger than 10 MB.
+3. Set the display name if it should differ from the network name.
+4. Turn branding on.
+
+The browser scales the image and the server writes a new PNG without metadata.
+SVG is not accepted. Reset returns to the ASR logo.
+
+### 5.13 EchoLink identity logging
+
+EchoLink identity logging is **off by default** and local to each node. Use:
+
+```sh
+sudo asrplus echolink-logging status
+sudo asrplus echolink-logging on
+sudo asrplus echolink-logging off
+```
+
+Enable it only when ASR's EchoLink session sampler and the private rotated
+debug log are installed. Do not run it beside another owner of the same log.
+
+## 6. Security model
+
+ASR administrator sign-in protects every ASRPlus page. A read-only or signed-
+out user cannot read network status or send a command.
+
+Each member has two independent protections:
+
+1. A pinned SSH host key and a restricted login that can run one forced
+   ASRPlus endpoint command only.
+2. A unique command key used to sign short-lived commands, settings, and
+   acknowledgments.
+
+The member checks its identity, node number, command type, timestamp,
+signature, and settings revision. A valid SSH key without a valid signature
+cannot change the node. Helpers accept fixed actions and validated values;
+callers cannot supply a program path or arbitrary arguments.
+
+Protect these files as root-only secrets:
+
+- `/etc/asrplus/keys/`
+- `/etc/asrplus/command.key`
+- `/etc/asrplus/master-ssh-key`
+- `/etc/asrplus/agent-ssh-key`
+- alert channel credentials and node-local backup keys
+
+Do not copy keys into tickets, screenshots, repositories, or chat. Reapprove a
+member to rotate its command key after suspected exposure.
+
+## 7. Routine operation
+
+1. Check the Dashboard for offline nodes, stale status, settings drift, and
+   backup warnings.
+2. Run `sudo asrplus status` on the master when a member is missing.
+3. Run `sudo asrplus check` on the affected node.
+4. Review Alerts and Updates recent activity before retrying a command.
+5. Treat **queued** or **acknowledged** as pending. Wait for confirmed live
+   status.
+6. Keep the master first in records and, by default, in rolling update order.
+7. Test full-system restore separately from ASRPlus settings backups.
+
+## 8. Troubleshooting
+
+### 8.1 Page asks for sign-in
+
+1. Open `/asr/` on the master.
+2. Sign in with an ASR administrator account.
+3. Return to `/asr/asrplus/`.
+4. If access is still refused, verify the ASR account has administrator
+   permission.
+
+### 8.2 Member is offline
+
+1. On the master run `sudo asrplus status`.
+2. On the member run `sudo asrplus check`.
+3. Verify the member's SSH service and clock.
+4. Verify the master can reach the member address used during approval.
+5. Check that the member still has the restricted master key and command key.
+6. Reapprove only if key rotation is intended.
+
+### 8.3 Settings pending, failed, or differ
+
+1. Run `sudo asrplus policy show` on the master.
+2. Verify the member is online and its clock is correct.
+3. Read the member's refusal message before changing the policy.
+4. Use `sudo asrplus policy rollback <node>` to issue the previous settings as
+   a new signed revision.
+5. Use reset only when the node should return to defaults.
+
+### 8.4 Link or bridge command not confirmed
+
+1. Do not press the action again while the page says pending.
+2. Wait for a newer hub or bridge status snapshot.
+3. Open ordinary ASR on that node and check the source status there.
+4. Check destination permission, installed helper readiness, and digital
+   network credentials.
+5. Retry only after the earlier request has a final refusal or timeout.
+
+### 8.5 Rolling update is held
+
+1. Open **Updates > Recent activity**.
+2. Identify whether the node is offline, busy with another maintenance owner,
+   missing an approved release, or failed its post-update health check.
+3. Correct that condition on the node.
+4. Retry that node. Skip it only when the rest of the network may safely run a
+   newer version.
+5. Cancel when the pinned release should not continue.
+
+### 8.6 Capacity or idle controls refuse to start
+
+1. Run `sudo asrplus-capacity check` on the node.
+2. Confirm its ASL3 release has an exact supported module.
+3. Confirm another capacity or idle system does not own the node.
+4. Apply settings, then perform the explicit Asterisk restart if shown.
+5. Keep idle disconnect in Watch only until activity evidence is complete.
+
+### 8.7 Backup warning
+
+1. Open **Settings backups** and read the node-local status.
+2. Verify free space, node clock, encryption key, and readable source files.
+3. Do not delete older copies to hide a failed new backup.
+4. Repair the cause and let the next bounded schedule window retry.
+
+## 9. Recovery and rollback
+
+### 9.1 ASRPlus package update rollback
+
+The package upgrader keeps its backup under `/var/backups/asrplus` and restores
+it automatically when file or service verification fails. Read
+`/var/lib/asrplus/self-update.json` for the recorded result before attempting a
+manual repair.
+
+### 9.2 Policy rollback
+
+On the master:
+
+```sh
+sudo asrplus policy show
+sudo asrplus policy rollback <node-or-all>
+```
+
+Rollback issues the previous settings as a newer signed revision; it does not
+weaken replay protection.
+
+### 9.3 Adopt rollback
+
+Run `sudo asrplus adopt verify` first. To restore the pre-adopt files and units:
+
+```sh
+sudo asrplus adopt rollback --yes
+```
+
+Verify the legacy services and route after rollback.
+
+### 9.4 Master unavailable
+
+Members keep their last verified policies. Local emergency controls remain:
+
+- `sudo asrplus-capacity idle pause`
+- `sudo asrplus-capacity off`
+- local ASR controls and service management
+
+Do not create a second master with copied keys. Restore the original master or
+build a new network and approve each member again.
+
+## 10. Remove ASRPlus
+
+Remove members first and the master last.
+
+### 10.1 Remove a member
+
+1. On the master run `sudo asrplus remove <node>`.
+2. On that member run `sudo asrplus off --yes`.
+3. From the unpacked package run `sudo ./install.sh --remove`.
+4. Verify ASR and Asterisk still operate normally.
+
+### 10.2 Remove the master
+
+1. Confirm every member has been removed or intentionally moved.
+2. Turn off capacity or other local ASRPlus-owned enforcement and complete any
+   required Asterisk restart.
+3. Run `sudo asrplus off --yes`.
+4. Run `sudo ./install.sh --remove`.
+5. Verify `/asr/asrplus/` is gone and ordinary `/asr/` still works.
+
+The remover deletes only files and service units proven to belong to this
+package. It refuses while ASRPlus is still configured, while adopted state has
+not been rolled back, or while the capacity module remains installed.

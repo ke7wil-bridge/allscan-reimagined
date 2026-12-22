@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Administrator-only backup settings helper, with signed member policies."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+import subprocess
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_capacity as capacity
+import asrplus_capacity_network as network
+import asrplus_network
+import asrplus_policy
+import asrplus_policy_store as store
+import asrplus_settings_backup as backup
+import asrplus_settings_restore as restoring
+import time
+import asrplus_backup_destination as destination
+import asrplus_backup_offnode_restore as offnode
+import asrplus_full_backup as full
+import asrplus_full_restore as fullrestore
+from asrplus_command_integrity import IntegrityError, load_central_hub
+
+
+def local_manager(env, enabled=False):
+    return backup.Backup(env.root, env.path(str(backup.STATE)), env.path(str(backup.STATUS)),
+                         backup.load_asr_crypto() if enabled else None)
+
+
+LIVE_STATUS = "/run/allscan-reimagined/asrplus-status.json"
+
+
+def member_uploads(env):
+    # Members report a bounded off-node copy projection through the status feed.
+    try:
+        raw = env.path(LIVE_STATUS).read_bytes()[:4 * 1024 * 1024]
+        hubs = json.loads(raw).get("hubs", [])
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {hub.get("id"): destination.project_status((hub.get("settingsBackup") or {}).get("upload"))
+            for hub in hubs if isinstance(hub, dict) and isinstance(hub.get("settingsBackup"), dict)}
+
+
+def member_fulls(env):
+    # Members report a bounded full-backup projection the same way.
+    try:
+        hubs = json.loads(env.path(LIVE_STATUS).read_bytes()[:4 * 1024 * 1024]).get("hubs", [])
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {hub.get("id"): full.project_status((hub.get("settingsBackup") or {}).get("full"))
+            for hub in hubs if isinstance(hub, dict) and isinstance(hub.get("settingsBackup"), dict)}
+
+
+def overview(env, net):
+    rows = []
+    uploads, fulls = member_uploads(env), member_fulls(env)
+    for hub in [net.controller] + net.members():
+        if hub.controller:
+            manager = local_manager(env)
+            settings = manager.settings()
+            enabled, hour, keep = settings["enabled"], settings["hour"], settings["keep"]
+            state = "Saved on this node"
+        else:
+            record = store.read(hub.id, env.policy)
+            settings = asrplus_policy.effective(record.get("settings"))
+            enabled, hour, keep = bool(settings["settingsBackup"]), settings["settingsBackupHour"], settings["settingsBackupRetention"]
+            state = {"applied": "Settings received", "pending": "Settings on the way",
+                     "failed": "Settings failed", "drift": "Settings differ"}.get(store.badge(record)["state"], "Default settings")
+        extra = {}
+        if hub.controller:
+            extra = restoring.read_results(env.path(str(backup.STATUS)))
+            extra = {"verify": extra.get("verify"), "restore": extra.get("restore")}
+            try:
+                names = [c.name for c in manager.archives()] if enabled else []
+            except OSError:
+                names = []
+            extra["copies"] = [{"id": n[:21], "label": backup.local_stamp(
+                datetime.strptime(n[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc), manager.zone)} for n in names]
+        upload = (destination.read_status(local_destination(env).status_path) if hub.controller
+                  else uploads.get(hub.id, destination.project_status({})))
+        rows.append(extra | {"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
+                     "enabled": enabled, "hour": hour, "keep": keep, "settings": state, "upload": upload,
+                     "full": (full.read_status(local_full(env).status_path) if hub.controller
+                              else fulls.get(hub.id, full.project_status({})))})
+    return {"ok": True, "nodes": rows}
+
+
+def restore_action(env, net, request, overview):
+    """Admin-only. Master restores locally from a listed copy; members get a
+    signed one-shot request and restore their newest copy at next contact."""
+    allowed = {"verify": {"action"}, "restore": {"action", "node", "backup"}}[request["action"]]
+    if not set(request) <= allowed or (request["action"] == "restore" and "node" not in request):
+        raise ValueError("Invalid backup settings request.")
+    if request["action"] == "verify":
+        result = restoring.verify_latest(local_manager(env, True))
+        return overview(env, net) | {"message": result["message"], "verified": bool(result.get("ok"))}
+    hub = next((hub for hub in net.hubs if hub.id == request["node"]), None)
+    if hub is None:
+        raise ValueError("Choose a node in this network.")
+    if hub.controller:
+        manager = local_manager(env, True)
+        name = request.get("backup")
+        if name is not None:
+            name = next((p.name for p in manager.archives() if p.name[:21] == name), None)
+            if name is None:
+                raise ValueError("Choose a saved backup.")
+        result = restoring.restore(manager, name)
+        return overview(env, net) | {"message": result["message"], "restored": bool(result.get("ok"))}
+    record = store.read(hub.id, env.policy)
+    if not asrplus_policy.effective(record.get("settings"))["settingsBackup"]:
+        raise ValueError("Turn automatic backups on for this node first.")
+    integrity = load_central_hub(env.integrity, hub.id)
+    store.change(hub.id, hub.node, integrity["key"], integrity["keyId"],
+                 {"settingsRestoreRequest": int(time.time())}, root=env.policy)
+    return overview(env, net) | {"message": "Restore sent. The node restores its newest backup when it next contacts the master."}
+
+
+def local_destination(env):
+    return destination.Destination(env.path(str(backup.STATE)), env.path(str(backup.STATUS.parent)),
+                                   root=env.root)
+
+
+def local_full(env):
+    return full.FullBackup(env.path(str(backup.STATE)), env.path(str(backup.STATUS.parent)), root=env.root)
+
+
+def full_web(env, request):
+    # Full (restic) backups are set per node, on that node's own page. Admin-only
+    # through the web API; secrets are accepted here but never returned.
+    action = request["action"]
+    place = local_full(env)
+    try:
+        if action == "full" and set(request) == {"action"}:
+            return {"ok": True} | place.view()
+        if action == "fullTest" and set(request) == {"action"}:
+            return {"ok": True} | place.test()
+        if action == "fullSave" and set(request) == {"action", "full"}:
+            return {"ok": True} | place.save(request["full"])
+    except destination.DestinationError as error:   # FullError is a DestinationError
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Full backup settings could not be read or saved on this node."}
+    return {"ok": False, "error": "Invalid backup settings request."}
+
+
+SERVICES = {"settings": "asrplus-settings-backup.service", "full": "asrplus-full-backup.service"}
+SYSTEMCTL = "/usr/bin/systemctl"
+NOW_TEXT = {"queued": "Waiting for the backup to start.", "running": "A backup is running."}
+
+
+def now_state(env, target):
+    """(enabled, status dict) for this node's own settings or full backup. Read only."""
+    if target == "full":
+        place = local_full(env)
+        view = place.view()
+        status = view["fullStatus"]
+        busy = False
+        try:
+            place.lock(wait=False).close()
+        except full.FullError:
+            busy = True
+        return view["full"].get("enabled") is True and status["state"] != "notinstalled", status, busy
+    manager = local_manager(env)
+    raw = backup.optional(env.path(str(backup.STATUS)), limit=65536, owner=os.getuid())
+    status = json.loads(raw) if raw else {}
+    return manager.settings()["enabled"], {key: status.get(key, "") for key in
+        ("message", "checkedUtc", "checkedLocal", "latestLocal", "zone")} | {"state": status.get("state") or "off"}, False
+
+
+def now_web(env, request):
+    """Admin-only "Back up now" for this node's own backups. Queues one run of the
+    existing service (which consumes the request and ignores its schedule); no new
+    privilege, rate limited, and refused while that backup is switched off."""
+    target = request.get("target")
+    if type(target) is not str or target not in SERVICES or set(request) != {"action", "target"}:
+        return {"ok": False, "error": "Invalid backup settings request."}
+    try:
+        enabled, status, busy = now_state(env, target)
+        state = env.path(str(backup.STATE))
+        queued = backup.optional(state / backup.NOW_FILES[target], limit=4096, owner=os.getuid(), private=True) is not None
+        word = "Settings backups" if target == "settings" else "Full backups"
+        if request["action"] == "backupNowStatus":
+            shown = "running" if busy else ("queued" if queued else status.get("state", "off"))
+            return {"ok": True, "target": target, "enabled": enabled, "status": status | {
+                "state": shown, "message": NOW_TEXT.get(shown, status.get("message", ""))}}
+        if not enabled:
+            return {"ok": False, "error": f"{word} are off or not ready on this node. Turn them on first."}
+        if busy:
+            return {"ok": False, "error": "A full backup is running right now. Try again when it finishes."}
+        backup.request_now(state, target, os.getuid())
+        result = subprocess.run([SYSTEMCTL, "start", "--no-block", SERVICES[target]], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        if result.returncode != 0:
+            backup.cancel_now(state, target, os.getuid())
+            return {"ok": False, "error": "The backup could not be started. Nothing was changed."}
+        return {"ok": True, "target": target, "message": "Backup requested. It starts in a moment; this page shows the result."}
+    except backup.NowError as error:
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The backup could not be requested on this node."}
+
+
+RESTORE_KEYS = {"fullSnapshots": {"action"}, "fullRestoreCheck": {"action", "snapshot"},
+                "fullRestoreApply": {"action", "snapshot", "confirm"}}
+
+
+def full_restore_web(env, request):
+    """Admin-only restore of ASRPlus/ASR settings from a full (restic) snapshot, on this
+    node. Staged first, safety snapshot, rollback; nothing outside the settings scope is
+    ever touched. Only the page's admin API and the sudo rule can reach this."""
+    action = request["action"]
+    if set(request) != RESTORE_KEYS[action]:
+        return {"ok": False, "error": "Invalid backup settings request."}
+    try:
+        place = fullrestore.FullRestore(local_full(env))
+        if action == "fullSnapshots":
+            return {"ok": True} | place.snapshots()
+        if action == "fullRestoreCheck":
+            return {"ok": True} | place.check(request["snapshot"])
+        return {"ok": True} | place.apply(request["snapshot"], request["confirm"])
+    except destination.DestinationError as error:   # RestoreError and FullError
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The full backup could not be read or restored. Nothing was changed."}
+
+
+def destination_web(env, request):
+    # Off-node copies are set per node, on that node's own page (master or member).
+    # Secrets are accepted here but never returned; see public_view().
+    action = request["action"]
+    place = local_destination(env)
+    try:
+        if action == "destination" and set(request) == {"action"}:
+            return {"ok": True} | place.view()
+        if action == "destinationTest" and set(request) == {"action"}:
+            return {"ok": True} | place.test()
+        if action == "destinationSave" and set(request) == {"action", "destination"}:
+            return {"ok": True} | place.save(request["destination"])
+    except destination.DestinationError as error:
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Off-node copy settings could not be read or saved on this node."}
+    return {"ok": False, "error": "Invalid backup settings request."}
+
+
+def offnode_web(env, request):
+    """Restore from this node's own off-node destination. Admin-only (the page
+    API and sudo rule); per node, never through the master. No credentials are
+    returned, and a copy can only be opened with this node's saved key."""
+    action = request["action"]
+    try:
+        place = offnode.OffNode(local_destination(env))
+        if action == "offnodeList" and set(request) == {"action"}:
+            return {"ok": True} | place.public_list()
+        if action in ("offnodeCheck", "offnodeRestore") and set(request) == {"action", "backup"}:
+            manager = local_manager(env, True)
+            if action == "offnodeCheck":
+                return place.check(manager, request["backup"])
+            result = place.restore(manager, request["backup"])
+            return {"ok": bool(result.get("ok")), "message": result["message"], "restored": bool(result.get("ok"))} | (
+                {} if result.get("ok") else {"error": result["message"]})
+    except destination.DestinationError as error:
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, ImportError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The off-node copy could not be read or restored. Nothing was changed."}
+    return {"ok": False, "error": "Invalid backup settings request."}
+
+
+def web(env, raw):
+    try:
+        request = json.loads(raw)
+        if (type(request) is dict and isinstance(request.get("action"), str)
+                and request["action"].startswith("offnode")):
+            return offnode_web(env, request)
+        if (type(request) is dict and isinstance(request.get("action"), str)
+                and request["action"] in ("full", "fullSave", "fullTest")):
+            return full_web(env, request)
+        if type(request) is dict and isinstance(request.get("action"), str) and request["action"] in RESTORE_KEYS:
+            return full_restore_web(env, request)
+        if (type(request) is dict and request.get("action") in ("backupNow", "backupNowStatus")):
+            return now_web(env, request)
+        if (type(request) is dict and isinstance(request.get("action"), str)
+                and request["action"].startswith("destination")):
+            return destination_web(env, request)
+        if type(request) is not dict or set(request) - {"action", "node", "enabled", "backup"}:
+            raise ValueError("Invalid backup settings request.")
+        if capacity.role(env) != "controller":
+            raise ValueError("Manage automatic backups on the network master.")
+        net = network.network(env)
+        action = request.get("action")
+        if action == "overview" and set(request) == {"action"}:
+            return overview(env, net)
+        if action in ("verify", "restore"):
+            return restore_action(env, net, request, overview)
+        if action != "save" or set(request) != {"action", "node", "enabled"} or type(request["enabled"]) is not bool:
+            raise ValueError("Invalid backup settings request.")
+        hub = next((hub for hub in net.hubs if hub.id == request["node"]), None)
+        if hub is None:
+            raise ValueError("Choose a node in this network.")
+        enabled = request["enabled"]
+        if hub.controller:
+            local_manager(env, enabled).configure(enabled)
+            message = "Backup setting saved on this node."
+        else:
+            integrity = load_central_hub(env.integrity, hub.id)
+            store.change(hub.id, hub.node, integrity["key"], integrity["keyId"],
+                         {"settingsBackup": int(enabled)}, root=env.policy)
+            message = "Backup setting sent when the node next contacts the master."
+        return overview(env, net) | {"message": message}
+    except (ValueError, OSError, RuntimeError, ImportError, IntegrityError, asrplus_network.NetworkError):
+        return {"ok": False, "error": "Backup settings could not be read or saved. Check that this is the network master and the node is enrolled."}
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--web"]:
+        sys.exit(2)
+    raw = sys.stdin.read(4097)
+    print(json.dumps(web(network.Env(), raw) if len(raw) <= 4096 else {"ok": False, "error": "Invalid request."}))

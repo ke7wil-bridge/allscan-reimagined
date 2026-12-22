@@ -1,0 +1,39 @@
+name: ASRPlus settings backup tests
+
+on:
+  pull_request:
+    paths:
+      - 'asrplus/common/asrplus_settings_backup.py'
+      - 'asrplus/common/asrplus_backup_destination.py'
+      - 'asrplus/common/asrplus_backup_offnode_restore.py'
+      - 'asrplus/common/asrplus_settings_restore.py'
+      - 'asrplus/tests/test_settings_restore.py'
+      - 'asrplus/common/asrplus_full_backup.py'
+      - 'asrplus/common/asrplus_full_restore.py'
+      - 'asrplus/common/asrplus_backup_alerts.py'
+      - 'asrplus/setup/asrplus-backups'
+      - 'asrplus/web/settings-backups/**'
+      - 'asrplus/tests/test_settings_backup.py'
+      - 'asrplus/tests/test_backup_*.py'
+      - 'asrplus/tests/test_full_backup.py'
+      - '.github/workflows/asrplus-settings-backups.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  backups:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+      - run: python -m unittest asrplus/tests/test_settings_backup.py asrplus/tests/test_backup_toggle.py asrplus/tests/test_backup_destination.py asrplus/tests/test_backup_offnode_restore.py asrplus/tests/test_full_backup.py asrplus/tests/test_backup_now.py asrplus/tests/test_full_restore.py -v
+      - run: node --check asrplus/web/settings-backups/backups.js
+      - run: node --check asrplus/web/settings-backups/full.js
+      - run: node --check asrplus/web/settings-backups/now.js
+      - run: node --check asrplus/web/settings-backups/full-restore.js
+      - name: Package assembles and is clean
+        run: sh asrplus/package/assemble.sh 0.0.0 "$RUNNER_TEMP/pkg" && test -f "$RUNNER_TEMP/pkg/systemd/asrplus-settings-backup-upload.service" && test -f "$RUNNER_TEMP/pkg/systemd/asrplus-full-backup.service" && test -f "$RUNNER_TEMP/pkg/lib/asrplus_backup_destination.py" && test -f "$RUNNER_TEMP/pkg/lib/asrplus_full_backup.py" && test -f "$RUNNER_TEMP/pkg/lib/asrplus_backup_offnode_restore.py"

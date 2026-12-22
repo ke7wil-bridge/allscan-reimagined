@@ -373,6 +373,29 @@ def live_count(env: capacity.Env) -> dict:
     return live
 
 
+# Whitelist scopes (from the verified exemption list) and the ledger ingresses each covers.
+SCOPED_INGRESSES = {"echolink": ("echolink",), "iax": ("public", "iaxrpt", "iax-client")}
+SCOPED_ENTRY = re.compile(r"[A-Z0-9][A-Z0-9/_.@:-]{0,39}")
+
+
+def valid_scoped(value: Any) -> bool:
+    return (isinstance(value, dict) and set(value) == set(SCOPED_INGRESSES)
+            and all(isinstance(items, list) and len(items) <= 200
+                    and all(isinstance(item, str) and SCOPED_ENTRY.fullmatch(item) for item in items)
+                    for items in value.values()))
+
+
+def scoped_digests(scoped: dict) -> set[str]:
+    """Ledger identity digests of every whitelisted EchoLink and app station (as listed and in lower case)."""
+    found = set()
+    for scope, items in scoped.items():
+        for ingress in SCOPED_INGRESSES[scope]:
+            for item in items:
+                for name in {item, item.lower()}:
+                    found.add(hashlib.sha256(f"{ingress}:{name}".encode()).hexdigest())
+    return found
+
+
 def identity_matches(digest: Any, remote: str) -> bool:
     return isinstance(digest, str) and hashlib.sha256(f"native:{remote}".encode()).hexdigest() == digest
 
@@ -388,6 +411,10 @@ def snapshot(env: capacity.Env, config: dict) -> dict:
     keyed = parse_alinks(cli(env, f"rpt show variables {node}"))
     uptime = asterisk_uptime(env)
     protected = set(config["protected"]) | set(config["exempt"])
+    # Whitelisted EchoLink and app stations: admitted in the "whitelist" class
+    # (never counted, so never here), or whitelisted after they connected
+    # (matched by their ledger identity). Either way never disconnected.
+    whitelisted = scoped_digests(config.get("scoped") or {})
     ordinary = [item for item in admissions if item["class"] == "ordinary"]
     count = len(ordinary)
     tier, threshold = idle_tier(count, config["limit"], config)
@@ -402,6 +429,9 @@ def snapshot(env: capacity.Env, config: dict) -> dict:
             station["protected_reason"] = "not_established"
             continue
         station["connected_seconds"] = max(0, int(now - item["established_ns"] / 1e9))
+        if item["identity"] in whitelisted:
+            station["protected_reason"] = "whitelist"
+            continue
         if item["ingress"] != "native":
             station["protected_reason"] = "outbound" if item["ingress"] == "outbound" else "not_a_node_link"
             continue
@@ -471,6 +501,10 @@ def read_config(env: capacity.Env) -> dict | None:
         return {"mode": 1, "problem": "unreadable settings file"}
     keys = {"mode", "node", "limit", "exempt", "tier1", "tier2", "minInterval", "maxPerHour",
             "protected", "archiveDir", "archiveDigits"}
+    if isinstance(data, dict) and "scoped" in data:
+        if not valid_scoped(data["scoped"]):
+            return {"mode": 1, "problem": "invalid settings file"}
+        keys = keys | {"scoped"}
     if not isinstance(data, dict) or set(data) != keys or data["mode"] not in (1, 2) \
             or not isinstance(data["node"], str) or not capacity.NODE.fullmatch(data["node"]) \
             or data["archiveDigits"] not in (14, 16) or not isinstance(data["archiveDir"], str):
@@ -791,6 +825,7 @@ def apply(env: capacity.Env, state: dict, want: dict) -> None:
     payload = {"mode": idle["mode"], "node": node, "limit": want["limit"], "exempt": want["exempt"],
                "tier1": idle["tier1"], "tier2": idle["tier2"], "minInterval": idle["minInterval"],
                "maxPerHour": idle["maxPerHour"], "protected": idle["protected"],
+               "scoped": want.get("scoped") or {scope: [] for scope in SCOPED_INGRESSES},
                "archiveDir": found["dir"], "archiveDigits": found["digits"]}
     current = capacity._read_json(env.path(CONFIG))
     if current != payload:

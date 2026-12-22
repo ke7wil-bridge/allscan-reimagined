@@ -1,0 +1,47 @@
+name: ASRPlus Favorites tests
+
+on:
+  pull_request:
+    paths:
+      - 'asrplus/common/asrplus_favorites*.py'
+      - 'asrplus/common/asrplus_policy*.py'
+      - 'asrplus/controller/asrplus-remote-endpoint'
+      - 'asrplus/member/asrplus-agent'
+      - 'asrplus/setup/asrplus-favorites'
+      - 'asrplus/web/favorites/**'
+      - 'asrplus/tests/test_favorites*.py'
+      - 'scripts/asr-favorites-manager.py'
+      - 'asrplus/common/asrplus_adopt*.py'
+      - 'asrplus/common/asrplus_capacity*.py'
+      - 'asrplus/common/asrplus_idle.py'
+      - 'asrplus/common/asrplus_policy*.py'
+      - 'asrplus/setup/asrplus'
+      - 'asrplus/package/install.sh'
+      - 'asrplus/tests/test_adopt*.py'
+      - '.github/workflows/asrplus-favorites.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  favorites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s asrplus/tests -p 'test_favorites*.py' -v
+
+  adopt:
+    # Adopt an existing ASRPlus: scan, apply, import, verify, rollback (offline, temporary root).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+      - run: python asrplus/tests/test_adopt.py -v
+      - run: python asrplus/tests/test_adopt_import.py -v

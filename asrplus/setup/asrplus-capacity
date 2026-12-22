@@ -25,6 +25,7 @@ On the master:
                                      the optional recording a refused caller hears
   asrplus-capacity exempt show       bridges and whitelist (never limited or idle disconnected)
   asrplus-capacity exempt set [--bridges NODE...] [--whitelist on|off] [--allow NODE...]
+                              [--echolink CALL...] [--app CALL...]
   asrplus-capacity idle show
   asrplus-capacity idle set [--mode off|monitor|enforce] [--tier1 on|off]
       [--tier1-percent N] [--tier1-minutes N] [--tier2 on|off] [--tier2-percent N]
@@ -183,6 +184,10 @@ def exempt_change(args) -> dict:
         whitelist["on"] = args.whitelist == "on"
     if args.allow is not None:
         whitelist["nodes"] = args.allow
+    if args.echolink is not None:
+        whitelist["echolink"] = args.echolink
+    if args.app is not None:
+        whitelist["iax"] = args.app
     if whitelist:
         change["whitelist"] = whitelist
     return change
@@ -200,7 +205,17 @@ def exempt_command(env: network.Env, args) -> int:
     print(f"  network: {' '.join(info['network']) or 'none'}")
     print(f"  bridges: {' '.join(info['bridges']) or 'none'}")
     whitelist = info["whitelist"]
-    print(f"Whitelist: {'on' if whitelist['on'] else 'off'}" + (f" ({' '.join(whitelist['nodes'])})" if whitelist["nodes"] else ""))
+    print(f"Whitelist: {'on' if whitelist['on'] else 'off'} (each entry is exempt only for the way it names)")
+    print(f"  AllStar nodes: {' '.join(whitelist['nodes']) or 'none'}")
+    print(f"  EchoLink stations: {' '.join(whitelist['echolink']) or 'none'}")
+    print(f"  app stations (web/phone apps, IAX accounts): {' '.join(whitelist['iax']) or 'none'}")
+    for node in result.get("nodes") or []:
+        listed = (node.get("node_status") or {}).get("exemptList") or {}
+        state = {"verified": "signed list verified", "last-good": "kept the last verified list",
+                 "refused": "list refused, no extra exemptions", "none": "no extra exemptions",
+                 "legacy": "using the older settings check; join again to use the signed exemption list"}.get(listed.get("state"), "")
+        if state:
+            print(f"  {node['label']} ({node['node']}): {state}" + (f" - {listed['problem']}" if listed.get("problem") else ""))
     return 0
 
 
@@ -296,6 +311,8 @@ def main(argv: list[str]) -> int:
     item.add_argument("--bridges", nargs="*")
     item.add_argument("--whitelist", choices=["on", "off"])
     item.add_argument("--allow", nargs="*")
+    item.add_argument("--echolink", nargs="*", help="EchoLink callsigns exempt (EchoLink callers only)")
+    item.add_argument("--app", nargs="*", help="callsigns or IAX accounts exempt (web/phone app callers only)")
     item = commands.add_parser("set")
     item.add_argument("--enforce", choices=["on", "off"])
     item.add_argument("--limit", type=int)
@@ -324,6 +341,7 @@ def main(argv: list[str]) -> int:
                 marker.unlink(missing_ok=True)
             result = capacity.apply(env, capacity.desired(env, active_policy))
         elif args.command == "apply":
+            network.migrate_signed_list(env)
             result = capacity.apply(env, capacity.desired(env, active_policy))
         elif args.command == "restart" and not args.node:
             result = capacity.restart(env)

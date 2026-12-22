@@ -9,6 +9,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test:support": "node scripts/asr-support-self-test.mjs",
+    "test:asrplus": "python3 -m unittest discover -s asrplus/tests -p 'test_*.py'",
     "test:support:browser": "node scripts/asr-support-browser-self-test.mjs",
     "preview": "vite preview",
     "test:appauth:identity": "node scripts/asr-appauth-identity-self-test.mjs"

@@ -45,27 +45,46 @@ def locked(hub: str, root: Path | None = None):
     return handle
 
 
-def issue(hub: str, node: str, key: bytes, key_id: str, settings: dict, *,
+def _issue_locked(hub: str, node: str, key: bytes, key_id: str, settings: dict, *,
           note: str = "", root: Path | None = None, now: int | None = None) -> dict:
     """Sign the next revision with exactly these settings and make it desired."""
-    with locked(hub, root):
-        record = read(hub, root)
-        revision = int(record.get("revision") or 0) + 1
-        document = asrplus_policy.sign_policy(hub, node, key_id, revision, settings, key,
-                                              now=now, note=note)
-        history = (record.get("history") or []) + [{
-            "revision": revision, "settings": document["settings"],
-            "issuedEpoch": document["issuedEpoch"], "note": document["note"]}]
-        _write(hub, record | {"revision": revision, "settings": document["settings"],
-                              "document": document, "history": history[-HISTORY_LIMIT:]}, root)
+    record = read(hub, root)
+    revision = int(record.get("revision") or 0) + 1
+    document = asrplus_policy.sign_policy(hub, node, key_id, revision, settings, key,
+                                          now=now, note=note)
+    history = (record.get("history") or []) + [{
+        "revision": revision, "settings": document["settings"],
+        "issuedEpoch": document["issuedEpoch"], "note": document["note"]}]
+    _write(hub, record | {"revision": revision, "settings": document["settings"],
+                          "document": document, "history": history[-HISTORY_LIMIT:]}, root)
     return document
+
+
+def issue(hub: str, node: str, key: bytes, key_id: str, settings: dict, *,
+          note: str = "", root: Path | None = None, now: int | None = None) -> dict:
+    """Sign and store the next revision with exactly these settings."""
+    with locked(hub, root):
+        return _issue_locked(hub, node, key, key_id, settings, note=note, root=root, now=now)
+
+
+def change_if_needed(hub: str, node: str, key: bytes, key_id: str, updates: dict, *,
+                     root: Path | None = None, now: int | None = None) -> dict | None:
+    """Atomically merge only changed settings; keep unrelated policy contents."""
+    changes = asrplus_policy.validate_settings(updates)
+    with locked(hub, root):
+        current = read(hub, root).get("settings") or {}
+        effective = asrplus_policy.effective(current)
+        if all(effective.get(name) == value for name, value in changes.items()):
+            return None
+        return _issue_locked(hub, node, key, key_id, current | changes, note="change", root=root, now=now)
 
 
 def change(hub: str, node: str, key: bytes, key_id: str, updates: dict, *,
            root: Path | None = None, now: int | None = None) -> dict:
-    current = read(hub, root).get("settings") or {}
-    return issue(hub, node, key, key_id, current | asrplus_policy.validate_settings(updates),
-                 note="change", root=root, now=now)
+    with locked(hub, root):
+        current = read(hub, root).get("settings") or {}
+        return _issue_locked(hub, node, key, key_id, current | asrplus_policy.validate_settings(updates),
+                             note="change", root=root, now=now)
 
 
 def rollback(hub: str, node: str, key: bytes, key_id: str, *,

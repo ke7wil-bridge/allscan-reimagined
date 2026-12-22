@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local encrypted settings snapshots. No restore/write-back operation exists."""
+"""Local encrypted settings snapshots; restore lives in asrplus_settings_restore."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ import re
 import secrets
 import stat
 import tempfile
+from zoneinfo import ZoneInfo
 
 STATE = Path("/var/lib/asrplus-settings-backup")
 STATUS = Path("/var/lib/asrplus-settings-backup-status/status.json")
@@ -35,6 +36,24 @@ MESSAGE = {
     "saved": "Settings backup saved and verified.",
     "failed": "Settings backup failed. Check the local backup utility; a new copy was not confirmed.",
 }
+def node_timezone():
+    # Read the node's actual zone (including historical DST), not the browser's.
+    with open("/etc/localtime", "rb") as stream:
+        return ZoneInfo.from_file(stream)
+
+
+def local_stamp(value, zone):
+    return value.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def safe_local_stamp(value):
+    return value if isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} [A-Za-z0-9+:-]{1,12}", value) else ""
+
+
+def safe_zone(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9+:-]{1,12}", value) else ""
+RETRY_MINUTES = (0, 15, 30, 45)
 
 
 def checked_dir(path: Path, owner: int, private=False):
@@ -106,10 +125,79 @@ def json_bytes(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
+# "Back up now": the administrator helper (root) leaves one small request file in the
+# root-only state directory and starts the existing service. The service consumes the
+# request and runs outside its schedule. No other privilege is involved.
+NOW_FILES = {"settings": "backup-now-settings.json", "full": "full-backup-now.json"}
+NOW_LAST = "backup-now-last.json"
+NOW_FRESH = 1800    # seconds a request stays valid if the service never picks it up
+NOW_GAP = 600       # at least this long between requests of the same kind
+
+
+class NowError(ValueError):
+    """A plain-English, secret-free reason that is safe to show an administrator."""
+
+
+def _now_record(state, owner, name):
+    raw = optional(state / name, limit=4096, owner=owner, private=True)
+    try:
+        value = json.loads(raw) if raw else {}
+    except ValueError:
+        value = {}
+    return value if type(value) is dict else {}
+
+
+def _now_age(value, now):
+    try:
+        return (now - datetime.fromisoformat(value)).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def request_now(state, kind, owner, now=None):
+    """Record one run-now request, rate limited per kind. Raises NowError."""
+    now = now or datetime.now(timezone.utc)
+    last = _now_record(state, owner, NOW_LAST)
+    age = _now_age(last.get(kind), now)
+    if age is not None and 0 <= age < NOW_GAP:
+        raise NowError("A backup was just requested. Wait a few minutes before asking again.")
+    pending = _now_age(_now_record(state, owner, NOW_FILES[kind]).get("requestedUtc"), now)
+    if pending is not None and 0 <= pending < NOW_FRESH:
+        raise NowError("A backup is already queued.")
+    atomic(state / NOW_FILES[kind], json_bytes({"requestedUtc": now.isoformat()}))
+    atomic(state / NOW_LAST, json_bytes(last | {kind: now.isoformat()}))
+
+
+def cancel_now(state, kind, owner):
+    """Withdraw a request that could not be started, so the rate limit does not punish it."""
+    try:
+        (state / NOW_FILES[kind]).unlink()
+    except FileNotFoundError:
+        pass
+    last = _now_record(state, owner, NOW_LAST)
+    last.pop(kind, None)
+    atomic(state / NOW_LAST, json_bytes(last))
+
+
+def take_now(state, kind, owner, now=None):
+    """Consume a run-now request; True only for a fresh one."""
+    now = now or datetime.now(timezone.utc)
+    path = state / NOW_FILES[kind]
+    try:
+        age = _now_age(_now_record(state, owner, NOW_FILES[kind]).get("requestedUtc"), now)
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return age is not None and -300 <= age < NOW_FRESH
+
+
 def validate_settings(value):
-    if (type(value) is not dict or set(value) != {"enabled", "keep"}
+    if type(value) is dict and set(value) == {"enabled", "keep"}:
+        value = value | {"hour": 3}
+    if (type(value) is not dict or set(value) != {"enabled", "keep", "hour"}
             or type(value["enabled"]) is not bool or type(value["keep"]) is not int
-            or not 1 <= value["keep"] <= 30):
+            or type(value["hour"]) is not int or not 1 <= value["keep"] <= 30
+            or not 0 <= value["hour"] <= 23):
         raise ValueError("Invalid backup settings")
     return value
 
@@ -210,9 +298,10 @@ def load_asr_crypto():
 
 
 class Backup:
-    def __init__(self, root, state, status, crypto, owner=None):
+    def __init__(self, root, state, status, crypto, owner=None, zone=None):
         self.root, self.state, self.status_path, self.crypto = root, state, status, crypto
         self.owner = os.getuid() if owner is None else owner
+        self.zone = zone if zone is not None else node_timezone()
 
     def setup(self):
         self.state.mkdir(mode=0o700, exist_ok=True)
@@ -237,7 +326,7 @@ class Backup:
 
     def settings(self):
         raw = optional(self.state / "settings.json", owner=self.owner, private=True)
-        return {"enabled": False, "keep": 7} if raw is None else validate_settings(json.loads(raw))
+        return {"enabled": False, "keep": 7, "hour": 3} if raw is None else validate_settings(json.loads(raw))
 
     def archives(self):
         result = []
@@ -267,17 +356,33 @@ class Backup:
         return raw.decode()
 
     def report(self, state, settings, copies):
+        checked = datetime.now(timezone.utc)
+        zone = checked.astimezone(self.zone).tzname()
         value = {"state": state, "message": MESSAGE[state], "enabled": settings["enabled"],
-                 "keep": settings["keep"], "copies": [p.name for p in copies],
-                 "checkedUtc": datetime.now(timezone.utc).isoformat()}
+                 "keep": settings["keep"], "hour": settings["hour"],
+                 "schedule": f"{settings['hour']:02d}:00 node local time",
+                 "copies": [p.name for p in copies],
+                 "checkedUtc": checked.isoformat(), "checkedLocal": local_stamp(checked, self.zone),
+                 "zone": safe_zone(zone)}
+        if copies:
+            latest = datetime.strptime(copies[0].name[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+            value["latestUtc"] = latest.isoformat()
+            value["latestLocal"] = local_stamp(latest, self.zone)
+        try:
+            import asrplus_settings_restore
+            value.update(asrplus_settings_restore.read_results(self.status_path))
+        except ImportError:
+            pass
         atomic(self.status_path, json_bytes(value), 0o644)
         return value
 
-    def configure(self, enabled, keep=None):
+    def configure(self, enabled, keep=None, hour=None):
         self.setup()
         with self.lock():
             old = self.settings()
-            settings = validate_settings({"enabled": enabled, "keep": old["keep"] if keep is None else keep})
+            settings = validate_settings({"enabled": enabled,
+                                          "keep": old["keep"] if keep is None else keep,
+                                          "hour": old["hour"] if hour is None else hour})
             if enabled:
                 self.crypto.encryption_backend()
                 self.key(create=True)
@@ -291,7 +396,7 @@ class Backup:
             raise ValueError("Expected authenticated encryption")
         return unpack(raw, self.machine())
 
-    def run(self, now=None):
+    def run(self, now=None, force=False):
         self.setup()
         with self.lock():
             settings = self.settings()
@@ -300,10 +405,31 @@ class Backup:
                 return self.report("off", settings, copies)
             now = now or datetime.now(timezone.utc)
             try:
-                if copies and copies[0].name[:8] > now.strftime("%Y%m%d"):
+                now = now.astimezone(timezone.utc)
+                local = now.astimezone(self.zone)
+                day = local.date()
+                # A spring-forward gap can remove the requested hour. Use the
+                # first corresponding hour after the jump; repeated hours
+                # are deduplicated by the local date of the UTC archive.
+                wanted = local.replace(hour=settings["hour"], minute=0, second=0, microsecond=0, fold=0)
+                resolved = wanted.astimezone(timezone.utc).astimezone(self.zone)
+                hour = resolved.hour if resolved.date() == day else settings["hour"]
+                if not force and (local.hour != hour or local.minute not in RETRY_MINUTES):
+                    previous = optional(self.status_path, limit=65536, owner=self.owner)
+                    try:
+                        held = json.loads(previous) if previous is not None else {}
+                    except ValueError:
+                        held = {}
+                    state = held.get("state") if (held.get("enabled") is True
+                        and held.get("keep") == settings["keep"] and held.get("hour", 3) == settings["hour"]
+                        and held.get("state") in {"waiting", "saved", "failed"}) else ("saved" if copies else "waiting")
+                    return self.report(state, settings, copies)
+                last = (datetime.strptime(copies[0].name[:21], "%Y%m%dT%H%M%S%f").replace(tzinfo=timezone.utc)
+                        if copies else None)
+                if last and last > now:
                     raise ValueError("Clock precedes the latest backup")
-                # Once per UTC date, including after timer catch-up; verify before reporting success.
-                if copies and copies[0].name.startswith(now.strftime("%Y%m%d")):
+                # Once per node-local date, including during a repeated DST hour.
+                if last and last.astimezone(self.zone).date() == day and not force:
                     self.decode(copies[0])
                 else:
                     files = collect(self.root)
@@ -346,7 +472,7 @@ class Backup:
                 else:
                     action = "Unchanged"
                 changes.append({"file": path, "change": action})
-            return {"message": "Preview only. No settings were changed. No restore is available.",
+            return {"message": "Preview only. No settings were changed.",
                     "backup": name, "changes": changes}
 
 
@@ -357,15 +483,19 @@ def main():
     sub.add_parser("status")
     enable = sub.add_parser("enable")
     enable.add_argument("--keep", type=int)
+    enable.add_argument("--hour", type=int)
     sub.add_parser("disable")
     preview = sub.add_parser("preview")
     preview.add_argument("backup")
+    sub.add_parser("verify")
+    restore = sub.add_parser("restore")
+    restore.add_argument("backup", nargs="?")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run this local settings backup utility as root.")
     try:
         # Status and off must remain available even when encryption support fails.
-        crypto = load_asr_crypto() if args.command in ("enable", "preview") else None
+        crypto = load_asr_crypto() if args.command in ("enable", "preview", "verify", "restore") else None
         manager = Backup(Path("/"), STATE, STATUS, crypto, owner=0)
         if args.command == "run":
             manager.setup()
@@ -376,13 +506,19 @@ def main():
                     with manager.lock():
                         print(json.dumps(manager.report("failed", manager.settings(), manager.archives())))
                     return 1
-            result = manager.run()
+            result = manager.run(force=take_now(STATE, "settings", 0))
         elif args.command == "enable":
-            result = manager.configure(True, args.keep)
+            result = manager.configure(True, args.keep, args.hour)
         elif args.command == "disable":
             result = manager.configure(False)
         elif args.command == "preview":
             result = manager.preview(args.backup)
+        elif args.command in ("verify", "restore"):
+            import asrplus_settings_restore as restoring
+            result = (restoring.verify_latest(manager) if args.command == "verify"
+                      else restoring.restore(manager, args.backup))
+            print(json.dumps(result, indent=2))
+            return 0 if result.get("ok") else 1
         else:
             raw = optional(STATUS, limit=65536, owner=0)
             result = json.loads(raw) if raw else {"state": "off", "message": MESSAGE["off"]}

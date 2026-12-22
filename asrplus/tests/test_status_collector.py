@@ -156,7 +156,13 @@ class CollectorTests(unittest.TestCase):
         (self.collector.STATUS_ROOT / "hub-b.json").write_text(json.dumps({
             "generated_epoch": now, "talker_authority": "asr", "talker_source_epoch": now,
             "connection_status": {"nodes": [{"node": "2001", "mode": "T", "direction": "IN"}],
-                                  "pending_nodes": []}}))
+                                  "pending_nodes": []},
+            "bridge_inventory": {"activeMode": "dmr", "cards": [{
+                "id": "dmr_main", "mode": "dmr", "node": "1999", "title": "DMR Net",
+                "cardType": "dmr_net", "selected": True, "linkControl": True, "kickControl": True,
+                "destinations": [{"value": "3100", "label": "TG 3100"}],
+                "clients": [{"identity": "N0CALL", "connectedSinceEpoch": now - 60}],
+            }]}}))
         config = self.collector.load_config(settings_path, network_path)
         self.assertIn(str(network_path), self.collector.watched_files(config, settings_path))
         snapshot = self.collector.build_snapshot(config, persist_echo=False)
@@ -165,6 +171,8 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(hubs["hub-a"]["local"])
         self.assertTrue(hubs["hub-b"]["available"])
         self.assertEqual([row["node"] for row in hubs["hub-b"]["connections"]], ["2001"])
+        self.assertEqual(hubs["hub-b"]["bridgeCards"][0]["destinations"][0]["value"], "3100")
+        self.assertEqual(hubs["hub-b"]["bridgeCards"][0]["clients"][0]["identity"], "N0CALL")
         self.assertFalse(hubs["hub-c"]["available"])
         self.assertFalse(hubs["hub-c"]["moderationAvailable"])
         self.assertIn("controllerReceivedEpochMs", snapshot["telemetry"])
@@ -198,6 +206,18 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(built(member)["settingsState"], "pending")
         self.assertEqual(built({"id": "hub-a", "node": "1999", "local": True,
                                 "statusFile": str(self.base / "x.json")})["settingsState"], "")
+
+    def test_dashboard_projects_read_only_backup_status(self):
+        self.collector.configure(self.network, {})
+        status = self.base / "b.json"
+        status.write_text(json.dumps({"generated_epoch": int(time.time()), "settings_backup": {
+            "state": "saved", "enabled": True, "keep": 14, "hour": 4, "copies": 3,
+            "checkedUtc": "2026-12-20T10:00:00+00:00", "latestUtc": "2026-12-20T10:00:00+00:00",
+            "zone": "EST", "latestLocal": "2026-12-20 05:00 EST"}}))
+        member = {"id": "hub-b", "node": "1998", "local": False, "statusFile": str(status)}
+        backup = self.collector.build_hub(member, {}, {}, {}, int(time.time()), persist_echo=False)["settingsBackup"]
+        self.assertEqual((backup["state"], backup["retention"], backup["copies"]), ("stale", 14, 3))
+        self.assertEqual((backup["zone"], backup["latestLocal"]), ("EST", "2026-12-20 05:00 EST"))
 
     def test_missing_network_fails_closed(self):
         with self.assertRaises(asrplus_network.NetworkError):
