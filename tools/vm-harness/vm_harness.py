@@ -114,22 +114,24 @@ limit = int(sys.argv[1])
 db = sqlite3.connect("file:/var/lib/asrplus-capacity/admission.db?mode=ro", uri=True)
 generation, = db.execute("SELECT runtime_generation FROM runtime_state WHERE id=1").fetchone()
 db.close()
+# Stations already connected (real or exempt) use slots; only the free ones are filled.
+baseline = int(json.load(open("/run/asrplus-capacity/status.json")).get("connected") or 0)
 code = r"""
 import json, socket, sys, uuid
-gen, limit = sys.argv[1], int(sys.argv[2])
+gen, limit, baseline = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 def request(d):
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
         s.settimeout(3); s.connect("/run/asrplus-capacity/admission.sock")
-        s.sendall(json.dumps(d).encode()); return json.loads(s.recv(16384))
+        s.sendall(json.dumps(d, sort_keys=True, separators=(",", ":")).encode()); return json.loads(s.recv(16384))
 def base():
     t = "vm-harness-" + uuid.uuid4().hex
     return dict(token=t, channel_id=t, runtime_generation=gen)
 def reserve(b):
     return request(dict(b, operation="reserve", ingress="echolink",
                         identity="vm-harness-synthetic", identity_verified=True))
-made, out = [], {"limit": limit, "admitted": 0, "overflow": None, "readmit": None}
+made, out = [], {"limit": limit, "baseline": baseline, "admitted": 0, "overflow": None, "readmit": None}
 try:
-    for _ in range(limit):
+    for _ in range(limit - baseline):
         b = base(); made.append(b); r = reserve(b)
         out["admitted"] += 1 if r.get("ok") and r.get("decision") == "admit" else 0
     b = base(); made.append(b); r = reserve(b)
@@ -143,7 +145,7 @@ finally:
         except Exception: pass
 print(json.dumps(out))
 """
-subprocess.run(["runuser", "-u", "asterisk", "--", "python3", "-c", code, generation, str(limit)], check=True)
+subprocess.run(["runuser", "-u", "asterisk", "--", "python3", "-c", code, generation, str(limit), str(baseline)], check=True)
 '''
 
 # Read-only: where this node's app_rpt archive log is and what it holds.
@@ -175,8 +177,11 @@ def evaluate_capacity(result, limit):
         return False, "no usable probe result"
     if result.get("limit") != limit:
         return False, "probe did not run at the expected limit"
-    if result.get("admitted") != limit:
-        return False, f"admitted {result.get('admitted')} of {limit} callers under the limit"
+    free = limit - int(result.get("baseline") or 0)
+    if free < 1:
+        return False, "no free slot at the start; disconnect the connected stations first"
+    if result.get("admitted") != free:
+        return False, f"admitted {result.get('admitted')} of {free} free slots under the limit"
     over = result.get("overflow") or {}
     if over.get("ok") is not False or over.get("decision") != "deny" or over.get("reason") != "capacity":
         return False, "caller over the limit was not refused for capacity"

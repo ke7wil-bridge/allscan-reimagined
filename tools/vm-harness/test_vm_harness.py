@@ -153,6 +153,8 @@ class Tests(unittest.TestCase):
         self.assertFalse(h.evaluate_capacity(dict(good, overflow={"ok": False, "decision": "deny",
                                                                    "reason": "other"}), 2)[0])
         self.assertFalse(h.evaluate_capacity(None, 2)[0])
+        self.assertTrue(h.evaluate_capacity(dict(good, baseline=1, admitted=1), 2)[0])
+        self.assertFalse(h.evaluate_capacity(dict(good, baseline=2, admitted=0), 2)[0])
 
     def test_evaluate_archivedir(self):
         self.assertTrue(h.evaluate_archivedir({"dir": "/var/log/asrplus-idle", "files": ["20261221.txt"]},
@@ -164,6 +166,10 @@ class Tests(unittest.TestCase):
     def test_probe_scripts_compile(self):
         for name in ("CAPACITY_PROBE", "ARCHIVE_PROBE", "STATUS_PROBE", "CONTROLLER_PROBE"):
             compile(getattr(h, name), name, "exec")
+
+    def test_capacity_probe_sends_canonical_json(self):
+        # The daemon refuses requests that are not sorted compact JSON ("noncanonical").
+        self.assertIn('sort_keys=True, separators=(",", ":")', h.CAPACITY_PROBE)
 
     def test_evaluate_idle(self):
         live = {"updated": 1, "action": None}
