@@ -123,8 +123,38 @@ backups table shows an "Off-node copy" light per node.
 the node. Keep a copy of it somewhere safe (as root, at the console); without
 it, off-node copies cannot be read.
 
-Full-disk (restic) backups, rclone remotes, restoring from an off-node copy,
-and VM qualification are not implemented in this slice.
+Full-disk (restic) backups, rclone remotes and VM qualification are not implemented in this slice.
+
+## Restore from an off-node copy (optional, needs off-node copies on)
+
+When off-node copies are on, the page shows "Restore from an off-node copy".
+Administrator accounts only, per node, on that node's own page; the root
+helper re-checks every field. Use it when the copies on the node are gone.
+
+1. "Show copies at the destination" lists this node's archives (newest first,
+   at most 30, node-local times) from the saved folder/USB, SFTP or S3
+   destination, using the same root-only credentials and pinned SFTP identity
+   as the copy job. Only names in the engine's own naming form are listed;
+   links, folders, empty and oversize (over 20 MB) files are ignored.
+2. "Check this copy" fetches it into a private staging folder
+   (`offnode-staging`, 0700, cleared afterwards), and proves it opens with this
+   node's own key and belongs to this node. Nothing is changed.
+3. "Restore settings from this copy" does the same, then runs the normal
+   restore: an encrypted safety copy of the current settings first, files
+   replaced one at a time, and everything put back if any step fails. Local
+   automatic backups do not have to be on. Services pick up files when they
+   next reload.
+
+Remote names are never used as paths: the page sends a timestamp id, the node
+looks it up in its own fresh listing, and downloads are size-capped. No
+credentials are ever returned to the page.
+
+**If the node lost its key.** Copies cannot be opened without the key saved
+in `/var/lib/asrplus-settings-backup/encryption.key` on the node that made
+them. If it is missing, the page says so plainly and changes nothing; ASRPlus
+never makes a replacement key to try to read an existing copy. A copy that
+fails authentication (damaged, other key, or from another node) is refused the
+same way. Put the saved key back as root, or accept that those copies are lost.
 
 Alerts (optional, off unless network Alerts are on): the master raises one plain-English
 alert per node, through the existing Alerts channels, quiet hours and reminders, when

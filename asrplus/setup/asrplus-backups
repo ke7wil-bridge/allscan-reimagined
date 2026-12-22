@@ -20,6 +20,7 @@ import asrplus_settings_backup as backup
 import asrplus_settings_restore as restoring
 import time
 import asrplus_backup_destination as destination
+import asrplus_backup_offnode_restore as offnode
 from asrplus_command_integrity import IntegrityError, load_central_hub
 
 
@@ -128,9 +129,35 @@ def destination_web(env, request):
     return {"ok": False, "error": "Invalid backup settings request."}
 
 
+def offnode_web(env, request):
+    """Restore from this node's own off-node destination. Admin-only (the page
+    API and sudo rule); per node, never through the master. No credentials are
+    returned, and a copy can only be opened with this node's saved key."""
+    action = request["action"]
+    try:
+        place = offnode.OffNode(local_destination(env))
+        if action == "offnodeList" and set(request) == {"action"}:
+            return {"ok": True} | place.public_list()
+        if action in ("offnodeCheck", "offnodeRestore") and set(request) == {"action", "backup"}:
+            manager = local_manager(env, True)
+            if action == "offnodeCheck":
+                return place.check(manager, request["backup"])
+            result = place.restore(manager, request["backup"])
+            return {"ok": bool(result.get("ok")), "message": result["message"], "restored": bool(result.get("ok"))} | (
+                {} if result.get("ok") else {"error": result["message"]})
+    except destination.DestinationError as error:
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, ImportError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The off-node copy could not be read or restored. Nothing was changed."}
+    return {"ok": False, "error": "Invalid backup settings request."}
+
+
 def web(env, raw):
     try:
         request = json.loads(raw)
+        if (type(request) is dict and isinstance(request.get("action"), str)
+                and request["action"].startswith("offnode")):
+            return offnode_web(env, request)
         if (type(request) is dict and isinstance(request.get("action"), str)
                 and request["action"].startswith("destination")):
             return destination_web(env, request)
