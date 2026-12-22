@@ -6,6 +6,7 @@ import UpdateAsrDialog from './components/UpdateAsrDialog'
 import { ASR_WHATS_NEW } from './config/whatsNew'
 import SupportFeedbackDialog from './components/SupportFeedbackDialog'
 import SupportAsrDialog from './components/SupportAsrDialog'
+import AllStarBubbleDialog from './components/AllStarBubbleDialog'
 import { canPopulateNodeControl } from './lib/nodeNumbers'
 import { connectionCallsign, identityFromConnection, isBannableConnection } from './lib/participantIdentity'
 import {
@@ -564,6 +565,7 @@ function formatUtc(date: Date) {
 }
 
 function App({ config }: { config: RuntimeConfig }) {
+  const [bubbleNode, setBubbleNode] = useState<string | null>(null)
   const [rows, setRows] = useState<LiveConnectionRow[]>([])
   const [connectionFeedReady, setConnectionFeedReady] = useState(false)
   const [currentTalker, setCurrentTalker] = useState<TalkerFeedEntry | null>(null)
@@ -3981,9 +3983,8 @@ function App({ config }: { config: RuntimeConfig }) {
                                 {canViewNetworkMap && row.info ? (
                                   <a
                                     className="allscan-connection-network-map-link"
-                                    href={`https://stats.allstarlink.org/stats/${encodeURIComponent(row.node)}/networkMap`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
+                                    href={asrPath(`lookup/?bubbleNode=${encodeURIComponent(row.node)}`)}
+                                    onClick={(event) => { event.preventDefault(); setBubbleNode(row.node) }}
                                     title={`View network bubble chart for AllStar node ${row.node}`}
                                     aria-label={`View network bubble chart for AllStar node ${row.node}: ${row.info}`}
                                   >{row.info}</a>
@@ -4537,6 +4538,8 @@ function App({ config }: { config: RuntimeConfig }) {
       ) : null}
 
       {updateDialogOpen && authStatus.isAdmin ? <UpdateAsrDialog initialView={updateDialogView} onClose={() => setUpdateDialogOpen(false)} initialUpdate={releaseStatus ? { ok: true, installedVersion: releaseStatus.installedVersion, availableVersion: releaseStatus.availableVersion, updateAvailable: releaseStatus.updateAvailable } : null} /> : null}
+
+      {bubbleNode ? <AllStarBubbleDialog node={bubbleNode} onClose={() => setBubbleNode(null)} /> : null}
 
       {supportFeedbackOpen ? <SupportFeedbackDialog config={config} isAdmin={authStatus.isAdmin} onClose={() => setSupportFeedbackOpen(false)} /> : null}
       {donateAsrOpen ? <SupportAsrDialog onClose={() => setDonateAsrOpen(false)} /> : null}
