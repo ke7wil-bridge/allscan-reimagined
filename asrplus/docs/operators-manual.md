@@ -389,9 +389,18 @@ Automatic settings backups are **off by default** on every node.
 
 These backups contain selected Asterisk, ASR, and ASRPlus settings. They are
 encrypted with a node-local key and bound to that machine. They are not full
-disk backups, do not include signing or SSH keys, do not leave the node, and
-do not provide a web restore button. Losing the node-local encryption key
-loses access to the local copies. Keep a separate tested full-system backup.
+disk backups, do not include signing or SSH keys, do not leave the node unless
+off-node copies are turned on, and do not provide a web restore button. Losing
+the node-local encryption key loses access to the copies. Keep a separate
+tested full-system backup.
+
+Optional **off-node copies** (off by default) are set on each node's own
+Settings backups page: a folder or USB drive under /media, /mnt or /srv, an
+SFTP server, or S3-compatible storage (B2, Wasabi, AWS). Use **Test
+destination** after saving. Credentials stay root-only on the node and are
+never shown again. A failed copy never affects the local backup. Keep a copy
+of the node's backup encryption key somewhere safe. See
+`docs/settings-backups.md` in the source tree for details.
 
 ### 5.12 Network logo and name
 

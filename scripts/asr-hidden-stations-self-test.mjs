@@ -20,4 +20,14 @@ assert.equal(isHiddenTalker(talker('M7TEST-L'), ['M7TEST'], '1'), true)
 assert.equal(isHiddenTalker(talker('400001', 'KE7WIL SRVPROB'), list, '1'), false)
 assert.equal(isHiddenTalker(talker('555123'), list, '555123'), false)
 assert.equal(isHiddenTalker(null, list, '1'), false)
+
+// Built-in prefix family (SRVPROB*): probe servers append letters.
+const builtIn = ['RFCKRD0', 'YSF-LIVE', 'KF0WSS', 'SRVPROB', 'SRVPROB*', 'M7TEST']
+assert.equal(isHiddenTalker(talker('1889', 'SRVPROBA'), builtIn, '641890'), true, 'SRVPROBA bridge talker card')
+assert.equal(isHiddenTalker(talker('3100002', 'SRVPROBB Belgrade'), builtIn, '1'), true, 'SRVPROBB talker')
+assert.equal(isHiddenConnectionRow(row('400003', 'SRVPROBA monitoring'), builtIn, '1'), true, 'SRVPROBA connection row')
+assert.equal(isHiddenTalker(talker('400004', 'SRVPRO'), builtIn, '1'), false, 'shorter than the prefix stays')
+assert.equal(isHiddenTalker(talker('400005', 'KE7WIL SRVPROBA'), builtIn, '1'), false, 'prefix never matches description words')
+assert.equal(isHiddenTalker(talker('400006', 'KF0WSSA'), builtIn, '1'), false, 'exact entries stay exact')
+assert.equal(isHiddenTalker(talker('400007', 'ABCDEFG'), ['ABC*', '*'], '1'), false, 'short or bare wildcards ignored')
 console.log('hidden stations self-test: PASS')

@@ -23,6 +23,7 @@ const layeredEntrypoint = read('docker/layered-entrypoint.sh')
 const layeredReapply = read('docker/layered-reapply.sh')
 const tgifHelper = read('scripts/asr-tgif-user-session.py')
 
+check(modernJs.includes('target.origin === window.location.origin') && !modernJs.includes('window.location.assign(select.value)'), 'Compact Settings navigation must only follow same-origin http(s) links.')
 check(dispatcher.includes("$requestedView !== 'legacy'") && dispatcher.includes('settings-controller.php'), 'Legacy renderer is not reachable through ?view=legacy.')
 check(!settings.match(/asr-settings-nav-legacy[\s\S]{0,120}view=legacy/), 'Legacy Settings is still advertised in modern navigation.')
 check(settings.includes('href="?view=modern"'), 'Legacy renderer does not link back to modern Settings.')

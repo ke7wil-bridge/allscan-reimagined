@@ -27,6 +27,11 @@ profile file (`--profile`), so nothing site-specific ships in the package:
   ]
 }
 
+The profile may also say where the network's own capacity limit, exemptions,
+refusal recording and idle tiers live ("import", see asrplus_adopt_import.py).
+The scan shows those values; apply copies exactly those values into this
+package's settings, with nothing enforced, and rollback takes them out again.
+
 A feature in the profile is always left alone unless the package lists its id
 in PACKAGE_COVERS. Files are only hashed, never copied into the snapshot, so a
 key named there stays where it is. Backups hold only the files adopt itself
@@ -45,6 +50,8 @@ import shutil
 import subprocess
 import tempfile
 from typing import Any, Callable
+
+import asrplus_adopt_import as importer
 
 SCHEMA = 1
 ADOPT_DIR = "/var/lib/asrplus-adopt"
@@ -182,8 +189,12 @@ def load_profile(host: Host, location: str | None) -> dict:
                         "units": units, "files": files,
                         "values": {name: [str(key)[:60] for key in keys][:16] for name, keys in values.items()}})
     legacy = payload.get("legacyConfig")
+    try:
+        imported = importer.load(payload.get("import"))
+    except importer.ImportProblem as error:
+        raise AdoptError(str(error)) from None
     return {"schema": SCHEMA, "legacyConfig": _clean_path(legacy) if legacy else None,
-            "features": cleaned}
+            "features": cleaned} | ({"import": imported} if imported is not None else {})
 
 
 def _values(target: Path, keys: list[str]) -> dict:
@@ -234,7 +245,7 @@ def _forced_keys(host: Host) -> int:
     return sum(1 for line in text.splitlines() if "command=" in line and "asrplus" in line)
 
 
-def scan(host: Host, profile: dict) -> dict:
+def scan(host: Host, profile: dict, node: str | None = None) -> dict:
     """What is there and what adopting would do with each piece. Changes nothing."""
     features = []
     for feature in profile["features"]:
@@ -295,6 +306,9 @@ def scan(host: Host, profile: dict) -> dict:
     hubs, hub_error = legacy_hubs(host, profile.get("legacyConfig"))
     integrity = _read_json(host, INTEGRITY) or {}
     keyed = sorted(set((integrity.get("hubs") or {})) & {hub["id"] for hub in hubs})
+    imported = importer.resolve(host, profile.get("import"), hubs, keyed, node)
+    if imported is not None and hub_error:
+        imported["problems"].append(hub_error)
     return {
         "schema": SCHEMA, "role": _role(host), "adopted": host.path(STATE).is_file(),
         "pieces": pieces, "features": features, "legacyExtras": extras,
@@ -302,6 +316,7 @@ def scan(host: Host, profile: dict) -> dict:
                     "keyedHubs": keyed, "action": "adopt" if hubs and not hub_error else "absent"},
         "forcedCommandKeys": _forced_keys(host),
         "sideBySideRoute": host.path(SIDE_ROUTE).is_symlink(),
+        "import": imported,
     }
 
 
@@ -431,7 +446,7 @@ def apply(host: Host, profile: dict, node: str, name: str,
         raise AdoptError("this node is already adopted; run: asrplus adopt verify (or rollback)")
     if _role(host):
         raise AdoptError(f"this node is already set up as a {_role(host)} by this package")
-    report = scan(host, profile)
+    report = scan(host, profile, node)
     network = report["network"]
     if network["error"]:
         raise AdoptError(network["error"])
@@ -441,6 +456,20 @@ def apply(host: Host, profile: dict, node: str, name: str,
         raise AdoptError(f"node {node} is not in the existing node list")
     if not host.path(f"{LIB}/VERSION").is_file():
         raise AdoptError("install the package first: sudo ./install.sh --side-by-side")
+    imported = report["import"]
+    keys: dict = {}
+    if imported is not None:  # every check before anything changes
+        if imported["problems"]:
+            raise AdoptError("the existing capacity and idle values cannot be imported as they are, "
+                             "so nothing was changed: " + "; ".join(imported["problems"])[:600])
+        existing = importer.blockers(host, imported)
+        if existing:
+            raise AdoptError("this node already has ASRPlus capacity settings (" + ", ".join(existing)[:300]
+                             + "); adopt never overwrites them, so nothing was changed")
+        try:
+            keys = importer.load_keys(host, imported["held"])
+        except importer.ImportProblem as error:
+            raise AdoptError(f"{error}; nothing was changed") from None
 
     backup = Backup(host, _now_stamp())
     # 1. Snapshot what is left alone, before anything changes.
@@ -463,6 +492,19 @@ def apply(host: Host, profile: dict, node: str, name: str,
                    "/var/lib/asrplus/queue", "/var/lib/asrplus/results", "/etc/asrplus/keys"):
         backup.make_dirs(folder)
     save_network({"schema": 1, "networkId": network_id, "name": name[:48], "hubs": hubs})
+
+    # 2b. The same capacity and idle values, held (nothing enforced).
+    issued = None
+    if imported is not None:
+        for item in importer.files_to_back_up(imported):
+            backup.keep(item)
+        try:
+            issued = importer.write(host, imported, keys, int(_dt.datetime.now(_dt.timezone.utc).timestamp()))
+        except (importer.ImportProblem, OSError) as error:
+            # Nothing else has changed yet: put back what adopt wrote so far.
+            _write(host.path(STATE), json.dumps({"schema": SCHEMA, "stamp": backup.stamp, "replaced": []}) + "\n", 0o600)
+            rollback(host)
+            raise AdoptError(f"{error}; everything adopt had changed was put back") from None
 
     # 3. Take over only what the package fully covers.
     replaced = []
@@ -505,6 +547,9 @@ def apply(host: Host, profile: dict, node: str, name: str,
              "replaced": replaced, "legacyExtras": report["legacyExtras"],
              "profileFeatures": [feature["id"] for feature in profile["features"]],
              "profile": profile}
+    if imported is not None:
+        state["imported"] = {"values": imported["values"], "legacy": imported["legacy"],
+                             "held": imported["held"], "policies": issued}
     _write(host.path(STATE), json.dumps(state, indent=2, sort_keys=True) + "\n", 0o600)
     return state
 
@@ -516,7 +561,7 @@ def verify(host: Host) -> list[str]:
     state = _read_json(host, STATE)
     if not state:
         raise AdoptError("this node is not adopted")
-    report = scan(host, state["profile"])
+    report = scan(host, state["profile"], state.get("node"))
     now = {item["id"]: item for item in report["features"]}
     problems = []
     for feature, before in state["snapshot"].items():
@@ -542,6 +587,13 @@ def verify(host: Host) -> list[str]:
             problems.append(f"{name} changed")
     if _hash(host.path(INTEGRITY)) != state["integritySha256"]:
         problems.append(f"{INTEGRITY} changed")
+    if state.get("imported"):
+        try:
+            keys = importer.load_keys(host, list(state["imported"]["policies"]))
+        except importer.ImportProblem as error:
+            keys = {}
+            problems.append(str(error))
+        problems.extend(importer.compare(host, state, keys, report["import"]))
     return problems
 
 
@@ -612,6 +664,12 @@ def describe(report: dict) -> list[str]:
     if report["forcedCommandKeys"]:
         lines.append(f"LEAVE   {report['forcedCommandKeys']} existing forced-command login key(s): "
                      "members keep their current connection until each is moved over")
+    imported = report.get("import")
+    if imported is not None:
+        lines.append("IMPORT  the existing capacity and idle values, unchanged, into ASRPlus settings "
+                     "(nothing is enforced; the existing system keeps doing the work):")
+        lines.extend("          " + row for row in imported["rows"])
+        lines.extend("PROBLEM " + problem for problem in imported["problems"])
     if not lines:
         lines.append("Nothing from an existing ASRPlus was found here.")
     return lines

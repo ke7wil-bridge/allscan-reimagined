@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from asrplus_command_integrity import IntegrityError, canonical_json
+import asrplus_exempt_list
 import asrplus_favorites
 
 PROTOCOL_VERSION = 1
@@ -73,12 +74,24 @@ SETTINGS: dict[str, tuple[type, int, int, int]] = {
     "settingsBackup": (int, 0, 1, 0),
     "settingsBackupHour": (int, 0, 23, 3),
     "settingsBackupRetention": (int, 1, 30, 7),
+    # One-shot request from the master to restore the newest local backup. The
+    # node acts once per new value, and only while its backups are on.
+    "settingsRestoreRequest": (int, 0, 2147483647, 0),
+    # Optional schedule control (off unless the operator turns it on). 1: this
+    # node accepts signed commands to pause or resume the schedules and timers
+    # it lists itself, and reports their state.
+    "scheduleControl": (int, 0, 1, 0),
 }
 # List settings: name -> (most entries, pattern of one entry). The master
 # fills capacityExempt with this network's node numbers; links between them
 # never use a capacity slot.
 LIST_SETTINGS: dict[str, tuple[int, str]] = {
     "capacityExempt": (500, r"[0-9]{3,10}"),
+    # This network's own nodes alone. A member that pinned the master's
+    # Ed25519 key exempts only these from capacityExempt and takes bridges and
+    # the whitelist from the signed capacityExemptList. A member without a
+    # pinned key (or a master that does not send this) uses capacityExempt as is.
+    "capacityNetwork": (500, r"[0-9]{3,10}"),
     # Stations idle disconnect never touches (the operator's own list).
     "idleProtected": (200, r"[0-9]{3,10}"),
 }
@@ -91,11 +104,16 @@ BLOB_SETTINGS: dict[str, int] = {"capacityRecording": 130_000}
 # these buttons in ASR (up to 24, in order) and keeps its own list aside, to
 # put back when sharing is turned off. Same rules as ASR's own editor.
 DTMF_SETTINGS: dict[str, int] = {"sharedDtmf": 24}
+# The network's bridges and whitelist, scoped per ingress, signed on its own
+# with the master's Ed25519 key (see asrplus_exempt_list). Only its shape is
+# checked here; a node uses it only after that signature verifies.
+# None = no list (no exemptions beyond capacityExempt).
+EXEMPT_LIST_SETTINGS = frozenset({"capacityExemptList"})
 DTMF_LABEL = re.compile(r"[^,\x00-\x1f\x7f<>]{1,40}")
 DTMF_COMMAND = re.compile(r"\*[0-9A-Da-d#;]{1,40}")
 DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
     name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS} | {
-    name: None for name in DTMF_SETTINGS} | {"sharedFavorites": None}
+    name: None for name in DTMF_SETTINGS} | {name: None for name in EXEMPT_LIST_SETTINGS} | {"sharedFavorites": None}
 
 
 def _valid_dtmf(name: str, value: Any) -> list[dict] | None:
@@ -149,6 +167,12 @@ def validate_settings(settings: Any) -> dict[str, Any]:
             continue
         if name in DTMF_SETTINGS:
             cleaned[name] = _valid_dtmf(name, value)
+            continue
+        if name in EXEMPT_LIST_SETTINGS:
+            try:
+                cleaned[name] = asrplus_exempt_list.check_blob(value)
+            except asrplus_exempt_list.ListError as error:
+                raise IntegrityError(f"policy setting {name}: {error}") from None
             continue
         if name == "sharedFavorites":
             try:
