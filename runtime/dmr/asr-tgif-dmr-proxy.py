@@ -176,6 +176,21 @@ def publish_dmr_client(source, now=None):
     os.replace(tmp, ROSTER_FILE)
 
 
+def ensure_empty_roster():
+    """After a boot /run is empty: publish a current, empty roster so the host
+    collector sees "no clients" rather than a missing source. Never overwrites."""
+    if not ROSTER_FILE:
+        return
+    try:
+        os.makedirs(os.path.dirname(ROSTER_FILE), exist_ok=True)
+        fd = os.open(ROSTER_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        return  # already present (or unwritable): leave it alone
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"clients": [], "events": [], "_asr_meta": {"clients": {"kind": "current", "mode": "dmr"}}},
+                  handle, separators=(",", ":"))
+
+
 def remove_dmr_client(source, reason="disconnect"):
     if not ROSTER_FILE or not source:
         return
@@ -507,6 +522,7 @@ def main():
     local = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     local.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     local.bind(("127.0.0.1", LOCAL_PORT))
+    ensure_empty_roster()
 
     tgif = None
 
