@@ -42,7 +42,7 @@ class Restore(tfb.Base):
         self.write_tree(self.bin / "tree", TREE)
         (self.bin / "tree/etc/asterisk/link.conf").symlink_to("/etc/passwd")
         self.write_tree(self.root, NOW)
-        os.chmod(self.root / "etc/asterisk/rpt.conf", 0o640)
+        os.chmod(self.root / "etc/asterisk/rpt.conf", 0o600)
         self.calls_before = len(self.calls())
         self.restore = fr.FullRestore(self.job)
 
@@ -89,7 +89,7 @@ class Restore(tfb.Base):
         for name in ("etc/passwd", "etc/asrplus/keys/hub.key", "etc/asterisk/evil.sh", "usr/local/bin/tool",
                      "etc/asterisk/link.conf"):
             self.assertFalse((self.root / name).exists() or (self.root / name).is_symlink(), name)
-        self.assertEqual((self.root / "etc/asterisk/rpt.conf").stat().st_mode & 0o777, 0o640)
+        self.assertEqual((self.root / "etc/asterisk/rpt.conf").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.new_verbs(), ["snapshots", "restore", "backup", "forget"])
         safety = next(call["argv"] for call in self.calls() if "asrplus-prerestore" in call["argv"] and "backup" in call["argv"])
         self.assertEqual(sorted(a for a in safety if a.startswith(str(self.root))),
