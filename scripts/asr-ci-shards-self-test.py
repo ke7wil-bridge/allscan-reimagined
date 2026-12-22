@@ -53,7 +53,7 @@ def check_wiring():
         'Verify owner approval for changes to locked criteria',
         'run: ./build-release.sh --ci-package',
         'sha256sum --check *.tar.gz.sha256',
-        'actions/upload-artifact@v6',
+        'actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6',
         'name: release-candidate-${{ github.sha }}',
     ]
     positions = [gate.index(item) for item in ordered]
