@@ -402,6 +402,16 @@ never shown again. A failed copy never affects the local backup. Keep a copy
 of the node's backup encryption key somewhere safe. See
 `docs/settings-backups.md` in the source tree for details.
 
+Optional **full backups with restic** (off by default, separate section on the
+same page) make an encrypted, de-duplicated backup of the whole node once a day
+at the hour you choose (node local time) to a folder or drive, SFTP, S3-compatible
+storage or an rclone remote, keeping the most recent, daily and weekly copies you
+set. restic (and rclone) are optional tools you install yourself; ASRPlus only
+detects them and says "restic is not installed" until they are present. The
+repository password is made on the node and kept root-only; keep a copy. A failed
+full backup raises the existing backup alert and never affects the local settings
+backups.
+
 ### 5.12 Network logo and name
 
 The custom logo and name are **off by default**.

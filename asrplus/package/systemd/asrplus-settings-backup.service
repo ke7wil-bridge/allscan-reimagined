@@ -8,6 +8,8 @@ Type=oneshot
 ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py run
 # Test-restore check of the newest copy (decrypt and validate only; changes nothing).
 ExecStartPost=-/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_settings_backup.py verify
+# Optional full backup tick: its own unit, so it never delays or fails this one.
+ExecStopPost=-/usr/bin/systemctl start --no-block asrplus-full-backup.service
 User=root
 Group=root
 UMask=0077

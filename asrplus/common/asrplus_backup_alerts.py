@@ -19,6 +19,8 @@ import asrplus_capacity as capacity
 import asrplus_capacity_network as capnet
 
 MASTER_STATUS = "var/lib/asrplus-settings-backup-status/status.json"
+MASTER_FULL = "var/lib/asrplus-settings-backup-status/full.json"
+FULL_MISSED = 49 * 3600           # a node-local day is judged late only after about two days
 LOCAL = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d)(?: ([A-Za-z0-9+-]{1,12}))?")
 WINDOW = timedelta(minutes=75)    # the timer tries at :00, :15, :30 and :45 of the hour
 CHECK_STALE = 2 * 3600            # the node's own check should run at least hourly
@@ -71,6 +73,31 @@ def _judge(backup: dict, label: str, now: int, since: int) -> str | None:
     return f"{label}: the settings backup did not run at its {at}.{saved}"
 
 
+def _judge_full(full: dict, label: str, now: int) -> str | None:
+    """Optional full (restic) backups: failed, stopped reporting, or no good copy for about two days."""
+    if full.get("enabled") is not True or full.get("state") == "off":
+        return None
+    zone = f" {full['zone']}" if re.fullmatch(r"[A-Za-z0-9+-]{1,12}", str(full.get("zone") or "")) else ""
+    hour = full.get("hour") if type(full.get("hour")) is int and 0 <= full["hour"] <= 23 else 4
+    at = f"{hour:02d}:00 node local time{zone}"
+    latest = full["lastOkLocal"] if _local(full.get("lastOkLocal")) else ""
+    saved = f" Last full backup: {latest}." if latest else " No full backup has been saved yet."
+    if full.get("state") == "notinstalled":
+        return f"{label}: full backups are on but restic is not installed, so none will run.{saved}"
+    if full.get("state") == "failed":
+        return f"{label}: the full backup failed (scheduled for {at}).{saved}"
+    checked = _epoch(full.get("checkedUtc"))
+    if checked is None or now - checked >= CHECK_STALE:
+        seen = full["checkedLocal"] if _local(full.get("checkedLocal")) else "never"
+        return f"{label}: the full backup has not checked in since {seen}, so it may not be running.{saved}"
+    last = _epoch(full.get("lastOkUtc"))
+    since = _epoch(full.get("sinceUtc"))
+    reference = last if last is not None else since
+    if reference is not None and now - reference >= FULL_MISSED and full.get("state") != "running":
+        return f"{label}: no full backup was saved at its {at} for two days.{saved}"
+    return None
+
+
 def problems(env: capnet.Env, settings: dict, state: dict | None, hubs: list) -> dict:
     """One condition per node whose enabled backup failed or was missed."""
     if not settings["events"].get("backup"):
@@ -90,6 +117,15 @@ def problems(env: capnet.Env, settings: dict, state: dict | None, hubs: list) ->
             else:
                 raw = status.get("settings_backup")
         backup = raw if isinstance(raw, dict) else {}
+        # The optional full backup is judged on its own, even when settings backups are off.
+        if hub.controller:
+            full = capacity._read_json(env.path(MASTER_FULL))
+        else:
+            full = backup.get("full")
+        if isinstance(full, dict) and (hub.controller or raw is not None):
+            text = _judge_full(full, f"{hub.label} ({hub.node})", now)
+            if text:
+                active["fullbackup:" + hub.id] = {"kind": "backup", "urgent": False, "text": text}
         on = backup.get("enabled") is True and backup.get("state") != "off"
         if state is not None:
             if on:

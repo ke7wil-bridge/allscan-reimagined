@@ -123,5 +123,69 @@ if ($ok):
         <button type="button" id="offnode-check">Check this copy</button>
         <button type="button" id="offnode-restore-go">Restore settings from this copy</button></p>
 </section>
+<link rel="stylesheet" href="<?= asrplus_asset('../', 'settings-backups/full.css') ?>">
+<section class="panel" aria-labelledby="full-title">
+    <h2 id="full-title">Full backups with restic (optional)</h2>
+    <p>Copy this whole node, not just its settings, to a folder or drive, an SFTP server, S3-compatible storage or an rclone remote. Backups are encrypted and only new data is sent after the first one. Off by default. This needs the free restic program, which ASRPlus never installs for you. If a full backup fails, local settings backups are not affected.</p>
+    <p id="full-status" class="upload-status is-off" role="status"><span class="upload-light" aria-hidden="true"></span> <span id="full-status-text">Loading…</span></p>
+    <p><label><input id="full-on" type="checkbox" disabled> Make full backups of this node</label></p>
+    <form id="full-form" class="destination-form" hidden>
+        <p id="full-tools" role="status"></p>
+        <p><label>Start at (node local time) <select id="f-hour"></select></label></p>
+        <fieldset>
+            <legend>How many to keep</legend>
+            <p><label>Most recent <input id="f-last" type="number" min="0" max="30" value="3" inputmode="numeric"></label>
+            <label>One per day for <input id="f-daily" type="number" min="0" max="30" value="7" inputmode="numeric"> days</label>
+            <label>One per week for <input id="f-weekly" type="number" min="0" max="26" value="4" inputmode="numeric"> weeks</label></p>
+            <p>Older backups are removed from the destination after each successful backup.</p>
+        </fieldset>
+        <p><label>Save backups to
+            <select id="full-type">
+                <option value="folder">A folder or USB drive on this node</option>
+                <option value="sftp">An SFTP server</option>
+                <option value="s3">S3-compatible storage (B2, Wasabi, AWS)</option>
+                <option value="rclone">An rclone remote</option>
+            </select></label></p>
+        <fieldset data-kind="folder">
+            <legend>Folder or drive</legend>
+            <p><label>Folder <input id="f-path" type="text" maxlength="200" placeholder="/media/usb/asrplus-full" autocomplete="off"></label></p>
+            <p><label><input id="f-removable" type="checkbox"> This is a removable drive. Skip the backup when it is not plugged in.</label></p>
+            <p>Use a folder under /media, /mnt or /srv.</p>
+        </fieldset>
+        <fieldset data-kind="sftp">
+            <legend>SFTP server</legend>
+            <p><label>Server <input id="f-host" type="text" maxlength="253" placeholder="backup.example.org" autocomplete="off"></label></p>
+            <p><label>Port <input id="f-port" type="number" min="1" max="65535" value="22" inputmode="numeric"></label></p>
+            <p><label>User name <input id="f-user" type="text" maxlength="32" autocomplete="off"></label></p>
+            <p><label>Folder on the server <input id="f-directory" type="text" maxlength="200" placeholder="backups/asrplus-full" autocomplete="off"></label></p>
+            <p>This node signs in with its own key, made when you save. Add this public key to the server user's authorized_keys file. The first successful test remembers the server's identity.</p>
+            <p><textarea id="f-public-key" rows="2" cols="60" readonly aria-label="This node's public SFTP key for full backups">Save to create this node's key.</textarea></p>
+        </fieldset>
+        <fieldset data-kind="s3">
+            <legend>S3-compatible storage</legend>
+            <p><label>Storage address <input id="f-endpoint" type="url" maxlength="200" placeholder="https://s3.us-west-004.backblazeb2.com" autocomplete="off"></label></p>
+            <p><label>Region <input id="f-region" type="text" maxlength="32" placeholder="us-west-004" autocomplete="off"></label></p>
+            <p><label>Bucket <input id="f-bucket" type="text" maxlength="63" autocomplete="off"></label></p>
+            <p><label>Folder in the bucket <input id="f-prefix" type="text" maxlength="200" placeholder="asrplus-full" autocomplete="off"></label></p>
+            <p><label>Key ID <input id="f-access" type="text" maxlength="128" autocomplete="off"></label></p>
+            <p><label>Secret key <input id="f-secret" type="password" maxlength="128" autocomplete="new-password"></label></p>
+            <p>Use a key limited to this bucket. Saved keys are kept only on this node and are never shown again; leave them blank to keep the saved ones.</p>
+        </fieldset>
+        <fieldset data-kind="rclone">
+            <legend>rclone remote</legend>
+            <p><label>Remote name <input id="f-remote" type="text" maxlength="32" placeholder="mydrive" autocomplete="off"></label></p>
+            <p><label>Folder on the remote <input id="f-rpath" type="text" maxlength="200" placeholder="asrplus-full" autocomplete="off"></label></p>
+            <p>Set the remote up beforehand as root in /var/lib/asrplus-settings-backup/rclone.conf. ASRPlus never asks for rclone passwords or tokens here.</p>
+        </fieldset>
+        <p><button type="submit">Save</button> <button id="full-test" type="button">Test destination</button></p>
+    </form>
+    <p>Backups are encrypted with a password made on this node and kept only in /var/lib/asrplus-settings-backup/full-restic-password. Keep a copy somewhere safe (as root, at the console); without it the backups cannot be opened. See the Settings backups guide.</p>
+    <div id="full-nodes-wrap" class="table-wrap" hidden><table id="full-nodes">
+        <caption>Full backups on each node</caption>
+        <thead><tr><th scope="col">Node</th><th scope="col">Full backup</th></tr></thead>
+        <tbody></tbody>
+    </table></div>
+    <script src="<?= asrplus_asset('../', 'settings-backups/full.js') ?>"></script>
+</section>
 <?php endif;
 asrplus_settings_page_end('settings-backups/', 'backups.js', $ok);

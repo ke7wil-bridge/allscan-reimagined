@@ -21,6 +21,7 @@ import asrplus_settings_restore as restoring
 import time
 import asrplus_backup_destination as destination
 import asrplus_backup_offnode_restore as offnode
+import asrplus_full_backup as full
 from asrplus_command_integrity import IntegrityError, load_central_hub
 
 
@@ -43,9 +44,19 @@ def member_uploads(env):
             for hub in hubs if isinstance(hub, dict) and isinstance(hub.get("settingsBackup"), dict)}
 
 
+def member_fulls(env):
+    # Members report a bounded full-backup projection the same way.
+    try:
+        hubs = json.loads(env.path(LIVE_STATUS).read_bytes()[:4 * 1024 * 1024]).get("hubs", [])
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {hub.get("id"): full.project_status((hub.get("settingsBackup") or {}).get("full"))
+            for hub in hubs if isinstance(hub, dict) and isinstance(hub.get("settingsBackup"), dict)}
+
+
 def overview(env, net):
     rows = []
-    uploads = member_uploads(env)
+    uploads, fulls = member_uploads(env), member_fulls(env)
     for hub in [net.controller] + net.members():
         if hub.controller:
             manager = local_manager(env)
@@ -71,7 +82,9 @@ def overview(env, net):
         upload = (destination.read_status(local_destination(env).status_path) if hub.controller
                   else uploads.get(hub.id, destination.project_status({})))
         rows.append(extra | {"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
-                     "enabled": enabled, "hour": hour, "keep": keep, "settings": state, "upload": upload})
+                     "enabled": enabled, "hour": hour, "keep": keep, "settings": state, "upload": upload,
+                     "full": (full.read_status(local_full(env).status_path) if hub.controller
+                              else fulls.get(hub.id, full.project_status({})))})
     return {"ok": True, "nodes": rows}
 
 
@@ -108,6 +121,29 @@ def restore_action(env, net, request, overview):
 def local_destination(env):
     return destination.Destination(env.path(str(backup.STATE)), env.path(str(backup.STATUS.parent)),
                                    root=env.root)
+
+
+def local_full(env):
+    return full.FullBackup(env.path(str(backup.STATE)), env.path(str(backup.STATUS.parent)), root=env.root)
+
+
+def full_web(env, request):
+    # Full (restic) backups are set per node, on that node's own page. Admin-only
+    # through the web API; secrets are accepted here but never returned.
+    action = request["action"]
+    place = local_full(env)
+    try:
+        if action == "full" and set(request) == {"action"}:
+            return {"ok": True} | place.view()
+        if action == "fullTest" and set(request) == {"action"}:
+            return {"ok": True} | place.test()
+        if action == "fullSave" and set(request) == {"action", "full"}:
+            return {"ok": True} | place.save(request["full"])
+    except destination.DestinationError as error:   # FullError is a DestinationError
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Full backup settings could not be read or saved on this node."}
+    return {"ok": False, "error": "Invalid backup settings request."}
 
 
 def destination_web(env, request):
@@ -158,6 +194,9 @@ def web(env, raw):
         if (type(request) is dict and isinstance(request.get("action"), str)
                 and request["action"].startswith("offnode")):
             return offnode_web(env, request)
+        if (type(request) is dict and isinstance(request.get("action"), str)
+                and request["action"] in ("full", "fullSave", "fullTest")):
+            return full_web(env, request)
         if (type(request) is dict and isinstance(request.get("action"), str)
                 and request["action"].startswith("destination")):
             return destination_web(env, request)
