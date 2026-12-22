@@ -33,7 +33,7 @@ def installed_version() -> str:
 
 
 ASR_INSTALLED_VERSION = installed_version()
-ASR_INSTALLED_LABEL = "v" + ASR_INSTALLED_VERSION.replace("-beta.", " Beta ")
+ASR_INSTALLED_LABEL = "v" + ASR_INSTALLED_VERSION.replace("-beta.", " Beta ").replace("-rc.", " RC.")
 ASR_RELEASES_API = (
     "https://api.github.com/repos/ke7wil-bridge/allscan-reimagined/releases?per_page=20"
 )

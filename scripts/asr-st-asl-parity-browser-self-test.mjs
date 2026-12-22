@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
-const versionLabel = 'v' + version.replace('-beta.', ' Beta ')
+const versionLabel = 'v' + version.replace('-beta.', ' Beta ').replace('-rc.', ' RC.')
 const server = createServer()
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const port = server.address().port

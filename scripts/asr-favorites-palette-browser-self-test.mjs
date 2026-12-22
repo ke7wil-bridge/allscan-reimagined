@@ -64,7 +64,7 @@ try {
         }
         if(u.pathname.endsWith('/asr-api.php')&&u.searchParams.get('action')==='runtime-config'){
           const response=await route.fetch(),j=await response.json()
-          j.versionLabel='v'+version.replace('-beta.',' Beta ')
+          j.versionLabel='v'+version.replace('-beta.',' Beta ').replace('-rc.',' RC.')
           return route.fulfill({json:j})
         }
         return route.continue()
