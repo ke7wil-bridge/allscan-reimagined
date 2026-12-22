@@ -662,6 +662,30 @@ function App({ config }: { config: RuntimeConfig }) {
   const [favoriteColorPosition, setFavoriteColorPosition] = useState<{ top: number; left: number } | null>(null)
   const [favoriteColorHue, setFavoriteColorHue] = useState(200)
   const [favoriteDragNode, setFavoriteDragNode] = useState<string | null>(null)
+  // Native HTML drag events stop when the cursor reaches the viewport edge.
+  // Keep scrolling while the pointer remains there so distant rows are reachable.
+  useEffect(() => {
+    if (!favoriteDragNode) return
+    let y = -1
+    let frame = 0
+    const track = (event: DragEvent) => { y = event.clientY }
+    const tick = () => {
+      if (y >= 0) {
+        const edge = 76
+        const speed = y < edge ? -Math.ceil((edge - y) / 5) :
+          y > window.innerHeight - edge ? Math.ceil((y - (window.innerHeight - edge)) / 5) : 0
+        if (speed) window.scrollBy(0, speed)
+      }
+      frame = window.requestAnimationFrame(tick)
+    }
+    window.addEventListener('dragover', track)
+    frame = window.requestAnimationFrame(tick)
+    return () => {
+      window.removeEventListener('dragover', track)
+      window.cancelAnimationFrame(frame)
+    }
+  }, [favoriteDragNode])
+
   const [favoriteStatus, setFavoriteStatus] = useState('')
   const [dashboardModuleOrder, setDashboardModuleOrder] = useState<DashboardModuleKey[]>(readDashboardModuleOrder)
   const [dashboardModuleDragging, setDashboardModuleDragging] = useState<DashboardModuleKey | null>(null)
