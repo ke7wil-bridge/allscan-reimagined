@@ -4,8 +4,6 @@ Fake restic, rclone and ssh-keygen programs and synthetic files only: no
 network, no real destination, no installed node paths.
 """
 import datetime as dt
-import importlib.machinery
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -23,6 +21,8 @@ import asrplus_backup_alerts as balerts
 import asrplus_capacity as capacity
 import asrplus_capacity_network as network
 import asrplus_full_backup as full
+sys.path.insert(0, str(BASE / "tests"))
+import test_backup_destination as tbd
 
 SECRET = "SuperSecretFixtureValue1234567890abcd"
 ACCESS = "AKIAFIXTURE0001"
@@ -416,16 +416,7 @@ class Destinations(Base):
 class Web(Base):
     def setUp(self):
         super().setUp()
-        loader = importlib.machinery.SourceFileLoader("backup_cli_full", str(BASE / "setup/asrplus-backups"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        self.cli = importlib.util.module_from_spec(spec)
-        loader.exec_module(self.cli)
-        (self.root / capacity.NETWORK).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
-            {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
-            {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"}]}))
-        (self.root / capacity.ROLE).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / capacity.ROLE).write_text("member\n")
+        tbd.web_fixture(self, "backup_cli_full")
         self.env = network.Env(self.root)
         (self.root / "media/usb").mkdir(parents=True)
         original = full.FullBackup

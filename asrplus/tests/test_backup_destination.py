@@ -299,19 +299,25 @@ class Sftp(Base):
         self.assertIn("refused this node's key", status["message"])
 
 
+def web_fixture(case, name):
+    """Load the backups web helper and a two-node network under case.root (shared by tests)."""
+    root = case.root
+    loader = importlib.machinery.SourceFileLoader(name, str(BASE / "setup/asrplus-backups"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    case.cli = importlib.util.module_from_spec(spec)
+    loader.exec_module(case.cli)
+    (root / capacity.NETWORK).parent.mkdir(parents=True, exist_ok=True)
+    (root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
+        {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
+        {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"}]}))
+    (root / capacity.ROLE).parent.mkdir(parents=True, exist_ok=True)
+    (root / capacity.ROLE).write_text("member\n")
+
+
 class WebHelper(Base):
     def setUp(self):
         super().setUp()
-        loader = importlib.machinery.SourceFileLoader("backup_cli_dest", str(BASE / "setup/asrplus-backups"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        self.cli = importlib.util.module_from_spec(spec)
-        loader.exec_module(self.cli)
-        (self.root / capacity.NETWORK).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / capacity.NETWORK).write_text(json.dumps({"schema": 1, "networkId": "example-net", "hubs": [
-            {"id": "hub-a", "node": "1999", "label": "Hub A", "controller": True},
-            {"id": "hub-b", "node": "1998", "label": "Hub B", "address": "192.0.2.11"}]}))
-        (self.root / capacity.ROLE).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / capacity.ROLE).write_text("member\n")
+        web_fixture(self, "backup_cli_dest")
         self.env = network.Env(self.root)
         (self.root / "media/usb").mkdir(parents=True)
 
