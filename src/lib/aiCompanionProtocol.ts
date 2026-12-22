@@ -49,7 +49,7 @@ const cleanText = (value: string, max: number) => value.replace(/[\u0000-\u001f\
 export function validateToolRequest(raw: unknown): { ok: true; tool: string } | { ok: false; reason: string } {
   if (!isPlain(raw)) return { ok: false, reason: 'not an object' }
   if (byteLength(raw) > AI_LIMITS.requestBytes) return { ok: false, reason: 'too large' }
-  const keys = Object.keys(raw).sort().join(',')
+  const keys = Object.keys(raw).sort((a, b) => a.localeCompare(b)).join(',')
   if (keys !== 'tool,type,v') return { ok: false, reason: 'unexpected fields' }
   if (raw.v !== AI_PROTOCOL_VERSION || raw.type !== 'tool_request') return { ok: false, reason: 'wrong version or type' }
   if (typeof raw.tool !== 'string' || !Object.prototype.hasOwnProperty.call(AI_TOOLS, raw.tool)) return { ok: false, reason: 'unknown tool' }
@@ -118,7 +118,7 @@ export function createAiAgent(options: { enabled: boolean; companion: AiCompanio
         for (let step = 0; step <= AI_LIMITS.toolCallsPerTurn; step++) {
           const response = await options.companion(message, controller.signal)
           if (byteLength(response) > AI_LIMITS.responseBytes) return fail('rejected', 'AI unavailable: oversized reply.')
-          if (isPlain(response) && response.type === 'reply' && response.v === AI_PROTOCOL_VERSION && Object.keys(response).sort().join(',') === 'text,type,v' && typeof response.text === 'string') {
+          if (isPlain(response) && response.type === 'reply' && response.v === AI_PROTOCOL_VERSION && Object.keys(response).sort((a, b) => a.localeCompare(b)).join(',') === 'text,type,v' && typeof response.text === 'string') {
             return { state: 'ok', text: cleanText(response.text, AI_LIMITS.replyChars), toolCalls: calls }
           }
           const request = validateToolRequest(response)
