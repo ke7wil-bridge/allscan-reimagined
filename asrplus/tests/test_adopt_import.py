@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import subprocess
 import os
 from pathlib import Path
 import sys
@@ -56,6 +57,10 @@ class ImportTests(unittest.TestCase):
         profile["features"][1]["files"].append("/etc/legacy-maint/station-policy.json")
         profile["import"] = self.spec()
         self.write_profile(profile)
+        # The master signs the exemption list, so the imported exemptions need its key.
+        key = self.node / "etc/asrplus/master-ssh-key"
+        key.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(key)], check=True)
 
     def tearDown(self):
         self.temp.cleanup()

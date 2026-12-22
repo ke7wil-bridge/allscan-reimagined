@@ -53,7 +53,7 @@ KEY_PATH = re.compile(r"^[A-Za-z0-9_-]{1,60}(\.[A-Za-z0-9_-]{1,60}){0,5}$")
 NAMES = ("nodes", "limit", "capacityMode", "exemptWhitelist", "exemptBridges", "recording", "idleMode",
          "idleTier1", "idleTier2", "idleMinInterval", "idleMaxPerHour", "idleProtected")
 CAPACITY_FILES = ("/etc/asrplus/capacity.json", "/etc/asrplus/capacity-recording.json",
-                  "/etc/asrplus/capacity-recording.ulaw")
+                  "/etc/asrplus/capacity-recording.ulaw", "/etc/asrplus/capacity-exemptions.signed.json")
 POLICY_DIR = "/var/lib/asrplus/policy"
 RECORDING_MIN, RECORDING_MAX = 800, 123_000  # what the capacity module and signed settings accept
 MAX_FILE = 4 * 1024 * 1024
@@ -409,12 +409,16 @@ def write(host, result: dict, keys: dict[str, tuple[bytes, str]], now: int) -> d
     sound = recording.blob(env)
     if values.get("recording") and (sound is None or sound["sha256"] != values["recording"]["sha256"]):
         raise ImportProblem("the imported refusal recording could not be stored")
+    try:
+        signed = capnet.signed_list(env, net, current["exempt"])
+    except ValueError as error:
+        raise ImportProblem(str(error)) from None
     issued = {}
     for hub in net.hubs:
         if hub.id not in result["held"]:
             continue
         key, key_id = keys[hub.id]
-        settings = capnet.member_settings(net, current, hub, sound)
+        settings = capnet.member_settings(net, current, hub, sound, signed)
         document = asrplus_policy_store.issue(hub.id, hub.node, key, key_id, settings,
                                               note="adopted: same values, nothing enforced",
                                               root=host.path(POLICY_DIR), now=now)

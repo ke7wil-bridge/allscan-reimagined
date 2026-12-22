@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 import asrplus_capacity as capacity
 import asrplus_capacity_recording as recording
+import asrplus_exempt_list as exempt_list
 import asrplus_idle
 import asrplus_network
 import asrplus_policy
@@ -62,21 +63,30 @@ def load_settings(env: Env, net: asrplus_network.Network | None = None) -> dict:
             "exempt": exempt_settings(value.get("exempt"))}
 
 
-MAX_BRIDGES = 50
-MAX_WHITELIST = 200
+MAX_BRIDGES = exempt_list.MOST["bridges"]
+MAX_WHITELIST = exempt_list.MOST["allstar"]
+MAX_STATIONS = exempt_list.MOST["echolink"]
+# Whitelist scopes beyond AllStar node numbers ("nodes"): EchoLink callsigns,
+# and callsigns or IAX accounts from the AllStar web and phone apps.
+STATION_SCOPES = ("echolink", "iax")
+STATION_LABELS = {"echolink": "EchoLink stations", "iax": "App stations"}
+
+
+def _stations(items: Any, pattern: Any, most: int) -> list[str]:
+    items = items if isinstance(items, list) else []
+    return sorted({item.strip().upper() for item in items if isinstance(item, str)
+                   and pattern.fullmatch(item.strip().upper())})[:most]
 
 
 def exempt_settings(value: Any) -> dict:
-    """The operator's exemptions, always complete: bridges (always exempt) and the optional whitelist."""
+    """The operator's exemptions, always complete: bridges (always exempt) and the optional whitelist,
+    whose entries each apply to one way in (AllStar node numbers, EchoLink, app/IAX)."""
     value = value if isinstance(value, dict) else {}
     whitelist = value.get("whitelist") if isinstance(value.get("whitelist"), dict) else {}
-
-    def nodes(items: Any, most: int) -> list[str]:
-        items = items if isinstance(items, list) else []
-        return sorted({item for item in items if isinstance(item, str) and capacity.NODE.fullmatch(item)})[:most]
-
-    return {"bridges": nodes(value.get("bridges"), MAX_BRIDGES),
-            "whitelist": {"on": whitelist.get("on") is True, "nodes": nodes(whitelist.get("nodes"), MAX_WHITELIST)}}
+    return {"bridges": _stations(value.get("bridges"), capacity.NODE, MAX_BRIDGES),
+            "whitelist": {"on": whitelist.get("on") is True,
+                          "nodes": _stations(whitelist.get("nodes"), capacity.NODE, MAX_WHITELIST)}
+            | {scope: _stations(whitelist.get(scope), exempt_list.STATION, MAX_STATIONS) for scope in STATION_SCOPES}}
 
 
 def check_exempt(value: Any) -> dict:
@@ -84,21 +94,25 @@ def check_exempt(value: Any) -> dict:
     if not isinstance(value, dict) or set(value) - {"bridges", "whitelist"}:
         raise capacity.CapacityError("Invalid exemption settings.")
 
-    def check_nodes(items: Any, most: int, label: str) -> None:
+    def check(items: Any, most: int, label: str, pattern: Any, kind: str) -> None:
         if not isinstance(items, list) or len(items) > most \
-                or any(not isinstance(item, str) or not capacity.NODE.fullmatch(item) for item in items):
-            raise capacity.CapacityError(f"{label} must be node numbers ({most} at most).")
+                or any(not isinstance(item, str) or not pattern.fullmatch(item.strip().upper()) for item in items):
+            raise capacity.CapacityError(f"{label} must be {kind} ({most} at most).")
 
     if "bridges" in value:
-        check_nodes(value["bridges"], MAX_BRIDGES, "Bridges")
+        check(value["bridges"], MAX_BRIDGES, "Bridges", capacity.NODE, "node numbers")
     whitelist = value.get("whitelist")
     if whitelist is not None:
-        if not isinstance(whitelist, dict) or set(whitelist) - {"on", "nodes"}:
+        if not isinstance(whitelist, dict) or set(whitelist) - {"on", "nodes", *STATION_SCOPES}:
             raise capacity.CapacityError("Invalid whitelist settings.")
         if "on" in whitelist and type(whitelist["on"]) is not bool:
             raise capacity.CapacityError("The whitelist must be on or off.")
         if "nodes" in whitelist:
-            check_nodes(whitelist["nodes"], MAX_WHITELIST, "Whitelisted stations")
+            check(whitelist["nodes"], MAX_WHITELIST, "Whitelisted stations", capacity.NODE, "node numbers")
+        for scope in STATION_SCOPES:
+            if scope in whitelist:
+                check(whitelist[scope], MAX_STATIONS, STATION_LABELS[scope], exempt_list.STATION,
+                      "callsigns or account names")
     return value
 
 
@@ -107,13 +121,37 @@ def merge_exempt(current: dict, change: dict) -> dict:
     if "bridges" in change:
         merged["bridges"] = sorted(set(change["bridges"]))
     for key, item in (change.get("whitelist") or {}).items():
-        merged["whitelist"][key] = sorted(set(item)) if key == "nodes" else item
+        merged["whitelist"][key] = item if key == "on" else sorted({entry.strip().upper() for entry in item})
     return merged
 
 
-def extra_exempt(exempt: dict) -> list[str]:
-    """Nodes exempt beyond the network's own: bridges always, the whitelist only while it is on."""
-    return sorted(set(exempt["bridges"]) | (set(exempt["whitelist"]["nodes"]) if exempt["whitelist"]["on"] else set()))
+def legacy_extra(exempt: dict) -> list[str]:
+    """Bridges and whitelisted node numbers in the older, HMAC-only form (whitelist only while on)."""
+    whitelist = exempt["whitelist"]
+    return sorted(set(exempt["bridges"]) | (set(whitelist["nodes"]) if whitelist["on"] else set()))
+
+
+def signed_entries(exempt: dict) -> dict:
+    """What the signed list carries: bridges always, the whitelist only while it is on."""
+    whitelist = exempt["whitelist"]
+    on = whitelist["on"]
+    return {"bridges": list(exempt["bridges"]),
+            "whitelist": {"allstar": list(whitelist["nodes"]) if on else [],
+                          **{scope: list(whitelist[scope]) if on else [] for scope in STATION_SCOPES}}}
+
+
+def signed_list(env: Env, net: asrplus_network.Network, exempt: dict) -> dict | None:
+    """The Ed25519-signed list every node gets, or None when there is nothing to exempt
+    (a node told "no list" drops every extra exemption)."""
+    entries = signed_entries(exempt)
+    if not entries["bridges"] and not any(entries["whitelist"].values()):
+        return None
+    try:
+        return exempt_list.sign(env, entries, net.id)
+    except (exempt_list.ListError, OSError, subprocess.SubprocessError) as error:
+        raise capacity.CapacityError(
+            "The exemption list could not be signed, so nothing was changed. "
+            f"Check that this master's key is in place ({str(error)[:80]}).") from None
 
 
 IDLE_KEYS = {"mode", "tier1", "tier2", "minInterval", "maxPerHour", "protected"}
@@ -248,46 +286,61 @@ def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
         current["idle"] = merge_idle(current["idle"], check_idle(idle))
     if exempt is not None:
         current["exempt"] = merge_exempt(current["exempt"], check_exempt(exempt))
+    signed = signed_list(env, net, current["exempt"])  # before anything is saved: a list that cannot be signed changes nothing
     current["changedBy"] = str(actor)[:80]
     current["changedAt"] = int(env.clock())
     capacity._atomic_json(env.path(SETTINGS), current, 0o600)
-    push(env, net, current)
+    push(env, net, current, signed)
     return overview(env)
 
 
+_UNSIGNED = object()
+
+
 def member_settings(net: asrplus_network.Network, current: dict, hub: asrplus_network.Hub,
-                    sound: dict | None) -> dict:
+                    sound: dict | None, signed: Any = _UNSIGNED) -> dict:
     """The capacity and idle settings one node gets.
 
     A held member (its limit still runs on the network's own adopted system)
     carries the same limit, exemptions, recording and idle tiers, but with
     capacity, enforcement and idle enforcement off, so nothing on it changes.
+
+    capacityExempt carries this network's own nodes plus, still sent in the
+    same form as before, the legacy extras for members with no pinned key yet;
+    bridges and the whitelist travel in the separately Ed25519-signed list.
     """
     on = 1 if hub.id in current["nodes"] else 0
     held = not on and not hub.controller and hub.id in current.get("held", [])
-    exempt = sorted({item.node for item in net.hubs} | set(extra_exempt(current["exempt"])))
+    own = sorted({item.node for item in net.hubs})
+    exempt = sorted(set(own) | set(legacy_extra(current["exempt"])))
     wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
-              "capacityLimit": current["limit"], "capacityExempt": exempt,
+              "capacityLimit": current["limit"], "capacityExempt": exempt, "capacityNetwork": own,
               "capacityRecording": sound if on or held else None}
+    if signed is not _UNSIGNED:
+        wanted["capacityExemptList"] = signed
     wanted |= idle_policy(current["idle"], 1 if on or held else 0)
     if held:
         wanted["idleMode"] = min(wanted["idleMode"], 1)  # watch only, never enforce
     return wanted
 
 
-def push(env: Env, net: asrplus_network.Network | None = None, current: dict | None = None) -> None:
+def push(env: Env, net: asrplus_network.Network | None = None, current: dict | None = None,
+         signed: Any = _UNSIGNED) -> None:
     """Send every node its settings (members: signed policy; master: local file)."""
     net = net or network(env)
     current = current or load_settings(env, net)
-    extra = extra_exempt(current["exempt"])
+    if signed is _UNSIGNED:
+        signed = signed_list(env, net, current["exempt"])
+    extra = legacy_extra(current["exempt"])
     for hub in net.hubs:
         on = 1 if hub.id in current["nodes"] else 0
         held = not on and not hub.controller and hub.id in current["held"]
         sound = recording.blob(env) if on or held else None
-        wanted = member_settings(net, current, hub, sound)
+        wanted = member_settings(net, current, hub, sound, signed)
         if hub.controller:
             local = {key: value for key, value in wanted.items()
-                     if key not in {"capacityExempt", "capacityRecording"}} | {"capacityExtraExempt": extra}
+                     if key not in {"capacityExempt", "capacityNetwork", "capacityRecording"}} \
+                | {"capacityExtraExempt": extra}
             if sound:
                 local["capacityRecording"] = sound["sha256"]
                 capacity._atomic_bytes(env.path("etc/asrplus/capacity-recording.ulaw"),
@@ -306,6 +359,22 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
         integrity = load_central_hub(env.integrity, hub.id)
         asrplus_policy_store.change(hub.id, hub.node, integrity["key"], integrity["keyId"],
                                     wanted, root=env.policy)
+
+
+def migrate_signed_list(env: Env) -> bool:
+    """Once, after an upgrade from a release that sent bridges and the whitelist
+    unsigned: sign them and send every node its settings again. Until then
+    members keep the exemptions they had."""
+    if capacity.role(env) != "controller":
+        return False
+    local = capacity._read_json(env.path(capacity.LOCAL_SETTINGS))
+    if not isinstance(local, dict) or "capacityExemptList" in local:
+        return False
+    try:
+        push(env)
+    except (ValueError, OSError, subprocess.SubprocessError):  # CapacityError, NetworkError, IntegrityError
+        return False
+    return True
 
 
 def node_view(env: Env, hub: asrplus_network.Hub, current: dict) -> dict:
@@ -340,6 +409,7 @@ def _clean_node(node: Any) -> dict | None:
         "restartNeeded": node.get("restartNeeded") is True,
         "recording": node.get("recording") is True,
         "recordingProblem": str(node.get("recordingProblem") or "")[:200],
+        "exemptList": capacity._list_view(node.get("exemptList")),
         "message": str(node.get("message") or "")[:300],
         "live": None if live is None else {
             "connected": number(live.get("connected")), "exempt": number(live.get("exempt")),
@@ -364,7 +434,7 @@ def overview(env: Env) -> dict:
 def exempt_view(exempt: dict, net: asrplus_network.Network) -> dict:
     return {"bridges": exempt["bridges"], "whitelist": exempt["whitelist"],
             "network": sorted({hub.node for hub in net.hubs}),
-            "most": {"bridges": MAX_BRIDGES, "whitelist": MAX_WHITELIST}}
+            "most": {"bridges": MAX_BRIDGES, "whitelist": MAX_WHITELIST, "stations": MAX_STATIONS}}
 
 
 def idle_view(idle: dict) -> dict:

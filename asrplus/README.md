@@ -241,13 +241,35 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   `asrplus-capacity off` turns it off on a node whose master is gone.
 - Exemptions (`asrplus-capacity exempt ...` or the Capacity limit page): this
   network's own nodes are always exempt from the capacity limit and idle
-  disconnect. The operator also lists their bridge nodes (always exempt) and an
-  optional whitelist of stations (off by default; exempt only while it is on).
-  Both travel to every node inside the signed per-node settings
-  (`capacityExempt`), so removing a node revokes it with the next revision, and
-  a node that cannot reach the master keeps the last list it verified. Applies
-  to native and outbound links; EchoLink and public callers are never exempted
-  by node number.
+  disconnect (`capacityExempt` in each node's settings, from the network
+  definition). The operator also lists their bridge nodes (always exempt) and an
+  optional whitelist (off by default; exempt only while it is on). Whitelist
+  entries are scoped per ingress: AllStar node numbers (native and outbound
+  links), EchoLink callsigns (EchoLink callers only) and app stations
+  (callsigns from the AllStar web/phone apps and IAX accounts; `public`,
+  `iaxrpt`, `iax-client`). A station is exempt only for the way it is listed;
+  `system-iax` is never exempt. Bridges and the whitelist travel as a separate
+  list signed with the master's Ed25519 key (`common/asrplus_exempt_list.py`,
+  SSHSIG namespace `asrplus-exemptions-v1`; members pin that key at `finish`
+  in `/etc/asrplus/master-signing.pub`; a member that joined earlier takes it
+  from its login list only if that file and every folder up to `/` are
+  root-owned, not group/other-writable and not symlinks). A member with no
+  pinned key works exactly as before: it uses bridges and whitelisted node
+  numbers from the HMAC-signed `capacityExempt` (the master still sends that
+  form) and shows "Using the older settings check; join again to use the
+  signed exemption list." EchoLink and app entries need the signed list. A
+  pinned member takes only the network's own nodes (`capacityNetwork`) from
+  the HMAC settings and everything else from the signed list. A node refuses a list that is
+  unsigned, damaged, signed by another key or older than the last one it
+  verified, and keeps its last verified list; with none, it has no extra
+  exemptions. Exemptions only ever name stations, so a bad list never admits
+  everyone and never locks anyone out: at worst an exempt station uses an
+  ordinary slot. The signature is checked when settings are applied, not while
+  a caller waits. Idle disconnect never disconnects a whitelisted EchoLink or
+  app station (same verified or last-good list). Saving a list that cannot be signed changes nothing. Removing
+  an entry revokes it with the next signed revision. EchoLink exemptions are
+  qualified by offline behavioral tests (`tests/test_exempt.py`), not yet on a
+  live EchoLink node.
 - Idle disconnect (optional, off by default; `common/asrplus_idle.py`,
   `asrplus-idle.timer`, the Capacity limit page or `asrplus-capacity idle ...`):
   only on nodes with the capacity limit. Two tiers, each with its own switch
