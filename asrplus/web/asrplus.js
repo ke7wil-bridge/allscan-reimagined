@@ -658,6 +658,7 @@
       const message=payload.message||(payload.queued===true?'Command queued; checking live status.':'Request acknowledged; checking live status.')
       recordCommandMessage(hub,verb+' '+node+': '+message)
       observe()
+      if(payload.queued===true&&/^[a-f0-9]{32}$/.test(String(payload.id||''))&&(action==='connect'||action==='disconnect'))void watchLinkReceipt(hub,verb+' '+node,payload.id)
     } catch {
       uncertain()
     } finally {
@@ -666,6 +667,29 @@
       updateLinkButtons()
       updateCommandControls()
     }
+  }
+  // Ask the controller what the node itself reported for a queued link command.
+  // Read-only; the answer is signed on the node and re-checked on the controller.
+  async function watchLinkReceipt(hub,label,id){
+    const deadline=Date.now()+200000
+    while(Date.now()<deadline){
+      await new Promise(resolve=>window.setTimeout(resolve,3000))
+      let payload=null
+      try{
+        const response=await fetch('api.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ASRPlus-Requested-With':'control'},
+          body:JSON.stringify({hub:hub.id,action:'link-result',id})})
+        payload=await response.json()
+      }catch{continue}
+      const state=payload&&typeof payload==='object'?payload.state:''
+      if(state==='pending'||!state)continue
+      const text={confirmed:'confirmed by the node.',failed:'the node reported it failed.',uncertain:'the node could not tell; check live status before retrying.',
+        refused:'the node\'s receipt did not verify and was ignored.','not-confirmed':'not confirmed by the node; check live status before retrying.'}[state]
+      if(!text)return
+      const detail=state==='failed'&&payload.message?' '+String(payload.message).slice(0,160):''
+      recordCommandMessage(hub,label+': '+text+detail)
+      return
+    }
+    recordCommandMessage(hub,label+': not confirmed by the node; check live status before retrying.')
   }
   function bridgeConfirmed(card, request) {
     if (!card) return false

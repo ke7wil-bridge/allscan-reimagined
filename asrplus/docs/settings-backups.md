@@ -124,4 +124,12 @@ the node. Keep a copy of it somewhere safe (as root, at the console); without
 it, off-node copies cannot be read.
 
 Full-disk (restic) backups, rclone remotes, restoring from an off-node copy,
-alert integration and VM qualification are not implemented in this slice.
+and VM qualification are not implemented in this slice.
+
+Alerts (optional, off unless network Alerts are on): the master raises one plain-English
+alert per node, through the existing Alerts channels, quiet hours and reminders, when
+an enabled backup failed, did not run at its node-local hour (judged on the node's own
+clock after a 75-minute grace), or its backup check stopped reporting; a "cleared"
+notice follows on recovery. Nodes with backups off raise nothing, and a newly enabled
+node is given 25 hours to save its first copy. It reads only the status the master
+already keeps and can be switched off under "A settings backup fails or is missed".
