@@ -1,0 +1,18 @@
+name: Resource qualification tool
+
+on:
+  pull_request:
+    paths:
+      - tools/resource-qualification/**
+      - .github/workflows/resource-qualification.yml
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m unittest -v tools/resource-qualification/test_resource_qualification.py
