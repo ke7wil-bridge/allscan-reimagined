@@ -442,6 +442,9 @@ class WebDashboardTest(unittest.TestCase):
         self.assertIn("Pending confirmation", script)
         self.assertIn("bridge-control", script)
         self.assertIn("card.destinations", script)
+        # ASR calls the Zello action Mute (it never disconnects or bans) and gates it on a valid name.
+        self.assertIn("zello?'Mute':'Kick'", script)
+        self.assertIn("does not disconnect or ban the Zello user", script)
 
     def test_dashboard_reports_the_nodes_link_receipt(self):
         script = (WEB / "asrplus.js").read_text()
