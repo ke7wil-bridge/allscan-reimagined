@@ -6,7 +6,7 @@ Description=ASRPlus optional off-node copy of the newest settings backup
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_backup_destination.py upload
+ExecStart=/usr/bin/python3 -E -s /usr/local/lib/asrplus/asrplus_backup_destination.py upload
 User=root
 Group=root
 UMask=0077
