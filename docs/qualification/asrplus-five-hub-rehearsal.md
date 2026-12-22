@@ -1,0 +1,35 @@
+# ASRPlus five-hub install rehearsal plan (dry run)
+
+Plan only. Nothing here installs on a hub. Hubs (KY1 674982, KY2 674980,
+AZ 641894, UK 674985, TX 674984) are never touched by rehearsal; Johnny's
+nodes (623121-623123) and Thomas's 674981 are out of scope.
+
+## Rehearsal stand-ins (assigned dev VMs only)
+| Real role | Rehearsal stand-in | Notes |
+|---|---|---|
+| Controller (KY1) | josh-asl3-dev-3 | controller of the test network |
+| Member (KY2, AZ) | 641893 | second member |
+| Members (UK, TX) | not rehearsed live | only 2 stand-ins are free; repeat the member steps in the dry run |
+dev-1 and dev-2 belong to the Update Manager proofs and are not used here.
+
+## Stages
+1. **Offline (no VMs, CI):** `cd tools/vm-harness && python3 -m unittest -v test_vm_harness.py` and `cd asrplus/tests && python3 -m unittest discover -v`.
+2. **Dry run:** `python3 tools/vm-harness/vm_harness.py --dry-run --ip <vm>=<private-ip> ...` prints the plan, touches nothing. Save plan.json as evidence.
+3. **Package check:** build with `asrplus/package/build-test-package.sh`; verify checksum; confirm the package matches all Personal + Neto features (scope rule).
+4. **Install rehearsal on the two stand-ins** (`TESTER-CHECKLIST.md` steps 1-4): install, create controller, join + approve + finish a member, link/unlink from the page, reboot, then uninstall and reinstall.
+5. **Scenario run:** `capacity-cap` with the same limit on every node; `archivedir` with `--node`.
+6. **Hub order for the real install (Josh's go-ahead only):** AZ 641894, UK 674985, TX 674984, KY2 674980, KY1 674982 last (MasterHub). One hub at a time, outside 3-4 PM Central maintenance, with a Mattermost Network Alerts warning before and after, snapshot first, and a stop on the first failed health check.
+
+## Per-hub gate (checked in dry run, repeated live)
+snapshot taken, rollback path tested on the stand-in, failed units = 0, node links unchanged, ASR revision matches, ASRPlus off until set up, idle-disconnect enforcement still disabled.
+
+## Not covered yet by the harness (needs scenarios)
+- Idle disconnect behavior (#316/#317) beyond the archivedir presence check.
+- Exemptions (#314) honored under capacity and idle rules.
+- Controller loss and rejoin; member reboot reconnect.
+- Five-member scale (only 2 free stand-ins; needs more assigned VMs).
+
+## Needs Josh
+- Go-ahead and a window for any real hub install.
+- Live #238 steps (recovery, updater acceptance on hubs): prohibited until he approves each exact host and effect.
+- Any additional VM assignment for a five-member run.
