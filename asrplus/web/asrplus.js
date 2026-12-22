@@ -478,8 +478,10 @@
   let commandPending = false
   let statusUsable = false
   // Per-hub permissions come from this node's network file.
+  const LINK_MODES = new Set(['monitor','local-monitor'])
   const hubAllows = (hub, action) => {
     const controls = hub?.controls || {}
+    if (LINK_MODES.has(action)) action = 'connect'
     return action === 'drop-client' ? controls.dropClient === true : controls[action] === true
   }
   function selectedCommandHub() { return currentHubs.find(hub => hub.id === commandHub.value) }
@@ -597,11 +599,12 @@
     event.preventDefault()
     const hub = selectedCommandHub()
     const action = commandAction.value
-    if (commandPending || !commandAvailable(hub) || !['connect','disconnect'].includes(action) || !hubAllows(hub, action)) return
+    if (commandPending || !commandAvailable(hub) || !['connect','disconnect','monitor','local-monitor'].includes(action) || !hubAllows(hub, action)) return
     const node = commandNode.value.trim()
     if (!/^[0-9]{3,10}$/.test(node)) return
     commandPending=true;updateCommandControls()
-    try { await control(hub,action,node,action === 'connect' && commandPerm.checked) }
+    const isMode = LINK_MODES.has(action)
+    try { await control(hub,isMode ? 'connect' : action,node,action !== 'disconnect' && commandPerm.checked,isMode ? action : '') }
     finally {commandPending=false;updateCommandControls()}
   })
   // A web transceiver / IaxRpt client row carries a callsign, not a node.
