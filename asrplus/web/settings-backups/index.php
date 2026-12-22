@@ -192,5 +192,18 @@ if ($ok):
     <script src="<?= asrplus_asset('../', 'settings-backups/full.js') ?>"></script>
     <script src="<?= asrplus_asset('../', 'settings-backups/now.js') ?>"></script>
 </section>
+<section class="panel" id="full-restore" aria-labelledby="full-restore-title" hidden>
+    <h2 id="full-restore-title">Restore settings from a full backup</h2>
+    <p>Use this if this node's settings were lost or damaged. Pick a full backup from the destination above. ASRPlus first restores only this node's ASRPlus, ASR and Asterisk settings files into a private folder and shows what would change; nothing is applied until you confirm. The rest of the system (programs, keys, logs, data) is never touched. A safety snapshot of the current settings is saved to the backup destination first, and everything is put back if the restore fails.</p>
+    <p>To restore a whole node, use restic yourself with the saved password.</p>
+    <p><button type="button" id="full-restore-list">Show full backups</button></p>
+    <p id="full-restore-notice" role="status"></p>
+    <p id="full-restore-pick-row" hidden><label>Backup
+        <select id="full-restore-pick"></select></label>
+        <button type="button" id="full-restore-check">Check this backup</button>
+        <button type="button" id="full-restore-go">Restore settings from this backup</button></p>
+    <ul id="full-restore-names" aria-label="Settings files that would change"></ul>
+    <script src="<?= asrplus_asset('../', 'settings-backups/full-restore.js') ?>"></script>
+</section>
 <?php endif;
 asrplus_settings_page_end('settings-backups/', 'backups.js', $ok);

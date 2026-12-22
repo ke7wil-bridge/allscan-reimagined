@@ -35,7 +35,19 @@ control = json.loads((here / "control.json").read_text()) if (here / "control.js
 with (here / "calls.jsonl").open("a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ)}) + "\\n")
 args = sys.argv[1:]
-verb = next(a for a in args if a in ("cat", "init", "backup", "forget"))
+verb = next(a for a in args if a in ("cat", "init", "backup", "forget", "snapshots", "restore"))
+if verb == "snapshots":
+    if control.get("snapshots_rc"):
+        sys.stderr.write(control.get("stderr", ""))
+    sys.stdout.write(json.dumps(control.get("snapshots", [])))
+    sys.exit(control.get("snapshots_rc", 0))
+if verb == "restore":
+    if control.get("restore_rc"):
+        sys.stderr.write(control.get("stderr", ""))
+        sys.exit(control["restore_rc"])
+    import shutil
+    shutil.copytree(here / "tree", args[args.index("--target") + 1], symlinks=True, dirs_exist_ok=True)
+    sys.exit(0)
 repo = here / "repo.ok"
 if verb == "cat":
     if repo.exists():
@@ -99,7 +111,8 @@ class Base(unittest.TestCase):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def verbs(self):
-        return [next(a for a in call["argv"] if a in ("cat", "init", "backup", "forget")) for call in self.calls()]
+        return [next(a for a in call["argv"] if a in ("cat", "init", "backup", "forget", "snapshots", "restore"))
+                for call in self.calls()]
 
     def status(self):
         return json.loads((self.status_dir / "full.json").read_text())

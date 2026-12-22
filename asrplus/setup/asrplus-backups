@@ -23,6 +23,7 @@ import time
 import asrplus_backup_destination as destination
 import asrplus_backup_offnode_restore as offnode
 import asrplus_full_backup as full
+import asrplus_full_restore as fullrestore
 from asrplus_command_integrity import IntegrityError, load_central_hub
 
 
@@ -204,6 +205,30 @@ def now_web(env, request):
         return {"ok": False, "error": "The backup could not be requested on this node."}
 
 
+RESTORE_KEYS = {"fullSnapshots": {"action"}, "fullRestoreCheck": {"action", "snapshot"},
+                "fullRestoreApply": {"action", "snapshot", "confirm"}}
+
+
+def full_restore_web(env, request):
+    """Admin-only restore of ASRPlus/ASR settings from a full (restic) snapshot, on this
+    node. Staged first, safety snapshot, rollback; nothing outside the settings scope is
+    ever touched. Only the page's admin API and the sudo rule can reach this."""
+    action = request["action"]
+    if set(request) != RESTORE_KEYS[action]:
+        return {"ok": False, "error": "Invalid backup settings request."}
+    try:
+        place = fullrestore.FullRestore(local_full(env))
+        if action == "fullSnapshots":
+            return {"ok": True} | place.snapshots()
+        if action == "fullRestoreCheck":
+            return {"ok": True} | place.check(request["snapshot"])
+        return {"ok": True} | place.apply(request["snapshot"], request["confirm"])
+    except destination.DestinationError as error:   # RestoreError and FullError
+        return {"ok": False, "error": str(error)}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The full backup could not be read or restored. Nothing was changed."}
+
+
 def destination_web(env, request):
     # Off-node copies are set per node, on that node's own page (master or member).
     # Secrets are accepted here but never returned; see public_view().
@@ -255,6 +280,8 @@ def web(env, raw):
         if (type(request) is dict and isinstance(request.get("action"), str)
                 and request["action"] in ("full", "fullSave", "fullTest")):
             return full_web(env, request)
+        if type(request) is dict and isinstance(request.get("action"), str) and request["action"] in RESTORE_KEYS:
+            return full_restore_web(env, request)
         if (type(request) is dict and request.get("action") in ("backupNow", "backupNowStatus")):
             return now_web(env, request)
         if (type(request) is dict and isinstance(request.get("action"), str)
