@@ -90,6 +90,58 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.agent.execute_once(self.config, tampered)
 
+    def test_signed_link_modes_run_the_matching_ilink(self):
+        cases = [("monitor", False, "2"), ("monitor", True, "12"),
+                 ("local-monitor", False, "8"), ("local-monitor", True, "18")]
+        for mode, permanent, number in cases:
+            self.links.clear()
+            ack = self.agent.execute_once(self.config, self.command(linkMode=mode, permanent=permanent))
+            self.assertTrue(ack["ok"], ack)
+            self.assertEqual(self.links, [["/usr/sbin/asterisk", "-rx", f"rpt cmd 1998 ilink {number} 2000"]])
+
+    def test_link_mode_refused_when_invalid_or_not_a_connect(self):
+        for extra in ({"linkMode": "listen"}, {"linkMode": "monitor", "_action": "disconnect"}):
+            self.links.clear()
+            action = extra.pop("_action", "connect")
+            ack = self.agent.execute_once(self.config, self.command(action, **extra))
+            self.assertFalse(ack["ok"])
+            self.assertEqual(self.links, [])
+
+    def test_monitor_permanent_still_needs_permanent_authorization(self):
+        config = self.config | {"permanentLinks": False}
+        ack = self.agent.execute_once(config, self.command(linkMode="monitor", permanent=True))
+        self.assertFalse(ack["ok"])
+        self.assertEqual(self.links, [])
+        self.assertTrue(self.agent.execute_once(config, self.command(linkMode="monitor"))["ok"])
+        self.assertEqual(self.links[-1][-1], "rpt cmd 1998 ilink 2 2000")
+
+    def test_custom_helper_gets_link_mode_argument(self):
+        config = self.config | {"controlHelper": ["/usr/local/sbin/custom-link"]}
+        self.agent.execute_once(config, self.command(linkMode="monitor"))
+        self.assertEqual(self.links[-1], ["/usr/local/sbin/custom-link", "connect", "1998", "2000",
+                                          "temporary", "--link-mode", "monitor"])
+        self.agent.execute_once(config, self.command())
+        self.assertNotIn("--link-mode", self.links[-1])
+
+    def test_bridge_doorway_drop_holds(self):
+        # #685: the member's own ASR bridge doorway gets a durable hold, not a raw ilink 11.
+        import asrplus_bridge_hold
+        asr = self.base / "asr-config.json"
+        asr.write_text(json.dumps({"node": "1998", "bridges": [
+            {"id": "dmr", "mode": "dmr", "node": "1001", "cardType": "standard", "fixedBridgeRecovery": True}]}))
+        holds = []
+
+        def hold_run(arguments, **kwargs):
+            holds.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(
+                {"ok": True, "bridgeId": "dmr", "manualDisconnect": True}) + "\n", "")
+        with mock.patch.object(asrplus_bridge_hold, "ASR_CONFIG", asr), \
+                mock.patch.object(asrplus_bridge_hold.subprocess, "run", hold_run):
+            ack = self.agent.execute_once(self.config, self.command("disconnect", node="1001"))
+        self.assertTrue(ack["ok"], ack)
+        self.assertEqual(holds, [[asrplus_bridge_hold.RECOVERY, "--manual-link", "disconnect", "dmr"]])
+        self.assertEqual(self.links, [])
+
     def test_wrong_member_refused(self):
         command = sign_command({"id": os.urandom(16).hex(), "hub": "hub-c", "localNode": "1997",
                                 "action": "connect", "node": "2000"}, KEY, "hub-b-k1")
@@ -246,6 +298,9 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("encryption", json.dumps(projected).lower())
         self.assertEqual(projected["checkedLocal"], result["checkedLocal"])
         self.assertEqual(projected["zone"], result["zone"])
+        # Off-node copy status is reported as a bounded, detail-free projection.
+        self.assertEqual(projected["upload"]["state"], "off")
+        self.assertNotIn("host", projected["upload"])
 
 
 if __name__ == "__main__":

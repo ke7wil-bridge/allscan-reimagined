@@ -430,7 +430,22 @@ def review_settings(config_dir, review_dir, helper, operation, request, now=None
         os.close(state_dir)
 
 
-def review_command(operation):
+DRIFT_SERVICE = "allscan-reimagined-version-drift.service"
+
+
+def refresh_report(runner=subprocess.run) -> bool:
+    """Re-run the drift audit now so a new approval shows without waiting for
+    the 30-minute timer. Uses the installed oneshot unit, so the report is
+    written exactly as the timer writes it. Best effort: approval stands."""
+    try:
+        result = runner(["systemctl", "start", DRIFT_SERVICE], capture_output=True, text=True,
+                        timeout=10, check=False)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def review_command(operation, runner=subprocess.run):
     try:
         if os.geteuid() != 0:
             raise ValueError("root required")
@@ -440,6 +455,8 @@ def review_command(operation):
         result = review_settings(Path("/etc/allscan-reimagined"), Path("/run/allscan-reimagined-config-review"),
                                  Path("/opt/allscan-reimagined/current/scripts/asr-config-export.py"),
                                  operation, json.loads(raw))
+        if result.get("approved") is True or result.get("alreadyApproved") is True:
+            result["refreshed"] = refresh_report(runner)
         print(json.dumps(result))
         return 0
     except (OSError, ValueError, KeyError, TypeError, ImportError, AttributeError):

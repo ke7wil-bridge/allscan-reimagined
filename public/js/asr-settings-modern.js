@@ -241,7 +241,12 @@
       option.textContent = (link.querySelector('strong') || link).textContent.trim()
       option.selected = link.getAttribute('aria-current') === 'page'; select.appendChild(option)
     })
-    select.addEventListener('change', function () { window.location.assign(select.value) })
+    select.addEventListener('change', function () {
+      var target
+      try { target = new URL(select.value, window.location.href) } catch (error) { return }
+      // Only follow ordinary same-site pages (never javascript: or other origins).
+      if ((target.protocol === 'http:' || target.protocol === 'https:') && target.origin === window.location.origin) window.location.assign(target.href)
+    })
     label.appendChild(select); nav.parentNode.insertBefore(label, nav)
   }
   function flattenSections() {

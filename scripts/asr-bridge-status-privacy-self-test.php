@@ -54,9 +54,16 @@ $start = strpos($api, "if (\$action === 'standard-bridge-link') {");
 $end = strpos($api, "if (\$action === 'standard-bridge-repair') {", $start);
 assertPrivacy($start !== false && $end !== false, 'standard link action missing');
 $route = substr($api, $start, $end - $start);
-foreach (['asr_require_post()', 'asr_require_same_origin()', 'asr_require_modify()', 'asr-standard-link', 'escapeshellarg($verb)', 'escapeshellarg($bridgeId)'] as $guard) {
+foreach (['asr_require_post()', 'asr_require_same_origin()', 'asr_require_admin()', 'asr-standard-link', 'escapeshellarg($verb)', 'escapeshellarg($bridgeId)'] as $guard) {
     assertPrivacy(str_contains($route, $guard), 'standard link action missing guard: ' . $guard);
 }
+assertPrivacy(!str_contains($route, 'asr_require_modify()'), 'standard link control must be admin-only (#685)');
+$start = strpos($api, "if (\$action === 'beacon-control') {");
+$end = strpos($api, "if (\$action === 'standard-bridge-link') {", $start);
+assertPrivacy($start !== false && $end !== false, 'Beacon control action missing');
+$route = substr($api, $start, $end - $start);
+// #685: every Beacon verb, connect and disconnect included, needs an administrator.
+assertPrivacy(str_contains($route, 'asr_require_admin();') && !str_contains($route, 'asr_require_modify()'), 'Beacon control must be admin-only (#685)');
 }
 $api = file_get_contents(__DIR__ . '/../server/asr-api.php');
 $start = strpos($api, 'function asr_beacon_card_entry(');

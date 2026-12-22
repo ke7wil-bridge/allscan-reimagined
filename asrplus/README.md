@@ -62,6 +62,25 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   only). Each node keeps its own list aside (root-only file) the first time and
   puts it back when sharing is turned off. A node that never had sharing on is
   never touched. Edits made in ASR on a node stay until the master next saves.
+- Schedule control (`common/asrplus_schedules.py`, `setup/asrplus-schedules`,
+  `asrplus-schedules-apply.service`, the dashboard's Schedules page): optional,
+  off by default, master only. While on, the master can pause and resume the
+  cron schedules, and enable, disable, pause or resume the systemd timers, that
+  each node lists, from one page. What may be touched is decided on each node,
+  never by the master: the node's root-owned `/etc/asrplus/schedule-control.json`
+  lists schedule names (each one plain file directly in `/etc/cron.d`) and timer
+  units, set with `asrplus-schedules allow schedule|timer ...` (`suggest` shows
+  candidates). The timers that keep a node connected to the master (agent,
+  puller, capacity apply, update manager) can never be listed. A pause only
+  prefixes each job line with `#asrplus-paused# `; resume removes exactly that
+  marker, so nothing is lost. Pausing a timer stops it until the node
+  restarts; disabling it also stops it at boot. The switch is the master's
+  `/etc/asrplus/schedules.json` plus each member's signed `scheduleControl`
+  setting. A change to a member is one signed `schedule-set` command (the
+  request helper never accepts it); the sandboxed agent hands it to a root
+  oneshot unit, and the page shows the result in the member's next report.
+  The Netoholics Monday net-link crontab entries can be moved to a file in
+  `/etc/cron.d` and listed here (site setup, not part of the package).
 - Report email (`common/asrplus_report_mail.py`, the Alerts page's Report email
   section, `asrplus-alerts reports on|off|test`): optional, off by default,
   master only, read-only. Rides the alerts timer and the alerts email channels
@@ -186,6 +205,17 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   (`--profile`) and are always left alone, so no feature stops on the switch.
   Because pieces left alone are not this package's, an adopted node does not
   self-update with ASR until it is fully on the package.
+  The profile's optional `import` block (`common/asrplus_adopt_import.py`)
+  says where the network's own capacity limit, exemptions, refusal recording
+  (with its pinned hash) and idle tiers live. The scan shows those values;
+  apply copies exactly those values into the master's capacity settings and
+  each keyed member's signed settings as "held": capacity, refusing and idle
+  enforcement stay off, so the network's own system keeps doing the work.
+  Tiers given in stations must convert to a percent exactly, or the import is
+  refused. A malformed or changed source refuses the whole apply with a plain
+  message and changes nothing; existing ASRPlus capacity files are never
+  overwritten; `adopt verify` re-reads the sources and checks the signed
+  settings; `adopt rollback --yes` removes it all.
 - Capacity limit (optional, off by default; `common/asrplus_capacity*.py`,
   `member/asrplus-capacityd`, `setup/asrplus-capacity`, `capacity/`): caps
   how many stations can connect to each chosen node, checked by app_rpt

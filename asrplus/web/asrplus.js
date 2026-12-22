@@ -608,11 +608,12 @@
   const isCallsignClientNode = node => /^[A-Za-z0-9]{1,3}[0-9][A-Za-z0-9]{1,7}$/.test(String(node)) && /[A-Za-z]/.test(String(node))
   const isCallsignClient = connection => isCallsignClientNode(connection?.node) &&
     (String(connection?.label || '') === 'IaxRpt / Web Transceiver client' || String(connection?.mode || '') === 'IAX')
-  async function control(hub, action, node, permanent = false) {
+  async function control(hub, action, node, permanent = false, linkMode = '') {
     // Resolve the latest hub state instead of trusting a captured table snapshot.
     hub = currentHubs.find(h => h.id === hub.id)
     if (!commandAvailable(hub)) { recordCommandMessage(hub,'Remote controls are not available for this hub.'); return }
     if (!['connect','disconnect','drop-client'].includes(action)) return
+    if (linkMode && (action !== 'connect' || !['monitor','local-monitor'].includes(linkMode))) return
     if (!hubAllows(hub, action)) { recordCommandMessage(hub,'That action is turned off for '+hub.name+'.'); return }
     if (permanent && hub.controls?.permanent !== true) { recordCommandMessage(hub,'Permanent links are turned off for '+hub.name+'.'); return }
     const verb = action === 'connect' ? 'Connect' : action === 'drop-client' ? 'Drop client' : 'Disconnect'
@@ -643,7 +644,7 @@
       const response = await fetch('api.php', {
         method: 'POST', credentials: 'same-origin', signal:abort.signal,
         headers: { 'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control' },
-        body: JSON.stringify({ hub: hub.id, action, node, permanent }),
+        body: JSON.stringify(linkMode ? { hub: hub.id, action, node, permanent, linkMode } : { hub: hub.id, action, node, permanent }),
       })
       const payload = await response.json()
       if(!payload||typeof payload!=='object'||Array.isArray(payload)){uncertain();return}
@@ -657,6 +658,7 @@
       const message=payload.message||(payload.queued===true?'Command queued; checking live status.':'Request acknowledged; checking live status.')
       recordCommandMessage(hub,verb+' '+node+': '+message)
       observe()
+      if(payload.queued===true&&/^[a-f0-9]{32}$/.test(String(payload.id||''))&&(action==='connect'||action==='disconnect'))void watchLinkReceipt(hub,verb+' '+node,payload.id)
     } catch {
       uncertain()
     } finally {
@@ -665,6 +667,29 @@
       updateLinkButtons()
       updateCommandControls()
     }
+  }
+  // Ask the controller what the node itself reported for a queued link command.
+  // Read-only; the answer is signed on the node and re-checked on the controller.
+  async function watchLinkReceipt(hub,label,id){
+    const deadline=Date.now()+200000
+    while(Date.now()<deadline){
+      await new Promise(resolve=>window.setTimeout(resolve,3000))
+      let payload=null
+      try{
+        const response=await fetch('api.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-ASRPlus-Requested-With':'control'},
+          body:JSON.stringify({hub:hub.id,action:'link-result',id})})
+        payload=await response.json()
+      }catch{continue}
+      const state=payload&&typeof payload==='object'?payload.state:''
+      if(state==='pending'||!state)continue
+      const text={confirmed:'confirmed by the node.',failed:'the node reported it failed.',uncertain:'the node could not tell; check live status before retrying.',
+        refused:'the node\'s receipt did not verify and was ignored.','not-confirmed':'not confirmed by the node; check live status before retrying.'}[state]
+      if(!text)return
+      const detail=state==='failed'&&payload.message?' '+String(payload.message).slice(0,160):''
+      recordCommandMessage(hub,label+': '+text+detail)
+      return
+    }
+    recordCommandMessage(hub,label+': not confirmed by the node; check live status before retrying.')
   }
   function bridgeConfirmed(card, request) {
     if (!card) return false
@@ -858,7 +883,8 @@
     label.append(element('span', 'backup-light'), document.createTextNode(text))
     const schedule = `${String(Number(backup.scheduleHour ?? 3)).padStart(2, '0')}:00 node local time${backup.zone ? ` (${backup.zone})` : ''}`
     const latest = backup.latestLocal ? ` Latest verified: ${backup.latestLocal}.` : ''
-    label.title = `${text}. Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
+    const checked = backup.verify && backup.verify.result ? ` Test restore check: ${backup.verify.result === 'ok' ? 'passed' : 'failed'}${backup.verify.atLocal ? ` (${backup.verify.atLocal})` : ''}.` : ''
+    label.title = `${text}.${checked} Schedule: ${schedule}; retention: ${Number(backup.retention ?? 7)}; saved copies: ${Number(backup.copies ?? 0)}.${latest}`
     return label
   }
 
