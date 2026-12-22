@@ -24,7 +24,7 @@ dev-1 and dev-2 belong to the Update Manager proofs and are not used here.
 snapshot taken, rollback path tested on the stand-in, failed units = 0, node links unchanged, ASR revision matches, ASRPlus off until set up, idle-disconnect enforcement still disabled.
 
 ## Harness scenarios
-`capacity-cap`, `archivedir`, `idle-disconnect` (monitor, enforcement stays off), `exemptions` (verified list, same revision everywhere) and `controller-loss` (members keep enforcing alone, controller hears them again). Offline-tested. Live 2026-12-22 on 641893 alone (standalone master, limit 2, idle monitor): `capacity-cap` and `idle-disconnect` PASS. `exemptions` and `controller-loss` wait for two VMs that can reach each other (dev-3 is on a host-only /30 with no route to 641893). The live run found and fixed two harness bugs: requests were not canonical JSON, and already-connected stations were not counted.
+`capacity-cap`, `archivedir`, `idle-disconnect` (monitor, enforcement stays off), `exemptions` (verified list, same revision everywhere) and `controller-loss` (members keep enforcing alone, controller hears them again). Offline-tested and run live 2026-12-22 on 641893 (master) + dev-3 (member, second adapter on the 641893 test network, limit 2, idle monitor, signed exemption list on): all five scenarios PASS on both nodes (evidence `~/qa-evidence/20261222/asrplus-311-vm-harness/20261222T184752-dd5ae4/`). The live runs found and fixed two harness bugs: requests were not canonical JSON, and already-connected stations were not counted. Harness note: a new guest address needs its SSH host key trusted (verify the fingerprint first).
 
 ## Not covered yet
 - Idle disconnect actually disconnecting a station (enforcement stays disabled until separately approved).
