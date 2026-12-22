@@ -201,8 +201,9 @@ only; the root helper re-checks every field.
 - **Test destination** creates the encrypted repository if it is not there yet
   (and nothing else).
 
-Not implemented here: restoring a full backup (use restic directly, with the
-password above) and VM qualification. This slice is tested offline with fake restic/rclone
+Not implemented here: restoring a whole node from a full backup (use restic
+directly, with the password above; see "Restore settings from a full backup" below
+for the settings-only restore) and VM qualification. This slice is tested offline with fake restic/rclone
 programs only; it has not been run against a real restic or a live node.
 
 Alerts (optional, off unless network Alerts are on): the master raises one plain-English
@@ -229,3 +230,41 @@ the configured number of copies. A request nobody picks up expires after 30
 minutes. At most one request per kind every 10 minutes; a full backup that is
 already running is never started twice. The page shows plain-English progress
 (waiting, running, done, failed) and the node-local time of the result.
+
+## Restore settings from a full backup (optional, administrators only)
+
+Per node, on that node's own Settings backups page, under "Restore settings from
+a full backup". The section appears only once full backups have been set up on
+the node (a saved destination) and restic is installed; nothing runs until an
+administrator clicks. Nothing is restored automatically.
+
+1. "Show full backups" lists this node's snapshots (newest first, at most 30,
+   node-local times) from the saved destination, using the same root-only
+   password, credentials and pinned SFTP identity as the backup job. The page
+   sends only a 12-character snapshot id; the helper looks it up in its own
+   fresh listing.
+2. "Check this backup" restores only the settings files into a private staging
+   folder (`full-restore-staging`, 0700, cleared afterwards), compares them
+   with this node by content, and shows how many differ and which files. It
+   changes nothing.
+3. "Restore settings from this backup" asks for one plain-language confirmation
+   (the helper also requires `confirm: true`), stages again, saves a safety
+   snapshot of the current settings to the same repository (tag
+   `asrplus-prerestore`, last three kept), then replaces the differing files one
+   at a time keeping owner and mode. If any step fails every changed file is put
+   back and the page says so. Services pick up files when they next reload.
+
+**Scope.** Only the settings the local settings backup already covers: ASR
+`config.json`, `secrets.json` and `station-map-cache.json`, the listed ASRPlus
+settings files, `asrplus-network.json`, `asrplus-agent.json`, and Asterisk
+`*.conf` / `custom/*.conf`. restic is asked for exactly those paths, links and
+special files in the staging folder are deleted, and the same allow-list used for
+settings backups filters what is applied. The operating system, other programs,
+signing and SSH keys, logs and data are never overwritten. A restore of anything
+wider is deliberately not offered; use restic directly.
+
+The restore is refused while a full backup is running, when restic or the
+repository password is missing (a replacement password is never made), or when
+the destination cannot be reached; each says so in plain English and changes
+nothing. Offline tests use a fake restic only; it has not been run against a real
+restic repository or a live node.
