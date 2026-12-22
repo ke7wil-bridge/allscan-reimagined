@@ -21,6 +21,7 @@ import uuid
 
 import asrplus_activity
 import asrplus_bridge_control
+import asrplus_link_mode
 import asrplus_link_receipt
 from asrplus_command_integrity import load_central_hub, sign_command, verify_command
 from asrplus_drop_client import drop_client, normalize_callsign
@@ -92,9 +93,13 @@ LOGGED_ACTIONS = {"connect", "disconnect", "drop-client", "bridge-control", "ban
 
 
 def activity_summary(action: str, node: str, label: str, permanent: bool = False,
-                     kind: str = "", value: str = "", duration: str = "") -> str:
+                     kind: str = "", value: str = "", duration: str = "", link_mode: str = "") -> str:
     if action == "connect":
-        return f"Connect {node} to {label}" + (" (permanent link)" if permanent else "")
+        suffix = " (permanent link)" if permanent else ""
+        if link_mode:
+            how = "Monitor" if link_mode == "monitor" else "Local monitor"
+            return f"{how} {node} from {label}" + suffix
+        return f"Connect {node} to {label}" + suffix
     if action == "disconnect":
         return f"Disconnect {node} from {label}"
     if action == "drop-client":
@@ -143,8 +148,24 @@ def notify_member(hub: asrplus_network.Hub) -> None:
         pass
 
 
+REMOTE_STATUS_ROOT = Path("/var/lib/asrplus/remote-status")
+NEEDS_UPDATE_FOR_MODES = "This node needs the ASRPlus update before monitor links"
+
+
+def member_supports_link_modes(member: asrplus_network.Hub) -> bool:
+    """True only if the member's own latest status says its agent understands link modes."""
+    try:
+        status = json.loads((REMOTE_STATUS_ROOT / f"{member.id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(status, dict) and status.get("link_modes") is True
+
+
 def queue_remote(command: dict, member: asrplus_network.Hub, requested_hub: str) -> dict:
     """Sign and queue one command for a member node's agent."""
+    if command.get("linkMode") and not member_supports_link_modes(member):
+        # An older agent would ignore the field and connect transceive: refuse instead.
+        raise ValueError(NEEDS_UPDATE_FOR_MODES)
     if not member.allows(str(command.get("action")), command.get("permanent") is True):
         raise ValueError(refusal(member, str(command.get("action")), command.get("permanent") is True))
     local_node = member.node
@@ -274,6 +295,7 @@ def main() -> int:
         action = str(request.get("action", "")).lower()
         node = str(request.get("node", ""))
         permanent = request.get("permanent") is True
+        link_mode = asrplus_link_mode.clean(request.get("linkMode"), action)
         actor = re.sub(r"[^A-Za-z0-9_.@-]", "", str(request.get("actor", "")))[:80]
         if action == "fanout":
             # Called by the controller's Global Ban / AllStar ban helpers after a
@@ -375,6 +397,7 @@ def main() -> int:
         command = {
             "id": command_id, "utc": utc_now(), "hub": hub_name, "localNode": hub.node,
             "action": action, "node": node, "permanent": permanent, "actor": actor,
+            **({"linkMode": link_mode} if link_mode else {}),
             "kind": kind if action in {"ban", "unban"} else "",
             "value": value if action in {"ban", "unban"} else "",
             "duration": ban_duration if action == "ban" else "",
@@ -398,7 +421,7 @@ def main() -> int:
             elif action == "bridge-control":
                 result = asrplus_bridge_control.execute(command)
             else:
-                ilink = "13" if action == "connect" and permanent else "3" if action == "connect" else "11"
+                ilink = asrplus_link_mode.ilink_code(action, link_mode, permanent)
                 # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
                 result = link_or_hold(action, hub.node, node, lambda: execute_native_link(
                     ["/usr/sbin/asterisk", "-rx", f"rpt cmd {hub.node} ilink {ilink} {node}"]))
@@ -412,12 +435,12 @@ def main() -> int:
                         "outcome": outcome}
             response["message" if result["ok"] else "error"] = result["message"]
             log_activity(actor, action, {"acknowledged": "done", "uncertain": "uncertain"}.get(outcome, "failed"),
-                         activity_summary(action, node, hub.label, permanent), hub, node,
+                         activity_summary(action, node, hub.label, permanent, link_mode=link_mode), hub, node,
                          str(result.get("message", "")))
         else:
             command = queue_remote(command, hub, hub_name)
             response = {"ok": True, "queued": True, "id": command_id, "message": f"{action.title()} command queued; awaiting confirmed link state."}
-            log_activity(actor, action, "queued", activity_summary(action, node, hub.label, permanent),
+            log_activity(actor, action, "queued", activity_summary(action, node, hub.label, permanent, link_mode=link_mode),
                          hub, node, "Sent to the node; it carries it out within a few seconds.")
         print(json.dumps(response))
         return 0 if response["ok"] else 1

@@ -167,6 +167,62 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(response["queued"])
         self.assertEqual(self.local_runs[-1][0], ["/usr/sbin/asterisk", "-rx", "rpt cmd 1999 ilink 13 2000"])
 
+    def test_link_modes_pick_the_asr_ilink_number(self):
+        expected = {("monitor", False): "2", ("monitor", True): "12",
+                    ("local-monitor", False): "8", ("local-monitor", True): "18",
+                    ("transceive", False): "3", ("transceive", True): "13"}
+        for (mode, permanent), number in expected.items():
+            code, response = self.run_control({"hub": "main", "action": "connect", "node": "2000",
+                                               "permanent": permanent, "linkMode": mode, "actor": "op"})
+            self.assertEqual(code, 0, response)
+            self.assertEqual(self.local_runs[-1][0][-1], f"rpt cmd 1999 ilink {number} 2000")
+
+    def test_link_mode_is_validated(self):
+        for bad in ({"linkMode": "listen"}, {"linkMode": "monitor", "action": "disconnect"},
+                    {"linkMode": ["monitor"]}, {"linkMode": "monitor; reboot"}):
+            before = len(self.local_runs)
+            code, _ = self.run_control({"hub": "main", "action": "connect", "node": "2000",
+                                        "actor": "op"} | bad)
+            self.assertEqual(code, 1, bad)
+            self.assertEqual(len(self.local_runs), before)
+
+    def mark_member(self, hub, supported):
+        root = self.control.REMOTE_STATUS_ROOT
+        root.mkdir(parents=True, exist_ok=True)
+        (root / f"{hub}.json").write_text(json.dumps({"link_modes": True} if supported else {}))
+
+    def test_old_member_agent_is_refused_monitor_links(self):
+        self.control.REMOTE_STATUS_ROOT = Path(self.temp.name) / "remote-status"
+        for state in (None, False):  # no status at all, then status without the capability
+            if state is False:
+                self.mark_member("hub-b", False)
+            code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2000",
+                                               "linkMode": "monitor", "actor": "op"})
+            self.assertEqual(code, 1)
+            self.assertIn("needs the ASRPlus update before monitor links", response["error"])
+            self.assertEqual(self.queued("hub-b"), [])
+        # A plain connect still works for the same old member.
+        self.assertEqual(self.run_control({"hub": "hb", "action": "connect", "node": "2000",
+                                           "actor": "op"})[0], 0)
+        self.mark_member("hub-b", True)
+        code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2001",
+                                           "linkMode": "monitor", "actor": "op"})
+        self.assertEqual(code, 0, response)
+
+    def test_member_monitor_is_signed_with_link_mode(self):
+        self.control.REMOTE_STATUS_ROOT = Path(self.temp.name) / "remote-status"
+        self.mark_member("hub-b", True)
+        code, response = self.run_control({"hub": "hb", "action": "connect", "node": "2000",
+                                           "linkMode": "local-monitor", "actor": "op"})
+        self.assertEqual(code, 0, response)
+        [command] = self.queued("hub-b")
+        self.assertEqual(command["linkMode"], "local-monitor")
+        verify_command(command, self.keys["hub-b"], "hub-b-k1", "hub-b", "1998")
+        self.run_control({"hub": "hb", "action": "connect", "node": "2001", "actor": "op"})
+        plain = [c for c in self.queued("hub-b") if c["node"] == "2001"]
+        self.assertEqual(len(plain), 1)
+        self.assertNotIn("linkMode", plain[0])
+
     def test_controller_bridge_doorway_drop_holds(self):
         # #685: a node-list drop of an ASR bridge doorway must not be relinked by recovery.
         import asrplus_bridge_hold

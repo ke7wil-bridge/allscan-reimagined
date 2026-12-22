@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import asrplus_orphan_temp
 import asrplus_settings_backup
 import asrplus_backup_destination
 import asrplus_bridge_inventory
@@ -271,6 +272,7 @@ def sanitize_status(hub: str, payload: dict) -> dict:
         "kentucky_received_epoch_ms": time.time_ns() // 1_000_000,
         "asrplus_version": asrplus_network.clean_version(payload.get("asrplus_version")),
         "settings_backup": clean_settings_backup(payload.get("settings_backup")),
+        "link_modes": payload.get("link_modes") is True,
     } | update_facts(payload)
     status_extra = site("status_extra")
     extra = status_extra(hub, HUB_NODES[hub], payload) if status_extra else {}
@@ -881,7 +883,16 @@ def pull_loop(stop: threading.Event | None = None) -> int:
                 security_audit(hub_id, "pull-failed", False, str(error)[:120])
                 delay = 5.0
 
+    next_cleanup = 0.0
     while not stop.is_set():
+        if time.time() >= next_cleanup:
+            next_cleanup = time.time() + 3600
+            try:
+                removed = sum(len(v) for v in asrplus_orphan_temp.clean(apply=True).values())
+                if removed:
+                    print(f"removed {removed} orphaned temp file(s)", file=sys.stderr, flush=True)
+            except Exception as error:
+                print(f"temp cleanup failed: {str(error)[:120]}", file=sys.stderr, flush=True)
         try:
             NETWORK = asrplus_network.load()
             HUB_NODES = {hub.id: hub.node for hub in NETWORK.members()}
