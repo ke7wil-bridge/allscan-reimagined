@@ -45,6 +45,7 @@ from asrplus_command_integrity import (
 UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
 # Optional capacity limit: restart Asterisk only when a capacity change waits (signed only).
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
+CRON_ACTIONS = frozenset({"schedule-set"})
 SITE_HOOKS_PATH = Path(os.environ.get("ASRPLUS_SITE_HOOKS", "/opt/asrplus-site/asrplus_site_hooks.py"))
 SITE_HOOKS_OWNER = 0
 HUB_NODES: dict[str, str] = {}
@@ -307,6 +308,14 @@ def update_facts(payload: dict) -> dict:
     capacity = _clean_node(payload.get("capacity")) if _clean_node else None
     if capacity is not None:
         facts["capacity"] = capacity
+    # The optional schedule control: the schedules and timers the node lists, bounded.
+    try:
+        from asrplus_schedules import clean_facts
+    except ImportError:
+        clean_facts = None
+    cron = clean_facts(payload.get("scheduleControl")) if clean_facts else None
+    if cron is not None:
+        facts["scheduleControl"] = cron
     return facts
 
 
@@ -419,6 +428,8 @@ def validate_queued_command(hub: str, command: dict, integrity: dict, *,
     definition = member(hub)
     if command.get("action") in CAPACITY_ACTIONS and not is_signed_command(command):
         raise IntegrityError("a capacity restart must be signed")
+    if command.get("action") in CRON_ACTIONS and not is_signed_command(command):
+        raise IntegrityError("a schedule change must be signed")
     # A restricted member takes only its listed actions plus signed updates
     # and signed capacity restarts.
     if (definition.restricted or command.get("action") == "bridge-control") and command.get("action") not in definition.actions | UPDATE_ACTIONS | CAPACITY_ACTIONS:
