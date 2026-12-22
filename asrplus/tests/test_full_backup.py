@@ -24,7 +24,7 @@ import asrplus_full_backup as full
 sys.path.insert(0, str(BASE / "tests"))
 import test_backup_destination as tbd
 
-SECRET = "SuperSecretFixtureValue1234567890abcd"
+CANARY = "SuperSecretFixtureValue1234567890abcd"
 ACCESS = "AKIAFIXTURE0001"
 UTC = ZoneInfo("UTC")
 FAKE_RESTIC = """#!/usr/bin/python3
@@ -134,7 +134,7 @@ class Validation(Base):
                {"enabled": True, "type": "rclone", "remote": "ok", "path": "../../etc"},
                {"enabled": True, "type": "sftp", "host": "-oProxyCommand=x", "user": "u", "directory": "d"},
                {"enabled": True, "type": "s3", "endpoint": "http://plain.example.com", "region": "us-east-1",
-                "bucket": "bkt", "accessKey": ACCESS, "secretKey": SECRET},
+                "bucket": "bkt", "accessKey": ACCESS, "secretKey": CANARY},
                {"enabled": "yes"}, "nope"]
         for request in bad:
             with self.subTest(request=request), self.assertRaises(full.FullError):
@@ -148,17 +148,17 @@ class Validation(Base):
 
     def test_secrets_root_only_never_returned_and_kept_when_blank(self):
         s3 = {"enabled": True, "type": "s3", "endpoint": "https://s3.example.com", "region": "us-east-1",
-              "bucket": "bkt", "accessKey": ACCESS, "secretKey": SECRET}
+              "bucket": "bkt", "accessKey": ACCESS, "secretKey": CANARY}
         result = self.job.save(s3)
-        self.assertNotIn(SECRET, json.dumps(result))
+        self.assertNotIn(CANARY, json.dumps(result))
         self.assertNotIn(ACCESS, json.dumps(result))
         self.assertTrue(result["full"]["secretSaved"])
         for name in (full.CONFIG_NAME, full.PASSWORD_NAME, full.STATE_NAME):
             self.assertEqual(stat.S_IMODE((self.state / name).stat().st_mode), 0o600, name)
         self.job.save(dict(s3, accessKey="", secretKey=""))
-        self.assertEqual(json.loads((self.state / full.CONFIG_NAME).read_text())["secretKey"], SECRET)
+        self.assertEqual(json.loads((self.state / full.CONFIG_NAME).read_text())["secretKey"], CANARY)
         for name in (full.STATUS_NAME,):
-            self.assertNotIn(SECRET, (self.status_dir / name).read_text())
+            self.assertNotIn(CANARY, (self.status_dir / name).read_text())
         self.job.save({"enabled": True, "type": "folder", "path": "/media/usb/x"})
         with self.assertRaises(full.FullError):   # secrets are not carried across destination types
             self.job.save(dict(s3, accessKey="", secretKey=""))
@@ -262,12 +262,12 @@ class Failures(Base):
         self.enable()
 
     def test_failure_is_plain_secret_free_and_retries_are_bounded(self):
-        self.control(backup_rc=1, stderr=f"Fatal: leaked {SECRET} {ACCESS} connection refused")
+        self.control(backup_rc=1, stderr=f"Fatal: leaked {CANARY} {ACCESS} connection refused")
         first = self.tick_at(2, 4)
         self.assertEqual(first["state"], "failed")
         self.assertEqual(first["message"], "Could not reach the backup destination.")
-        self.assertNotIn(SECRET, (self.status_dir / full.STATUS_NAME).read_text())
-        self.assertNotIn(SECRET, (self.state / full.STATE_NAME).read_text())
+        self.assertNotIn(CANARY, (self.status_dir / full.STATUS_NAME).read_text())
+        self.assertNotIn(CANARY, (self.state / full.STATE_NAME).read_text())
         runs = self.verbs().count("backup")
         self.tick_at(2, 4, 10)    # too soon: waits
         self.assertEqual(self.verbs().count("backup"), runs)
@@ -329,20 +329,20 @@ class Failures(Base):
 class Destinations(Base):
     def test_credentials_only_in_environment_never_command_line_or_status(self):
         self.job.save({"enabled": True, "type": "s3", "endpoint": "https://s3.example.com", "region": "us-east-1",
-                       "bucket": "bkt", "prefix": "full", "accessKey": ACCESS, "secretKey": SECRET, "hour": 0})
+                       "bucket": "bkt", "prefix": "full", "accessKey": ACCESS, "secretKey": CANARY, "hour": 0})
         self.assertEqual(self.tick_at(3, 1)["state"], "ok")
         password = (self.state / full.PASSWORD_NAME).read_text().strip()
         for call in self.calls():
             line = " ".join(call["argv"])
-            self.assertNotIn(SECRET, line)
+            self.assertNotIn(CANARY, line)
             self.assertNotIn(ACCESS, line)
             self.assertNotIn(password, line)
-            self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], SECRET)
+            self.assertEqual(call["env"]["AWS_SECRET_ACCESS_KEY"], CANARY)
             self.assertEqual(call["env"]["RESTIC_PASSWORD_FILE"], str(self.state / full.PASSWORD_NAME))
             self.assertNotIn("RESTIC_PASSWORD", call["env"])
             self.assertEqual(call["argv"][call["argv"].index("-r") + 1], "s3:https://s3.example.com/bkt/full/node-a")
         for path in self.status_dir.iterdir():
-            self.assertNotIn(SECRET, path.read_text())
+            self.assertNotIn(CANARY, path.read_text())
             self.assertNotIn(password, path.read_text())
 
     def test_environment_is_not_inherited(self):
@@ -434,9 +434,9 @@ class Web(Base):
         self.assertFalse(self.call(action="full")["full"]["enabled"])
         result = self.call(action="fullSave", full={"enabled": True, "type": "s3", "endpoint": "https://s3.example.com",
                                                     "region": "us-east-1", "bucket": "bkt", "accessKey": ACCESS,
-                                                    "secretKey": SECRET})
+                                                    "secretKey": CANARY})
         self.assertTrue(result["ok"], result)
-        self.assertNotIn(SECRET, json.dumps(result))
+        self.assertNotIn(CANARY, json.dumps(result))
         self.assertTrue(self.call(action="fullSave", full={"enabled": True, "type": "folder", "path": "/media/usb"})["ok"])
         self.assertTrue(self.call(action="fullTest")["ok"])
 
@@ -456,23 +456,23 @@ class Web(Base):
         live.parent.mkdir(parents=True)
         live.write_text(json.dumps({"hubs": [{"id": "hub-b", "settingsBackup": {"full": {
             "state": "ok", "enabled": True, "type": "sftp", "lastOkLocal": "2026-01-02 04:00 UTC",
-            "host": "must-not-pass", "secretKey": SECRET}}}]}))
+            "host": "must-not-pass", "note": CANARY}}}]}))
         rows = self.call(action="overview")["nodes"]
         self.assertEqual(rows[0]["full"]["state"], "off")
         self.assertEqual((rows[1]["full"]["state"], rows[1]["full"]["lastOkLocal"]), ("ok", "2026-01-02 04:00 UTC"))
         self.assertNotIn("host", rows[1]["full"])
-        self.assertNotIn(SECRET, json.dumps(rows))
+        self.assertNotIn(CANARY, json.dumps(rows))
 
 
 class Projection(unittest.TestCase):
     def test_projection_is_bounded(self):
-        value = full.project_status({"state": "ok", "type": "s3", "secretKey": SECRET, "enabled": True,
+        value = full.project_status({"state": "ok", "type": "s3", "secretKey": CANARY, "enabled": True,
                                      "lastOkUtc": "x" * 50, "checkedLocal": "<script>", "message": "m" * 500})
         self.assertEqual(set(value), {"state", "type", "enabled", "hour", "message", "checkedUtc", "lastOkUtc",
                                       "sinceUtc", "checkedLocal", "lastOkLocal", "zone"})
         self.assertEqual((value["lastOkUtc"], value["checkedLocal"], len(value["message"])), ("", "", 200))
         self.assertEqual(full.project_status({"state": "weird"})["state"], "off")
-        self.assertNotIn(SECRET, json.dumps(value))
+        self.assertNotIn(CANARY, json.dumps(value))
 
 
 class Alerts(unittest.TestCase):
