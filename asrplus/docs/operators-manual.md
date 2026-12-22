@@ -129,8 +129,8 @@ revokes its master-side key and status.
 
 The master is always listed first. Add or reorder members from the network
 configuration workflow, then verify the Dashboard and Updates page use the
-same order. Rolling updates default to members in that order and the master
-last. Never edit generated key or integrity files to change display order.
+same order. Rolling updates default to the master first and then the members in that
+order; you can reorder them on the Updates page. Never edit generated key or integrity files to change display order.
 
 ### 3.5 Adopt an existing network
 
@@ -280,8 +280,9 @@ Rolling updates are **off by default**.
 
 1. Open **Updates > Rolling updates**.
 2. Turn the feature on for the participating nodes.
-3. Arrange members in rollout order; keep the master last unless there is a
-   specific operational reason to change it.
+3. The master is first by default, then the members. Reorder them if you
+   need a different rollout order. Each node shows a light: green up to date,
+   amber update available or updating, red update failed, grey not known yet.
 4. Check for an update. A check does not download or install it.
 5. Review the pinned version and checksum.
 6. Start the rollout.
@@ -463,7 +464,7 @@ member to rotate its command key after suspected exposure.
 4. Review Alerts and Updates recent activity before retrying a command.
 5. Treat **queued** or **acknowledged** as pending. Wait for confirmed live
    status.
-6. Keep the master first in records and last in rolling update order.
+6. Keep the master first in records and, by default, in rolling update order.
 7. Test full-system restore separately from ASRPlus settings backups.
 
 ## 8. Troubleshooting

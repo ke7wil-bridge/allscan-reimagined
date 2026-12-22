@@ -82,6 +82,14 @@
       cell(row, `${node.label} (${node.node})${node.controller ? ' · master' : ''}`);
       cell(row, node.asrVersion || '?');
       cell(row, node.asrplusVersion ? node.asrplusVersion + (node.asrplusManaged === 'adopted' ? ' (adopted)' : '') : '?');
+      const light = node.light || { state: 'unknown', text: 'Not known yet' };
+      const lightCell = cell(row, '');
+      const dot = document.createElement('span');
+      dot.className = `update-light light-${/^[a-z]+$/.test(light.state) ? light.state : 'unknown'}`;
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', light.text);
+      dot.title = light.text;
+      lightCell.append(dot, document.createTextNode(` ${light.text}`));
       const [text, className] = nodeState(node);
       cell(row, text, className);
       const move = cell(row, '', 'move');
