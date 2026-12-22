@@ -269,7 +269,8 @@ class OffNode:
         stamp = dt.datetime.now(dt.timezone.utc)
         headers = _signed_get(host, path, canonical_query, config["region"], config["accessKey"],
                               config["secretKey"], empty, stamp)
-        connection = self.place.connection(host, timeout=destination.HTTP_TIMEOUT, context=ssl.create_default_context())
+        context = ssl.create_default_context()
+        connection = self.place.connection(host, timeout=destination.HTTP_TIMEOUT, context=context)
         try:
             connection.request("GET", path + ("?" + canonical_query if canonical_query else ""),
                                headers={k: v for k, v in headers.items() if k != "host"})
