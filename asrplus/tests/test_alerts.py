@@ -74,6 +74,8 @@ class Alerts(unittest.TestCase):
         (self.root / capacity.ROLE).write_text("controller\n")
         (self.root / capnet.SETTINGS).write_text(json.dumps({"limit": 10, "nodes": ["hub-b", "hub-c"]}))
         self.now = NOON
+        self.asterisk = "active"
+        self.app_rpt: dict[str, str] = {}
         self.calls: list[list[str]] = []
         self.env = capnet.Env(self.root, clock=lambda: self.now, runner=self.runner)
         self.net = FakeTransport()
@@ -87,6 +89,8 @@ class Alerts(unittest.TestCase):
         self.temp.cleanup()
 
     def runner(self, command, **kwargs):
+        if command[:3] == ["systemctl", "show", "asterisk.service"]:  # a read-only look, not a change
+            return subprocess.CompletedProcess(command, 0, "ActiveState=" + self.asterisk + "\n", "")
         self.calls.append(list(command))
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -109,7 +113,19 @@ class Alerts(unittest.TestCase):
                                                    {"node": "2001", "at": idle_at, "idleMinutes": 130}}}
         folder = self.env.remote_status
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{hub}.json").write_text(json.dumps({"generated_epoch": self.now - age, "capacity": node}))
+        body = {"generated_epoch": self.now - age, "capacity": node}
+        if self.app_rpt.get(hub):
+            body["app_rpt"] = self.app_rpt[hub]
+        if getattr(self, "self_update", {}).get(hub):
+            body["asrplus_self_update"] = self.self_update[hub]
+        (folder / f"{hub}.json").write_text(json.dumps(body))
+
+    def rollout(self, nodes, run=True):
+        folder = self.root / "var/lib/asrplus/update-manager"
+        folder.mkdir(parents=True, exist_ok=True)
+        entry = {"nodes": nodes}
+        state = {"schema": 1, "run": entry if run else None, "history": [] if run else [entry]}
+        (folder / "state.json").write_text(json.dumps(state))
 
     def turn_on(self, **extra):
         change = {"on": True, "channels": [{"type": "ntfy", "name": "Phone", "topic": "net-alerts"}]} | extra
@@ -265,6 +281,65 @@ class Alerts(unittest.TestCase):
         self.member("hub-b", 0, idle_at=self.now)
         self.tick()
         self.assertEqual(self.net.posts, [])
+
+    def test_app_rpt_down_alerts_once_and_clears_on_recovery(self):
+        self.turn_on(events={"apprpt": True})
+        self.app_rpt = {"hub-b": "running"}
+        self.tick()
+        self.assertEqual(self.net.posts, [])
+        self.app_rpt = {"hub-b": "down"}
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.net.posts), 1)  # once, not every minute
+        self.assertIn("Hub B (1998): its radio software (app_rpt) is not running", self.bodies()[0])
+        self.assertEqual(self.net.posts[0][2]["Priority"], "high")
+        self.app_rpt = {"hub-b": "running"}
+        self.tick()
+        self.assertEqual(len(self.net.posts), 2)
+        self.assertIn("Cleared: Hub B (1998)", self.bodies()[1])
+        self.tick()
+        self.assertEqual(len(self.net.posts), 2)
+
+    def test_app_rpt_down_on_the_master_itself(self):
+        self.turn_on(events={"apprpt": True})
+        self.tick()
+        self.assertEqual(self.net.posts, [])
+        self.asterisk = "inactive"
+        self.tick()
+        self.assertIn("Hub A (1999): its radio software (Asterisk/app_rpt) is not running", self.bodies()[0])
+        self.asterisk = "active"
+        self.tick()
+        self.assertIn("Cleared: Hub A", self.bodies()[1])
+
+    def test_update_failed_comes_from_the_update_record_and_clears(self):
+        self.turn_on(events={"update": True})
+        self.rollout([{"id": "hub-b", "state": "done"}, {"id": "hub-c", "state": "failed", "message": "disk full"}])
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.net.posts), 1)
+        self.assertIn("Hub C (1997): the last ASR update failed: disk full.", self.bodies()[0])
+        self.assertNotIn("Hub B", self.bodies()[0])
+        self.rollout([{"id": "hub-c", "state": "done"}], run=False)  # a newer good rollout
+        self.tick()
+        self.assertIn("Cleared: Hub C (1997)", self.bodies()[1])
+
+    def test_a_failed_asrplus_self_update_counts(self):
+        self.turn_on(events={"update": True})
+        self.self_update = {"hub-b": {"result": "failed", "from": "0.4.0", "to": "0.5.0"}}
+        self.tick()
+        self.assertIn("Hub B (1998): its last ASRPlus self-update failed.", self.bodies()[0])
+
+    def test_app_rpt_and_update_checks_are_off_by_default_and_send_nothing(self):
+        self.turn_on()
+        self.asterisk = "inactive"
+        self.app_rpt = {"hub-b": "down"}
+        self.self_update = {"hub-c": {"result": "failed"}}
+        self.rollout([{"id": "hub-b", "state": "failed", "message": "x"}])
+        self.tick()
+        self.tick()
+        self.assertEqual(self.net.posts, [])
+        self.assertEqual(alerts.load(self.env)["events"]["apprpt"], False)
+        self.assertEqual(alerts.load(self.env)["events"]["update"], False)
 
     def test_quiet_hours_hold_problems_until_they_end(self):
         self.turn_on(quiet={"on": True, "start": "11:00", "end": "13:00"})  # the clock starts at 12:00

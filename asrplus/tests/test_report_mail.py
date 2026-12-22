@@ -73,6 +73,8 @@ class ReportMail(unittest.TestCase):
         self.temp.cleanup()
 
     def runner(self, command, **kwargs):
+        if command[:3] == ["systemctl", "show", "asterisk.service"]:  # a read-only look, not a change
+            return subprocess.CompletedProcess(command, 0, "ActiveState=active\n", "")
         self.calls.append(list(command))
         return subprocess.CompletedProcess(command, 0, "", "")
 
