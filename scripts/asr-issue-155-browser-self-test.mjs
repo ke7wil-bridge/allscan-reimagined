@@ -38,7 +38,7 @@ async function waitForApp() {
 }
 const profile = await mkdtemp(join(tmpdir(), 'asr-155-browser-'))
 const browser = spawn(await findChrome(), [
-  '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+  '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--password-store=basic', '--use-mock-keychain',
   `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore' })
 let socket
