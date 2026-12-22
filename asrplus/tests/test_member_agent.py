@@ -90,6 +90,25 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.agent.execute_once(self.config, tampered)
 
+    def test_bridge_doorway_drop_holds(self):
+        # #685: the member's own ASR bridge doorway gets a durable hold, not a raw ilink 11.
+        import asrplus_bridge_hold
+        asr = self.base / "asr-config.json"
+        asr.write_text(json.dumps({"node": "1998", "bridges": [
+            {"id": "dmr", "mode": "dmr", "node": "1001", "cardType": "standard", "fixedBridgeRecovery": True}]}))
+        holds = []
+
+        def hold_run(arguments, **kwargs):
+            holds.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(
+                {"ok": True, "bridgeId": "dmr", "manualDisconnect": True}) + "\n", "")
+        with mock.patch.object(asrplus_bridge_hold, "ASR_CONFIG", asr), \
+                mock.patch.object(asrplus_bridge_hold.subprocess, "run", hold_run):
+            ack = self.agent.execute_once(self.config, self.command("disconnect", node="1001"))
+        self.assertTrue(ack["ok"], ack)
+        self.assertEqual(holds, [[asrplus_bridge_hold.RECOVERY, "--manual-link", "disconnect", "dmr"]])
+        self.assertEqual(self.links, [])
+
     def test_wrong_member_refused(self):
         command = sign_command({"id": os.urandom(16).hex(), "hub": "hub-c", "localNode": "1997",
                                 "action": "connect", "node": "2000"}, KEY, "hub-b-k1")
@@ -246,6 +265,9 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("encryption", json.dumps(projected).lower())
         self.assertEqual(projected["checkedLocal"], result["checkedLocal"])
         self.assertEqual(projected["zone"], result["zone"])
+        # Off-node copy status is reported as a bounded, detail-free projection.
+        self.assertEqual(projected["upload"]["state"], "off")
+        self.assertNotIn("host", projected["upload"])
 
 
 if __name__ == "__main__":

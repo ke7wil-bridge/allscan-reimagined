@@ -25,6 +25,7 @@ import asrplus_link_receipt
 from asrplus_command_integrity import load_central_hub, sign_command, verify_command
 from asrplus_drop_client import drop_client, normalize_callsign
 from asrplus_native_link_result import execute_native_link
+from asrplus_bridge_hold import link_or_hold
 import asrplus_network
 
 
@@ -36,7 +37,8 @@ INTEGRITY_CONFIG = Path(os.environ.get(
     "ASRPLUS_COMMAND_INTEGRITY_CONFIG", "/etc/asrplus/command-integrity.json"))
 BANS_FILE = Path(os.environ.get("ASRPLUS_BANS_FILE", "/etc/asrplus/bans.json"))
 MAX_QUEUE_DEPTH = 100
-REQUEST_ACTIONS = asrplus_network.CONTROL_ACTIONS | {"ban-result", "link-result"}
+# schedule-set is queued only by the schedule control page, never by this request.
+REQUEST_ACTIONS = (asrplus_network.CONTROL_ACTIONS - {"schedule-set"}) | {"ban-result", "link-result"}
 
 
 def load_network() -> asrplus_network.Network:
@@ -397,8 +399,9 @@ def main() -> int:
                 result = asrplus_bridge_control.execute(command)
             else:
                 ilink = "13" if action == "connect" and permanent else "3" if action == "connect" else "11"
-                result = execute_native_link(
-                    ["/usr/sbin/asterisk", "-rx", f"rpt cmd {hub.node} ilink {ilink} {node}"])
+                # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
+                result = link_or_hold(action, hub.node, node, lambda: execute_native_link(
+                    ["/usr/sbin/asterisk", "-rx", f"rpt cmd {hub.node} ilink {ilink} {node}"]))
             outcome = ("acknowledged" if result["ok"] else
                        "uncertain" if result["exitCode"] == 75 else "rejected")
             command.update({"result": "accepted" if result["ok"] else
