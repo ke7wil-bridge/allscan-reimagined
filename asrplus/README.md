@@ -205,6 +205,17 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   (`--profile`) and are always left alone, so no feature stops on the switch.
   Because pieces left alone are not this package's, an adopted node does not
   self-update with ASR until it is fully on the package.
+  The profile's optional `import` block (`common/asrplus_adopt_import.py`)
+  says where the network's own capacity limit, exemptions, refusal recording
+  (with its pinned hash) and idle tiers live. The scan shows those values;
+  apply copies exactly those values into the master's capacity settings and
+  each keyed member's signed settings as "held": capacity, refusing and idle
+  enforcement stay off, so the network's own system keeps doing the work.
+  Tiers given in stations must convert to a percent exactly, or the import is
+  refused. A malformed or changed source refuses the whole apply with a plain
+  message and changes nothing; existing ASRPlus capacity files are never
+  overwritten; `adopt verify` re-reads the sources and checks the signed
+  settings; `adopt rollback --yes` removes it all.
 - Capacity limit (optional, off by default; `common/asrplus_capacity*.py`,
   `member/asrplus-capacityd`, `setup/asrplus-capacity`, `capacity/`): caps
   how many stations can connect to each chosen node, checked by app_rpt

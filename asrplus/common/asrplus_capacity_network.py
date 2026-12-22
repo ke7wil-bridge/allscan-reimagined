@@ -54,6 +54,10 @@ def load_settings(env: Env, net: asrplus_network.Network | None = None) -> dict:
     return {"enforce": value.get("enforce") is True,
             "limit": limit if type(limit) is int and LIMIT_LOW <= limit <= LIMIT_HIGH else 60,
             "nodes": sorted({item for item in value.get("nodes") or [] if item in ids}),
+            # Members whose capacity limit still runs on the network's own
+            # (adopted) system: they hold the same values in their signed
+            # settings but run nothing from this package (see member_settings).
+            "held": sorted({item for item in value.get("held") or [] if item in ids}),
             "idle": idle_settings(value.get("idle")),
             "exempt": exempt_settings(value.get("exempt"))}
 
@@ -251,18 +255,36 @@ def save(env: Env, *, enforce: Any = None, limit: Any = None, nodes: Any = None,
     return overview(env)
 
 
+def member_settings(net: asrplus_network.Network, current: dict, hub: asrplus_network.Hub,
+                    sound: dict | None) -> dict:
+    """The capacity and idle settings one node gets.
+
+    A held member (its limit still runs on the network's own adopted system)
+    carries the same limit, exemptions, recording and idle tiers, but with
+    capacity, enforcement and idle enforcement off, so nothing on it changes.
+    """
+    on = 1 if hub.id in current["nodes"] else 0
+    held = not on and not hub.controller and hub.id in current.get("held", [])
+    exempt = sorted({item.node for item in net.hubs} | set(extra_exempt(current["exempt"])))
+    wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
+              "capacityLimit": current["limit"], "capacityExempt": exempt,
+              "capacityRecording": sound if on or held else None}
+    wanted |= idle_policy(current["idle"], 1 if on or held else 0)
+    if held:
+        wanted["idleMode"] = min(wanted["idleMode"], 1)  # watch only, never enforce
+    return wanted
+
+
 def push(env: Env, net: asrplus_network.Network | None = None, current: dict | None = None) -> None:
     """Send every node its settings (members: signed policy; master: local file)."""
     net = net or network(env)
     current = current or load_settings(env, net)
     extra = extra_exempt(current["exempt"])
-    exempt = sorted({hub.node for hub in net.hubs} | set(extra))
     for hub in net.hubs:
         on = 1 if hub.id in current["nodes"] else 0
-        sound = recording.blob(env) if on else None
-        wanted = {"capacity": on, "capacityEnforce": 1 if current["enforce"] and on else 0,
-                  "capacityLimit": current["limit"], "capacityExempt": exempt, "capacityRecording": sound}
-        wanted |= idle_policy(current["idle"], on)
+        held = not on and not hub.controller and hub.id in current["held"]
+        sound = recording.blob(env) if on or held else None
+        wanted = member_settings(net, current, hub, sound)
         if hub.controller:
             local = {key: value for key, value in wanted.items()
                      if key not in {"capacityExempt", "capacityRecording"}} | {"capacityExtraExempt": extra}
@@ -276,7 +298,7 @@ def push(env: Env, net: asrplus_network.Network | None = None, current: dict | N
             continue
         record = asrplus_policy_store.read(hub.id, env.policy)
         have = asrplus_policy.effective(record.get("settings"))
-        if not on and have.get("capacity") == 0 and not record.get("settings", {}).get("capacityExempt") \
+        if not on and not held and have.get("capacity") == 0 and not record.get("settings", {}).get("capacityExempt") \
                 and not have.get("capacityRecording"):
             continue  # never touched: leave its settings alone
         if all(have.get(key) == value for key, value in wanted.items()):
