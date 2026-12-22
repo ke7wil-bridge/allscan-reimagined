@@ -90,6 +90,21 @@ class SettingsBackupTest(unittest.TestCase):
         self.assertEqual(self.manager.run(first.replace(minute=15))["state"], "saved")
         self.assertEqual(self.manager.archives(), [archive])
 
+    def test_back_up_now_ignores_the_schedule_and_the_once_a_day_rule(self):
+        self.manager.configure(True, 3, 4)
+        early = datetime(2026, 1, 1, 7, 30, tzinfo=timezone.utc)   # 00:30 node local, outside the window
+        self.assertEqual(self.manager.run(early)["state"], "waiting")
+        self.assertEqual(self.manager.archives(), [])
+        self.assertEqual(self.manager.run(early, force=True)["state"], "saved")
+        self.assertEqual(len(self.manager.archives()), 1)
+        self.assertEqual(self.manager.run(early.replace(minute=45), force=True)["state"], "saved")
+        self.assertEqual(len(self.manager.archives()), 2)
+        self.assertEqual(self.manager.run(self.day(1).replace(hour=11))["state"], "saved")   # scheduled run adds none
+        self.assertEqual(len(self.manager.archives()), 2)
+        self.manager.configure(True, 2, 4)
+        self.manager.run(early.replace(minute=50), force=True)
+        self.assertEqual(len(self.manager.archives()), 2)   # retention still applies
+
     def test_local_zone_dst_and_utc_archive_order(self):
         self.manager.zone = ZoneInfo("America/New_York")
         self.manager.configure(True, 7, 2)

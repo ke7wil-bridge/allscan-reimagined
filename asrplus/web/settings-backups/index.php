@@ -44,6 +44,8 @@ if ($ok):
     <?php endif; ?>
     <p>Saved copies: <?= count($copies) ?></p>
     <p>Settings only. Nothing is restored automatically.</p>
+    <p hidden><button type="button" data-now-target="settings">Back up settings now</button>
+    Saves one extra encrypted copy of this node's settings right away. <span id="now-settings-notice" role="status"></span></p>
     <?php
     $verify = is_array($status['verify'] ?? null) ? $status['verify'] : null;
     $vok = is_array($verify) ? ($verify['result'] ?? '') : '';
@@ -180,12 +182,15 @@ if ($ok):
         <p><button type="submit">Save</button> <button id="full-test" type="button">Test destination</button></p>
     </form>
     <p>Backups are encrypted with a password made on this node and kept only in /var/lib/asrplus-settings-backup/full-restic-password. Keep a copy somewhere safe (as root, at the console); without it the backups cannot be opened. See the Settings backups guide.</p>
+    <p hidden><button type="button" data-now-target="full">Back up this node now</button>
+    Starts one full backup right away, outside the schedule. It runs at low priority and can take a long time. <span id="now-full-notice" role="status"></span></p>
     <div id="full-nodes-wrap" class="table-wrap" hidden><table id="full-nodes">
         <caption>Full backups on each node</caption>
         <thead><tr><th scope="col">Node</th><th scope="col">Full backup</th></tr></thead>
         <tbody></tbody>
     </table></div>
     <script src="<?= asrplus_asset('../', 'settings-backups/full.js') ?>"></script>
+    <script src="<?= asrplus_asset('../', 'settings-backups/now.js') ?>"></script>
 </section>
 <?php endif;
 asrplus_settings_page_end('settings-backups/', 'backups.js', $ok);

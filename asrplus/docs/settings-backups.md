@@ -202,7 +202,7 @@ only; the root helper re-checks every field.
   (and nothing else).
 
 Not implemented here: restoring a full backup (use restic directly, with the
-password above), a "Back up now" button, and VM qualification. This slice is tested offline with fake restic/rclone
+password above) and VM qualification. This slice is tested offline with fake restic/rclone
 programs only; it has not been run against a real restic or a live node.
 
 Alerts (optional, off unless network Alerts are on): the master raises one plain-English
@@ -212,3 +212,20 @@ clock after a 75-minute grace), or its backup check stopped reporting; a "cleare
 notice follows on recovery. Nodes with backups off raise nothing, and a newly enabled
 node is given 25 hours to save its first copy. It reads only the status the master
 already keeps and can be switched off under "A settings backup fails or is missed".
+
+## Back up now (optional, only while that backup is on)
+
+Two buttons on this node's own Settings backups page, administrator accounts only
+("Back up settings now" under This node; "Back up this node now" under Full
+backups). They are hidden, and refused by the root helper, while the matching
+backup is off (or restic is missing for full backups).
+
+A click makes the root helper leave one small request file in the root-only
+backup directory and start the existing service (`systemctl start --no-block`);
+nothing new runs as root and no new sudo rule is needed. The service uses the
+request once: it ignores the hour, the once-a-day rule and the retry limits for
+that run only, then goes back to its schedule. Settings backups still keep only
+the configured number of copies. A request nobody picks up expires after 30
+minutes. At most one request per kind every 10 minutes; a full backup that is
+already running is never started twice. The page shows plain-English progress
+(waiting, running, done, failed) and the node-local time of the result.
