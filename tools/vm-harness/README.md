@@ -4,8 +4,13 @@ Development host only. Tests enforcement toggles end to end on three
 owner-assigned VMs: `josh-asl3-dev-1` (controller), `-2` and `-3` (members).
 Scenarios: `capacity-cap` (#313; limit admitted, next caller refused for
 capacity, freed slot reusable) and `archivedir` (#316/#317; the node's
-archivedir exists and has day logs). Idle disconnect and exemptions will be
-added as scenarios on the same layer.
+archivedir exists and has day logs). 
+
+More scenarios (read-only unless stated; none changes settings or enables enforcement):
+- `idle-disconnect`: each node reports idle disconnect in the mode you expect (`--idle-mode`, default `monitor`), no problem, fresh status, and no disconnect action while not enforcing.
+- `exemptions`: each node's signed exemption list is in the expected state (`--exempt-state`, default `verified`) and all nodes hold the same revision.
+- `controller-loss`: stops only the controller's `asrplus-status` and `asrplus-puller` services, checks members still enforce the capacity cap alone (`--limit`), always restarts them, then checks the controller hears every member again (`--rejoin-wait`).
+`asr-beta-test-641893` is also allowed (member). Use `--vm A --vm B --controller A` to pick a pair, for example dev-3 as controller with 641893.
 
 ## Safety (enforced in code, covered by tests)
 - Any VM outside the three above is refused before any command runs; the

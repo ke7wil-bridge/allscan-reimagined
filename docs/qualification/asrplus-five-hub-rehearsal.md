@@ -23,11 +23,12 @@ dev-1 and dev-2 belong to the Update Manager proofs and are not used here.
 ## Per-hub gate (checked in dry run, repeated live)
 snapshot taken, rollback path tested on the stand-in, failed units = 0, node links unchanged, ASR revision matches, ASRPlus off until set up, idle-disconnect enforcement still disabled.
 
-## Not covered yet by the harness (needs scenarios)
-- Idle disconnect behavior (#316/#317) beyond the archivedir presence check.
-- Exemptions (#314) honored under capacity and idle rules.
-- Controller loss and rejoin; member reboot reconnect.
-- Five-member scale (only 2 free stand-ins; needs more assigned VMs).
+## Harness scenarios
+`capacity-cap`, `archivedir`, `idle-disconnect` (monitor, enforcement stays off), `exemptions` (verified list, same revision everywhere) and `controller-loss` (members keep enforcing alone, controller hears them again). Offline-tested; not yet run live.
+
+## Not covered yet
+- Idle disconnect actually disconnecting a station (enforcement stays disabled until separately approved).
+- Member reboot reconnect; five-member scale (needs more assigned VMs).
 
 ## Needs Josh
 - Go-ahead and a window for any real hub install.
