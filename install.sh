@@ -158,7 +158,7 @@ restore_shared_backup() {
         install -d -o root -g "$WEB_GROUP" -m 775 /etc/allscan
         [ ! -L "$BACKUP_DIR/runtime/allscan-scheduler/$scheduler_file" ] || continue
         scheduler_tmp=$(mktemp "/etc/allscan/.${scheduler_file}.rollback.XXXXXX")
-        cp -p "$BACKUP_DIR/runtime/allscan-scheduler/$scheduler_file" "$scheduler_tmp"
+        install -o "$WEB_USER" -g "$WEB_GROUP" -m 660 "$BACKUP_DIR/runtime/allscan-scheduler/$scheduler_file" "$scheduler_tmp"
         mv -fT "$scheduler_tmp" "/etc/allscan/$scheduler_file"
       elif [ -f "$BACKUP_DIR/runtime/allscan-scheduler/$scheduler_file.absent" ]; then
         rm -f "/etc/allscan/$scheduler_file"
@@ -777,6 +777,13 @@ if ! command -v unzip >/dev/null 2>&1; then
     || fail "Could not refresh package metadata required to install unzip"
   DEBIAN_FRONTEND=noninteractive apt-get install -y unzip \
     || fail "Could not install required package: unzip"
+fi
+# Admin Scheduling requires the web account crontab and cron daemon.
+if ! command -v crontab >/dev/null 2>&1; then
+  command -v apt-get >/dev/null 2>&1 || fail "Required command not found: crontab"
+  DEBIAN_FRONTEND=noninteractive apt-get update || fail "Could not refresh package metadata for cron"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y cron || fail "Could not install required package: cron"
+  command -v crontab >/dev/null 2>&1 || fail "crontab remains unavailable"
 fi
 install -d -o root -g root -m 755 /run/lock
 exec 9>/run/lock/allscan-reimagined-rollback.lock

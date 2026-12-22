@@ -734,6 +734,10 @@ def restore_shared_state(
             source = scheduler_dir / name
             if source.is_file() and not source.is_symlink():
                 restore_file(source, etc_dir / name)
+                if resolved_account:
+                    identity = pwd.getpwnam(resolved_account)
+                    os.chown(etc_dir / name, identity.pw_uid, identity.pw_gid)
+                    os.chmod(etc_dir / name, 0o660)
             elif source.exists() or source.is_symlink():
                 raise RollbackError(f"Unsafe AllScan scheduler backup: {source}")
             elif (scheduler_dir / f"{name}.absent").is_file() and not (
