@@ -145,16 +145,21 @@ def _put(path: Path, data: bytes | None, meta):
         _write(path, data, meta.st_uid, meta.st_gid, stat.S_IMODE(meta.st_mode))
 
 
-def restore(manager, name: str | None = None) -> dict:
+def restore(manager, name: str | None = None, source: Path | None = None,
+            require_enabled: bool = True) -> dict:
     """Restore a retained backup (newest if no name). Saves a safety copy first
-    and puts every file back if anything goes wrong."""
+    and puts every file back if anything goes wrong. `source` is an already
+    staged off-node copy (see asrplus_backup_offnode_restore); it replaces the
+    retained-copy choice and is decrypted with this node's own key."""
     backup = _backup()
     manager.setup()
     with manager.lock():
-        if not manager.settings()["enabled"]:
+        if require_enabled and not manager.settings()["enabled"]:
             return {"ok": False, "message": "Turn automatic backups on to restore settings."}
         copies = manager.archives()
-        if name is None:
+        if source is not None:
+            chosen = source
+        elif name is None:
             if not copies:
                 return _record(manager, "restore", "failed", "There is no saved backup to restore.", files=0) | {"ok": False}
             chosen = copies[0]

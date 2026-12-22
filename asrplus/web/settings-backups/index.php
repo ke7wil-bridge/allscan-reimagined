@@ -112,5 +112,16 @@ if ($ok):
     </form>
     <p>Copies stay encrypted with this node's backup key. Keep a copy of that key somewhere safe; without it, off-node copies cannot be read. See the Settings backups guide.</p>
 </section>
+<section class="panel" id="offnode-restore" aria-labelledby="offnode-title" hidden>
+    <h2 id="offnode-title">Restore from an off-node copy</h2>
+    <p>Use this if the copies on this node are gone. ASRPlus lists this node's copies at the destination above, fetches the one you pick, checks that this node's key opens it, then restores it the same safe way as above: a safety copy of the current settings is saved first, and everything is put back if the restore fails.</p>
+    <p><strong>This node's backup key is required.</strong> The copies are encrypted with the key kept on this node and are never readable without it. If the key was lost, the off-node copies cannot be opened.</p>
+    <p><button type="button" id="offnode-list">Show copies at the destination</button></p>
+    <p id="offnode-notice" role="status"></p>
+    <p id="offnode-pick-row" hidden><label>Copy
+        <select id="offnode-pick"></select></label>
+        <button type="button" id="offnode-check">Check this copy</button>
+        <button type="button" id="offnode-restore-go">Restore settings from this copy</button></p>
+</section>
 <?php endif;
 asrplus_settings_page_end('settings-backups/', 'backups.js', $ok);

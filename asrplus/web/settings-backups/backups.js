@@ -157,6 +157,7 @@
     field('d-secret').placeholder = place.secretSaved ? 'Saved; leave blank to keep' : '';
     form.hidden = !toggle.checked;
     showKind();
+    document.dispatchEvent(new CustomEvent('asrplus-destination', {detail: place.enabled === true}));
   }
   function settings() {
     const value = {enabled: true, type: kind.value};
@@ -194,4 +195,54 @@
     void run({action: 'destinationTest'});
   });
   call({action: 'destination'}).then(render).catch(error => { statusText.textContent = error.message; });
+})();
+
+// Restore from an off-node copy: only offered while off-node copies are on.
+(() => {
+  const panel = document.getElementById('offnode-restore');
+  if (!panel) return;
+  const notice = document.getElementById('offnode-notice');
+  const row = document.getElementById('offnode-pick-row');
+  const pick = document.getElementById('offnode-pick');
+  const buttons = ['offnode-list', 'offnode-check', 'offnode-restore-go'].map(id => document.getElementById(id));
+  async function call(body) {
+    const response = await fetch('api.php', {method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: {'Content-Type': 'application/json', 'X-ASRPlus-Requested-With': 'control'}, body: JSON.stringify(body)});
+    const data = await response.json();
+    if (!data.ok) throw new Error(data.error || 'The off-node copy is unavailable.');
+    return data;
+  }
+  async function run(body, after) {
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      const data = await call(body);
+      notice.textContent = data.message || '';
+      if (after) after(data);
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
+    }
+  }
+  document.addEventListener('asrplus-destination', event => { panel.hidden = event.detail !== true; });
+  document.getElementById('offnode-list').addEventListener('click', () => {
+    notice.textContent = 'Looking at the destination…';
+    void run({action: 'offnodeList'}, data => {
+      pick.replaceChildren();
+      (data.copies || []).forEach(copy => pick.add(new Option(`${copy.label} (${copy.sizeKb} KB)`, copy.id)));
+      row.hidden = pick.options.length === 0;
+      notice.textContent = pick.options.length ? `Found ${pick.options.length} copies from this node.` : 'No copies from this node were found at the destination.';
+    });
+  });
+  document.getElementById('offnode-check').addEventListener('click', () => {
+    if (!pick.value) return;
+    notice.textContent = 'Fetching and checking the copy…';
+    void run({action: 'offnodeCheck', backup: pick.value});
+  });
+  document.getElementById('offnode-restore-go').addEventListener('click', () => {
+    if (!pick.value) return;
+    if (!window.confirm(`Restore this node's settings from the off-node copy of ${pick.selectedOptions[0].text}? Current settings will be replaced. A safety copy is saved first, and everything is put back if the restore fails.`)) return;
+    notice.textContent = 'Fetching, checking and restoring…';
+    void run({action: 'offnodeRestore', backup: pick.value});
+  });
 })();
