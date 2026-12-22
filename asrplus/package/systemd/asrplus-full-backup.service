@@ -1,0 +1,32 @@
+[Unit]
+Description=ASRPlus optional full node backup (restic)
+# Started every 15 minutes by the settings backup unit's ExecStopPost, whether or not
+# the local settings backup worked. Does nothing unless an administrator turned full
+# backups on and restic is installed. Exits 0 even when a backup fails; the result is
+# in its status file. Runs at low priority so the node stays responsive.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/asrplus/asrplus_full_backup.py run
+User=root
+Group=root
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=20
+TimeoutStartSec=12h
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+# The node's home folders are part of a full backup, read-only.
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/asrplus-settings-backup
+ReadWritePaths=/var/lib/asrplus-settings-backup-status
+# Folder destinations are limited to these roots by the helper itself.
+ReadWritePaths=-/media -/mnt -/srv

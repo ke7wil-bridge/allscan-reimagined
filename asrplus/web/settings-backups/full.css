@@ -1,0 +1,6 @@
+/* Full backups (restic) light: same dot as the off-node copy light, with two more states. */
+.upload-status.is-ok .upload-light { background: #55d187; }
+.upload-status.is-running .upload-light { background: #5aa9ff; }
+.upload-status.is-notinstalled .upload-light { background: #f5c451; }
+#full-form label { margin-right: 12px; }
+#full-form input[type="number"] { width: 5em; }

@@ -25,6 +25,9 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 sys.path.insert(0, "/usr/local/lib/asrplus")
 import asrplus_settings_backup
+import asrplus_settings_restore
+import asrplus_backup_destination
+import asrplus_full_backup
 import asrplus_bridge_inventory
 import asrplus_network  # noqa: E402
 LOCAL_VERSION = asrplus_network.installed_version(__file__)
@@ -968,7 +971,11 @@ def settings_backup_projection(value: object, now: int) -> dict:
             "copies": copies, "checkedUtc": checked, "latestUtc": latest,
             "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
             "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
-            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal")),
+            "upload": asrplus_backup_destination.project_status(value.get("upload")),
+            "full": asrplus_full_backup.project_status(value.get("full"))
+            } | {k: v for k, v in ((k, asrplus_settings_restore.sanitize(value.get(k), k))
+                                   for k in ("verify", "restore")) if v}
 
 
 def build_hub(hub: dict, state: dict, astdb: dict[str, str],
@@ -1491,6 +1498,9 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
         return max(0, int(value or 0))
     backup_source = (read_json_file(str(SETTINGS_BACKUP_STATUS)) if is_local(hub)
                      else status.get("settings_backup"))
+    if is_local(hub) and isinstance(backup_source, dict):
+        backup_source["upload"] = read_json_file(str(SETTINGS_BACKUP_STATUS.with_name("destination.json")))
+        backup_source["full"] = read_json_file(str(SETTINGS_BACKUP_STATUS.with_name(asrplus_full_backup.STATUS_NAME)))
     return {
         "id": text(hub.get("id"), 32), "name": text(hub.get("name"), 80),
         "location": text(hub.get("location"), 80), "node": local_node, "local": is_local(hub),

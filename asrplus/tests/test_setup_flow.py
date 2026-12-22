@@ -87,8 +87,7 @@ class SetupFlowTests(unittest.TestCase):
         member = network.resolve("n2001")
         self.assertEqual((member.node, member.label, member.address, member.restricted),
                          ("2001", "Shack", "192.0.2.11", True))
-        self.assertEqual(member.actions, frozenset({"connect", "disconnect",
-                                                    "ban", "unban", "ban-list"}))
+        self.assertEqual(member.actions, frozenset({"connect", "disconnect", "ban", "unban", "ban-list", "schedule-set"}))
 
         # The master pins the member's host key and opens the enrollment window.
         self.assertEqual((self.master / "etc/asrplus/known_hosts").read_text(), f"192.0.2.11 {HOST_KEY}\n")
@@ -102,6 +101,10 @@ class SetupFlowTests(unittest.TestCase):
         self.assertTrue(line.startswith(
             'from="192.0.2.10",restrict,command="sudo -n /usr/local/sbin/asrplus-agent '
             '--config /etc/asrplus-agent.json --endpoint" ssh-ed25519 '), line)
+        # The same master key is pinned (root-only) for the signed exemption list.
+        pinned = self.member / "etc/asrplus/master-signing.pub"
+        self.assertEqual(pinned.read_text().split(), line.split()[-3:-1])
+        self.assertEqual(pinned.stat().st_mode & 0o777, 0o600)
         sudoers = (self.member / "etc/sudoers.d/asrplus-member").read_text()
         self.assertEqual(sudoers, "asrplus ALL=(root) NOPASSWD: /usr/local/sbin/asrplus-agent "
                                   "--config /etc/asrplus-agent.json --endpoint\n")
@@ -220,6 +223,7 @@ class SetupFlowTests(unittest.TestCase):
         run(self.member, "finish", self.join_member_code_for_off())
         self.assertEqual(run(self.member, "off", "--yes").returncode, 0)
         self.assertFalse((self.member / "etc/sudoers.d/asrplus-member").exists())
+        self.assertFalse((self.member / "etc/asrplus/master-signing.pub").exists())
         self.assertFalse((self.member / "var/lib/asrplus-ssh/.ssh/authorized_keys").exists())
 
     def join_member_code_for_off(self) -> str:

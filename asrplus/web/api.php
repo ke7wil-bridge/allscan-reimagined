@@ -122,16 +122,42 @@ $raw = file_get_contents('php://input', false, null, 0, 4097);
 $request = is_string($raw) && strlen($raw) <= 4096 ? json_decode($raw, true) : null;
 if (!is_array($request) || array_is_list($request)
     || array_diff(array_keys($request), ['hub', 'action', 'node', 'permanent',
-        'operation', 'bridgeId', 'destination', 'client', 'clientId', 'bridgeMode'])) {
+        'operation', 'bridgeId', 'destination', 'client', 'clientId', 'bridgeMode', 'linkMode', 'id'])) {
+    asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid control request.'], 400);
+}
+if (($request['action'] ?? null) === 'link-result') {
+    // Read-only receipt check for a command this dashboard queued earlier.
+    $rid = $request['id'] ?? null;
+    $rhub = is_string($request['hub'] ?? null) ? ($network['hubs'][$request['hub']] ?? null) : null;
+    if (!$rhub || !is_string($rid) || !preg_match('/^[a-f0-9]{32}$/D', $rid)
+        || array_diff(array_keys($request), ['hub', 'action', 'id'])) {
+        asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid receipt request.'], 400);
+    }
+    if (!is_file(ASRPLUS_CONTROL_HELPER)) {
+        asrplus_json(['ok' => false, 'error' => 'Remote control is not installed on this node.'], 503);
+    }
+    $rcommand = asrplus_path('ASRPLUS_CONTROL_NO_SUDO', '') === '1'
+        ? [ASRPLUS_CONTROL_HELPER] : ['sudo', '-n', ASRPLUS_CONTROL_HELPER];
+    [$rcode, $rresult] = asrplus_run_helper($rcommand, ['hub' => $request['hub'], 'action' => 'link-result', 'id' => $rid]);
+    if ($rcode !== 0 || ($rresult['ok'] ?? false) !== true) {
+        asrplus_json(['ok' => false, 'state' => 'not-confirmed',
+            'message' => 'Could not check the node\'s receipt; check live status.'], 502);
+    }
+    asrplus_json(array_intersect_key($rresult, array_flip(['ok', 'state', 'message'])));
+}
+if (array_key_exists('id', $request)) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Invalid control request.'], 400);
 }
 $hubId = $request['hub'] ?? null;
 $action = $request['action'] ?? null;
 $node = $request['node'] ?? null;
 $permanent = $request['permanent'] ?? false;
+$linkMode = $request['linkMode'] ?? '';
 $hub = is_string($hubId) ? ($network['hubs'][$hubId] ?? null) : null;
 if (!$hub || !is_string($action) || !in_array($action, ASRPLUS_CONTROL_ACTIONS, true)
-    || !is_string($node) || !is_bool($permanent)) {
+    || !is_string($node) || !is_bool($permanent)
+    || !is_string($linkMode) || !in_array($linkMode, ['', 'transceive', 'monitor', 'local-monitor'], true)
+    || ($linkMode !== '' && $linkMode !== 'transceive' && $action !== 'connect')) {
     asrplus_json(['ok' => false, 'outcome' => 'rejected', 'error' => 'Unknown hub or action.'], 400);
 }
 $allowed = ['connect' => 'connect', 'disconnect' => 'disconnect', 'drop-client' => 'dropClient',
@@ -179,6 +205,7 @@ $command = asrplus_path('ASRPLUS_CONTROL_NO_SUDO', '') === '1'
     ? [ASRPLUS_CONTROL_HELPER] : ['sudo', '-n', ASRPLUS_CONTROL_HELPER];
 $helperRequest = ['hub' => $hubId, 'action' => $action, 'node' => $node,
     'permanent' => $permanent, 'actor' => $actor];
+if ($linkMode !== '' && $linkMode !== 'transceive') $helperRequest['linkMode'] = $linkMode;
 if ($action === 'bridge-control') {
     $helperRequest += ['operation' => $operation, 'bridgeId' => $bridgeId,
         'destination' => $destination, 'client' => $client, 'clientId' => $clientId, 'bridgeMode' => $bridgeMode];

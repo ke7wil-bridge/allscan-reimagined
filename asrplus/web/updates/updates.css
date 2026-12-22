@@ -61,3 +61,30 @@
 .panel textarea {
   width: 100%;
 }
+.update-light {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--muted);
+}
+.update-light.light-current {
+  background: var(--ok);
+}
+.update-light.light-available,
+.update-light.light-updating {
+  background: var(--warn);
+}
+.update-light.light-updating {
+  animation: update-light-pulse 1.2s ease-in-out infinite;
+}
+.update-light.light-failed {
+  background: var(--error);
+}
+@keyframes update-light-pulse {
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-light.light-updating { animation: none; }
+}

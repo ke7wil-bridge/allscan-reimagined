@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""ASRPlus schedule control: pause cron schedules and timers. Off by default.
+
+On the master:
+  asrplus-schedules show                       state of every node's listed schedules and timers
+  asrplus-schedules on | off                   allow schedule control across the network
+  asrplus-schedules do NODE schedule NAME pause|resume
+  asrplus-schedules do NODE timer UNIT enable|disable|pause|resume
+  asrplus-schedules --web                      one JSON request on stdin (the Schedules page)
+
+On any node (what the master may touch is decided here, never by the master):
+  asrplus-schedules suggest                    cron.d files and timers that could be listed
+  asrplus-schedules allow schedule NAME FILE   list one file in /etc/cron.d under a name
+  asrplus-schedules allow timer UNIT           list one timer
+  asrplus-schedules forget NAME|UNIT           stop listing it
+  asrplus-schedules list                       this node's listed schedules and timers
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as network  # noqa: E402
+import asrplus_schedules as cron  # noqa: E402
+import asrplus_network  # noqa: E402
+from asrplus_command_integrity import IntegrityError  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "on", "node", "kind", "name", "op"}
+ERRORS = (capacity.CapacityError, IntegrityError, asrplus_network.NetworkError)
+
+
+def web(env: network.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid schedules request."}
+    action = request.get("action", "overview")
+    actor = str(request.get("actor", ""))[:80]
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "Schedule control is managed on the master."}
+        if action == "save":
+            result = cron.save(env, on=request.get("on"), actor=actor)
+            return result | {"message": "Schedule control is on. Nodes get this shortly." if result["on"]
+                             else "Schedule control is off. Schedules stay as they are."}
+        if action == "act":
+            return cron.act(env, request.get("node"), request.get("kind"), request.get("name"), request.get("op"), actor)
+        if action != "overview":
+            return {"ok": False, "error": "Unknown schedules action."}
+        return cron.overview(env)
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def show(result: dict) -> None:
+    print(f"Schedule control: {'on' if result['on'] else 'off'}")
+    for node in result["nodes"]:
+        state = node["scheduleControl"]
+        print(f"  {node['label']} ({node['node']}): "
+              + ("not listed" if state is None else f"{len(state['schedules'])} schedules, {len(state['timers'])} timers"))
+        for row in (state or {}).get("schedules", []):
+            print(f"    schedule {row['name']}: {row['state']}")
+        for row in (state or {}).get("timers", []):
+            print(f"    timer {row['unit']}: {'enabled' if row['enabled'] else 'disabled'}, "
+                  f"{'running' if row['active'] else 'stopped'}")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-schedules", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    for name in ("show", "on", "off", "suggest", "list", "run-pending"):
+        commands.add_parser(name)
+    item = commands.add_parser("do")
+    item.add_argument("node")
+    item.add_argument("kind", choices=sorted(cron.KINDS))
+    item.add_argument("name")
+    item.add_argument("op")
+    item = commands.add_parser("allow")
+    item.add_argument("kind", choices=sorted(cron.KINDS))
+    item.add_argument("name")
+    item.add_argument("file", nargs="?")
+    item = commands.add_parser("forget")
+    item.add_argument("name")
+    args = parser.parse_args(argv)
+    env = network.Env()
+    if args.web:
+        print(json.dumps(web(env, sys.stdin.read(16384))))
+        return 0
+    try:
+        if args.command == "run-pending":
+            return cron.run_pending(env)
+        if args.command in {"suggest", "list", "allow", "forget"}:
+            if args.command == "suggest":
+                result = cron.suggest(env)
+            elif args.command == "allow":
+                result = (cron.allow_schedule(env, args.name, args.file) if args.kind == "schedule"
+                          else cron.allow_timer(env, args.name))
+            else:
+                result = cron.forget(env, getattr(args, "name", None)) if args.command == "forget" else cron.status(env)
+            print(json.dumps(result, indent=2))
+            return 0
+        if capacity.role(env) != "controller":
+            raise capacity.CapacityError("Run this on the master.")
+        if args.command in {"on", "off"}:
+            result = cron.save(env, on=args.command == "on")
+        elif args.command == "do":
+            result = cron.act(env, args.node, args.kind, args.name, args.op)
+        else:
+            result = cron.overview(env)
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    show(result)
+    if result.get("message"):
+        print(result["message"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -335,19 +335,62 @@ def problems(env: Env) -> list[str]:
 # ------------------------------------------------------------------ settings
 
 
+NO_LIST = {"state": "none", "revision": 0, "problem": ""}
+
+
 def _clean_desired(capacity: Any, enforce: Any, limit: Any, exempt: Any, recording: Any = None,
-                   idle: Any = None) -> dict:
+                   idle: Any = None, signed: dict | None = None) -> dict:
+    """signed: the verified exemption list (asrplus_exempt_list.effective), or None."""
     spec = asrplus_policy.SETTINGS
     values = {"capacity": capacity, "capacityEnforce": enforce, "capacityLimit": limit}
     for name, value in values.items():
         _, low, high, default = spec[name]
         if type(value) is not int or not low <= value <= high:
             values[name] = default
-    exempt = sorted({item for item in exempt if isinstance(item, str) and NODE.fullmatch(item)}) \
-        if isinstance(exempt, list) else []
+    exempt = {item for item in exempt if isinstance(item, str) and NODE.fullmatch(item)} \
+        if isinstance(exempt, list) else set()
+    scoped = {"echolink": [], "iax": []}
+    if signed is not None:
+        entries = signed["entries"]
+        # Bridges and whitelisted node numbers: AllStar links (native and
+        # outbound) only, like the network's own nodes.
+        exempt |= set(entries["bridges"]) | set(entries["whitelist"]["allstar"])
+        scoped = {scope: list(entries["whitelist"][scope]) for scope in scoped}
     return {"capacity": values["capacity"], "enforce": values["capacityEnforce"],
-            "limit": values["capacityLimit"], "exempt": exempt[:500],
+            "limit": values["capacityLimit"], "exempt": sorted(exempt)[:500], "scoped": scoped,
+            "exemptList": {key: signed[key] for key in NO_LIST} if signed is not None else dict(NO_LIST),
             "recording": _clean_recording(recording), "idle": _clean_idle(idle)}
+
+
+LEGACY_PROBLEM = "Using the older settings check; join again to use the signed exemption list."
+
+
+def _no_key(env: Env, controller: bool) -> bool:
+    import asrplus_exempt_list
+    try:
+        return asrplus_exempt_list.signer_key(env, controller) is None
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _legacy(rejoin: bool) -> dict:
+    import asrplus_exempt_list
+    return {"state": "legacy", "revision": 0, "entries": asrplus_exempt_list.empty(),
+            "problem": LEGACY_PROBLEM if rejoin else ""}
+
+
+def _signed_exemptions(env: Env, blob: Any, controller: bool) -> dict:
+    """The verified exemption list for this node (never raises: a failure means no extra exemptions)."""
+    import asrplus_exempt_list
+    network = None
+    if controller:
+        value = _read_json(env.path(NETWORK))
+        network = value.get("networkId") if isinstance(value, dict) and isinstance(value.get("networkId"), str) else None
+    try:
+        return asrplus_exempt_list.effective(env, blob, controller, network)
+    except Exception as error:  # noqa: BLE001 - never let the list stop the rest of the settings
+        return {"state": "refused", "revision": 0, "entries": asrplus_exempt_list.empty(),
+                "problem": f"The exemption list could not be checked ({error.__class__.__name__})."}
 
 
 def _clean_idle(settings: Any) -> dict:
@@ -390,41 +433,54 @@ def _local_recording(env: Env, local: dict) -> Any:
     return {"sha256": pin, "data": base64.b64encode(data).decode("ascii")}
 
 
-def _master_exempt(env: Env, local: dict) -> list:
-    """The network's own nodes plus the operator's bridges and whitelist (when on)."""
-    extra = local.get("capacityExtraExempt")
-    return sorted(set(network_nodes(env)) | {item for item in (extra if isinstance(extra, list) else [])
-                                             if isinstance(item, str) and NODE.fullmatch(item)})
-
-
 def desired(env: Env, active_policy: Callable[[dict], dict] | None = None) -> dict:
     """What this node should run, from the master's local file or the node's verified policy."""
     if env.path(LOCAL_OFF).exists():
         return _clean_desired(0, 0, 60, [])
     if role(env) == "controller":
         local = _read_json(env.path(LOCAL_SETTINGS))
+        signed = _signed_exemptions(env, local.get("capacityExemptList"), True) if isinstance(local, dict) else None
         local = local if isinstance(local, dict) else {}
+        exempt = network_nodes(env)
+        if signed is not None and _no_key(env, True):
+            # This master has no Ed25519 key: the older local list, as before.
+            extra = local.get("capacityExtraExempt")
+            exempt = exempt + [item for item in (extra if isinstance(extra, list) else []) if isinstance(item, str)]
+            signed = _legacy(False)
         return _clean_desired(local.get("capacity", 0), local.get("capacityEnforce", 0),
-                              local.get("capacityLimit", 60), _master_exempt(env, local), _local_recording(env, local),
-                              local)
+                              local.get("capacityLimit", 60), exempt, _local_recording(env, local),
+                              local, signed)
     config = _read_json(env.path(AGENT_CONFIG))
     if not isinstance(config, dict) or active_policy is None:
         return _clean_desired(0, 0, 60, [])
-    settings = asrplus_policy.effective(None)
+    settings, signed = asrplus_policy.effective(None), None
+    exempt = []
     try:
         policy = active_policy(config)
         if isinstance(policy, dict) and isinstance(policy.get("settings"), dict):
             settings = policy["settings"]
-    except Exception:  # an unreadable policy means defaults: off
+            exempt = settings.get("capacityExempt")
+            own = settings.get("capacityNetwork")
+            if _no_key(env, False):
+                # No pinned Ed25519 key (joined before keys were pinned, or the
+                # pin is not trustworthy): exactly as before, from the HMAC
+                # settings alone. EchoLink and app entries need the signed list.
+                signed = _legacy(True)
+            elif not isinstance(own, list):
+                signed = _legacy(False)   # a master that does not send the network's own nodes apart
+            else:
+                exempt = own              # the extras come only from the signed list
+                signed = _signed_exemptions(env, settings.get("capacityExemptList"), False)
+    except Exception:  # an unreadable policy means defaults: off (the last verified list is kept)
         pass
     return _clean_desired(settings.get("capacity"), settings.get("capacityEnforce"),
-                          settings.get("capacityLimit"), settings.get("capacityExempt"),
-                          settings.get("capacityRecording"), settings)
+                          settings.get("capacityLimit"), exempt,
+                          settings.get("capacityRecording"), settings, signed)
 
 
 def service_config(want: dict, uids: list[int]) -> dict:
     return {"allowedUids": uids, "enforce": bool(want["enforce"]), "limit": want["limit"],
-            "exempt": want["exempt"]}
+            "exempt": want["exempt"], "scoped": want.get("scoped") or {"echolink": [], "iax": []}}
 
 
 # ------------------------------------------------------------------ apply
@@ -610,8 +666,18 @@ def apply(env: Env, want: dict) -> dict:
     _apply_idle(env, state, want)
     state["restartNeeded"] = restart_needed(env, state)
     state["want"] = {"capacity": want["capacity"], "enforce": want["enforce"], "limit": want["limit"]}
+    state["exemptList"] = want.get("exemptList") or dict(NO_LIST)
     save_state(env, state)
     return status(env)
+
+
+def _list_view(value: Any) -> dict:
+    """How this node's exemption list stands (counts and state only, no stations)."""
+    value = value if isinstance(value, dict) else {}
+    revision = value.get("revision")
+    return {"state": value.get("state") if value.get("state") in {"none", "verified", "last-good", "refused", "legacy"} else "none",
+            "revision": revision if type(revision) is int and 0 <= revision < 2**53 else 0,
+            "problem": str(value.get("problem") or "")[:160]}
 
 
 def restart(env: Env) -> dict:
@@ -644,6 +710,7 @@ def status(env: Env) -> dict:
         "enforce": want.get("enforce") == 1, "limit": want.get("limit"),
         "recording": bool(state.get("recording")),
         "recordingProblem": str(state.get("recordingProblem") or "")[:200],
+        "exemptList": _list_view(state.get("exemptList")),
         "live": None,
     }
     import asrplus_idle

@@ -115,6 +115,13 @@ For each member, one at a time:
 8. On the master run `sudo asrplus status`. Confirm the member becomes online.
 9. Repeat for the next member.
 
+Remote bridge controls are off for each new member. The member's operator
+opts in by adding `--allow-bridge-control` to `sudo asrplus join` on the
+member. Only then can the master change that member's Net Bridge mode, connect
+or disconnect a bridge, or kick a listed bridge client. The choice travels in
+the join and approval codes and is checked on both nodes; joining again
+without the option turns it off.
+
 Approving the same member again rotates its command key. Removing a member
 revokes its master-side key and status.
 
@@ -122,8 +129,8 @@ revokes its master-side key and status.
 
 The master is always listed first. Add or reorder members from the network
 configuration workflow, then verify the Dashboard and Updates page use the
-same order. Rolling updates default to members in that order and the master
-last. Never edit generated key or integrity files to change display order.
+same order. Rolling updates default to the master first and then the members in that
+order; you can reorder them on the Updates page. Never edit generated key or integrity files to change display order.
 
 ### 3.5 Adopt an existing network
 
@@ -196,9 +203,17 @@ For an installed Net Bridge, administrators can:
 
 1. Select an installed mode.
 2. Pick an approved destination or catalog entry.
-3. Connect or disconnect.
-4. Kick a listed client when ASR exposes a supported backend.
+3. Connect or disconnect. Connecting a card whose mode is not the active Net
+   Bridge mode switches the mode first, the same way ASR does.
 
+Administrators can also Kick a listed client on the same bridges where ASR
+itself shows Kick: Zello, and standard bridge cards whose ASR Kick adapter is
+running. Net Bridge cards have no Kick button.
+
+These remote controls are available only for members whose operator turned on
+bridge control when joining.
+
+A mode switch plus connect can take up to about two minutes on a slow node.
 The page waits for newer ASR bridge status before confirming the requested
 result. A queued request is not proof that the digital network accepted it.
 
@@ -265,8 +280,9 @@ Rolling updates are **off by default**.
 
 1. Open **Updates > Rolling updates**.
 2. Turn the feature on for the participating nodes.
-3. Arrange members in rollout order; keep the master last unless there is a
-   specific operational reason to change it.
+3. The master is first by default, then the members. Reorder them if you
+   need a different rollout order. Each node shows a light: green up to date,
+   amber update available or updating, red update failed, grey not known yet.
 4. Check for an update. A check does not download or install it.
 5. Review the pinned version and checksum.
 6. Start the rollout.
@@ -373,9 +389,28 @@ Automatic settings backups are **off by default** on every node.
 
 These backups contain selected Asterisk, ASR, and ASRPlus settings. They are
 encrypted with a node-local key and bound to that machine. They are not full
-disk backups, do not include signing or SSH keys, do not leave the node, and
-do not provide a web restore button. Losing the node-local encryption key
-loses access to the local copies. Keep a separate tested full-system backup.
+disk backups, do not include signing or SSH keys, do not leave the node unless
+off-node copies are turned on, and do not provide a web restore button. Losing
+the node-local encryption key loses access to the copies. Keep a separate
+tested full-system backup.
+
+Optional **off-node copies** (off by default) are set on each node's own
+Settings backups page: a folder or USB drive under /media, /mnt or /srv, an
+SFTP server, or S3-compatible storage (B2, Wasabi, AWS). Use **Test
+destination** after saving. Credentials stay root-only on the node and are
+never shown again. A failed copy never affects the local backup. Keep a copy
+of the node's backup encryption key somewhere safe. See
+`docs/settings-backups.md` in the source tree for details.
+
+Optional **full backups with restic** (off by default, separate section on the
+same page) make an encrypted, de-duplicated backup of the whole node once a day
+at the hour you choose (node local time) to a folder or drive, SFTP, S3-compatible
+storage or an rclone remote, keeping the most recent, daily and weekly copies you
+set. restic (and rclone) are optional tools you install yourself; ASRPlus only
+detects them and says "restic is not installed" until they are present. The
+repository password is made on the node and kept root-only; keep a copy. A failed
+full backup raises the existing backup alert and never affects the local settings
+backups.
 
 ### 5.12 Network logo and name
 
@@ -439,7 +474,7 @@ member to rotate its command key after suspected exposure.
 4. Review Alerts and Updates recent activity before retrying a command.
 5. Treat **queued** or **acknowledged** as pending. Wait for confirmed live
    status.
-6. Keep the master first in records and last in rolling update order.
+6. Keep the master first in records and, by default, in rolling update order.
 7. Test full-system restore separately from ASRPlus settings backups.
 
 ## 8. Troubleshooting

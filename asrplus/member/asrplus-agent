@@ -29,6 +29,7 @@ import signal
 import stat
 import subprocess
 from asrplus_native_link_result import execute_native_link
+from asrplus_bridge_hold import link_or_hold
 from asrplus_drop_client import drop_client, normalize_callsign
 import sys
 import tempfile
@@ -38,7 +39,11 @@ import asrplus_command_integrity
 import asrplus_fast
 import asrplus_policy
 import asrplus_bridge_control
+import asrplus_link_mode
 import asrplus_settings_backup
+import asrplus_settings_restore
+import asrplus_backup_destination
+import asrplus_full_backup
 import asrplus_bridge_inventory
 import asrplus_site
 import asrplus_favorites_transport as favorites_wire
@@ -56,6 +61,9 @@ CONTROL_ACTIONS = frozenset({"connect", "disconnect", "drop-client", "bridge-con
 # The optional capacity limit: restart Asterisk, only when a capacity change waits for it.
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 CAPACITY_APPLY_UNIT = "asrplus-capacity-apply.service"
+# The optional schedule control: pause or resume one schedule or timer this node lists.
+CRON_ACTIONS = frozenset({"schedule-set"})
+CRON_APPLY_UNIT = "asrplus-schedules-apply.service"
 DEFAULT_SITE_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_agent_hooks.py"
 SITE_HOOKS_OWNER = 0
 _SITE: dict[str, object] = {}
@@ -366,6 +374,40 @@ def capacity_facts() -> dict:
         return {}
 
 
+def schedule_module():
+    try:
+        import asrplus_schedules
+        import asrplus_capacity_network
+    except ImportError:
+        return None, None
+    return asrplus_schedules, asrplus_capacity_network
+
+
+def schedule_facts(config: dict) -> dict:
+    """What this node lets the master pause or resume, only while schedule control is on."""
+    module, network = schedule_module()
+    if module is None or active_policy(config)["settings"].get("scheduleControl") != 1:
+        return {}
+    try:
+        return {"scheduleControl": module.status(network.Env())}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def schedule_set(config: dict, command: dict) -> dict:
+    """Run one signed schedule change through the root unit (this agent is sandboxed)."""
+    module, network = schedule_module()
+    allowed = config.get("allowedActions")
+    if module is None or (allowed is not None and "schedule-set" not in allowed):
+        return {"ok": False, "exitCode": 2, "message": "schedule control is not installed on this node"}
+    if active_policy(config)["settings"].get("scheduleControl") != 1:
+        return {"ok": False, "exitCode": 2, "message": "schedule control is off on this node"}
+
+    def start() -> None:
+        subprocess.run(["systemctl", "start", CRON_APPLY_UNIT], capture_output=True, timeout=60, check=False)
+    return module.delegate(network.Env(), command.get("kind"), command.get("name"), command.get("op"), start)
+
+
 def capacity_apply_soon(config: dict) -> None:
     """Let the root capacity unit bring this node to its (new) settings. Never restarts Asterisk."""
     module = capacity_module()
@@ -457,8 +499,10 @@ def settings_backup_status(config: dict) -> dict:
             raise ValueError("unsafe status")
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        # Full backups report even when the settings backup status is missing.
         return {"state": "off", "enabled": False, "keep": 7, "hour": 3,
-                "copies": 0, "checkedUtc": "", "latestUtc": ""}
+                "copies": 0, "checkedUtc": "", "latestUtc": "",
+                "full": asrplus_full_backup.read_status(path.with_name(asrplus_full_backup.STATUS_NAME))}
     state = value.get("state") if value.get("state") in {"off", "waiting", "saved", "failed"} else "failed"
     copies = value.get("copies") if isinstance(value.get("copies"), list) else []
     return {"state": state, "enabled": value.get("enabled") is True,
@@ -469,11 +513,16 @@ def settings_backup_status(config: dict) -> dict:
             "latestUtc": str(value.get("latestUtc", ""))[:40],
             "zone": asrplus_settings_backup.safe_zone(value.get("zone")),
             "checkedLocal": asrplus_settings_backup.safe_local_stamp(value.get("checkedLocal")),
-            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal"))}
+            "latestLocal": asrplus_settings_backup.safe_local_stamp(value.get("latestLocal")),
+            # Off-node copy: state, type and times only; never destination details.
+            "upload": asrplus_backup_destination.read_status(path.with_name(asrplus_backup_destination.STATUS_NAME)),
+            # Full backup: state, type and times only; never destination details.
+            "full": asrplus_full_backup.read_status(path.with_name(asrplus_full_backup.STATUS_NAME))
+            } | asrplus_settings_restore.read_results(path)
 
 
 def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -> dict | None:
-    names = {"settingsBackup", "settingsBackupHour", "settingsBackupRetention"}
+    names = {"settingsBackup", "settingsBackupHour", "settingsBackupRetention", "settingsRestoreRequest"}
     status = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
     if not names.intersection(document.get("settings", {})) and not status.exists():
         return None  # Old policies do not create new state; a later reset still turns it off.
@@ -481,8 +530,11 @@ def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -
     state = Path(config.get("settingsBackupState", asrplus_settings_backup.STATE))
     crypto = asrplus_settings_backup.load_asr_crypto() if settings["settingsBackup"] == 1 else None
     manager = asrplus_settings_backup.Backup(root, state, status, crypto, owner=os.geteuid())
-    return manager.configure(settings["settingsBackup"] == 1,
-                             settings["settingsBackupRetention"], settings["settingsBackupHour"])
+    result = manager.configure(settings["settingsBackup"] == 1,
+                               settings["settingsBackupRetention"], settings["settingsBackupHour"])
+    if settings["settingsBackup"] == 1 and settings.get("settingsRestoreRequest", 0):
+        asrplus_settings_restore.apply_request(manager, settings["settingsRestoreRequest"])
+    return result
 
 
 def stamped_status(config: dict) -> dict:
@@ -490,7 +542,13 @@ def stamped_status(config: dict) -> dict:
     status_extra = site(config, "status_extra")
     extra = status_extra(config) if status_extra else {}
     policy = active_policy(config)
-    snapshot = collect(config) | (extra if isinstance(extra, dict) else {})
+    try:
+        snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        # app_rpt did not answer: still report in, so the master can tell "radio software down"
+        # from "node not reporting". Nothing else about the node is claimed.
+        snapshot = {"hub": config["hub"], "node": str(config["node"]), "generated_epoch": int(time.time()),
+                    "connections": [], "pending_connections": [], "app_rpt": "down"}
     rows = policy["settings"]["talkerHistoryRows"]
     if isinstance(snapshot.get("last_talkers"), list):
         snapshot["last_talkers"] = snapshot["last_talkers"][:rows]
@@ -498,8 +556,10 @@ def stamped_status(config: dict) -> dict:
         "policy": {key: policy[key] for key in ("revision", "hash", "source", "problem")},
         "settings_backup": settings_backup_status(config),
         "asrplus_version": asrplus_version(),
+        "link_modes": True,  # this agent understands monitor / local-monitor links
         **update_facts(),
         **capacity_facts(),
+        **schedule_facts(config),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 
@@ -619,17 +679,23 @@ def execute_action(config: dict, command: dict) -> dict:
     if action in {"connect", "disconnect"}:
         if not re.fullmatch(r"[0-9]{3,10}", remote) or remote == str(config["node"]):
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
-        ilink = "13" if action == "connect" and command.get("permanent") is True else "3" if action == "connect" else "11"
+        try:
+            link_mode = asrplus_link_mode.clean(command.get("linkMode"), str(action))
+        except ValueError:
+            return {"ok": False, "exitCode": 2, "message": "command validation failed"}
+        ilink = asrplus_link_mode.ilink_code(str(action), link_mode, command.get("permanent") is True)
         configured_helper = config.get("controlHelper", "")
         helper = ([str(item) for item in configured_helper]
                   if isinstance(configured_helper, list) else
                   ([str(configured_helper).strip()] if str(configured_helper).strip() else []))
         arguments = (helper + [action, str(config["node"]), remote,
                       "permanent" if command.get("permanent") is True else "temporary"]
+                     + (["--link-mode", link_mode] if link_mode else [])
                      if helper else
                      ["/usr/sbin/asterisk", "-rx",
                       f"rpt cmd {config['node']} ilink {ilink} {remote}"])
-        return execute_native_link(arguments)
+        # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
+        return link_or_hold(action, str(config["node"]), remote, lambda: execute_native_link(arguments))
     if action == "drop-client":
         # Drop one callsign-only web/IaxRpt client on this node.
         if not normalize_callsign(remote):
@@ -817,6 +883,15 @@ def execute_once(config: dict, command: dict) -> dict:
             outcome = {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
         else:
             outcome = capacity_restart(config)
+        acknowledgment = sign_acknowledgment(
+            outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
+    elif action in CRON_ACTIONS:
+        if not signed:
+            outcome = {"ok": False, "exitCode": 2, "message": "a schedule change needs a signed command"}
+        elif command.get("hub") != config["hub"] or str(command.get("localNode")) != str(config["node"]):
+            outcome = {"ok": False, "exitCode": 2, "message": "command identity mismatch"}
+        else:
+            outcome = schedule_set(config, command)
         acknowledgment = sign_acknowledgment(
             outcome, command, integrity["key"], integrity["keyId"]) if signed else outcome
     else:
