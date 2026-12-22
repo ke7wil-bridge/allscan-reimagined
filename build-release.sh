@@ -367,6 +367,7 @@ python3 "$ROOT/scripts/asr-issue-154-settings-permissions-self-test.py"
 python3 "$ROOT/scripts/asr-low-memory-recovery-self-test.py"
 python3 "$ROOT/scripts/asr-managed-dmr-net-control-self-test.py"
 python3 "$ROOT/scripts/asr-dmr-proxy-refresh-self-test.py"
+python3 "$ROOT/scripts/asr-dmr-empty-roster-self-test.py"
 python3 "$ROOT/runtime/dmr/asr-tgif-dmr-proxy.py" --self-test
 python3 "$ROOT/scripts/asr-stock-admin-bootstrap-self-test.py"
 python3 "$ROOT/scripts/asrplus-hub-label-self-test.py"
