@@ -255,6 +255,35 @@ def initial_activity_state() -> dict[str, Any]:
         "client_snapshot_source": "",
     }
 
+BRIDGE_LINK_LABEL = "ALLSTAR LINK"
+
+
+def note_bridge_link_event(state: dict[str, Any], linked: bool | None, now: int) -> None:
+    """Record the card's own AllStar link going up or down.
+
+    DMR networks without a per-user feed have no connect/disconnect rows, so the
+    card's link to this node is the only honest connect/disconnect evidence.
+    Unknown evidence and the first sighting never make an event.
+    """
+    events = [row for row in state.get("link_events", []) if isinstance(row, dict)
+              and 0 < int(row.get("epoch", 0) or 0) <= now
+              and now - int(row.get("epoch", 0) or 0) <= BRIDGE_RECENT_MAX_AGE_SECONDS]
+    if isinstance(linked, bool):
+        previous = state.get("link_seen")
+        if isinstance(previous, bool) and previous != linked:
+            events.append({"callsign": BRIDGE_LINK_LABEL, "event": "connect" if linked else "disconnect",
+                           "epoch": now, "source": "bridge_link"})
+        state["link_seen"] = linked
+    events.sort(key=lambda row: int(row.get("epoch", 0) or 0), reverse=True)
+    state["link_events"] = events[:20]
+    if events:
+        merged = [row for row in state.get("client_events", []) if isinstance(row, dict)
+                  and row.get("source") != "bridge_link"] + events
+        merged.sort(key=lambda row: int(row.get("epoch", 0) or 0), reverse=True)
+        state["client_events"] = merged[:100]
+
+
+
 def reconcile_client_snapshot(state: dict[str, Any], clients: list[str] | None, now: int, source: str = "native") -> None:
     """Record evidenced roster changes; unknown snapshots never imply disconnects."""
     if clients is None:
@@ -2166,6 +2195,8 @@ def standard_live_payload(
             # On Docker the host has no TGIF roster; its empty list is not
             # evidence that TGIF clients left, so it must not make events.
             reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)
+        if mode == "dmr" and not (dmr_network == "tgif" and dmr_session_activity is not None):
+            note_bridge_link_event(state, connected.get(str(bridge["node"])), now)
         active_start = int(state.get("active_start_epoch", 0) or 0)
         if (
             state.get("role") != "idle"

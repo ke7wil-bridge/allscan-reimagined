@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""DMR card Recent Activity records the card's own AllStar link up/down."""
+import importlib.util
+import pathlib
+
+spec = importlib.util.spec_from_file_location("status", pathlib.Path(__file__).with_name("asr_bridge_status.py"))
+status = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(status)
+
+state = {}
+now = 1_800_000_000
+status.note_bridge_link_event(state, True, now)            # first sighting: baseline only
+assert not state["link_events"], "first sighting must not invent an event"
+status.note_bridge_link_event(state, None, now + 5)        # unknown evidence: nothing
+assert not state["link_events"] and state["link_seen"] is True
+status.note_bridge_link_event(state, False, now + 10)
+status.note_bridge_link_event(state, False, now + 11)      # no repeat while unchanged
+status.note_bridge_link_event(state, True, now + 20)
+kinds = [(row["event"], row["epoch"]) for row in state["client_events"]]
+assert kinds == [("connect", now + 20), ("disconnect", now + 10)], kinds
+assert all(row["callsign"] == "ALLSTAR LINK" for row in state["client_events"])
+state["client_events"].append({"callsign": "USER1", "event": "connect", "epoch": now + 15})
+status.note_bridge_link_event(state, True, now + 30)
+assert len(state["client_events"]) == 3 and sum(r["source"] == "bridge_link" for r in state["client_events"] if "source" in r) == 2, "link events duplicated or user rows lost"
+src = pathlib.Path(__file__).with_name("asr_bridge_status.py").read_text()
+assert 'if mode == "dmr" and not (dmr_network == "tgif" and dmr_session_activity is not None):' in src, "card would not record link events"
+print("DMR bridge link events self-test: ok")
