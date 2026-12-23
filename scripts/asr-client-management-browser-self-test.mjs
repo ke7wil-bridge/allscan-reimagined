@@ -165,7 +165,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
     const zelloRoster = standardCard('Zello').locator('.asr-bridge-roster')
     await zelloRoster.locator('[data-status="banned"]').waitFor()
     const zelloRow = name => zelloRoster.locator('.allscan-bridge-client').filter({hasText:name})
-    assert(await zelloRow('K6ZELLO').getByRole('button',{name:'Mute',exact:true}).isEnabled(), 'Valid Zello station lost local mute')
+    assert(await zelloRow('K6ZELLO').getByRole('button',{name:'Kick',exact:true}).isEnabled(), 'Valid Zello station lost Kick')
     assert(await zelloRow('K6ZELLO').locator('select').count()===1, 'Valid Zello station lost Ban')
     assert(await zelloRow('TESTBANNED').locator('[data-status="banned"]').count()===1 && await zelloRow('TESTBANNED').locator('select').count()===0, 'Banned Zello station status missing')
     const scopedBan = zelloRow('Taurus 78').getByLabel('Ban TAURUS 78 (Zello only)')
@@ -316,7 +316,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
           .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode);
         result[mode] = card ? {
           clients: card.querySelectorAll('.allscan-bridge-client:not(.is-empty)').length,
-          kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === (mode === 'Zello' ? 'Mute' : 'Kick')).length,
+          kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === 'Kick').length,
           bans: card.querySelectorAll('.allscan-bridge-inline-client-actions select').length,
         } : null;
       }
