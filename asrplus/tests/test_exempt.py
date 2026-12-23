@@ -201,6 +201,46 @@ class Exemptions(unittest.TestCase):
         # Capacity settings still apply: the limit stays in force for everyone else.
         self.assertEqual((want["capacity"], want["enforce"]), (settings["capacity"], settings["capacityEnforce"]))
 
+    def test_master_outage_keeps_the_last_verified_list_and_it_is_not_forgotten(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"], "whitelist": {"on": True, "echolink": ["W1AW"]}})
+        settings = self.settings_of("hub-b")
+        before = self.member_desired(settings)
+        self.assertEqual(before["exemptList"]["state"], "verified")
+        saved = self.member.path(exempt_list.LAST_GOOD).read_bytes()
+
+        def unreachable(config):
+            raise OSError("master unreachable")
+
+        # Several apply rounds with no settings at all: the node's verified list is never dropped
+        # or rewritten, and nothing extra is admitted.
+        for _ in range(3):
+            want = capacity.desired(self.member, unreachable)
+            self.assertNotIn("1500", want["exempt"])
+            self.assertEqual(want["scoped"], {"echolink": [], "iax": []})
+            self.assertEqual(self.member.path(exempt_list.LAST_GOOD).read_bytes(), saved)
+        # A policy with no settings behaves the same way.
+        capacity.desired(self.member, lambda config: {})
+        self.assertEqual(self.member.path(exempt_list.LAST_GOOD).read_bytes(), saved)
+        # The master comes back with the same list: back to exactly the earlier answer.
+        again = capacity.desired(self.member, lambda config: {"settings": settings})
+        self.assertEqual((again["exempt"], again["scoped"], again["exemptList"]["state"]),
+                         (before["exempt"], before["scoped"], "verified"))
+
+    def test_revocation_made_during_an_outage_applies_once_and_old_list_cannot_return(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"], "whitelist": {"on": True, "echolink": ["W1AW"]}})
+        old = self.settings_of("hub-b")
+        self.member_desired(old)
+        # The master revokes while this node cannot be reached.
+        capnet.save(self.env, exempt={"bridges": [], "whitelist": {"echolink": [], "nodes": ["2002"]}})
+        new = self.settings_of("hub-b")
+        self.assertEqual(capacity.desired(self.member, lambda config: (_ for _ in ()).throw(OSError("down")))["scoped"]["echolink"], [])
+        # Reconnected: the newer list wins; a stale copy of the older list is then refused as a replay.
+        fresh = capacity.desired(self.member, lambda config: {"settings": new})
+        self.assertEqual((fresh["exemptList"]["state"], fresh["scoped"]["echolink"]), ("verified", []))
+        stale = capacity.desired(self.member, lambda config: {"settings": new | {"capacityExemptList": old["capacityExemptList"]}})
+        self.assertEqual((stale["exemptList"]["state"], stale["scoped"]["echolink"]), ("last-good", []))
+        self.assertNotIn("1500", stale["exempt"])
+
     def login_list(self, env, text: str) -> Path:
         login = env.path(exempt_list.AUTHORIZED)
         login.parent.mkdir(parents=True)
