@@ -18,7 +18,7 @@ dev-1 and dev-2 belong to the Update Manager proofs and are not used here.
 3. **Package check:** build with `asrplus/package/build-test-package.sh`; verify checksum; confirm the package matches all Personal + Neto features (scope rule).
 4. **Install rehearsal on the two stand-ins** (`TESTER-CHECKLIST.md` steps 1-4): install, create controller, join + approve + finish a member, link/unlink from the page, reboot, then uninstall and reinstall.
 5. **Scenario run:** `capacity-cap` with the same limit on every node; `archivedir` with `--node`.
-6. **Hub order for the real install (Josh's go-ahead only):** AZ 641894, UK 674985, TX 674984, KY2 674980, KY1 674982 last (MasterHub). One hub at a time, outside 3-4 PM Central maintenance, with a Mattermost Network Alerts warning before and after, snapshot first, and a stop on the first failed health check.
+6. **Hub order for the real install (Josh's go-ahead only):** KY1 674982 first (MasterHub, the controller; members need it to join), then AZ 641894, UK 674985, TX 674984, KY2 674980. This matches the Update Manager's default (master first, then members); set the same order on the Update Manager page before any rolling update. One hub at a time, outside 3-4 PM Central maintenance, with a Mattermost Network Alerts warning before and after, snapshot first, and a stop on the first failed health check.
 
 ## Per-hub gate (checked in dry run, repeated live)
 snapshot taken, rollback path tested on the stand-in, failed units = 0, node links unchanged, ASR revision matches, ASRPlus off until set up, idle-disconnect enforcement still disabled.
