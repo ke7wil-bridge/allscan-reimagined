@@ -241,6 +241,22 @@ class Exemptions(unittest.TestCase):
         self.assertEqual((stale["exemptList"]["state"], stale["scoped"]["echolink"]), ("last-good", []))
         self.assertNotIn("1500", stale["exempt"])
 
+    def test_old_list_cannot_return_after_every_exemption_was_revoked(self):
+        capnet.save(self.env, nodes=["hub-b"], exempt={"bridges": ["1500"], "whitelist": {"on": True, "echolink": ["W1AW"]}})
+        old = self.settings_of("hub-b")
+        self.member_desired(old)
+        capnet.save(self.env, exempt={"whitelist": {"on": False}, "bridges": []})
+        new = self.settings_of("hub-b")
+        self.assertEqual(capacity.desired(self.member, lambda config: {"settings": new})["exemptList"]["state"], "none")
+        replay = capacity.desired(self.member, lambda config: {"settings": new | {"capacityExemptList": old["capacityExemptList"]}})
+        self.assertEqual((replay["exemptList"]["state"], replay["scoped"]["echolink"]), ("refused", []))
+        self.assertNotIn("1500", replay["exempt"])
+        # A genuinely newer list is still accepted afterwards.
+        capnet.save(self.env, exempt={"bridges": ["1501"]})
+        later = capacity.desired(self.member, lambda config: {"settings": self.settings_of("hub-b")})
+        self.assertEqual(later["exemptList"]["state"], "verified")
+        self.assertIn("1501", later["exempt"])
+
     def login_list(self, env, text: str) -> Path:
         login = env.path(exempt_list.AUTHORIZED)
         login.parent.mkdir(parents=True)
