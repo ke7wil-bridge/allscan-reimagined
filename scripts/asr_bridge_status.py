@@ -470,12 +470,33 @@ def tgif_session_activity(
         })
     events.sort(key=lambda row: (int(row["sequence"]), int(row["epoch"])), reverse=True)
     clients = []
+    client_ids = []
     for row in payload.get("clients", []) if isinstance(payload.get("clients"), list) else []:
         if isinstance(row, dict):
             identity = clean_caller(row.get("callsign", ""), 20).upper()
             if identity:
                 clients.append(identity)
-    return {"events": events[:200], "clients": sorted(set(clients))}
+                client_ids.append({"callsign": identity, "dmrid": str(row.get("dmrid", "")).strip()})
+    return {"events": events[:200], "clients": sorted(set(clients)), "client_ids": client_ids}
+
+
+def own_tgif_session_id(bridge: dict[str, Any]) -> str:
+    """DMR ID plus ESSID that TGIF sees for this bridge's own session."""
+    dmr_id = str(bridge.get("dmrId", "")).strip()
+    essid = str(bridge.get("tgifEssid", "")).strip()
+    return dmr_id + essid.zfill(2) if dmr_id.isdigit() and essid.isdigit() else ""
+
+
+def without_own_session(activity: dict[str, Any], own_id: str) -> dict[str, Any]:
+    """A bridge that is not linked must not list its own TGIF session as a client."""
+    if not own_id:
+        return activity
+    return {
+        "events": [row for row in activity.get("events", []) if str(row.get("dmrid", "")) != own_id],
+        "clients": sorted({row["callsign"] for row in activity.get("client_ids", [])
+                           if row.get("dmrid") != own_id}),
+        "client_ids": [row for row in activity.get("client_ids", []) if row.get("dmrid") != own_id],
+    }
 
 
 def current_tgif_session_activity(now: int, path: Path = TGIF_SESSION_SNAPSHOT_PATH) -> dict[str, Any] | None:
@@ -2189,13 +2210,16 @@ def standard_live_payload(
         # DMR networks keep their own gateway roster (#123).
         dmr_network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
         if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:
-            merge_tgif_session_activity(state, dmr_session_activity)
+            feed = dmr_session_activity
+            if connected.get(str(bridge["node"])) is False:
+                feed = without_own_session(feed, own_tgif_session_id(bridge))
+            merge_tgif_session_activity(state, feed)
         elif (client_snapshots is not None and bridge_id in client_snapshots
               and not (mode == "dmr" and dmr_network == "tgif" and client_snapshot_source == "host")):
             # On Docker the host has no TGIF roster; its empty list is not
             # evidence that TGIF clients left, so it must not make events.
             reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)
-        if mode == "dmr" and not (dmr_network == "tgif" and dmr_session_activity is not None):
+        if mode == "dmr":
             note_bridge_link_event(state, connected.get(str(bridge["node"])), now)
         active_start = int(state.get("active_start_epoch", 0) or 0)
         if (

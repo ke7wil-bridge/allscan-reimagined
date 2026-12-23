@@ -23,5 +23,15 @@ state["client_events"].append({"callsign": "USER1", "event": "connect", "epoch":
 status.note_bridge_link_event(state, True, now + 30)
 assert len(state["client_events"]) == 3 and sum(r["source"] == "bridge_link" for r in state["client_events"] if "source" in r) == 2, "link events duplicated or user rows lost"
 src = pathlib.Path(__file__).with_name("asr_bridge_status.py").read_text()
-assert 'if mode == "dmr" and not (dmr_network == "tgif" and dmr_session_activity is not None):' in src, "card would not record link events"
+assert 'if mode == "dmr":\n            note_bridge_link_event' in src, "every DMR card must record its own link events"
+own = status.own_tgif_session_id({"dmrId": "3224939", "tgifEssid": "97"})
+assert own == "322493997" and status.own_tgif_session_id({"dmrId": "3224939"}) == "", own
+feed = {"events": [{"dmrid": "322493997", "event": "connect", "callsign": "KE7WIL"},
+                   {"dmrid": "322493902", "event": "connect", "callsign": "KE7WIL"}],
+        "clients": ["KE7WIL", "W1AW"],
+        "client_ids": [{"callsign": "KE7WIL", "dmrid": "322493997"}, {"callsign": "W1AW", "dmrid": "1234567"}]}
+trimmed = status.without_own_session(feed, own)
+assert trimmed["clients"] == ["W1AW"] and [r["dmrid"] for r in trimmed["events"]] == ["322493902"], trimmed
+assert status.without_own_session(feed, "") is feed, "no own id means nothing to remove"
+assert 'feed = without_own_session(feed, own_tgif_session_id(bridge))' in src, "unlinked bridge could list itself"
 print("DMR bridge link events self-test: ok")
