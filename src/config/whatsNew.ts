@@ -6,7 +6,7 @@ import { parseReleaseCategories, parseReleaseUpgradeNotes } from '../lib/release
 export const ASR_WHATS_NEW = {
   version: '1.0.0-rc.1',
   label: 'RC.1',
-  summary: 'Changes from Beta 8.9.7 through RC.1. Each entry identifies the version that introduced it:',
+  summary: 'What is new in RC.1:',
   categories: parseReleaseCategories(releaseNotes),
   upgradeNotes: parseReleaseUpgradeNotes(releaseNotes),
 }
