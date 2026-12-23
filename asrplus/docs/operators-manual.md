@@ -130,7 +130,7 @@ revokes its master-side key and status.
 The master is always listed first. Add or reorder members from the network
 configuration workflow, then verify the Dashboard and Updates page use the
 same order. Rolling updates default to the master first and then the members in that
-order; you can reorder them on the Updates page. Never edit generated key or integrity files to change display order.
+order; you can reorder them on the Updates page. The Updates page rolls out final releases only; choose "Include beta and release candidates" to roll out a pre-release, and check the release shown before you start. Never edit generated key or integrity files to change display order.
 
 ### 3.5 Adopt an existing network
 

@@ -344,6 +344,15 @@ def record_refusal(error: Exception, old_version: str, new_version: str) -> None
         pass
 
 
+def record_current(version: str) -> None:
+    """Nothing to change: say so, so the master can tell 'checked, current' from 'never ran'."""
+    try:
+        record({"from": version or "unknown", "to": version or "unknown",
+                "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), "result": "current"})
+    except OSError:
+        pass
+
+
 def upgrade(package: Path) -> int:
     state = installed_here()
     if state == "none":
@@ -365,9 +374,11 @@ def upgrade(package: Path) -> int:
         old_digest = ""
     if old_digest == digest:
         say(f"{old_version} is already current.")
+        record_current(old_version)
         return 0
     if old_version and version_key(new_version) < version_key(old_version):
         say(f"{old_version} is newer than the {new_version} in this release; it was left unchanged.")
+        record_current(old_version)
         return 0
     echo_unit = "asrplus-echolink-logging.service"
     target = path(UNIT_DIR) / echo_unit

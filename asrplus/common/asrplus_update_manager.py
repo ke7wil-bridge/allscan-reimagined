@@ -66,6 +66,10 @@ BUSY_ATTEMPTS = 10
 VERIFY_TIMEOUT = 900         # after the settling period
 STATUS_FRESH = 60
 GRACE_DEFAULT, GRACE_MIN, GRACE_MAX = 300, 60, 1800
+# "final" rolls out only releases without an alpha, beta or rc suffix; "preview"
+# also takes those. The operator opts in to previews; nothing picks them silently.
+CHANNELS = ("final", "preview")
+CHANNEL_DEFAULT = "final"
 JOURNAL_LIMIT = 1024 * 1024
 HISTORY_LIMIT = 20
 ACTIVE = ("running", "paused", "held")
@@ -262,7 +266,7 @@ def local_self_update(env: Env) -> dict:
 
 def clean_self_update(value: Any) -> dict:
     """The bounded ASRPlus self-update result a node reports."""
-    if not isinstance(value, dict) or value.get("result") not in {"updated", "restored", "failed"}:
+    if not isinstance(value, dict) or value.get("result") not in {"updated", "current", "restored", "failed"}:
         return {}
     row = {"result": value["result"]}
     for key in ("from", "to"):
@@ -286,7 +290,7 @@ def _epoch(text: str) -> int:
 
 def default_plan() -> dict:
     return {"schema": SCHEMA, "enabled": False, "order": [], "window": None,
-            "graceSeconds": GRACE_DEFAULT}
+            "graceSeconds": GRACE_DEFAULT, "channel": CHANNEL_DEFAULT}
 
 
 def network(env: Env) -> asrplus_network.Network:
@@ -323,6 +327,8 @@ def load_plan(env: Env, net: asrplus_network.Network | None = None) -> dict:
         grace = raw.get("graceSeconds")
         if type(grace) is int and GRACE_MIN <= grace <= GRACE_MAX:
             plan["graceSeconds"] = grace
+        if raw.get("channel") in CHANNELS:
+            plan["channel"] = raw["channel"]
     if net is not None:
         known = {hub.id for hub in net.hubs}
         seen: list[str] = []
@@ -366,7 +372,11 @@ def _load_updater_module(env: Env):
     return module
 
 
-def lookup_release(env: Env) -> dict:
+NO_FINAL_RELEASE = ("No final release is published yet. Previews (beta and release candidates) "
+                    "are never rolled out unless you choose to include them.")
+
+
+def lookup_release(env: Env, channel: str = CHANNEL_DEFAULT) -> dict:
     """The newest signed release: version and checksum only, no package download."""
     if env.release_lookup is not None:
         return env.release_lookup()
@@ -374,8 +384,10 @@ def lookup_release(env: Env) -> dict:
     try:
         # A floor of 0.0.0 always returns the newest release, so members behind
         # an already-updated master still get the same pinned offer.
-        release = module.release_for_update("0.0.0")
+        release = module.release_for_update("0.0.0", final_only=channel != "preview")
     except module.UpdateError as error:
+        if channel != "preview" and str(error) == "No published release":
+            raise UpdateManagerError(NO_FINAL_RELEASE) from error
         raise UpdateManagerError(f"Release check failed: {error}") from error
     return {"version": release["version"], "sha256": release["sha256"]}
 
@@ -383,16 +395,20 @@ def lookup_release(env: Env) -> dict:
 def check(env: Env, *, force: bool = False) -> dict:
     """The cached offer, or a fresh lookup when forced or stale."""
     now = env.now()
+    channel = load_plan(env)["channel"]
     cached = _read(env.offer_cache)
     if (not force and isinstance(cached, dict) and cached.get("ok") is True
+            and cached.get("channel") == channel
             and 0 <= now - int(cached.get("checkedEpoch") or 0) <= OFFER_MAX_AGE):
         return cached
     started = time.monotonic()
     try:
-        offer = lookup_release(env)
+        offer = lookup_release(env, channel)
         if not VERSION.fullmatch(str(offer.get("version"))) or not SHA.fullmatch(str(offer.get("sha256"))):
             raise UpdateManagerError("The release check returned an invalid release.")
-        result = {"ok": True, "version": offer["version"], "sha256": offer["sha256"],
+        if channel != "preview" and "-" in offer["version"]:
+            raise UpdateManagerError(NO_FINAL_RELEASE)
+        result = {"ok": True, "version": offer["version"], "sha256": offer["sha256"], "channel": channel,
                   "checkedEpoch": now, "checkSeconds": round(time.monotonic() - started, 2)}
     except (UpdateManagerError, OSError, KeyError, TypeError) as error:
         result = {"ok": False, "error": str(error)[:200], "checkedEpoch": now,
@@ -754,10 +770,23 @@ def _verify(env: Env, hub: asrplus_network.Hub, plan: dict, run: dict, item: dic
     if waited < plan["graceSeconds"]:
         return False
     plus = view["selfUpdate"]
-    if plus and _epoch(plus.get("at", "")) >= int(run["startedEpoch"]) and plus["result"] in {"restored", "failed"}:
+    fresh = bool(plus) and _epoch(plus.get("at", "")) >= int(run["startedEpoch"])
+    if fresh and plus["result"] in {"restored", "failed"}:
         item["state"] = "failed"
         _hold(env, run, item, "ASR updated, but the ASRPlus update on this node failed and was put back.")
         return True
+    if view["asrplusManaged"] == "package":
+        # The package's own updater must report this rollout's result, and the
+        # ASRPlus version the node reports must be the one that update installed.
+        confirmed = fresh and plus["result"] in {"updated", "current"}
+        if confirmed and plus["result"] == "updated" and plus.get("to") and view["asrplusVersion"] != plus["to"]:
+            confirmed = False
+        if not confirmed:
+            if waited > plan["graceSeconds"] + VERIFY_TIMEOUT:
+                item["state"] = "failed"
+                _hold(env, run, item, "ASR updated, but this node never confirmed its ASRPlus update.")
+                return True
+            return False
     note = ""
     if view["asrplusManaged"] == "adopted":
         note = " ASRPlus here is adopted and is not updated by the package yet."
@@ -842,8 +871,11 @@ def set_order(env: Env, ids: list[str], actor: str = "") -> dict:
     return plan
 
 
-def set_window(env: Env, window: dict | None, grace: int | None = None, actor: str = "") -> dict:
+def set_window(env: Env, window: dict | None, grace: int | None = None, actor: str = "",
+               channel: str | None = None) -> dict:
     window = validate_window(window)
+    if channel is not None and channel not in CHANNELS:
+        raise UpdateManagerError("Choose final releases only, or include previews.")
     if grace is not None and (type(grace) is not int or not GRACE_MIN <= grace <= GRACE_MAX):
         raise UpdateManagerError(f"The settling time must be {GRACE_MIN} to {GRACE_MAX} seconds.")
     with _Lock(env):
@@ -851,8 +883,11 @@ def set_window(env: Env, window: dict | None, grace: int | None = None, actor: s
         plan["window"] = window
         if grace is not None:
             plan["graceSeconds"] = grace
+        if channel is not None:
+            plan["channel"] = channel
         save_plan(env, plan)
-        journal(env, "window", detail=json.dumps(window) if window else "any time", actor=actor)
+        journal(env, "window", detail=(json.dumps(window) if window else "any time") + f"; releases: {plan['channel']}",
+                actor=actor)
     return plan
 
 
@@ -964,7 +999,7 @@ def overview(env: Env) -> dict:
         run = dict(run)
         run["nodes"] = [dict(item, stateText=STATE_TEXT.get(item["state"], item["state"])) for item in run["nodes"]]
     return {"ok": True, "enabled": plan["enabled"], "order": plan["order"], "window": plan["window"],
-            "graceSeconds": plan["graceSeconds"], "inWindow": in_window(plan["window"], now),
+            "graceSeconds": plan["graceSeconds"], "channel": plan["channel"], "inWindow": in_window(plan["window"], now),
             "offer": {key: offer.get(key) for key in ("ok", "version", "sha256", "checkedEpoch",
                                                       "checkSeconds", "error") if key in offer},
             "nodes": nodes, "run": run, "history": state.get("history", [])[:5],
