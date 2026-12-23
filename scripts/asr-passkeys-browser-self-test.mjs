@@ -175,9 +175,7 @@ try {
     await page.locator('.allscan-header').waitFor()
     assert(await page.locator('.asr-passkey-signin').count() === 0, 'password session not gated')
     pass('password sessions are never asked for a passkey')
-    await page.locator('.allscan-menu-button').click()
-    await page.locator('.allscan-submenu-admin').waitFor({ state: 'attached' })
-    await page.evaluate(() => [...document.querySelectorAll('.allscan-submenu-admin button')].find((item) => item.textContent === 'Passkeys').click())
+    await page.goto(`${url}${url.includes('?') ? '&' : '?'}passkeys=1`) // Settings > My Account link target
     await page.getByRole('dialog', { name: 'Passkeys for qa-admin' }).waitFor()
     await page.getByText('No passkeys yet.').waitFor()
     await page.getByRole('button', { name: 'Add a passkey on this device' }).click()
@@ -207,9 +205,7 @@ try {
     await addAuthenticator(page, true)
     await page.goto(url)
     await page.locator('.allscan-header').waitFor()
-    await page.locator('.allscan-menu-button').click()
-    await page.locator('.allscan-submenu-admin').waitFor({ state: 'attached' })
-    await page.evaluate(() => [...document.querySelectorAll('.allscan-submenu-admin button')].find((item) => item.textContent === 'Passkeys').click())
+    await page.goto(`${url}${url.includes('?') ? '&' : '?'}passkeys=1`) // Settings > My Account link target
     await page.getByRole('dialog', { name: 'Passkeys for qa-admin' }).waitFor()
     await page.getByLabel('Current password (required to add or remove)').fill('qa-pass1')
     await page.getByLabel('Name for a new passkey').fill('QA laptop')
