@@ -1646,7 +1646,8 @@ def dstar_roster_clients(bridge: dict[str, Any], module: str, own_call: str, now
         call = fields.get("callsign", "").upper()
         if (fields.get("linkedmodule", "").upper() == module and call and call != own
                 and re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{1,19}", call)):
-            clients.add(call)
+            # A D-Star client is its callsign; the trailing letter is its module suffix.
+            clients.add(re.sub(r"\s+[A-Z]$", "", call) or call)
     return sorted(clients)
 
 
