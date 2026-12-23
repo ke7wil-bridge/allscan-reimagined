@@ -58,7 +58,7 @@ check("[A-Z0-9_.\\/-]" in API and "[A-Z0-9_./-]" in GLOBAL_BAN, "Zello underscor
 check("_ke7wil_zello_is_kicked" in ZELLO_PATCH and "_ke7wil_zello_clear_kick" in ZELLO_PATCH,
       "Zello runtime Kick enforcement or stream-stop cleanup is missing")
 check("Recent Zello Talkers" in APP and "managedConnectedCards" in APP, "Zello Manage Clients UI missing")
-check("Mute this Zello talker on this bridge for one minute" in APP and "mode.toUpperCase() === 'ZELLO'" in APP,
+check("Kick this Zello talker from this bridge" in APP and "mode.toUpperCase() === 'ZELLO'" in APP,
       "Zello one-minute Kick UI/API route is missing")
 check('payload.get("clients"' in DIRECT_DMR_ADMIN,
       "native DMR Kick does not read the node-wide TGIF client snapshot")

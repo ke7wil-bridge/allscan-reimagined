@@ -348,7 +348,11 @@ def fetch(url: str, accept: str, limit: int) -> bytes:
     return body
 
 
-def release_for_update(installed: str) -> dict:
+def release_for_update(installed: str, pinned: str | None = None, final_only: bool = False) -> dict:
+    """The newest signed release, or exactly `pinned` when given (a fleet rollout
+    installs the release its master offered even if a newer one appeared since).
+    `final_only` skips alpha, beta and rc releases. Either way the release must be
+    newer than `installed` and its checksum must verify under a pinned key."""
     try:
         releases = json.loads(fetch(API, "application/vnd.github+json", 4 * 1024 * 1024))
     except (OSError, ValueError) as exc:
@@ -362,9 +366,14 @@ def release_for_update(installed: str) -> dict:
         tag = str(release.get("tag_name", ""))
         version = tag.removeprefix("v")
         if VERSION_RE.fullmatch(version):
+            if final_only and "-" in version:
+                continue
+            if pinned is not None and version != pinned:
+                continue
             candidates.append((version_key(version), version, release))
     if not candidates:
-        raise UpdateError("No published release")
+        raise UpdateError("Update offer changed; check again before installing" if pinned is not None
+                          else "No published release")
     _, version, release = max(candidates)
     if version_key(version) <= version_key(installed):
         raise UpdateError("ASR is up to date")
@@ -660,9 +669,9 @@ def check_available(*, include_notes=False) -> dict:
             "availableVersion": release["version"], "updateAvailable": True,
             **(browser_offer_details(release) if include_notes else {})}
 
-def preflight() -> dict:
+def preflight(pinned: str | None = None) -> dict:
     installed = current_version()
-    release = release_for_update(installed)
+    release = release_for_update(installed, pinned)
     version = release["version"]
     stock = WEB_ROOT / "allscan/include/common.php"
     try:
@@ -850,7 +859,7 @@ def run(job: str) -> int:
                 raise UpdateError("Another maintenance operation is running")
             expected = read_status(job).get("offer")
             status(job, "preflight")
-            checks = preflight()
+            checks = preflight(expected["version"] if isinstance(expected, dict) else None)
             release = checks["release"]
             check_expected_offer(expected, release)
             previous = checks["installedVersion"]

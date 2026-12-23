@@ -29,6 +29,12 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] Run the [pre-publish visual review](pre-publish-visual-review.md) on the test node. Any failure blocks publishing.
 - [ ] Save evidence under `~/qa-evidence/<issue-date>/`.
 
+## 3b. ASRPlus multi-node capacity test (releases touching ASRPlus or capacity)
+- [ ] Offline: `cd tools/vm-harness && python3 -m unittest -v test_vm_harness.py` and `asrplus/tests/test_capacity.py` pass.
+- [ ] Dry run: `python3 tools/vm-harness/vm_harness.py --dry-run ...` on the assigned dev VMs; keep plan.json.
+- [ ] Live on assigned dev VMs only (controller + members, same `--limit` everywhere): `--scenario capacity-cap --limit <n>` passes (limit admitted, next caller refused for capacity, freed slot reusable). Exit 0 required; a skipped run is not a pass.
+- [ ] Evidence from `~/qa-evidence/<issue-date>/asrplus-311-vm-harness/<run-id>/` saved. Plan: [five-hub rehearsal](qualification/asrplus-five-hub-rehearsal.md).
+
 ## 4. Publish (ask Josh first)
 - [ ] Josh confirms publishing. Public and production installs are Josh's browser click.
 - [ ] Before publishing, run the read-only Docker updater preflight on 641890 against the candidate; a refusal (for example the manual EchoLink host service) blocks publishing until resolved.
