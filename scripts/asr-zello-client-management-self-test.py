@@ -29,8 +29,8 @@ check("urfd.blacklist" not in INSTALLER and "/var/lib/allscan-reimagined/global-
       "Zello installer still initializes obsolete Global Ban directory")
 check("Recent Zello Talkers" in APP and "managedConnectedCards" in APP,
       "Zello Manage Clients presentation missing")
-check("Mute this Zello talker on this bridge for one minute; does not disconnect or ban the Zello user" in APP
-      and "Mute</button>" in APP and "isZello ? 'Mute' : 'Kick'" in APP
+check("Kick this Zello talker from this bridge; silences their audio here and does not remove or ban them in Zello" in APP
+      and "Kick</button>" in APP
       and "The user remains connected to the Zello channel." in APP
       and "const zelloMute = mode.toUpperCase() === 'ZELLO'" in APP
       and "zelloMute\n        ? await kickZelloClient(callsign)" in APP,
