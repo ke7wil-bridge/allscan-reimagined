@@ -372,8 +372,9 @@ def _load_updater_module(env: Env):
     return module
 
 
-NO_FINAL_RELEASE = ("No final release is published yet. Previews (beta and release candidates) "
-                    "are never rolled out unless you choose to include them.")
+NO_FINAL_RELEASE = ("No final release is available yet, so there is nothing to roll out. To roll out a beta "
+                    "or release candidate, choose \"Include beta and release candidates\" under When, "
+                    "press Save, then check for updates again.")
 
 
 def lookup_release(env: Env, channel: str = CHANNEL_DEFAULT) -> dict:
