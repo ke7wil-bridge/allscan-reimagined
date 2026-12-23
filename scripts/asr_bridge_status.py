@@ -477,7 +477,8 @@ def tgif_session_activity(
             if identity:
                 clients.append(identity)
                 client_ids.append({"callsign": identity, "dmrid": str(row.get("dmrid", "")).strip()})
-    return {"events": events[:200], "clients": sorted(set(clients)), "client_ids": client_ids}
+    return {"events": events[:200], "clients": sorted(set(clients)), "client_ids": client_ids,
+            "talkgroup": str(payload.get("talkgroup", "")).strip()}
 
 
 def own_tgif_session_id(bridge: dict[str, Any]) -> str:
@@ -485,6 +486,15 @@ def own_tgif_session_id(bridge: dict[str, Any]) -> str:
     dmr_id = str(bridge.get("dmrId", "")).strip()
     essid = str(bridge.get("tgifEssid", "")).strip()
     return dmr_id + essid.zfill(2) if dmr_id.isdigit() and essid.isdigit() else ""
+
+
+TGIF_TALKGROUP_NOTICE = "TGIF users shown here are only those on this bridge's own talkgroup."
+
+
+def feed_matches_bridge_talkgroup(activity: dict[str, Any], bridge: dict[str, Any]) -> bool:
+    """The TGIF user feed belongs to one talkgroup; a bridge on another one must not show it."""
+    wanted = str(bridge.get("fixedDestination", "")).strip()
+    return not wanted or str(activity.get("talkgroup", "")).strip() == wanted
 
 
 def without_own_session(activity: dict[str, Any], own_id: str) -> dict[str, Any]:
@@ -2209,8 +2219,13 @@ def standard_live_payload(
         # The TGIF session journal describes the TGIF talkgroup only; other
         # DMR networks keep their own gateway roster (#123).
         dmr_network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
-        if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:
-            feed = dmr_session_activity
+        feed = dmr_session_activity if mode == "dmr" and dmr_network == "tgif" else None
+        if feed is not None and not feed_matches_bridge_talkgroup(feed, bridge):
+            # Sessions on another talkgroup belong to other nodes, not to this bridge.
+            feed = None
+            state["client_events"] = [row for row in state.get("client_events", [])
+                                      if isinstance(row, dict) and row.get("source") != "tgif_event_journal"]
+        if feed is not None:
             if connected.get(str(bridge["node"])) is False:
                 feed = without_own_session(feed, own_tgif_session_id(bridge))
             merge_tgif_session_activity(state, feed)

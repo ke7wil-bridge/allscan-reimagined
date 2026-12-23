@@ -34,4 +34,9 @@ trimmed = status.without_own_session(feed, own)
 assert trimmed["clients"] == ["W1AW"] and [r["dmrid"] for r in trimmed["events"]] == ["322493902"], trimmed
 assert status.without_own_session(feed, "") is feed, "no own id means nothing to remove"
 assert 'feed = without_own_session(feed, own_tgif_session_id(bridge))' in src, "unlinked bridge could list itself"
+bridge = {"fixedDestination": "9990"}
+assert not status.feed_matches_bridge_talkgroup({"talkgroup": "86753"}, bridge), "another talkgroup's users leaked onto the card"
+assert status.feed_matches_bridge_talkgroup({"talkgroup": "9990"}, bridge)
+assert status.feed_matches_bridge_talkgroup({"talkgroup": "86753"}, {"fixedDestination": ""}), "net bridge has no single talkgroup"
+assert 'if feed is not None and not feed_matches_bridge_talkgroup(feed, bridge):' in src, "card ignores the talkgroup check"
 print("DMR bridge link events self-test: ok")
