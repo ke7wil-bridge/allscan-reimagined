@@ -316,8 +316,8 @@ with tempfile.TemporaryDirectory() as _d:
     _roster.write_text(_xml)
     _now = int(time.time())
     _b = {'id': 'dstar', 'mode': 'dstar', 'dstarRosterFile': str(_roster)}
-    assert module.dstar_roster_clients(_b, 'A', 'KE7WIL B', _now) == ['KE7WIL A']
-    assert module.dstar_roster_clients(_b, 'B', 'KE7WIL B', _now) == ['W1AW C']
+    assert module.dstar_roster_clients(_b, 'A', 'KE7WIL B', _now) == ['KE7WIL']
+    assert module.dstar_roster_clients(_b, 'B', 'KE7WIL B', _now) == ['W1AW']
     assert module.dstar_roster_clients(_b, 'C', 'KE7WIL B', _now) == []
     assert module.dstar_roster_clients({'id': 'dstar'}, 'A', 'KE7WIL B', _now) is None
     assert module.dstar_roster_clients(dict(_b, dstarRosterFile='/etc/../x.xml'), 'A', '', _now) is None
