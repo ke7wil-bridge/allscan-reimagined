@@ -187,3 +187,13 @@ owner approval after this evidence is reviewed.
 - D-Star in Net Bridge mode;
 - ircDDB, APRS, repeater routing, or automatic public host-list management;
 - production deployment or release publication.
+
+## Connected clients from a private XLX reflector
+
+A public D-Star reflector shares no roster, so the card lists recent talkers.
+When the bridge config sets `dstarRosterFile` to the private xlxd reflector's
+XML report (for example `/home/josh/bridge-runtime/xlx641/log/xlxd.xml`), the
+collector lists the nodes linked to the same module, excluding this gateway,
+and the card shows them as Connected Clients. The report must be fresh (30 s);
+a missing, stale or unreadable report falls back to recent talkers. Recent
+Activity is unchanged.
