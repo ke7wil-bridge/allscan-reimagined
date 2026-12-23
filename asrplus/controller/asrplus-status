@@ -43,6 +43,34 @@ BRIDGE_CONNECTION_NODES = {
     "m17": "1004",
     "nxdn": "1005",
 }
+DEFAULT_BRIDGE_NODES = dict(BRIDGE_CONNECTION_NODES)
+
+
+def load_bridge_nodes(config: dict | None = None) -> dict:
+    """Refresh the digital bridge node numbers from this node's ASR config.
+
+    ASR is the source of truth: a bridge card's own `node` wins, the stock
+    1001-1005 numbers are only the fallback. Updated in place so every user of
+    BRIDGE_CONNECTION_NODES sees the same mapping."""
+    nodes = dict(DEFAULT_BRIDGE_NODES)
+    cards = (config or {}).get("bridges", [])
+    seen = set()
+    for card in cards if isinstance(cards, list) else []:
+        if not isinstance(card, dict) or card.get("cardType", "standard") != "standard":
+            continue
+        mode = str(card.get("mode", "")).lower()
+        node = str(card.get("node", ""))
+        if (mode in nodes and mode not in seen and re.fullmatch(r"[0-9]{4}", node)
+                and 1001 <= int(node) <= 1998):
+            nodes[mode] = node
+            seen.add(mode)
+    if len(set(nodes.values())) != len(nodes):
+        nodes = dict(DEFAULT_BRIDGE_NODES)  # ambiguous config: keep the stock map
+    BRIDGE_CONNECTION_NODES.clear()
+    BRIDGE_CONNECTION_NODES.update(nodes)
+    return BRIDGE_CONNECTION_NODES
+
+
 BRIDGE_LABELS = {
     "dmr": "DMR TGIF Bridge",
     "ysf": "YSF Bridge",
@@ -1177,7 +1205,7 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
             "node": node,
             "label": echo_label or ((beacon_label or BRIDGE_LABELS["beacon"]) if beacon_node and node == beacon_node else "IaxRpt / Web Transceiver client" if iax_client else text(
                 (astdb.get(node) if node in astdb and
-                 (node in {"1001", "1002", "1003", "1004", "1005", "BCSTFY"}
+                 (node in {*BRIDGE_CONNECTION_NODES.values(), "BCSTFY"}
                   or text(row.get("label"), 140).strip().lower().startswith(("allstar node ", "node "))
                   or not text(row.get("label"), 140).strip()
                   or node in NETWORK_NODES)
@@ -1557,8 +1585,8 @@ def reconcile_local_m17(hubs, now):
     """Use the same fresh source evidence that drives the controller's M17 card."""
     h=next((h for h in hubs if h.get("local") is True and not h.get("stale")),None)
     if not h:return False
-    b=next((b for b in h.get("bridges",[]) if b.get("id")=="m17" and b.get("node")=="1004" and b.get("status")=="online" and b.get("active") is True),None)
-    if not b or not any(str(c.get("node"))=="1004" for c in h.get("connections",[])):return False
+    b=next((b for b in h.get("bridges",[]) if b.get("id")=="m17" and b.get("node")==BRIDGE_CONNECTION_NODES["m17"] and b.get("status")=="online" and b.get("active") is True),None)
+    if not b or not any(str(c.get("node"))==BRIDGE_CONNECTION_NODES["m17"] for c in h.get("connections",[])):return False
     who=re.sub(r"-(?:[0-9]{1,2}|[A-Z])$","",str(b.get("currentUser") or "").strip().upper())
     start=epoch(b.get("activeStartEpoch"))
     if not re.fullmatch(r"[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}",who) or not 0<start<=now:return False
@@ -1568,9 +1596,9 @@ def reconcile_local_m17(hubs, now):
         node=str(existing.get("node"))
         # An independently identified local station or a corroborated external
         # M17 origin must not be overwritten by another simultaneous source.
-        if node!="1004" and not (node in peers and not existing.get("originatedLocally") and abs(epoch(existing.get("startedEpoch"))-start)<=3):return False
+        if node!=BRIDGE_CONNECTION_NODES["m17"] and not (node in peers and not existing.get("originatedLocally") and abs(epoch(existing.get("startedEpoch"))-start)<=3):return False
     sec=now-start
-    t=dict(node="1004",displayNode="1004",callsign=who,source="M17",description="M17 Bridge",location="",
+    t=dict(node=BRIDGE_CONNECTION_NODES["m17"],displayNode=BRIDGE_CONNECTION_NODES["m17"],callsign=who,source="M17",description="M17 Bridge",location="",
            duration=f"{sec//60:02d}:{sec%60:02d}",startedEpoch=start,eventEpoch=now,current=True,originatedLocally=False)
     h["talkers"]=[t]+[r for r in h.get("talkers",[]) if not r.get("current")]
     return True
@@ -1627,6 +1655,7 @@ def reconcile_external_m17(hubs, now, evidence=None):
 def build_snapshot(config: dict, label_cache=None, *, persist_echo=True, probe_cache=None, echo_state=None) -> dict:
     # Keep one-shot behavior and all existing radio authority checks.
     started = time.monotonic_ns()
+    load_bridge_nodes(read_json_file("/etc/allscan-reimagined/config.json"))
     get_labels = label_cache.read if label_cache is not None else read_astdb
     state = read_json_file(text(config.get("stateFile"), 512))
     astdb_path = text(config.get("astdbFile"), 512)
@@ -1638,9 +1667,9 @@ def build_snapshot(config: dict, label_cache=None, *, persist_echo=True, probe_c
     display_policy = read_json_file("/etc/allscan/asr-connection-display.json")
     astdb.update(display_policy.get("labelOverrides", {}))
     # ASR maintains programmed bridge descriptions separately from Asterisk's
-    # astdb. Respect these for 1001-1005; refreshable node labels stay in astdb.
+    # astdb. Respect these for the bridge nodes; refreshable node labels stay in astdb.
     programmed_labels = get_labels("/etc/allscan/asdb.txt")
-    for bridge_node in ("1001", "1002", "1003", "1004", "1005"):
+    for bridge_node in BRIDGE_CONNECTION_NODES.values():
         if programmed_labels.get(bridge_node):
             astdb[bridge_node] = programmed_labels[bridge_node]
     # BCSTFY is an alphanumeric pseudo-node, excluded by numeric astdb parsing.
