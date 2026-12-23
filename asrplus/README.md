@@ -1,10 +1,10 @@
-# ASRPlus (in progress)
+# ASRPlus
 
 ASRPlus lets one ASR node, the master (also called the controller), show and
 manage several ASR nodes as one network. The first node you set up is the
-master: it reaches out to the others over SSH. No member can log in to it. It is off by default and nothing here is packaged or installed
-yet. This folder is where the separately maintained ASRPlus code is being
-moved into ASR, one tested piece at a time.
+master: it reaches out to the others over SSH. No member can log in to it. It is off by default. This folder holds the ASRPlus code that ships inside
+ASR releases (assembled by `package/assemble.sh`); it is installed only when an
+administrator chooses to, and it updates with the node's signed ASR updates.
 
 Start with the [Operator's Manual](docs/operators-manual.md) and review the
 [System requirements](docs/system-requirements.md) before choosing the master.
