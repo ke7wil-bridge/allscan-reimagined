@@ -17,7 +17,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: test "$GITHUB_REF" = refs/heads/main
       - name: Check out source
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Verify owner approval for changes to locked criteria
         if: github.event_name == 'pull_request'
         env:
@@ -58,14 +58,14 @@ jobs:
           - php
     steps:
       - name: Check out exact source
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install pnpm
-        uses: pnpm/action-setup@v5
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10
 
       - name: Install Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
@@ -109,7 +109,7 @@ jobs:
           test "$ASR_CI_REGRESSION_RESULT" = success
 
       - name: Check out exact source
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Verify owner approval for changes to locked criteria
         if: github.event_name == 'pull_request'
         env:
@@ -129,12 +129,12 @@ jobs:
           fi
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v5
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
         with:
           version: 10
 
       - name: Install Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: pnpm
@@ -155,7 +155,7 @@ jobs:
         run: cd release && sha256sum --check *.tar.gz.sha256
 
       - name: Upload release candidate
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-candidate-${{ github.sha }}
           path: |
