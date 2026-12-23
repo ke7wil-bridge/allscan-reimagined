@@ -40,3 +40,10 @@ assert status.feed_matches_bridge_talkgroup({"talkgroup": "9990"}, bridge)
 assert status.feed_matches_bridge_talkgroup({"talkgroup": "86753"}, {"fixedDestination": ""}), "net bridge has no single talkgroup"
 assert 'if feed is not None and not feed_matches_bridge_talkgroup(feed, bridge):' in src, "card ignores the talkgroup check"
 print("DMR bridge link events self-test: ok")
+
+
+# The API's account-wide TGIF roster must be scoped per bridge (talkgroup, own session, link state).
+_api = (pathlib.Path(__file__).resolve().parent.parent / "asr-api.php").read_text()
+assert "asr_tgif_rows_for_bridge($tgifRows, $id, (string) ($tgif['talkgroup'] ?? ''))" in _api
+assert "if ($linked === false) return [];" in _api
+print("TGIF API roster scoping self-test: ok")

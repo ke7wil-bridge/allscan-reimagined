@@ -2194,6 +2194,29 @@ function asr_beacon_card_entry(array $entry, int $now): array {
     ];
 }
 
+// The TGIF node status is one account-wide session list for one talkgroup. A
+// bridge card shows only sessions on its own talkgroup, never its own transport
+// session, and nothing while its node link is down.
+function asr_tgif_rows_for_bridge(array $rows, string $bridgeId, string $feedTalkgroup): array {
+    $bridge = asr_bridge_config_by_id($bridgeId) ?? [];
+    $live = asr_secure_root_json('/run/allscan-reimagined-standard-bridge-status/bridge-live.json');
+    $updated = is_array($live) ? (int) ($live['updated_epoch'] ?? 0) : 0;
+    $linked = null;
+    if ($updated > 0 && abs(time() - $updated) <= 60 && is_array($live['bridges'][$bridgeId] ?? null)
+        && is_bool($live['bridges'][$bridgeId]['node_linked'] ?? null)) {
+        $linked = $live['bridges'][$bridgeId]['node_linked'];
+    }
+    if ($linked === false) return [];
+    $wanted = trim((string) ($bridge['fixedDestination'] ?? ''));
+    $feedTalkgroup = trim($feedTalkgroup);
+    if ($wanted !== '' && $feedTalkgroup !== '' && $wanted !== $feedTalkgroup) return [];
+    $dmrId = trim((string) ($bridge['dmrId'] ?? ''));
+    $essid = trim((string) ($bridge['tgifEssid'] ?? ''));
+    $own = ctype_digit($dmrId) && ctype_digit($essid) ? $dmrId . str_pad($essid, 2, '0', STR_PAD_LEFT) : '';
+    return array_values(array_filter($rows, static fn($row): bool => is_array($row)
+        && ($own === '' || (string) ($row['dmrid'] ?? $row['dmr_id'] ?? $row['id'] ?? '') !== $own)));
+}
+
 function asr_standard_bridge_live_statuses(): array {
     $payload = asr_secure_root_json('/run/allscan-reimagined-standard-bridge-status/bridge-live.json');
     if (!is_array($payload) || !is_array($payload['bridges'] ?? null)) return [];
@@ -3079,7 +3102,7 @@ function asr_bridge_clients_state(): array {
     }
     foreach (array_keys($dmrStandardIds) as $id) {
         $clean = $tgifConfigured
-            ? asr_dedupe_client_rows(asr_sanitize_client_rows($tgifRows, 'dmr', true))
+            ? asr_dedupe_client_rows(asr_sanitize_client_rows(asr_tgif_rows_for_bridge($tgifRows, $id, (string) ($tgif['talkgroup'] ?? '')), 'dmr', true))
             : [];
         // Preserve observed duration only for matching exact DMR IDs in the current managed roster.
         $managedTimings = [];
