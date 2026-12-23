@@ -1402,6 +1402,10 @@ function asrSettingsRenderAccount($userModel, &$user) {
 				<div class="asr-account-grid"><label><span>New Password</span><input name="pass" type="password" autocomplete="new-password" required></label><label><span>Confirm New Password</span><input name="confirm" type="password" autocomplete="new-password" required></label></div></section>
 				<div class="asr-account-actions"><button type="submit" name="Submit" value="<?php echo asrSettingsH($changePassword); ?>">Change Password</button></div>
 			</form>
+			<?php if(function_exists('asrPasskeyConfig') && asrPasskeyConfig() !== null): ?>
+			<section class="asr-account-flat-form asr-account-passkeys"><header><h3>Passkeys</h3><p>Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. Your password always keeps working.</p></header>
+			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?passkeys=1'); ?>">Manage Passkeys</a></div></section>
+			<?php endif; ?>
 		</main>
 	</div>
 	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>

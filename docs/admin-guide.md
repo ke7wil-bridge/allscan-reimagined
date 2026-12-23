@@ -174,7 +174,7 @@ Passkeys need your node to be reached over **HTTPS** at a proper web address, no
 
 To add a passkey:
 
-1. Open **Menu → Admin → Passkeys**.
+1. Open **Menu → Admin → Settings → My Account → Manage Passkeys**.
 2. Enter your current password and a name for the new passkey, such as "Phone".
 3. If you already have a passkey, ASR first asks you to confirm with one you already have. This stops someone who only knows your password from quietly adding their own.
 4. Follow your device's prompt to create the new passkey.
