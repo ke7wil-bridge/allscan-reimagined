@@ -264,6 +264,8 @@ assert 'if bridge["_mode"] == "dmr" and on_tgif else None' in admin, "non-TGIF K
 status = (HERE / "asr_bridge_status.py").read_text()
 assert 'if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:' in status, \
     "TGIF session journal would overwrite another network's activity"
+assert 'state["client_feed_notice"] = "" if dmr_session_activity is not None else TGIF_FEED_NOTICE' in status, \
+    "TGIF card must say when its connect/disconnect feed is not running"
 for api in (ROOT / "asr-api.php", ROOT / "server/asr-api.php"):
     text = api.read_text()
     assert "asr_dmr_network($bridgeConfig) === 'tgif'" in text, f"{api}: TGIF roster leaks to other networks"
