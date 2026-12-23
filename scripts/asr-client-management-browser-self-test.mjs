@@ -316,7 +316,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
           .find((item) => item.querySelector('.allscan-bridge-head-title')?.textContent.trim() === mode);
         result[mode] = card ? {
           clients: card.querySelectorAll('.allscan-bridge-client:not(.is-empty)').length,
-          kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === (mode === 'Zello' ? 'Mute' : 'Kick')).length,
+          kicks: [...card.querySelectorAll('.allscan-bridge-inline-client-actions button')].filter((item) => item.textContent.trim() === 'Kick').length,
           bans: card.querySelectorAll('.allscan-bridge-inline-client-actions select').length,
         } : null;
       }
