@@ -1860,6 +1860,7 @@ def public_entry(bridge: dict[str, Any], state: dict[str, Any], units: list[str]
         "repair_available": bool(units),
         "online": online,
         "linked": linked,
+        "node_linked": state.get("link_seen") if isinstance(state.get("link_seen"), bool) else None,
         "reflector": clean_caller(str(state.get("reflector", "")), 8).upper(),
         "module": clean_caller(str(state.get("module", "")), 1).upper(),
         "link_protocol": clean_caller(str(state.get("link_protocol", "")), 20),
