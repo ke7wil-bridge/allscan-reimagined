@@ -10,7 +10,8 @@ Transports:
 Per guest: back up rpt.conf, enable a private archivedir, inject synthetic
 RXKEY/RXUNKEY (18xx/19xx only), collect evidence, clean up, restore rpt.conf
 and verify the checksum. Never links nodes, never reloads Asterisk, never
-starts or stops a VM. Evidence is written to --out for vm_harness.py.
+starts or stops a VM. Evidence goes to
+~/qa-evidence/asrplus-vm-qualification/<time>/ for vm_harness.py.
 """
 from __future__ import annotations
 
@@ -26,10 +27,12 @@ from pathlib import Path
 import vm_harness as harness
 
 HERE = Path(__file__).parent
-ARCHIVE = "/var/tmp/asrplus-harness-archive"
+EVIDENCE = Path.home() / "qa-evidence" / "asrplus-vm-qualification"
+BASE = "/var/lib/asrplus-harness"  # root-only on the guest
+ARCHIVE = f"{BASE}/archive"
 CONF = "/etc/asterisk/rpt.conf"
-BACKUP = "/var/tmp/rpt.conf.harness.bak"
-COLLECTOR = "/var/tmp/guest_collector.py"
+BACKUP = f"{BASE}/rpt.conf.bak"
+COLLECTOR = f"{BASE}/guest_collector.py"
 
 
 def _local():
@@ -93,45 +96,47 @@ def run_guest(tr, node, members, collector_src, enable_archivedir=True):
         raise SystemExit("refused: non-synthetic identity")
     CONF = CONF_PATHS.get(vm, globals()["CONF"])
     py = f"python3 {COLLECTOR}"
+    if tr.sh(vm, f"mkdir -m 0700 {BASE}")[0] != 0:
+        raise RuntimeError(f"{BASE} already exists on {vm}: an earlier run did not finish; check its rpt.conf backup first")
     try:
         before = tr.sh(vm, f"cp -p {CONF} {BACKUP} && sha256sum {CONF}")[1].split()[0]
         if enable_archivedir:
             tr.sh(vm, f"sed -i '0,/^\\[[0-9]*\\](node-main)/ s|^\\[[0-9]*\\](node-main).*|&\\narchivedir={ARCHIVE}|' {CONF}")
         tr.put(vm, COLLECTOR, collector_src)
         tr.sh(vm, f"mkdir -p {ARCHIVE}/{node.node_number}")
-        tr.sh(vm, f"{py} inject --archive-root {ARCHIVE} --node {node.node_number} --caller {node.synthetic_caller}")
+        tr.sh(vm, f"{py} inject --node {node.node_number} --caller {node.synthetic_caller}")
         ms = " ".join(f"--member {m}" for m in members)
-        rc, evidence, err = tr.sh(vm, f"{py} collect --archive-root {ARCHIVE} --node {node.node_number} "
-                                      f"--caller {node.synthetic_caller} --role {role} {ms} --hostname {vm} --rpt-conf {CONF}")
+        rc, evidence, err = tr.sh(vm, f"{py} collect --node {node.node_number} "
+                                      f"--caller {node.synthetic_caller} --role {role} {ms} --hostname {vm} < {CONF}")
         if rc != 0:
             raise RuntimeError(f"collect failed on {vm}: {err[:200]}")
     finally:
-        out = tr.sh(vm, f"{py} cleanup; rm -rf {ARCHIVE} {COLLECTOR}; cp -p {BACKUP} {CONF} && rm -f {BACKUP}; sha256sum {CONF}")[1]
+        out = tr.sh(vm, f"{py} cleanup; rm -rf {ARCHIVE} {COLLECTOR}; cp -p {BACKUP} {CONF} && rm -f {BACKUP}; rmdir {BASE}; sha256sum {CONF}")[1]
         after = out.split()[-2] if out.split() else ""
     return evidence, after == before, before, after
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("manifest", type=Path)
+    ap.add_argument("profile", choices=sorted(harness.MANIFESTS))
     ap.add_argument("--transport", choices=("virsh", "ssh"), required=True)
-    ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--no-enable-archivedir", action="store_true")
     a = ap.parse_args(argv)
-    m = harness.load_manifest(a.manifest)
+    m = harness.load_manifest(harness.manifest_for(a.profile))
     if not m.enabled:
         raise SystemExit("manifest disabled")
     if (a.transport == "ssh") != (m.profile == "windows-mock"):
         raise SystemExit("transport does not match profile")
     tr = SshTransport() if a.transport == "ssh" else VirshTransport()
     src = (HERE / "guest_collector.py").read_bytes()
-    a.out.mkdir(parents=True, exist_ok=True)
+    out = EVIDENCE / time.strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True)
     members = sorted(n.name for n in m.nodes if n.role == "member")
     ok = True
     for n in m.nodes:
         ev, restored, b, af = run_guest(tr, n, members, src, not a.no_enable_archivedir)
-        (a.out / f"{n.name}.json").write_text(ev)
-        (a.out / f"{n.name}.sha256").write_text(f"before {b}\nafter {af}\n")
+        (out / f"{n.name}.json").write_text(ev)
+        (out / f"{n.name}.sha256").write_text(f"before {b}\nafter {af}\n")
         print(n.name, "restored" if restored else "CONFIG MISMATCH")
         ok = ok and restored
     return 0 if ok else 3

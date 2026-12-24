@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Guest-side helper for the ASRPlus VM harness (run on a test VM only).
 
-Subcommands (all offline-testable via --archive-root / --state):
+Subcommands (the functions take paths so they can be tested offline):
   inject   append synthetic RXKEY/RXUNKEY lines for one synthetic caller to the
            node's app_rpt archivedir file and record the exact lines in an
            inventory file so cleanup can remove only what was added.
-  collect  print one evidence JSON document (schema 1) for vm_harness.py.
+  collect  print one evidence JSON document (schema 1) for vm_harness.py;
+           rpt.conf is read from standard input.
   cleanup  remove exactly the inventoried lines, then delete the inventory.
 
 Refuses non-synthetic callers and never touches real node numbers.
@@ -22,6 +23,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+BASE = Path("/var/lib/asrplus-harness")  # root-only (0700), created by the runner
+ARCHIVE = BASE / "archive"
+STATE = BASE / "inventory.json"
+DAY = re.compile(r"[0-9]{8}\Z")
 SYNTHETIC = re.compile(r"1[89][0-9]{2,4}\Z")
 
 
@@ -42,17 +47,20 @@ def inject(root: Path, state: Path, node: str, caller: str, now: float | None = 
     lines = [f"{stamp(now - hold)},RXKEY,{caller}", f"{stamp(now)},RXUNKEY,{caller}"]  # never in the future
     target = day_file(root, node, now)
     target.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps({"file": str(target), "lines": lines}))
+    state.write_text(json.dumps({"node": node, "day": target.stem, "lines": lines}))
     with target.open("a") as fh:
         fh.write("".join(line + "\n" for line in lines))
     return lines
 
 
-def cleanup(state: Path) -> int:
+def cleanup(root: Path, state: Path) -> int:
     if not state.exists():
         return 0
     inv = json.loads(state.read_text())
-    target = Path(inv["file"])
+    # The inventory names a node and a day, never a path.
+    if not SYNTHETIC.fullmatch(str(inv["node"])) or not DAY.fullmatch(str(inv["day"])):
+        raise SystemExit("refused: inventory is not a synthetic node and day")
+    target = root / inv["node"] / (inv["day"] + ".txt")
     remove = list(inv["lines"])
     kept, removed = [], 0
     if target.exists():
@@ -67,20 +75,17 @@ def cleanup(state: Path) -> int:
     return removed
 
 
-def archivedir_configured(rpt_conf: Path, root: Path) -> bool:
-    """True only if rpt.conf has an uncommented archivedir equal to the root."""
-    try:
-        for line in rpt_conf.read_text(errors="replace").splitlines():
-            m = re.match(r"\s*archivedir\s*=\s*([^;\s]+)", line)
-            if m and Path(m.group(1)) == root:
-                return True
-    except OSError:
-        pass
+def archivedir_configured(rpt_conf: str, root: Path) -> bool:
+    """True only if the rpt.conf text has an uncommented archivedir equal to the root."""
+    for line in rpt_conf.splitlines():
+        m = re.match(r"\s*archivedir\s*=\s*([^;\s]+)", line)
+        if m and Path(m.group(1)) == root:
+            return True
     return False
 
 
 def collect(root: Path, node: str, caller: str, role: str, members: list[str], now: float | None = None,
-            rpt_conf: Path = Path("/etc/asterisk/rpt.conf"), hostname: str | None = None) -> dict:
+            rpt_conf: str = "", hostname: str | None = None) -> dict:
     now = int(time.time() if now is None else now)
     directory = root / node
     events, latest = [], 0
@@ -104,9 +109,6 @@ def collect(root: Path, node: str, caller: str, role: str, members: list[str], n
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("action", choices=("inject", "collect", "cleanup"))
-    ap.add_argument("--archive-root", type=Path, default=Path("/var/log/asterisk/archive"))
-    ap.add_argument("--state", type=Path, default=Path("/var/tmp/asrplus-harness-inventory.json"))
-    ap.add_argument("--rpt-conf", type=Path, default=Path("/etc/asterisk/rpt.conf"))
     ap.add_argument("--hostname", default=None)
     ap.add_argument("--node")
     ap.add_argument("--caller")
@@ -114,11 +116,11 @@ def main(argv=None) -> int:
     ap.add_argument("--member", action="append", default=[])
     a = ap.parse_args(argv)
     if a.action == "cleanup":
-        print(json.dumps({"removed": cleanup(a.state)}))
+        print(json.dumps({"removed": cleanup(ARCHIVE, STATE)}))
     elif a.action == "inject":
-        print(json.dumps({"injected": inject(a.archive_root, a.state, a.node, a.caller)}))
+        print(json.dumps({"injected": inject(ARCHIVE, STATE, a.node, a.caller)}))
     else:
-        print(json.dumps(collect(a.archive_root, a.node, a.caller, a.role, a.member, rpt_conf=a.rpt_conf, hostname=a.hostname), indent=2))
+        print(json.dumps(collect(ARCHIVE, a.node, a.caller, a.role, a.member, rpt_conf=sys.stdin.read(), hostname=a.hostname), indent=2))
     return 0
 
 

@@ -18,15 +18,14 @@ The gate requires:
 Review the inert collection plan:
 
 ```sh
-python3 tools/vm-qualification/vm_harness.py \
-  tools/vm-qualification/vm-harness.example.json --plan
+python3 tools/vm-qualification/vm_harness.py five-node --plan
 ```
 
 Validate a separately collected evidence directory only after the five VMs
 are assigned and started by an authorized owner:
 
 ```sh
-python3 tools/vm-qualification/vm_harness.py private-manifest.json \
+python3 tools/vm-qualification/vm_harness.py five-node \
   --evidence private-evidence-directory
 ```
 
@@ -59,3 +58,8 @@ ids only; the real node numbers on these VMs are never used.
 
 SSH ports, the login user, the jump host and any bind-mounted `rpt.conf` path are read
 from an untracked `harness-local.json` (see `harness_run.py`), not committed.
+
+To use your own VMs, copy a bundled `vm-harness*.example.json` to the same name
+ending in `.local.json` (untracked); it is used in place of the bundled one. On a
+guest everything lives in `/var/lib/asrplus-harness` (root only) and is removed at
+the end; if that folder is still there, an earlier run did not finish.

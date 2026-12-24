@@ -60,6 +60,19 @@ class Manifest:
         return next(node for node in self.nodes if node.role == "controller")
 
 
+MANIFESTS = {  # the bundled manifests; a *.local.json next to one (untracked) takes its place
+    "five-node": "vm-harness.example.json",
+    "three-node": "vm-harness-3node.example.json",
+    "windows-mock": "vm-harness-windows.example.json",
+}
+
+
+def manifest_for(profile: str) -> Path:
+    bundled = Path(__file__).resolve().parent / MANIFESTS[profile]
+    local = bundled.with_name(bundled.name.replace(".example.json", ".local.json"))
+    return local if local.exists() else bundled
+
+
 def load_manifest(path: Path) -> Manifest:
     try:
         raw = _object(json.loads(path.read_text()), "manifest")
@@ -196,13 +209,13 @@ def validate_evidence(manifest: Manifest, directory: Path, now: int | None = Non
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", type=Path)
+    parser.add_argument("profile", choices=sorted(MANIFESTS))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--plan", action="store_true")
     group.add_argument("--evidence", type=Path)
     args = parser.parse_args(argv)
     try:
-        manifest = load_manifest(args.manifest)
+        manifest = load_manifest(manifest_for(args.profile))
         result = qualification_plan(manifest) if args.plan else validate_evidence(manifest, args.evidence)
     except HarnessError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

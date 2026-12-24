@@ -24,16 +24,22 @@ class GuestCollectorTest(unittest.TestCase):
         gc.inject(self.root, self.state, "1801", "19102", NOW)
         ev = gc.collect(self.root, "1801", "19102", "member", [], NOW + 5)
         self.assertEqual({e["event"] for e in ev["archive"]["events"]}, {"RXKEY", "RXUNKEY"})
-        self.assertEqual(gc.cleanup(self.state), 2)
+        self.assertEqual(gc.cleanup(self.root, self.state), 2)
         self.assertEqual(target.read_text(), "2026122410000000,RXKEY,55555\n")
         self.assertFalse(self.state.exists())
 
     def test_configured_reflects_rpt_conf(self):
-        conf = self.state.parent / "rpt.conf"
-        conf.write_text(";archivedir = /x\n")
-        self.assertFalse(gc.archivedir_configured(conf, self.root))
-        conf.write_text(f"archivedir = {self.root}\n")
-        self.assertTrue(gc.archivedir_configured(conf, self.root))
+        self.assertFalse(gc.archivedir_configured(";archivedir = /x\n", self.root))
+        self.assertTrue(gc.archivedir_configured(f"archivedir = {self.root}\n", self.root))
+
+    def test_cleanup_refuses_an_inventory_that_names_a_path(self):
+        victim = self.state.parent / "victim.txt"
+        victim.write_text("keep\n")
+        for node, day in (("../..", "20261224"), ("1801", "../../victim"), ("600001", "20261224")):
+            self.state.write_text(json.dumps({"node": node, "day": day, "lines": ["keep"]}))
+            with self.assertRaises(SystemExit):
+                gc.cleanup(self.root, self.state)
+        self.assertEqual(victim.read_text(), "keep\n")
 
     def test_refuses_real_node_numbers_and_double_inject(self):
         with self.assertRaises(SystemExit):
