@@ -1631,6 +1631,11 @@ def test_adapter_allowlists(systemctl) -> None:
         else:
             raise AssertionError("unsafe batch accepted")
 
+    # A failed bridge install must be able to stop and clear its own new units.
+    assert systemctl.allowed_runtime_operation(["reset-failed", allowed[0]])
+    for args in (["reset-failed"], ["reset-failed", "docker.service"], ["reset-failed", *allowed[:2]],
+                 ["stop", allowed[0]], ["show", "-p", "ActiveState", "--value", allowed[0]]):
+        assert not systemctl.allowed_runtime_operation(args)
     assert not any(systemctl.SERVICE.fullmatch(unit) for unit in (
         "asterisk.service", "docker.service", "unrelated.service",
         "p25gateway-qa.service;id", "p25gateway-../qa.service",

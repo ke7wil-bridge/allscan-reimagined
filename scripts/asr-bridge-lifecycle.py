@@ -391,9 +391,19 @@ def validate_manifest(payload: Any) -> dict[str, Any]:
 @dataclass
 class RootMap:
     root: Path = Path("/")
+    # Docker keeps rpt.conf owned by the Asterisk container's account.
+    allow_directory_owner: bool = False
 
     def path(self, original: Path) -> Path:
         return original if self.root == Path("/") else self.root / original.relative_to("/")
+
+
+def container_root_map(backend: Any) -> RootMap:
+    """Resolve logical paths through the active container provisioning profile."""
+    class ContainerRoot(RootMap):
+        def path(self, original: Path) -> Path:
+            return backend.map_path(Path("/"), str(original))
+    return ContainerRoot(allow_directory_owner=True)
 
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -1320,12 +1330,18 @@ def verify_created_resources(
     updates refresh its proxy and units in place, so installation checksums no
     longer apply. Creation markers and root-only write access are still proven.
     """
-    def file_is_proven(path: Path, checksum: str) -> bool:
-        if path.is_symlink() or not path.is_file():
+    def file_is_proven(path: Path, checksum: str, directory: Path) -> bool:
+        # Resolve first: a linked parent directory must not lead elsewhere.
+        base = os.path.realpath(directory)
+        resolved = os.path.realpath(path)
+        if not resolved.startswith(base + os.sep) or path.is_symlink():
+            return False
+        proven = Path(resolved)
+        if not proven.is_file():
             return False
         if not content_may_change:
-            return sha256_path(path) == checksum
-        info = path.stat()
+            return sha256_path(proven) == checksum
+        info = proven.stat()
         return not info.st_mode & 0o022 and (root_map.root != Path("/") or info.st_uid == 0)
 
     if inactive_net_dmr:
@@ -1336,9 +1352,10 @@ def verify_created_resources(
         raise LifecycleError("A DMR doorway reservation requires verified inactive registration.")
     bridge_id = manifest["bridgeId"]
     creation_id = manifest["creationId"]
+    bridge_root = root_map.path(Path("/opt/allscan-reimagined-bridges") / bridge_id)
     for unit in manifest.get("units", []):
         path = root_map.path(Path(unit["unitFile"]))
-        if not file_is_proven(path, unit["sha256"]):
+        if not file_is_proven(path, unit["sha256"], root_map.path(Path("/etc/systemd/system"))):
             raise LifecycleError(f"Created unit cannot be proven: {unit['name']}")
         if unit["ownerMarker"] not in path.read_text(encoding="utf-8").splitlines():
             raise LifecycleError(f"Created unit lacks immutable provenance: {unit['name']}")
@@ -1355,7 +1372,7 @@ def verify_created_resources(
     for entry in manifest.get("ownedPaths", []):
         path = root_map.path(Path(entry["path"]))
         if entry["kind"] == "file":
-            if not file_is_proven(path, entry["sha256"]):
+            if not file_is_proven(path, entry["sha256"], bridge_root):
                 raise LifecycleError(f"Created bridge file cannot be proven: {path}")
         else:
             marker = root_map.path(Path(entry["marker"]))
@@ -1370,7 +1387,8 @@ def verify_created_resources(
                 raise LifecycleError(f"Created bridge directory lacks immutable provenance: {path}")
     for block in manifest.get("asteriskBlocks", []):
         path = root_map.path(Path(block["path"]))
-        found = marked_block(path, bridge_id, creation_id, require_root=root_map.root == Path("/"))
+        found = marked_block(path, bridge_id, creation_id, require_root=root_map.root == Path("/"),
+                             allow_directory_owner=root_map.allow_directory_owner)
         if found is None:
             raise LifecycleError("Created Asterisk doorway lacks immutable provenance.")
         _, owned = found

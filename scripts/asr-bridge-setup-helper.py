@@ -599,7 +599,7 @@ def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool, *, d
         raise HelperError("preview is stale; preview again")
     password = str(payload.get("tgifPassword") or "")
     if not password:
-        config = json.loads(Path(planner.CONFIG).read_text(encoding="utf-8"))
+        config = json.loads(planner.rooted(Path("/"), planner.CONFIG).read_text(encoding="utf-8"))
         matches = [item for item in config.get("bridges", []) if isinstance(item, dict)
                    and item.get("id") == settings.bridge_id]
         expected_network_id = planner.network_id(settings.dmr_id, settings.tgif_essid, settings.network)

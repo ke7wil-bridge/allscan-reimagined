@@ -10,3 +10,4 @@ asr-bridge-setup-digital-render-self-test.py Needs compiled, source-verified gat
 asr-css-qualification.sh Read-only CSS qualification runner used for visual reviews; writes evidence under /tmp.
 asr-native-verified-bundle-self-test.py Requires four prebuilt, checksum-verified upstream DMR/YSF/P25/NXDN bundles; intentionally independent of network downloads in CI. See docs/native-backup-runtime-recovery.md.
 asr-207-live-topology-self-test.mjs Requires a current live reporting-node/non-reporting-peer connection; the topology can change independently of ASR. Gated #207 browser and source tests verify the same fallback with deterministic fixtures; run the live script separately with a confirmed pair before release.
+asr-dmr-install-layouts-docker-self-test.py Needs a real Docker daemon and the python:3-slim image; installs, edits and rolls back a DMR bridge as root on both layouts.
