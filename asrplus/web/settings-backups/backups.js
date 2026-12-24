@@ -139,8 +139,8 @@
     statusText.textContent = `${upload.message || 'Off-node copies are off.'}${when}${checked}`;
     toggle.checked = place.enabled === true;
     toggle.disabled = false;
-    if (['folder', 'sftp', 's3'].includes(place.type)) kind.value = place.type;
-    field('d-path').value = place.path || '';
+    if (['folder', 'sftp', 's3', 'smb', 'nfs', 'rclone'].includes(place.type)) kind.value = place.type;
+    field('d-path').value = place.type === 'folder' ? (place.path || '') : '';
     field('d-removable').checked = place.removable === true;
     field('d-host').value = place.host || '';
     field('d-port').value = String(place.port || 22);
@@ -155,6 +155,19 @@
     field('d-access').placeholder = place.accessKeyHint ? `Saved (${place.accessKeyHint}); leave blank to keep` : '';
     field('d-secret').value = '';
     field('d-secret').placeholder = place.secretSaved ? 'Saved; leave blank to keep' : '';
+    field('d-shost').value = place.type === 'smb' ? (place.host || '') : '';
+    field('d-sshare').value = place.share || '';
+    field('d-spath').value = place.type === 'smb' ? (place.path || '') : '';
+    field('d-suser').value = place.type === 'smb' ? (place.user || '') : '';
+    field('d-spass').value = '';
+    field('d-spass').placeholder = place.passwordSaved ? 'Saved; leave blank to keep' : '';
+    field('d-sdomain').value = place.domain || '';
+    field('d-sver').value = place.smbVersion || '3.0';
+    field('d-nhost').value = place.type === 'nfs' ? (place.host || '') : '';
+    field('d-nexport').value = place.export || '';
+    field('d-npath').value = place.type === 'nfs' ? (place.path || '') : '';
+    field('d-remote').value = place.remote || '';
+    field('d-rpath').value = place.type === 'rclone' ? (place.path || '') : '';
     form.hidden = !toggle.checked;
     showKind();
     document.dispatchEvent(new CustomEvent('asrplus-destination', {detail: place.enabled === true}));
@@ -167,6 +180,12 @@
     if (kind.value === 's3') Object.assign(value, {endpoint: field('d-endpoint').value.trim(), region: field('d-region').value.trim(),
       bucket: field('d-bucket').value.trim(), prefix: field('d-prefix').value.trim(),
       accessKey: field('d-access').value.trim(), secretKey: field('d-secret').value});
+    if (kind.value === 'smb') Object.assign(value, {host: field('d-shost').value.trim(), share: field('d-sshare').value.trim(),
+      path: field('d-spath').value.trim(), user: field('d-suser').value.trim(), password: field('d-spass').value,
+      domain: field('d-sdomain').value.trim(), smbVersion: field('d-sver').value});
+    if (kind.value === 'nfs') Object.assign(value, {host: field('d-nhost').value.trim(), export: field('d-nexport').value.trim(),
+      path: field('d-npath').value.trim()});
+    if (kind.value === 'rclone') Object.assign(value, {remote: field('d-remote').value.trim(), path: field('d-rpath').value.trim()});
     return value;
   }
   async function run(body) {

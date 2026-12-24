@@ -45,7 +45,7 @@
     if (place.type === 'rclone') tools.textContent += have.rclone ? ' rclone is installed.' : ' rclone is not installed.';
     toggle.checked = place.enabled === true;
     toggle.disabled = false;
-    if (['folder', 'sftp', 's3', 'rclone'].includes(place.type)) kind.value = place.type;
+    if (['folder', 'sftp', 's3', 'smb', 'nfs', 'rclone'].includes(place.type)) kind.value = place.type;
     hour.value = String(Number.isInteger(place.hour) ? place.hour : 4);
     const keep = place.keep || {last: 3, daily: 7, weekly: 4};
     field('f-last').value = String(keep.last);
@@ -66,6 +66,17 @@
     field('f-access').placeholder = place.accessKeyHint ? `Saved (${place.accessKeyHint}); leave blank to keep` : '';
     field('f-secret').value = '';
     field('f-secret').placeholder = place.secretSaved ? 'Saved; leave blank to keep' : '';
+    field('f-shost').value = place.type === 'smb' ? (place.host || '') : '';
+    field('f-sshare').value = place.share || '';
+    field('f-spath').value = place.type === 'smb' ? (place.path || '') : '';
+    field('f-suser').value = place.type === 'smb' ? (place.user || '') : '';
+    field('f-spass').value = '';
+    field('f-spass').placeholder = place.passwordSaved ? 'Saved; leave blank to keep' : '';
+    field('f-sdomain').value = place.domain || '';
+    field('f-sver').value = place.smbVersion || '3.0';
+    field('f-nhost').value = place.type === 'nfs' ? (place.host || '') : '';
+    field('f-nexport').value = place.export || '';
+    field('f-npath').value = place.type === 'nfs' ? (place.path || '') : '';
     field('f-remote').value = place.remote || '';
     field('f-rpath').value = place.type === 'rclone' ? (place.path || '') : '';
     form.hidden = !toggle.checked;
@@ -81,6 +92,11 @@
       bucket: field('f-bucket').value.trim(), prefix: field('f-prefix').value.trim(),
       accessKey: field('f-access').value.trim(), secretKey: field('f-secret').value});
     if (kind.value === 'rclone') Object.assign(value, {remote: field('f-remote').value.trim(), path: field('f-rpath').value.trim()});
+    if (kind.value === 'smb') Object.assign(value, {host: field('f-shost').value.trim(), share: field('f-sshare').value.trim(),
+      path: field('f-spath').value.trim(), user: field('f-suser').value.trim(), password: field('f-spass').value,
+      domain: field('f-sdomain').value.trim(), smbVersion: field('f-sver').value});
+    if (kind.value === 'nfs') Object.assign(value, {host: field('f-nhost').value.trim(), export: field('f-nexport').value.trim(),
+      path: field('f-npath').value.trim()});
     return value;
   }
   async function run(body) {

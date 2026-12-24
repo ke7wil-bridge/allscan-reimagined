@@ -31,6 +31,7 @@ import tempfile
 import time
 from urllib.parse import quote, urlsplit
 
+import asrplus_backup_share as share
 import asrplus_settings_backup as backup
 
 CONFIG_NAME = "destination.json"           # root-only, holds credentials
@@ -38,7 +39,11 @@ STATE_NAME = "destination-state.json"      # root-only, upload bookkeeping
 KEY_NAME = "destination-sftp-key"          # root-only SFTP key made on this node
 KNOWN_NAME = "destination-known-hosts"     # SFTP server identity, pinned on first test
 STATUS_NAME = "destination.json"           # in the public status directory, no secrets
-TYPES = ("folder", "sftp", "s3")
+TYPES = ("folder", "sftp", "s3", "smb", "nfs", "rclone")
+RCLONE_NAME = "rclone.conf"                # root-owned rclone remotes, put there by the administrator
+RCLONE_REMOTE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
+RCLONE_BIN_DIRS = ("/usr/bin", "/usr/local/bin", "/bin")
+RCLONE_TIMEOUT = 300
 FOLDER_ROOTS = ("/media/", "/mnt/", "/srv/")
 MAX_ATTEMPTS = 6        # per backup copy; the 15-minute backup timer paces them
 TRIES_PER_RUN = 2
@@ -95,9 +100,22 @@ def validate(request, old=None):
     if not enabled and kind in (None, ""):
         return dict(old, enabled=False) if old.get("type") in TYPES else {"enabled": False}
     if kind not in TYPES:
-        raise DestinationError("Choose where to copy backups: a folder or drive, an SFTP server, or S3-compatible storage.")
+        raise DestinationError("Choose where to copy backups: a folder or drive, a network share, an SFTP server, S3-compatible storage, or an rclone remote.")
     same = old.get("type") == kind
     text = lambda name, limit=256: request.get(name) if isinstance(request.get(name), str) and len(request.get(name)) <= limit else None
+    if kind in share.TYPES:
+        try:
+            return share.validate(kind, dict(request, enabled=enabled), old if same else {})
+        except share.ShareError as error:
+            raise DestinationError(str(error)) from None
+    if kind == "rclone":
+        remote, folder = text("remote", 32), text("path") or ""
+        if remote is None or not RCLONE_REMOTE.fullmatch(remote):
+            raise DestinationError("Enter the rclone remote name exactly as it appears in the rclone configuration.")
+        folder = folder or "asrplus"
+        if not safe_dir(folder, absolute=False):
+            raise DestinationError("Enter a simple folder name on the rclone remote, for example asrplus.")
+        return {"enabled": enabled, "type": kind, "remote": remote, "path": folder.strip("/")}
     if kind == "folder":
         path = text("path")
         if (path is None or not safe_dir(path, absolute=True) or not path.startswith(FOLDER_ROOTS)
@@ -152,8 +170,10 @@ def validate(request, old=None):
 
 def public_view(config, public_key=""):
     """What the administrator page may see: never secrets."""
-    view = {key: value for key, value in config.items() if key not in {"accessKey", "secretKey"}}
+    view = {key: value for key, value in config.items() if key not in {"accessKey", "secretKey", "password"}}
     view.setdefault("enabled", False)
+    if config.get("type") == "smb":
+        view["passwordSaved"] = bool(config.get("password"))
     if config.get("type") == "s3":
         access = config.get("accessKey", "")
         view["accessKeyHint"] = ("…" + access[-4:]) if len(access) >= 8 else ""
@@ -185,6 +205,21 @@ def sigv4_headers(method, host, path, region, access, secret, payload_hash, when
     headers["authorization"] = (f"AWS4-HMAC-SHA256 Credential={access}/{scope}, "
                                 f"SignedHeaders={';'.join(names)}, Signature={signature}")
     return headers
+
+
+class _wrapped:
+    """Turn a share.mounted() context into one that reports DestinationError."""
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __enter__(self):
+        try:
+            return self.inner.__enter__()
+        except share.ShareError as error:
+            raise DestinationError(str(error)) from None
+
+    def __exit__(self, *exc):
+        return self.inner.__exit__(*exc)
 
 
 class Destination:
@@ -351,7 +386,50 @@ class Destination:
     def send(self, config, name, data, test=False):
         if not re.fullmatch(r"\.?[A-Za-z0-9_.-]{1,80}", name):
             raise ValueError("Unexpected archive name")
-        return {"folder": self.send_folder, "sftp": self.send_sftp, "s3": self.send_s3}[config["type"]](config, name, data, test)
+        if config["type"] in share.TYPES:
+            return self.send_share(config, name, data, test)
+        return {"folder": self.send_folder, "sftp": self.send_sftp, "s3": self.send_s3,
+                "rclone": self.send_rclone}[config["type"]](config, name, data, test)
+
+    def mount_share(self, config):
+        """Mount an SMB/NFS destination privately for one step (context manager)."""
+        try:
+            return _wrapped(share.mounted(config, root=self.root, owner=self.owner, runner=self.runner))
+        except share.ShareError as error:
+            raise DestinationError(str(error)) from None
+
+    def send_share(self, config, name, data, test):
+        with self.mount_share(config) as folder:
+            self.send_folder(folder, name, data, test)
+
+    def rclone_env(self):
+        return {"PATH": ":".join(RCLONE_BIN_DIRS), "HOME": str(self.state), "LANG": "C.UTF-8",
+                "RCLONE_CONFIG": str(self.state / RCLONE_NAME)}
+
+    def rclone(self, args, config, data=None):
+        tool = shutil.which("rclone", path=":".join(RCLONE_BIN_DIRS))
+        if not tool:
+            raise DestinationError("rclone is not installed on this node. ASRPlus never installs it for you.")
+        remotes = backup.optional(self.state / RCLONE_NAME, limit=1024 * 1024, owner=self.owner, private=True)
+        if remotes is None or f'[{config["remote"]}]'.encode() not in remotes:
+            raise DestinationError("That rclone remote was not found. Put it in /var/lib/asrplus-settings-backup/rclone.conf (root only).")
+        try:
+            done = self.runner([tool, *args], env=self.rclone_env(), input=data, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=RCLONE_TIMEOUT, check=False)
+        except subprocess.TimeoutExpired:
+            raise DestinationError("The rclone remote did not answer in time.") from None
+        if done.returncode != 0:
+            raise DestinationError("rclone could not copy to that remote. Check the remote and try again.")
+        return done.stdout or b""
+
+    def send_rclone(self, config, name, data, test):
+        folder = f'{config["remote"]}:{config["path"]}/{host_label()}'
+        target = f"{folder}/{name}"
+        if not test and name in self.rclone(["lsf", "--files-only", folder], config).decode("utf-8", "replace").split("\n"):
+            return   # already there from an earlier run; never overwrite
+        self.rclone(["rcat", target], config, data)
+        if test:
+            self.rclone(["deletefile", target], config)
 
     def send_folder(self, config, name, data, test):
         path = Path(config["path"])
