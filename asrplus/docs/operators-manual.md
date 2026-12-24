@@ -238,7 +238,7 @@ bridge control when joining.
 
 Each bridge card on a node's own ASR dashboard also keeps **Recent Activity**:
 the connects, disconnects and transmissions of the last 24 hours, each with its
-date and time. See the ASR Ops Manual, section 5.
+time. See the ASR Ops Manual, section 5.
 
 A mode switch plus connect can take up to about two minutes on a slow node.
 The page waits for newer ASR bridge status before confirming the requested
