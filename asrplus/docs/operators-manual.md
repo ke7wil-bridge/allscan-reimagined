@@ -162,6 +162,17 @@ Apply copies those same values into ASRPlus but holds every member: capacity
 and idle disconnect stay off or watch-only, so the existing system keeps doing
 the work until you move a node over. Rollback removes everything adopt added.
 
+Every member receives the master's values, so compare them first. On each
+member, copy the same profile over, install side by side, and run
+`sudo asrplus adopt values --node 2001 --profile <profile>`. It changes nothing
+and prints no keys. Save each result on the master, for example as
+`/etc/asrplus/adopt-values/2001.json`, and name it in the profile's import
+block: `"memberValues": {"2001": "/etc/asrplus/adopt-values/2001.json"}`. The
+scan then says "the same", or names what differs, and apply refuses until the
+difference is settled. A member you have not compared is listed as **NOT
+COMPARED**. Values you typed into the profile are not read on any node. Keep the
+saved results in place: verify reads them again.
+
 Adoption keeps existing command keys, backs up changed files, and leaves
 unsupported site features alone. To undo it, use
 `sudo asrplus adopt rollback --yes`.

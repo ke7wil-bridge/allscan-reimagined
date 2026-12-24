@@ -210,6 +210,61 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(test_adopt.tree_hashes(self.node), before)
 
+    # ------------------------------------------------------------ members compared with the master
+
+    def member_copy(self, name: str = "/etc/asrplus/adopt-values/1998.json", **files) -> dict:
+        """What "adopt values" prints on Beta, whose own files are the master's plus the given changes."""
+        original = {path: (self.node / path.lstrip("/")).read_bytes() for path in files}
+        for path, content in files.items():
+            (self.node / path.lstrip("/")).write_text(content)
+        before = test_adopt.tree_hashes(self.node)
+        result = self.run_setup("adopt", "values", "--profile", str(self.profile), "--node", "1998")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(test_adopt.tree_hashes(self.node), before)
+        for path, content in original.items():
+            (self.node / path.lstrip("/")).write_bytes(content)
+        self.put(name, result.stdout, 0o600)
+        self.edit_import(memberValues={"1998": name})
+        return json.loads(result.stdout)
+
+    def scan_text(self) -> str:
+        return self.run_setup("adopt", "scan", "--profile", str(self.profile), "--node", "1999").stdout
+
+    def test_a_member_without_a_copy_is_reported_as_not_compared(self):
+        text = self.scan_text()
+        self.assertIn("NOT COMPARED, these members may hold different values: Beta Hub (node 1998)", text)
+        self.assertNotIn("different values: Beta Hub (node 1998), Gamma", text)  # Gamma gets no settings
+
+    def test_a_member_with_the_same_values_is_imported(self):
+        printed = self.member_copy()
+        self.assertEqual((printed["node"], printed["values"]["limit"]), ("1998", 60))
+        self.assertNotIn("signing_key", json.dumps(printed))
+        text = self.scan_text()
+        self.assertIn("Compared with Beta Hub (node 1998): the same", text)
+        self.assertNotIn("NOT COMPARED", text)
+        self.assertIn("Stated in the profile, so not read on any node: exemptBridges, idleTier1.seconds", text)
+        self.assertEqual(self.apply().returncode, 0)
+        self.assertEqual(self.run_setup("adopt", "verify").returncode, 0)
+
+    def test_a_member_with_different_values_stops_the_import_and_names_them(self):
+        self.member_copy(**{"/etc/legacy-idle/config.json": json.dumps(IDLE | {"minimum_interval": 300,
+                                                                              "mode": "monitor"}),
+                            "/etc/legacy-maint/station-policy.json": json.dumps(STATIONS | {"whitelist": {}})})
+        self.refused("Beta Hub (node 1998) does not have the same values as this node: exempt stations, "
+                     "idle disconnect mode, seconds between idle disconnects")
+
+    def test_a_bad_member_copy_is_refused_plainly(self):
+        printed = self.member_copy()
+        name = "/etc/asrplus/adopt-values/1998.json"
+        self.put(name, json.dumps(printed | {"node": "1997"}), 0o600)
+        self.refused("is not what \"asrplus adopt values\" printed on node 1998")
+        self.put(name, json.dumps({"schema": 1, "node": "1998", "values": [], "legacy": None}), 0o600)
+        self.refused("does not have the same values")
+        (self.node / name.lstrip("/")).unlink()
+        self.refused(f"{name} is not on this node")
+        self.edit_import(memberValues={"1234": name})
+        self.refused("names node 1234, which is not a member")
+
     def test_malformed_idle_file_is_refused_plainly(self):
         self.put("/etc/legacy-idle/config.json", "{not json", 0o600)
         self.refused("/etc/legacy-idle/config.json is not valid JSON")

@@ -7,6 +7,8 @@ over what the package can run just as well and leaves everything else exactly
 as it is, so no feature is lost on the day of the switch.
 
   scan      read-only: what is there, and what adopting would do with each piece
+  values    read-only, on a member: its own capacity and idle values, for the
+            master to compare before importing
   apply     import the node list and command keys, snapshot every piece left
             alone, back up whatever is changed, and take over only what the
             package fully covers
@@ -318,6 +320,14 @@ def scan(host: Host, profile: dict, node: str | None = None) -> dict:
         "sideBySideRoute": host.path(SIDE_ROUTE).is_symlink(),
         "import": imported,
     }
+
+
+def member_values(host: Host, profile: dict, node: str) -> dict:
+    """This member's own capacity and idle values, to copy to the master. Changes nothing."""
+    try:
+        return importer.member_report(host, profile.get("import"), node)
+    except importer.ImportProblem as error:
+        raise AdoptError(str(error)) from None
 
 
 def _read_json(host: Host, name: str) -> Any:
