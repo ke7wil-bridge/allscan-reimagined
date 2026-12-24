@@ -89,7 +89,7 @@ export default function SupportAsrDialog({ onClose }: SupportAsrDialogProps) {
           like to help support continued development, you can make an optional contribution through PayPal.
         </p>
         <p id="asr-support-zello">
-          You can also give through Zello: send your contribution to KE7WIL.
+          You can also give through Zello. Send your contributions to ke7wil@gmail.com.
         </p>
         <p id="asr-support-optional">
           Contributions are completely optional and aren’t required to use any ASR features.
