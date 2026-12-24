@@ -79,6 +79,7 @@ class BridgeBehaviorBase(unittest.TestCase):
             {"id": "dmr_std", "mode": "dmr", "cardType": "standard", "node": "1002"},
             {"id": "ysf_std", "mode": "ysf", "cardType": "standard", "node": "1003"},
             {"id": "zello", "mode": "zello", "cardType": "standard", "node": "1004"},
+            {"id": "dstar_std", "mode": "dstar", "cardType": "standard", "node": "1006"},
         ]}))
 
     def run_request(self, request, recorder=None, kick=True):
@@ -98,6 +99,20 @@ class KickTests(BridgeBehaviorBase):
         self.assertEqual(calls, [[bridge.STANDALONE_KICK_HELPER, "kick", "ysf_std", "N0CALL",
                                   "--actor", "admin"]])
         self.assertNotIn(bridge.ZELLO_KICK_HELPER, [call[0] for call in calls])
+
+    def test_dstar_kicks_through_standalone_helper_but_has_no_link_or_mode_control(self):
+        reply = {bridge.STANDALONE_KICK_HELPER: (0, {"ok": True, "verified": True, "removed": 1})}
+        result, calls = self.run_request({"operation": "kick", "bridgeId": "dstar_std",
+                                          "client": "n0call"}, Recorder(reply))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(calls, [[bridge.STANDALONE_KICK_HELPER, "kick", "dstar_std", "N0CALL",
+                                  "--actor", "admin"]])
+        with self.assertRaises(bridge.BridgeControlError):
+            bridge.clean_request({"operation": "mode", "bridgeId": "dmr_net", "bridgeMode": "dstar"})
+        with self.assertRaises(bridge.BridgeControlError):
+            bridge.plan(bridge.clean_request({"operation": "connect", "bridgeId": "dstar_std",
+                                              "destination": "REF001"}),
+                        {"id": "dstar_std", "mode": "dstar", "cardType": "standard"}, "admin")
 
     def test_dmr_kick_needs_and_passes_the_current_client_id(self):
         reply = {bridge.STANDALONE_KICK_HELPER: (0, {"ok": True, "verified": True, "removed": 1})}
