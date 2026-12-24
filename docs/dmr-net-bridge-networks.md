@@ -21,3 +21,6 @@ The Net Bridge (node 1999) lists each DMR network as its own mode: `dmr-tgif`,
   from the next reapply or update.
 - **Mode box:** full names ("DMR – FreeDMR", "Yaesu System Fusion (YSF)"), DMR
   networks together first.
+- **AmComm:** no web API. Connect tunes the managed Analog Bridge (`txTg`),
+  writes the target file and links node 1999; disconnect clears the target and
+  unlinks (it never keys the network). "Linked" cannot be read back from AmComm.
