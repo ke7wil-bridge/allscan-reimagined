@@ -42,8 +42,8 @@ const ASR_GLOBAL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-global-ban';
 const ASR_GLOBAL_BAN_ROOT = '/var/lib/allscan-reimagined/admin';
 const ASR_ASL_BAN_HELPER = '/usr/local/sbin/allscan-reimagined-asl-ban';
 const ASR_ECHOLINK_SETUP_HELPER = '/usr/local/sbin/allscan-reimagined-echolink-setup';
-const ASR_VERSION = '1.0.0-beta.8.9.7';
-const ASR_VERSION_LABEL = 'v1.0.0 Beta 8.9.7';
+const ASR_VERSION = '1.0.0-rc.1';
+const ASR_VERSION_LABEL = 'v1.0.0 RC.1';
 
 require_once __DIR__ . '/include/common.php';
 require_once __DIR__ . '/include/asrRuntime.php';
@@ -1749,8 +1749,20 @@ function asr_bridge_status_payload(): array {
                 && preg_match('/^[A-Z0-9][A-Z0-9 -]{2,19}$/D', $lastCall) === 1) $heard[$lastCall] = true;
             foreach (array_keys($heard) as $call) $rows[] = ['callsign' => $call, 'name' => $call . ' via ' . $label];
         }
-        // D-Star has no roster and no disconnect signal, so these are talkers
+        // A private XLX reflector reports the stations linked to our module;
+        // only that verified roster is "connected". Otherwise these are talkers
         // heard recently, never "connected" clients.
+        if ($linkedNow && ($entry['client_snapshot_source'] ?? '') === 'xlx' && is_array($entry['client_snapshot'] ?? null)) {
+            $rows = [];
+            foreach ($entry['client_snapshot'] as $call) {
+                $call = strtoupper(substr(trim((string) $call), 0, 20));
+                if (preg_match('/^[A-Z0-9][A-Z0-9 \/-]{1,19}$/D', $call) === 1) $rows[] = ['callsign' => $call, 'name' => $call];
+            }
+            $clients[$id] = $rows;
+            $counts[$id] = count($rows);
+            $clientMeta[$id] = ['kind' => 'current', 'mode' => 'dstar'];
+            continue;
+        }
         $clients[$id] = $rows;
         $counts[$id] = 0;
         $clientMeta[$id] = ['kind' => 'recent', 'mode' => 'dstar'];

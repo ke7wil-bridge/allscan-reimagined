@@ -160,6 +160,8 @@ with TemporaryDirectory() as tmp:
     beacon['bridge']['target']='600000'
     beacon['bridge']['held']=True
     assert check(beacon)['state']=='vendor-hold'
+    assert h.bridge_link_check('beacon','1977',False,False,'',True)['ok']
+    assert not h.bridge_link_check('beacon','1977',False,False,'',False)['ok']
     assert h.vendor_transport_check({**bcfg,'manualDisconnect':True},'600000',lambda *a,**kw:(_ for _ in ()).throw(AssertionError('manual hold probed')))['ok']
     zcfg={'id':'zello','mode':'zello','node':'1010','backendMode':'managed'}
     assert check({'epoch':999,'state':'online','channelReady':True},zcfg)['ok']

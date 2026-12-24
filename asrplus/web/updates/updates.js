@@ -152,7 +152,7 @@
     $('check').disabled = false;
     const offer = view.offer || {};
     $('release').textContent = offer.ok
-      ? `Newest ASR release: ${offer.version} (checked ${when(offer.checkedEpoch)}, ${offer.checkSeconds}s)`
+      ? `Newest ${view.channel === 'preview' ? '' : 'final '}ASR release: ${offer.version} (checked ${when(offer.checkedEpoch)}, ${offer.checkSeconds}s)`
       : offer.error ? `Release check failed: ${offer.error}` : 'No release check yet.';
     const win = view.window;
     if (document.activeElement === null || !$('window-title').parentElement.contains(document.activeElement)) {
@@ -166,6 +166,7 @@
       }
       $('grace').value = String(view.graceSeconds);
       if (!$('grace').value) $('grace').value = '300';
+      $('channel').value = view.channel === 'preview' ? 'preview' : 'final';
     }
     windowInputs();
     $('save-window').disabled = false;
@@ -214,7 +215,7 @@
   $('save-window').addEventListener('click', () => {
     const range = $('anytime').checked ? null
       : { start: $('window-start').value, end: $('window-end').value, timezone: $('window-zone').value.trim() };
-    act({ action: 'window', window: range, graceSeconds: Number($('grace').value) }, 'Saved.').catch(ignore);
+    act({ action: 'window', window: range, graceSeconds: Number($('grace').value), channel: $('channel').value }, 'Saved.').catch(ignore);
   });
   $('anytime').addEventListener('change', windowInputs);
   $('start').addEventListener('click', () => {

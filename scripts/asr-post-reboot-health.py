@@ -63,8 +63,13 @@ def inspect(config: dict, runner=subprocess.run, runtime_probes=False, helper_di
             checks.append({'kind': 'bridge-config', 'mode': mode, 'node': node,
                            'ok': bridge.get('manualDisconnect') is True, 'state': 'configured-not-connectivity-verified'})
             continue
+        held = False
+        if (mode == 'beacon' and node not in established and not link_error
+                and bridge.get('manualDisconnect') is not True):
+            # A vendor-held Beacon is intentionally unlinked (like a manual disconnect).
+            held = vendor_transport_check(bridge, hub_node).get('state') == 'vendor-hold'
         checks.append(bridge_link_check(mode, node, bridge.get('manualDisconnect') is True,
-                                        node in established, link_error))
+                                        node in established, link_error, held))
     if runtime_probes:
         checks.append(apache_log_storage_check())
         checks.extend(local_runtime_checks(runner, helper_dir))
@@ -494,7 +499,8 @@ def established_links(hub_node: str, runner) -> tuple:
     return links, ''
 
 
-def bridge_link_check(mode: str, node: str, manual: bool, linked: bool, error: str) -> dict:
+def bridge_link_check(mode: str, node: str, manual: bool, linked: bool, error: str,
+                      held: bool = False) -> dict:
     """Actual AllStar link state for a managed bridge (#131). A service can run
     while its node is missing from the hub link list; an intentional manual
     disconnect is respected and is not a failure."""
@@ -505,6 +511,8 @@ def bridge_link_check(mode: str, node: str, manual: bool, linked: bool, error: s
         item.update(ok=True, state='linked')
     elif not linked and manual:
         item.update(ok=True, state='manual-disconnect')
+    elif not linked and held:
+        item.update(ok=True, state='vendor-hold', warning=True)
     elif not linked:
         item.update(ok=False, state='not-linked',
                     action='Bridge service may be running but its node is not linked to the hub.')

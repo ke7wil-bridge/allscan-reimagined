@@ -205,6 +205,10 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertIn("does not match its checksum", done.stdout)
         self.assertEqual(self.lib("VERSION").strip(), "0.1.0")
         self.assertFalse((self.node / "var/backups").exists())
+        # The refusal is recorded so the master never reports this node as updated.
+        recorded = self.result()
+        self.assertEqual((recorded["result"], recorded["from"], recorded["to"]), ("failed", "0.1.0", "0.2.0"))
+        self.assertIn("checksum", recorded["reason"])
 
     def test_extra_unlisted_file_is_refused(self):
         self.install_old()

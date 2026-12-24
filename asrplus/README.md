@@ -1,10 +1,10 @@
-# ASRPlus (in progress)
+# ASRPlus
 
 ASRPlus lets one ASR node, the master (also called the controller), show and
 manage several ASR nodes as one network. The first node you set up is the
-master: it reaches out to the others over SSH. No member can log in to it. It is off by default and nothing here is packaged or installed
-yet. This folder is where the separately maintained ASRPlus code is being
-moved into ASR, one tested piece at a time.
+master: it reaches out to the others over SSH. No member can log in to it. It is off by default. This folder holds the ASRPlus code that ships inside
+ASR releases (assembled by `package/assemble.sh`); it is installed only when an
+administrator chooses to, and it updates with the node's signed ASR updates.
 
 Start with the [Operator's Manual](docs/operators-manual.md) and review the
 [System requirements](docs/system-requirements.md) before choosing the master.
@@ -37,9 +37,10 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   download). A rollout pins that release's version and checksum, sends each
   node a signed `asr-update-start`, follows it with `asr-update-observe`, and
   moves on only after the node reports the new ASR version in fresh status for
-  a settling period and its ASRPlus self-update did not fail; the master
+  a settling period and the package's own updater reported this rollout's ASRPlus result (updated to the version the node now reports, or already current; a failure holds the node); the master
   updates itself the same way. Failures hold the rollout (retry, skip,
-  cancel); pause and an optional window stop new nodes starting. Traffic does
+  cancel); pause and an optional window stop new nodes starting. Only final releases roll out unless the operator
+  chooses to include beta and release candidates (a node installs exactly the release its master pinned). Traffic does
   not hold an update. It refuses to turn on where another update system runs.
   The member side is `common/asrplus_update_executor.py` (checks) and
   `common/asrplus_update_broker_client.py` (hands the pinned release to ASR's
