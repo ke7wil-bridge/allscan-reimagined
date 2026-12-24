@@ -208,6 +208,28 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-container-doorway-") as tmp:
                 pass
     finally:
         install.container_backend = original_backend
+# A failed Docker install must be able to stop and clear only its own new units.
+adapter = install.load("dmr_test_container_systemctl", "asr-container-systemctl.py")
+unit = "asr-dmr-mmdvm-qa_dmr.service"
+ran = []
+adapter.backend = lambda: SimpleNamespace(load_profile=lambda: object())
+real_run, real_argv = adapter.subprocess.run, sys.argv
+try:
+    adapter.subprocess.run = lambda argv, **_: ran.append(argv) or SimpleNamespace(returncode=0)
+    for args, allowed in ((["reset-failed", unit], True), (["show", "-p", "ActiveState", "--value", unit], True),
+                          (["reset-failed"], False), (["reset-failed", "docker.service"], False),
+                          (["reset-failed", unit, "asr-dmr-admin-qa_dmr.service"], False), (["stop", unit], False),
+                          (["show", "-p", "ActiveState", "--value", "docker.service"], False),
+                          (["show", "-p", "Environment", "--value", unit], False)):
+        ran.clear()
+        sys.argv = ["systemctl", *args]
+        try:
+            adapter.main()
+        except SystemExit:
+            pass
+        assert ran == ([["/usr/bin/systemctl", *args]] if allowed else []), args
+finally:
+    adapter.subprocess.run, sys.argv = real_run, real_argv
 print("DMR Docker doorway ownership and path mapping: PASS")
 
 with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:

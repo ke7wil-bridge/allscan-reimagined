@@ -21,7 +21,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-IMAGE = os.environ.get("ASR_QA_PYTHON_IMAGE", "python:3-slim")
+IMAGE = os.environ.get(
+    "ASR_QA_PYTHON_IMAGE", "python:3-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f")
 LIBEXEC = Path("/usr/local/libexec/allscan-reimagined")
 MAIN, NODE = "623123", "1001"
 
@@ -203,6 +204,10 @@ def inside(layout: str) -> None:
 def main() -> None:
     if sys.argv[1:2] == ["--inside"]:
         inside(sys.argv[2]); return
+    probe = subprocess.run(["docker", "version"], capture_output=True) if shutil.which("docker") else None
+    if (probe is None or probe.returncode) and os.environ.get("GITHUB_ACTIONS") != "true":
+        print("Managed DMR install on real layouts: NOT RUN (needs Docker; CI always runs it)")
+        return
     for layout in sys.argv[1:] or ("standard", "docker"):
         subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{HERE}:/repo/scripts:ro",
                         "-v", f"{HERE.parent / 'runtime'}:/repo/runtime:ro", IMAGE,
