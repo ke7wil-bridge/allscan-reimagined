@@ -159,6 +159,7 @@ export default function UpdateAsrDialog({
             <aside className="asr-whats-new-callout asr-asrplus-callout" aria-label="ASR Plus is coming">
               <h4>📡 Stay Tuned for ASR Plus</h4>
               <p>ASR Plus is an optional add-on in the works for running several ASR nodes together as one network, with shared status, settings and alerts. It is not part of this release.</p>
+              <img src={asrPath('img/asrplus-preview.webp')} alt="Preview of an ASR Plus network monitor showing talkers, digital bridges and hub connections across several nodes" loading="lazy" style={{ display: 'block', width: '100%', height: 'auto', borderRadius: 6, marginTop: 8 }} />
             </aside>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
