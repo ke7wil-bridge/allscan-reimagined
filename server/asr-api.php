@@ -1915,8 +1915,9 @@ function asr_net_bridge_link_events(array $configuredBridges, array $controls): 
     }
     if (!$ids) return [];
     // Same private, web-group-writable config directory the other ASR caches use.
-    $path = defined('ASR_NET_BRIDGE_LINK_EVENTS') ? ASR_NET_BRIDGE_LINK_EVENTS : dirname(ASR_RUNTIME_CONFIG) . '/net-bridge-link-events.json';
-    if (is_link($path) || !is_dir(dirname($path)) || !is_writable(dirname($path))) return [];
+    $path = defined('ASR_NET_BRIDGE_LINK_EVENTS') ? ASR_NET_BRIDGE_LINK_EVENTS
+        : (defined('ASR_RUNTIME_CONFIG') ? dirname(ASR_RUNTIME_CONFIG) . '/net-bridge-link-events.json' : '');
+    if ($path === '' || is_link($path) || !is_dir(dirname($path)) || !is_writable(dirname($path))) return [];
     $handle = @fopen($path, 'c+');
     if (!$handle) return [];
     @chmod($path, 0660);
