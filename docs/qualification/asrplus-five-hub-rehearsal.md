@@ -26,6 +26,8 @@ snapshot taken, rollback path tested on the stand-in, failed units = 0, node lin
 ## Harness scenarios
 `capacity-cap`, `archivedir`, `idle-disconnect` (monitor, enforcement stays off), `exemptions` (verified list, same revision everywhere) and `controller-loss` (members keep enforcing alone, controller hears them again). Offline-tested and run live 2026-12-22 on 641893 (master) + dev-3 (member, second adapter on the 641893 test network, limit 2, idle monitor, signed exemption list on): all five scenarios PASS on both nodes (evidence `~/qa-evidence/20261222/asrplus-311-vm-harness/20261222T184752-dd5ae4/`). The live runs found and fixed two harness bugs: requests were not canonical JSON, and already-connected stations were not counted. Harness note: a new guest address needs its SSH host key trusted (verify the fingerprint first).
 
+`tools/vm-harness/five_hub_sim.py` simulates all five hubs offline with the failure cases (unreachable hub, no snapshot, failed units, enforcement on, failed install and rollback, failed rollback, link drift, exemption mismatch, maintenance window, out-of-scope nodes); covered by CI.
+
 ## Not covered yet
 - Idle disconnect actually disconnecting a station (enforcement stays disabled until separately approved).
 - Member reboot reconnect; five-member scale (needs more assigned VMs).

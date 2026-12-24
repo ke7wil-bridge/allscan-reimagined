@@ -23,4 +23,4 @@ jobs:
           python3 -m unittest -v test_release_test.py
       - name: Validate VM harness without VMs
         working-directory: tools/vm-harness
-        run: python3 -m unittest -v test_vm_harness.py
+        run: python3 -m unittest -v test_vm_harness.py test_five_hub_sim.py
