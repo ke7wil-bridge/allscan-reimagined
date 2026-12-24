@@ -88,8 +88,8 @@ export default function SupportAsrDialog({ onClose }: SupportAsrDialogProps) {
           AllScan Reimagined is independently developed and maintained. If you’ve found ASR useful and would
           like to help support continued development, you can make an optional contribution through PayPal.
         </p>
-        <p id="asr-support-zello">
-          You can also give through Zello. Send your contributions to ke7wil@gmail.com.
+        <p id="asr-support-zelle">
+          You can also give through Zelle. Send your contributions to ke7wil@gmail.com.
         </p>
         <p id="asr-support-optional">
           Contributions are completely optional and aren’t required to use any ASR features.
