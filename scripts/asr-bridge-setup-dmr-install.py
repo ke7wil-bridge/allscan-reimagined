@@ -2,6 +2,7 @@
 """Transactional installer for ASR-managed direct DVSwitch DMR bridges."""
 from __future__ import annotations
 
+import contextlib
 import grp
 import hashlib
 import importlib.util
@@ -55,6 +56,18 @@ def rooted(root: Path, logical: str) -> Path:
         if current.is_symlink():
             raise InstallError(f"symbolic link in managed path: {logical}")
     return path
+
+
+def container_backend():
+    """Return the provisioning backend on a Docker host, or None on a standard node."""
+    backend = load("direct_dmr_install_container", "asr-provisioning-backend.py")
+    return backend if backend.load_profile() is not None else None
+
+
+def host_root_map():
+    """Resolve lifecycle paths the same way this installer writes them."""
+    backend = container_backend()
+    return lifecycle.RootMap() if backend is None else lifecycle.container_root_map(backend)
 
 
 def atomic(path: Path, data: bytes, mode: int) -> None:
@@ -127,6 +140,15 @@ def managed_rpt_owner(owner: tuple[int, int], mode: int, asterisk_uid: int) -> t
     if uid not in (0, asterisk_uid) or mode & 0o022:
         raise InstallError("Unsafe Asterisk configuration owner or writable mode")
     return 0, gid
+
+
+def container_rpt_owner(path: Path) -> tuple[int, int]:
+    """Docker: leave rpt.conf with the account that already runs Asterisk."""
+    info = path.stat()
+    if info.st_mode & 0o022 or not lifecycle.config_owner_is_trusted(
+            info, path.parent.stat(), allow_directory_owner=True):
+        raise InstallError("Unsafe Asterisk configuration owner or writable mode")
+    return info.st_uid, info.st_gid
 
 
 def is_net(plan: dict) -> bool:
@@ -325,9 +347,18 @@ def verify_asterisk(node: int, restart: bool) -> None:
     raise InstallError(f"Asterisk did not register direct DMR node {node}")
 
 
+def asterisk_verify_grant(plan: dict):
+    """Docker: let the root Asterisk adapter answer `rpt stats` for this new node."""
+    if container_backend() is None:
+        return contextlib.nullcontext()
+    adapter = load("direct_dmr_container_asterisk", "asr-container-asterisk.py")
+    return adapter.install_verify_grant(plan["settings"]["bridge_id"], plan["bridgeNode"])
+
+
 def apply_services(plan: dict, restart_asterisk: bool) -> None:
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    verify_asterisk(plan["bridgeNode"], restart_asterisk)
+    with asterisk_verify_grant(plan):
+        verify_asterisk(plan["bridgeNode"], restart_asterisk)
     health = Path(f"/run/asr-direct-dmr-{plan['settings']['bridge_id']}/tgif-health")
     health.unlink(missing_ok=True)
     for service in plan["services"]:
@@ -378,7 +409,8 @@ def owned_rpt_block(path: Path, identity: str, creation_id: str, *, inactive_net
         if lifecycle.marked_block(path, identity, creation_id, require_root=False) is not None:
             raise InstallError("Inactive DMR must not own the selected Asterisk doorway")
         return None
-    found = lifecycle.marked_block(path, identity, creation_id)
+    found = lifecycle.marked_block(path, identity, creation_id,
+                                   allow_directory_owner=container_backend() is not None)
     if found is None:
         raise InstallError("direct DMR Asterisk ownership block is missing")
     return found
@@ -433,7 +465,7 @@ def ownership_manifest(plan: dict, creation_id: str, outputs: dict[str, tuple[by
                       "ownerMarker": marker})
     if inactive_net and not is_net(plan):
         raise InstallError("Inactive doorway reservation requires a Net bridge")
-    found = owned_rpt_block(Path(planner.RPT), identity, creation_id, inactive_net=inactive_net)
+    found = owned_rpt_block(rooted(Path("/"), planner.RPT), identity, creation_id, inactive_net=inactive_net)
     owned = found[1] if found is not None else []
     admin_root = Path("/run/asr-standalone-admin") / identity
     return {
@@ -514,7 +546,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                 "units": plan["services"],
                 "runtimePaths": [f"/run/asr-standalone-admin/{settings.bridge_id}/capabilities.json"],
                 "firewallFiles": [], "credentialEntry": True,
-            }, persist=not durable)
+            }, persist=not durable, root_map=host_root_map())
             creation_id = intent["creationId"]
             new_lifecycle = True
     outputs = file_spec(plan, stage, password, creation_id, static_token)
@@ -546,8 +578,10 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
               if rooted(root, logical).is_file() else None for logical in paths}
     rpt_owner = None
     if manage_services and planner.RPT in outputs:
-        rpt_owner = managed_rpt_owner(owners[planner.RPT], outputs[planner.RPT][1],
-                                      pwd.getpwnam("asterisk").pw_uid)
+        # The Asterisk account of a Docker node has no user on this host.
+        rpt_owner = (container_rpt_owner(rooted(root, planner.RPT)) if container_backend() is not None
+                     else managed_rpt_owner(owners[planner.RPT], outputs[planner.RPT][1],
+                                            pwd.getpwnam("asterisk").pw_uid))
     backup = rooted(root, f"/var/lib/allscan-reimagined/bridge-setup/backups/{time.time_ns()}-{settings.bridge_id}")
     backup.mkdir(parents=True, mode=0o700)
     # Persist the actual pre-images before making any changes. A checksum-only
@@ -673,12 +707,13 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                 journal.update_expected(str(intent_path),None)
                 journal.remove(str(intent_path))
             lifecycle.register_created_manifest(ownership_manifest(plan, creation_id, outputs, inactive_net=net_inactive),
-                inactive_net_dmr=net_inactive,commit_writer=journal_ownership if journal else None)
+                inactive_net_dmr=net_inactive,commit_writer=journal_ownership if journal else None,
+                root_map=host_root_map())
         if refresh_lifecycle:
             refreshed = ownership_manifest(plan, creation_id, outputs, inactive_net=net_inactive)
             refreshed["createdAt"] = manifest["createdAt"]
             lifecycle.validate_manifest(refreshed)
-            lifecycle.verify_created_resources(refreshed, inactive_net_dmr=net_inactive)
+            lifecycle.verify_created_resources(refreshed, host_root_map(), inactive_net_dmr=net_inactive)
             data = (json.dumps(refreshed, indent=2, sort_keys=True) + "\n").encode()
             if journal:
                 journal.update_expected(ownership_logical,(data,0o600,0,0))

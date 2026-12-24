@@ -42,7 +42,7 @@ def allowed_runtime_operation(args: list[str]) -> bool:
         if any(kind.startswith("asr-dmr-") for kind in kinds):
             return all(kind.startswith("asr-dmr-") for kind in kinds)
         return len(kinds & {"p25gateway", "nxdngateway", "ysfgateway"}) <= 1
-    verbs = {"enable", "start", "restart", "disable", "is-active", "is-enabled"}
+    verbs = {"enable", "start", "restart", "disable", "is-active", "is-enabled", "reset-failed"}
     filtered = [arg for arg in args if arg not in {"--now", "--quiet"}]
     return len(filtered) == 2 and filtered[0] in verbs and SERVICE.fullmatch(filtered[1]) is not None
 
@@ -81,6 +81,10 @@ def main() -> int:
     ]
     if (len(args) == 9 and args[0] == "show" and SERVICE.fullmatch(args[1])
             and args[2] == "--no-pager" and args[3:] == show_properties):
+        return subprocess.run(["/usr/bin/systemctl", *args]).returncode
+    # The bridge installers confirm that a failed new unit stopped.
+    if (len(args) == 5 and args[:4] == ["show", "-p", "ActiveState", "--value"]
+            and SERVICE.fullmatch(args[4])):
         return subprocess.run(["/usr/bin/systemctl", *args]).returncode
     if not allowed_runtime_operation(args):
         raise SystemExit("systemctl operation is not allowed")

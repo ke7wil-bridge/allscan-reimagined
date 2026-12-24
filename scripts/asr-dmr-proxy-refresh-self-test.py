@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Updates refresh each installed DMR bridge's TGIF proxy copy (Beta 8.9.6.1)."""
-import importlib.util, os, pathlib, sys, tempfile
+import importlib.util, os, pathlib, subprocess, sys, tempfile
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -59,3 +59,7 @@ reapply = (HERE / "asr-reapply.sh").read_text()
 assert "/opt/allscan-reimagined-bridges/*/mmdvm/asr-tgif-dmr-proxy.py" in reapply
 assert 'try-restart "asr-dmr-mmdvm-$proxy_bridge.service"' in reapply
 print("DMR proxy refresh self-test: PASS")
+
+# Release gate only. install.sh runs asr-bridge-setup-dmr-self-test.py on a
+# user's node, which must never start a container, so this is chained here.
+subprocess.run([sys.executable, str(HERE / "asr-dmr-install-layouts-docker-self-test.py")], check=True)
