@@ -223,7 +223,95 @@ class FreeDMR(NetworkAdapter):
 
 # ---- dmrplus -------------------------------------------------------------
 class DMRPlus(NetworkAdapter):
+    """DMR+ / IPSC2 has no talkgroup web API and no static-TG token.  The ASR proxy
+    retargets outbound audio to the TG in the net-target file and the master links
+    that talkgroup dynamically on the first transmission; Disconnect sends TG 4000
+    (DMR+ "unlink") and unlinks the AllStar side."""
     NETWORK, LABEL = "dmrplus", "DMR+"
+    ROLES = ("standard", "net")
+
+    def _check(self, bridge: dict) -> None:
+        c = self.control
+        if str(bridge.get("dmrNetwork") or "").lower() != "dmrplus":
+            raise c.ControlError("this Net Bridge is not set to DMR+")
+        c.verified_dmr_network_id(bridge)
+
+    def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
+        self._check(bridge)
+        self.control.verify_owner(config, bridge, runner)
+
+    def status(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
+        c = self.control
+        talkgroup = c.read_target(path)
+        error = ""
+        ready = False
+        try:
+            self._check(bridge)
+            c.verify_owner(config, bridge, runner)
+            ready = True
+        except c.ControlError as exc:
+            error = str(exc)
+        try:
+            allstar = c.direct_linked(str(config["node"]), runner)
+        except c.ControlError as exc:
+            allstar, error = False, error or str(exc)
+        pending = c.dynamic_pending_path(path)
+        remote_pending = pending.exists() or pending.is_symlink()
+        if remote_pending:
+            error = error or "DMR+ disconnect is not confirmed; retry Disconnect"
+        digital = talkgroup is not None and ready
+        result = {
+            "ok": True, "bridgeId": bridge["id"], "currentTg": str(talkgroup or ""),
+            "linked": digital and allstar, "digitalLinked": digital,
+            "allstarLinked": allstar, "ready": ready,
+            "staticControlConfigured": True, "staticMembershipConfirmed": digital,
+            "remoteDisconnectPending": remote_pending,
+        }
+        if error:
+            result["error"] = error
+        return result
+
+    def connect(self, config: dict, bridge: dict, path: Any, talkgroup: int, runner: Any) -> dict:
+        c = self.control
+        self.verify_access(config, bridge, runner)
+        pending = c.dynamic_pending_path(path)
+        if pending.exists() or pending.is_symlink():
+            raise c.ControlError("Previous DMR+ disconnect is not confirmed; retry Disconnect before connecting")
+        old = c.read_target(path)
+        c.write_target(path, talkgroup)
+        try:
+            c.set_direct_link(str(config["node"]), True, runner)
+        except Exception:
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                c.write_target(path, old)
+            raise
+        result = self.status(config, bridge, path, runner)
+        if not result["linked"]:
+            raise c.ControlError("DMR+ target and AllStar transport were not both confirmed")
+        return result
+
+    def disconnect(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
+        c = self.control
+        errors = []
+        pending = c.dynamic_pending_path(path)
+        c.write_dynamic_pending(pending)
+        try:
+            self.verify_access(config, bridge, runner)
+            c.signal_dynamic_disconnect(bridge, path)
+            pending.unlink(missing_ok=True)
+        except c.ControlError as exc:
+            errors.append(str(exc).replace("TGIF", "DMR+"))
+        path.unlink(missing_ok=True)
+        c.set_direct_link(str(config["node"]), False, runner)
+        result = self.status(config, bridge, path, runner)
+        if result["allstarLinked"] or result["currentTg"]:
+            raise c.ControlError("DMR+ disconnect was not confirmed")
+        result.update({"linked": False, "digitalLinked": False})
+        if errors:
+            raise c.ControlError("; ".join(dict.fromkeys(errors)))
+        return result
 
 
 # ---- systemx -------------------------------------------------------------
