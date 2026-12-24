@@ -24,7 +24,7 @@ import { startReadRefresh } from './lib/readRefresh'
 import { pollWhileVisible, startFastCardPoll } from './lib/fastCardPoll'
 import { matchingRecentTalker } from './lib/recentTalkerIdentity'
 import { isHiddenConnectionRow, isHiddenTalker } from './lib/hiddenStations'
-import { exactNamedClientMatches, identityFromConnection, isBannableConnection, namedDisconnectIdentity, namedDisconnectMatches } from './lib/participantIdentity'
+import { exactNamedClientMatches, identityFromConnection, isBannableConnection, isBridgeTransportNode, namedDisconnectIdentity, namedDisconnectMatches } from './lib/participantIdentity'
 import {
   activateNetBridgeMode,
   asrPath,
@@ -2775,7 +2775,7 @@ function App({ config }: { config: RuntimeConfig }) {
 
   function canDisconnectConnection(row: LiveConnectionRow) {
     if (row.state === 'message' || row.state === 'unknown' || row.node === config.node
-      || row.bridgeId || row.configuredTransport
+      || row.bridgeId || row.configuredTransport || isBridgeTransportNode(row.node)
       || config.bridges.some(bridge => bridge.node === row.node)
       || isProtectedDisconnectConnection(row)) return false
     if (/^[0-9]{3,10}$/.test(row.node)) return true
