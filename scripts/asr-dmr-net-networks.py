@@ -71,7 +71,125 @@ class AmComm(NetworkAdapter):
 
 # ---- vkdmr ---------------------------------------------------------------
 class VKDMR(NetworkAdapter):
+    """VKDMR has no talkgroup web API.  Like any HBlink-style master it follows
+    dynamic talkgroups: the session proxy (asr-tgif-dmr-proxy.py) retargets the
+    node's transmissions to the talkgroup in ``net-target`` and TG 4000 ends the
+    dynamic membership.  Connect therefore selects the talkgroup and links node
+    1999; the master subscribes the talkgroup on the first transmission."""
+
     NETWORK, LABEL = "vkdmr", "VKDMR"
+    ROLES = ("standard", "net")
+    HEALTH_MAX_AGE = 15
+
+    def require_vkdmr(self, bridge: dict) -> None:
+        if str(bridge.get("dmrNetwork") or "").lower() != self.NETWORK:
+            raise self.control.ControlError(
+                f"{self.LABEL} Net Bridge control needs a bridge set to the {self.LABEL} network")
+
+    def session_up(self, bridge: dict) -> bool:
+        """True while the proxy's login to the VKDMR master is fresh."""
+        import time
+        health = self.control.dynamic_disconnect_path(bridge).with_name("tgif-health")
+        try:
+            return time.time() - health.lstat().st_mtime < self.HEALTH_MAX_AGE
+        except OSError:
+            return False
+
+    def require_session(self, bridge: dict) -> None:
+        if not self.session_up(bridge):
+            raise self.control.ControlError(
+                f"{self.LABEL} is not logged in. Check the node's internet connection and "
+                f"the {self.LABEL} password, then try again")
+
+    def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
+        self.require_vkdmr(bridge)
+        self.control.verified_dmr_network_id(bridge)
+        self.require_session(bridge)
+
+    def status(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
+        self.require_vkdmr(bridge)
+        control = self.control
+        talkgroup = control.read_target(path)
+        error = ""
+        try:
+            control.verify_owner(config, bridge, runner)
+            ready = True
+        except control.ControlError as exc:
+            ready, error = False, str(exc)
+        try:
+            control.verified_dmr_network_id(bridge)
+        except control.ControlError as exc:
+            ready, error = False, error or str(exc)
+        try:
+            allstar = control.direct_linked(str(config["node"]), runner)
+        except control.ControlError as exc:
+            allstar, error = False, error or str(exc)
+        session = self.session_up(bridge)
+        if ready and not session:
+            error = error or f"{self.LABEL} is not logged in"
+        pending = (control.dynamic_pending_path(path).exists()
+                   or control.dynamic_pending_path(path).is_symlink())
+        if pending:
+            error = error or f"{self.LABEL} disconnect is not confirmed; retry Disconnect"
+        digital = talkgroup is not None and ready and session and not pending
+        result = {
+            "ok": True, "bridgeId": bridge["id"], "currentTg": str(talkgroup or ""),
+            "linked": digital and allstar, "digitalLinked": digital,
+            "allstarLinked": allstar, "ready": ready,
+            "staticControlConfigured": True, "staticMembershipConfirmed": digital,
+            "remoteDisconnectPending": pending,
+        }
+        if error:
+            result["error"] = error
+        return result
+
+    def connect(self, config: dict, bridge: dict, path: Any, talkgroup: int, runner: Any) -> dict:
+        self.require_vkdmr(bridge)
+        control = self.control
+        control.verify_owner(config, bridge, runner)
+        control.verified_dmr_network_id(bridge)
+        self.require_session(bridge)
+        pending = control.dynamic_pending_path(path)
+        if pending.exists() or pending.is_symlink():
+            raise control.ControlError(
+                f"Previous {self.LABEL} disconnect is not confirmed; retry Disconnect before connecting")
+        old = control.read_target(path)
+        try:
+            control.write_target(path, talkgroup)
+            control.set_direct_link(str(config["node"]), True, runner)
+        except Exception:
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                control.write_target(path, old)
+            raise
+        result = self.status(config, bridge, path, runner)
+        if not result["linked"]:
+            raise control.ControlError(
+                f"{self.LABEL} target and AllStar transport were not both confirmed")
+        return result
+
+    def disconnect(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
+        self.require_vkdmr(bridge)
+        control = self.control
+        errors = []
+        pending = control.dynamic_pending_path(path)
+        control.write_dynamic_pending(pending)
+        try:
+            control.verify_owner(config, bridge, runner)
+            control.signal_dynamic_disconnect(bridge, path)
+            pending.unlink(missing_ok=True)
+        except control.ControlError as exc:
+            errors.append(exc)
+        path.unlink(missing_ok=True)
+        control.set_direct_link(str(config["node"]), False, runner)
+        result = self.status(config, bridge, path, runner)
+        if result["allstarLinked"] or result["currentTg"]:
+            raise control.ControlError(f"{self.LABEL} disconnect was not confirmed")
+        result.update({"linked": False, "digitalLinked": False})
+        if errors:
+            raise control.ControlError("; ".join(dict.fromkeys(str(e) for e in errors)))
+        return result
 
 
 # ---- custom (ADN and other masters) --------------------------------------

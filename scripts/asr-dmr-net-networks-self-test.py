@@ -55,6 +55,61 @@ raises(control.network_adapter, {"dmrNetwork": "nonsense"})
 # systemx:
 # amcomm:
 # vkdmr:
+import tempfile, time
+from types import SimpleNamespace
+
+vk = networks.VKDMR(control)
+assert "net" in vk.ROLES and "net" in networks.ADAPTERS["vkdmr"].ROLES
+raises(vk.verify_access, {}, {"dmrNetwork": "freedmr"}, None)  # wrong network refused
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    saved_runtime = control.RUNTIME_DIR
+    control.RUNTIME_DIR = tmp
+    bridge = {"id": "dmr_vk", "dmrNetwork": "vkdmr", "dmrId": "3201234", "dmrNetworkId": "320123401"}
+    rundir = tmp / "asr-direct-dmr-dmr_vk"
+    rundir.mkdir()
+    target = tmp / "net-target"
+    # No login health file: not logged in, verify and connect refuse.
+    assert not vk.session_up(bridge)
+    assert "not logged in" in raises(vk.verify_access, {}, bridge, None)
+    (rundir / "tgif-health").write_text("ok")
+    assert vk.session_up(bridge)
+    old = time.time() - 60
+    import os
+    os.utime(rundir / "tgif-health", (old, old))
+    assert not vk.session_up(bridge)
+    os.utime(rundir / "tgif-health", None)
+    # Stub the control calls that need Asterisk/systemd.
+    linked = {"v": False}
+    control.verify_owner = lambda *a, **k: None
+    control.direct_linked = lambda *a, **k: linked["v"]
+    control.set_direct_link = lambda node, on, runner=None: linked.__setitem__("v", on)
+    control.signal_dynamic_disconnect = lambda b, p: control.write_target(p, 4000)
+    config = {"node": "641893"}
+    state = vk.connect(config, bridge, target, 91, None)
+    assert state["linked"] and state["currentTg"] == "91" and linked["v"], state
+    assert vk.status(config, bridge, target, None)["linked"]
+    # Switching talkgroup keeps the link and updates the target.
+    assert vk.connect(config, bridge, target, 92, None)["currentTg"] == "92"
+    # Login lost: status reports not linked with a plain reason.
+    (rundir / "tgif-health").unlink()
+    lost = vk.status(config, bridge, target, None)
+    assert not lost["linked"] and "not logged in" in lost["error"], lost
+    raises(vk.connect, config, bridge, target, 93, None)
+    assert control.read_target(target) == 92  # failed connect left target untouched
+    # Disconnect clears target and unlinks, even when the master is unreachable.
+    gone = vk.disconnect(config, bridge, target, None)
+    assert not gone["linked"] and gone["currentTg"] == "" and not linked["v"], gone
+    # A failed TG 4000 transmission is reported and keeps the pending marker.
+    def failing(b, p):
+        raise control.ControlError("VKDMR dynamic disconnect not confirmed")
+    control.signal_dynamic_disconnect = failing
+    (rundir / "tgif-health").write_text("ok")
+    control.write_target(target, 91); linked["v"] = True
+    assert "not confirmed" in raises(vk.disconnect, config, bridge, target, None)
+    assert control.dynamic_pending_path(target).exists() and not linked["v"]
+    assert "disconnect is not confirmed" in vk.status(config, bridge, target, None)["error"]
+    control.RUNTIME_DIR = saved_runtime
 # custom:
 
 print("DMR Net Bridge network adapters: registry and dispatch PASS")
