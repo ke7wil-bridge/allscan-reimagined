@@ -148,16 +148,31 @@ export default function UpdateAsrDialog({
                 <li><strong>Zelle:</strong> ke7wil@gmail.com</li>
               </ul>
             </aside>
-            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Contribute to ASR">
-              <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
-              <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
-              <p>We're especially interested in PHP, JavaScript, Python, Linux, digital bridges, dashboards, and testing.</p>
-              <p><strong>Interested in contributing?</strong> <a href="https://github.com/ke7wil-bridge/allscan-reimagined" target="_blank" rel="noopener noreferrer">Visit our GitHub project</a> and get involved!</p>
-              <p>Together, we can make ASR better, faster, and more reliable.</p>
+            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Thank you to our beta testers">
+              <h4>💙 Thank You, Beta Testers</h4>
+              <p>Thank you to everyone who tested ASR and reported problems. Special thanks to Thomas (KN4EWT) and Doug (KF8DRJ) for helping with continued development and beta testing. You guys are the best!</p>
             </aside>
             <aside className="asr-whats-new-callout asr-feedback-callout" aria-label="Report issues, ideas, or feedback">
               <h4>🐞 Report Issues, Ideas, or Feedback</h4>
-              <p>Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+              <p>This is RC.1, so there may still be bugs. Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+            </aside>
+            <aside className="asr-whats-new-callout asr-asrplus-callout" aria-label="ASR Plus is coming">
+              <h4>📡 Stay Tuned for ASR Plus</h4>
+              <p>ASR Plus is an optional add-on in the works for running several ASR nodes together as one network, with shared status, settings and alerts. It is not part of this release.</p>
+              <img src={asrPath('img/asrplus-preview.webp')} alt="Preview of an ASR Plus network monitor showing talkers, digital bridges and hub connections across several nodes" loading="lazy" style={{ display: 'block', width: '100%', height: 'auto', borderRadius: 6, marginTop: 8 }} />
+              <p>Planned features, all optional and off by default:</p>
+              <ul style={{ listStyleType: 'disc', paddingLeft: '1.5em', margin: '0.4em 0 0' }}>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Shared network status, with a light for every node</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Remote settings and commands that are signed, so only your network can use them</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Update Manager: updates all your nodes in the order you choose, including ASR Plus itself</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Network alerts</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Shared bans and kick controls</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Shared favorites and shared DTMF buttons</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Automatic settings backups</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Your own network name and logo</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>One-click bridge controls</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>...and much, much more!</li>
+              </ul>
             </aside>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
