@@ -21,3 +21,11 @@ The Net Bridge (node 1999) lists each DMR network as its own mode: `dmr-tgif`,
   from the next reapply or update.
 - **Mode box:** full names ("DMR – FreeDMR", "Yaesu System Fusion (YSF)"), DMR
   networks together first.
+
+## FreeDMR
+
+FreeDMR has no talkgroup API. Connect rewrites `Options=TS2=<tg>;DIAL=0` in the
+bridge's `mmdvm/MMDVM_Bridge.ini.template`, restarts `asr-dmr-mmdvm-<bridge>`
+so it logs in with that static group, waits for the master login, then points
+media at the group and links node 1999. Disconnect unlinks, clears the target,
+removes the option and restarts. A failed connect restores the previous group.
