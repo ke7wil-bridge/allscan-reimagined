@@ -131,6 +131,8 @@ async function main() {
     '--no-sandbox',
     '--disable-gpu',
     '--disable-dev-shm-usage',
+    '--password-store=basic',
+    '--use-mock-keychain',
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${profile}`,
     'about:blank',

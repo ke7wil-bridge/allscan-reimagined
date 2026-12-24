@@ -63,6 +63,7 @@ PINNED_KEY = "etc/asrplus/master-signing.pub"
 AUTHORIZED = "var/lib/asrplus-ssh/.ssh/authorized_keys"
 AUTHORIZED_MARK = "asrplus-member:master"
 SIGNED = "etc/asrplus/capacity-exemptions.signed.json"     # master: the list it last signed
+FLOOR = "etc/asrplus/capacity-exemptions.floor.json"  # every node: newest revision ever verified (stops replay after a full revoke)
 LAST_GOOD = "etc/asrplus/capacity-exemptions.last-good.json"  # every node: the last list it verified
 KEYGEN = "ssh-keygen"
 
@@ -304,6 +305,20 @@ def verify(blob: Any, key: str | None) -> dict:
     return document
 
 
+def _floor(env) -> int:
+    value = _read_json(env.path(FLOOR))
+    revision = value.get("revision") if isinstance(value, dict) else 0
+    return revision if type(revision) is int else 0
+
+
+def _raise_floor(env, revision: int) -> None:
+    if revision > _floor(env):
+        try:
+            _write(env.path(FLOOR), json.dumps({"revision": revision}).encode(), 0o600)
+        except OSError:
+            pass
+
+
 def effective(env, blob: Any, controller: bool, network: str | None = None) -> dict:
     """The exemptions this node uses now, and why.
 
@@ -320,13 +335,19 @@ def effective(env, blob: Any, controller: bool, network: str | None = None) -> d
     if blob is None:
         # The node's own authenticated settings say there is no list: that
         # revokes every extra exemption (fewer exemptions is the safe way).
+        if last_document:
+            _raise_floor(env, last_document["revision"])
         env.path(LAST_GOOD).unlink(missing_ok=True)
         return {"state": "none", "revision": 0, "entries": empty(), "problem": ""}
     try:
         document = verify(blob, signer_key(env, controller))
         if network is not None and document["network"] != network:
             raise ListError("the list is for another network")
-        if last_document and document["revision"] < last_document["revision"]:
+        if last_document:
+            older = document["revision"] < max(_floor(env), last_document["revision"])
+        else:   # nothing in force: a list at or below the newest ever verified was revoked
+            older = document["revision"] <= _floor(env)
+        if older:
             raise ListError("the list is older than the one already verified")
     except ListError as error:
         if not controller and signer_key(env, controller) is None:
@@ -335,6 +356,7 @@ def effective(env, blob: Any, controller: bool, network: str | None = None) -> d
             return {"state": "last-good", "revision": last_document["revision"],
                     "entries": last_document["entries"], "problem": str(error)}
         return {"state": "refused", "revision": 0, "entries": empty(), "problem": str(error)}
+    _raise_floor(env, document["revision"])
     if not last_document or last_document != document:
         try:
             _write(env.path(LAST_GOOD), json.dumps({"document": document}, sort_keys=True).encode(), 0o600)
