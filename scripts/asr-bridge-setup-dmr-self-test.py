@@ -172,6 +172,66 @@ for owner, mode in (((999, 456), 0o644), ((123, 456), 0o666), ((123, 456), 0o664
     except install.InstallError:
         pass
 
+# Docker: rpt.conf belongs to the Asterisk container's account, which has no
+# user on the host. The full install runs in asr-dmr-install-layouts-docker-self-test.py.
+with tempfile.TemporaryDirectory(prefix="asr-dmr-container-doorway-") as tmp:
+    from types import SimpleNamespace
+    config_dir = Path(tmp) / "asterisk"; config_dir.mkdir(mode=0o755)
+    rpt = config_dir / "rpt.conf"
+    creation = "c" * 32
+    rpt.write_text(f"; BEGIN ASR BRIDGE dmr_qa {creation}\n[1001]\n; END ASR BRIDGE dmr_qa {creation}\n")
+    rpt.chmod(0o644)
+    assert install.container_rpt_owner(rpt) == (rpt.stat().st_uid, rpt.stat().st_gid)
+    for target, unsafe, safe in ((rpt, 0o646, 0o644), (rpt, 0o664, 0o644)):
+        target.chmod(unsafe)
+        try:
+            install.container_rpt_owner(rpt)
+            raise AssertionError("unsafe container rpt.conf accepted")
+        except install.InstallError:
+            pass
+        target.chmod(safe)
+    original_backend = install.container_backend
+    fake = SimpleNamespace(map_path=lambda _root, logical: config_dir / Path(logical).name)
+    try:
+        install.container_backend = lambda: None
+        assert install.host_root_map() == install.lifecycle.RootMap()
+        install.container_backend = lambda: fake
+        mapped = install.host_root_map()
+        assert mapped.path(Path(install.planner.RPT)) == rpt and mapped.root == Path("/")
+        assert install.owned_rpt_block(rpt, "dmr_qa", creation, inactive_net=False) is not None
+        if os.geteuid() != 0:
+            install.container_backend = lambda: None
+            try:
+                install.owned_rpt_block(rpt, "dmr_qa", creation, inactive_net=False)
+                raise AssertionError("standard node accepted a doorway not owned by root")
+            except install.lifecycle.LifecycleError:
+                pass
+    finally:
+        install.container_backend = original_backend
+# A failed Docker install must be able to stop and clear only its own new units.
+adapter = install.load("dmr_test_container_systemctl", "asr-container-systemctl.py")
+unit = "asr-dmr-mmdvm-qa_dmr.service"
+ran = []
+adapter.backend = lambda: SimpleNamespace(load_profile=lambda: object())
+real_run, real_argv = adapter.subprocess.run, sys.argv
+try:
+    adapter.subprocess.run = lambda argv, **_: ran.append(argv) or SimpleNamespace(returncode=0)
+    for args, allowed in ((["reset-failed", unit], True), (["show", "-p", "ActiveState", "--value", unit], True),
+                          (["reset-failed"], False), (["reset-failed", "docker.service"], False),
+                          (["reset-failed", unit, "asr-dmr-admin-qa_dmr.service"], False), (["stop", unit], False),
+                          (["show", "-p", "ActiveState", "--value", "docker.service"], False),
+                          (["show", "-p", "Environment", "--value", unit], False)):
+        ran.clear()
+        sys.argv = ["systemctl", *args]
+        try:
+            adapter.main()
+        except SystemExit:
+            pass
+        assert ran == ([["/usr/bin/systemctl", *args]] if allowed else []), args
+finally:
+    adapter.subprocess.run, sys.argv = real_run, real_argv
+print("DMR Docker doorway ownership and path mapping: PASS")
+
 with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     root = Path(temporary)
     put(root, install.planner.CONFIG, json.dumps({"node": "623123", "bridges": []}) + "\n")
@@ -269,6 +329,20 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
                     "mode": "dmr", "role": "standard", "units": [],
                     "asteriskBlocks": [{"path": install.planner.RPT, "sha256": "0"*64}],
                     "ownedPaths": manifest_entries}
+        # A linked parent directory must not stand in for the registered one.
+        proof = dict(manifest, asteriskBlocks=[])
+        for relaxed in (False, True):
+            install.lifecycle.verify_created_resources(proof, mapping, content_may_change=relaxed)
+            moved = owned_root / "moved-mmdvm"
+            (dedicated / "mmdvm").rename(moved)
+            (dedicated / "mmdvm").symlink_to(moved, target_is_directory=True)
+            try:
+                install.lifecycle.verify_created_resources(proof, mapping, content_may_change=relaxed)
+                raise AssertionError("linked bridge directory accepted")
+            except install.lifecycle.LifecycleError:
+                pass
+            (dedicated / "mmdvm").unlink()
+            moved.rename(dedicated / "mmdvm")
         # A confirmed edit may replace generated credential bytes, but must
         # refuse to legitimize arbitrary edits or a substituted directory.
         assert install.validate_owned_edit(owned_root, manifest, plan, outputs)

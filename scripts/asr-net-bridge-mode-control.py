@@ -466,13 +466,7 @@ def pre_registration_doorway(text: str, mode: str, bridge: dict) -> bool:
 
 def installed_root(lifecycle):
     """Resolve logical ownership paths natively or through the container profile."""
-    if not CONTAINERIZED:
-        return lifecycle.RootMap()
-
-    class ContainerRoot(lifecycle.RootMap):
-        def path(self, original: Path) -> Path:
-            return backend.map_path(Path("/"), str(original))
-    return ContainerRoot()
+    return lifecycle.container_root_map(backend) if CONTAINERIZED else lifecycle.RootMap()
 
 
 def registered_dmr_transition(original: str, rendered: str, bridge: dict | None,
