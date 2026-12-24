@@ -144,4 +144,10 @@ with tempfile.TemporaryDirectory(prefix="asr-tgif-notify-") as notify_dir:
             else:
                 os.environ["NOTIFY_SOCKET"] = previous
 
+# Docker nodes must run the persistent listener, or client connects and
+# disconnects are never journaled (a collect-all snapshot sees no transitions).
+_entry = (ROOT / "docker/layered-entrypoint.sh").read_text()
+assert "allscan-reimagined-tgif-user-session monitor-all" in _entry
+assert "allscan-reimagined-tgif-user-session collect-all" not in _entry
+
 print("persistent TGIF DMR transition monitor self-test: ok")
