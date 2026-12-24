@@ -92,6 +92,32 @@ NETWORKS: dict[str, dict[str, Any]] = {
                "defaultPassword": None, "options": True, "defaultEssid": None,
                "roles": ("standard",), "capabilities": LOCAL_ONLY},
 }
+
+
+def _enable_net_bridge_adapters() -> None:
+    """A network may run on the Net Bridge only when its adapter says it is complete.
+
+    Each adapter in asr-dmr-net-networks.py lists "net" in ROLES once its
+    talkgroup control works end to end; until then the network stays Standard-only.
+    """
+    path = HERE / "asr-dmr-net-networks.py"
+    if not path.is_file():
+        path = Path("/usr/local/libexec/allscan-reimagined/asr-dmr-net-networks.py")
+    if not path.is_file():
+        return
+    spec = importlib.util.spec_from_file_location("asr_dmr_net_networks_roles", path)
+    if not spec or not spec.loader:
+        return
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for key, adapter in module.ADAPTERS.items():
+        if key in NETWORKS and "net" in adapter.ROLES:
+            NETWORKS[key]["roles"] = tuple(adapter.ROLES)
+            NETWORKS[key]["capabilities"] = dict(NETWORKS[key]["capabilities"], netBridge="supported")
+
+
+_enable_net_bridge_adapters()
+
 OPTIONS_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}"
                         r"(?:;[A-Za-z][A-Za-z0-9_]{0,23}=[A-Za-z0-9_.,:#*+-]{0,64}){0,15};?")
 

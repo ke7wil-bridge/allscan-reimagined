@@ -158,6 +158,70 @@ def fixture(root: Path) -> tuple[SimpleNamespace, dict]:
     ), config
 
 
+class UnitRunner(FakeRunner):
+    """Tracks systemd units by name so two DMR networks can be told apart."""
+
+    def __init__(self):
+        super().__init__("dmr")
+        self.units: set[str] = set()
+
+    def __call__(self, argv, check):
+        if argv[0] == control.SYSTEMCTL and argv[1] in {"enable", "disable"}:
+            self.commands.append(argv)
+            names = [item for item in argv[2:] if item.endswith(".service")]
+            (self.units.update if argv[1] == "enable" else self.units.difference_update)(names)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == control.SYSTEMCTL and argv[1] == "is-active":
+            self.commands.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if argv[-1] in self.units else 3, "", "")
+        return super().__call__(argv, check)
+
+
+def multi_dmr_test() -> None:
+    """Every DMR network is its own Net Bridge: pick any, switch between them."""
+    with tempfile.TemporaryDirectory() as directory:
+        profile, config = fixture(Path(directory))
+        free = bridge("dmr", "86753")
+        free.update(id="dmr_freedmr_net", dmrNetwork="freedmr", node="1004",
+                    managedTargetFile="/opt/allscan-reimagined-bridges/dmr_freedmr_net/tgif-run/net-target")
+        config["bridges"].append(free)
+        for item in config["bridges"]:
+            if item["id"] == "dmr_net":
+                item["dmrNetwork"] = "tgif"
+        (profile.asr_config / "config.json").write_text(json.dumps(config))
+        keys = control.net_bridges(config)
+        assert {key for key in keys if control.is_dmr(key)} == {"dmr-tgif", "dmr-freedmr"}
+        assert keys.canon("dmr") == "dmr-tgif" and "dmr" in keys
+        rejected(control.net_bridges, {"bridges": [free, dict(free, id="other_net")]})
+        rejected(control.requested_key, "dmr", "Bad Net!", keys)
+        runner = UnitRunner()
+        runner.units.update(control.dmr_units(keys["dmr-tgif"]))
+        state = lambda: json.loads((profile.asr_config / "config.json").read_text())
+        tgif_units = set(control.dmr_units(keys["dmr-tgif"]))
+        free_units = set(control.dmr_units(keys["dmr-freedmr"]))
+        result = control.switch_mode("dmr", profile, runner, network="freedmr")
+        assert result["ok"] and result["mode"] == "dmr-freedmr" and result["family"] == "dmr" and result["network"] == "freedmr"
+        assert result["previousMode"] == "dmr-tgif" and result["previousNetwork"] == "tgif" and result["bridgeId"] == "dmr_freedmr_net"
+        assert state()["netBridgeMode"] == "dmr" and state()["netBridgeDmrNetwork"] == "freedmr"
+        assert runner.units == free_units, runner.units
+        assert not runner.transport_linked
+        assert control.selected_key(state(), control.net_bridges(state())) == "dmr-freedmr"
+        # The DMR runtime of the old network was disconnected before it stopped.
+        assert any("--bridge" in argv and "dmr_net" in argv and "--disconnect" in argv
+                   for argv in runner.commands)
+        # Away to YSF and back: the saved network is remembered.
+        assert control.switch_mode("ysf", profile, runner)["ok"]
+        assert state()["netBridgeMode"] == "ysf" and state()["netBridgeDmrNetwork"] == "freedmr"
+        assert not (runner.units & (tgif_units | free_units))
+        back = control.switch_mode("dmr", profile, runner, network="tgif")
+        assert back["network"] == "tgif" and runner.units == tgif_units
+        # Network is refused for any other mode, and unknown networks are not provisioned.
+        rejected(lambda: control.switch_mode("ysf", profile, runner, network="freedmr"))
+        rejected(lambda: control.switch_mode("dmr", profile, runner, network="systemx"))
+        assert state()["netBridgeDmrNetwork"] == "tgif"
+        print("Multiple DMR networks: pick any, switch between them, remember the choice PASS")
+
+
 def native_completion_test() -> None:
     for mode in control.MODES:
         card=bridge(mode,"64189")
@@ -769,6 +833,7 @@ def main() -> None:
             *control.core.unified_net_usrp_ports(), False,
         )
         assert "RxPort=52000" in rewritten and "TxPort=52001" in rewritten
+        multi_dmr_test()
         print("unified Net Bridge mode-control self-test: PASS")
     finally:
         control.backend.refresh_watch_snapshots = original_refresh

@@ -40,6 +40,80 @@ class ModeError(RuntimeError):
     pass
 
 
+# Each DMR network is its own Net Bridge key, "dmr-<network>" (dmr-tgif,
+# dmr-freedmr, ...).  The saved netBridgeMode stays "dmr" for every one of them so
+# other tools keep working; the network is saved in netBridgeDmrNetwork.  The
+# bare key "dmr" is the default DMR network (TGIF, or the only DMR bridge).
+NETWORK_RE = re.compile(r"[a-z][a-z0-9]{1,23}")
+
+
+def is_dmr(key: str) -> bool:
+    return key == "dmr" or key.startswith("dmr-")
+
+
+def family(key: str) -> str:
+    return "dmr" if is_dmr(key) else key
+
+
+class NetBridges(dict):
+    """Net Bridges by key; the legacy key "dmr" resolves to the default DMR bridge."""
+
+    def canon(self, key: str) -> str:
+        key = str(key or "").lower()
+        if key == "dmr":
+            if "dmr-tgif" in self:
+                return "dmr-tgif"
+            dmr_keys = [item for item in self if is_dmr(item)]
+            return dmr_keys[0] if len(dmr_keys) == 1 else key
+        return key
+
+    def __contains__(self, key):
+        return dict.__contains__(self, self.canon(key))
+
+    def __getitem__(self, key):
+        return dict.__getitem__(self, self.canon(key))
+
+    def get(self, key, default=None):
+        return dict.get(self, self.canon(key), default)
+
+
+def selected_key(config: dict, bridges: NetBridges) -> str:
+    """The saved selection as a canonical key, or "" when it is not provisioned."""
+    mode = str(config.get("netBridgeMode", "")).lower()
+    if not is_dmr(mode):
+        return mode if mode in bridges else ""
+    network = str(config.get("netBridgeDmrNetwork") or "").lower()
+    candidates = ([f"dmr-{network}"] if NETWORK_RE.fullmatch(network) else []) + [mode]
+    for candidate in candidates:
+        if dict.__contains__(bridges, candidate):
+            return candidate
+    canon = bridges.canon("dmr")
+    return canon if dict.__contains__(bridges, canon) else ""
+
+
+def mode_argument(value: str) -> str:
+    value = str(value).lower()
+    if value in MODES or (value.startswith("dmr-") and NETWORK_RE.fullmatch(value[4:])):
+        return value
+    raise argparse.ArgumentTypeError(f"invalid Net Bridge mode: {value[:32]}")
+
+
+def requested_key(mode: str, network: str | None, bridges: NetBridges) -> str:
+    mode = str(mode or "").lower()
+    if mode == "dmr" and network:
+        network = network.lower()
+        if not NETWORK_RE.fullmatch(network):
+            raise ModeError("invalid DMR network")
+        return f"dmr-{network}"
+    return bridges.canon(mode)
+
+
+def saved_selection(updated: dict, key: str) -> None:
+    updated["netBridgeMode"] = family(key)
+    if is_dmr(key):
+        updated["netBridgeDmrNetwork"] = key[4:]
+
+
 def load(name: str, filename: str):
     path = HERE / filename
     if not path.is_file():
@@ -83,8 +157,8 @@ def checked(result: subprocess.CompletedProcess[str], operation: str) -> None:
         raise ModeError(f"{operation} failed{': ' + detail if detail else ''}")
 
 
-def net_bridges(config: dict) -> dict[str, dict]:
-    result: dict[str, dict] = {}
+def net_bridges(config: dict) -> NetBridges:
+    result: NetBridges = NetBridges()
     bridges = config.get("bridges")
     if not isinstance(bridges, list):
         raise ModeError("configured bridges are invalid")
@@ -95,11 +169,17 @@ def net_bridges(config: dict) -> dict[str, dict]:
         bridge_id = str(bridge.get("id", ""))
         if mode not in MODES or bridge.get("cardType") != f"{mode}_net":
             raise ModeError("Net Bridge mode metadata is invalid")
-        if mode in result:
-            raise ModeError(f"multiple {mode.upper()} Net Bridges are configured")
+        key = mode
+        if mode == "dmr":
+            network = str(bridge.get("dmrNetwork") or "tgif").lower()
+            if not NETWORK_RE.fullmatch(network):
+                raise ModeError("Net Bridge DMR network is invalid")
+            key = f"dmr-{network}"
+        if dict.__contains__(result, key):
+            raise ModeError(f"multiple {key.upper()} Net Bridges are configured")
         if not re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", bridge_id):
             raise ModeError("Net Bridge ID is invalid")
-        result[mode] = bridge
+        result[key] = bridge
     return result
 
 
@@ -181,7 +261,7 @@ def dmr_units(bridge: dict) -> list[str]:
 def runtime_argv(mode: str, bridge: dict, verb: str) -> list[list[str]]:
     if verb not in {"start", "stop", "status"}:
         raise ModeError("invalid runtime operation")
-    units = dmr_units(bridge) if mode == "dmr" else service_units(mode, bridge)
+    units = dmr_units(bridge) if is_dmr(mode) else service_units(mode, bridge)
     # One unit-file transaction per backend instead of one daemon reload per
     # unit. Generated units declare After=/Requires= dependencies; systemd
     # orders their start/stop jobs within the transaction. All units are still
@@ -200,7 +280,7 @@ def stop_backend(mode: str, bridge: dict, runner: Runner = run) -> None:
         result = runner(argv, False)
         if result.returncode == 0:
             raise ModeError(f"inactive {mode.upper()} service is still running")
-        if mode == "dmr":
+        if is_dmr(mode):
             # A cleanly stopped or never-loaded worker is already safe. systemd
             # returns nonzero for reset-failed when such a unit is not loaded;
             # that must not roll a valid DMR -> digital mode switch back to DMR.
@@ -249,7 +329,7 @@ def disconnect_backend(mode: str, bridge: dict, profile, runner: Runner = run) -
             "--bridge", bridge_id, "--user", user, "disconnect",
         ],
     }
-    command = controls[mode]
+    command = controls[family(mode)]
     if CONTAINERIZED and mode in {"p25", "nxdn"}:
         command = [
             "/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py",
@@ -280,7 +360,7 @@ def verify_dmr_access(bridge: dict, runner: Runner = run) -> None:
 
 def connect_selected_backend(mode: str, bridge: dict, runner: Runner = run) -> None:
     """Restore the configured session after its exclusive runtime is ready."""
-    if mode == "dmr":
+    if is_dmr(mode):
         destination = str(bridge.get("_rollbackDmrTarget", ""))
         if not re.fullmatch(r"[0-9]{1,8}", destination) or not 1 <= int(destination) <= 16777215 or destination == "4000":
             raise ModeError("DMR rollback requires the confirmed previous talkgroup")
@@ -364,9 +444,9 @@ def migrate_transport(profile, runner: Runner = run) -> dict:
     original_rpt = rpt_path.read_text(encoding="utf-8")
     config = json.loads(original_config)
     bridges = net_bridges(config)
-    if set(bridges) != set(MODES):
+    if {family(key) for key in bridges} != set(MODES):
         raise ModeError("all five Net Bridge modes must be provisioned before migration")
-    mode = str(config.get("netBridgeMode", "")).lower()
+    mode = selected_key(config, bridges)
     if mode not in bridges:
         raise ModeError("selected Net Bridge mode is invalid")
     for candidate, bridge in bridges.items():
@@ -375,7 +455,8 @@ def migrate_transport(profile, runner: Runner = run) -> dict:
 
     rx, tx = core.unified_net_usrp_ports()
     files: dict[Path, bool] = {}
-    files[dmr_runtime_root(bridges["dmr"]) / "analog" / "Analog_Bridge.ini"] = False
+    for candidate in (key for key in bridges if is_dmr(key)):
+        files[dmr_runtime_root(bridges[candidate]) / "analog" / "Analog_Bridge.ini"] = False
     for candidate in ("ysf", "p25", "nxdn"):
         bridge_id = str(bridges[candidate]["id"])
         files[Path(f"/opt/Analog_Bridge_{bridge_id}/Analog_Bridge.ini")] = False
@@ -400,9 +481,10 @@ def migrate_transport(profile, runner: Runner = run) -> dict:
             bridge["setupPorts"]["usrp_tx"] = tx
     updated_bridges = net_bridges(updated)
     lifecycle = load("asr_net_migration_lifecycle", "asr-bridge-lifecycle.py")
-    registered = lifecycle.MANIFEST_ROOT / (str(bridges["dmr"]["id"]) + ".json")
-    if registered.exists() or registered.is_symlink():
-        raise ModeError("Registered Net DMR requires administrator-reviewed transport migration")
+    for candidate in (key for key in bridges if is_dmr(key)):
+        registered = lifecycle.MANIFEST_ROOT / (str(bridges[candidate]["id"]) + ".json")
+        if registered.exists() or registered.is_symlink():
+            raise ModeError("Registered Net DMR requires administrator-reviewed transport migration")
     new_rpt = unified_rpt(original_rpt, updated_bridges, mode, m17.configured_iax_port(profile.asterisk_config, container=CONTAINERIZED))
     stopped = False
     try:
@@ -428,7 +510,7 @@ def migrate_transport(profile, runner: Runner = run) -> dict:
             except Exception:
                 pass
         raise
-    return {"ok": True, "migrated": True, "mode": mode, "node": NODE,
+    return {"ok": True, "migrated": True, "mode": family(mode), "network": mode[4:] if is_dmr(mode) else None, "node": NODE,
             "usrpRx": rx, "usrpTx": tx, "appRptRestartRequired": True}
 
 
@@ -557,6 +639,29 @@ def registered_dmr_transition(original: str, rendered: str, bridge: dict | None,
         raise ModeError(f"Registered DMR doorway verification failed: {exc}") from exc
 
 
+def dmr_ownership(original: str, rendered: str, bridges: NetBridges, old_key: str,
+                  new_key: str, rpt_path: Path, manifest_root: Path | None = None):
+    """Run the registered-doorway handoff for every DMR Net bridge.
+
+    Each DMR bridge sees itself as "dmr" when it owns the doorway before or
+    after the change, and as the other mode (or "other") when it does not.
+    Returns the rendered text and one ownership update per changed manifest.
+    """
+    def view(key: str, bridge_key: str) -> str:
+        if key == bridge_key:
+            return "dmr"
+        return "other" if is_dmr(key) else key
+    updates = []
+    old_bridge = bridges.get(old_key) if old_key else None
+    for key in [item for item in bridges if is_dmr(item)]:
+        rendered, ownership = registered_dmr_transition(
+            original, rendered, bridges[key], view(old_key, key), view(new_key, key),
+            rpt_path, manifest_root, old_bridge)
+        if ownership is not None:
+            updates.append(ownership)
+    return rendered, updates
+
+
 @contextlib.contextmanager
 def ownership_lock():
     """Serialize mode/config ownership changes against deletion reconciliation."""
@@ -640,28 +745,28 @@ def ensure_transport_link(main_node: str, runner: Runner = run) -> None:
 def validate_registered_dmr_selection(profile, bridges: dict, mode: str,
                                       manifest_root: Path | None = None) -> None:
     """Refuse restart/reset when an interrupted handoff left conflicting state."""
-    dmr = bridges.get("dmr")
-    if dmr is None:
+    if not any(is_dmr(key) for key in bridges):
         return
     lifecycle = load("asr_net_selection_lifecycle", "asr-bridge-lifecycle.py")
     root = lifecycle.MANIFEST_ROOT if manifest_root is None else manifest_root
-    path = root / (str(dmr["id"]) + ".json")
-    if not path.exists() and not path.is_symlink():
+    registered = [key for key in bridges if is_dmr(key)
+                  and ((root / (str(bridges[key]["id"]) + ".json")).exists()
+                       or (root / (str(bridges[key]["id"]) + ".json")).is_symlink())]
+    if not registered:
         return
     rpt_path = profile.asterisk_config / "rpt.conf"
     original = rpt_path.read_text(encoding="utf-8")
     candidate = unified_rpt(original, bridges, mode,
                             m17.configured_iax_port(profile.asterisk_config, container=CONTAINERIZED))
-    _, ownership = registered_dmr_transition(original, candidate, dmr, mode, mode,
-                                              rpt_path, root)
-    if ownership is not None:
+    _, updates = dmr_ownership(original, candidate, bridges, mode, mode, rpt_path, root)
+    if updates:
         raise ModeError("Registered Net DMR selection needs administrator reconciliation")
 
 
 def restore_transport(profile, runner: Runner = run) -> dict:
     config = json.loads((profile.asr_config / "config.json").read_text(encoding="utf-8"))
     bridges = net_bridges(config)
-    mode = str(config.get("netBridgeMode", "")).lower()
+    mode = selected_key(config, bridges)
     if mode not in bridges:
         raise ModeError("selected Net Bridge mode is not provisioned")
     main_node = str(config.get("node", ""))
@@ -671,16 +776,16 @@ def restore_transport(profile, runner: Runner = run) -> dict:
     ports = selected_ports(mode, bridges[mode])
     reload_and_verify(runner, expected_ports=ports)
     start_backend(mode, bridges[mode], runner)
-    if mode == "dmr":
+    if is_dmr(mode):
         status = runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
                          "--bridge", str(bridges[mode]["id"]), "--status"], False)
         checked(status, "reading DMR destination before transport recovery")
         if json.loads(status.stdout).get("digitalLinked") is not True:
             disconnect_transport(config, str(NODE), runner)
-            return {"ok": True, "mode": mode, "node": NODE,
+            return {"ok": True, "mode": family(mode), "network": mode[4:] if is_dmr(mode) else None, "node": NODE,
                     "bridgeId": bridges[mode]["id"], "transportLinked": False}
     ensure_transport_link(main_node, runner)
-    return {"ok": True, "mode": mode, "node": NODE,
+    return {"ok": True, "mode": family(mode), "network": mode[4:] if is_dmr(mode) else None, "node": NODE,
             "bridgeId": bridges[mode]["id"], "transportLinked": True}
 
 
@@ -688,7 +793,7 @@ def reset_runtime(profile, runner: Runner = run) -> dict:
     """Return the installed Net Bridge to an idle, known-good runtime state."""
     config = json.loads((profile.asr_config / "config.json").read_text(encoding="utf-8"))
     bridges = net_bridges(config)
-    mode = str(config.get("netBridgeMode", "")).lower()
+    mode = selected_key(config, bridges)
     if mode not in bridges:
         raise ModeError("selected Net Bridge mode is not provisioned")
     main_node = str(config.get("node", ""))
@@ -708,7 +813,7 @@ def reset_runtime(profile, runner: Runner = run) -> dict:
         refresh_watch_snapshots(profile)
         reload_and_verify(runner, expected_ports=ports)
         start_backend(mode, bridges[mode], runner)
-        if mode != "dmr":
+        if not is_dmr(mode):
             ensure_transport_link(main_node, runner)
     except Exception as exc:
         recovery_error = ""
@@ -717,13 +822,13 @@ def reset_runtime(profile, runner: Runner = run) -> dict:
             refresh_watch_snapshots(profile)
             reload_and_verify(runner, expected_ports=ports)
             start_backend(mode, bridges[mode], runner)
-            if mode != "dmr":
+            if not is_dmr(mode):
                 ensure_transport_link(main_node, runner)
         except Exception as recovery_exc:
             recovery_error = f"; automatic recovery failed: {recovery_exc}"
         raise ModeError(f"Net Bridge reset failed: {exc}{recovery_error}") from exc
-    return {"ok": True, "reset": True, "mode": mode, "node": NODE,
-            "bridgeId": bridges[mode]["id"], "transportLinked": mode != "dmr"}
+    return {"ok": True, "reset": True, "mode": family(mode), "network": mode[4:] if is_dmr(mode) else None, "node": NODE,
+            "bridgeId": bridges[mode]["id"], "transportLinked": not is_dmr(mode)}
 
 
 def reload_and_verify(
@@ -770,6 +875,9 @@ def complete_native_install(record: dict, config: dict, runner: Runner = run) ->
     mode,identity=record["kind"],record["identity"]
     selection=record["net"]
     bridges=net_bridges(config)
+    if mode == "dmr":
+        mode = next((key for key, item in bridges.items()
+                     if is_dmr(key) and item.get("id") == identity), mode)
     if (mode not in bridges or bridges[mode]["id"]!=identity
             or config.get("netBridgeMode")!=selection["activeMode"]
             or selection["activeMode"] not in bridges):
@@ -777,7 +885,7 @@ def complete_native_install(record: dict, config: dict, runner: Runner = run) ->
     bridge=bridges[mode]
     if str(bridge.get("node"))!=str(NODE):
         raise ModeError("Installed Net Bridge node is invalid")
-    units=dmr_units(bridge) if mode=="dmr" else service_units(mode,bridge)
+    units=dmr_units(bridge) if is_dmr(mode) else service_units(mode,bridge)
     if set(units)!=set(record["services"])-{"asterisk.service"}:
         raise ModeError("Net installation service inventory changed")
     if selection["preserved"] or mode=="m17":
@@ -799,7 +907,7 @@ def complete_native_install(record: dict, config: dict, runner: Runner = run) ->
     # ownership markers, disconnect a digital session, or restart radio.
     reload_and_verify(runner,expected_ports=selected_ports(mode,bridge))
     start_backend(mode,bridge,runner)
-    if mode == "dmr":
+    if is_dmr(mode):
         verify_dmr_access(bridge,runner)
         disconnect_transport(config, str(NODE), runner)
         if transport_linked(main,runner):
@@ -812,29 +920,35 @@ def complete_native_install(record: dict, config: dict, runner: Runner = run) ->
     return {"verified":True,"inactive":False,"qualificationRequired":False}
 
 
-def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path | None = None) -> dict:
+def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path | None = None,
+                network: str | None = None) -> dict:
     if mode not in MODES:
         raise ModeError("invalid Net Bridge mode")
+    if network and mode != "dmr":
+        raise ModeError("a DMR network can only be chosen with the DMR mode")
+    reported = "dmr" if mode == "dmr" and not network else None
     config_path = profile.asr_config / "config.json"
     rpt_path = profile.asterisk_config / "rpt.conf"
     original_config = config_path.read_text(encoding="utf-8")
     original_rpt = rpt_path.read_text(encoding="utf-8")
     config = json.loads(original_config)
     bridges = net_bridges(config)
+    mode = requested_key(mode, network, bridges)
     if mode not in bridges:
         raise ModeError(f"Net Bridge mode {mode} is not provisioned")
+    mode = bridges.canon(mode)
     validate_mode_preflight(mode, bridges[mode])
     for candidate, bridge in bridges.items():
         runtime_argv(candidate, bridge, "status")
         selected_ports(candidate, bridge)
-    old_mode = str(config.get("netBridgeMode", "")).lower()
+    old_mode = selected_key(config, bridges)
     if old_mode not in bridges:
         old_mode = ""
     # Snapshot the actual previous transport state, not just its configured
     # mode. A failed switch must never reconnect a user-disconnected bridge.
     previous_linked = bool(old_mode and transport_linked(str(config.get("node", "")), runner))
     rollback_bridge = dict(bridges[old_mode]) if old_mode else {}
-    if previous_linked and old_mode == "dmr":
+    if previous_linked and is_dmr(old_mode):
         result = runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
                          "--bridge", str(rollback_bridge["id"]), "--status"], False)
         checked(result, "reading previous DMR destination")
@@ -861,9 +975,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
         else:
             previous_linked = False
     new_rpt = unified_rpt(original_rpt, bridges, mode, m17.configured_iax_port(profile.asterisk_config, container=CONTAINERIZED))
-    new_rpt, ownership = registered_dmr_transition(original_rpt, new_rpt, bridges.get("dmr"),
-                                                  old_mode, mode, rpt_path, manifest_root,
-                                                  bridges.get(old_mode))
+    new_rpt, ownership = dmr_ownership(original_rpt, new_rpt, bridges, old_mode, mode,
+                                       rpt_path, manifest_root)
 
     updated = json.loads(original_config)
     for bridge in updated["bridges"]:
@@ -873,7 +986,7 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
     # runtime.  Backends such as M17 fail closed unless they can verify that
     # they are the selected unified mode.  The original configuration remains
     # available for the rollback path until readiness is confirmed.
-    updated["netBridgeMode"] = mode
+    saved_selection(updated, mode)
     staged_config = json.dumps(updated, sort_keys=True, indent=2) + "\n"
     timings = {}
     phase_start = time.monotonic()
@@ -897,8 +1010,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
         phase("stop_all_backends")
         atomic(rpt_path, new_rpt)
         atomic(config_path, staged_config)
-        if ownership is not None:
-            atomic(ownership[0], ownership[2])
+        for item in ownership:
+            atomic(item[0], item[2])
         refresh_watch_snapshots(profile)
         reload_and_verify(runner, expected_ports=selected_ports(mode, bridges[mode]))
         phase("configuration_and_transport")
@@ -909,15 +1022,15 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
         qualification_active = (mode == "m17"
                                 and bridges[mode].get("m17AudioQualified") is not True
                                 and bridges[mode].get("m17QualificationState") == "qualifying")
-        if mode == "dmr":
+        if is_dmr(mode):
             verify_dmr_access(bridges[mode],runner)
         shared_ysf = mode == "ysf" and shares_standard_reflector(mode, bridges[mode], config)
-        if (mode not in {"dmr", "m17"} and not shared_ysf) or qualification_active:
+        if (not is_dmr(mode) and mode != "m17" and not shared_ysf) or qualification_active:
             connect_selected_backend(mode, bridges[mode], runner)
             ensure_transport_link(str(updated.get("node", "")), runner)
         else:
             disconnect_transport(updated, str(NODE), runner)
-        updated["netBridgeMode"] = mode
+        saved_selection(updated, mode)
         atomic(config_path, json.dumps(updated, sort_keys=True, indent=2) + "\n")
         refresh_watch_snapshots(profile)
         phase("complete_selection")
@@ -931,8 +1044,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
         try:
             atomic(rpt_path, original_rpt)
             atomic(config_path, original_config)
-            if ownership is not None:
-                atomic(ownership[0], ownership[1])
+            for item in ownership:
+                atomic(item[0], item[1])
             refresh_watch_snapshots(profile)
             rollback_node = int(bridges[old_mode]["node"]) if old_mode else NODE
             rollback_ports = selected_ports(old_mode, bridges[old_mode]) if old_mode else None
@@ -948,7 +1061,10 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
         except Exception as rollback_exc:
             rollback_error = f"; rollback left all Net Bridge runtimes stopped: {rollback_exc}"
         raise ModeError(f"Net Bridge mode switch failed: {exc}{rollback_error}") from exc
-    return {"ok": True, "mode": mode, "previousMode": old_mode or None,
+    return {"ok": True, "mode": reported or (mode if is_dmr(mode) else family(mode)), "family": family(mode),
+            "network": mode[4:] if is_dmr(mode) else None,
+            "previousMode": old_mode or None,
+            "previousNetwork": old_mode[4:] if is_dmr(old_mode) else None,
             "node": NODE, "bridgeId": bridges[mode]["id"], "ready": True,
             "phaseSeconds": timings}
 
@@ -956,12 +1072,18 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
 def main() -> int:
     parser = argparse.ArgumentParser()
     operation = parser.add_mutually_exclusive_group(required=True)
-    operation.add_argument("--mode", choices=MODES)
+    operation.add_argument("--mode", type=mode_argument,
+                           help="ysf, p25, nxdn, m17, dmr (default DMR network) or dmr-<network>")
+    parser.add_argument("--network", help="DMR network key (with --mode dmr)")
     operation.add_argument("--migrate-transport", action="store_true")
     operation.add_argument("--restore-transport", action="store_true")
     operation.add_argument("--reset-runtime", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if args.mode is not None and args.mode.startswith("dmr-"):
+        if args.network:
+            parser.error("give the DMR network once: --mode dmr-<network>")
+        args.mode, args.network = "dmr", args.mode[4:]
     if CONTAINERIZED:
         # Unlike broker-launched requests, direct root administration does not
         # inherit the broker marker.  The fixed profile remains fully validated.
@@ -980,8 +1102,14 @@ def main() -> int:
         )
     config = json.loads((profile.asr_config / "config.json").read_text())
     bridges = net_bridges(config)
-    if args.mode is not None and args.mode not in bridges:
-        raise SystemExit(f"Net Bridge mode {args.mode} is not provisioned")
+    if args.network and args.mode != "dmr":
+        raise SystemExit("--network is only valid with --mode dmr")
+    requested = (requested_key(args.mode, args.network, bridges)
+                 if args.mode is not None else None)
+    if requested is not None and requested not in bridges:
+        raise SystemExit(f"Net Bridge mode {requested} is not provisioned")
+    if requested is not None:
+        requested = bridges.canon(requested)
     if args.dry_run:
         if args.migrate_transport:
             rx, tx = core.unified_net_usrp_ports()
@@ -989,26 +1117,27 @@ def main() -> int:
                               "usrpTx": tx}))
             return 0
         if args.restore_transport:
-            mode = str(config.get("netBridgeMode", "")).lower()
+            mode = selected_key(config, bridges)
             if mode not in bridges:
                 raise SystemExit("selected Net Bridge mode is not provisioned")
             rx, tx = selected_ports(mode, bridges[mode])
-            print(json.dumps({"ok": True, "restore": True, "mode": mode,
+            print(json.dumps({"ok": True, "restore": True, "mode": family(mode), "network": mode[4:] if is_dmr(mode) else None,
                               "node": NODE, "bridgeId": bridges[mode]["id"],
                               "usrpRx": rx, "usrpTx": tx}))
             return 0
         if args.reset_runtime:
-            mode = str(config.get("netBridgeMode", "")).lower()
+            mode = selected_key(config, bridges)
             if mode not in bridges:
                 raise SystemExit("selected Net Bridge mode is not provisioned")
             rx, tx = selected_ports(mode, bridges[mode])
-            print(json.dumps({"ok": True, "reset": True, "mode": mode,
+            print(json.dumps({"ok": True, "reset": True, "mode": family(mode), "network": mode[4:] if is_dmr(mode) else None,
                               "node": NODE, "bridgeId": bridges[mode]["id"],
                               "usrpRx": rx, "usrpTx": tx}))
             return 0
-        rx, tx = selected_ports(args.mode, bridges[args.mode])
-        print(json.dumps({"ok": True, "mode": args.mode, "node": NODE,
-                          "bridgeId": bridges[args.mode]["id"],
+        rx, tx = selected_ports(requested, bridges[requested])
+        print(json.dumps({"ok": True, "mode": requested, "family": family(requested), "node": NODE,
+                          "network": requested[4:] if is_dmr(requested) else None,
+                          "bridgeId": bridges[requested]["id"],
                           "usrpRx": rx, "usrpTx": tx}))
         return 0
     marker=Path("/etc/asr-maintenance/maintenance-writers-enrolled")
@@ -1025,14 +1154,18 @@ def main() -> int:
             writer=runpy.run_path(str(path))
             if not writer["enrolled"]() or not args.mode:
                 raise ModeError("Direct Net Bridge migration/reset is not enrolled")
-            current=str(config.get("netBridgeMode","")).lower()
+            current=selected_key(config,bridges)
             def execute():
                 # Revalidate the selected mode while holding admission.
                 fresh=json.loads((profile.asr_config/"config.json").read_text())
-                if str(fresh.get("netBridgeMode","")).lower()!=current:
+                if selected_key(fresh,net_bridges(fresh))!=current:
                     raise ModeError("Net Bridge selection changed; retry")
-                return mutate(args,profile)
-            result=writer["run_net_mode"](writer["trusted_core"](),current,args.mode,execute)
+                outcome=mutate(args,profile)
+                # The maintenance writer knows the four protocol families only.
+                return dict(outcome,mode=outcome.get("family",outcome.get("mode")))
+            result=writer["run_net_mode"](writer["trusted_core"](),family(current),args.mode,execute)
+            if args.network:
+                result["mode"]=f"dmr-{args.network}"
         else:
             result=mutate(args,profile)
     except (RuntimeError,OSError,ValueError,subprocess.SubprocessError) as exc:
@@ -1067,7 +1200,7 @@ def mutate(args,profile):
                     result = reset_runtime(profile)
             else:
                 with ownership_lock():
-                    result = switch_mode(args.mode, profile)
+                    result = switch_mode(args.mode, profile, network=args.network)
         except (ModeError, OSError, ValueError, subprocess.SubprocessError):
             raise
     return result
