@@ -188,6 +188,27 @@ def main() -> None:
                 control.emit_dynamic_disconnect = original_emit
             assert target.read_text().strip() == "4000"
             assert tunes == [(32000, 4000), (32000, 67498)]
+            # Say so when there is no TGIF session to disconnect, and keep the
+            # original message when the session is alive but did not confirm.
+            health = receipt.with_name("tgif-health")
+            original_monotonic = control.time.monotonic
+            control.emit_dynamic_disconnect = lambda *_args: None
+            try:
+                for connected, message in ((False, "not connected to TGIF"),
+                                           (True, "transmission was not confirmed")):
+                    if connected:
+                        health.touch()
+                    ticks = iter(range(0, 1000, 3))
+                    control.time.monotonic = lambda: next(ticks)
+                    try:
+                        control.signal_dynamic_disconnect(bridge, target)
+                    except control.ControlError as error:
+                        assert message in str(error), error
+                    else:
+                        raise AssertionError("unconfirmed disconnect was accepted")
+            finally:
+                control.time.monotonic = original_monotonic
+                control.emit_dynamic_disconnect = original_emit
             target.unlink()
             control.signal_dynamic_disconnect = lambda bridge, path: dynamic_calls.append(
                 (bridge["id"], path)

@@ -63,3 +63,4 @@ print("DMR proxy refresh self-test: PASS")
 # Release gate only. install.sh runs asr-bridge-setup-dmr-self-test.py on a
 # user's node, which must never start a container, so this is chained here.
 subprocess.run([sys.executable, str(HERE / "asr-dmr-install-layouts-docker-self-test.py")], check=True)
+subprocess.run([sys.executable, str(HERE / "asr-dmr-proxy-dns-self-test.py")], check=True)

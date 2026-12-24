@@ -34,6 +34,7 @@ DYNAMIC_DISCONNECT_FILE = os.environ.get(
     os.path.join(HEALTH_DIR, "dynamic-disconnect.json") if HEALTH_DIR else "",
 )
 ID_LOOKUP_FILE = os.environ.get("DMR_ID_LOOKUP_FILE", "")
+RESOLVER_FILES = ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf")
 CALLSIGN = os.environ.get("CALLSIGN", "").strip().upper()
 id_lookup_cache = {"mtime": -1.0, "values": {}}
 last_dropped_kick = {}
@@ -492,9 +493,68 @@ def rewrite_outbound_target(packet):
     return rewrite_dst(packet, target)
 
 
+def upstream_nameservers():
+    """Name servers that work inside the Asterisk container's network.
+
+    On Docker this proxy joins that network, where the host's 127.0.0.53
+    resolver cannot be reached. The service maps the upstream list over
+    /etc/resolv.conf, but the kernel drops that mapping whenever the host
+    rewrites its resolver files, as it does at boot. Read the current list."""
+    servers = []
+    for path in RESOLVER_FILES:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                servers += re.findall(r"(?m)^[ \t]*nameserver[ \t]+([0-9.]+)[ \t]*$", handle.read())
+        except (OSError, UnicodeError):
+            pass
+    servers.append("127.0.0.11")  # Docker's own resolver
+    return [server for server in dict.fromkeys(servers) if server != "127.0.0.53"][:3]
+
+
+def query_address(host, server, port=53, timeout=1.0):
+    """Ask one name server for an IPv4 address; None when it has no answer."""
+    ident = os.urandom(2)
+    name = b"".join(bytes([len(label)]) + label for label in host.rstrip(".").encode("idna").split(b".")) + b"\0"
+    question = name + b"\0\1\0\1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect((server, port))
+        sock.send(ident + b"\1\0\0\1\0\0\0\0\0\0" + question)
+        reply = sock.recv(4096)
+    if (len(reply) < 12 or reply[:2] != ident or not reply[2] & 0x80 or reply[3] & 0x0F
+            or reply[12:12 + len(question)].lower() != question.lower()):
+        return None
+    offset = 12 + len(question)
+    for _ in range(int.from_bytes(reply[6:8], "big")):
+        while offset < len(reply) and reply[offset] and reply[offset] < 0xC0:
+            offset += reply[offset] + 1
+        offset += 2 if offset < len(reply) and reply[offset] >= 0xC0 else 1
+        kind, size = reply[offset:offset + 4], int.from_bytes(reply[offset + 8:offset + 10], "big")
+        value = reply[offset + 10:offset + 10 + size]
+        if kind == b"\0\1\0\1" and size == 4 and len(value) == 4:
+            return socket.inet_ntoa(value)
+        offset += 10 + size
+    return None
+
+
+def resolve_host(host):
+    try:
+        return socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
+    except socket.gaierror as error:
+        for server in upstream_nameservers():
+            try:
+                address = query_address(host, server)
+            except (OSError, UnicodeError):
+                continue
+            if address:
+                return address
+        raise error
+
+
 def connect_tgif():
+    address = resolve_host(TGIF_HOST)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.connect((TGIF_HOST, TGIF_PORT))
+    sock.connect((address, TGIF_PORT))
     sock.setblocking(False)
     return sock
 
