@@ -80,6 +80,21 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
+const NET_BRIDGE_MODE_NAMES: Record<string, string> = {
+  dmr: 'DMR', ysf: 'Yaesu System Fusion (YSF)', p25: 'P25', nxdn: 'NXDN', m17: 'M17',
+}
+
+// Full names for the Net Bridge Mode box. DMR networks sit together first, then the other modes.
+export function netBridgeModeOptions(bridges: RuntimeBridgeConfig[]): Array<{ value: string; label: string }> {
+  const available = provisionedNetBridgeModes(bridges)
+  return NET_BRIDGE_MODES.filter((mode) => available.has(mode)).map((mode) => {
+    if (mode !== 'dmr') return { value: mode, label: NET_BRIDGE_MODE_NAMES[mode] }
+    const net = bridges.find((bridge) => bridge.node === '1999' && bridge.cardType === 'dmr_net')
+    const network = String(net?.dmrNetworkLabel || '').trim()
+    return { value: mode, label: network ? `DMR – ${network}` : NET_BRIDGE_MODE_NAMES.dmr }
+  })
+}
+
 export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1'
 
 export const defaultRuntimeConfig: RuntimeConfig = {

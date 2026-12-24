@@ -691,7 +691,7 @@ try {
   assert(dmrControls.includes('placeholder=""'), 'empty DMR Net input shows placeholder text')
   assert(dmrControls.includes('id={`net-mode-${card.id}`}'), 'unified Net Bridge mode selector is missing')
   assert(
-    appSource.includes("['dmr','ysf','p25','nxdn','m17'].filter((mode) => availableNetBridgeModes.has(mode)).map")
+    appSource.includes('netBridgeModeChoices.map((option) =>') && allscanLiveSource.includes('provisionedNetBridgeModes(bridges)')
       && appSource.includes('orderedVisibleBridgeCards(config.bridges, bridgeState.cards, netBridgeMode, config.bridgeOrderVersion).map'),
     'the dashboard does not constrain installed modes to one visible Net Bridge card',
   )

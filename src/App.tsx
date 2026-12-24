@@ -76,7 +76,7 @@ import {
   kickZelloClient,
   kickStandaloneClient,
   type TgifKickResult,
-  provisionedNetBridgeModes,
+  netBridgeModeOptions,
   restartAsteriskCommand,
   repairStandardBridge,
   setStandardBridgeLink,
@@ -699,7 +699,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const pendingConnectBridgeRef = useRef('')
   const bridgeControlBusyRef = useRef('')
   const [bridgeControlBusy, setBridgeControlBusy] = useState('')
-  const availableNetBridgeModes = useMemo(() => provisionedNetBridgeModes(config.bridges), [config.bridges])
+  const netBridgeModeChoices = useMemo(() => netBridgeModeOptions(config.bridges), [config.bridges])
   const m17NetConfig = config.bridges.find((bridge) => bridge.cardType === 'm17_net')
   const [bridgeControlAction, setBridgeControlAction] = useState<'connect' | 'disconnect' | ''>('')
   const [bridgeClientsOpen, setBridgeClientsOpen] = useState<Set<string>>(() => { try { return new Set(JSON.parse(localStorage.getItem('asr.bridge.clientsOpen') || '[]')) } catch { return new Set() } })
@@ -4621,7 +4621,7 @@ function App({ config }: { config: RuntimeConfig }) {
                       <div className="allscan-bridge-tune allscan-net-bridge-mode-row">
                         <label htmlFor={`net-mode-${card.id}`}>Mode</label>
                         <select id={`net-mode-${card.id}`} value={netBridgeMode} disabled={busy || bridgeActionBusy || connectPending} onChange={(event) => void selectNetBridgeMode(event.target.value)}>
-                          {['dmr','ysf','p25','nxdn','m17'].filter((mode) => availableNetBridgeModes.has(mode)).map((mode) => <option key={mode} value={mode}>{mode.toUpperCase()}</option>)}
+                          {netBridgeModeChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
                         <div className="allscan-bridge-link-buttons">
                           <button
@@ -4667,7 +4667,7 @@ function App({ config }: { config: RuntimeConfig }) {
                       <div className="allscan-bridge-tune allscan-net-bridge-mode-row">
                         <label htmlFor={`net-mode-${card.id}`}>Mode</label>
                         <select id={`net-mode-${card.id}`} value={netBridgeMode} disabled={busy || bridgeActionBusy || connectPending} onChange={(event) => void selectNetBridgeMode(event.target.value)}>
-                          {['dmr','ysf','p25','nxdn','m17'].filter((mode) => availableNetBridgeModes.has(mode)).map((mode) => <option key={mode} value={mode}>{mode.toUpperCase()}</option>)}
+                          {netBridgeModeChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
                         {card.cardType !== 'm17_net' ? <div className="allscan-bridge-link-buttons">
                           <button
