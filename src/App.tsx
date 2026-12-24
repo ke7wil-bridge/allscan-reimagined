@@ -4823,7 +4823,7 @@ function App({ config }: { config: RuntimeConfig }) {
                             {detail.activityType ? <>
                               <span className="asr-bridge-activity-time">{detail.activityTime}</span>
                               <span className="asr-bridge-activity-label" data-event={detail.activityType}>{detail.activityType}</span>
-                              <span className="asr-bridge-activity-detail">{detail.label}{detail.activityDuration ? ` — ${detail.activityDuration}` : ''}</span>
+                              <span className="asr-bridge-activity-detail">{detail.label}{detail.activityDuration ? <span className="asr-bridge-activity-duration">{` — ${detail.activityDuration}`}</span> : null}</span>
                             </> : <div className="allscan-bridge-client-user"><span>{detail.label}</span></div>}
                           </div>
                         ))}
