@@ -60,6 +60,38 @@ assert control.network_adapter({"dmrNetwork": "freedmr"}).NETWORK == "freedmr"
 raises(control.network_adapter, {"dmrNetwork": "brandmeister"})
 raises(control.network_adapter, {"dmrNetwork": "nonsense"})
 
+# The login check is shared: a fresh health file from the bridge's session proxy.
+import os, tempfile, time
+with tempfile.TemporaryDirectory() as tmp:
+    control.RUNTIME_DIR = Path(tmp)
+    for cls in networks.ADAPTERS.values():
+        adapter, item = cls(control), {"id": f"net_{cls.NETWORK}"}
+        health = adapter.health_path(item)
+        health.parent.mkdir()
+        assert not adapter.session_up(item)
+        assert f"{cls.LABEL} is not logged in" in raises(adapter.require_session, item)
+        health.touch()
+        assert adapter.session_up(item)
+        os.utime(health, (time.time() - 60,) * 2)
+        assert not adapter.session_up(item)
+        # After a restart the old login's file, however fresh, does not count.
+        health.touch()
+        waits = []
+        def login(seconds):
+            assert not health.exists() or waits
+            waits.append(seconds)
+            if len(waits) == 10:
+                health.touch()
+        saved_sleep, networks.time.sleep = networks.time.sleep, login
+        try:
+            adapter.await_new_login(item)
+            assert len(waits) == 10, waits
+            networks.time.sleep = lambda seconds: None
+            assert "did not accept the bridge login" in raises(adapter.await_new_login, item)
+        finally:
+            networks.time.sleep = saved_sleep
+restore_control()
+
 # ---- per-network sections (each network thread adds its own checks here) ----
 # freedmr:
 import json as _json, subprocess as _sp, tempfile as _tf
@@ -95,7 +127,8 @@ def _runner(argv):
         _state["linked"] = " 3 " in cmd
         return _sp.CompletedProcess(argv, 0, "", "")
     raise AssertionError(cmd)
-_fd.master_logged_in = lambda b: True
+_fd.session_up = lambda b: True
+control.RUNTIME_DIR = _tmp / "run"
 control.verify_owner = lambda c, b, r=None, require_runtime=True: None
 control.time.sleep = lambda s: None
 _target = _tmp / "dmr_freedmr/tgif-run/net-target"
@@ -118,6 +151,8 @@ assert not _target.exists() and _fd.read_options(_bridge) == ""
 import tempfile
 from pathlib import Path as _P
 _plus = networks.DMRPlus(control)
+_plus_login = {"up": True}
+_plus.session_up = lambda b: _plus_login["up"]
 assert "net" in networks.DMRPlus.ROLES
 _calls = []
 _linked = {"on": False}
@@ -158,6 +193,17 @@ control.signal_dynamic_disconnect = lambda b, t: _sent.append(t.read_text() if t
 st = _plus.disconnect(_cfg, _bridge, _target, _run)
 assert _sent and not _linked["on"] and st["currentTg"] == "" and not st["linked"]
 assert not control.dynamic_pending_path(_target).exists()
+# Nothing selected: Disconnect has nothing to end on the network and never keys it.
+_sent.clear()
+_plus.disconnect(_cfg, _bridge, _target, _run)
+assert not _sent and not control.dynamic_pending_path(_target).exists()
+# A lost login is not reported as linked, and connect refuses.
+_plus.connect(_cfg, _bridge, _target, 91, _run)
+_plus_login["up"] = False
+st = _plus.status(_cfg, _bridge, _target, _run)
+assert not st["linked"] and st["error"] == "DMR+ is not logged in", st
+assert "not logged in" in raises(_plus.connect, _cfg, _bridge, _target, 92, _run)
+_plus_login["up"] = True
 # An unconfirmed 4000 keeps the pending marker and reports it.
 def _fail(b, t):
     raise control.ControlError("TGIF dynamic disconnect transmission was not confirmed")
@@ -172,6 +218,9 @@ import subprocess
 import tempfile
 
 sx = networks.SystemX(control)
+sx_login = {"up": True}
+sx.session_up = lambda b: sx_login["up"]
+assert sx._slot_key({"dmrTimeslot": 1}) == "TS1" and sx._slot_key({}) == "TS2"
 assert "net" in networks.SystemX.ROLES and networks.SystemX.ROLES == ("standard", "net")
 TEMPLATE_BODY = (
     "[General]\nId=322493913\n\n[DMR Network]\nEnable=1\nPassword=__DMR_MASTER_PASSWORD__\n"
@@ -227,7 +276,7 @@ with tempfile.TemporaryDirectory() as scratch:
     networks.time.sleep = control.time.sleep = lambda _seconds: None
     try:
         bridge = {"id": "dmr_sx", "dmrId": "3224939", "dmrNetworkId": "322493913", "tgifEssid": "13",
-                  "timeslot": 2, "cardType": "dmr_net", "mode": "dmr", "dmrNetwork": "systemx"}
+                  "dmrTimeslot": 2, "cardType": "dmr_net", "mode": "dmr", "dmrNetwork": "systemx"}
         config = {"node": "641893", "netBridgeMode": "dmr", "bridges": [bridge]}
         host = FakeHost()
         sx.verify_access(config, bridge, host)
@@ -236,6 +285,11 @@ with tempfile.TemporaryDirectory() as scratch:
         assert connected["linked"] and connected["currentTg"] == "3100", connected
         assert "Options=TS2=3100\n" in template.read_text() and host.linked and host.restarts == 1
         assert oct(template.stat().st_mode & 0o777) == "0o640"
+        sx_login["up"] = False
+        lost = sx.status(config, bridge, target, host)
+        assert not lost["linked"] and lost["error"] == "System X is not logged in", lost
+        raises(sx.verify_access, config, bridge, host)
+        sx_login["up"] = True
         # Same target again changes nothing and does not restart.
         sx.connect(config, bridge, target, 3100, host)
         assert host.restarts == 1
@@ -282,6 +336,8 @@ _AM_CONFIG = {"node": "641893", "netBridgeMode": "dmr"}
 def _am_runner(argv):
     return SimpleNamespace(returncode=0, stdout="", stderr="")
 _am = networks.AmComm(control)
+_am_login = {"up": True}
+_am.session_up = lambda b: _am_login["up"]
 _am_saved = {n: getattr(control, n) for n in ("verify_owner", "analog_config_path", "send_tune", "direct_linked", "set_direct_link")}
 assert "net" in networks.AmComm.ROLES
 control.verify_owner = lambda *a, **k: None
@@ -297,6 +353,10 @@ assert _am.status(_AM_CONFIG, _AM_BRIDGE, _target, _am_runner)["linked"] is Fals
 assert "invalid" in raises(_am.connect, _AM_CONFIG, _AM_BRIDGE, _target, 4000, _am_runner)
 _r = _am.connect(_AM_CONFIG, _AM_BRIDGE, _target, 3100, _am_runner)
 assert _r["linked"] and _r["currentTg"] == "3100" and _calls == [(40000, 3100)], (_r, _calls)
+_am_login["up"] = False
+assert not _am.status(_AM_CONFIG, _AM_BRIDGE, _target, _am_runner)["linked"]
+assert "not logged in" in raises(_am.connect, _AM_CONFIG, _AM_BRIDGE, _target, 3101, _am_runner)
+_am_login["up"] = True
 _r = _am.disconnect(_AM_CONFIG, _AM_BRIDGE, _target, _am_runner)
 assert not _r["linked"] and _r["currentTg"] == "" and not _target.exists()
 assert _calls == [(40000, 3100)], "disconnect must not key or tune the network"

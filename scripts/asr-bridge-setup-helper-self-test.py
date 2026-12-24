@@ -209,6 +209,12 @@ def main() -> None:
     assert helper.net_active_selection(active_config, ["dmr","p25"]) == ("p25", False)
     assert helper.net_active_selection({"netBridgeMode":"p25","bridges":[]}, ["dmr"]) == ("dmr", False)
     assert helper.net_active_selection({}, ["p25"]) == ("p25", False)
+    # Two DMR networks are two Net bridges; adding another mode keeps the selected one.
+    two_dmr = {"netBridgeMode": "dmr", "netBridgeDmrNetwork": "freedmr", "bridges": [
+        {"id": f"dmr_{name}_net", "mode": "dmr", "cardType": "dmr_net", "node": "1999", "dmrNetwork": name}
+        for name in ("tgif", "freedmr")]}
+    assert helper.net_active_selection(two_dmr, ["ysf"]) == ("dmr", True)
+    assert helper.net_active_selection(dict(two_dmr, netBridgeDmrNetwork=""), ["ysf"]) == ("dmr", True)
     # A one-mode add to a configured P25 Net must not call the mode
     # controller or reconnect an existing manually disconnected transport.
     with tempfile.TemporaryDirectory() as tmp:

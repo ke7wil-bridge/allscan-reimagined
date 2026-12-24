@@ -219,6 +219,40 @@ def multi_dmr_test() -> None:
         rejected(lambda: control.switch_mode("ysf", profile, runner, network="freedmr"))
         rejected(lambda: control.switch_mode("dmr", profile, runner, network="systemx"))
         assert state()["netBridgeDmrNetwork"] == "tgif"
+        # A network other than TGIF is ready only once its master accepts the login,
+        # about 10 seconds after the bridge starts. TGIF answers at once or not at all.
+        class LoginRunner(UnitRunner):
+            def __init__(self, ready_after):
+                super().__init__()
+                self.checks, self.ready_after = 0, ready_after
+
+            def __call__(self, argv, check):
+                if "--verify-static-access" in argv:
+                    self.checks += 1
+                    if self.checks <= self.ready_after:
+                        return subprocess.CompletedProcess(argv, 1, '{"ok":false,"error":"not logged in"}', "")
+                return super().__call__(argv, check)
+        waits = []
+        original_sleep, control.time.sleep = control.time.sleep, waits.append
+        try:
+            runner = LoginRunner(10)
+            runner.units.update(tgif_units)
+            assert control.switch_mode("dmr", profile, runner, network="freedmr")["ok"]
+            assert runner.checks == 11 and waits.count(1) == 10 and runner.units == free_units
+            runner = LoginRunner(10_000)
+            runner.units.update(free_units)
+            rejected(lambda: control.switch_mode("dmr", profile, runner, network="tgif"))
+            assert runner.checks == 1 and state()["netBridgeDmrNetwork"] == "freedmr" and runner.units == free_units
+            rejected(control.verify_dmr_access, keys["dmr-freedmr"], LoginRunner(10_000))
+        finally:
+            control.time.sleep = original_sleep
+        # Docker: after Asterisk is replaced only the selected network's units come back.
+        recovery = control.load("net_mode_test_recovery", "asr-container-bridge-recovery.py")
+        recovery.owned_units = lambda: ["asr-dmr-mmdvm-dmr_net.service", "asr-dmr-mmdvm-dmr_freedmr_net.service"]
+        for network, unit in (("freedmr", "asr-dmr-mmdvm-dmr_freedmr_net.service"),
+                              ("tgif", "asr-dmr-mmdvm-dmr_net.service"), ("", "asr-dmr-mmdvm-dmr_net.service")):
+            (profile.asr_config / "config.json").write_text(json.dumps(dict(state(), netBridgeDmrNetwork=network)))
+            assert recovery.recovery_units(profile) == [unit], (network, recovery.recovery_units(profile))
         print("Multiple DMR networks: pick any, switch between them, remember the choice PASS")
 
 

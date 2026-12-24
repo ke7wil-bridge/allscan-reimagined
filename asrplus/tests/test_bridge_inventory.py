@@ -42,6 +42,20 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(card["clients"], [{"identity": "N0CALL", "connectedSinceEpoch": 123}])
             self.assertEqual([row["value"] for row in card["destinations"]], ["12345", "54321"])
 
+    def test_only_the_selected_dmr_network_is_selected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.json"
+            rows = [{"id": f"dmr_{name}_net", "mode": "dmr", "node": "1999", "cardType": "dmr_net",
+                     "dmrNetwork": name} for name in ("tgif", "freedmr")]
+            for saved, expected in (("freedmr", "dmr_freedmr_net"), ("", "dmr_tgif_net")):
+                config.write_text(json.dumps({"netBridgeMode": "dmr", "netBridgeDmrNetwork": saved, "bridges": rows}))
+                result = inventory.collect(config_path=config, clients_path=root / "none.json", ysf_root=root)
+                self.assertEqual([card["id"] for card in result["cards"] if card["selected"]], [expected])
+            config.write_text(json.dumps({"netBridgeMode": "dmr", "bridges": rows[1:]}))
+            result = inventory.collect(config_path=config, clients_path=root / "none.json", ysf_root=root)
+            self.assertTrue(result["cards"][0]["selected"])
+
     def test_member_payload_is_sanitized(self):
         result = inventory.sanitize({"activeMode": "dmr", "cards": [{
             "id": "dmr_main", "mode": "dmr", "node": "1999", "title": "DMR\nBridge",

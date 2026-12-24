@@ -235,6 +235,7 @@ def service_units(mode: str, bridge: dict) -> list[str]:
 
 
 DMR_RUNTIME_BASE = Path("/opt/allscan-reimagined-bridges")
+DMR_LOGIN_ATTEMPTS = 45  # seconds; a master may hold the previous login briefly
 
 
 def dmr_runtime_root(bridge: dict) -> Path:
@@ -353,9 +354,17 @@ def prepare_backend(mode: str, runner: Runner = run) -> None:
 
 
 def verify_dmr_access(bridge: dict, runner: Runner = run) -> None:
-    checked(runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
-                    "--bridge", str(bridge["id"]), "--verify-static-access"], False),
-            "verifying read-only DMR Static TG access")
+    """Read-only access check. TGIF checks its API, which answers at once. The other
+    networks need the bridge logged in to the master, about 10 seconds after it starts."""
+    tgif = str(bridge.get("dmrNetwork") or "tgif").lower() == "tgif"
+    for attempt in range(1 if tgif else DMR_LOGIN_ATTEMPTS):
+        if attempt:
+            time.sleep(1)
+        result = runner(["/usr/local/sbin/allscan-reimagined-managed-dmr-net-control",
+                         "--bridge", str(bridge["id"]), "--verify-static-access"], False)
+        if not result.returncode:
+            return
+    checked(result, "verifying read-only DMR Static TG access" if tgif else "waiting for the DMR network login")
 
 
 def connect_selected_backend(mode: str, bridge: dict, runner: Runner = run) -> None:

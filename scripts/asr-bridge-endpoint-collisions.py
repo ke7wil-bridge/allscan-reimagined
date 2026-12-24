@@ -265,6 +265,7 @@ def installation_endpoints(root: Path, config: dict[str, Any]) -> list[Endpoint]
         kind = str(record.get("bridgeType") or "").lower()
         record_settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
         net = (record_settings.get("bridge_role") == "net"
+               or (record.get("role") == "net" and str(record.get("bridgeNode")) == "1999")
                or (str(record.get("bridgeNode")) == "1999" and kind in {"m17", "p25", "nxdn", "ysf"}))
         result += make_endpoints(f"asr:{path.stem}", kind, record["ports"],
                                  role="net" if net else "standard",

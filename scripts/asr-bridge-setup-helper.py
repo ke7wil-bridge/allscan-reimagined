@@ -618,7 +618,7 @@ def direct_dmr_apply(planner, settings, payload: dict[str, Any], net: bool, *, d
                                   if settings.network == "tgif" else
                                   f"a {label} hotspot password is required for a new or changed DMR identity")
     static_token = str(payload.get("tgifStaticToken") or "").strip()
-    if net and not static_token:
+    if net and not static_token and settings.network == "tgif":
         token_path = current["resources"]["staticToken"]
         if not Path(token_path).is_file():
             raise HelperError("the DMR Net Bridge requires a TGIF Static TG API token")
@@ -800,6 +800,10 @@ def net_active_selection(config: dict, selected: list[str]) -> tuple[str, bool]:
     configured = [row for row in config.get("bridges", []) if isinstance(row, dict)
                   and row.get("cardType") == f"{active}_net" and row.get("mode") == active
                   and str(row.get("node")) == "1999"]
+    if active == "dmr":  # each DMR network has its own Net Bridge; the saved one is active
+        saved = str(config.get("netBridgeDmrNetwork") or ("tgif" if len(configured) > 1 else "")).lower()
+        configured = [row for row in configured
+                      if not saved or str(row.get("dmrNetwork") or "tgif").lower() == saved]
     if len(configured) > 1:
         raise HelperError("Multiple active Net Bridge definitions")
     if active in NET_MODE_IDS and configured and len(selected) == 1 and active not in selected:
@@ -910,7 +914,7 @@ def _net_bridge_command(payload: dict[str, Any], apply: bool, *, durable=False) 
         config=json.loads(provisioning_config_path("/etc/allscan-reimagined/config.json").read_text())
         existing=journal_module.net_rows(config)
         mode=next(iter(per_mode))
-        if mode in existing or existing and config.get("netBridgeMode") not in existing:
+        if mode in existing or existing and not any(row["mode"] == config.get("netBridgeMode") for row in existing.values()):
             raise HelperError("Native Net recovery requires a missing mode and an unambiguous selected backend")
     options={"durable":True} if durable else {}
     results = {}

@@ -43,6 +43,35 @@ class NetworkAdapter:
         return self.control.ControlError(
             f"{self.LABEL} talkgroup control on the Net Bridge is not available yet")
 
+    # The session proxy touches this file while the master holds the bridge's login.
+    HEALTH_MAX_AGE = 15
+    LOGIN_WAIT = 45  # seconds; MMDVM_Bridge itself waits about 10 before it logs in
+
+    def health_path(self, bridge: dict) -> Path:
+        return Path(self.control.RUNTIME_DIR) / f"asr-direct-dmr-{bridge.get('id')}" / "tgif-health"
+
+    def session_up(self, bridge: dict) -> bool:
+        """True while the bridge's login to the network's master is fresh."""
+        try:
+            return time.time() - self.health_path(bridge).lstat().st_mtime < self.HEALTH_MAX_AGE
+        except OSError:
+            return False
+
+    def require_session(self, bridge: dict) -> None:
+        if not self.session_up(bridge):
+            raise self.control.ControlError(
+                f"{self.LABEL} is not logged in. Check the node's internet connection and "
+                f"the {self.LABEL} password, then try again")
+
+    def await_new_login(self, bridge: dict) -> None:
+        """After a bridge restart: the file left by the previous login proves nothing."""
+        self.health_path(bridge).unlink(missing_ok=True)
+        for _ in range(self.LOGIN_WAIT):
+            if self.session_up(bridge):
+                return
+            time.sleep(1)
+        raise self.control.ControlError(f"{self.LABEL} did not accept the bridge login after a restart")
+
     def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
         raise self.unavailable()
 
@@ -116,26 +145,19 @@ class FreeDMR(NetworkAdapter):
         unit = self.UNIT.format(id=bridge["id"])
         return runner([self.control.SYSTEMCTL, "is-active", "--quiet", unit]).returncode == 0
 
-    def master_logged_in(self, bridge: dict) -> bool:
-        health = Path("/run") / f"asr-direct-dmr-{bridge['id']}" / "tgif-health"
-        return health.is_file()
-
     def restart(self, bridge: dict, runner: Any) -> None:
         unit = self.UNIT.format(id=bridge["id"])
         if runner([self.control.SYSTEMCTL, "restart", unit]).returncode:
             raise self.control.ControlError("FreeDMR bridge could not be restarted")
-        for _ in range(60):
-            if self.unit_active(bridge, runner) and self.master_logged_in(bridge):
-                return
-            time.sleep(0.5)
-        raise self.control.ControlError("FreeDMR master did not accept the bridge login")
+        self.await_new_login(bridge)
+        if not self.unit_active(bridge, runner):
+            raise self.control.ControlError("FreeDMR bridge stopped after a restart")
 
     def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
         control = self.control
         control.verify_owner(config, bridge, runner)
         self.template_path(bridge)
-        if not self.master_logged_in(bridge):
-            raise control.ControlError("FreeDMR master has not accepted the bridge login yet")
+        self.require_session(bridge)
 
     def status(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
         control = self.control
@@ -157,7 +179,7 @@ class FreeDMR(NetworkAdapter):
         except control.ControlError as exc:
             subscribed = False
             error = error or str(exc)
-        logged_in = self.master_logged_in(bridge)
+        logged_in = self.session_up(bridge)
         digital = bool(talkgroup is not None and ready and subscribed and logged_in)
         result = {
             "ok": True, "bridgeId": bridge["id"], "currentTg": str(talkgroup or ""),
@@ -241,6 +263,7 @@ class DMRPlus(NetworkAdapter):
     def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
         self._check(bridge)
         self.control.verify_owner(config, bridge, runner)
+        self.require_session(bridge)
 
     def status(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
         c = self.control
@@ -261,7 +284,10 @@ class DMRPlus(NetworkAdapter):
         remote_pending = pending.exists() or pending.is_symlink()
         if remote_pending:
             error = error or "DMR+ disconnect is not confirmed; retry Disconnect"
-        digital = talkgroup is not None and ready
+        session = self.session_up(bridge)
+        if ready and not session:
+            error = error or "DMR+ is not logged in"
+        digital = talkgroup is not None and ready and session
         result = {
             "ok": True, "bridgeId": bridge["id"], "currentTg": str(talkgroup or ""),
             "linked": digital and allstar, "digitalLinked": digital,
@@ -298,13 +324,15 @@ class DMRPlus(NetworkAdapter):
         c = self.control
         errors = []
         pending = c.dynamic_pending_path(path)
-        c.write_dynamic_pending(pending)
-        try:
-            self.verify_access(config, bridge, runner)
-            c.signal_dynamic_disconnect(bridge, path)
-            pending.unlink(missing_ok=True)
-        except c.ControlError as exc:
-            errors.append(str(exc).replace("TGIF", "DMR+"))
+        # With no talkgroup selected there is no membership to end: do not key the network.
+        if c.read_target(path) is not None or pending.exists() or pending.is_symlink():
+            c.write_dynamic_pending(pending)
+            try:
+                self.verify_access(config, bridge, runner)
+                c.signal_dynamic_disconnect(bridge, path)
+                pending.unlink(missing_ok=True)
+            except c.ControlError as exc:
+                errors.append(str(exc).replace("TGIF", "DMR+"))
         path.unlink(missing_ok=True)
         c.set_direct_link(str(config["node"]), False, runner)
         result = self.status(config, bridge, path, runner)
@@ -336,7 +364,7 @@ class SystemX(NetworkAdapter):
         return f"asr-dmr-mmdvm-{self._bridge_id(bridge)}.service"
 
     def _slot_key(self, bridge: dict) -> str:
-        slot = str(bridge.get("timeslot") or 2)
+        slot = str(bridge.get("dmrTimeslot") or bridge.get("timeslot") or 2)
         if slot not in ("1", "2"):
             raise self.control.ControlError("System X bridge timeslot is invalid; reinstall the bridge")
         return f"TS{slot}"
@@ -424,11 +452,9 @@ class SystemX(NetworkAdapter):
             raise control.ControlError("System X MMDVM restart failed") from exc
         if result.returncode:
             raise control.ControlError("System X MMDVM restart failed")
-        for _ in range(20):
-            if not runner([control.SYSTEMCTL, "is-active", "--quiet", unit]).returncode:
-                return
-            time.sleep(0.25)
-        raise control.ControlError("System X MMDVM did not come back after the restart")
+        self.await_new_login(bridge)
+        if runner([control.SYSTEMCTL, "is-active", "--quiet", unit]).returncode:
+            raise control.ControlError("System X MMDVM did not come back after the restart")
 
     def _unit_active(self, bridge: dict, runner: Any) -> bool:
         return not runner([self.control.SYSTEMCTL, "is-active", "--quiet", self._unit(bridge)]).returncode
@@ -441,6 +467,7 @@ class SystemX(NetworkAdapter):
         self._with_target(text, self._slot_key(bridge), None)  # shape check only
         if not self._unit_active(bridge, runner):
             raise control.ControlError("System X MMDVM is not running")
+        self.require_session(bridge)
 
     def status(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
         control = self.control
@@ -464,7 +491,10 @@ class SystemX(NetworkAdapter):
         except control.ControlError as exc:
             allstar_linked = False
             error = error or str(exc)
-        confirmed = talkgroup is not None and configured == talkgroup
+        session = self.session_up(bridge)
+        if ready and not session:
+            error = error or "System X is not logged in"
+        confirmed = talkgroup is not None and configured == talkgroup and session
         digital_linked = bool(ready and confirmed)
         result = {
             "ok": True, "bridgeId": bridge["id"], "currentTg": str(talkgroup or ""),
@@ -569,6 +599,7 @@ class AmComm(NetworkAdapter):
         self._identity(bridge)
         self.control.verify_owner(config, bridge, runner)
         self._port(bridge)
+        self.require_session(bridge)
 
     def status(self, config: dict, bridge: dict, path: Any, runner: Any) -> dict:
         control = self.control
@@ -585,7 +616,10 @@ class AmComm(NetworkAdapter):
             allstar = control.direct_linked(str(config["node"]), runner)
         except control.ControlError as exc:
             allstar, error = False, error or str(exc)
-        digital = talkgroup is not None and ready
+        session = self.session_up(bridge)
+        if ready and not session:
+            error = error or "AmComm is not logged in"
+        digital = talkgroup is not None and ready and session
         result = {
             "ok": True, "bridgeId": bridge.get("id"), "currentTg": str(talkgroup or ""),
             "linked": digital and allstar, "digitalLinked": digital, "allstarLinked": allstar,
@@ -603,6 +637,7 @@ class AmComm(NetworkAdapter):
             raise control.ControlError("AmComm: invalid talkgroup")
         control.verify_owner(config, bridge, runner)
         port = self._port(bridge)
+        self.require_session(bridge)
         old = control.read_target(path)
         analog_old = control.analog_talkgroup(control.analog_config_path(bridge))
         try:
@@ -653,27 +688,11 @@ class VKDMR(NetworkAdapter):
 
     NETWORK, LABEL = "vkdmr", "VKDMR"
     ROLES = ("standard", "net")
-    HEALTH_MAX_AGE = 15
 
     def require_vkdmr(self, bridge: dict) -> None:
         if str(bridge.get("dmrNetwork") or "").lower() != self.NETWORK:
             raise self.control.ControlError(
                 f"{self.LABEL} Net Bridge control needs a bridge set to the {self.LABEL} network")
-
-    def session_up(self, bridge: dict) -> bool:
-        """True while the proxy's login to the VKDMR master is fresh."""
-        import time
-        health = self.control.dynamic_disconnect_path(bridge).with_name("tgif-health")
-        try:
-            return time.time() - health.lstat().st_mtime < self.HEALTH_MAX_AGE
-        except OSError:
-            return False
-
-    def require_session(self, bridge: dict) -> None:
-        if not self.session_up(bridge):
-            raise self.control.ControlError(
-                f"{self.LABEL} is not logged in. Check the node's internet connection and "
-                f"the {self.LABEL} password, then try again")
 
     def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
         self.require_vkdmr(bridge)
@@ -748,13 +767,15 @@ class VKDMR(NetworkAdapter):
         control = self.control
         errors = []
         pending = control.dynamic_pending_path(path)
-        control.write_dynamic_pending(pending)
-        try:
-            control.verify_owner(config, bridge, runner)
-            control.signal_dynamic_disconnect(bridge, path)
-            pending.unlink(missing_ok=True)
-        except control.ControlError as exc:
-            errors.append(exc)
+        # With no talkgroup selected there is no membership to end: do not key the network.
+        if control.read_target(path) is not None or pending.exists() or pending.is_symlink():
+            control.write_dynamic_pending(pending)
+            try:
+                control.verify_owner(config, bridge, runner)
+                control.signal_dynamic_disconnect(bridge, path)
+                pending.unlink(missing_ok=True)
+            except control.ControlError as exc:
+                errors.append(str(exc).replace("TGIF", self.LABEL))
         path.unlink(missing_ok=True)
         control.set_direct_link(str(config["node"]), False, runner)
         result = self.status(config, bridge, path, runner)
@@ -778,7 +799,6 @@ class Custom(NetworkAdapter):
     """
     NETWORK, LABEL = "custom", "Custom (ADN)"
     ROLES = ("standard", "net")
-    HEALTH_MAX_AGE = 15
 
     def _check_host(self, bridge: dict) -> None:
         host = str(bridge.get("dmrMasterHost") or "").strip().lower().rstrip(".")
@@ -787,19 +807,10 @@ class Custom(NetworkAdapter):
                 "BrandMeister does not allow bridging to AllStar or any other network. "
                 "Choose another DMR network.")
 
-    def _session_up(self, bridge: dict) -> bool:
-        import time
-        bridge_id = str(bridge.get("id") or "")
-        health = self.control.RUNTIME_DIR / f"asr-direct-dmr-{bridge_id}" / "tgif-health"
-        try:
-            return time.time() - health.lstat().st_mtime < self.HEALTH_MAX_AGE
-        except OSError:
-            return False
-
     def _require_ready(self, config: dict, bridge: dict, runner: Any) -> None:
         self._check_host(bridge)
         self.control.verify_owner(config, bridge, runner)
-        if not self._session_up(bridge):
+        if not self.session_up(bridge):
             raise self.control.ControlError(
                 f"{self.LABEL} is not connected to its master. "
                 "Check the node's internet connection and the master settings, then try again")
