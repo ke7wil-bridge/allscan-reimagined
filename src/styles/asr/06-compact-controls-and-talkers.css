@@ -881,6 +881,7 @@ html[data-asr-mode="light"] .allscan-bridge-grid .allscan-bridge-card .allscan-s
 }
 .asr-bridge-activity-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .asr-bridge-activity-detail { min-width: 0; overflow-wrap: anywhere; }
+.asr-bridge-activity-duration { white-space: nowrap; }
 .asr-bridge-activity-label { font-weight: 750; white-space: nowrap; }
 html .asr-bridge-activity-label[data-event="CONN"] { color: #91b5b2; }
 html .asr-bridge-activity-label[data-event="DISC"] { color: #c3a09b; }
