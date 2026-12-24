@@ -117,6 +117,7 @@
   const notice = document.getElementById('backup-notice');
   const kind = document.getElementById('destination-type');
   const field = id => document.getElementById(id);
+  const shares = window.asrplusShareFields('d');
   const STATES = ['off', 'waiting', 'uploaded', 'failed'];
   async function call(body) {
     const response = await fetch('api.php', {method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -139,8 +140,8 @@
     statusText.textContent = `${upload.message || 'Off-node copies are off.'}${when}${checked}`;
     toggle.checked = place.enabled === true;
     toggle.disabled = false;
-    if (['folder', 'sftp', 's3'].includes(place.type)) kind.value = place.type;
-    field('d-path').value = place.path || '';
+    if (['folder', 'sftp', 's3', 'smb', 'nfs', 'rclone'].includes(place.type)) kind.value = place.type;
+    field('d-path').value = place.type === 'folder' ? (place.path || '') : '';
     field('d-removable').checked = place.removable === true;
     field('d-host').value = place.host || '';
     field('d-port').value = String(place.port || 22);
@@ -155,6 +156,9 @@
     field('d-access').placeholder = place.accessKeyHint ? `Saved (${place.accessKeyHint}); leave blank to keep` : '';
     field('d-secret').value = '';
     field('d-secret').placeholder = place.secretSaved ? 'Saved; leave blank to keep' : '';
+    shares.fill(place);
+    field('d-remote').value = place.remote || '';
+    field('d-rpath').value = place.type === 'rclone' ? (place.path || '') : '';
     form.hidden = !toggle.checked;
     showKind();
     document.dispatchEvent(new CustomEvent('asrplus-destination', {detail: place.enabled === true}));
@@ -167,6 +171,8 @@
     if (kind.value === 's3') Object.assign(value, {endpoint: field('d-endpoint').value.trim(), region: field('d-region').value.trim(),
       bucket: field('d-bucket').value.trim(), prefix: field('d-prefix').value.trim(),
       accessKey: field('d-access').value.trim(), secretKey: field('d-secret').value});
+    if (kind.value === 'smb' || kind.value === 'nfs') Object.assign(value, shares.read(kind.value));
+    if (kind.value === 'rclone') Object.assign(value, {remote: field('d-remote').value.trim(), path: field('d-rpath').value.trim()});
     return value;
   }
   async function run(body) {

@@ -11,6 +11,7 @@
   const kind = document.getElementById('full-type');
   const hour = document.getElementById('f-hour');
   const field = id => document.getElementById(id);
+  const shares = window.asrplusShareFields('f');
   const STATES = ['off', 'notinstalled', 'waiting', 'running', 'ok', 'failed'];
   const LABEL = {off: 'Off', notinstalled: 'restic missing', waiting: 'Waiting', running: 'Running', ok: 'Saved', failed: 'Failed'};
   for (let value = 0; value < 24; value += 1) hour.add(new Option(`${String(value).padStart(2, '0')}:00`, String(value)));
@@ -45,7 +46,7 @@
     if (place.type === 'rclone') tools.textContent += have.rclone ? ' rclone is installed.' : ' rclone is not installed.';
     toggle.checked = place.enabled === true;
     toggle.disabled = false;
-    if (['folder', 'sftp', 's3', 'rclone'].includes(place.type)) kind.value = place.type;
+    if (['folder', 'sftp', 's3', 'smb', 'nfs', 'rclone'].includes(place.type)) kind.value = place.type;
     hour.value = String(Number.isInteger(place.hour) ? place.hour : 4);
     const keep = place.keep || {last: 3, daily: 7, weekly: 4};
     field('f-last').value = String(keep.last);
@@ -66,6 +67,7 @@
     field('f-access').placeholder = place.accessKeyHint ? `Saved (${place.accessKeyHint}); leave blank to keep` : '';
     field('f-secret').value = '';
     field('f-secret').placeholder = place.secretSaved ? 'Saved; leave blank to keep' : '';
+    shares.fill(place);
     field('f-remote').value = place.remote || '';
     field('f-rpath').value = place.type === 'rclone' ? (place.path || '') : '';
     form.hidden = !toggle.checked;
@@ -81,6 +83,7 @@
       bucket: field('f-bucket').value.trim(), prefix: field('f-prefix').value.trim(),
       accessKey: field('f-access').value.trim(), secretKey: field('f-secret').value});
     if (kind.value === 'rclone') Object.assign(value, {remote: field('f-remote').value.trim(), path: field('f-rpath').value.trim()});
+    if (kind.value === 'smb' || kind.value === 'nfs') Object.assign(value, shares.read(kind.value));
     return value;
   }
   async function run(body) {

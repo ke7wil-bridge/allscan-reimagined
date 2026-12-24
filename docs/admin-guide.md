@@ -114,7 +114,7 @@ Each card shows:
 
 - **Talking** and **Last Talker**, who is on now and who was last. A blank means ASR has no fresh information. It does not guess.
 - **Connected Clients**, the people on that bridge, when the bridge can report them.
-- **Recent Activity**, a short history.
+- **Recent Activity**, a short history of connects, disconnects and transmissions, each with its date and time.
 - **Reconnect** or **Disconnect**, to control the bridge link.
 
 ### Standard bridge or Net Bridge

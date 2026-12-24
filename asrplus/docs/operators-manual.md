@@ -448,8 +448,11 @@ step fails, every changed file is put back. Services pick up restored files
 when they next reload. A restore never restarts them.
 
 Optional **off-node copies** (off by default) are set on each node's own
-Settings backups page: a folder or USB drive under /media, /mnt or /srv, an
-SFTP server, or S3-compatible storage (B2, Wasabi, AWS). Use **Test
+Settings backups page: a folder or USB drive under /media, /mnt or /srv, a
+Windows/Samba (SMB) or NFS share, an SFTP server, S3-compatible storage (B2,
+Wasabi, AWS), or an rclone remote (Google Drive, Dropbox, OneDrive). Network
+shares need `cifs-utils` / `nfs-common` and rclone needs a remote you set up
+as root; ASRPlus installs neither. Use **Test
 destination** after saving. Credentials stay root-only on the node and are
 never shown again. A failed copy never affects the local backup. Keep a copy
 of the node's backup encryption key somewhere safe. If the copies on the node
@@ -459,8 +462,8 @@ copies, **Check this copy**, then **Restore settings from this copy**. See
 
 Optional **full backups with restic** (off by default, separate section on the
 same page) make an encrypted, de-duplicated backup of the whole node once a day
-at the hour you choose (node local time) to a folder or drive, SFTP, S3-compatible
-storage or an rclone remote, keeping the most recent, daily and weekly copies you
+at the hour you choose (node local time) to a folder or drive, a Windows or NFS share, SFTP,
+S3-compatible storage or an rclone remote, keeping the most recent, daily and weekly copies you
 set. restic (and rclone) are optional tools you install yourself; ASRPlus only
 detects them and says "restic is not installed" until they are present. The
 repository password is made on the node and kept root-only; keep a copy. A failed

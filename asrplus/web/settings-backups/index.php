@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
+require __DIR__ . '/share-fieldsets.php';
 
 // Only a bounded, root-owned status projection is readable by the web user.
 // No backup, key or config contents are exposed; restore goes through the admin-only helper.
@@ -75,7 +76,7 @@ if ($ok):
 <link rel="stylesheet" href="<?= asrplus_asset('../', 'settings-backups/backups.css') ?>">
 <section class="panel" aria-labelledby="destination-title">
     <h2 id="destination-title">Off-node copies (optional)</h2>
-    <p>Copy this node's newest encrypted settings backup to another drive, an SFTP server, or S3-compatible storage such as Backblaze B2, Wasabi or AWS. Off by default. If a copy fails, the local backup is still kept.</p>
+    <p>Copy this node's newest encrypted settings backup to another drive, a Windows or NFS share, an SFTP server, S3-compatible storage such as Backblaze B2, Wasabi or AWS, or an rclone remote such as Google Drive. Off by default. If a copy fails, the local backup is still kept.</p>
     <p id="destination-status" class="upload-status is-off" role="status"><span class="upload-light" aria-hidden="true"></span> <span id="destination-status-text">Loading…</span></p>
     <p><label><input id="destination-on" type="checkbox" disabled> Copy backups off this node</label></p>
     <form id="destination-form" class="destination-form" hidden>
@@ -84,6 +85,9 @@ if ($ok):
                 <option value="folder">A folder or USB drive on this node</option>
                 <option value="sftp">An SFTP server</option>
                 <option value="s3">S3-compatible storage (B2, Wasabi, AWS)</option>
+                <option value="smb">A Windows / Samba share (SMB)</option>
+                <option value="nfs">An NFS share</option>
+                <option value="rclone">An rclone remote (Google Drive, Dropbox, OneDrive)</option>
             </select></label></p>
         <fieldset data-kind="folder">
             <legend>Folder or drive</legend>
@@ -110,6 +114,13 @@ if ($ok):
             <p><label>Secret key <input id="d-secret" type="password" maxlength="128" autocomplete="new-password"></label></p>
             <p>Use a key limited to this bucket. Saved keys are kept only on this node and are never shown again; leave them blank to keep the saved ones.</p>
         </fieldset>
+        <?php asrplus_share_fieldsets('d', 'copy', 'asrplus'); ?>
+        <fieldset data-kind="rclone">
+            <legend>rclone remote (Google Drive, Dropbox, OneDrive and others)</legend>
+            <p><label>Remote name <input id="d-remote" type="text" maxlength="32" placeholder="mydrive" autocomplete="off"></label></p>
+            <p><label>Folder on the remote <input id="d-rpath" type="text" maxlength="200" placeholder="asrplus" autocomplete="off"></label></p>
+            <p>Set the remote up beforehand as root with rclone (it signs in to the cloud service for you) and save it in /var/lib/asrplus-settings-backup/rclone.conf. ASRPlus never asks for cloud passwords or tokens here.</p>
+        </fieldset>
         <p><button type="submit">Save</button> <button id="destination-test" type="button">Test destination</button></p>
     </form>
     <p>Copies stay encrypted with this node's backup key. Keep a copy of that key somewhere safe; without it, off-node copies cannot be read. See the Settings backups guide.</p>
@@ -128,7 +139,7 @@ if ($ok):
 <link rel="stylesheet" href="<?= asrplus_asset('../', 'settings-backups/full.css') ?>">
 <section class="panel" aria-labelledby="full-title">
     <h2 id="full-title">Full backups with restic (optional)</h2>
-    <p>Copy this whole node, not just its settings, to a folder or drive, an SFTP server, S3-compatible storage or an rclone remote. Backups are encrypted and only new data is sent after the first one. Off by default. This needs the free restic program, which ASRPlus never installs for you. If a full backup fails, local settings backups are not affected.</p>
+    <p>Copy this whole node, not just its settings, to a folder or drive, a Windows or NFS share, an SFTP server, S3-compatible storage or an rclone remote. Backups are encrypted and only new data is sent after the first one. Off by default. This needs the free restic program, which ASRPlus never installs for you. If a full backup fails, local settings backups are not affected.</p>
     <p id="full-status" class="upload-status is-off" role="status"><span class="upload-light" aria-hidden="true"></span> <span id="full-status-text">Loading…</span></p>
     <p><label><input id="full-on" type="checkbox" disabled> Make full backups of this node</label></p>
     <form id="full-form" class="destination-form" hidden>
@@ -146,6 +157,8 @@ if ($ok):
                 <option value="folder">A folder or USB drive on this node</option>
                 <option value="sftp">An SFTP server</option>
                 <option value="s3">S3-compatible storage (B2, Wasabi, AWS)</option>
+                <option value="smb">A Windows / Samba share (SMB)</option>
+                <option value="nfs">An NFS share</option>
                 <option value="rclone">An rclone remote</option>
             </select></label></p>
         <fieldset data-kind="folder">
@@ -173,6 +186,7 @@ if ($ok):
             <p><label>Secret key <input id="f-secret" type="password" maxlength="128" autocomplete="new-password"></label></p>
             <p>Use a key limited to this bucket. Saved keys are kept only on this node and are never shown again; leave them blank to keep the saved ones.</p>
         </fieldset>
+        <?php asrplus_share_fieldsets('f', 'backup', 'asrplus-full'); ?>
         <fieldset data-kind="rclone">
             <legend>rclone remote</legend>
             <p><label>Remote name <input id="f-remote" type="text" maxlength="32" placeholder="mydrive" autocomplete="off"></label></p>
@@ -189,6 +203,7 @@ if ($ok):
         <thead><tr><th scope="col">Node</th><th scope="col">Full backup</th></tr></thead>
         <tbody></tbody>
     </table></div>
+    <script src="<?= asrplus_asset('../', 'settings-backups/share-fields.js') ?>"></script>
     <script src="<?= asrplus_asset('../', 'settings-backups/full.js') ?>"></script>
     <script src="<?= asrplus_asset('../', 'settings-backups/now.js') ?>"></script>
 </section>

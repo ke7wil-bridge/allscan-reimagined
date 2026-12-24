@@ -80,7 +80,8 @@ class OffNode:
         """Newest first: [{'id', 'name', 'size', 'label'}], at most MAX_LISTED."""
         self.place.setup()
         config = self.config()
-        found = {"folder": self.list_folder, "sftp": self.list_sftp, "s3": self.list_s3}[config["type"]](config)
+        found = {"folder": self.list_folder, "sftp": self.list_sftp, "s3": self.list_s3,
+                 "smb": self.list_share, "nfs": self.list_share, "rclone": self.list_rclone}[config["type"]](config)
         good = {}
         for name, size in found:
             if backup.NAME.fullmatch(name) and 0 < size <= backup.MAX_ARCHIVE:
@@ -99,7 +100,8 @@ class OffNode:
         if not backup.NAME.fullmatch(name):
             raise OffNodeError("Choose a listed copy.")
         config = self.config()
-        data = {"folder": self.fetch_folder, "sftp": self.fetch_sftp, "s3": self.fetch_s3}[config["type"]](config, name)
+        data = {"folder": self.fetch_folder, "sftp": self.fetch_sftp, "s3": self.fetch_s3,
+                "smb": self.fetch_share, "nfs": self.fetch_share, "rclone": self.fetch_rclone}[config["type"]](config, name)
         if not data or len(data) > backup.MAX_ARCHIVE:
             raise OffNodeError("The copy at the destination is empty or too large to be a settings backup.")
         staged = self.staging() / name
@@ -209,6 +211,30 @@ class OffNode:
             raise OffNodeError("ASRPlus could not read that copy from the destination folder.") from None
         finally:
             os.close(fd)
+
+    # -- network share (SMB / NFS), mounted for the one step ---------------------
+    def list_share(self, config):
+        with self.place.mount_share(config) as folder:
+            return self.list_folder(folder)
+
+    def fetch_share(self, config, name):
+        with self.place.mount_share(config) as folder:
+            return self.fetch_folder(folder, name)
+
+    # -- rclone remote --------------------------------------------------------
+    def list_rclone(self, config):
+        folder = f'{config["remote"]}:{config["path"]}/{destination.host_label()}'
+        out = self.place.rclone(["lsf", "--files-only", "--format", "ps", "--separator", "|", folder], config)
+        found = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            name, _, size = line.rpartition("|")
+            if backup.NAME.fullmatch(name) and size.isdigit():
+                found.append((name, int(size)))
+        return found
+
+    def fetch_rclone(self, config, name):
+        folder = f'{config["remote"]}:{config["path"]}/{destination.host_label()}'
+        return self.place.rclone(["cat", "--max-size", str(backup.MAX_ARCHIVE), f"{folder}/{name}"], config)
 
     # -- sftp -----------------------------------------------------------------
     def _sftp(self, config, batch):
