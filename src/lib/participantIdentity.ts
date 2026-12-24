@@ -34,7 +34,13 @@ export function identityFromConnection(row: LiveConnectionRow): ParticipantIdent
 
 // Named service channels lack a verified participant callsign or AllStar node.
 // Keep them visible in status without offering client-management actions.
+// Local bridge transport nodes (1001-1009, 1999) are never connected clients.
+export function isBridgeTransportNode(node: string) {
+  return /^(?:100[1-9]|1999)$/.test(node.trim())
+}
+
 export function isBannableConnection(row: LiveConnectionRow) {
+  if (isBridgeTransportNode(row.node)) return false
   const identity = identityFromConnection(row)
   return Boolean(identity.callsign || identity.nodeNumber)
 }

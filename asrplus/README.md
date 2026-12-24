@@ -38,7 +38,7 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   node a signed `asr-update-start`, follows it with `asr-update-observe`, and
   moves on only after the node reports the new ASR version in fresh status for
   a settling period and the package's own updater reported this rollout's ASRPlus result (updated to the version the node now reports, or already current; a failure holds the node); the master
-  updates itself the same way. Failures hold the rollout (retry, skip,
+  updates itself the same way. Failures hold the rollout (a retry never passes over a failed ASRPlus update; retry, skip,
   cancel); pause and an optional window stop new nodes starting. Only final releases roll out unless the operator
   chooses to include beta and release candidates (a node installs exactly the release its master pinned). Traffic does
   not hold an update. It refuses to turn on where another update system runs.
@@ -217,6 +217,10 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   apply copies exactly those values into the master's capacity settings and
   each keyed member's signed settings as "held": capacity, refusing and idle
   enforcement stay off, so the network's own system keeps doing the work.
+  Every held member gets the master's values: `adopt values` (read-only, run on
+  a member) prints that member's own, and `memberValues` in the import block
+  names the copies on the master. A difference refuses the apply and names the
+  hub and the setting; a member without a copy is reported as not compared.
   Tiers given in stations must convert to a percent exactly, or the import is
   refused. A malformed or changed source refuses the whole apply with a plain
   message and changes nothing; existing ASRPlus capacity files are never

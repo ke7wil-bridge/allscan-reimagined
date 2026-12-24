@@ -24,7 +24,9 @@ CLIENT_ID = re.compile(r"^[0-9]{1,9}$")
 # ASR's standalone Kick identity (asr-api.php asr_standalone_kick_command).
 NATIVE_IDENTITY = re.compile(r"^[A-Z0-9][A-Z0-9_./-]{0,14}$")
 YSF_ID = re.compile(r"^[0-9]{5}$")
-MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17", "zello"})
+MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17", "dstar", "zello"})
+# D-Star is kick-only: it has no Net Bridge mode or link helper in ASR.
+NET_MODES = MODES - {"zello", "dstar"}
 NET_CARD_TYPES = frozenset({"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})
 OPERATIONS = frozenset({"connect", "disconnect", "kick", "mode"})
 
@@ -43,7 +45,7 @@ GLOBAL_BAN_ROOT = Path("/var/lib/allscan-reimagined/admin")
 # Every other bridge is kicked through its own standalone administration adapter.
 STANDALONE_KICK_HELPER = "/usr/local/sbin/allscan-reimagined-standalone-admin"
 STANDALONE_ROOT = Path("/run/asr-standalone-admin")
-STANDALONE_MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17"})
+STANDALONE_MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17", "dstar"})
 YSF_RUNTIME = Path("/run/allscan-reimagined-ysf-bridge-control")
 MANIFEST_FRESH_SECONDS = 30
 STEP_TIMEOUT = 45
@@ -171,7 +173,7 @@ def clean_request(command: dict) -> dict:
         raise BridgeControlError("bridge client is not allowed for this action")
     if client_id and (operation != "kick" or not CLIENT_ID.fullmatch(client_id) or int(client_id) < 1):
         raise BridgeControlError("invalid bridge client ID")
-    if operation == "mode" and mode not in MODES - {"zello"}:
+    if operation == "mode" and mode not in NET_MODES:
         raise BridgeControlError("invalid Net Bridge mode")
     if operation != "mode" and mode:
         raise BridgeControlError("bridge mode is not allowed for this action")

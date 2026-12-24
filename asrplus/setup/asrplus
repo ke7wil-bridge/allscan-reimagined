@@ -15,7 +15,7 @@ nodes. Nothing runs until you set a node up.
   On the member:       sudo asrplus finish <approval code>
   Anywhere:            sudo asrplus status | check | remove <node> | off
   On the master:       sudo asrplus policy show | set <node|all> name=value ... | rollback <node|all>
-  Existing ASRPlus:    sudo asrplus adopt scan | apply | verify | rollback  [--profile <file>]
+  Existing ASRPlus:    sudo asrplus adopt scan | values | apply | verify | rollback  [--profile <file>]
 """
 
 from __future__ import annotations
@@ -353,6 +353,14 @@ def refresh_capacity() -> None:
         print(f"Note: the capacity limit's node list was not updated ({error}).", file=sys.stderr)
 
 
+def update_order_note(hub: str) -> None:
+    """A new member is never added to rolling updates by itself; say so while they are on."""
+    plan = asrplus_update_manager.load_plan(asrplus_update_manager.Env(ROOT, system=SYSTEM))
+    if plan["enabled"] and hub not in plan["order"]:
+        print("Rolling updates are on, but this node is not in them yet. "
+              "To add it, tick it on the Updates page and set its place in the order.")
+
+
 def approve(args) -> int:
     require_root()
     payload = network()
@@ -392,6 +400,7 @@ def approve(args) -> int:
     controller = next(entry for entry in payload["hubs"] if entry.get("controller"))
     print(f"Approved {label} (node {node}). On that node, within one hour, run:")
     print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'], 'controllerNode': controller['node'], 'bridgeControl': bridge_control})}")
+    update_order_note(hub)
     return 0
 
 
@@ -656,6 +665,12 @@ def adopt(args) -> int:
                     print("  " + line)
             return 0
         require_root()
+        if args.action == "values":
+            if not args.node or not args.profile:
+                raise SetupError("values needs --node (this member's own number) and --profile")
+            print(json.dumps(asrplus_adopt.member_values(host, asrplus_adopt.load_profile(host, args.profile),
+                                                         check_node(args.node)), indent=2, sort_keys=True))
+            return 0
         if args.action == "apply":
             if not args.yes or not args.node or not args.name:
                 raise SetupError("apply needs --node, --name and --yes (run scan first)")
@@ -868,9 +883,9 @@ def main(argv: list[str] | None = None) -> int:
     item.add_argument("node")
     item.set_defaults(handler=remove)
     item = commands.add_parser("adopt", help="take over an ASRPlus this network already runs, in place")
-    item.add_argument("action", choices=["scan", "apply", "verify", "rollback"])
+    item.add_argument("action", choices=["scan", "values", "apply", "verify", "rollback"])
     item.add_argument("--profile", help="file describing this network's own pieces (see asrplus_adopt.py)")
-    item.add_argument("--node", help="for apply (and optionally scan): this node's number")
+    item.add_argument("--node", help="for apply and values (and optionally scan): this node's number")
     item.add_argument("--name", help="for apply: the network's name")
     item.add_argument("--json", action="store_true", help="for scan: machine-readable output")
     item.add_argument("--yes", action="store_true", help="confirm apply or rollback")
