@@ -201,10 +201,35 @@ only; the root helper re-checks every field.
 - **Test destination** creates the encrypted repository if it is not there yet
   (and nothing else).
 
-Not implemented here: restoring a whole node from a full backup (use restic
-directly, with the password above; see "Restore settings from a full backup" below
-for the settings-only restore) and VM qualification. This slice is tested offline with fake restic/rclone
-programs only; it has not been run against a real restic or a live node.
+Restoring a whole node from a full backup is a manual runbook (below), not a
+button. Offline tests use fake restic and rclone programs; a separate test runs
+the real restic program against a throw-away local repository (backup, list,
+retention, wrong-password refusal). It has not yet been run against a live node
+or a remote destination.
+
+### Whole-node restore runbook (manual, as root)
+
+Use this only when a node is lost or its disk was replaced. ASRPlus never does it
+for you, and nothing here is run automatically.
+
+1. Install the same operating system release and the same node hostname on the
+   new disk, plus `restic` (and `rclone` if that was the destination type).
+2. Get the repository password. It is the file `full-restic-password` in
+   `/var/lib/asrplus-settings-backup/` on the old node. Without it the backups
+   cannot be opened. Keep a copy somewhere safe, away from the node.
+3. Point restic at the destination. Folder or USB: `<path>/<hostname>`. SFTP:
+   `sftp:user@host:<directory>/<hostname>`. S3: `s3:<endpoint>/<bucket>/<prefix>/<hostname>`.
+   rclone: `rclone:<remote>:<path>/<hostname>`. Storage keys go in the
+   environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`), never on the
+   command line.
+4. List and choose: `restic -r <repo> --password-file <file> snapshots --tag asrplus-full`.
+5. Restore into an empty folder first and look before copying:
+   `restic -r <repo> --password-file <file> restore <id> --target /srv/restore`.
+6. Copy what you need into place (or restore with `--target /` on a freshly
+   installed node you are rebuilding), then reboot. Re-check the machine ID:
+   settings backups are bound to it and will be refused on a different one.
+7. Confirm Asterisk, ASR and ASRPlus services are running, then turn full
+   backups back on from this page so a new schedule starts.
 
 Alerts (optional, off unless network Alerts are on): the master raises one plain-English
 alert per node, through the existing Alerts channels, quiet hours and reminders, when

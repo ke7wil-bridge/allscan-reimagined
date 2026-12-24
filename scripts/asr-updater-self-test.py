@@ -360,6 +360,11 @@ def self_test():
             assert chosen["version"] == version
             assert chosen["url"] == base + name
             assert chosen["sha256"] == hashlib.sha256(package()).hexdigest()
+            # A fleet rollout pins its offered version; a final-only lookup skips pre-releases.
+            assert up.release_for_update("1.0.0-beta.7.5", pinned=version)["version"] == version
+            fails(lambda: up.release_for_update("1.0.0-beta.7.5", pinned="1.0.0-beta.9"))
+            fails(lambda: up.release_for_update("1.0.0-beta.7.5", final_only=True))
+            fails(lambda: up.release_for_update(version, pinned=version))  # never reinstalls or downgrades
             release["assets"][0]["browser_download_url"] = "https://example.invalid/" + name
             fails(lambda: up.release_for_update("1.0.0-beta.7.5"))
 

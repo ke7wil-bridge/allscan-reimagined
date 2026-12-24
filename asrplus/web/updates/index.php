@@ -33,6 +33,9 @@ if ($ok): ?>
       <label>Settle each node for
         <select id="grace"><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option></select>
       </label>
+      <label>Releases
+        <select id="channel"><option value="final">Final releases only</option><option value="preview">Include beta and release candidates</option></select>
+      </label>
       <button id="save-window" type="button" disabled>Save</button>
     </div>
     <p class="muted">A new node only starts inside the window. Traffic never holds an update: only the node's web page restarts.</p>

@@ -333,6 +333,26 @@ def record(result: dict) -> None:
     staged.replace(target)
 
 
+def record_refusal(error: Exception, old_version: str, new_version: str) -> None:
+    """An update refused before any change still leaves a result, so the master's
+    Update Manager never reports a node as updated when its ASRPlus was not."""
+    try:
+        record({"from": old_version or "unknown", "to": new_version or "unknown",
+                "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+                "result": "failed", "reason": str(error)})
+    except OSError:
+        pass
+
+
+def record_current(version: str) -> None:
+    """Nothing to change: say so, so the master can tell 'checked, current' from 'never ran'."""
+    try:
+        record({"from": version or "unknown", "to": version or "unknown",
+                "at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"), "result": "current"})
+    except OSError:
+        pass
+
+
 def upgrade(package: Path) -> int:
     state = installed_here()
     if state == "none":
@@ -341,18 +361,24 @@ def upgrade(package: Path) -> int:
     if state == "other":
         say("this node's ASRPlus was set up another way; it was left unchanged.")
         return 0
-    digest = verify_package(package)
-    new_version = read_version(package)
     old_version = read_version(path(LIB))
+    new_version = read_version(package)
+    try:
+        digest = verify_package(package)
+    except UpgradeError as error:
+        record_refusal(error, old_version, new_version)
+        raise
     try:
         old_digest = (path(LIB) / "PACKAGE-SHA256").read_text(encoding="utf-8").strip()
     except OSError:
         old_digest = ""
     if old_digest == digest:
         say(f"{old_version} is already current.")
+        record_current(old_version)
         return 0
     if old_version and version_key(new_version) < version_key(old_version):
         say(f"{old_version} is newer than the {new_version} in this release; it was left unchanged.")
+        record_current(old_version)
         return 0
     echo_unit = "asrplus-echolink-logging.service"
     target = path(UNIT_DIR) / echo_unit
@@ -361,7 +387,9 @@ def upgrade(package: Path) -> int:
         if (target.is_symlink() or not target.is_file() or
                 not any(item.is_file() and not item.is_symlink() and item.read_bytes() == target.read_bytes()
                         for item in (previous, package / "systemd" / echo_unit))):
-            raise UpgradeError("existing EchoLink logging unit is not owned by this package")
+            error = UpgradeError("existing EchoLink logging unit is not owned by this package")
+            record_refusal(error, old_version, new_version)
+            raise error
     now = _dt.datetime.now(_dt.timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     states = unit_states()

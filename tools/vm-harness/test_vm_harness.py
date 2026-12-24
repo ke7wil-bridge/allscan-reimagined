@@ -54,7 +54,7 @@ def make(argv, fake):
 
 class Tests(unittest.TestCase):
     def test_refuses_vm_outside_allowlist(self):
-        for bad in ("asr-qa-asl3-template", "asr-beta-test-641893", "josh-asl3-dev-4", "thomas-asl3-test-1"):
+        for bad in ("asr-qa-asl3-template", "asr-beta-test-641894", "josh-asl3-dev-4", "thomas-asl3-test-1"):
             fake = Fake()
             args = h.parse(["--vm", bad, "--ip", f"{bad}=192.168.122.9", "--dry-run"])
             with self.assertRaises(h.Refused):
@@ -85,7 +85,7 @@ class Tests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(h.main(["--dry-run", "--evidence-root", "/nonexistent-root", *IPS]), 0)
         plan = json.loads(out.getvalue())
-        self.assertEqual(plan["vms"], list(h.ALLOWED_VMS))
+        self.assertEqual(plan["vms"], list(h.DEFAULT_VMS))
         self.assertEqual(plan["roles"]["josh-asl3-dev-1"], "controller")
         self.assertTrue(any("capacity-cap on josh-asl3-dev-2" in s for s in plan["steps"]))
         self.assertEqual(fake.calls, [])
@@ -153,6 +153,8 @@ class Tests(unittest.TestCase):
         self.assertFalse(h.evaluate_capacity(dict(good, overflow={"ok": False, "decision": "deny",
                                                                    "reason": "other"}), 2)[0])
         self.assertFalse(h.evaluate_capacity(None, 2)[0])
+        self.assertTrue(h.evaluate_capacity(dict(good, baseline=1, admitted=1), 2)[0])
+        self.assertFalse(h.evaluate_capacity(dict(good, baseline=2, admitted=0), 2)[0])
 
     def test_evaluate_archivedir(self):
         self.assertTrue(h.evaluate_archivedir({"dir": "/var/log/asrplus-idle", "files": ["20261221.txt"]},
@@ -162,8 +164,44 @@ class Tests(unittest.TestCase):
         self.assertFalse(h.evaluate_archivedir({}, "/y")[0])
 
     def test_probe_scripts_compile(self):
-        compile(h.CAPACITY_PROBE, "probe", "exec")
-        compile(h.ARCHIVE_PROBE, "probe", "exec")
+        for name in ("CAPACITY_PROBE", "ARCHIVE_PROBE", "STATUS_PROBE", "CONTROLLER_PROBE"):
+            compile(getattr(h, name), name, "exec")
+
+    def test_capacity_probe_sends_canonical_json(self):
+        # The daemon refuses requests that are not sorted compact JSON ("noncanonical").
+        self.assertIn('sort_keys=True, separators=(",", ":")', h.CAPACITY_PROBE)
+
+    def test_evaluate_idle(self):
+        live = {"updated": 1, "action": None}
+        view = lambda mode, **k: {"idle": dict({"mode": mode, "problem": "", "live": live}, **k)}
+        self.assertTrue(h.evaluate_idle(view("monitor"), "monitor")[0])
+        self.assertFalse(h.evaluate_idle(view("enforce"), "monitor")[0])
+        self.assertFalse(h.evaluate_idle(view("monitor", problem="x"), "monitor")[0])
+        self.assertFalse(h.evaluate_idle(view("monitor", live={"action": "disconnected"}), "monitor")[0])
+        self.assertFalse(h.evaluate_idle(view("monitor", live={"lastDisconnected": {"node": "1"}}), "monitor")[0])
+        self.assertFalse(h.evaluate_idle(view("monitor", live=None), "monitor")[0])
+        self.assertTrue(h.evaluate_idle(view("off", live=None), "off")[0])
+        self.assertFalse(h.evaluate_idle({}, "monitor")[0])
+
+    def test_evaluate_exempt(self):
+        ok = {"exemptList": {"state": "verified", "revision": 4, "problem": ""}}
+        self.assertTrue(h.evaluate_exempt(ok, "verified")[0])
+        self.assertFalse(h.evaluate_exempt(ok, "none")[0])
+        bad = {"exemptList": {"state": "verified", "revision": 4, "problem": "list refused"}}
+        self.assertFalse(h.evaluate_exempt(bad, "verified")[0])
+        self.assertFalse(h.evaluate_exempt({}, "verified")[0])
+        self.assertTrue(h.evaluate_exempt_agree({"a": ok, "b": ok})[0])
+        other = {"exemptList": {"state": "verified", "revision": 3, "problem": ""}}
+        self.assertFalse(h.evaluate_exempt_agree({"a": ok, "b": other})[0])
+        self.assertFalse(h.evaluate_exempt_agree({"a": ok, "b": {}})[0])
+
+    def test_evaluate_rejoin(self):
+        before = {"heard": {"m.json": 100}, "now": 101}
+        self.assertTrue(h.evaluate_rejoin(before, {"heard": {"m.json": 250}, "now": 260}, 200)[0])
+        self.assertFalse(h.evaluate_rejoin(before, {"heard": {"m.json": 150}, "now": 260}, 200)[0])
+        self.assertFalse(h.evaluate_rejoin(before, {"heard": {"m.json": 200}, "now": 400}, 150)[0])
+        self.assertFalse(h.evaluate_rejoin({"heard": {}}, before, 0)[0])
+        self.assertFalse(h.evaluate_rejoin(before, None, 0)[0])
 
 
 class ArgumentHygieneTest(unittest.TestCase):
@@ -179,3 +217,72 @@ class ArgumentHygieneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewScenarioTests(unittest.TestCase):
+    PAIR = ["--vm", "josh-asl3-dev-3", "--vm", "asr-beta-test-641893", "--controller", "josh-asl3-dev-3"]
+
+    def make(self, fake, extra):
+        root = tempfile.mkdtemp()
+        ips = ["--ip", "josh-asl3-dev-3=192.168.122.13", "--ip", "asr-beta-test-641893=192.168.122.13"]
+        args = h.parse(["--evidence-root", root, "--issue-date", "20261221", *self.PAIR, *ips, *extra])
+        return h.Harness(args, runner=fake, sleep=lambda s: None)
+
+    def test_641893_allowed_template_still_refused(self):
+        fake = Fake()
+        args = h.parse(["--vm", "asr-qa-asl3-template", "--ip", "asr-qa-asl3-template=192.168.122.9", "--dry-run"])
+        with self.assertRaises(h.Refused):
+            h.Harness(args, runner=fake)
+        self.assertEqual(self.make(fake, ["--dry-run"]).roles,
+                         {"josh-asl3-dev-3": "controller", "asr-beta-test-641893": "member"})
+
+    def test_idle_and_exemptions_pass_and_fail(self):
+        good = {"idle": {"mode": "monitor", "problem": "", "live": {"updated": 1, "action": None}},
+                "exemptList": {"state": "verified", "revision": 2, "problem": ""}}
+        outcome = self.make(Fake(probe=good), ["--scenario", "idle-disconnect", "--scenario", "exemptions"]).execute()
+        self.assertTrue(outcome["pass"])
+        self.assertEqual(len(outcome["results"]), 5)  # 2 idle + 2 exempt + agreement
+        enforcing = dict(good, idle=dict(good["idle"], mode="enforce"))
+        self.assertFalse(self.make(Fake(probe=enforcing), ["--scenario", "idle-disconnect"]).execute()["pass"])
+
+    def test_controller_loss_stops_checks_and_always_restarts(self):
+        state = {"n": 0}
+
+        class Loss(Fake):
+            def __call__(self, args, data=None, timeout=0):
+                if args[0] == "ssh":
+                    self.calls.append(list(args))
+                    ip = [a for a in args if "@" in a][0]
+                    script = data.decode()
+                    if "CONTROLLER" in args or "systemctl" in script:
+                        verb = args[-1]
+                        if verb == "read":
+                            state["n"] += 1
+                            return 0, json.dumps({"heard": {"m.json": 100 if state["n"] == 1 else 300},
+                                                  "now": 110 if state["n"] == 1 else 310}) + "\n"
+                        return 0, json.dumps({"action": verb, "rc": 0, "now": 200}) + "\n"
+                    return 0, json.dumps(self.probe) + "\n"
+                return super().__call__(args, data, timeout)
+
+        fake = Loss()
+        outcome = self.make(fake, ["--scenario", "controller-loss"]).execute()
+        self.assertTrue(outcome["pass"], outcome["results"])
+        verbs = [c[-1] for c in fake.calls if c[0] == "ssh" and c[-1] in ("stop", "start")]
+        self.assertEqual(verbs, ["stop", "start"])
+
+    def test_controller_loss_restarts_even_if_member_check_fails(self):
+        class Boom(Fake):
+            def __call__(self, args, data=None, timeout=0):
+                if args[0] == "ssh":
+                    self.calls.append(list(args))
+                    if "systemctl" in data.decode():
+                        verb = args[-1]
+                        return 0, json.dumps({"action": verb, "rc": 0, "now": 200, "heard": {"m.json": 1}}) + "\n"
+                    raise RuntimeError("ssh broke")
+                return super().__call__(args, data, timeout)
+
+        fake = Boom()
+        with self.assertRaises(RuntimeError):
+            self.make(fake, ["--scenario", "controller-loss"]).execute()
+        verbs = [c[-1] for c in fake.calls if c[0] == "ssh" and c[-1] in ("stop", "start")]
+        self.assertEqual(verbs, ["stop", "start"])
