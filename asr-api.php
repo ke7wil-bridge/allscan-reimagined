@@ -2904,7 +2904,10 @@ function asr_net_bridge_activate_mode(string $mode): array {
     $helper = '/usr/local/sbin/allscan-reimagined-net-bridge-mode-control';
     if (!is_executable($helper)) asr_error('Unified Net Bridge mode control is not installed.', 503);
     $lines = []; $status = 1;
-    exec('sudo -n ' . escapeshellarg($helper) . ' --mode ' . escapeshellarg($mode) . ' 2>&1', $lines, $status);
+    // Plain "dmr" is TGIF to old and new helpers alike; an older helper, its sudo
+    // rule and the Docker host broker all refuse "dmr-tgif".
+    $argument = $mode === 'dmr-tgif' ? 'dmr' : $mode;
+    exec('sudo -n ' . escapeshellarg($helper) . ' --mode ' . escapeshellarg($argument) . ' 2>&1', $lines, $status);
     $payload = null;
     foreach (array_reverse($lines) as $line) {
         $decoded = json_decode($line, true);
