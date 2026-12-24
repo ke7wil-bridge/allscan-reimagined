@@ -1,0 +1,12 @@
+[Unit]
+Description=ASRPlus shared favorites sync (off unless /etc/asrplus/shared-favorites.json says enabled)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/asrplus/shared-favorites/favorites_master.py /etc/asrplus/shared-favorites.json
+User=root
+RuntimeDirectory=allscan-reimagined
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ExecStartPre=/usr/bin/install -d -m 0750 /var/lib/asrplus
+ProtectSystem=full
