@@ -21,6 +21,8 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RuntimeDirectory=asrplus-share
+RuntimeDirectoryMode=0700
 ReadWritePaths=/var/lib/asrplus-settings-backup
 ReadWritePaths=/var/lib/asrplus-settings-backup-status
 # Folder destinations are limited to these roots by the uploader itself.

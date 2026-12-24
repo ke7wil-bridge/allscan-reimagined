@@ -48,7 +48,7 @@ RCLONE_NAME = "rclone.conf"               # root-owned rclone remotes, put there
 STATUS_NAME = "full.json"                 # public status directory; no secrets
 # Everything named full-* in the state directory is also excluded from the backup itself.
 STATE_EXCLUDE = "/var/lib/asrplus-settings-backup/full-*"
-TYPES = dest.TYPES + ("rclone",)
+TYPES = dest.TYPES
 BIN_DIRS = ("/usr/bin", "/usr/local/bin", "/bin")
 VOLATILE = ("proc", "sys", "dev", "run", "tmp", "var/tmp", "var/cache")
 EXCLUDES = (*("/" + name for name in VOLATILE), "/var/lib/apt/lists",
@@ -386,6 +386,13 @@ class FullBackup:
 
     def run_tool(self, args, config, timeout, test=False):
         """Run restic; returns (exit code, stderr text kept only for classification)."""
+        if config["type"] in dest.share.TYPES:
+            try:
+                with dest.share.mounted(config, root=self.root, owner=self.owner, runner=self.runner,
+                                        bin_dirs=dest.share.BIN_DIRS) as folder:
+                    return self.run_tool(args, folder, timeout, test)
+            except dest.share.ShareError as error:
+                raise FullError(str(error)) from None
         restic = find_tool("restic", self.bin_dirs)
         repo, extra = self.repository(config, test)
         command = [restic, "-r", repo, *extra, *args]
