@@ -6,11 +6,12 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,12 +45,11 @@ class Publisher(unittest.TestCase):
         self.history = self.run_root / "history.json"
         self.now = int(time.time())
 
-    def write(self, raw, cache, mode=0o644):
+    def write(self, raw, cache):
         for path, data in ((publish.state_file(SITE, self.run_root), raw),
                            (publish.cache_file(SITE, self.run_root), cache)):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data))
-            os.chmod(path, mode)
 
     def payload(self):
         return publish.build_payload(SITE, self.now, self.run_root, self.history)
@@ -76,10 +76,20 @@ class Publisher(unittest.TestCase):
             self.write(r, c)
             self.assertEqual(self.payload()["events"], [])
 
-    def test_writable_inputs_refused(self):
-        self.write(*fixtures(self.now), mode=0o666)
-        with self.assertRaises(ValueError):
+    def test_writable_or_linked_inputs_refused(self):
+        self.write(*fixtures(self.now))
+        real = os.fstat
+
+        def writable(fd):
+            info = real(fd)
+            return os.stat_result((info.st_mode | stat.S_IWOTH, *info[1:10]))
+
+        with patch.object(common.os, "fstat", writable), self.assertRaises(ValueError):
             self.payload()
+        link = self.run_root / "link.json"
+        link.symlink_to(publish.cache_file(SITE, self.run_root))
+        with self.assertRaises(OSError):
+            common.read_trusted_json(link, 1024)
 
     def test_stream_sends_only_with_fresh_evidence_and_pins_ssh(self):
         self.write(*fixtures(self.now))
