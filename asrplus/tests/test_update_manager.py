@@ -451,6 +451,92 @@ class ManagerTests(unittest.TestCase):
         manager.tick(self.env)
         self.assertEqual(self.node_state(), "done")
 
+    def start_install(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+
+    def observe(self, state, **extra):
+        """One progress check: due, asked, answered, read."""
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.answer("hub-b", state, **extra)
+        manager.tick(self.env)
+
+    def test_retry_never_passes_over_a_failed_asrplus_update(self):
+        self.finish_install()
+        failed = self.self_update_record("restored", to="0.5.0")
+        self.report("hub-b", "1.3.0", asrplus_self_update=failed)
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "failed")
+        manager.control(self.env, "resume")            # ASR is current now, ASRPlus still is not
+        manager.tick(self.env)
+        manager.tick(self.env)
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual((run["status"], run["nodes"][0]["state"]), ("held", "failed"))
+        self.assertEqual(self.queued("hub-c"), [])
+        manager.control(self.env, "resume")            # repaired on the node, then retried
+        manager.tick(self.env)
+        self.clock.value += manager.GRACE_DEFAULT
+        self.report("hub-b", "1.3.0")
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "done")
+
+    def test_failed_asrplus_text_only_claims_a_restore_that_happened(self):
+        for result, text in (("restored", "was put back"), ("failed", "check ASRPlus on it")):
+            with self.subTest(result=result):
+                self.tearDown()
+                self.setUp()
+                self.finish_install()
+                self.report("hub-b", "1.3.0", asrplus_self_update=self.self_update_record(result, to="0.5.0"))
+                manager.tick(self.env)
+                self.assertIn(text, manager.load_state(self.env)["run"]["reason"])
+
+    def test_retry_after_a_lost_install_still_checks_the_node(self):
+        self.start_install()
+        self.clock.value += manager.INSTALL_TIMEOUT + 1
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "failed")
+        manager.control(self.env, "resume")
+        manager.tick(self.env)                          # sent again
+        self.answer("hub-b", "current", job="", message="ASR is up to date")
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "verifying")   # it finished meanwhile: check it, do not assume
+
+    def test_retry_after_an_unclear_start_still_checks_the_node(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "failed", job="", message="ASR's updater did not answer")   # but it had begun
+        manager.tick(self.env)
+        self.report("hub-b", "1.3.0", asrplus_self_update=self.self_update_record("failed", to="0.5.0"))
+        manager.control(self.env, "resume")
+        manager.tick(self.env)
+        manager.tick(self.env)
+        self.assertEqual((self.node_state(), manager.load_state(self.env)["run"]["status"]), ("failed", "held"))
+
+    def test_unreadable_progress_is_asked_again_before_it_holds(self):
+        self.start_install()
+        self.observe("failed", message="ASR's updater did not answer")
+        self.assertEqual((self.node_state(), manager.load_state(self.env)["run"]["status"]), ("installing", "running"))
+        self.observe("installing")                      # a good answer starts the count again
+        for _ in range(manager.UNREADABLE_LIMIT - 1):
+            self.observe("failed", message="ASR's updater did not answer")
+        self.assertEqual(self.node_state(), "installing")
+        self.observe("failed", message="ASR's updater did not answer")
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual((run["status"], run["nodes"][0]["state"]), ("held", "failed"))
+        self.assertIn("could not be read", run["reason"])
+
+    def test_a_node_already_current_says_its_last_asrplus_update_failed(self):
+        self.ready()
+        self.report("hub-b", "1.3.0", asrplus_self_update=self.self_update_record("failed", to="0.5.0"))
+        run = manager.start(self.env)
+        self.assertEqual(run["nodes"][0]["state"], "current")
+        self.assertIn("last ASRPlus update failed", run["nodes"][0]["message"])
+
     def test_previews_are_never_offered_unless_chosen(self):
         self.env.release_lookup = lambda: {"version": "1.3.0-rc.1", "sha256": SHA}
         offer = manager.check(self.env, force=True)

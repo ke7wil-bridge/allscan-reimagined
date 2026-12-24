@@ -63,6 +63,7 @@ OBSERVE_INTERVAL = 10
 INSTALL_TIMEOUT = 2700
 BUSY_RETRY = 60
 BUSY_ATTEMPTS = 10
+UNREADABLE_LIMIT = 6         # progress checks in a row without a readable answer
 VERIFY_TIMEOUT = 900         # after the settling period
 STATUS_FRESH = 60
 GRACE_DEFAULT, GRACE_MIN, GRACE_MAX = 300, 60, 1800
@@ -484,6 +485,14 @@ def update_light(view: dict, item: dict | None, target: str) -> dict:
     return {"state": light, "text": LIGHT_TEXT[light]}
 
 
+def _already_current(view: dict) -> str:
+    """Why a node needs no ASR update, without hiding an ASRPlus update that failed there."""
+    text = f"Already on {view['asrVersion']}"
+    if view["selfUpdate"].get("result") in {"failed", "restored"}:
+        text += "; its last ASRPlus update failed"
+    return text
+
+
 def _managed_here(env: Env) -> str:
     return "adopted" if env.adopted.exists() else "package"
 
@@ -647,7 +656,12 @@ def _step(env: Env, net: asrplus_network.Network, plan: dict, run: dict) -> bool
         run["reason"] = ""
         view = node_view(env, hub, now)
         if view["asrVersion"] and older(view["asrVersion"], target["version"]) is False:
-            item.update(state="current", message=f"Already on {view['asrVersion']}")
+            if item.get("attempted"):
+                # This rollout asked for it: a retry still checks the node and its ASRPlus.
+                item.update(state="verifying", since=now, message="")
+                journal(env, "verifying", item["id"], view["asrVersion"])
+                return True
+            item.update(state="current", message=_already_current(view))
             journal(env, "current", item["id"], view["asrVersion"])
             return True
         if not hub.controller:
@@ -673,7 +687,7 @@ def _step(env: Env, net: asrplus_network.Network, plan: dict, run: dict) -> bool
         reply = _member_result(env, hub.id, item["commandId"])
         if reply is None:
             if now - int(item["since"]) > DELIVERY_TIMEOUT:
-                item["state"] = "pending"
+                item.update(state="pending", attempted=True)
                 _hold(env, run, item, "The master could not reach this node to start its update.")
                 return True
             if _expired_unsent(env, hub.id, item["commandId"]):
@@ -721,7 +735,11 @@ def _step(env: Env, net: asrplus_network.Network, plan: dict, run: dict) -> bool
 def _apply_start(env: Env, run: dict, item: dict, reply: dict, now: int) -> bool:
     state = reply.get("updateState")
     message = str(reply.get("message") or "")
-    if state == "current":
+    if state == "current" and item.get("attempted"):
+        # An earlier try in this rollout installed it, so check it like any other update.
+        item.update(state="verifying", since=now, message="")
+        journal(env, "verifying", item["id"], message)
+    elif state == "current":
         item.update(state="current", message="Already up to date")
         journal(env, "current", item["id"], message)
     elif state == "busy":
@@ -732,16 +750,27 @@ def _apply_start(env: Env, run: dict, item: dict, reply: dict, now: int) -> bool
             item.update(state="pending", retryEpoch=now + BUSY_RETRY, message="Busy; trying again shortly")
             journal(env, "busy", item["id"], message)
     elif state in {"failed", None} or not JOB.fullmatch(str(reply.get("jobId", ""))):
-        item["state"] = "failed"
+        item.update(state="failed", attempted=True)   # it may have begun without saying so
         _hold(env, run, item, f"The update could not start: {message or 'no reason given'}")
     else:
-        item.update(state="installing", jobId=reply["jobId"], since=now, observeSent=now, observeId="")
+        item.update(state="installing", jobId=reply["jobId"], since=now, observeSent=now, observeId="",
+                    attempted=True, unreadable=0)
         journal(env, "installing", item["id"], reply["jobId"])
     return True
 
 
 def _apply_progress(env: Env, run: dict, item: dict, reply: dict, now: int) -> bool:
     state = reply.get("updateState")
+    if state == "failed" and reply.get("restoration") is None:
+        # ASR's updater always says what it restored when an install fails. Without
+        # that, only this progress check failed; the install may still be running.
+        item["unreadable"] = int(item.get("unreadable") or 0) + 1
+        if item["unreadable"] >= UNREADABLE_LIMIT:
+            item["state"] = "failed"
+            detail = str(reply.get("message") or "no reason given").rstrip(".")
+            _hold(env, run, item, f"The update's progress could not be read ({detail}). Check the node, then try it again.")
+        return True
+    item["unreadable"] = 0
     if state == "complete":
         item.update(state="verifying", since=now, message="")
         journal(env, "installed", item["id"], run["target"]["version"])
@@ -768,14 +797,15 @@ def _verify(env: Env, hub: asrplus_network.Hub, plan: dict, run: dict, item: dic
             _hold(env, run, item, f"The node did not come back on {target}.")
             return True
         return False
-    if waited < plan["graceSeconds"]:
-        return False
     plus = view["selfUpdate"]
     fresh = bool(plus) and _epoch(plus.get("at", "")) >= int(run["startedEpoch"])
-    if fresh and plus["result"] in {"restored", "failed"}:
+    if fresh and plus["result"] in {"restored", "failed"}:   # final: settling cannot change it
         item["state"] = "failed"
-        _hold(env, run, item, "ASR updated, but the ASRPlus update on this node failed and was put back.")
+        _hold(env, run, item, "ASR updated, but the ASRPlus update on this node failed"
+              + (" and was put back." if plus["result"] == "restored" else "; check ASRPlus on it."))
         return True
+    if waited < plan["graceSeconds"]:
+        return False
     if view["asrplusManaged"] == "package":
         # The package's own updater must report this rollout's result, and the
         # ASRPlus version the node reports must be the one that update installed.
@@ -915,7 +945,7 @@ def start(env: Env, actor: str = "") -> dict:
             row = {"id": hub.id, "label": hub.label, "node": hub.node, "controller": hub.controller,
                    "state": "pending", "message": "", "fromVersion": view["asrVersion"]}
             if behind is False:
-                row.update(state="current", message=f"Already on {view['asrVersion']}")
+                row.update(state="current", message=_already_current(view))
             nodes.append(row)
         if all(row["state"] == "current" for row in nodes):
             raise UpdateManagerError(f"Every chosen node already runs ASR {offer['version']}.")
