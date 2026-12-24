@@ -1773,7 +1773,9 @@ function asr_bridge_status_payload(): array {
     if ($externalZello) {
         // No fallback to legacy web-root files or stale bridge-live data.
         $allstarLinked = $bridge['zello']['allstar_linked'] ?? null;
+        $zelloLinkEvents = $bridge['zello']['client_events'] ?? null;
         $bridge['zello'] = $allstarLinked === null ? [] : ['allstar_linked' => $allstarLinked];
+        if (is_array($zelloLinkEvents)) $bridge['zello']['client_events'] = $zelloLinkEvents;
         $clients['zello'] = [];
         $counts['zello'] = 0;
         $clientMeta['zello'] = ['kind' => 'recent', 'mode' => 'zello'];
@@ -1815,7 +1817,9 @@ function asr_bridge_status_payload(): array {
                 'active'=>$active, 'role'=>$active ? 'source' : 'idle', 'state'=>$active ? 'TX ACTIVE' : 'Idle',
                 'current_user'=>$current, 'caller'=>$current, 'last_user'=>$lastUser ?: '-',
                 'last_source_user'=>$lastUser, 'last_source_epoch'=>$lastEpoch,
-                'recent_users'=>$clients['zello'], 'tx_events'=>$zelloEvents, 'client_events'=>[],
+                'recent_users'=>$clients['zello'], 'tx_events'=>$zelloEvents,
+                // CONN/DISC rows come from the status collector's link tracking (#777).
+                'client_events'=>is_array($bridge['zello']['client_events'] ?? null) ? $bridge['zello']['client_events'] : [],
             ]);
         }
     }
