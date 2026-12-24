@@ -5498,7 +5498,10 @@ if($asrTimerSelected !== '') {
 		var known = Array.prototype.some.call(setupDmrNetwork.options, function(option) { return option.value === wanted; });
 		if(!known) return;
 		delete setupPanel.dataset.editingManagedDmr;
-		setupMode.value = 'dmr'; setupPath.value = 'standard'; setupDmrNetwork.value = wanted;
+		setupMode.value = 'dmr'; setupDmrNetwork.value = wanted;
+		// Prefer the Net Bridge path (one DMR Net Bridge per network) when it is available.
+		var netOption = setupPath.querySelector('option[value="net"]');
+		setupPath.value = netOption && !netOption.disabled ? 'net' : 'standard';
 		if(setupTitle) delete setupTitle.dataset.userEdited;
 		updateSetupMode();
 		setupPanel.hidden = false;

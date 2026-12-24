@@ -19,5 +19,5 @@ The Net Bridge (node 1999) lists each DMR network as its own mode: `dmr-tgif`,
 - **sudoers:** `--mode dmr-[a-z][a-z0-9]*` is allowed next to the five plain modes
   (`scripts/asr-reapply.sh`, `docker/layered-reapply.sh`). Existing nodes get it
   from the next reapply or update.
-- **Mode box:** full names ("DMR – FreeDMR", "Yaesu System Fusion (YSF)"), DMR
+- **Mode box:** full names ("DMR – FreeDMR", "YSF"), DMR
   networks together first.

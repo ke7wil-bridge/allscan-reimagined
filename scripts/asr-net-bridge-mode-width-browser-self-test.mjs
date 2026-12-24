@@ -29,7 +29,7 @@ try {
       const modes = ['DMR', 'YSF', 'P25', 'NXDN', 'M17']
       // The real option text the dashboard shows (netBridgeModeOptions).
       const dmrNames = ['DMR – TGIF', 'DMR – FreeDMR', 'DMR – DMR+', 'DMR – System X', 'DMR – AmComm', 'DMR – VKDMR', 'DMR – Custom (ADN)']
-      const names = { DMR: 'DMR – Custom (ADN)', YSF: 'Yaesu System Fusion (YSF)', P25: 'P25', NXDN: 'NXDN', M17: 'M17' }
+      const names = { DMR: 'DMR – Custom (ADN)', YSF: 'YSF', P25: 'P25', NXDN: 'NXDN', M17: 'M17' }
       const optionTexts = [...dmrNames, names.YSF, names.P25, names.NXDN, names.M17]
       const existing = document.querySelector('.allscan-bridge-grid')
       const grid = document.createElement('div')

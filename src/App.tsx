@@ -78,6 +78,8 @@ import {
   type TgifKickResult,
   netBridgeModeOptions,
   netBridgeModeProtocol,
+  netBridgeSelectedKey,
+  netBridgeCardMatchesKey,
   normalizeNetBridgeModeKey,
   restartAsteriskCommand,
   repairStandardBridge,
@@ -693,17 +695,23 @@ function App({ config }: { config: RuntimeConfig }) {
   const [dmrTalkgroupInputs, setDmrTalkgroupInputs] = useState<Record<string, string>>({})
   const [bridgeDestinationInputs, setBridgeDestinationInputs] = useState<Record<string, string>>({})
   const [m17ModuleInputs, setM17ModuleInputs] = useState<Record<string, string>>({})
-  const [netBridgeMode, setNetBridgeMode] = useState(() => normalizeNetBridgeModeKey(config.netBridgeMode) || 'dmr-tgif')
+  const [netBridgeMode, setNetBridgeMode] = useState(() => netBridgeSelectedKey(config.netBridgeMode, config.netBridgeDmrNetwork) || 'dmr-tgif')
   const [netBridgeModeError, setNetBridgeModeError] = useState('')
   // A DMR network picked in the Mode box that is not set up yet; Connect opens its setup instead.
   const [dmrSetupChoice, setDmrSetupChoice] = useState('')
-  const activeNetBridgeModeRef = useRef(normalizeNetBridgeModeKey(config.netBridgeMode) || 'dmr-tgif')
+  const activeNetBridgeModeRef = useRef(netBridgeSelectedKey(config.netBridgeMode, config.netBridgeDmrNetwork) || 'dmr-tgif')
   const pendingNetBridgeModeRef = useRef('')
   const modeSwitchPromiseRef = useRef<Promise<void> | null>(null)
   const pendingConnectBridgeRef = useRef('')
   const bridgeControlBusyRef = useRef('')
   const [bridgeControlBusy, setBridgeControlBusy] = useState('')
   const netBridgeModeChoices = useMemo(() => netBridgeModeOptions(config.bridges), [config.bridges])
+  // A Net Bridge card is selected by protocol, and for DMR by network (one Net Bridge per network).
+  const netBridgeCardIsSelected = useCallback((card: BridgeCardView) => {
+    if (card.mode.toLowerCase() !== netBridgeModeProtocol(netBridgeMode)) return false
+    const bridgeConfig = config.bridges.find((bridge) => bridge.id === card.id)
+    return !bridgeConfig || card.cardType !== 'dmr_net' || netBridgeCardMatchesKey(bridgeConfig, netBridgeMode)
+  }, [config.bridges, netBridgeMode])
   const netBridgeModeSelectValue = dmrSetupChoice || netBridgeMode
   const netBridgeModeLabel = (mode: string) => netBridgeModeChoices.find((option) => option.value === mode)?.label || mode.toUpperCase()
   const m17NetConfig = config.bridges.find((bridge) => bridge.cardType === 'm17_net')
@@ -935,11 +943,11 @@ function App({ config }: { config: RuntimeConfig }) {
     const isCurrentTalker = talker === currentTalker
 
     const modeCard = transportNode === '1999'
-      ? bridgeState.cards.find((card) => card.node === '1999' && card.mode.toLowerCase() === netBridgeModeProtocol(netBridgeMode))
+      ? bridgeState.cards.find((card) => card.node === '1999' && netBridgeCardIsSelected(card))
       : undefined
     const sourceCard = bridgeState.cards.find((card) => {
       if (transportNode === '1001') return card.cardType === 'standard' && card.status === 'Source/TX'
-      return card.node === '1999' && card.mode.toLowerCase() === netBridgeModeProtocol(netBridgeMode) && card.status === 'Source/TX'
+      return card.node === '1999' && netBridgeCardIsSelected(card) && card.status === 'Source/TX'
     })
     const cacheKey = `${transportNode}:${transportNode === '1999' ? netBridgeMode : 'standard'}:${talker.startedEpoch || talker.eventEpoch}`
     if (transportNode === '1999' && modeCard
@@ -1056,7 +1064,7 @@ function App({ config }: { config: RuntimeConfig }) {
       node: transportNode === '1999' ? 'Net Bridge' : 'Bridge',
       description: identity.description,
     }
-  }, [bridgeState.cards, currentTalker, netBridgeMode])
+  }, [bridgeState.cards, currentTalker, netBridgeMode, netBridgeCardIsSelected])
   const talkerCards = useMemo(() => {
     const bridgeTalkers = bridgeTalkerFeed(bridgeState.cards)
     const cutoff = Math.floor(clock.getTime() / 1000) - TALKER_HISTORY_MAX_AGE_SECONDS
