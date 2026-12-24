@@ -72,6 +72,8 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
           <input id="command-node" aria-label="Node number" placeholder="Node #" inputmode="numeric" maxlength="10" pattern="[0-9]{3,10}" required disabled>
           <select id="command-action" aria-label="Connection action" disabled>
             <option value="connect">Connect</option>
+            <option value="monitor">Monitor</option>
+            <option value="local-monitor">Local monitor</option>
             <option value="disconnect">Disconnect</option>
           </select>
           <button id="command-go" type="submit" disabled>Go</button>

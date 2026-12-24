@@ -108,6 +108,13 @@ DSTAR_LINK_RE = re.compile(
     r"Rptr:\s+[A-Z0-9 ]{1,8}\s+Refl:\s+([A-Z0-9]{3,7})\s+([A-Z])\s+Dir:\s+Outgoing\s*$", re.I)
 DSTAR_LOG_DIR_RE = re.compile(r"/var/log/mmdvm/DStarGateway_[a-z0-9][a-z0-9_-]{0,31}")
 DSTAR_PROTOCOL_LABELS = {"dcs": "DCS", "dextra": "DExtra", "dplus": "DPlus"}
+# A private xlxd reflector writes its linked nodes to an XML report; that is a
+# verified client roster. Public reflectors share none, so the path is opt-in.
+DSTAR_ROSTER_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]{1,200}\.xml")
+DSTAR_ROSTER_MAX_AGE_SECONDS = 30
+DSTAR_RPTR_RE = re.compile(r"Rptr:\s+([A-Z0-9 ]{1,8}?)\s+Refl:", re.I)
+DSTAR_ROSTER_NODES_RE = re.compile(r"<[^<>\n]*linked nodes>(.*?)</[^<>\n]*linked nodes>", re.S)
+DSTAR_ROSTER_NODE_RE = re.compile(r"<NODE>(.*?)</NODE>", re.S)
 NXDN_RF_HEADER_RE = re.compile(LINE_PREFIX + r"NXDN,\s+received RF header from\s+.+?\s+to TG\s+\d+\b.*$", re.I)
 NXDN_RF_END_RE = re.compile(LINE_PREFIX + r"NXDN,\s+received RF end of transmission\b.*$", re.I)
 M17_START_RE = re.compile(LINE_PREFIX + r"USRP voice received as first frame\s*$", re.I)
@@ -1613,9 +1620,43 @@ def dstar_stick_issue(bridge: dict[str, Any], now: int) -> str:
     return clean_caller(message, 200)
 
 
+def dstar_roster_clients(bridge: dict[str, Any], module: str, own_call: str, now: int) -> list[str] | None:
+    """Stations the reflector reports linked to our module, excluding this gateway.
+
+    None means unknown (no roster configured, unreadable or stale), never empty.
+    """
+    path_text = str(bridge.get("dstarRosterFile", ""))
+    if not DSTAR_ROSTER_PATH_RE.fullmatch(path_text) or ".." in path_text:
+        return None
+    path = Path(path_text)
+    try:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_size > 262144 or info.st_mode & 0o002
+                or info.st_mtime > now + 300 or now - info.st_mtime > DSTAR_ROSTER_MAX_AGE_SECONDS):
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    section = DSTAR_ROSTER_NODES_RE.search(text)
+    if not section or not module:
+        return None
+    own = " ".join(own_call.upper().split())
+    clients: set[str] = set()
+    for block in DSTAR_ROSTER_NODE_RE.findall(section.group(1)):
+        fields = {k.lower(): " ".join(v.split()) for k, v in re.findall(r"<([A-Za-z]+)>([^<]*)</\1>", block)}
+        call = fields.get("callsign", "").upper()
+        if (fields.get("linkedmodule", "").upper() == module and call and call != own
+                and re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{1,19}", call)):
+            # A D-Star client is its callsign; the trailing letter is its module suffix.
+            head, _, tail = call.rpartition(" ")
+            clients.add(head.rstrip() if head.strip() and len(tail) == 1 and tail.isalpha() else call)
+    return sorted(clients)
+
+
 def dstar_log_evidence(bridge: dict[str, Any], cursor: dict[str, Any], now: int) -> dict[str, Any]:
     """Read DStarGateway's Links.log link and new recent Headers.log caller rows."""
-    evidence: dict[str, Any] = {"linked": None, "reflector": "", "module": "", "link_protocol": "", "headers": []}
+    evidence: dict[str, Any] = {"linked": None, "reflector": "", "module": "", "link_protocol": "", "headers": [],
+                                "clients": None}
     directory = str(bridge.get("dstarLogDirectory", ""))
     if not DSTAR_LOG_DIR_RE.fullmatch(directory):
         return evidence
@@ -1628,6 +1669,8 @@ def dstar_log_evidence(bridge: dict[str, Any], cursor: dict[str, Any], now: int)
             evidence["link_epoch"] = match_epoch(link_time, 0) if link_time else 0
             evidence.update({"linked": True, "reflector": reflector.upper(), "module": module.upper(),
                              "link_protocol": DSTAR_PROTOCOL_LABELS[protocol.lower()]})
+            rptr = DSTAR_RPTR_RE.search(links[-1].string)
+            evidence["clients"] = dstar_roster_clients(bridge, module.upper(), rptr.group(1) if rptr else "", now)
         else:
             evidence["linked"] = False
     except OSError:
@@ -1675,6 +1718,12 @@ def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
     link_epoch = value.get("link_epoch", 0)
     if type(link_epoch) is not int or not 0 <= link_epoch <= now + 2:
         link_epoch = 0
+    clients = value.get("clients")
+    if clients is not None:
+        if (not isinstance(clients, list) or len(clients) > 100
+                or any(not isinstance(c, str) or not re.fullmatch(r"[A-Z0-9][A-Z0-9 /-]{1,19}", c) for c in clients)):
+            return None
+        clients = sorted(set(clients))
     rows = []
     for row in headers:
         match = DSTAR_SOURCE_RE.fullmatch(row) if isinstance(row, str) and len(row) <= 512 else None
@@ -1682,7 +1731,7 @@ def clean_host_dstar_evidence(value: object, now: int) -> dict[str, Any] | None:
             rows.append(row)
     return {"linked": linked, "reflector": reflector, "module": module, "link_protocol": protocol,
             "issues": [clean_caller(issue, 200) for issue in issues if isinstance(issue, str) and clean_caller(issue, 200)],
-            "headers": rows, "ends": end_rows, "link_epoch": link_epoch}
+            "headers": rows, "ends": end_rows, "link_epoch": link_epoch, "clients": clients}
 
 
 def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
@@ -1708,6 +1757,11 @@ def dstar_card_state(bridge: dict[str, Any], state: dict[str, Any], now: int,
             DSTAR_SOURCE_RE.fullmatch(row) or DSTAR_END_RE.fullmatch(row), 0))
         issues = list(host["issues"])
     state.update({key: evidence[key] for key in ("linked", "reflector", "module", "link_protocol")})
+    if evidence.get("linked") and isinstance(evidence.get("clients"), list):
+        reconcile_client_snapshot(state, evidence["clients"], now, "xlx")
+    elif state.get("client_snapshot_source") == "xlx":
+        # Roster lost (unlinked, stale or unreadable): unknown, not "all left".
+        state["client_snapshot"] = None
     # The gateway logs only its own link to the reflector, never other clients.
     link_epoch = int(evidence.get("link_epoch", 0) or 0)
     if evidence.get("linked") and link_epoch > 0 and now - link_epoch <= BRIDGE_RECENT_MAX_AGE_SECONDS:

@@ -39,5 +39,8 @@ Evidence: `~/qa-evidence/<issue-date>/asrplus-311-vm-harness/<run-id>/`
 (plan.json, steps.jsonl, per-VM probe JSON, vm-states.json, results.json,
 summary.txt). Exit 0 = all PASS, 1 = a FAIL, 2 = refused.
 
+## Five-hub simulator (offline only)
+`five_hub_sim.py` models KY1 674982 (controller), AZ 641894, UK 674985, TX 674984 and KY2 674980 in memory: no VM, SSH or hub. It enforces the rehearsal plan's rules (master first, one hub at a time, stop on first failure, 3-4 PM Central window, snapshot, failed units, links unchanged, enforcement off, rollback, exemption revisions agree, out-of-scope nodes refused). Run `python3 five_hub_sim.py` for the happy path.
+
 ## Offline tests (CI, no VMs)
-`cd tools/vm-harness && python3 -m unittest -v test_vm_harness.py`
+`cd tools/vm-harness && python3 -m unittest -v test_vm_harness.py test_five_hub_sim.py`
