@@ -1151,6 +1151,56 @@ function asr_m17_runtime_status(string $bridgeId): array {
     ];
 }
 
+/**
+ * Net Bridge cards have no per-user feed, so the card's own digital link going
+ * up or down is the connect/disconnect evidence for Recent Activity (#777).
+ * The first sighting and unknown state never make an event. State lives in the
+ * system temp dir so it needs no new permissions and resets harmlessly.
+ */
+function asr_net_bridge_link_events(array $configuredBridges, array $controls): array {
+    $ids = [];
+    foreach ($configuredBridges as $configuredBridge) {
+        $id = (string) ($configuredBridge['id'] ?? '');
+        if (in_array((string) ($configuredBridge['cardType'] ?? ''), ['dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net'], true)
+            && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) $ids[] = $id;
+    }
+    if (!$ids) return [];
+    $path = sys_get_temp_dir() . '/asr-net-bridge-link-events.json';
+    $handle = @fopen($path, 'c+');
+    if (!$handle) return [];
+    $result = [];
+    if (flock($handle, LOCK_EX)) {
+        $state = json_decode((string) stream_get_contents($handle), true);
+        if (!is_array($state)) $state = [];
+        $now = time();
+        foreach ($ids as $id) {
+            $entry = is_array($state[$id] ?? null) ? $state[$id] : [];
+            $events = [];
+            foreach ((array) ($entry['events'] ?? []) as $row) {
+                $epoch = (int) ($row['epoch'] ?? 0);
+                if (is_array($row) && $epoch > 0 && $epoch <= $now + 300 && $now - $epoch <= 86400) $events[] = $row;
+            }
+            $linked = $controls[$id]['digitalLinked'] ?? null;
+            if (is_bool($linked)) {
+                $seen = $entry['seen'] ?? null;
+                if (is_bool($seen) && $seen !== $linked) {
+                    array_unshift($events, ['callsign' => 'ALLSTAR LINK', 'event' => $linked ? 'connect' : 'disconnect', 'epoch' => $now]);
+                }
+                $entry['seen'] = $linked;
+            }
+            $entry['events'] = array_slice($events, 0, 20);
+            $state[$id] = $entry;
+            $result[$id] = $entry['events'];
+        }
+        ftruncate($handle, 0);
+        rewind($handle);
+        fwrite($handle, json_encode($state));
+        flock($handle, LOCK_UN);
+    }
+    fclose($handle);
+    return $result;
+}
+
 function asr_next_mode_statuses(): array {
     if (!is_readable(ASR_RUNTIME_CONFIG)) return ['live' => [], 'controls' => []];
     $config = json_decode((string) file_get_contents(ASR_RUNTIME_CONFIG), true);
@@ -1889,6 +1939,9 @@ function asr_bridge_status_payload(): array {
             'linked' => $zelloOnline,
             'audio_meter' => $zelloMeter,
         ]);
+    }
+    foreach (asr_net_bridge_link_events($configuredBridges, $controls) as $id => $events) {
+        $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], ['client_events' => $events]);
     }
     return [
         'ok' => true,
