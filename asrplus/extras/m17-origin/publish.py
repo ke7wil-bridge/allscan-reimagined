@@ -78,11 +78,11 @@ def build(raw, cache, now, site):
     return events
 
 
-def web_uid() -> tuple:
+def web_uid() -> list:
     try:
-        return (pwd.getpwnam("www-data").pw_uid,)
+        return [pwd.getpwnam("www-data").pw_uid]
     except KeyError:
-        return ()
+        return []
 
 
 def state_file(site, run=RUN):
@@ -106,7 +106,7 @@ def write_private(path: Path, data: bytes) -> None:
 
 def build_payload(site, now, run=RUN, history=HISTORY):
     raw = read_trusted_json(state_file(site, run), 65536)
-    cache = read_trusted_json(cache_file(site, run), 131072, web_uid())
+    cache = read_trusted_json(cache_file(site, run), 131072, tuple(web_uid()))
     events = build(raw, cache, now, site)
     try:
         old = json.loads(history.read_text())

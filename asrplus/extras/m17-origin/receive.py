@@ -62,7 +62,7 @@ def store(data, root=ROOT):
     try:
         with os.fdopen(descriptor, "w") as handle:
             json.dump(data, handle)
-            os.fchmod(handle.fileno(), 0o644)  # public callsigns and times; the collector reads it
+            os.fchmod(handle.fileno(), 0o640)  # the collector runs as root; the folder group may read
         os.replace(temporary, root / NAME)
     finally:
         if os.path.exists(temporary):

@@ -122,7 +122,7 @@ def main() -> int:
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(raw)
-            os.fchmod(handle.fileno(), 0o644)  # public host list names; the web page may read it
+            os.fchmod(handle.fileno(), 0o640)  # the /run/asrplus folder group may read it
         os.replace(temporary, OUTPUT)
     finally:
         if os.path.exists(temporary):
