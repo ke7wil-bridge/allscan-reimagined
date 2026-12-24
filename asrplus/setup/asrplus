@@ -353,6 +353,14 @@ def refresh_capacity() -> None:
         print(f"Note: the capacity limit's node list was not updated ({error}).", file=sys.stderr)
 
 
+def update_order_note(hub: str) -> None:
+    """A new member is never added to rolling updates by itself; say so while they are on."""
+    plan = asrplus_update_manager.load_plan(asrplus_update_manager.Env(ROOT, system=SYSTEM))
+    if plan["enabled"] and hub not in plan["order"]:
+        print("Rolling updates are on, but this node is not in them yet. "
+              "To add it, tick it on the Updates page and set its place in the order.")
+
+
 def approve(args) -> int:
     require_root()
     payload = network()
@@ -392,6 +400,7 @@ def approve(args) -> int:
     controller = next(entry for entry in payload["hubs"] if entry.get("controller"))
     print(f"Approved {label} (node {node}). On that node, within one hour, run:")
     print(f"  sudo asrplus finish {encode(APPROVE_PREFIX, {'hub': hub, 'node': node, 'masterKey': master_public, 'network': payload['name'], 'controllerNode': controller['node'], 'bridgeControl': bridge_control})}")
+    update_order_note(hub)
     return 0
 
 

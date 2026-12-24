@@ -169,6 +169,16 @@ class SetupFlowTests(unittest.TestCase):
         known = (self.master / "etc/asrplus/known_hosts").read_text().splitlines()
         self.assertEqual(sum(line.startswith("192.0.2.11 ") for line in known), 1)
 
+    def test_approving_a_member_says_when_rolling_updates_leave_it_out(self):
+        self.assertEqual(run(self.master, "create", "--node", "2000", "--name", "Example Net").returncode, 0)
+        joined = run(self.member, "join", "--node", "2001", "--address", "192.168.1.11")
+        code = code_from(joined.stdout, "approve")
+        self.assertNotIn("Rolling updates", run(self.master, "approve", code).stdout)   # off: nothing to say
+        self.assertEqual(run(self.master, "update", "on").returncode, 0)
+        self.assertNotIn("Rolling updates", run(self.master, "approve", code).stdout)   # already in the order
+        self.assertEqual(run(self.master, "update", "order", "2000").returncode, 0)
+        self.assertIn("this node is not in them yet", run(self.master, "approve", code).stdout)
+
     def test_bad_codes_and_wrong_roles_are_refused(self):
         run(self.master, "create", "--node", "2000", "--name", "Test Net")
         self.assertNotEqual(run(self.master, "approve", "ASRPLUS-JOIN-1:notbase64!").returncode, 0)
