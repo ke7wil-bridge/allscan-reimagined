@@ -1201,6 +1201,13 @@ function asr_net_bridge_link_events(array $configuredBridges, array $controls): 
     return $result;
 }
 
+function asr_with_net_bridge_link_events(array $bridge, array $configuredBridges, array $controls): array {
+    foreach (asr_net_bridge_link_events($configuredBridges, $controls) as $id => $events) {
+        $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], ['client_events' => $events]);
+    }
+    return $bridge;
+}
+
 function asr_next_mode_statuses(): array {
     if (!is_readable(ASR_RUNTIME_CONFIG)) return ['live' => [], 'controls' => []];
     $config = json_decode((string) file_get_contents(ASR_RUNTIME_CONFIG), true);
@@ -1940,12 +1947,9 @@ function asr_bridge_status_payload(): array {
             'audio_meter' => $zelloMeter,
         ]);
     }
-    foreach (asr_net_bridge_link_events($configuredBridges, $controls) as $id => $events) {
-        $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], ['client_events' => $events]);
-    }
     return [
         'ok' => true,
-        'bridge' => $bridge,
+        'bridge' => asr_with_net_bridge_link_events($bridge, $configuredBridges, $controls),
         'clients' => $clients,
         'clientCounts' => $counts,
         'clientMeta' => $clientMeta,
