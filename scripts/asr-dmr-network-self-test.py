@@ -65,7 +65,8 @@ for key in planner.NETWORKS:
     assert set(caps.values()) <= {"native", "local", "unsupported", "supported"}, key
     if key != "tgif":
         # Never claim a provider-wide action ASR cannot perform there.
-        assert caps["kick"] == caps["ban"] == "local" and caps["netBridge"] == "unsupported", key
+        assert caps["kick"] == caps["ban"] == "local", key
+        assert caps["netBridge"] == ("supported" if "net" in planner.NETWORKS[key]["roles"] else "unsupported"), key
 try:
     planner.network_profile("urf")
     raise AssertionError("unknown network accepted")
