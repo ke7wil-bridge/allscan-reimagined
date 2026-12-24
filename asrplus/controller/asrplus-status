@@ -35,13 +35,14 @@ import asrplus_policy_store  # noqa: E402
 import asrplus_site  # noqa: E402
 
 
-BRIDGE_ORDER = ("dmr", "ysf", "p25", "m17", "nxdn", "beacon")
+BRIDGE_ORDER = ("dmr", "ysf", "p25", "m17", "nxdn", "dstar", "beacon")
 BRIDGE_CONNECTION_NODES = {
     "dmr": "1001",
     "ysf": "1002",
     "p25": "1003",
     "m17": "1004",
     "nxdn": "1005",
+    "dstar": "1007",
 }
 DEFAULT_BRIDGE_NODES = dict(BRIDGE_CONNECTION_NODES)
 
@@ -77,12 +78,13 @@ BRIDGE_LABELS = {
     "p25": "P25 Bridge",
     "m17": "M17 Bridge",
     "nxdn": "NXDN Bridge",
+    "dstar": "D-Star Bridge",
     "beacon": "Beacon Bridge",
 }
 # Site settings. A stock controller has no destination text, no IAX client
 # context and no external M17 relay; configure() fills these from the
 # dashboard settings file.
-BRIDGE_DESTINATIONS = {mode: "" for mode in ("dmr", "ysf", "p25", "m17", "nxdn", "beacon")}
+BRIDGE_DESTINATIONS = {mode: "" for mode in ("dmr", "ysf", "p25", "m17", "nxdn", "dstar", "beacon")}
 IAX_CLIENT_CONTEXT = ""
 EXTERNAL_M17 = None
 NETWORK_NODES = frozenset()
@@ -439,7 +441,7 @@ def talker_entry(row: dict, connection_labels: dict[str, str], astdb: dict[str, 
     # station identity is carried in info/callsign, not in that label.
     # Never put the generic IaxRpt text in the prominent callsign field.
     source = text(row.get("source"), 32)
-    digital = source.upper() in {"DMR", "NXDN", "YSF", "P25", "M17", "BEACON"}
+    digital = source.upper() in {"DMR", "NXDN", "YSF", "P25", "M17", "DSTAR", "D-STAR", "BEACON"}
     # ASR's validated bridge identity is carried as `info`, while the
     # node database names the transport (DMR, NXDN, etc.). Prefer the
     # validated identity; never substitute the transport as a callsign.
@@ -720,7 +722,7 @@ def aggregate_talkers(hubs: list[dict], now: int) -> list[dict]:
         matched = origin or (matches[0] if len(matches) == 1 else None)
         if matched:
             mode = str(matched.get("source") or "").strip().lower()
-            bridge_mode = {"dmr": "DMR", "ysf": "YSF", "p25": "P25", "m17": "M17", "nxdn": "NXDN", "beacon": "Beacon"}.get(mode)
+            bridge_mode = {"dmr": "DMR", "ysf": "YSF", "p25": "P25", "m17": "M17", "nxdn": "NXDN", "dstar": "D-Star", "d-star": "D-Star", "beacon": "Beacon"}.get(mode)
             call = str(matched.get("callsign") or "").strip()
             if bridge_mode:
                 # A numeric subscriber/transport ID is not a verified callsign.
