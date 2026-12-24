@@ -77,7 +77,10 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   puller, capacity apply, update manager) can never be listed. A pause only
   prefixes each job line with `#asrplus-paused# `; resume removes exactly that
   marker, so nothing is lost. Pausing a timer stops it until the node
-  restarts; disabling it also stops it at boot. The switch is the master's
+  restarts; disabling it also stops it at boot. A pause may carry a length
+  (`pause-30`, `-60`, `-240`, `-720`, `-1440` minutes): the node stores the end in
+  `/var/lib/asrplus-schedules/until.json` and `asrplus-schedules-resume.timer`,
+  enabled only while one is waiting, ends it. The switch is the master's
   `/etc/asrplus/schedules.json` plus each member's signed `scheduleControl`
   setting. A change to a member is one signed `schedule-set` command (the
   request helper never accepts it); the sandboxed agent hands it to a root

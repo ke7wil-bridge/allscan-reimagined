@@ -64,6 +64,27 @@
     return el;
   }
 
+  const LENGTHS = [['pause', 'Until I resume'], ['pause-30', '30 minutes'], ['pause-60', '1 hour'],
+    ['pause-240', '4 hours'], ['pause-720', '12 hours'], ['pause-1440', '24 hours']];
+
+  // Pause, with a length to choose when the node can end a pause by itself.
+  function pauseControls(node, kind, name, untimed) {
+    const length = document.createElement('select');
+    length.setAttribute('aria-label', `How long to pause ${name} on ${node.label}`);
+    for (const [op, label] of LENGTHS) length.append(new Option(label, op));
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = 'Pause';
+    el.addEventListener('click', () => {
+      const span = length.value === 'pause' ? untimed : ` for ${length.selectedOptions[0].text}`;
+      if (!window.confirm(`Pause ${name} on ${node.label}${span}?`)) return;
+      void act({ action: 'act', node: node.id, kind, name, op: length.value }, [el]);
+    });
+    return node.scheduleControl.timed ? [length, el] : [el];
+  }
+
+  const until = (row) => (row.until ? ` until ${new Date(row.until * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '');
+
   function table(headings) {
     const wrap = document.createElement('div');
     wrap.className = 'table-wrap';
@@ -118,11 +139,11 @@
           for (const row of sc.schedules) {
             const tr = document.createElement('tr');
             cell(tr, row.name);
-            cell(tr, SCHEDULE[row.state] || row.state);
+            cell(tr, (SCHEDULE[row.state] || row.state) + until(row));
             cell(tr, String(row.jobs));
             const actions = cell(tr, '');
             if (row.state !== 'missing' && row.state !== 'empty') {
-              actions.append(button(node, 'Pause', 'schedule', row.name, 'pause', `Pause ${row.name} on ${node.label}?`),
+              actions.append(...pauseControls(node, 'schedule', row.name, ''),
                 button(node, 'Resume', 'schedule', row.name, 'resume', ''));
             }
             t.body.append(tr);
@@ -135,13 +156,13 @@
             const tr = document.createElement('tr');
             cell(tr, row.unit);
             cell(tr, row.found ? (row.enabled ? 'Yes' : 'No') : 'Not found');
-            cell(tr, row.active ? 'Running' : 'Stopped');
+            cell(tr, row.active ? 'Running' : `Stopped${until(row)}`);
             cell(tr, row.next || '-');
             cell(tr, row.last || '-');
             const actions = cell(tr, '');
             if (row.found) {
               actions.append(
-                button(node, 'Pause', 'timer', row.unit, 'pause', `Pause ${row.unit} on ${node.label} until it restarts?`),
+                ...pauseControls(node, 'timer', row.unit, ' until it restarts'),
                 button(node, 'Resume', 'timer', row.unit, 'resume', ''),
                 button(node, row.enabled ? 'Disable' : 'Enable', 'timer', row.unit, row.enabled ? 'disable' : 'enable',
                   row.enabled ? `Disable ${row.unit} on ${node.label}? It stops now and will not start at boot.` : ''));

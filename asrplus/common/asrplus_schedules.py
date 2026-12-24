@@ -14,10 +14,17 @@ A paused schedule keeps its lines; each job line gets the marker
 `#asrplus-paused# ` and resume removes exactly that marker, so nothing the
 operator wrote is ever lost. Pausing a timer stops it until the node restarts;
 disabling it also keeps it from starting at boot.
+
+A pause can also be given a length. The node itself remembers when it ends
+(`/var/lib/asrplus-schedules/until.json`) and resumes it, even if the master is
+gone or schedule control has been turned off since. A small timer checks once a
+minute and runs only while a timed pause is waiting to end.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -37,7 +44,13 @@ CRON_DIR = "etc/cron.d"
 REQUEST = "var/lib/asrplus-agent/schedule-request.json"
 RESULT = "var/lib/asrplus-agent/schedule-result.json"
 PAUSED = "#asrplus-paused# "
-KINDS = {"schedule": ("pause", "resume"), "timer": ("enable", "disable", "pause", "resume")}
+UNTIL = "var/lib/asrplus-schedules/until.json"
+RESUME_TIMER = "asrplus-schedules-resume.timer"
+# The length is part of the operation, so a node that does not know timed
+# pauses refuses the command instead of pausing with no end.
+TIMED = {f"pause-{minutes}": minutes for minutes in (30, 60, 240, 720, 1440)}
+KINDS = {"schedule": ("pause", "resume", *TIMED), "timer": ("enable", "disable", "pause", "resume", *TIMED)}
+GIVE_UP = 86400  # stop retrying an automatic resume that has failed for a day
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 CRON_FILE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 UNIT = re.compile(r"^[A-Za-z0-9@_:-]{1,80}\.timer$")
@@ -46,7 +59,7 @@ STAMP = re.compile(r"[^A-Za-z0-9 :+./-]")
 MOST = 20
 # The timers that keep a node reachable and in step with the master. They can
 # never be listed, so nothing can cut a node off from the page that controls it.
-PROTECTED = re.compile(r"^asrplus-(agent|puller|capacity-apply|update-manager)\.timer$")
+PROTECTED = re.compile(r"^asrplus-(agent|puller|capacity-apply|update-manager|schedules-resume)\.timer$")
 
 
 class CronError(capacity.CapacityError):
@@ -126,9 +139,58 @@ def _timer_facts(env: capnet.Env, unit: str) -> dict:
             "last": stamp("LastTriggerUSec"), "found": result.returncode == 0 and "UnitFileState" in values}
 
 
+@contextlib.contextmanager
+def _locked(env: capnet.Env):
+    """One change at a time: the page, a signed command and the automatic resume."""
+    folder = env.path(UNTIL).parent
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(folder / ".lock", "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def _waiting(env: capnet.Env) -> dict[str, dict]:
+    """Timed pauses that have not ended: "kind:name" -> {until, target}."""
+    value = capacity._read_json(env.path(UNTIL))
+    return {key: row for key, row in (value.items() if isinstance(value, dict) else ())
+            if isinstance(row, dict) and type(row.get("until")) is int and isinstance(row.get("target"), str)}
+
+
+def _save_waiting(env: capnet.Env, waiting: dict) -> bool:
+    """Store the timed pauses and run the resume timer only while there are any."""
+    if waiting:
+        capacity._atomic_json(env.path(UNTIL), waiting, 0o600)
+        return env.run("systemctl", "enable", "--now", "--", RESUME_TIMER).returncode == 0
+    env.path(UNTIL).unlink(missing_ok=True)
+    return env.run("systemctl", "disable", "--now", "--", RESUME_TIMER).returncode == 0
+
+
+def resume_due(env: capnet.Env, early: bool = False) -> int:
+    """The resume timer: end every timed pause whose time has come (or all of them now). A failure is retried."""
+    with _locked(env):
+        waiting, now, failed = _waiting(env), int(env.clock()), 0
+        for key, row in list(waiting.items()):
+            if now < row["until"] and not early:
+                continue
+            try:
+                if key.startswith("schedule:"):
+                    _set_cron(env, row["target"], "resume")
+                elif _timer_facts(env, row["target"])["enabled"] \
+                        and env.run("systemctl", "start", "--", row["target"]).returncode != 0:
+                    raise CronError("systemd could not start the timer")
+            except (CronError, OSError, UnicodeError):
+                failed += 1
+                if now < row["until"] + GIVE_UP:
+                    continue
+            del waiting[key]
+        _save_waiting(env, waiting)
+    return 1 if failed else 0
+
+
 def status(env: capnet.Env) -> dict:
     """What this node lets the master control, and its state right now."""
     allow = _allow(env)
+    waiting = _waiting(env)
     schedules, problems = [], []
     for name, file in allow["schedules"].items():
         try:
@@ -140,7 +202,11 @@ def status(env: capnet.Env) -> dict:
             problems.append(name)
     timers = [_timer_facts(env, unit) for unit in allow["timers"]]
     problems += [item["unit"] for item in timers if not item["found"]]
-    return {"schedules": schedules, "timers": timers,
+    for key, row in [*((f"schedule:{row['name']}", row) for row in schedules),
+                     *((f"timer:{row['unit']}", row) for row in timers)]:
+        if key in waiting:
+            row["until"] = waiting[key]["until"]
+    return {"schedules": schedules, "timers": timers, "timed": True,
             "problem": ("Could not read: " + ", ".join(problems[:5]) + ".") if problems else ""}
 
 
@@ -149,14 +215,43 @@ def apply(env: capnet.Env, kind: Any, name: Any, op: Any) -> dict:
     if kind not in KINDS or op not in KINDS[kind] or not isinstance(name, str):
         raise CronError("That is not a schedule action this node knows.")
     allow = _allow(env)
+    target = allow["schedules"].get(name) if kind == "schedule" else name if name in allow["timers"] else None
+    if target is None:
+        raise CronError(f"This node does not list that {kind}.")
+    with _locked(env):
+        waiting, key = _waiting(env), f"{kind}:{name}"
+        before = waiting.pop(key, None)
+        if op not in TIMED:
+            outcome = _change(env, kind, name, target, op)
+            if before:
+                _save_waiting(env, waiting)
+            return outcome
+        if kind == "schedule":
+            _cron_path(env, target)
+        elif not _timer_facts(env, name)["enabled"]:
+            raise CronError(f"Timer {name} is disabled, so it cannot be paused for a set time.")
+        # The end is stored before the pause starts, so a pause never outlives its time.
+        timed = waiting | {key: {"until": int(env.clock()) + TIMED[op] * 60, "target": target}}
+        previous = waiting | ({key: before} if before else {})
+        if not _save_waiting(env, timed):
+            _save_waiting(env, previous)
+            raise CronError("The automatic resume could not be started, so nothing was paused.")
+        try:
+            outcome = _change(env, kind, name, target, "pause")
+        except (CronError, OSError, UnicodeError):
+            _save_waiting(env, previous)
+            raise
+        return outcome | {"message": outcome["message"][:-1] + f" for {_length(TIMED[op])}."}
+
+
+def _length(minutes: int) -> str:
+    return f"{minutes} minutes" if minutes < 60 else "1 hour" if minutes == 60 else f"{minutes // 60} hours"
+
+
+def _change(env: capnet.Env, kind: str, name: str, target: str, op: str) -> dict:
     if kind == "schedule":
-        file = allow["schedules"].get(name)
-        if file is None:
-            raise CronError("This node does not list that schedule.")
-        state = _set_cron(env, file, op)
+        state = _set_cron(env, target, op)
         return {"ok": True, "message": f"Schedule {name} is now {state}."}
-    if name not in allow["timers"]:
-        raise CronError("This node does not list that timer.")
     commands = {"enable": ("enable", "--now"), "disable": ("disable", "--now"),
                 "pause": ("stop",), "resume": ("start",)}[op]
     result = env.run("systemctl", *commands, "--", name)
@@ -176,16 +271,22 @@ def clean_facts(value: Any) -> dict | None:
                 and row.get("state") in {"active", "paused", "mixed", "empty", "missing"}:
             jobs = row.get("jobs")
             schedules.append({"name": row["name"], "state": row["state"],
-                              "jobs": jobs if type(jobs) is int and 0 <= jobs < 1000 else 0})
+                              "jobs": jobs if type(jobs) is int and 0 <= jobs < 1000 else 0} | _until(row))
     for row in value.get("timers") if isinstance(value.get("timers"), list) else []:
         if isinstance(row, dict) and isinstance(row.get("unit"), str) and UNIT.fullmatch(row["unit"]) \
                 and not PROTECTED.fullmatch(row["unit"]):
             timers.append({"unit": row["unit"], "enabled": row.get("enabled") is True,
                            "active": row.get("active") is True, "found": row.get("found") is True,
                            "next": STAMP.sub("", str(row.get("next", "")))[:40],
-                           "last": STAMP.sub("", str(row.get("last", "")))[:40]})
+                           "last": STAMP.sub("", str(row.get("last", "")))[:40]} | _until(row))
     problem = re.sub(r"[^A-Za-z0-9 ,.:@_-]", "", str(value.get("problem", "")))[:120]
-    return {"schedules": schedules[:MOST], "timers": timers[:MOST], "problem": problem}
+    return {"schedules": schedules[:MOST], "timers": timers[:MOST], "timed": value.get("timed") is True,
+            "problem": problem}
+
+
+def _until(row: dict) -> dict:
+    until = row.get("until")
+    return {"until": until} if type(until) is int and 0 < until < 1 << 40 else {}
 
 
 # The agent runs sandboxed, so a change is done by a root unit it starts: the
@@ -353,10 +454,12 @@ def act(env: capnet.Env, node: Any, kind: Any, name: Any, op: Any, actor: str = 
         | {row["unit"] for row in (reported or {}).get("timers", [])}
     if name not in names:
         raise CronError(f"{hub.label} has not listed that {kind}.")
+    if op in TIMED and not reported["timed"]:
+        raise CronError(f"{hub.label} needs a newer ASRPlus to pause for a set time.")
     capnet._queue_command(env, hub, {"action": "schedule-set", "kind": kind, "name": name, "op": op, "actor": actor})
     return overview(env) | {"message": f"Sent to {hub.label}. It changes when the master next reaches it, "
                                        "and this page shows the result after its next report."}
 
 
 __all__ = ["CronError", "act", "allow_schedule", "allow_timer", "apply", "clean_facts", "delegate", "enabled",
-           "forget", "overview", "run_pending", "save", "status", "suggest"]
+           "forget", "overview", "resume_due", "run_pending", "save", "status", "suggest"]

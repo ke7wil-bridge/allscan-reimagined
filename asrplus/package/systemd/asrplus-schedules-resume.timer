@@ -1,0 +1,9 @@
+[Unit]
+Description=ASRPlus schedule control: check for timed pauses that are due (runs only while one is waiting)
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

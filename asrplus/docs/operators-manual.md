@@ -330,6 +330,11 @@ list.
 4. Pause or resume a listed cron schedule, or enable, disable, pause, or resume
    a listed timer.
 
+A pause can last until you resume it, or 30 minutes, 1, 4, 12 or 24 hours. A
+timed pause ends by itself on the node, even if the master is off, the node was
+restarted, or schedule control has been turned off since. The page shows when it
+ends; **Resume** ends it early. A disabled timer cannot be paused for a set time.
+
 ASRPlus does not accept arbitrary unit names or commands. Timers required to
 keep the node reachable or to apply updates and capacity settings cannot be
 listed.

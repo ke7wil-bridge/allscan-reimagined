@@ -13,7 +13,7 @@ lib=/usr/local/lib/asrplus
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
 side=/var/www/html/asr/asrplus-next
-units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-bridge-broker.service asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service asrplus-settings-backup.service asrplus-settings-backup.timer asrplus-settings-backup-upload.service asrplus-full-backup.service asrplus-schedules-apply.service"
+units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-bridge-broker.service asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service asrplus-settings-backup.service asrplus-settings-backup.timer asrplus-settings-backup-upload.service asrplus-full-backup.service asrplus-schedules-apply.service asrplus-schedules-resume.service asrplus-schedules-resume.timer"
 tools="asrplus asrplus-agent asrplus-bridge-broker asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd asrplus-bans asrplus-alerts asrplus-branding asrplus-fast asrplus-dtmf asrplus-backups asrplus-favorites asrplus-schedules"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo." >&2; exit 1; }
@@ -51,6 +51,10 @@ if [ "${1:-}" = "--remove" ]; then
   if cmp -s /etc/systemd/system/asrplus-echolink-logging.service "$lib/systemd/asrplus-echolink-logging.service" &&
      { systemctl is-active --quiet asrplus-echolink-logging.service || systemctl is-enabled --quiet asrplus-echolink-logging.service; }; then
     echo "Turn EchoLink identity logging off first: sudo asrplus echolink-logging off" >&2; exit 1
+  fi
+  # Nothing would end a timed pause once the package is gone.
+  if [ -f /var/lib/asrplus-schedules/until.json ]; then
+    echo "A schedule or timer is paused for a set time. Resume it first: sudo asrplus-schedules resume-all, then run this again" >&2; exit 1
   fi
   # Remove only what this package put here; an existing ASRPlus of the same names stays.
   for unit in $units; do

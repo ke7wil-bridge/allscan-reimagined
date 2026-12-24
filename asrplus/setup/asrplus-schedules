@@ -4,8 +4,9 @@
 On the master:
   asrplus-schedules show                       state of every node's listed schedules and timers
   asrplus-schedules on | off                   allow schedule control across the network
-  asrplus-schedules do NODE schedule NAME pause|resume
-  asrplus-schedules do NODE timer UNIT enable|disable|pause|resume
+  asrplus-schedules do NODE schedule NAME pause|resume|pause-60
+  asrplus-schedules do NODE timer UNIT enable|disable|pause|resume|pause-60
+                                               (pause-30, -60, -240, -720 or -1440 minutes ends by itself)
   asrplus-schedules --web                      one JSON request on stdin (the Schedules page)
 
 On any node (what the master may touch is decided here, never by the master):
@@ -13,6 +14,7 @@ On any node (what the master may touch is decided here, never by the master):
   asrplus-schedules allow schedule NAME FILE   list one file in /etc/cron.d under a name
   asrplus-schedules allow timer UNIT           list one timer
   asrplus-schedules forget NAME|UNIT           stop listing it
+  asrplus-schedules resume-all                 end every timed pause on this node now
   asrplus-schedules list                       this node's listed schedules and timers
 """
 from __future__ import annotations
@@ -78,7 +80,7 @@ def main(argv: list[str]) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--web", action="store_true")
     commands = parser.add_subparsers(dest="command")
-    for name in ("show", "on", "off", "suggest", "list", "run-pending"):
+    for name in ("show", "on", "off", "suggest", "list", "run-pending", "resume-due", "resume-all"):
         commands.add_parser(name)
     item = commands.add_parser("do")
     item.add_argument("node")
@@ -99,6 +101,8 @@ def main(argv: list[str]) -> int:
     try:
         if args.command == "run-pending":
             return cron.run_pending(env)
+        if args.command in {"resume-due", "resume-all"}:
+            return cron.resume_due(env, early=args.command == "resume-all")
         if args.command in {"suggest", "list", "allow", "forget"}:
             if args.command == "suggest":
                 result = cron.suggest(env)
