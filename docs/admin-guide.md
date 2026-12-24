@@ -114,7 +114,7 @@ Each card shows:
 
 - **Talking** and **Last Talker**, who is on now and who was last. A blank means ASR has no fresh information. It does not guess.
 - **Connected Clients**, the people on that bridge, when the bridge can report them.
-- **Recent Activity**, a short history of connects, disconnects and transmissions, each with its time. Rows are kept for 24 hours at most on every bridge card, so no date is shown. Zello and D-Star bridges without a reflector roster show CONN/DISC when the bridge's own AllStar link goes up or down; individual Zello users' connects are not shown.
+- **Recent Activity**, a short history of connects, disconnects and transmissions, each with its time. Rows are kept for 24 hours at most on every bridge card, so no date is shown. Zello and D-Star bridges without a reflector roster show CONN/DISC when the bridge's own AllStar link goes up or down; individual Zello users' connects are not shown. Net Bridge cards work the same way: they show CONN/DISC when the card's own digital link goes up or down, not for individual users.
 - **Reconnect** or **Disconnect**, to control the bridge link.
 
 ### Standard bridge or Net Bridge
