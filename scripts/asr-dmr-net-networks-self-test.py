@@ -36,6 +36,8 @@ assert set(networks.ADAPTERS) == set(planner.NETWORKS) - {"tgif"}, networks.ADAP
 assert "brandmeister" not in networks.ADAPTERS
 for key, cls in networks.ADAPTERS.items():
     assert cls.NETWORK == key and cls.LABEL
+    if "net" in cls.ROLES:
+        continue
     adapter = cls(control)
     for operation, args in (("verify_access", ({}, {}, None)), ("status", ({}, {}, None, None)),
                             ("connect", ({}, {}, None, 91, None)), ("disconnect", ({}, {}, None, None))):
@@ -111,5 +113,50 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "disconnect is not confirmed" in vk.status(config, bridge, target, None)["error"]
     control.RUNTIME_DIR = saved_runtime
 # custom:
+import os, tempfile, time
+from pathlib import Path
+custom = networks.Custom(control)
+assert "net" in custom.ROLES and planner.NETWORKS["custom"]["roles"] == ("standard", "net")
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    control.RUNTIME_DIR = tmp
+    (tmp / "asr-direct-dmr-adn").mkdir()
+    health = tmp / "asr-direct-dmr-adn" / "tgif-health"
+    target = tmp / "net-target"
+    cfg = {"node": "641893", "netBridgeMode": "dmr"}
+    br = {"id": "adn", "dmrNetwork": "custom", "dmrMasterHost": "master.adn.example"}
+    state = {"linked": False}
+    class R:
+        def __init__(self, out="", rc=0): self.stdout, self.stderr, self.returncode = out, "", rc
+    def runner(argv):
+        cmd = " ".join(map(str, argv))
+        if "rpt show channels" in cmd:
+            return R("rxchannel : usrp/127.0.0.1:52000:52001\n")
+        if "rpt lstats" in cmd:
+            row = "1999 127.0.0.1 1 OUT 00:00:01 ESTABLISHED\n" if state["linked"] else ""
+            return R("NODE      PEER                RECONNECTS  DIRECTION  CONNECT TIME        CONNECT STATE\n" + row)
+        if "ilink 3" in cmd: state["linked"] = True
+        if "ilink 11" in cmd: state["linked"] = False
+        return R("ok")
+    # No master session yet: refused with a plain message, nothing linked.
+    msg = raises(custom.connect, cfg, br, target, 91, runner)
+    assert "not connected to its master" in msg and not state["linked"] and not target.exists()
+    health.write_text("ok")
+    result = custom.connect(cfg, br, target, 91, runner)
+    assert result["linked"] and result["currentTg"] == "91" and state["linked"]
+    assert custom.status(cfg, br, target, runner)["linked"]
+    custom.verify_access(cfg, br, runner)
+    result = custom.connect(cfg, br, target, 92, runner)
+    assert result["currentTg"] == "92"
+    result = custom.disconnect(cfg, br, target, runner)
+    assert not result["linked"] and result["currentTg"] == "" and not state["linked"] and not target.exists()
+    # A stale master session is not linked.
+    os.utime(health, (time.time() - 60,) * 2)
+    control.write_target(target, 91)
+    assert not custom.status(cfg, br, target, runner)["digitalLinked"]
+    # BrandMeister hosts are refused.
+    for host in ("stack.brandmeister.network", "brandmeister.network"):
+        msg = raises(custom.connect, cfg, {**br, "dmrMasterHost": host}, target, 91, runner)
+        assert "BrandMeister" in msg
 
 print("DMR Net Bridge network adapters: registry and dispatch PASS")
