@@ -473,6 +473,41 @@ def installed_layout_mode_cycle_test():
     print("Installed Net mode cycle: standard and Docker, registered and pre-8.9 doorways, unsafe files refused PASS")
 
 
+def shared_ysf_reflector_test():
+    """Selecting YSF must not join a reflector a Standard bridge already uses."""
+    standard = {"id": "ysf_1002", "mode": "ysf", "cardType": "standard", "node": "1002"}
+    def connects(runner):
+        return [cmd for cmd in runner.commands if "--connect" in cmd and "ysf_net" in cmd]
+    cases = (
+        ({"fixedDestination": "64189"}, True),
+        ({"fixedDestination": "11111", "reflectorHost": "127.0.0.1", "reflectorPort": 42000}, True),
+        ({"fixedDestination": "11111", "reflectorHost": "127.0.0.1", "reflectorPort": 42001}, False),
+        ({"mode": "p25", "fixedDestination": "64189"}, False),
+        ({}, False),
+    )
+    for change, shared in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            profile, config = fixture(Path(tmp))
+            card = control.net_bridges(config)["ysf"]
+            card.update(reflectorHost="127.0.0.1", reflectorPort=42000)
+            config["bridges"].append({**standard, **change})
+            path = profile.asr_config / "config.json"
+            path.write_text(json.dumps(config))
+            runner = FakeRunner()
+            assert control.switch_mode("ysf", profile, runner)["ok"]
+            assert json.loads(path.read_text())["netBridgeMode"] == "ysf"
+            assert runner.active["ysf"] and bool(connects(runner)) is not shared, change
+            assert runner.transport_linked is not shared, change
+            # A failed change away from YSF must not join it either.
+            runner = FakeRunner(old_mode="ysf", fail_mode="nxdn")
+            runner.transport_linked = True
+            rejected(control.switch_mode, "nxdn", profile, runner)
+            assert json.loads(path.read_text())["netBridgeMode"] == "ysf" and runner.active["ysf"]
+            assert bool(connects(runner)) is not shared, change
+            assert runner.transport_linked is not shared, change
+    print("YSF Net selection leaves a Standard bridge's reflector alone: PASS")
+
+
 def main() -> None:
     original_native_flags=(control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK)
     try:
@@ -480,6 +515,7 @@ def main() -> None:
         control.SYSTEMCTL="/usr/bin/systemctl"
         control.ASTERISK="/usr/sbin/asterisk"
         native_completion_test()
+        shared_ysf_reflector_test()
     finally:
         control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK=original_native_flags
     if control.PROFILE.is_file():

@@ -103,6 +103,22 @@ def net_bridges(config: dict) -> dict[str, dict]:
     return result
 
 
+def shares_standard_reflector(mode: str, bridge: dict, config: dict) -> bool:
+    """True when a Standard bridge on this node already uses the saved reflector.
+
+    Joining it from node 1999 as well would put both bridges on one reflector
+    while both are linked to the main node, which can loop audio.
+    """
+    def endpoints(item: dict) -> set[tuple[str, str]]:
+        return {(kind, value) for kind, value in (
+            ("destination", str(item.get("fixedDestination") or "")),
+            ("address", f"{item.get('reflectorHost')}:{item.get('reflectorPort')}"
+             if item.get("reflectorHost") and item.get("reflectorPort") else "")) if value}
+    return any(endpoints(bridge) & endpoints(item) for item in config.get("bridges", [])
+               if isinstance(item, dict) and item.get("cardType") not in NET_CARD_TYPES
+               and str(item.get("mode", "")).lower() == mode)
+
+
 def validate_mode_preflight(mode: str, bridge: dict) -> None:
     """Reject permanent configuration failures before disturbing the live mode."""
     if (mode == "m17" and bridge.get("m17AudioQualified") is not True
@@ -895,7 +911,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
                                 and bridges[mode].get("m17QualificationState") == "qualifying")
         if mode == "dmr":
             verify_dmr_access(bridges[mode],runner)
-        if mode not in {"dmr", "m17"} or qualification_active:
+        shared_ysf = mode == "ysf" and shares_standard_reflector(mode, bridges[mode], config)
+        if (mode not in {"dmr", "m17"} and not shared_ysf) or qualification_active:
             connect_selected_backend(mode, bridges[mode], runner)
             ensure_transport_link(str(updated.get("node", "")), runner)
         else:
@@ -922,7 +939,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
             reload_and_verify(runner, rollback_node, rollback_ports)
             if old_mode:
                 start_backend(old_mode, bridges[old_mode], runner)
-                if previous_linked:
+                if previous_linked and not (old_mode == "ysf" and shares_standard_reflector(
+                        old_mode, bridges[old_mode], config)):
                     connect_selected_backend(old_mode, rollback_bridge, runner)
                     ensure_transport_link(str(config.get("node", "")), runner)
                 else:
