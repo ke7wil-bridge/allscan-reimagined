@@ -25,7 +25,8 @@ site-specific ships in the package:
   "idleTier2": {"stations": {"value": 58}, "minutes": {"value": 60}},
   "idleMinInterval": {"file": "/etc/example-idle/config.json", "key": "minimum_interval"},
   "idleMaxPerHour": {"file": "/etc/example-idle/config.json", "key": "maximum_hourly"},
-  "idleProtected": {"file": "/etc/example/station-policy.json", "key": "protected_nodes", "keys": true}
+  "idleProtected": {"file": "/etc/example/station-policy.json", "key": "protected_nodes", "keys": true},
+  "memberValues": {"1998": "/etc/asrplus/adopt-values/1998.json"}
 }
 
 A source is {"value": ...} (stated by the operator) or {"file": <absolute JSON
@@ -34,6 +35,11 @@ names of an object. "nodes" lists the members whose own system runs these
 features (default: every member with a command key). Exemptions use the
 current capacity settings format (bridges, and the whitelist which is on
 whenever it was imported).
+
+Every held member gets the master's values. "memberValues" names, per member, a
+copy of what "asrplus adopt values" printed on that member (read-only, same
+profile). A member whose own values differ stops the import; a member with no
+copy is reported as not checked.
 """
 
 from __future__ import annotations
@@ -51,7 +57,7 @@ SHA = re.compile(r"^[0-9a-f]{64}$")
 SECRET_KEY = re.compile(r"key$|key[._-]|secret|token|passw", re.I)
 KEY_PATH = re.compile(r"^[A-Za-z0-9_-]{1,60}(\.[A-Za-z0-9_-]{1,60}){0,5}$")
 NAMES = ("nodes", "limit", "capacityMode", "exemptWhitelist", "exemptBridges", "recording", "idleMode",
-         "idleTier1", "idleTier2", "idleMinInterval", "idleMaxPerHour", "idleProtected")
+         "idleTier1", "idleTier2", "idleMinInterval", "idleMaxPerHour", "idleProtected", "memberValues")
 CAPACITY_FILES = ("/etc/asrplus/capacity.json", "/etc/asrplus/capacity-recording.json",
                   "/etc/asrplus/capacity-recording.ulaw", "/etc/asrplus/capacity-exemptions.signed.json")
 POLICY_DIR = "/var/lib/asrplus/policy"
@@ -103,6 +109,10 @@ def load(raw: Any) -> dict | None:
                     isinstance(item, str) and NODE.fullmatch(item) for item in value):
                 raise ImportProblem("import nodes must be a list of node numbers")
             out[name] = sorted(set(value))
+        elif name == "memberValues":
+            if not isinstance(value, dict) or len(value) > 64 or not all(NODE.fullmatch(item) for item in value):
+                raise ImportProblem("import memberValues must name one file per member node number")
+            out[name] = {number: _clean_path(item) for number, item in value.items()}
         elif name == "recording":
             if not isinstance(value, dict) or set(value) - {"file", "sha256"} or "file" not in value:
                 raise ImportProblem("import recording: give the recording file and, if pinned, its sha256")
@@ -137,6 +147,8 @@ def _read(host, source: dict, cache: dict) -> Any:
                 if target.stat().st_size > MAX_FILE:
                     raise ImportProblem(f"{name} is too large to be a settings file")
                 cache[name] = json.loads(target.read_text(encoding="utf-8"))
+            except ImportProblem:  # a ValueError too: keep its own message
+                raise
             except (OSError, UnicodeDecodeError) as error:
                 raise ImportProblem(f"{name} cannot be read ({type(error).__name__})") from None
             except ValueError:
@@ -196,6 +208,51 @@ def _percent(tier: str, stations: int, limit: int) -> int:
             return percent
     raise ImportProblem(f"{tier} starts at {stations} stations, which ASRPlus cannot express exactly "
                        f"as a percent (50-100) of the limit {limit}")
+
+
+# What a difference is called in the report: (path in the values, plain name).
+COMPARED = (
+    (("values", "limit"), "capacity limit"), (("legacy", "capacityEnforce"), "capacity mode"),
+    (("values", "exempt", "bridges"), "exempt bridges"), (("values", "exempt", "whitelist"), "exempt stations"),
+    (("values", "recording", "sha256"), "refusal recording"), (("legacy", "idleMode"), "idle disconnect mode"),
+    (("values", "idle", "tier1"), "idle tier 1"), (("values", "idle", "tier2"), "idle tier 2"),
+    (("values", "idle", "minInterval"), "seconds between idle disconnects"),
+    (("values", "idle", "maxPerHour"), "idle disconnects per hour"),
+    (("values", "idle", "protected"), "idle-protected stations"))
+
+
+def _pick(payload: Any, names: tuple) -> Any:
+    for name in names:
+        payload = payload.get(name) if isinstance(payload, dict) else None
+    return payload
+
+
+def stated(spec: dict) -> list[str]:
+    """The entries the operator typed into the profile, which are therefore not read on any node."""
+    names = [name for name, item in spec.items() if isinstance(item, dict) and "value" in item]
+    for name in ("idleTier1", "idleTier2"):
+        names += [f"{name}.{key}" for key, item in spec.get(name, {}).items() if "value" in item]
+    return sorted(names)
+
+
+def member_report(host, spec: dict | None, node: str) -> dict:
+    """What this member's own system holds, for the master to compare. Changes nothing."""
+    if spec is None:
+        raise ImportProblem("the profile has no import block, so there are no values to read")
+    own = {name: item for name, item in spec.items() if name not in ("nodes", "memberValues")}
+    result = resolve(host, own, [], [], node)
+    if result["problems"]:
+        raise ImportProblem("; ".join(result["problems"])[:600])
+    return {"schema": 1, "node": node, "values": result["values"], "legacy": result["legacy"], "stated": stated(own)}
+
+
+def _member_differences(host, name: str, number: str, mine: dict, cache: dict) -> list[str]:
+    theirs = {}
+    for key in ("schema", "node", "values", "legacy"):
+        theirs[key] = _read(host, {"file": name, "key": key, "keys": False}, cache)
+    if theirs["schema"] != 1 or theirs["node"] != number:
+        raise ImportProblem(f"{name} is not what \"asrplus adopt values\" printed on node {number}")
+    return [label for names, label in COMPARED if _pick(theirs, names) != _pick(mine, names)]
 
 
 def resolve(host, spec: dict | None, hubs: list[dict], keyed: list[str], node: str | None) -> dict | None:
@@ -363,6 +420,35 @@ def resolve(host, spec: dict | None, hubs: list[dict], keyed: list[str], node: s
     rows.extend("Not signed: " + item for item in skipped)
     if spec.get("nodes") and any(number not in members and number != node for number in spec["nodes"]):
         problems.append("import nodes names a node that is not in the existing node list")
+
+    # Every held member gets the master's values, so its own must be the same.
+    copies = spec.get("memberValues", {})
+    names = {hub["node"]: f"{hub['label']} (node {hub['node']})" for hub in hubs}
+    for number in sorted(set(copies) - set(members)):
+        problems.append(f"import memberValues names node {number}, which is not a member in the existing node list")
+    unchecked, readable = [], not problems
+    for hub in hubs:
+        number = hub["node"]
+        if number not in copies:
+            if hub["id"] in held:
+                unchecked.append(names[number])
+        elif number in members and readable:
+            try:
+                different = _member_differences(host, copies[number], number,
+                                                {"values": values, "legacy": legacy}, cache)
+            except ImportProblem as error:
+                problems.append(str(error))
+                continue
+            if different:
+                problems.append(f"{names[number]} does not have the same values as this node: " + ", ".join(different))
+            else:
+                rows.append(f"Compared with {names[number]}: the same")
+    if unchecked:
+        rows.append("NOT COMPARED, these members may hold different values: " + ", ".join(unchecked)
+                    + " (run \"asrplus adopt values\" on each and name the result in memberValues)")
+    typed = stated(spec)
+    if copies and typed:
+        rows.append("Stated in the profile, so not read on any node: " + ", ".join(typed))
     return {"values": values, "legacy": legacy, "held": sorted(held), "rows": rows, "problems": problems}
 
 
@@ -500,5 +586,5 @@ def load_keys(host, held: list[str]) -> dict[str, tuple[bytes, str]]:
     return keys
 
 
-__all__ = ["ImportProblem", "blockers", "compare", "files_to_back_up", "load", "load_keys", "resolve",
+__all__ = ["ImportProblem", "blockers", "compare", "files_to_back_up", "load", "load_keys", "member_report", "resolve",
            "same_values", "write"]
