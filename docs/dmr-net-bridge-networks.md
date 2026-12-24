@@ -32,3 +32,8 @@ bridge's `mmdvm/MMDVM_Bridge.ini.template`, restarts `asr-dmr-mmdvm-<bridge>`
 so it logs in with that static group, waits for the master login, then points
 media at the group and links node 1999. Disconnect unlinks, clears the target,
 removes the option and restarts. A failed connect restores the previous group.
+
+- **Settings form:** a DMR Net Bridge install asks for no talkgroup (the operator
+  picks it on the Net Bridge card) and suggests the ID `dmr_<network>_net`, so it
+  never clashes with a Standard bridge of the same network (`dmr_<network>`). All
+  `compat/allscan-v*/asr-settings/settings-controller.php` copies carry the change.
