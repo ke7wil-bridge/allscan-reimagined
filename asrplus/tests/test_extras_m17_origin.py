@@ -50,6 +50,7 @@ class Publisher(unittest.TestCase):
                            (publish.cache_file(SITE, self.run_root), cache)):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data))
+            os.chmod(path, 0o600)
 
     def payload(self):
         return publish.build_payload(SITE, self.now, self.run_root, self.history)
