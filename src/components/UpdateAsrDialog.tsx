@@ -159,19 +159,20 @@ export default function UpdateAsrDialog({
             <aside className="asr-whats-new-callout asr-asrplus-callout" aria-label="ASR Plus is coming">
               <h4>📡 Stay Tuned for ASR Plus</h4>
               <p>ASR Plus is an optional add-on in the works for running several ASR nodes together as one network, with shared status, settings and alerts. It is not part of this release.</p>
-              <p>Planned features, all optional and off by default:</p>
-              <ul>
-                <li>Shared network status, with a light for every node</li>
-                <li>Remote settings and commands that are signed, so only your network can use them</li>
-                <li>Update Manager: updates all your nodes in the order you choose, including ASR Plus itself</li>
-                <li>Network alerts</li>
-                <li>Shared bans and kick controls</li>
-                <li>Shared favorites and shared DTMF buttons</li>
-                <li>Automatic settings backups</li>
-                <li>Your own network name and logo</li>
-                <li>One-click bridge controls</li>
-              </ul>
               <img src={asrPath('img/asrplus-preview.webp')} alt="Preview of an ASR Plus network monitor showing talkers, digital bridges and hub connections across several nodes" loading="lazy" style={{ display: 'block', width: '100%', height: 'auto', borderRadius: 6, marginTop: 8 }} />
+              <p>Planned features, all optional and off by default:</p>
+              <ul style={{ listStyleType: 'disc', paddingLeft: '1.5em', margin: '0.4em 0 0' }}>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Shared network status, with a light for every node</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Remote settings and commands that are signed, so only your network can use them</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Update Manager: updates all your nodes in the order you choose, including ASR Plus itself</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Network alerts</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Shared bans and kick controls</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Shared favorites and shared DTMF buttons</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Automatic settings backups</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>Your own network name and logo</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>One-click bridge controls</li>
+                <li style={{ display: 'list-item', listStyleType: 'disc' }}>...and much, much more!</li>
+              </ul>
             </aside>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
