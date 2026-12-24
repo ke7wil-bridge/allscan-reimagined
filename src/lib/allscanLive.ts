@@ -1979,7 +1979,7 @@ function formatBridgeRecentRows(entry: BridgeEntry | undefined, mode: string): B
       // DMR network registration produces spurious 0.1s voice frames.
       if (kind === 'TX' && (!Number.isFinite(duration) || duration < (normalizedMode === 'dmr' ? 1 : Number.EPSILON))) return
       // Include the date: Recent Activity covers up to a day of history, so a bare clock time is ambiguous.
-      const time = new Date(epoch * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      const time = new Date(epoch * 1000).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
       rows.push({ key: `${mode}-${action}-${label}-${epoch}-${index}`, label,
         meta: [action, time, kind === 'TX' ? `${Math.round(duration)}s` : ''].filter(Boolean).join(' · '),
         activityType: action, activityTime: time, activityDuration: kind === 'TX' ? `${Math.round(duration)}s` : undefined, epoch })
