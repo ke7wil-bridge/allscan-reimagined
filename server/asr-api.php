@@ -1904,7 +1904,7 @@ function asr_bridge_status_payload(): array {
  * Net Bridge cards have no per-user feed, so the card's own digital link going
  * up or down is the connect/disconnect evidence for Recent Activity (#777).
  * The first sighting and unknown state never make an event. State lives in the
- * system temp dir so it needs no new permissions and resets harmlessly.
+ * ASR config directory (private to the web group).
  */
 function asr_net_bridge_link_events(array $configuredBridges, array $controls): array {
     $ids = [];
@@ -1914,9 +1914,12 @@ function asr_net_bridge_link_events(array $configuredBridges, array $controls): 
             && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) $ids[] = $id;
     }
     if (!$ids) return [];
-    $path = sys_get_temp_dir() . '/asr-net-bridge-link-events.json';
+    // Same private, web-group-writable config directory the other ASR caches use.
+    $path = defined('ASR_NET_BRIDGE_LINK_EVENTS') ? ASR_NET_BRIDGE_LINK_EVENTS : dirname(ASR_RUNTIME_CONFIG) . '/net-bridge-link-events.json';
+    if (is_link($path) || !is_dir(dirname($path)) || !is_writable(dirname($path))) return [];
     $handle = @fopen($path, 'c+');
     if (!$handle) return [];
+    @chmod($path, 0660);
     $result = [];
     if (flock($handle, LOCK_EX)) {
         $state = json_decode((string) stream_get_contents($handle), true);
