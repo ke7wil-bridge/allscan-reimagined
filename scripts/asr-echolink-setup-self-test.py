@@ -70,6 +70,11 @@ if cmd == "core show version":
     print("Asterisk 22.5.0+asl3")
 elif cmd.startswith("module show like"):
     print(("chan_echolink.so  Echolink Channel Driver  0  Running  extended\n1 modules loaded") if state.get("loaded") else "0 modules loaded")
+elif cmd == "core show channels concise":
+    for i in range(state.get("sessions", 0)):
+        print(f"EchoLink/{i}!radio-secure!s!1!Up!Rpt!1999!!!!3!")
+    if state.get("sessions_fail"):
+        print("failed"); save(); sys.exit(1)
 elif cmd == "module unload chan_echolink.so":
     state["loaded"] = False; state["unloads"] = state.get("unloads", 0) + 1
     print("Unloaded chan_echolink.so")
@@ -248,6 +253,29 @@ with tempfile.TemporaryDirectory() as tmp:
     code, res, text = run("apply", {**GOOD, "pwd": "", "qth": "Frankfort, KY", "confirmDisrupt": True})
     ok(code == 0 and f"pwd = {SECRET}" in env.el.read_text(), "blank password keeps stored password")
     ok("qth = Frankfort, KY" in env.el.read_text() and env.ast()["unloads"] == 1, "update reloads driver once")
+
+    # --- no-op save: identical values do not reload the driver or churn backups
+    snap_conf, snap_unloads, snap_backups = env.el.read_text(), env.ast().get("unloads", 0), len(mod.list_backups())
+    code, res, text = run("apply", {**GOOD, "pwd": "", "qth": "Frankfort, KY"})
+    ok(code == 0 and res.get("noChange") is True and "Nothing changed" in res["message"], "unchanged save reports no change")
+    ok(env.ast().get("unloads", 0) == snap_unloads and env.el.read_text() == snap_conf, "no-op save does not reload or rewrite")
+    ok(len(mod.list_backups()) == snap_backups, "no-op save makes no backup")
+    ok(SECRET not in text, "no-op output has no password")
+    code, res, _ = run("apply", {**GOOD, "pwd": SECRET, "qth": "Frankfort, KY"})
+    ok(res.get("noChange") is True, "same password value is also a no-op")
+    code, res, _ = run("apply", {**GOOD, "pwd": "", "qth": "Elsewhere, KY"})
+    ok(code == 1 and "Confirm" in res["error"], "a real change still needs confirmation")
+    env.el.write_text(snap_conf)
+
+    # --- confirmation can show active EchoLink sessions
+    env.set_state(sessions=2)
+    code, res, text = run("status", actor="")
+    ok(res["activeSessions"] == 2, "status counts active EchoLink sessions")
+    env.set_state(sessions=0, sessions_fail=True)
+    code, res, _ = run("status", actor="")
+    ok(res["activeSessions"] is None, "unreadable sessions reported as unknown")
+    ok(SECRET not in json.dumps(res), "status has no password")
+    env.set_state(sessions_fail=False)
 
     # existing deny/permit lines (from global bans) survive an edit
     env.el.write_text(env.el.read_text().replace("context = radio-secure", "context = radio-secure\ndeny = K1BAD-L,W2BAD"))
