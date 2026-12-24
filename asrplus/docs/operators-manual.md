@@ -127,9 +127,9 @@ revokes its master-side key and status.
 
 ### 3.4 Set node order
 
-The master is always listed first. Add or reorder members from the network
-configuration workflow, then verify the Dashboard and Updates page use the
-same order. Rolling updates default to the master first and then the members in that
+The Dashboard lists the master first, then the members in the order they were
+approved. The update order is separate: a member approved after rolling updates
+were turned on is not included until you tick it on the Updates page. Rolling updates default to the master first and then the members in that
 order; you can reorder them on the Updates page. The Updates page rolls out final releases only; choose "Include beta and release candidates" to roll out a pre-release, and check the release shown before you start. Never edit generated key or integrity files to change display order.
 
 ### 3.5 Adopt an existing network
@@ -315,7 +315,12 @@ Rolling updates are **off by default**.
 Only one node starts at a time. The next node waits for the previous node to
 report the new ASR version and healthy ASRPlus status. Pause stops new nodes
 from starting. Retry, skip, or cancel a held node only after reading its
-result. Another maintenance owner or update system causes a refusal.
+result. If ASR updated but ASRPlus did not, retry only checks the node again: it
+holds until ASRPlus on that node is repaired (run `sudo ./install.sh --upgrade`
+from the release's `payload/asrplus` folder there). You can also skip the node;
+its ASRPlus is tried again with the next ASR release. If a node's progress cannot be read
+several times in a row, the rollout holds, though the install may still be
+running there. Another maintenance owner or update system causes a refusal.
 
 ### 5.5 Schedule control
 
