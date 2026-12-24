@@ -273,6 +273,95 @@ class Schedules(unittest.TestCase):
         env.path(schedules.RESULT).write_text(json.dumps({"id": "0" * 16, "ok": True, "message": "old"}))
         self.assertEqual(schedules.delegate(env, "schedule", "monday-net", "resume", lambda: None)["exitCode"], 75)
 
+    # ------------------------------------------------------------ timed pauses
+
+    def at(self, seconds: int):
+        """This node, that many seconds after a fixed start."""
+        return capnet.Env(self.root, clock=lambda: 1_800_000_000 + seconds, runner=self.systemd)
+
+    def resume_timer(self):
+        return [call[1] for call in self.systemd.calls if call[-1] == schedules.RESUME_TIMER]
+
+    def cron_text(self):
+        return (self.root / "etc/cron.d/monday-net").read_text()
+
+    def test_a_timed_pause_ends_by_itself_and_the_check_runs_only_while_waiting(self):
+        self.listed()
+        result = schedules.apply(self.at(0), "schedule", "monday-net", "pause-60")
+        self.assertEqual(result["message"], "Schedule monday-net is now paused for 1 hour.")
+        self.assertEqual(schedules.status(self.at(1))["schedules"][0]["until"], 1_800_003_600)
+        self.assertEqual(schedules.resume_due(self.at(3599)), 0)
+        self.assertIn("#asrplus-paused#", self.cron_text())
+        self.assertEqual(schedules.resume_due(self.at(3600)), 0)
+        self.assertEqual(self.cron_text(), CRON_FILE)
+        self.assertFalse(self.env.path(schedules.UNTIL).exists())
+        self.assertNotIn("until", schedules.status(self.env)["schedules"][0])
+        self.assertEqual((self.resume_timer()[0], self.resume_timer()[-1]), ("enable", "disable"))
+
+    def test_resuming_or_pausing_again_replaces_the_end(self):
+        self.listed()
+        schedules.apply(self.at(0), "schedule", "monday-net", "pause-30")
+        schedules.apply(self.at(60), "schedule", "monday-net", "pause-240")
+        schedules.resume_due(self.at(1800))
+        self.assertIn("#asrplus-paused#", self.cron_text())  # the longer pause counts
+        schedules.apply(self.at(1900), "schedule", "monday-net", "pause")  # now until resumed by hand
+        schedules.resume_due(self.at(90_000))
+        self.assertIn("#asrplus-paused#", self.cron_text())
+        schedules.apply(self.at(90_001), "schedule", "monday-net", "pause-30")
+        schedules.apply(self.at(90_002), "schedule", "monday-net", "resume")
+        self.assertEqual(self.cron_text(), CRON_FILE)
+        self.assertFalse(self.env.path(schedules.UNTIL).exists())
+
+    def test_a_timed_timer_pause_starts_it_again_unless_it_was_disabled_since(self):
+        self.listed()
+        for state, starts in (("enabled", 1), ("disabled", 0)):
+            self.systemd.units["example.timer"] = "enabled"
+            schedules.apply(self.at(0), "timer", "example.timer", "pause-30")
+            self.systemd.units["example.timer"] = state
+            self.systemd.calls.clear()
+            self.assertEqual(schedules.resume_due(self.at(1800)), 0)
+            self.assertEqual(self.systemd.calls.count(["systemctl", "start", "--", "example.timer"]), starts)
+        with self.assertRaisesRegex(schedules.CronError, "is disabled"):
+            schedules.apply(self.at(0), "timer", "example.timer", "pause-30")
+
+    def test_nothing_is_paused_when_the_automatic_resume_cannot_start(self):
+        self.listed()
+        self.systemd.fail = True
+        with self.assertRaisesRegex(schedules.CronError, "nothing was paused"):
+            schedules.apply(self.at(0), "schedule", "monday-net", "pause-60")
+        self.assertEqual(self.cron_text(), CRON_FILE)
+        self.assertFalse(self.env.path(schedules.UNTIL).exists())
+
+    def test_a_failed_resume_is_retried_for_a_day_and_resume_all_ends_it_early(self):
+        self.listed()
+        schedules.apply(self.at(0), "schedule", "monday-net", "pause-30")
+        cron = self.root / "etc/cron.d/monday-net"
+        saved = cron.read_text()
+        cron.unlink()
+        self.assertEqual(schedules.resume_due(self.at(1800)), 1)
+        cron.write_text(saved)
+        self.assertEqual(schedules.resume_due(self.at(1860)), 0)
+        self.assertEqual(self.cron_text(), CRON_FILE)
+        schedules.apply(self.at(0), "schedule", "monday-net", "pause-1440")
+        self.assertEqual(schedules.resume_due(self.at(5), early=True), 0)
+        self.assertEqual(self.cron_text(), CRON_FILE)
+        schedules.apply(self.at(0), "schedule", "monday-net", "pause-30")
+        cron.unlink()
+        self.assertEqual(schedules.resume_due(self.at(1800 + schedules.GIVE_UP)), 1)
+        self.assertFalse(self.env.path(schedules.UNTIL).exists())
+
+    def test_a_member_without_timed_pauses_is_never_sent_one(self):
+        schedules.save(self.env, on=True)
+        self.report()
+        with self.assertRaisesRegex(schedules.CronError, "needs a newer ASRPlus"):
+            schedules.act(self.env, "hub-b", "schedule", "monday-net", "pause-60")
+        self.assertEqual(self.queued(), [])
+        self.report(timed=True)
+        schedules.act(self.env, "hub-b", "schedule", "monday-net", "pause-60")
+        self.assertEqual(self.queued()[0]["op"], "pause-60")
+        with self.assertRaises(schedules.CronError):
+            schedules.act(self.env, "hub-b", "schedule", "monday-net", "pause-61")
+
     # ----------------------------------------------------- agent and endpoint
 
     def agent(self, on: bool):

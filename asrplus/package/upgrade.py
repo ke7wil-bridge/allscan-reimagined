@@ -43,12 +43,14 @@ UNITS = ["asrplus-agent.service", "asrplus-agent.timer", "asrplus-agent.path", "
          "asrplus-idle.service", "asrplus-idle.timer", "asrplus-alerts.service", "asrplus-alerts.timer",
          "asrplus-echolink-logging.service", "asrplus-settings-backup.service",
          "asrplus-settings-backup.timer", "asrplus-settings-backup-upload.service", "asrplus-full-backup.service",
-         "asrplus-schedules-apply.service"]
+         "asrplus-schedules-apply.service", "asrplus-schedules-resume.service", "asrplus-schedules-resume.timer"]
 # Long-running units are checked after the restart; the agent and Update
 # Manager services are oneshots their timers start, so never restarted directly.
 ONESHOTS = {"asrplus-agent.service", "asrplus-bridge-broker.service", "asrplus-update-manager.service", "asrplus-capacity-apply.service",
             "asrplus-idle.service", "asrplus-alerts.service", "asrplus-settings-backup.service",
-            "asrplus-settings-backup-upload.service", "asrplus-full-backup.service", "asrplus-schedules-apply.service"}
+            "asrplus-settings-backup-upload.service", "asrplus-full-backup.service", "asrplus-schedules-apply.service",
+            # The timer turns itself off when the last timed pause ends, which can be during an update.
+            "asrplus-schedules-resume.service", "asrplus-schedules-resume.timer"}
 CHECKED = [unit for unit in UNITS if unit not in ONESHOTS]
 KEEP_BACKUPS = 3
 SETTLE_SECONDS = 8
