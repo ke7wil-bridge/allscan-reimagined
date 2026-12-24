@@ -148,16 +148,17 @@ export default function UpdateAsrDialog({
                 <li><strong>Zelle:</strong> ke7wil@gmail.com</li>
               </ul>
             </aside>
-            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Contribute to ASR">
-              <h4>🚀 Developers &amp; Vibe Coders Wanted!</h4>
-              <p>We're looking for additional developers and AI-assisted coders to help accelerate AllScan Reimagined (ASR). Whether you're an experienced developer or a vibe coder using Codex or Claude Code, we'd welcome your help!</p>
-              <p>We're especially interested in PHP, JavaScript, Python, Linux, digital bridges, dashboards, and testing.</p>
-              <p><strong>Interested in contributing?</strong> <a href="https://github.com/ke7wil-bridge/allscan-reimagined" target="_blank" rel="noopener noreferrer">Visit our GitHub project</a> and get involved!</p>
-              <p>Together, we can make ASR better, faster, and more reliable.</p>
+            <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Thank you to our beta testers">
+              <h4>💙 Thank You, Beta Testers</h4>
+              <p>Thank you to everyone who tested ASR and reported problems. Special thanks to Thomas (KN4EWT) and Doug (KD8DRJ) for helping with development and beta testing.</p>
             </aside>
             <aside className="asr-whats-new-callout asr-feedback-callout" aria-label="Report issues, ideas, or feedback">
               <h4>🐞 Report Issues, Ideas, or Feedback</h4>
-              <p>Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+              <p>This is RC.1, so there may still be bugs. Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+            </aside>
+            <aside className="asr-whats-new-callout asr-asrplus-callout" aria-label="ASR Plus is coming">
+              <h4>📡 Stay Tuned for ASR Plus</h4>
+              <p>ASR Plus is an optional add-on in the works for running several ASR nodes together as one network, with shared status, settings and alerts. It is not part of this release.</p>
             </aside>
             {notes ? <>
             <h3>What’s New in {notes.label}</h3>
