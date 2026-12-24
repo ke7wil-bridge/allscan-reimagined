@@ -100,6 +100,23 @@ Administrator accounts only; the root helper re-checks every field.
 Copies go to `<folder>/<node host name>/<archive name>` and are never
 overwritten or deleted by ASRPlus; prune them at the destination.
 
+- **Windows / Samba share (SMB) and NFS share:** server name or IPv4 address,
+  share (SMB) or exported folder (NFS), an optional folder inside it, and for
+  SMB a user name, password, optional domain and the share version (3.0 by
+  default; 3.1.1 or 2.1 for newer or older servers). Leave the user empty for a
+  guest share. The share is mounted privately (root-only mount point in
+  `/run/asrplus-share`, `nosuid,nodev,noexec,soft`, nothing in fstab) only while
+  a copy, test, listing or restore step runs, then unmounted. The SMB password
+  reaches `mount.cifs` through a short-lived 0600 credentials file, never a
+  command line. Needs `cifs-utils` (SMB) or `nfs-common` (NFS), which ASRPlus
+  never installs; without them the page says so. Full backups can use the same
+  two destinations (restic runs inside the mounted share).
+- **rclone remote** (Google Drive, Dropbox, OneDrive and others): enter the
+  remote name and a folder. Set the remote up as root with `rclone config`
+  (it does the cloud sign-in) and keep it in
+  `/var/lib/asrplus-settings-backup/rclone.conf` (root, 0600). ASRPlus never
+  asks for cloud passwords or tokens on the page and never installs rclone.
+
 **Credentials.** Stored in `/var/lib/asrplus-settings-backup/destination.json`
 (root, 0600, inside the 0700 backup directory). They are never returned to the
 page (only "saved" and the last four characters of the key ID), never put on a

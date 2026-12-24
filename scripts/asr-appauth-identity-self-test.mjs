@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../src/lib/participantIdentity.ts', import.
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 const exports = {}
 new Function('exports', 'require', js)(exports, require)
-const { exactNamedClientMatches, identityFromConnection, isBannableConnection } = exports
+const { exactNamedClientMatches, identityFromConnection, isBannableConnection, isBridgeTransportNode } = exports
 const row = (node, info = '') => ({ node, info, state: 'connected' })
 const client = (label, channel) => ({ label, channel })
 let checks = 0
@@ -23,6 +23,9 @@ check(identityFromConnection(row('K7ABC')).network, 'iax')
 check(identityFromConnection(row('K7ABC')).callsign, 'K7ABC')
 check(isBannableConnection(row('IAX-SERVICE')), false)
 check(isBannableConnection(row('K7ABC')), true)
+for (const n of ['1001', '1006', '1009', '1999']) { check(isBridgeTransportNode(n), true); check(isBannableConnection(row(n)), false) }
+check(isBridgeTransportNode('1010'), false)
+check(isBridgeTransportNode('641890'), false)
 check(exactNamedClientMatches('K7ABC', [good, good]).length, 2) // Caller must reject ambiguous matches.
 for (const name of ['K7ABC', 'k7abc', ' K7ABC ']) check(exactNamedClientMatches(name, [good]).length, 1)
 for (const label of ['K7ABC (Web Transceiver)', 'k7abc (web transceiver)']) check(exactNamedClientMatches('K7ABC', [client(label, 'IAX2/peer-123')]).length, 1)

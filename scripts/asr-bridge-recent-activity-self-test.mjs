@@ -64,6 +64,10 @@ try {
     if (card.mode === 'zello') assert(actions.includes('CONN') && actions.includes('DISC'), 'Zello Recent Activity must show connect and disconnect (#777)')
   }
   assert(cards.find((card) => card.mode === 'ysf').recentRows.some((row) => row.label === 'YSF-24H'), '24-hour activity retention regressed')
+  // Every Recent Activity time carries its date (24 hours of history spans two dates).
+  const dateOf = (epoch) => new Date(epoch * 1000).toLocaleDateString([], { month: 'numeric', day: 'numeric' })
+  const edge = cards.find((card) => card.mode === 'ysf').recentRows.find((row) => row.label === 'YSF-24H')
+  assert(edge.activityTime.includes(dateOf(now - 86340)), `Recent Activity time has no date: ${edge.activityTime}`)
   assert(/^TX · .+ · 12s$/.test(cards.find((card) => card.mode === 'p25').recentRows.find((row) => row.meta.startsWith('TX')).meta), 'TX row must show its duration')
 
   globalThis.fetch = async () => ({ json: async () => ({ bridge: { ysf_audit: { role: 'idle', tx_events: [], client_events: [] } } }) })

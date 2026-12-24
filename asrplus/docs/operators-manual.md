@@ -127,9 +127,9 @@ revokes its master-side key and status.
 
 ### 3.4 Set node order
 
-The master is always listed first. Add or reorder members from the network
-configuration workflow, then verify the Dashboard and Updates page use the
-same order. Rolling updates default to the master first and then the members in that
+The Dashboard lists the master first, then the members in the order they were
+approved. The update order is separate: a member approved after rolling updates
+were turned on is not included until you tick it on the Updates page. Rolling updates default to the master first and then the members in that
 order; you can reorder them on the Updates page. The Updates page rolls out final releases only; choose "Include beta and release candidates" to roll out a pre-release, and check the release shown before you start. Never edit generated key or integrity files to change display order.
 
 ### 3.5 Adopt an existing network
@@ -315,7 +315,12 @@ Rolling updates are **off by default**.
 Only one node starts at a time. The next node waits for the previous node to
 report the new ASR version and healthy ASRPlus status. Pause stops new nodes
 from starting. Retry, skip, or cancel a held node only after reading its
-result. Another maintenance owner or update system causes a refusal.
+result. If ASR updated but ASRPlus did not, retry only checks the node again: it
+holds until ASRPlus on that node is repaired (run `sudo ./install.sh --upgrade`
+from the release's `payload/asrplus` folder there). You can also skip the node;
+its ASRPlus is tried again with the next ASR release. If a node's progress cannot be read
+several times in a row, the rollout holds, though the install may still be
+running there. Another maintenance owner or update system causes a refusal.
 
 ### 5.5 Schedule control
 
@@ -437,8 +442,11 @@ step fails, every changed file is put back. Services pick up restored files
 when they next reload. A restore never restarts them.
 
 Optional **off-node copies** (off by default) are set on each node's own
-Settings backups page: a folder or USB drive under /media, /mnt or /srv, an
-SFTP server, or S3-compatible storage (B2, Wasabi, AWS). Use **Test
+Settings backups page: a folder or USB drive under /media, /mnt or /srv, a
+Windows/Samba (SMB) or NFS share, an SFTP server, S3-compatible storage (B2,
+Wasabi, AWS), or an rclone remote (Google Drive, Dropbox, OneDrive). Network
+shares need `cifs-utils` / `nfs-common` and rclone needs a remote you set up
+as root; ASRPlus installs neither. Use **Test
 destination** after saving. Credentials stay root-only on the node and are
 never shown again. A failed copy never affects the local backup. Keep a copy
 of the node's backup encryption key somewhere safe. If the copies on the node
@@ -448,8 +456,8 @@ copies, **Check this copy**, then **Restore settings from this copy**. See
 
 Optional **full backups with restic** (off by default, separate section on the
 same page) make an encrypted, de-duplicated backup of the whole node once a day
-at the hour you choose (node local time) to a folder or drive, SFTP, S3-compatible
-storage or an rclone remote, keeping the most recent, daily and weekly copies you
+at the hour you choose (node local time) to a folder or drive, a Windows or NFS share, SFTP,
+S3-compatible storage or an rclone remote, keeping the most recent, daily and weekly copies you
 set. restic (and rclone) are optional tools you install yourself; ASRPlus only
 detects them and says "restic is not installed" until they are present. The
 repository password is made on the node and kept root-only; keep a copy. A failed
