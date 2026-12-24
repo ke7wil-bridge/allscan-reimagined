@@ -69,6 +69,17 @@ try {
   globalThis.fetch = async () => ({ json: async () => ({ bridge: { ysf_audit: { role: 'idle', tx_events: [], client_events: [] } } }) })
   const empty = (await fetchBridgeCards({ node: '674982', bridges: [bridges[1]] })).cards[0].recentRows
   assert(empty.length === 1 && empty[0].empty, 'an idle card must show the empty Recent Activity placeholder')
+  // A TGIF card whose connect/disconnect feed is not signed in says so in plain English.
+  const notice = "TGIF connect/disconnect events need the TGIF feed; it isn't signed in."
+  globalThis.fetch = async () => ({ json: async () => ({ bridge: { dmr_audit: { role: 'idle', client_feed_notice: notice, tx_events: [
+    { callsign: 'DMR-USER', epoch: now - 200, duration_seconds: 12, direction: 'incoming', source_protocol: 'DMR' },
+  ], client_events: [] } } }) })
+  const noticeRows = (await fetchBridgeCards({ node: '674982', bridges: [bridges[0]] })).cards[0].recentRows
+  assert(noticeRows.some((row) => row.activityType === 'TX'), 'feed notice must not hide real TX rows')
+  assert(noticeRows.at(-1).empty && noticeRows.at(-1).label === notice, 'missing TGIF feed notice')
+  globalThis.fetch = async () => ({ json: async () => ({ bridge: { dmr_audit: { role: 'idle', client_feed_notice: '', tx_events: [], client_events: [] } } }) })
+  const quietRows = (await fetchBridgeCards({ node: '674982', bridges: [bridges[0]] })).cards[0].recentRows
+  assert(quietRows.length === 1 && !/TGIF feed/.test(quietRows[0].label), 'feed notice shown while the feed is healthy')
   // #308: Zello reports mixed-case names ("Kn4ewt"). The ASR server stores
   // bridge identities upper-case, so the Zello card and talker cards must too.
   const zelloBridge = { id: 'zello', mode: 'zello', node: '1006', title: 'Zello', detailTitle: 'Recent Talkers', cardType: 'standard' }

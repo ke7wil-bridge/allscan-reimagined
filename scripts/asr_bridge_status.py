@@ -39,6 +39,7 @@ CONTAINER_SERVICE_STATUS = Path("/usr/local/sbin/allscan-reimagined-service-stat
 HOST_CLIENT_ROSTER_DIR = Path("/run/allscan-reimagined-bridge-clients-host")
 MANAGED_CLIENT_ROSTER_PATH = Path("/var/www/html/asr/asr-connected-clients.json")
 TGIF_SESSION_SNAPSHOT_PATH = Path("/run/allscan-reimagined/tgif-users/snapshots/node.json")
+TGIF_FEED_NOTICE = "TGIF connect/disconnect events need the TGIF feed; it isn't signed in."
 M17_BRIDGE_INI_PATH = Path("/etc/m17/usrp2m17.ini")
 BRIDGE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 NODE_RE = re.compile(r"^[0-9]{3,10}$")
@@ -2213,6 +2214,9 @@ def standard_live_payload(
         # The TGIF session journal describes the TGIF talkgroup only; other
         # DMR networks keep their own gateway roster (#123).
         dmr_network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
+        if mode == "dmr" and dmr_network == "tgif":
+            # Plain-English hint for the card when TGIF's own feed is not running.
+            state["client_feed_notice"] = "" if dmr_session_activity is not None else TGIF_FEED_NOTICE
         if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:
             merge_tgif_session_activity(state, dmr_session_activity)
         elif (client_snapshots is not None and bridge_id in client_snapshots
