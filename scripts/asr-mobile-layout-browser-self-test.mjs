@@ -123,7 +123,13 @@ try {
           grid.replaceChildren(standard,net);
           const sr=standard.getBoundingClientRect(),nr=net.getBoundingClientRect();
           const fields=[...net.querySelectorAll('.allscan-net-bridge-controls :is(label,input,select)')].map(e=>e.getBoundingClientRect());
-          const oneLine=fields.every(r=>Math.abs((r.top+r.bottom-fields[0].top-fields[0].bottom)/2)<=2);
+          // M17 keeps Ref and Mod on one line. Every other mode puts the Mode box on its own full-width
+          // line (so full mode names fit) with the talkgroup/reflector/target line below it.
+          const modeBox=net.querySelector('.allscan-net-bridge-mode-row select').getBoundingClientRect();
+          const destBox=net.querySelector('.allscan-net-bridge-destination-row input').getBoundingClientRect();
+          const oneLine=m17
+            ? fields.every(r=>Math.abs((r.top+r.bottom-fields[0].top-fields[0].bottom)/2)<=2)
+            : modeBox.bottom<=destBox.top+1&&modeBox.width>=destBox.width;
           const controls=[...net.querySelectorAll('.allscan-net-bridge-controls :is(label,input,select,button)')].map(e=>e.getBoundingClientRect());
           const inside=controls.every(r=>r.left>=nr.left-1&&r.right<=nr.right+1&&r.width>0);
           if(Math.abs(sr.height-nr.height)>2||!oneLine||!inside) return {ok:false,mode,standardHeight:sr.height,netHeight:nr.height,oneLine,inside,width:nr.width,bands:[...standard.children].map(e=>[e.className,e.getBoundingClientRect().height]),netBands:[...net.children].map(e=>[e.className,e.getBoundingClientRect().height])};
