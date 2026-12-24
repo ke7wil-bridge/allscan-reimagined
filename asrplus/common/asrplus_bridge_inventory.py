@@ -12,7 +12,7 @@ CONFIG = Path("/etc/allscan-reimagined/config.json")
 CLIENTS = Path("/var/www/html/asr/asr-connected-clients.json")
 YSF_RUNTIME = Path("/run/allscan-reimagined-ysf-bridge-control")
 BRIDGE_ID = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
-MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17", "zello"})
+MODES = frozenset({"dmr", "ysf", "p25", "nxdn", "m17", "dstar", "zello"})
 CARD_TYPES = frozenset({"standard", "dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})
 
 
@@ -98,7 +98,7 @@ def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
             kick_supported: Callable[[dict], bool] = asrplus_bridge_control.kick_supported) -> dict:
     config, clients = _json(config_path), _json(clients_path)
     active = str(config.get("netBridgeMode", "")).lower()
-    if active not in MODES - {"zello"}:
+    if active not in MODES - {"zello", "dstar"}:
         active = ""
     cards = []
     source = config.get("bridges")
@@ -130,7 +130,7 @@ def sanitize(value: object) -> dict:
     """Fail closed while copying a member inventory into controller state."""
     if not isinstance(value, dict):
         return {"activeMode": "", "cards": []}
-    active = value.get("activeMode") if value.get("activeMode") in MODES - {"zello"} else ""
+    active = value.get("activeMode") if value.get("activeMode") in MODES - {"zello", "dstar"} else ""
     cards = []
     source = value.get("cards")
     for row in source[:32] if isinstance(source, list) else []:
