@@ -444,7 +444,22 @@ def normalize_managed_m17_bind_address(profile) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def dstar_roster_bind(profile) -> str:
+    """Read-only bind of a configured private XLX report folder, so the
+    ProtectHome service can read it. Empty when none is configured."""
+    try:
+        config = json.loads((Path(str(profile.asr_config)) / "config.json").read_text(encoding="utf-8"))
+        for bridge in config.get("bridges", []):
+            path = str(bridge.get("dstarRosterFile", "")) if isinstance(bridge, dict) else ""
+            if re.fullmatch(r"/[A-Za-z0-9._/-]{1,200}\.xml", path) and ".." not in path:
+                return f"BindReadOnlyPaths=-{Path(path).parent}\n"
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ""
+
+
 def standard_dmr_activity_unit(profile) -> str:
+    roster_bind = dstar_roster_bind(profile)
     return f"""[Unit]
 Description=Publish sanitized Standard digital bridge activity for ASR container
 After=local-fs.target
@@ -461,11 +476,11 @@ RestartSec=3s
 NoNewPrivileges=true
 PrivateDevices=true
 PrivateTmp=true
-ProtectHome=true
+ProtectHome={'tmpfs' if roster_bind else 'true'}
 ProtectSystem=strict
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 ReadWritePaths=/run/allscan-reimagined-bridge-control
-RuntimeDirectory=allscan-reimagined-bridge-control
+{roster_bind}RuntimeDirectory=allscan-reimagined-bridge-control
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 MemoryMax=64M

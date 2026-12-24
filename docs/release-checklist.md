@@ -5,6 +5,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 ## 1. Prepare
 - [ ] Every issue in scope is merged into one candidate branch; held PRs stay out.
 - [ ] `package.json` version, `release-notes/v<version>.md` and the in-app What's New agree.
+- [ ] Instructions match the work: `CLAUDE.md`, `asrplus/CLAUDE.md`, `MODEL_HANDOFF.md`, `README.md`, `docs/` and the in-app help describe the current architecture, procedures and version. Any stale line is fixed in this release.
 - [ ] Release notes keep the terminal install command and list what was not tested (hardware, live radio).
 - [ ] Deep CSS and JavaScript cleanup after feature freeze (standing rule for every ASR and ASRPlus release):
       1. Take a visual baseline first: screenshots of the dashboard, Admin pages and dialogs on every theme at desktop and phone sizes.

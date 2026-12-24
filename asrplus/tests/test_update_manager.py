@@ -8,6 +8,7 @@ Run: python3 asrplus/tests/test_update_manager.py
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,11 @@ class ManagerTests(unittest.TestCase):
             if arguments == ["--queue-update"]:
                 return {"ok": True, "jobId": "20260101-000000-abcdef01", "state": "queued"}
             self.set_master_version("1.3.0")
+            record = self.env.self_update
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(self.self_update_record()))
+            self.env.asrplus_version_file.parent.mkdir(parents=True, exist_ok=True)
+            self.env.asrplus_version_file.write_text("0.4.0\n")
             return {"ok": True, "jobId": arguments[1], "state": "complete"}
 
         env.release_lookup = lookup
@@ -94,11 +100,19 @@ class ManagerTests(unittest.TestCase):
         api.write_text(f"<?php\nconst ASR_VERSION = '{version}';\n")
         os.chmod(api, 0o600)
 
+    def self_update_record(self, result="updated", to="0.4.0"):
+        """What the package's own updater records after ASR's installer runs it."""
+        at = datetime.fromtimestamp(self.clock.value, timezone.utc).isoformat(timespec="seconds")
+        return {"result": result, "from": "0.4.0", "to": to, "at": at}
+
     def report(self, hub, version, **extra):
         path = self.base / "var/lib/asrplus/remote-status" / f"{hub}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"generated_epoch": self.clock.value, "asr_version": version,
-                                    "asrplus_version": "0.4.0", "asrplus_managed": "package"} | extra))
+        facts = {"generated_epoch": self.clock.value, "asr_version": version,
+                 "asrplus_version": "0.4.0", "asrplus_managed": "package"}
+        if version == "1.3.0":   # an updated node also reports its ASRPlus update result
+            facts["asrplus_self_update"] = self.self_update_record()
+        path.write_text(json.dumps(facts | extra))
 
     def apply_policies(self):
         """What the member does on its next pull: apply the signed settings and report them."""
@@ -389,6 +403,66 @@ class ManagerTests(unittest.TestCase):
         run = manager.load_state(self.env)["run"]
         self.assertEqual(run["status"], "held")
         self.assertIn("ASRPlus update", run["reason"])
+
+    def finish_install(self):
+        self.ready()
+        manager.start(self.env)
+        manager.tick(self.env)
+        self.answer("hub-b", "queued")
+        manager.tick(self.env)
+        self.clock.value += manager.OBSERVE_INTERVAL
+        manager.tick(self.env)
+        self.answer("hub-b", "complete")
+        manager.tick(self.env)
+        self.clock.value += manager.GRACE_DEFAULT
+
+    def node_state(self):
+        return manager.load_state(self.env)["run"]["nodes"][0]["state"]
+
+    def test_done_needs_this_rollouts_asrplus_result(self):
+        self.finish_install()
+        self.report("hub-b", "1.3.0", asrplus_self_update={})   # ASRPlus never reported a result
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "verifying")
+        self.report("hub-b", "1.3.0", asrplus_self_update={"result": "updated", "from": "0.3.0", "to": "0.4.0",
+                                                            "at": "2001-01-01T00:00:00+00:00"})   # an old result
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "verifying")
+        self.clock.value += manager.GRACE_DEFAULT + manager.VERIFY_TIMEOUT
+        self.report("hub-b", "1.3.0", asrplus_self_update={})
+        manager.tick(self.env)
+        run = manager.load_state(self.env)["run"]
+        self.assertEqual((run["status"], run["nodes"][0]["state"]), ("held", "failed"))
+        self.assertIn("never confirmed its ASRPlus update", run["reason"])
+
+    def test_done_needs_the_reported_asrplus_version_to_match_the_update(self):
+        self.finish_install()
+        self.report("hub-b", "1.3.0", asrplus_self_update=self.self_update_record("updated", to="0.5.0"))
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "verifying")   # still reports 0.4.0
+        self.report("hub-b", "1.3.0", asrplus_version="0.5.0",
+                    asrplus_self_update=self.self_update_record("updated", to="0.5.0"))
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "done")
+
+    def test_unchanged_asrplus_counts_when_the_node_says_so(self):
+        self.finish_install()
+        self.report("hub-b", "1.3.0", asrplus_self_update=self.self_update_record("current"))
+        manager.tick(self.env)
+        self.assertEqual(self.node_state(), "done")
+
+    def test_previews_are_never_offered_unless_chosen(self):
+        self.env.release_lookup = lambda: {"version": "1.3.0-rc.1", "sha256": SHA}
+        offer = manager.check(self.env, force=True)
+        self.assertFalse(offer["ok"])
+        self.assertIn("No final release", offer["error"])
+        manager.set_window(self.env, None, channel="preview")
+        offer = manager.check(self.env)   # a cached refusal is not reused for the new choice
+        self.assertEqual((offer["ok"], offer["version"], offer["channel"]), (True, "1.3.0-rc.1", "preview"))
+        manager.set_window(self.env, None, channel="final")
+        self.assertFalse(manager.check(self.env)["ok"])
+        with self.assertRaises(manager.UpdateManagerError):
+            manager.set_window(self.env, None, channel="beta")
 
     def test_up_to_date_and_unincluded_nodes_are_passed_over(self):
         self.ready()

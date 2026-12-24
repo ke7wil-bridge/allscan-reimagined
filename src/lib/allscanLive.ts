@@ -80,7 +80,7 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 Beta 8.9.7'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
@@ -653,6 +653,7 @@ type BridgeEntry = {
   recent_users?: Array<Record<string, unknown> & { name?: string }>
   tx_events?: Array<Record<string, unknown>>
   client_events?: Array<Record<string, unknown>>
+  client_feed_notice?: string
   online?: boolean | null
   audio_meter?: { inboundpeak?: number; inboundrms?: number; outboundpeak?: number; outboundrms?: number } | null
   linked?: boolean | null
@@ -1985,6 +1986,13 @@ function formatBridgeRecentRows(entry: BridgeEntry | undefined, mode: string): B
     })
   }
   rows.sort((a, b) => b.epoch - a.epoch)
+  // A feed that is not running is why connect/disconnect rows never appear; say so in plain English.
+  const feedNotice = typeof entry?.client_feed_notice === 'string' ? entry.client_feed_notice.trim().slice(0, 160) : ''
+  if (feedNotice) {
+    const notice: BridgeDetailItem = { key: `${mode}-feed-notice`, label: feedNotice, meta: '', empty: true }
+    if (!rows.length) return [{ key: `${mode}-recent-empty`, label: `No recent ${bridgeModeLabel(mode)} activity`, meta: '', empty: true }, notice]
+    return [...rows.sort((a, b) => b.epoch - a.epoch).slice(0, 100).map(({ key, label, meta, activityType, activityTime, activityDuration }) => ({ key, label, meta, activityType, activityTime, activityDuration })), notice]
+  }
   if (!rows.length) return [{ key: `${mode}-recent-empty`, label: `No recent ${bridgeModeLabel(mode)} activity`, meta: '', empty: true }]
   return rows.slice(0, 100).map(({ key, label, meta, activityType, activityTime, activityDuration }) => ({ key, label, meta, activityType, activityTime, activityDuration }))
 }

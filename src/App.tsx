@@ -1530,6 +1530,19 @@ function App({ config }: { config: RuntimeConfig }) {
     setEchoLinkSetupOpen(true)
   }, [authStatus.isAdmin])
 
+  // Settings > My Account links here with ?passkeys=1 to open the Passkeys manager.
+  const passkeysParamHandled = useRef(false)
+  useEffect(() => {
+    if (passkeysParamHandled.current || !authStatus.loggedIn || !authStatus.passkeysEnabled) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('passkeys') !== '1') return
+    passkeysParamHandled.current = true
+    params.delete('passkeys')
+    replaceDashboardQuery(params)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPasskeyManagerOpen(true)
+  }, [authStatus.loggedIn, authStatus.passkeysEnabled])
+
   useEffect(() => {
     if (updateAsrParamHandled.current || !authStatus.isAdmin) return
     const params = new URLSearchParams(window.location.search)
@@ -4015,9 +4028,6 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
                   <a role="menuitem" href={`https://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
-                  {authStatus.loggedIn && authStatus.passkeysEnabled ? (
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setPasskeyManagerOpen(true) }}>Passkeys</button>
-                  ) : null}
                   {!authStatus.loggedIn ? (
                     <a role="menuitem" href={asrPath('user/')} onClick={() => setMenuOpen(false)}>Login</a>
                   ) : null}

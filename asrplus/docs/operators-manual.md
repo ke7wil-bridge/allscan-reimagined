@@ -130,7 +130,7 @@ revokes its master-side key and status.
 The master is always listed first. Add or reorder members from the network
 configuration workflow, then verify the Dashboard and Updates page use the
 same order. Rolling updates default to the master first and then the members in that
-order; you can reorder them on the Updates page. Never edit generated key or integrity files to change display order.
+order; you can reorder them on the Updates page. The Updates page rolls out final releases only; choose "Include beta and release candidates" to roll out a pre-release, and check the release shown before you start. Never edit generated key or integrity files to change display order.
 
 ### 3.5 Adopt an existing network
 
@@ -154,6 +154,13 @@ Use adoption when the nodes already run another ASRPlus layout.
 
 6. Run `sudo asrplus adopt verify`.
 7. Confirm the old features marked **leave alone** still work unchanged.
+
+If the network already runs its own capacity limit, exemptions, refusal
+recording, or idle disconnect, name where each value lives in the adoption
+profile (a file and key, or a value you state). The scan shows what it found.
+Apply copies those same values into ASRPlus but holds every member: capacity
+and idle disconnect stay off or watch-only, so the existing system keeps doing
+the work until you move a node over. Rollback removes everything adopt added.
 
 Adoption keeps existing command keys, backs up changed files, and leaves
 unsupported site features alone. To undo it, use
@@ -187,6 +194,11 @@ Each hub card shows:
 3. ASRPlus version and pending settings or backup warnings.
 4. Established connections and connections still trying to form.
 5. Disconnect or client-drop controls allowed for that hub.
+
+Link buttons follow ASR's own: Connect (both ways), Monitor (listen only),
+Local monitor (hear this node's audio only), and a Permanent version of each.
+The master sends only the chosen mode; the member picks the matching control
+itself.
 
 Use the column headings to sort a desktop table. On a phone, use the Sort
 picker. Selecting a node places it in Command Center. A connection command is
@@ -255,8 +267,21 @@ security refusal.
 
 Whitelist sharing is **off by default**. Open **Rules > Whitelist &
 exemptions** to list bridge nodes and optional allowed stations. The network's
-own nodes are always exempt. Exemptions are signed and stored on every member,
-so the last verified list continues to work during a master outage.
+own nodes are always exempt.
+
+1. List each bridge node. Bridges are always exempt.
+2. Optionally turn the whitelist on and add stations. Each entry applies only
+   to the way that station connects: AllStar node numbers, EchoLink callsigns,
+   or app and IAX callsigns. A node number does not exempt an EchoLink or app
+   caller with the same name.
+3. Save and confirm every node reports the new list.
+
+The master signs the list with its own key, and members accept it only when
+the signature checks. A damaged, unsigned, or older list is refused and the
+member keeps its last verified list, including during a master outage. With no
+verified list, a bridge or whitelisted station simply counts as an ordinary
+caller. The list can never exempt everyone. Exempt stations are also protected
+from idle disconnect.
 
 ### 5.3 Idle disconnect
 
@@ -359,6 +384,11 @@ Alerts are **off by default** and master-only.
 4. Set thresholds, reminders, and quiet hours.
 5. Turn alerts on.
 
+Optional checks, each with its own switch, cover: a node offline or stale,
+capacity reached or refused, idle disconnects, a node's radio software
+(app_rpt) not running, a failed ASR or ASRPlus update, and a missed or failed
+settings backup (on once alerts are on).
+
 ASRPlus sends one notice when a problem begins and one when it clears. Quiet
 hours delay notices; they do not discard an active problem.
 
@@ -389,17 +419,31 @@ Automatic settings backups are **off by default** on every node.
 
 These backups contain selected Asterisk, ASR, and ASRPlus settings. They are
 encrypted with a node-local key and bound to that machine. They are not full
-disk backups, do not include signing or SSH keys, do not leave the node unless
-off-node copies are turned on, and do not provide a web restore button. Losing
-the node-local encryption key loses access to the copies. Keep a separate
-tested full-system backup.
+disk backups, do not include signing or SSH keys, and do not leave the node
+unless off-node copies are turned on. Losing the node-local encryption key
+loses access to the copies. Keep a separate tested full-system backup.
+
+**Back up now.** Administrators see **Back up settings now** while settings
+backups are on. It runs one extra backup right away, then returns to the
+schedule. Requests are limited to one every ten minutes.
+
+**Check and restore settings** (administrators only, backups on). The page
+shows a light for the last check of the newest copy; **Check newest backup now**
+runs it on demand. To restore, select **Restore settings** on a node's row,
+choose a copy (a member restores its newest copy the next time it contacts the
+master), and confirm once. Before changing anything the node saves an encrypted
+safety copy of its current settings. Files are replaced one at a time; if any
+step fails, every changed file is put back. Services pick up restored files
+when they next reload. A restore never restarts them.
 
 Optional **off-node copies** (off by default) are set on each node's own
 Settings backups page: a folder or USB drive under /media, /mnt or /srv, an
 SFTP server, or S3-compatible storage (B2, Wasabi, AWS). Use **Test
 destination** after saving. Credentials stay root-only on the node and are
 never shown again. A failed copy never affects the local backup. Keep a copy
-of the node's backup encryption key somewhere safe. See
+of the node's backup encryption key somewhere safe. If the copies on the node
+are gone, use **Restore from an off-node copy** on that node's page: show the
+copies, **Check this copy**, then **Restore settings from this copy**. See
 `docs/settings-backups.md` in the source tree for details.
 
 Optional **full backups with restic** (off by default, separate section on the
@@ -410,7 +454,15 @@ set. restic (and rclone) are optional tools you install yourself; ASRPlus only
 detects them and says "restic is not installed" until they are present. The
 repository password is made on the node and kept root-only; keep a copy. A failed
 full backup raises the existing backup alert and never affects the local settings
-backups.
+backups. **Back up this node now** runs one full backup on demand.
+
+To restore settings from a full backup, use **Restore settings from a full
+backup** on that node's page (shown once a full backup destination is saved
+and restic is installed): **Show full backups**, **Check this backup** (changes
+nothing and lists which files differ), then **Restore settings from this
+backup** and confirm. Only settings files are restored, never the operating
+system, keys, logs, or data. A whole-machine restore is done with restic
+directly.
 
 ### 5.12 Network logo and name
 
@@ -537,7 +589,9 @@ member to rotate its command key after suspected exposure.
 1. Open **Settings backups** and read the node-local status.
 2. Verify free space, node clock, encryption key, and readable source files.
 3. Do not delete older copies to hide a failed new backup.
-4. Repair the cause and let the next bounded schedule window retry.
+4. Repair the cause and let the next bounded schedule window retry, or use
+   **Back up settings now**.
+5. To recover settings after damage, use **Restore settings** (section 5.11).
 
 ## 9. Recovery and rollback
 

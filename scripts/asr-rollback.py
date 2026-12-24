@@ -82,6 +82,9 @@ def version_label(version: str) -> str:
     )
     if match:
         return f"v{match.group(1)} Beta {match.group(2)}"
+    rc = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)-rc\.([0-9]+(?:\.[0-9]+)*)", version)
+    if rc:
+        return f"v{rc.group(1)} RC.{rc.group(2)}"
     return f"v{version}" if version != "not-installed" else "Not installed"
 
 
@@ -2502,6 +2505,7 @@ def self_test() -> None:
             "1.0.0-beta.5.10",
         ]
         assert version_label("1.0.0-beta.5.11") == "v1.0.0 Beta 5.11"
+        assert version_label("1.0.0-rc.1") == "v1.0.0 RC.1"
         assert set(listed[0]) == {"id", "version", "label", "createdAt", "path"}
 
         schema3 = root / "schema3-backups" / "20260724-120000"
