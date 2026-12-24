@@ -77,6 +77,8 @@ import {
   kickStandaloneClient,
   type TgifKickResult,
   netBridgeModeOptions,
+  netBridgeModeProtocol,
+  normalizeNetBridgeModeKey,
   restartAsteriskCommand,
   repairStandardBridge,
   setStandardBridgeLink,
@@ -691,15 +693,19 @@ function App({ config }: { config: RuntimeConfig }) {
   const [dmrTalkgroupInputs, setDmrTalkgroupInputs] = useState<Record<string, string>>({})
   const [bridgeDestinationInputs, setBridgeDestinationInputs] = useState<Record<string, string>>({})
   const [m17ModuleInputs, setM17ModuleInputs] = useState<Record<string, string>>({})
-  const [netBridgeMode, setNetBridgeMode] = useState(() => config.netBridgeMode || 'dmr')
+  const [netBridgeMode, setNetBridgeMode] = useState(() => normalizeNetBridgeModeKey(config.netBridgeMode) || 'dmr-tgif')
   const [netBridgeModeError, setNetBridgeModeError] = useState('')
-  const activeNetBridgeModeRef = useRef(config.netBridgeMode || 'dmr')
+  // A DMR network picked in the Mode box that is not set up yet; Connect opens its setup instead.
+  const [dmrSetupChoice, setDmrSetupChoice] = useState('')
+  const activeNetBridgeModeRef = useRef(normalizeNetBridgeModeKey(config.netBridgeMode) || 'dmr-tgif')
   const pendingNetBridgeModeRef = useRef('')
   const modeSwitchPromiseRef = useRef<Promise<void> | null>(null)
   const pendingConnectBridgeRef = useRef('')
   const bridgeControlBusyRef = useRef('')
   const [bridgeControlBusy, setBridgeControlBusy] = useState('')
   const netBridgeModeChoices = useMemo(() => netBridgeModeOptions(config.bridges), [config.bridges])
+  const netBridgeModeSelectValue = dmrSetupChoice || netBridgeMode
+  const netBridgeModeLabel = (mode: string) => netBridgeModeChoices.find((option) => option.value === mode)?.label || mode.toUpperCase()
   const m17NetConfig = config.bridges.find((bridge) => bridge.cardType === 'm17_net')
   const [bridgeControlAction, setBridgeControlAction] = useState<'connect' | 'disconnect' | ''>('')
   const [bridgeClientsOpen, setBridgeClientsOpen] = useState<Set<string>>(() => { try { return new Set(JSON.parse(localStorage.getItem('asr.bridge.clientsOpen') || '[]')) } catch { return new Set() } })
@@ -929,11 +935,11 @@ function App({ config }: { config: RuntimeConfig }) {
     const isCurrentTalker = talker === currentTalker
 
     const modeCard = transportNode === '1999'
-      ? bridgeState.cards.find((card) => card.node === '1999' && card.mode.toLowerCase() === netBridgeMode)
+      ? bridgeState.cards.find((card) => card.node === '1999' && card.mode.toLowerCase() === netBridgeModeProtocol(netBridgeMode))
       : undefined
     const sourceCard = bridgeState.cards.find((card) => {
       if (transportNode === '1001') return card.cardType === 'standard' && card.status === 'Source/TX'
-      return card.node === '1999' && card.mode.toLowerCase() === netBridgeMode && card.status === 'Source/TX'
+      return card.node === '1999' && card.mode.toLowerCase() === netBridgeModeProtocol(netBridgeMode) && card.status === 'Source/TX'
     })
     const cacheKey = `${transportNode}:${transportNode === '1999' ? netBridgeMode : 'standard'}:${talker.startedEpoch || talker.eventEpoch}`
     if (transportNode === '1999' && modeCard
@@ -1027,7 +1033,7 @@ function App({ config }: { config: RuntimeConfig }) {
     }
     if (!identity && transportNode === '1999') {
       if (!isCurrentTalker) return null
-      const mode = String(netBridgeMode || modeCard?.mode || '').trim().toUpperCase()
+      const mode = String(netBridgeModeProtocol(netBridgeMode) || modeCard?.mode || '').trim().toUpperCase()
       const destination = modeCard
         ? netBridgeTalkerDestinationLabel(
           modeCard.cardType,
@@ -3053,8 +3059,8 @@ function App({ config }: { config: RuntimeConfig }) {
     try {
       while (targetMode) {
         const result = await activateNetBridgeMode(targetMode)
-        const selected = String(result.mode || '').toLowerCase()
-        if (selected !== targetMode || result.node !== 1999) throw new Error('Net Bridge mode control returned an invalid result.')
+        const selected = normalizeNetBridgeModeKey(String(result.mode || ''))
+        if (selected !== normalizeNetBridgeModeKey(targetMode) || result.node !== 1999) throw new Error('Net Bridge mode control returned an invalid result.')
         activeNetBridgeModeRef.current = selected
         acceptBridgeSnapshot(applyBridgeConnectionOverrides(await fetchBridgeCards(
           config,
@@ -3068,7 +3074,7 @@ function App({ config }: { config: RuntimeConfig }) {
         }
         setNetBridgeMode(selected)
         setNetBridgeModeError('')
-        appendNodeMessage(`Net Bridge switched to ${selected.toUpperCase()}.`)
+        appendNodeMessage(`Net Bridge switched to ${netBridgeModeLabel(selected)}.`)
         break
       }
     } catch (error) {
@@ -3084,7 +3090,16 @@ function App({ config }: { config: RuntimeConfig }) {
   }
 
   async function selectNetBridgeMode(mode: string) {
-    if (!authStatus.canModify || mode === netBridgeMode) return
+    if (!authStatus.canModify) return
+    const choice = netBridgeModeChoices.find((option) => option.value === mode)
+    if (choice && !choice.setUp) {
+      // Not set up yet: remember the pick; Connect opens the DMR setup for it.
+      setDmrSetupChoice(mode)
+      appendNodeMessage(`${choice.label.replace('DMR – ', '')} is not set up on this node yet. Press Connect to set it up.`)
+      return
+    }
+    setDmrSetupChoice('')
+    if (mode === netBridgeMode) return
     setNetBridgeModeError('')
     // Qualification must be reachable before the guarded M17 mode switch.
     if (mode === 'm17' && m17NetConfig && !m17NetConfig.m17AudioQualified
@@ -3115,13 +3130,18 @@ function App({ config }: { config: RuntimeConfig }) {
 
   async function waitForNetBridgeOwner(card: BridgeCardView) {
     if (modeSwitchPromiseRef.current) await modeSwitchPromiseRef.current
-    if (activeNetBridgeModeRef.current !== card.mode.toLowerCase()) {
+    if (netBridgeModeProtocol(activeNetBridgeModeRef.current) !== card.mode.toLowerCase()) {
       throw new Error(`${card.mode.toUpperCase()} did not become the confirmed Net Bridge owner.`)
     }
   }
 
   async function connectDmrNetCard(card: BridgeCardView) {
     if (!authStatus.canModify) return
+    if (dmrSetupChoice) {
+      const network = dmrSetupChoice.replace(/^dmr-/, '')
+      window.location.href = asrPath(`asr-settings/?section=bridges&dmrSetup=${encodeURIComponent(network)}`)
+      return
+    }
     const talkgroup = String(dmrTalkgroupInputs[card.id] || '').trim()
     if (!/^\d{1,8}$/.test(talkgroup) || Number(talkgroup) < 1 || Number(talkgroup) > 16777215) {
       appendNodeMessage('Enter a valid DMR talkgroup.')
@@ -4620,14 +4640,14 @@ function App({ config }: { config: RuntimeConfig }) {
                     <div className="allscan-bridge-controls allscan-net-bridge-controls allscan-net-bridge-dmr">
                       <div className="allscan-bridge-tune allscan-net-bridge-mode-row">
                         <label htmlFor={`net-mode-${card.id}`}>Mode</label>
-                        <select id={`net-mode-${card.id}`} value={netBridgeMode} disabled={busy || bridgeActionBusy || connectPending} onChange={(event) => void selectNetBridgeMode(event.target.value)}>
+                        <select id={`net-mode-${card.id}`} value={netBridgeModeSelectValue} disabled={busy || bridgeActionBusy || connectPending} onChange={(event) => void selectNetBridgeMode(event.target.value)}>
                           {netBridgeModeChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
                         <div className="allscan-bridge-link-buttons">
                           <button
                             type="button"
                             className="allscan-action-button allscan-connect-button"
-                            disabled={busy || bridgeActionBusy || connectPending || !canConnect || !canChangeDestination || !validDmrTalkgroup}
+                            disabled={busy || bridgeActionBusy || connectPending || (!dmrSetupChoice && (!canConnect || !canChangeDestination || !validDmrTalkgroup))}
                             onClick={() => void connectDmrNetCard(card)}
                           >
                             {connectPending ? (modeSwitchBusy ? 'Waiting…' : 'Connecting…') : 'Connect'}
@@ -4666,7 +4686,7 @@ function App({ config }: { config: RuntimeConfig }) {
                     <div className={`allscan-bridge-controls allscan-net-bridge-controls allscan-net-bridge-${card.mode.toLowerCase()}`}>
                       <div className="allscan-bridge-tune allscan-net-bridge-mode-row">
                         <label htmlFor={`net-mode-${card.id}`}>Mode</label>
-                        <select id={`net-mode-${card.id}`} value={netBridgeMode} disabled={busy || bridgeActionBusy || connectPending} onChange={(event) => void selectNetBridgeMode(event.target.value)}>
+                        <select id={`net-mode-${card.id}`} value={netBridgeModeSelectValue} disabled={busy || bridgeActionBusy || connectPending} onChange={(event) => void selectNetBridgeMode(event.target.value)}>
                           {netBridgeModeChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
                         {card.cardType !== 'm17_net' ? <div className="allscan-bridge-link-buttons">

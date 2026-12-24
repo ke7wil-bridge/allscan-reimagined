@@ -690,6 +690,11 @@ try {
   assert(dmrControls.includes('inputMode="numeric"'), 'DMR Net talkgroup lost its numeric keyboard hint')
   assert(dmrControls.includes('placeholder=""'), 'empty DMR Net input shows placeholder text')
   assert(dmrControls.includes('id={`net-mode-${card.id}`}'), 'unified Net Bridge mode selector is missing')
+  for (const key of ['dmr-tgif', 'dmr-freedmr', 'dmr-dmrplus', 'dmr-systemx', 'dmr-amcomm', 'dmr-vkdmr', 'dmr-custom'].map((item) => item.slice(4))) {
+    assert(allscanLiveSource.includes(`key: '${key}'`), `Net Bridge Mode box is missing DMR network ${key}`)
+  }
+  assert(allscanLiveSource.includes('`dmr-${network.key}`') && appSource.includes('dmrSetupChoice'),
+    'DMR networks must be separate Net Bridge mode keys and open setup when not set up')
   assert(
     appSource.includes('netBridgeModeChoices.map((option) =>') && allscanLiveSource.includes('provisionedNetBridgeModes(bridges)')
       && appSource.includes('orderedVisibleBridgeCards(config.bridges, bridgeState.cards, netBridgeMode, config.bridgeOrderVersion).map'),

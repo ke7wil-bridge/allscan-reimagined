@@ -28,7 +28,9 @@ try {
     const failures = await page.evaluate(() => {
       const modes = ['DMR', 'YSF', 'P25', 'NXDN', 'M17']
       // The real option text the dashboard shows (netBridgeModeOptions).
-      const names = { DMR: 'DMR – TGIF', YSF: 'Yaesu System Fusion (YSF)', P25: 'P25', NXDN: 'NXDN', M17: 'M17' }
+      const dmrNames = ['DMR – TGIF', 'DMR – FreeDMR', 'DMR – DMR+', 'DMR – System X', 'DMR – AmComm', 'DMR – VKDMR', 'DMR – Custom (ADN)']
+      const names = { DMR: 'DMR – Custom (ADN)', YSF: 'Yaesu System Fusion (YSF)', P25: 'P25', NXDN: 'NXDN', M17: 'M17' }
+      const optionTexts = [...dmrNames, names.YSF, names.P25, names.NXDN, names.M17]
       const existing = document.querySelector('.allscan-bridge-grid')
       const grid = document.createElement('div')
       grid.className = 'allscan-bridge-grid'
@@ -40,7 +42,7 @@ try {
         const card = document.createElement('article')
         card.className = 'allscan-bridge-card allscan-net-bridge-card'
         card.innerHTML = `<div class="allscan-bridge-controls allscan-net-bridge-controls allscan-net-bridge-${mode.toLowerCase()}">
-          <div class="allscan-bridge-tune allscan-net-bridge-mode-row"><label>Mode</label><select>${modes.map((item) => `<option${item === mode ? ' selected' : ''}>${names[item]}</option>`).join('')}</select></div>
+          <div class="allscan-bridge-tune allscan-net-bridge-mode-row"><label>Mode</label><select>${optionTexts.map((text) => `<option${text === names[mode] ? ' selected' : ''}>${text}</option>`).join('')}</select></div>
           <div class="allscan-bridge-tune allscan-net-bridge-destination-row${m17 ? ' allscan-m17-net-tune' : ''}"><label>${label}</label><input value="64189">${m17 ? '<label>Mod</label><input class="allscan-m17-module-input" value="A">' : ''}</div></div>`
         const standard = document.createElement('article')
         standard.className = 'allscan-bridge-card'
