@@ -5,6 +5,7 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 ## 1. Prepare
 - [ ] Every issue in scope is merged into one candidate branch; held PRs stay out.
 - [ ] `package.json` version, `release-notes/v<version>.md` and the in-app What's New agree.
+- [ ] Instructions match the work: `CLAUDE.md`, `asrplus/CLAUDE.md`, `MODEL_HANDOFF.md`, `README.md`, `docs/` and the in-app help describe the current architecture, procedures and version. Any stale line is fixed in this release.
 - [ ] Release notes keep the terminal install command and list what was not tested (hardware, live radio).
 - [ ] Deep CSS and JavaScript cleanup after feature freeze (standing rule for every ASR and ASRPlus release):
       1. Take a visual baseline first: screenshots of the dashboard, Admin pages and dialogs on every theme at desktop and phone sizes.
@@ -27,6 +28,12 @@ Use this for every release. Stop on any failure; never mark a skipped step passe
 - [ ] For bridge-client changes, verify DMR, YSF, P25, NXDN, M17 and D-Star cards on both standard and Docker installs: roster, Last Talker, CONN/DISC activity, and a real connected-client Kick plus Ban/Unban.
 - [ ] Run the [pre-publish visual review](pre-publish-visual-review.md) on the test node. Any failure blocks publishing.
 - [ ] Save evidence under `~/qa-evidence/<issue-date>/`.
+
+## 3b. ASRPlus multi-node capacity test (releases touching ASRPlus or capacity)
+- [ ] Offline: `cd tools/vm-harness && python3 -m unittest -v test_vm_harness.py` and `asrplus/tests/test_capacity.py` pass.
+- [ ] Dry run: `python3 tools/vm-harness/vm_harness.py --dry-run ...` on the assigned dev VMs; keep plan.json.
+- [ ] Live on assigned dev VMs only (controller + members, same `--limit` everywhere): `--scenario capacity-cap --limit <n>` passes (limit admitted, next caller refused for capacity, freed slot reusable). Exit 0 required; a skipped run is not a pass.
+- [ ] Evidence from `~/qa-evidence/<issue-date>/asrplus-311-vm-harness/<run-id>/` saved. Plan: [five-hub rehearsal](qualification/asrplus-five-hub-rehearsal.md).
 
 ## 4. Publish (ask Josh first)
 - [ ] Josh confirms publishing. Public and production installs are Josh's browser click.

@@ -9,7 +9,7 @@ account, at all times. Passkeys are never mandatory and cannot lock an administr
 - **One sign-in screen** with *Sign in with passkey* and *Sign in with username and
   password*. On a device that has signed in with a passkey before, the passkey button is
   shown first. Password sign-in uses the existing AllScan login page.
-- **Menu → Admin → Passkeys** (signed-in users): list passkeys, add one on this device,
+- **Menu → Admin → Settings → My Account → Manage Passkeys** (signed-in users): list passkeys, add one on this device,
   remove one. Adding or removing needs the account's current password.
   Once an account has a passkey, adding another also needs one of the
   existing passkeys, so someone who only knows the password cannot quietly

@@ -223,7 +223,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert feed['dstar']['dstar'] == {
             'linked': True, 'reflector': 'XLX641', 'module': 'A', 'link_protocol': 'DCS',
             'issues': ['The AMBE stick is not plugged in.'],
-            'headers': [(logs / 'Headers.log').read_text().rstrip('\n')], 'ends': []}, feed['dstar']
+            'headers': [(logs / 'Headers.log').read_text().rstrip('\n')], 'ends': [], 'clients': None}, feed['dstar']
         host = module.host_dstar_evidence(cfg, now, output)
         assert set(host) == {'dstar'}
         # Inside the container the log directory does not exist.
@@ -290,3 +290,48 @@ for _needle in ("'client_snapshot_source'", "!== 'host' || !is_array($entry['cli
                 "['ysf', 'p25', 'nxdn', 'm17'], true)) continue;", "'kind' => 'recent', 'mode' => 'dstar'"):
     assert _needle in _api, _needle
 print('Docker host roster reaches Connected Clients: PASS (source check; live-verified on 641890)')
+
+# D-Star Connected clients: a private xlxd report lists nodes linked to our module.
+_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Version>2.4.31</Version>
+<XLX641  linked nodes>
+<NODE>
+\t<Callsign>KE7WIL  B</Callsign>
+\t<LinkedModule>A</LinkedModule>
+\t<Protocol>DCS</Protocol>
+</NODE>
+<NODE>
+\t<Callsign>KE7WIL  A</Callsign>
+\t<LinkedModule>A</LinkedModule>
+\t<Protocol>DExtra</Protocol>
+</NODE>
+<NODE>
+\t<Callsign>W1AW    C</Callsign>
+\t<LinkedModule>B</LinkedModule>
+</NODE>
+</XLX641  linked nodes>
+"""
+with tempfile.TemporaryDirectory() as _d:
+    _roster = Path(_d, 'xlxd.xml')
+    _roster.write_text(_xml)
+    _now = int(time.time())
+    _b = {'id': 'dstar', 'mode': 'dstar', 'dstarRosterFile': str(_roster)}
+    assert module.dstar_roster_clients(_b, 'A', 'KE7WIL B', _now) == ['KE7WIL']
+    assert module.dstar_roster_clients(_b, 'B', 'KE7WIL B', _now) == ['W1AW']
+    assert module.dstar_roster_clients(_b, 'C', 'KE7WIL B', _now) == []
+    assert module.dstar_roster_clients({'id': 'dstar'}, 'A', 'KE7WIL B', _now) is None
+    assert module.dstar_roster_clients(dict(_b, dstarRosterFile='/etc/../x.xml'), 'A', '', _now) is None
+    assert module.dstar_roster_clients(_b, 'A', 'KE7WIL B', _now + 3600) is None  # stale = unknown
+    _roster.write_text('garbage')
+    assert module.dstar_roster_clients(_b, 'A', 'KE7WIL B', int(_roster.stat().st_mtime)) is None
+    _st = module.initial_activity_state()
+    _ev = {'linked': True, 'reflector': 'XLX641', 'module': 'A', 'link_protocol': 'DCS', 'headers': [],
+           'issues': [], 'clients': ['KE7WIL A']}
+    module.dstar_card_state(_b, _st, _now, frozenset(), _ev)
+    assert _st['client_snapshot'] == ['KE7WIL A'] and _st['client_snapshot_source'] == 'xlx'
+    module.dstar_card_state(_b, _st, _now, frozenset(), dict(_ev, clients=None))
+    assert _st['client_snapshot'] is None
+    assert module.clean_host_dstar_evidence(dict(_ev, ends=[], clients=['bad; rm']), _now) is None
+print('D-Star connected clients from XLX report: PASS')
+_api2 = Path(__file__).resolve().parents[1].joinpath('server', 'asr-api.php').read_text()
+assert "=== 'xlx' && is_array($entry['client_snapshot']" in _api2
