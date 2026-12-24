@@ -68,6 +68,7 @@ LOG_SOFT_LIMIT=1048576
 LOG_HARD_LIMIT=2097152
 LOG_CHECK_SECONDS=10
 LOG_RECOVERY_COOLDOWN=60
+RELOAD_EVIDENCE_SECONDS=30
 LOG_FILE_HELPER=r"""
 import os,stat,sys
 name='asr-echolink-session-641890'
@@ -146,11 +147,28 @@ def prepare_managed_logging():
     set_module_debug(1)
     if not logging_ready(managed=True): raise RuntimeError('dedicated logger not ready')
 
+def reload_explains_loss(last_recovery):
+    """True when Asterisk reports a reload after the last repair.
+
+    A Net Bridge mode change runs `core reload`, which always drops this
+    runtime-only channel, so quick mode changes are not repeated faults. Each
+    reload can explain one loss: it must be recent and newer than the repair.
+    Asterisk records the reload time a moment after closing the channel.
+    """
+    for attempt in range(3):
+        age=re.search(rb'(?m)^Last reload:\s+(\d+)\s*$',ast_cli('core show uptime seconds'))
+        # The age is whole seconds, rounded down; allow for that.
+        if age and int(age.group(1))<=RELOAD_EVIDENCE_SECONDS and int(age.group(1))+1<=time.monotonic()-last_recovery:
+            return True
+        if attempt<2: time.sleep(1)
+    return False
+
 def recover_missing_logger(last_recovery):
     """One bounded repair of an absent channel; never overwrite a changed channel."""
     if not managed_logging_enabled(): raise PermissionError('managed logging authorization removed')
     if logger_matches(): raise RuntimeError('dedicated logger changed; refusing repair')
-    if last_recovery is not None and time.monotonic()-last_recovery<LOG_RECOVERY_COOLDOWN:
+    if (last_recovery is not None and time.monotonic()-last_recovery<LOG_RECOVERY_COOLDOWN
+        and not reload_explains_loss(last_recovery)):
         raise RuntimeError('repeated dedicated logger loss')
     if not re.search(rb'Debug level:\s+0\b',ast_cli('core show settings')):
         raise RuntimeError('global debug changed; refusing repair')

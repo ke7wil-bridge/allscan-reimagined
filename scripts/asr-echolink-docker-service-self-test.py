@@ -286,6 +286,32 @@ class Service(unittest.TestCase):
             self.assertEqual(m.recover_missing_logger(None),(50,123));clear.assert_called_once();add.assert_called_once();debug.assert_called_once_with(1)
             with self.assertRaises(RuntimeError):m.recover_missing_logger(49)
             add.assert_called_once()
+    def test_quick_mode_changes_recover_but_unexplained_loss_stops(self):
+        def attempt(uptime,elapsed):
+            uptime=iter(uptime);clock=[1000.0+elapsed]
+            def cli(command):
+                if command=='core show uptime seconds': return next(uptime)
+                self.assertEqual(command,'core show settings');return b'Debug level: 0'
+            def sleep(seconds): clock[0]+=seconds
+            with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[]),patch.object(m,'ast_cli',side_effect=cli),patch.object(m,'log_file',return_value=100),patch.object(m.transport,'invalidate_feed') as clear,patch.object(m,'add_logger') as add,patch.object(m,'set_module_debug'),patch.object(m,'logging_ready',return_value=True),patch.object(m.time,'monotonic',side_effect=lambda:clock[0]),patch.object(m.time,'sleep',side_effect=sleep):
+                try: m.recover_missing_logger(1000.0)
+                except RuntimeError as error:
+                    self.assertIn('repeated dedicated logger loss',str(error));add.assert_not_called();return False
+                clear.assert_called_once();add.assert_called_once();return True
+        seen=lambda age:b'System uptime: 8568991\nLast reload: %d\n'%age
+        # 641890, 2026-12-24: two mode changes 19 seconds apart.
+        self.assertTrue(attempt([seen(2)],19))
+        # The reload time can appear a moment after the channel closes.
+        self.assertTrue(attempt([seen(600),seen(0)],19))
+        # No reload since boot, an old one, or the one already repaired.
+        self.assertFalse(attempt([b'System uptime: 90\n']*3,19))
+        self.assertFalse(attempt([seen(600),seen(601),seen(602)],19))
+        self.assertFalse(attempt([seen(21),seen(22),seen(23)],19))
+        self.assertFalse(attempt([seen(19),seen(20),seen(21)],19))
+        self.assertFalse(attempt([seen(40),seen(41),seen(42)],50))
+        self.assertFalse(attempt([b'No such command']*3,19))
+        # Past the cooldown the reload evidence is not needed.
+        self.assertTrue(attempt([],60))
     def test_recovery_rejects_changed_channel_and_unsafe_file(self):
         with patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m,'logger_matches',return_value=[b'conflict']),patch.object(m,'add_logger') as add:
             with self.assertRaises(RuntimeError):m.recover_missing_logger(None)

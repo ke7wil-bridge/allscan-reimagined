@@ -116,4 +116,54 @@ class Installer(unittest.TestCase):
                     updater.Path,'lstat',return_value=SimpleNamespace(st_mode=0o40755,st_uid=0)):
                 updater.require_echolink_service_removed('allscan-reimagined-layered-allscan-1')
         self.assertFalse(self.dest.exists());self.assertFalse(self.unit.exists())
+class HostRefresh(unittest.TestCase):
+    """A host install brings an installed service up to date, and only that."""
+    def setUp(self):
+        from unittest.mock import patch
+        hs=importlib.util.spec_from_file_location('host_install',Path(__file__).with_name('asr-container-host-install.py'));self.h=importlib.util.module_from_spec(hs);hs.loader.exec_module(self.h)
+        self.assertEqual((self.h.ECHOLINK_SERVICE_FILES,self.h.ECHOLINK_SERVICE_DEST,self.h.ECHOLINK_SERVICE_UNIT),(m.FILES,m.DEST,m.UNIT))
+        def write(path,content,mode):path.write_bytes(content);path.chmod(mode)
+        self.enterContext(patch.object(self.h,'atomic_bytes',write))
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);root=Path(self.temp.name)
+        self.src=root/'new/scripts';old=root/'old';self.dest=root/'installed'
+        for base in (self.src,old/'scripts'):
+            base.mkdir(parents=True)
+            for name in m.FILES:(base/name).write_text(name);(base/name).chmod(0o644)
+        (old/'ops/talker-authority').mkdir(parents=True);unit=old/'ops/talker-authority'/m.UNIT;unit.write_text('unit');unit.chmod(0o644)
+        m.install(old,self.dest,root/m.UNIT,Mock(),Mock())
+        self.record=(self.dest/m.MANIFEST).read_bytes();self.calls=[];self.state='active';self.crash=False
+    def run_systemctl(self,command,**_):
+        from types import SimpleNamespace
+        self.calls.append(command[1])
+        if command[1]=='stop':self.state='inactive'
+        if command[1]=='start':self.state='failed' if self.crash else 'active'
+        return SimpleNamespace(stdout=self.state+'\n')
+    def refresh(self):
+        import os
+        return self.h.refresh_echolink_service(self.src,self.dest,self.run_systemctl,lambda _:None,os.geteuid())
+    def change(self):(self.src/m.FILES[3]).write_text('fixed')
+    def test_absent_or_current_is_untouched(self):
+        self.assertEqual(self.h.refresh_echolink_service(self.src,self.dest/'absent',self.run_systemctl),[])
+        self.assertEqual(self.refresh(),[]);self.assertEqual(self.calls,[])
+    def test_running_service_is_updated_and_restarted(self):
+        self.change();self.assertEqual(self.refresh(),[m.FILES[3]])
+        self.assertEqual((self.dest/m.FILES[3]).read_text(),'fixed')
+        self.assertEqual([c for c in self.calls if c!='show'],['stop','start'])
+        import json
+        manifest=json.loads((self.dest/m.MANIFEST).read_text());self.assertEqual(manifest[m.FILES[3]],m.sha(b'fixed'));self.assertIn(m.UNIT,manifest)
+        self.assertEqual({p.name for p in self.dest.iterdir()},{*m.FILES,m.MANIFEST})
+    def test_stopped_service_is_never_started(self):
+        for state in ('inactive','failed'):
+            self.state=state;self.change();(self.src/m.FILES[3]).write_text(state);self.calls.clear()
+            self.assertEqual(self.refresh(),[m.FILES[3]]);self.assertEqual(self.calls,['show'])
+    def test_failed_start_restores_the_old_files(self):
+        self.change();self.crash=True
+        with self.assertRaisesRegex(RuntimeError,'did not stay running'):self.refresh()
+        self.assertEqual((self.dest/m.FILES[3]).read_text(),m.FILES[3]);self.assertEqual((self.dest/m.MANIFEST).read_bytes(),self.record)
+    def test_changed_or_unsafe_installation_is_left_alone(self):
+        self.change();target=self.dest/m.FILES[0];target.write_text('edited')
+        with self.assertRaisesRegex(RuntimeError,'changed after installation'):self.refresh()
+        target.write_text(m.FILES[0]);target.chmod(0o666)
+        with self.assertRaisesRegex(RuntimeError,'unsafe'):self.refresh()
+        self.assertEqual(self.calls,[]);self.assertEqual((self.dest/m.FILES[3]).read_text(),m.FILES[3])
 if __name__=='__main__':unittest.main()
