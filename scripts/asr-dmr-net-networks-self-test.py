@@ -110,6 +110,14 @@ assert _tpl.read_text() == "[DMR Network]\nEnable=1\nPassword=__DMR_MASTER_PASSW
 _fd.write_options(_bridge, "")
 assert "Options" not in _tpl.read_text() and _fd.read_options(_bridge) == ""
 _fd.write_options(_bridge, "TS2=3100;DIAL=0")
+# The bridge account reads this file through its group, so a rewrite must keep the group and mode.
+import os as _os
+from unittest import mock as _mock
+_tpl.chmod(0o640)
+with _mock.patch.object(_os, "fchown") as _chown:
+    _fd.write_options(_bridge, "TS2=3100;DIAL=0")
+assert _chown.call_args.args[1:] == (_tpl.stat().st_uid, _tpl.stat().st_gid)
+assert _tpl.stat().st_mode & 0o777 == 0o640
 assert _fd.options_for(None) == "" and _fd.options_for(91) == "TS2=91;DIAL=0"
 # full connect/disconnect against a fake asterisk + systemctl
 _H = "NODE      PEER                RECONNECTS  DIRECTION  CONNECT TIME        CONNECT STATE\n"

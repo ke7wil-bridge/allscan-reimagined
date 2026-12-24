@@ -72,6 +72,25 @@ class NetworkAdapter:
             time.sleep(1)
         raise self.control.ControlError(f"{self.LABEL} did not accept the bridge login after a restart")
 
+    def replace_config(self, path: Path, text: str) -> None:
+        """Rewrite a bridge file in place, keeping its owner, group and mode.
+
+        The bridge runs as its own account and reads the file through its group.
+        """
+        info = path.lstat()
+        descriptor, temporary = tempfile.mkstemp(prefix=".mmdvm-template.", dir=path.parent)
+        try:
+            os.write(descriptor, text.encode("utf-8"))
+            os.fchown(descriptor, info.st_uid, info.st_gid)
+            os.fchmod(descriptor, stat.S_IMODE(info.st_mode))
+            os.close(descriptor)
+            descriptor = -1
+            os.replace(temporary, path)
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+            Path(temporary).unlink(missing_ok=True)
+
     def verify_access(self, config: dict, bridge: dict, runner: Any) -> None:
         raise self.unavailable()
 
@@ -125,17 +144,7 @@ class FreeDMR(NetworkAdapter):
                 break
         else:
             raise self.control.ControlError("FreeDMR bridge configuration has no master login section")
-        descriptor, temporary = tempfile.mkstemp(prefix=".mmdvm-ini.", dir=path.parent)
-        try:
-            os.write(descriptor, ("\n".join(lines) + "\n").encode())
-            os.fchmod(descriptor, 0o640)
-            os.close(descriptor)
-            descriptor = -1
-            os.replace(temporary, path)
-        finally:
-            if descriptor >= 0:
-                os.close(descriptor)
-            Path(temporary).unlink(missing_ok=True)
+        self.replace_config(path, "\n".join(lines) + "\n")
 
     @staticmethod
     def options_for(talkgroup: int | None) -> str:
@@ -390,20 +399,6 @@ class SystemX(NetworkAdapter):
         except (OSError, UnicodeError) as exc:
             raise self.control.ControlError("System X MMDVM configuration could not be read") from exc
 
-    def _write(self, path: Path, text: str) -> None:
-        mode = stat.S_IMODE(path.lstat().st_mode)
-        descriptor, temporary = tempfile.mkstemp(prefix=".mmdvm-template.", dir=path.parent)
-        try:
-            os.write(descriptor, text.encode("utf-8"))
-            os.fchmod(descriptor, mode)
-            os.close(descriptor)
-            descriptor = -1
-            os.replace(temporary, path)
-        finally:
-            if descriptor >= 0:
-                os.close(descriptor)
-            Path(temporary).unlink(missing_ok=True)
-
     def _with_target(self, text: str, slot_key: str, talkgroup: int | None) -> str:
         """The template with this slot's static talkgroup set (or removed); other options stay."""
         lines = text.splitlines(keepends=True)
@@ -522,14 +517,14 @@ class SystemX(NetworkAdapter):
         updated = self._with_target(original, slot_key, int(talkgroup))
         try:
             if updated != original:
-                self._write(template, updated)
+                self.replace_config(template, updated)
                 self._restart(bridge, runner)
             control.write_target(path, int(talkgroup))
             control.set_direct_link(str(config["node"]), True, runner)
         except Exception:
             try:
                 if updated != original:
-                    self._write(template, original)
+                    self.replace_config(template, original)
                     self._restart(bridge, runner)
             except (control.ControlError, OSError):
                 pass
@@ -554,7 +549,7 @@ class SystemX(NetworkAdapter):
             original = self._read(template)
             updated = self._with_target(original, slot_key, None)
             if updated != original:
-                self._write(template, updated)
+                self.replace_config(template, updated)
                 self._restart(bridge, runner)
         except (control.ControlError, OSError) as exc:
             errors.append(exc)
