@@ -234,6 +234,7 @@ python3 "$ROOT/scripts/asr-zello-kick-mute-self-test.py"
 python3 "$ROOT/scripts/asr-zello-stream-clear-self-test.py"
 python3 "$ROOT/scripts/asr-zello-exact-ban-storage-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-recent-activity-labels-self-test.py"
+python3 "$ROOT/scripts/asr-bridge-link-events-self-test.py"
 python3 "$ROOT/scripts/asr-install-preflight-self-test.py"
 python3 "$ROOT/scripts/asr-install-diagnostics-self-test.py"
 python3 "$ROOT/scripts/asr-p25-bridge-control.py" self-test

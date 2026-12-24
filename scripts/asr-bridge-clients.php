@@ -166,6 +166,40 @@ function asrManagedBridges(array $bridges): array {
 	}));
 }
 
+// The TGIF user feed is one account-wide session list for one talkgroup. A
+// bridge card may only show sessions that are on its own talkgroup, never its
+// own transport session, and nothing at all while its node link is down.
+function asrBridgeNodeLinked(string $bridgeId, string $path = '/run/allscan-reimagined-standard-bridge-status/bridge-live.json'): ?bool {
+	$live = asrReadFreshJson($path, 120);
+	$bridges = is_array($live['bridges'] ?? null) ? $live['bridges'] : $live;
+	$value = is_array($bridges[$bridgeId] ?? null) ? ($bridges[$bridgeId]['node_linked'] ?? null) : null;
+	return is_bool($value) ? $value : null;
+}
+
+function asrScopeTgifRoster(array $payload, array $bridge, ?bool $nodeLinked): array {
+	if(!is_array($payload['clients'] ?? null))
+		return $payload;
+	if($nodeLinked === false) {
+		$payload['clients'] = [];
+		return $payload;
+	}
+	$wanted = trim((string) ($bridge['fixedDestination'] ?? ''));
+	$dmrId = trim((string) ($bridge['dmrId'] ?? ''));
+	$essid = trim((string) ($bridge['tgifEssid'] ?? ''));
+	$own = ctype_digit($dmrId) && ctype_digit($essid) ? $dmrId . str_pad($essid, 2, '0', STR_PAD_LEFT) : '';
+	$feedGroup = trim((string) ($payload['talkgroup'] ?? ''));
+	if($wanted !== '' && $feedGroup !== '' && $wanted !== $feedGroup) {
+		$payload['clients'] = [];
+		return $payload;
+	}
+	$payload['clients'] = array_values(array_filter(
+		$payload['clients'],
+		static fn($client): bool => is_array($client)
+			&& ($own === '' || (string) ($client['dmrid'] ?? $client['id'] ?? '') !== $own)
+	));
+	return $payload;
+}
+
 function asrUsesBuiltinTgifRoster(array $bridge): bool {
 	return (string) ($bridge['cardType'] ?? 'standard') === 'standard'
 		&& asrBridgeMode($bridge) === 'dmr'
@@ -391,6 +425,14 @@ function asrSelfTest(): void {
 	$ids = array_column($managed, 'id');
 	asrAssertSelfTest($ids === ['dmr', 'zello', 'p25', 'm17'], 'Managed-source selection or Net/unsupported-mode exclusion self-test failed.');
 	asrAssertSelfTest(asrUsesBuiltinTgifRoster($managed[0]), 'Built-in TGIF roster eligibility self-test failed.');
+	$scopeFeed = ['talkgroup' => '86753', 'clients' => [['dmrid' => '322493902'], ['dmrid' => '322493997']]];
+	$scopeBridge = ['fixedDestination' => '86753', 'dmrId' => '3224939', 'tgifEssid' => '97'];
+	asrAssertSelfTest(
+		count(asrScopeTgifRoster($scopeFeed, $scopeBridge, true)['clients']) === 1
+			&& asrScopeTgifRoster($scopeFeed, $scopeBridge, false)['clients'] === []
+			&& asrScopeTgifRoster($scopeFeed, ['fixedDestination' => '9990'] + $scopeBridge, true)['clients'] === [],
+		'TGIF roster scoping (linked, own session, talkgroup) self-test failed.'
+	);
 	asrAssertSelfTest(
 		asrUsesBuiltinOwnedReflector($managed[2])
 			&& asrUsesBuiltinOwnedReflector($managed[3])
@@ -2151,7 +2193,7 @@ foreach($bridges as $bridge) {
 		$usedTgifRoster = true;
 		$path = asrTrustedTgifRosterPath();
 		if($path !== '')
-			$payload = asrReadFreshJson($path);
+			$payload = asrScopeTgifRoster(asrReadFreshJson($path), $bridge, asrBridgeNodeLinked($id));
 	} elseif($source === 'local_json') {
 		$path = asrSafeLocalJsonPath((string) ($bridge['clientUrl'] ?? ''));
 		if($path !== '')

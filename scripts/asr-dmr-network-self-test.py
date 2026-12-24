@@ -262,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
 admin = (HERE / "asr-standalone-admin.py").read_text()
 assert 'if bridge["_mode"] == "dmr" and on_tgif else None' in admin, "non-TGIF Kick would call TGIF"
 status = (HERE / "asr_bridge_status.py").read_text()
-assert 'if mode == "dmr" and dmr_network == "tgif" and dmr_session_activity is not None:' in status, \
+assert 'feed = dmr_session_activity if mode == "dmr" and dmr_network == "tgif" else None' in status, \
     "TGIF session journal would overwrite another network's activity"
 assert 'state["client_feed_notice"] = "" if dmr_session_activity is not None else TGIF_FEED_NOTICE' in status, \
     "TGIF card must say when its connect/disconnect feed is not running"
