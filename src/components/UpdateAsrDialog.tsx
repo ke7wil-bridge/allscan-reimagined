@@ -150,7 +150,7 @@ export default function UpdateAsrDialog({
             </aside>
             <aside className="asr-whats-new-callout asr-contributors-callout" aria-label="Thank you to our beta testers">
               <h4>💙 Thank You, Beta Testers</h4>
-              <p>Thank you to everyone who tested ASR and reported problems. Special thanks to Thomas (KN4EWT) and Doug (KD8DRJ) for helping with development and beta testing.</p>
+              <p>Thank you to everyone who tested ASR and reported problems. Special thanks to Thomas (KN4EWT) and Doug (KF8DRJ) for helping with continued development and beta testing. You guys are the best!</p>
             </aside>
             <aside className="asr-whats-new-callout asr-feedback-callout" aria-label="Report issues, ideas, or feedback">
               <h4>🐞 Report Issues, Ideas, or Feedback</h4>
