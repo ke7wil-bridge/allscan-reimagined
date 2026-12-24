@@ -64,10 +64,11 @@ try {
     if (card.mode === 'zello') assert(actions.includes('CONN') && actions.includes('DISC'), 'Zello Recent Activity must show connect and disconnect (#777)')
   }
   assert(cards.find((card) => card.mode === 'ysf').recentRows.some((row) => row.label === 'YSF-24H'), '24-hour activity retention regressed')
-  // Every Recent Activity time carries its date (24 hours of history spans two dates).
-  const dateOf = (epoch) => new Date(epoch * 1000).toLocaleDateString([], { month: 'numeric', day: 'numeric' })
-  const edge = cards.find((card) => card.mode === 'ysf').recentRows.find((row) => row.label === 'YSF-24H')
-  assert(edge.activityTime.includes(dateOf(now - 86340)), `Recent Activity time has no date: ${edge.activityTime}`)
+  // Recent Activity is 24 hours at most on every card, so rows show the clock only (no date, no wrapping).
+  for (const card of cards) {
+    assert(card.recentRows.every((row) => /^\d{2}:\d{2}:\d{2}$/.test(row.activityTime)), `${card.mode} Recent Activity must show the time only: ${JSON.stringify(card.recentRows.map((row) => row.activityTime))}`)
+    assert(card.recentRows.every((row) => row.label !== 'OLD1'), `${card.mode} kept a row older than 24 hours`)
+  }
   assert(/^TX · .+ · 12s$/.test(cards.find((card) => card.mode === 'p25').recentRows.find((row) => row.meta.startsWith('TX')).meta), 'TX row must show its duration')
 
   globalThis.fetch = async () => ({ json: async () => ({ bridge: { ysf_audit: { role: 'idle', tx_events: [], client_events: [] } } }) })
