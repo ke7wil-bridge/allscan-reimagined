@@ -41,6 +41,10 @@ check(str_contains($filtered[0]['label'], 'AllScan v1.07'), 'Settings loses the 
 foreach(['v1.02', 'v1.03', 'v1.04', 'v1.05', 'v1.06', 'v1.07', 'v1.08', 'v1.09', 'v1.10', 'v1.14'] as $compatVersion) {
 	$controllerSource = file_get_contents($root . '/compat/allscan-' . $compatVersion . '/asr-settings/settings-controller.php');
 	check(is_string($controllerSource), "Unable to read $compatVersion Settings controller.");
+	// A DMR Net Bridge has its own suggested ID (never the Standard bridge's dmr_<network>) and no talkgroup question.
+	check(str_contains($controllerSource, "'_' + dmrNetwork + (path === 'net' ? '_net' : '')"), "$compatVersion DMR Net Bridge ID can clash with a Standard bridge.");
+	check(str_contains($controllerSource, "hidden = !isDigital || (mode === 'dmr' && path === 'net');"), "$compatVersion asks for a talkgroup on a DMR Net Bridge.");
+	check(str_contains($controllerSource, "!(\$payload['bridgeRole'] === 'net' && \$payload['destination'] === 0)"), "$compatVersion requires a talkgroup for a DMR Net Bridge.");
 	// Unified Net setup uses attribute-based input styling; implicit text inputs
 	// render without the visible control styling in the actual Settings UI.
 	// Wizard validation must not intercept ordinary bridge Settings submits.

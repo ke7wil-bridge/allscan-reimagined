@@ -228,7 +228,8 @@ def validate_control(program: str, args: list[str]) -> None:
                  or (len(args) == 3 and args[0] in ECHOLINK_CHANGE_VERBS and args[1] == "--actor"
                      and re.fullmatch(r"[A-Za-z0-9_.@+-]{1,80}", args[2]) is not None))
     elif program == "net-mode":
-        valid = len(args) == 2 and args[0] == "--mode" and args[1] in {"dmr", "ysf", "p25", "nxdn", "m17"}
+        valid = len(args) == 2 and args[0] == "--mode" and (args[1] in {"dmr", "ysf", "p25", "nxdn", "m17"}
+                                                             or re.fullmatch(r"dmr-[a-z][a-z0-9]{1,23}", args[1]) is not None)
     if not valid:
         raise BrokerError("broker control arguments are not allowed")
 

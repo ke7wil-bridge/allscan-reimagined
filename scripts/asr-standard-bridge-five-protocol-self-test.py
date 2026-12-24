@@ -65,7 +65,8 @@ finally:
     module.bridge_autopatch_active = original_autopatch
 
 api_text = (source.parents[1] / 'asr-api.php').read_text(encoding='utf-8')
-assert "in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)" in api_text
+assert "in_array($mode, ['ysf', 'p25', 'nxdn', 'm17'], true)) return $mode;" in api_text
+assert "$mode === 'dmr' || asr_net_bridge_mode_key($mode) === $mode" in api_text
 assert "'linked' => $linked" in api_text
 print('Five-protocol idle status: PASS')
 

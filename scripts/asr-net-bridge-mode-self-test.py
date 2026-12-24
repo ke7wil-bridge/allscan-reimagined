@@ -9,9 +9,9 @@ assert spec and spec.loader
 broker=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
 
-for mode in ("dmr","ysf","p25","nxdn","m17"):
+for mode in ("dmr","ysf","p25","nxdn","m17","dmr-tgif","dmr-freedmr","dmr-dmrplus","dmr-custom"):
     broker.validate_control("net-mode",["--mode",mode])
-for bad in ("dstar","urf","", "DMR"):
+for bad in ("dstar","urf","", "DMR","dmr-","dmr-x","dmr-Free","dmr-free;rm","dmr--tgif","dmr-brand meister"):
     try:
         broker.validate_control("net-mode",["--mode",bad])
     except Exception:
@@ -27,7 +27,7 @@ assert 'PROFILE = Path("/etc/allscan-reimagined/container-provisioning.json")' i
 assert "backend.load_profile(PROFILE)" in source
 assert "os.environ[backend.PROFILE_ENV] = str(PROFILE)" in source
 assert "for attempt in range(20):" in source
-assert 'updated["netBridgeMode"] = mode' in source
+assert 'saved_selection(updated, mode)' in source
 assert 'updated["netBridgeMode"] = old_mode' not in source
 assert '"--sync-custom-hosts"' in source
 assert 'subprocess.run(argv' in source and 'shell=True' not in source

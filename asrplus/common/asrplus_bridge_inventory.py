@@ -102,6 +102,9 @@ def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
         active = ""
     cards = []
     source = config.get("bridges")
+    network = str(config.get("netBridgeDmrNetwork") or "tgif").lower()
+    dmr_nets = sum(isinstance(row, dict) and row.get("cardType") == "dmr_net"
+                   for row in (source if isinstance(source, list) else []))
     for row in source if isinstance(source, list) else []:
         if not isinstance(row, dict):
             continue
@@ -116,7 +119,9 @@ def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
         permitted = str(row.get("bridgePermission", "")) in {"self_owned", "approved"}
         cards.append({"id": bridge_id, "mode": mode, "node": node,
                       "title": _text(row.get("title") or f"{mode.upper()} Bridge", 80),
-                      "cardType": card_type, "selected": net and active == mode,
+                      "cardType": card_type, "selected": net and active == mode and (
+                          card_type != "dmr_net" or dmr_nets == 1
+                          or str(row.get("dmrNetwork") or "tgif").lower() == network),
                       "linkControl": net and row.get("allowTune") is True and permitted,
                       "kickControl": kick_supported(row),
                       "destinations": _destinations(row, mode, ysf_root) if net else [],

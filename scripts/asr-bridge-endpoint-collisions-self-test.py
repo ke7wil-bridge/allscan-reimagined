@@ -134,6 +134,26 @@ with tempfile.TemporaryDirectory() as temp:
     manual.write_text(ini.read_text())
     assert_blocked()
 
+# Each DMR network has its own Net Bridge: a second one shares the Net audio ports.
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    ports = {"usrp_rx": 52000, "usrp_tx": 52001}
+    cfg = {"bridges": [{"id": "dmr_tgif_net", "mode": "dmr", "node": "1999",
+                        "cardType": "dmr_net", "setupPorts": ports}]}
+    state = root / "var/lib/allscan-reimagined/bridge-setup/installations"
+    state.mkdir(parents=True)
+    record = state / "dmr_tgif_net.json"
+    saved = {"bridgeType": "dmr", "role": "net", "bridgeNode": 1999, "ports": ports}
+    record.write_text(json.dumps(saved))
+    guard.check_candidate(root, cfg, "dmr_freedmr_net", "dmr", ports, role="net")
+    for role, node, wanted in (("standard", 1999, "net"), ("net", 1001, "net"), ("net", 1999, "standard")):
+        record.write_text(json.dumps(dict(saved, role=role, bridgeNode=node)))
+        try:
+            guard.check_candidate(root, cfg, "dmr_freedmr_net", "dmr", ports, role=wanted)
+            raise AssertionError("standard bridge shared the Net audio ports")
+        except ValueError:
+            pass
+
 # Inactive installation records block accidental reuse even if no card is live.
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)

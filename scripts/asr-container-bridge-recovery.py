@@ -99,11 +99,21 @@ def recovery_units(profile) -> list[str]:
     except (OSError, ValueError):
         return []
     active_mode = str(config.get("netBridgeMode", "")).lower()
+    # Each DMR network is its own Net mode; only the selected one may run.
+    dmr_net = [bridge for bridge in config.get("bridges", [])
+               if isinstance(bridge, dict) and bridge.get("cardType") == "dmr_net"]
+    network = str(config.get("netBridgeDmrNetwork") or ("tgif" if len(dmr_net) > 1 else "")).lower()
+
+    def selected(bridge: dict) -> bool:
+        return (str(bridge.get("mode", "")).lower() == active_mode
+                and (bridge.get("cardType") != "dmr_net" or not network
+                     or str(bridge.get("dmrNetwork") or "tgif").lower() == network))
+
     inactive_ids = {
         str(bridge.get("id")) for bridge in config.get("bridges", [])
         if isinstance(bridge, dict)
         and bridge.get("cardType") in {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"}
-        and str(bridge.get("mode", "")).lower() != active_mode
+        and not selected(bridge)
         and BRIDGE_ID.fullmatch(str(bridge.get("id", "")))
     }
     return [unit for unit in units if not any(
