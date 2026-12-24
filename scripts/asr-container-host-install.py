@@ -52,6 +52,7 @@ HOST_FILES = (
     "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py",
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
+    "asr-dmr-net-networks.py",
     "asr_kick_admin.py", "asr-bridge-kick-filter.py", "asr-bridge-kick-filter-setup.py",
     "asr-host-bridge-clients.py",
     "asr-maintenance-coordinator.py",

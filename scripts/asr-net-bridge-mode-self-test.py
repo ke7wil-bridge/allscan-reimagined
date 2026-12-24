@@ -27,7 +27,7 @@ assert 'PROFILE = Path("/etc/allscan-reimagined/container-provisioning.json")' i
 assert "backend.load_profile(PROFILE)" in source
 assert "os.environ[backend.PROFILE_ENV] = str(PROFILE)" in source
 assert "for attempt in range(20):" in source
-assert 'updated["netBridgeMode"] = mode' in source
+assert 'saved_selection(updated, mode)' in source
 assert 'updated["netBridgeMode"] = old_mode' not in source
 assert '"--sync-custom-hosts"' in source
 assert 'subprocess.run(argv' in source and 'shell=True' not in source
