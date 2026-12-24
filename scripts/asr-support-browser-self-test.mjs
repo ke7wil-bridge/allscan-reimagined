@@ -244,6 +244,7 @@ async function main() {
     await clickVisibleTextButton('Donate to ASR')
     assert(await evaluate("Boolean(document.querySelector('[role=dialog][aria-labelledby=asr-support-title]'))"), 'Support modal did not open')
     assert(await evaluate('location.href') === urlBefore, 'Opening Support ASR navigated away automatically')
+    assert(await evaluate("document.querySelector('#asr-support-zello').textContent.includes('Zello') && document.querySelector('#asr-support-zello').textContent.includes('KE7WIL')"), 'Zello giving line is missing')
     assert(await evaluate("document.querySelector('#asr-support-optional').textContent.includes('completely optional')"), 'Optional contribution wording is missing')
     const link = await evaluate(`(() => {
       const item = document.querySelector('.asr-support-actions a')
