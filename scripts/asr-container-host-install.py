@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes.util
 import grp
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -25,6 +27,12 @@ SERVICE_UNIT = Path("/etc/systemd/system/allscan-reimagined-container-provisioni
 ASTERISK_SOCKET_UNIT = Path("/etc/systemd/system/allscan-reimagined-container-asterisk.socket")
 ASTERISK_SERVICE_UNIT = Path("/etc/systemd/system/allscan-reimagined-container-asterisk@.service")
 UPDATE_SERVICE_UNIT = Path("/etc/systemd/system/allscan-reimagined-container-update@.service")
+ECHOLINK_SERVICE_UNIT = "allscan-reimagined-echolink-docker-641890.service"
+ECHOLINK_SERVICE_DEST = Path("/usr/local/libexec/asr-echolink-docker-641890")
+ECHOLINK_SERVICE_FILES = (
+    "asr-echolink-session-identity.py", "asr-echolink-docker-transport.py",
+    "asr-echolink-docker-feed-writer.py", "asr-echolink-docker-service.py",
+)
 SOCKET_TMPFILES = Path("/etc/tmpfiles.d/allscan-reimagined-container-provisioning.conf")
 
 # Bump only with a qualified migration for changes to the updater's host
@@ -129,6 +137,75 @@ def refresh_dmr_bridge_proxies(runtime_root: Path, source: Path) -> list[str]:
         os.chown(target, info.st_uid, info.st_gid)
         changed.append(bridge_dir.name)
     return changed
+
+
+def refresh_echolink_service(source: Path, dest: Path = ECHOLINK_SERVICE_DEST,
+                             run=subprocess.run, sleep=time.sleep, owner: int = 0) -> list[str]:
+    """Bring an already installed EchoLink identity service up to this version.
+
+    Its own installer only places a new, inactive service, so an update never
+    reached a running one. Never install, enable or re-arm it here. Files that
+    differ from the recorded installation are left for review. The service is
+    restarted only if it was running, and the old files return if that fails.
+    Returns the names of the replaced files."""
+    if not os.path.lexists(dest):
+        return []
+    info = dest.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+        raise RuntimeError("EchoLink service directory is unsafe")
+
+    def trusted(path: Path) -> bytes:
+        item = path.lstat()
+        if (not stat.S_ISREG(item.st_mode) or item.st_uid != owner
+                or item.st_nlink != 1 or item.st_mode & 0o022):
+            raise RuntimeError(f"EchoLink service file is unsafe: {path.name}")
+        return path.read_bytes()
+
+    recorded = dest / "installed-sha256.json"
+    old_record = trusted(recorded)
+    manifest = json.loads(old_record)
+    old, new = {}, {}
+    for name in ECHOLINK_SERVICE_FILES:
+        content = trusted(dest / name)
+        if manifest.get(name) != hashlib.sha256(content).hexdigest():
+            raise RuntimeError(f"EchoLink service file was changed after installation: {name}")
+        shipped = (source / name).read_bytes()
+        if shipped != content:
+            old[name], new[name] = content, shipped
+    if not new:
+        return []
+
+    def active() -> bool:
+        state = run(["systemctl", "show", ECHOLINK_SERVICE_UNIT, "--property=ActiveState", "--value"],
+                    capture_output=True, text=True, check=True, timeout=10)
+        return state.stdout.strip() == "active"
+
+    def place(files: dict[str, bytes], record: bytes) -> None:
+        for name, content in files.items():
+            atomic_bytes(dest / name, content, 0o644)
+        atomic_bytes(recorded, record, 0o600)
+
+    was_active = active()
+    if was_active:
+        run(["systemctl", "stop", ECHOLINK_SERVICE_UNIT], check=True, timeout=60)
+    try:
+        place(new, json.dumps({**manifest, **{name: hashlib.sha256(content).hexdigest()
+                                              for name, content in new.items()}},
+                              sort_keys=True).encode() + b"\n")
+        if was_active:
+            run(["systemctl", "start", ECHOLINK_SERVICE_UNIT], check=True, timeout=60)
+            # It waits up to a minute for the containers, then fails closed.
+            for _ in range(15):
+                sleep(5)
+                if not active():
+                    raise RuntimeError("EchoLink identity service did not stay running")
+    except BaseException:
+        run(["systemctl", "stop", ECHOLINK_SERVICE_UNIT], check=False, timeout=60)
+        place(old, old_record)
+        if was_active:
+            run(["systemctl", "start", ECHOLINK_SERVICE_UNIT], check=False, timeout=60)
+        raise
+    return sorted(new)
 
 
 def profile_json(profile) -> str:
@@ -1093,6 +1170,13 @@ WantedBy=timers.target
         recovery_env["ASR_CONTAINER_PROVISIONING_PROFILE"] = str(PROFILE)
         subprocess.run([str(DEST / "asr-container-bridge-recovery.py"), "--restart-owned"],
                        check=True, env=recovery_env)
+    # Last, so a problem here cannot leave the rest of the host half installed.
+    try:
+        replaced = refresh_echolink_service(HERE)
+        if replaced:
+            print("Updated the EchoLink identity service: " + ", ".join(replaced))
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"EchoLink identity service was not updated: {exc}", file=sys.stderr)
 
 
 def main() -> int:

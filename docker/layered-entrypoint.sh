@@ -335,11 +335,13 @@ runuser -u www-data -- python3 /opt/asr-source/scripts/asr-docker-frontend-monit
   done
 ) &
 
-# TGIF does not expose a public connected-client feed. Refresh only sessions
-# that individual authenticated AllScan users explicitly created.
+# TGIF does not expose a public connected-client feed. Keep the persistent
+# listener running for the signed-in node session, as native hosts do, so
+# client connects and disconnects are journaled (a snapshot-only refresh never
+# sees a transition). It waits quietly until a TGIF sign-in exists.
 (
   while :; do
-    /usr/local/sbin/allscan-reimagined-tgif-user-session collect-all || true
+    /usr/local/sbin/allscan-reimagined-tgif-user-session monitor-all || true
     sleep 15
   done
 ) &

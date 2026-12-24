@@ -236,6 +236,10 @@ running. Net Bridge cards have no Kick button.
 These remote controls are available only for members whose operator turned on
 bridge control when joining.
 
+Each bridge card on a node's own ASR dashboard also keeps **Recent Activity**:
+the connects, disconnects and transmissions of the last 24 hours, each with its
+time. See the ASR Ops Manual, section 5.
+
 A mode switch plus connect can take up to about two minutes on a slow node.
 The page waits for newer ASR bridge status before confirming the requested
 result. A queued request is not proof that the digital network accepted it.
@@ -312,7 +316,8 @@ maintenance lock, or mismatched ledger stops action. Use
 
 ### 5.4 Rolling updates
 
-Rolling updates are **off by default**.
+The Update Manager on the master rolls a signed ASR release out to the nodes one
+at a time. Rolling updates are **off by default**.
 
 1. Open **Updates > Rolling updates**.
 2. Turn the feature on for the participating nodes.
@@ -467,8 +472,7 @@ destination** after saving. Credentials stay root-only on the node and are
 never shown again. A failed copy never affects the local backup. Keep a copy
 of the node's backup encryption key somewhere safe. If the copies on the node
 are gone, use **Restore from an off-node copy** on that node's page: show the
-copies, **Check this copy**, then **Restore settings from this copy**. See
-`docs/settings-backups.md` in the source tree for details.
+copies, **Check this copy**, then **Restore settings from this copy**.
 
 Optional **full backups with restic** (off by default, separate section on the
 same page) make an encrypted, de-duplicated backup of the whole node once a day

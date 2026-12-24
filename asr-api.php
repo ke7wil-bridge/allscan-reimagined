@@ -1892,12 +1892,73 @@ function asr_bridge_status_payload(): array {
     }
     return [
         'ok' => true,
-        'bridge' => $bridge,
+        'bridge' => asr_with_net_bridge_link_events($bridge, $configuredBridges, $controls),
         'clients' => $clients,
         'clientCounts' => $counts,
         'clientMeta' => $clientMeta,
         'controls' => $controls,
     ];
+}
+
+/**
+ * Net Bridge cards have no per-user feed, so the card's own digital link going
+ * up or down is the connect/disconnect evidence for Recent Activity (#777).
+ * The first sighting and unknown state never make an event. State lives in the
+ * ASR config directory (private to the web group).
+ */
+function asr_net_bridge_link_events(array $configuredBridges, array $controls): array {
+    $ids = [];
+    foreach ($configuredBridges as $configuredBridge) {
+        $id = (string) ($configuredBridge['id'] ?? '');
+        if (in_array((string) ($configuredBridge['cardType'] ?? ''), ['dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net'], true)
+            && preg_match('/^[a-z][a-z0-9_-]{1,31}$/D', $id)) $ids[] = $id;
+    }
+    if (!$ids) return [];
+    // Same private, web-group-writable config directory the other ASR caches use.
+    $path = defined('ASR_NET_BRIDGE_LINK_EVENTS') ? ASR_NET_BRIDGE_LINK_EVENTS
+        : (defined('ASR_RUNTIME_CONFIG') ? dirname(ASR_RUNTIME_CONFIG) . '/net-bridge-link-events.json' : '');
+    if ($path === '' || is_link($path) || !is_dir(dirname($path)) || !is_writable(dirname($path))) return [];
+    $handle = @fopen($path, 'c+');
+    if (!$handle) return [];
+    @chmod($path, 0660);
+    $result = [];
+    if (flock($handle, LOCK_EX)) {
+        $state = json_decode((string) stream_get_contents($handle), true);
+        if (!is_array($state)) $state = [];
+        $now = time();
+        foreach ($ids as $id) {
+            $entry = is_array($state[$id] ?? null) ? $state[$id] : [];
+            $events = [];
+            foreach ((array) ($entry['events'] ?? []) as $row) {
+                $epoch = (int) ($row['epoch'] ?? 0);
+                if (is_array($row) && $epoch > 0 && $epoch <= $now + 300 && $now - $epoch <= 86400) $events[] = $row;
+            }
+            $linked = $controls[$id]['digitalLinked'] ?? null;
+            if (is_bool($linked)) {
+                $seen = $entry['seen'] ?? null;
+                if (is_bool($seen) && $seen !== $linked) {
+                    array_unshift($events, ['callsign' => 'ALLSTAR LINK', 'event' => $linked ? 'connect' : 'disconnect', 'epoch' => $now]);
+                }
+                $entry['seen'] = $linked;
+            }
+            $entry['events'] = array_slice($events, 0, 20);
+            $state[$id] = $entry;
+            $result[$id] = $entry['events'];
+        }
+        ftruncate($handle, 0);
+        rewind($handle);
+        fwrite($handle, json_encode($state));
+        flock($handle, LOCK_UN);
+    }
+    fclose($handle);
+    return $result;
+}
+
+function asr_with_net_bridge_link_events(array $bridge, array $configuredBridges, array $controls): array {
+    foreach (asr_net_bridge_link_events($configuredBridges, $controls) as $id => $events) {
+        $bridge[$id] = array_merge(is_array($bridge[$id] ?? null) ? $bridge[$id] : [], ['client_events' => $events]);
+    }
+    return $bridge;
 }
 
 

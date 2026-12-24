@@ -626,6 +626,7 @@ class ConnectorRuntime:
         self.next_keepalive_epoch = 0.0
         self.disconnect_context = ""
         self.failed_connect_error = ""
+        self.failed_connect_deadline = 0.0
         self.pending_connect_target: dict[str, Any] | None = None
         self.packet_counters = {
             "usrpPacketsReceived": 0,
@@ -772,6 +773,9 @@ class ConnectorRuntime:
         except ConnectorError as exc:
             self.link.fail_disconnect(str(exc), self._observed_allstar_link())
             self.remote = None
+            if self.bridge["cardType"] == "standard" and context != "user":
+                # Asterisk may still be starting. Keep trying the fixed target.
+                self.next_reconnect_epoch = time.time() + STANDARD_RECONNECT_DELAY
             return
         self.remote = None
         self.next_keepalive_epoch = 0.0
@@ -934,6 +938,7 @@ class ConnectorRuntime:
             except (ConnectorError, self.control.ControlError) as exc:
                 self.failed_connect_error = str(exc)[:160]
                 self.disconnect_context = "failed_connect"
+                self.failed_connect_deadline = time.time() + self.control.CONNECT_TIMEOUT
                 self.link.fail_connect_allstar(
                     self.failed_connect_error, self._observed_allstar_link()
                 )
@@ -1060,6 +1065,16 @@ class ConnectorRuntime:
             self.remote = None
             self._unlink_after_digital_loss()
             self.next_reconnect_epoch = time.time() + STANDARD_RECONNECT_DELAY
+        if (
+            self.disconnect_context == "failed_connect"
+            and self.link.state.get("linkState") == "failed"
+            and self.link.state.get("digitalLinked") is True
+            and time.time() >= self.failed_connect_deadline
+        ):
+            # Neither every reflector nor the Kick/Ban relay returns a DISC
+            # confirmation. Without this limit the bridge stays failed forever.
+            self.link.confirm_digital_disconnect("Reflector did not confirm the disconnect.")
+            self._finish_digital_disconnect()
         if (
             self.next_reconnect_epoch
             and time.time() >= self.next_reconnect_epoch
@@ -1499,6 +1514,44 @@ def self_test() -> None:
     assert failing_runtime.link.state["digitalLinked"] is False
     assert failing_runtime.link.state["allstarLinked"] is False
     failing_runtime.close()
+
+    # A Standard bridge that reaches its reflector before Asterisk answers at
+    # boot must relink by itself, with or without a DISC confirmation.
+    class _StartingAsterisk(_FakeAsteriskRunner):
+        ready = False
+        def __call__(self, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+            if not self.ready:
+                return subprocess.CompletedProcess(argv, 1, "", "Unable to connect")
+            return super().__call__(argv, timeout)
+
+    for confirmed, ready_first in ((False, True), (False, False), (True, True), (True, False)):
+        boot_runner = _StartingAsterisk()
+        with tempfile.TemporaryDirectory(prefix="asr-m17-boot-") as boot_dir:
+            boot_bridge = dict(bridge, cardType="standard", fixedTarget=dict(target),
+                               commandPath=Path(boot_dir) / "command.json",
+                               statePath=Path(boot_dir) / "state.json")
+            boot = ConnectorRuntime(control, boot_bridge, _FakeCodec(), boot_runner)
+            boot._resolve = lambda _target: ("127.0.0.1", 9)
+            boot.connect(target)
+            boot._handle_m17_datagram(b"ACKN", boot.remote)
+            assert boot.link.state["linkState"] == "failed"
+            boot.run_once(timeout=0)
+            assert boot.link.state["linkState"] == "failed" and boot.next_reconnect_epoch == 0
+            boot_runner.ready = ready_first
+            if confirmed:
+                boot._handle_m17_datagram(b"DISC", boot.remote)
+            else:
+                boot.failed_connect_deadline = time.time() - 1
+                boot.run_once(timeout=0)
+            assert boot.link.state["digitalLinked"] is False
+            assert boot.next_reconnect_epoch > time.time()
+            boot_runner.ready = True
+            boot.next_reconnect_epoch = time.time() - 1
+            boot.run_once(timeout=0)
+            assert boot.link.state["linkState"] == "connecting"
+            boot._handle_m17_datagram(b"ACKN", boot.remote)
+            assert boot.link.state["linkState"] == "linked" and boot_runner.linked is True
+            boot.close()
 
     partial_runner = _FakeAsteriskRunner(linked=True, fail_unlink=True)
     partial_runtime = ConnectorRuntime(control, bridge, _FakeCodec(), partial_runner)

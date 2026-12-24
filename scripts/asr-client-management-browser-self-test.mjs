@@ -476,3 +476,4 @@ if (process.env.ASR_LINKED_ZELLO_FOCUSED !== '1') {
   await runBrowser(true)
 }
 console.log('Connected Clients/Kick/Ban browser self-test: ok')
+await import('./asr-net-bridge-mode-width-browser-self-test.mjs')

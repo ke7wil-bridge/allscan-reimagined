@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -310,6 +311,203 @@ def registered_dmr_handoff_test():
         print("Registered Net DMR: same-mode ownership, reservation handoff both ways, rollback and tamper refusal PASS")
 
 
+def installed_layout_mode_cycle_test():
+    """Drive the installed ownership checks on standard and Docker layouts.
+
+    The handoff test above passes its own manifest root, which skips every check
+    that applies only to an installed node. Beta 8.9 broke Docker mode changes
+    in exactly those checks: the Asterisk container's account owns rpt.conf.
+    """
+    identity, creation = "dmr_tgif_net", "b" * 32
+    logical = f"/opt/allscan-reimagined-bridges/{identity}"
+    originals = (control.CONTAINERIZED, control.SYSTEMCTL, control.ASTERISK, control.load,
+                 control.installed_root, control.backend.load_profile)
+
+    def scenario(containerized: bool, state: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile, config = fixture(root)
+            if not containerized:
+                (root / "etc").mkdir()
+                profile.asr_config = profile.asr_config.rename(root / "etc/allscan-reimagined")
+                profile.asterisk_config = profile.asterisk_config.rename(root / "etc/asterisk")
+            profile.runtime_host_root = root / "opt/allscan-reimagined-bridges"
+            for item in config["bridges"]:
+                item["node"] = "1999"
+            cards = control.net_bridges(config)
+            cards["dmr"]["id"] = identity
+            cards["dmr"]["managedTargetFile"] = logical + "/tgif-run/net-target"
+            config_path = profile.asr_config / "config.json"
+            config_path.write_text(json.dumps(config))
+            rpt = profile.asterisk_config / "rpt.conf"
+            legacy = control.unified_rpt("[nodes]\n[unrelated]\nkeep=yes\n", cards, "dmr", 4574)
+            registered = legacy
+            for edge in ("BEGIN", "END"):
+                registered = registered.replace(f"{control.m17.MANAGED_PREFIX}{edge} {identity}",
+                                                f"; {edge} ASR BRIDGE {identity} {creation}")
+            rpt.write_text(registered if state == "registered" else legacy)
+            rpt.chmod(0o644)
+            if os.geteuid() == 0:  # model the Asterisk service account
+                os.chown(profile.asterisk_config, 100, 101)
+                os.chown(rpt, 100, 101)
+
+            bridge_dir = profile.runtime_host_root / identity
+            (bridge_dir / "mmdvm").mkdir(parents=True)
+            proxy = bridge_dir / "mmdvm/asr-tgif-dmr-proxy.py"
+            proxy.write_text("installed\n"); proxy.chmod(0o750)
+            unit = root / f"etc/systemd/system/asr-dmr-mmdvm-{identity}.service"
+            unit.parent.mkdir(parents=True)
+            owner = f"# ASR-BRIDGE-OWNER: {identity} {creation}"
+            unit.write_text(owner + "\n[Unit]\n"); unit.chmod(0o644)
+            lifecycle = originals[3]("net_installed_layout_lifecycle", "asr-bridge-lifecycle.py")
+            marker = bridge_dir / ".asr-bridge-owner.json"
+            marker.write_text(json.dumps(lifecycle.ownership_payload(identity, creation)))
+            begin = f"; BEGIN ASR BRIDGE {identity} {creation}"
+            end = f"; END ASR BRIDGE {identity} {creation}\n"
+            block = registered[registered.index(begin):registered.index(end) + len(end)]
+            blocks = [{"path": str(lifecycle.RPT_PATH), "marker": identity, "creationId": creation,
+                       "sha256": hashlib.sha256(block.encode()).hexdigest()}]
+            runtime = f"/run/asr-standalone-admin/{identity}"
+            manifest = {
+                "schema": 1, "ownership": "asr", "createdBy": lifecycle.CREATED_BY,
+                "creationId": creation, "createdAt": 1786500000, "bridgeId": identity,
+                "mode": "dmr", "role": "net", "mainNode": "641890", "bridgeNode": "1999",
+                "asteriskBlocks": [] if state == "legacy-reserved" else blocks,
+                "units": [{"name": unit.name, "unitFile": f"/etc/systemd/system/{unit.name}",
+                           "sha256": lifecycle.sha256_path(unit), "ownerMarker": owner}],
+                "ownedPaths": [
+                    {"path": logical, "kind": "directory", "marker": logical + "/.asr-bridge-owner.json"},
+                    {"path": logical + "/mmdvm/asr-tgif-dmr-proxy.py", "kind": "file",
+                     "sha256": lifecycle.sha256_path(proxy)}],
+                "runtimePaths": [{"path": runtime + "/capabilities.json",
+                                  "marker": runtime + "/.asr-bridge-owner.json"}],
+                "credentialEntries": [], "firewallFiles": [], "listeners": [], "topics": [],
+            }
+            lifecycle.validate_manifest(manifest)
+            # An ASR update refreshes the proxy and units after registration.
+            proxy.write_text("refreshed by an update\n")
+            unit.write_text(owner + "\n[Unit]\n# refreshed\n")
+            state_root = root / "state"
+            (state_root / "owned").mkdir(parents=True)
+            manifest_path = state_root / f"owned/{identity}.json"
+            manifest_path.write_text(json.dumps(manifest)); manifest_path.chmod(0o600)
+
+            def load(name, filename):
+                module = originals[3](name, filename)
+                if filename == "asr-bridge-lifecycle.py":
+                    read = module.read_json_regular
+                    module.MANIFEST_ROOT = state_root / "owned"
+                    module.PENDING_ROOT = state_root / "pending"
+                    module.ensure_safe_state_root = lambda path, **_: None
+                    module.read_json_regular = lambda path, root_only=False: read(path)
+                    module.verify_created_resources.__defaults__ = (module.RootMap(), lambda argv:
+                        subprocess.CompletedProcess(argv, 0, "ActiveState=inactive\nUnitFileState=disabled\n", ""))
+                return module
+
+            def installed_root(module):
+                actual = originals[4](module)
+                class Sandbox(module.RootMap):
+                    def path(self, original):
+                        mapped = actual.path(original)
+                        return mapped if root in mapped.parents else root / original.relative_to("/")
+                return Sandbox(root)
+
+            control.CONTAINERIZED = containerized
+            control.load, control.installed_root = load, installed_root
+            control.backend.load_profile = lambda path=None: profile if containerized else None
+
+            selected = "dmr"
+            def select(mode):
+                nonlocal selected
+                result = control.switch_mode(mode, profile, FakeRunner(old_mode=selected))
+                assert result["ok"] and result["mode"] == mode
+                selected = mode
+                record = json.loads(manifest_path.read_text())
+                assert (record["asteriskBlocks"] == blocks if mode == "dmr"
+                        else record["asteriskBlocks"] == []), (containerized, state, mode)
+                text = rpt.read_text()
+                assert text.count("[1999]") == 1 and "[unrelated]\nkeep=yes" in text
+                assert (block in text) == (mode == "dmr")
+
+            def refused(mode):
+                before = (rpt.read_bytes(), config_path.read_bytes(), manifest_path.read_bytes())
+                runner = FakeRunner(old_mode=selected)
+                rejected(control.switch_mode, mode, profile, runner)
+                assert not any("disable" in cmd or "--disconnect" in cmd for cmd in runner.commands)
+                assert before == (rpt.read_bytes(), config_path.read_bytes(), manifest_path.read_bytes())
+
+            # Safety checks still refuse a world-writable or hand-edited doorway.
+            rpt.chmod(0o646); refused("nxdn"); rpt.chmod(0o644)
+            prior = rpt.read_text()
+            rpt.write_text(prior.replace("beaconing = 0", "beaconing = 1")); refused("nxdn")
+            rpt.write_text(prior)
+            for mode in ("nxdn", "ysf", "p25", "m17", "dmr", "nxdn", "dmr"):
+                select(mode)
+            select("ysf")
+            # Returning to DMR still needs its markers and protected files.
+            proxy.chmod(0o777); refused("dmr"); proxy.chmod(0o750)
+            unit_text = unit.read_text()
+            unit.write_text("[Unit]\n"); refused("dmr"); unit.write_text(unit_text)
+            select("dmr")
+
+    try:
+        for containerized in (False, True):
+            for state in ("registered", "legacy", "legacy-reserved"):
+                scenario(containerized, state)
+    finally:
+        (control.CONTAINERIZED, control.SYSTEMCTL, control.ASTERISK, control.load,
+         control.installed_root, control.backend.load_profile) = originals
+    lifecycle = control.load("net_owner_rule_lifecycle", "asr-bridge-lifecycle.py")
+    def trusted(file_uid, directory_uid, directory_mode=0o755, allowed=True):
+        return lifecycle.config_owner_is_trusted(
+            SimpleNamespace(st_uid=file_uid), SimpleNamespace(st_uid=directory_uid, st_mode=directory_mode),
+            allow_directory_owner=allowed)
+    card = dict(bridge("dmr", "1"), id=identity)
+    doorway = control.m17.upsert_node_section("[nodes]\n", identity, 1999, *control.selected_ports("dmr", card))
+    assert control.pre_registration_doorway(doorway, "dmr", card)
+    assert not control.pre_registration_doorway(doorway + "[1999]\n", "dmr", card)
+    assert not control.pre_registration_doorway(doorway.replace("duplex = 0", "duplex = 1"), "dmr", card)
+    assert trusted(0, 0) and trusted(0, 100) and trusted(100, 100, 0o775)
+    assert not trusted(1000, 100) and not trusted(1000, 0)
+    assert not trusted(100, 100, 0o777) and not trusted(100, 100, allowed=False)
+    print("Installed Net mode cycle: standard and Docker, registered and pre-8.9 doorways, unsafe files refused PASS")
+
+
+def shared_ysf_reflector_test():
+    """Selecting YSF must not join a reflector a Standard bridge already uses."""
+    standard = {"id": "ysf_1002", "mode": "ysf", "cardType": "standard", "node": "1002"}
+    def connects(runner):
+        return [cmd for cmd in runner.commands if "--connect" in cmd and "ysf_net" in cmd]
+    cases = (
+        ({"fixedDestination": "64189"}, True),
+        ({"fixedDestination": "11111", "reflectorHost": "127.0.0.1", "reflectorPort": 42000}, True),
+        ({"fixedDestination": "11111", "reflectorHost": "127.0.0.1", "reflectorPort": 42001}, False),
+        ({"mode": "p25", "fixedDestination": "64189"}, False),
+        ({}, False),
+    )
+    for change, shared in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            profile, config = fixture(Path(tmp))
+            card = control.net_bridges(config)["ysf"]
+            card.update(reflectorHost="127.0.0.1", reflectorPort=42000)
+            config["bridges"].append({**standard, **change})
+            path = profile.asr_config / "config.json"
+            path.write_text(json.dumps(config))
+            runner = FakeRunner()
+            assert control.switch_mode("ysf", profile, runner)["ok"]
+            assert json.loads(path.read_text())["netBridgeMode"] == "ysf"
+            assert runner.active["ysf"] and bool(connects(runner)) is not shared, change
+            assert runner.transport_linked is not shared, change
+            # A failed change away from YSF must not join it either.
+            runner = FakeRunner(old_mode="ysf", fail_mode="nxdn")
+            runner.transport_linked = True
+            rejected(control.switch_mode, "nxdn", profile, runner)
+            assert json.loads(path.read_text())["netBridgeMode"] == "ysf" and runner.active["ysf"]
+            assert bool(connects(runner)) is not shared, change
+            assert runner.transport_linked is not shared, change
+    print("YSF Net selection leaves a Standard bridge's reflector alone: PASS")
+
+
 def main() -> None:
     original_native_flags=(control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK)
     try:
@@ -317,6 +515,7 @@ def main() -> None:
         control.SYSTEMCTL="/usr/bin/systemctl"
         control.ASTERISK="/usr/sbin/asterisk"
         native_completion_test()
+        shared_ysf_reflector_test()
     finally:
         control.CONTAINERIZED,control.SYSTEMCTL,control.ASTERISK=original_native_flags
     if control.PROFILE.is_file():
@@ -328,6 +527,7 @@ def main() -> None:
     control.backend.refresh_watch_snapshots = lambda profile: refreshes.append(profile)
     try:
         registered_dmr_handoff_test()
+        installed_layout_mode_cycle_test()
         refreshes.clear()
         with tempfile.TemporaryDirectory() as temporary:
             profile, original = fixture(Path(temporary))

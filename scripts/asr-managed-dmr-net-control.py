@@ -493,6 +493,13 @@ def signal_dynamic_disconnect(bridge: dict, target: Path) -> None:
         if dynamic_disconnect_confirmed(receipt, bridge, started):
             return
         time.sleep(0.1)
+    try:
+        connected = time.time() - receipt.with_name("tgif-health").lstat().st_mtime < 15
+    except OSError:
+        connected = False
+    if not connected:
+        raise ControlError("DMR is not connected to TGIF, so the disconnect could not be confirmed. "
+                           "Check the node's internet connection and try again")
     raise ControlError("TGIF dynamic disconnect transmission was not confirmed")
 
 

@@ -103,6 +103,22 @@ def net_bridges(config: dict) -> dict[str, dict]:
     return result
 
 
+def shares_standard_reflector(mode: str, bridge: dict, config: dict) -> bool:
+    """True when a Standard bridge on this node already uses the saved reflector.
+
+    Joining it from node 1999 as well would put both bridges on one reflector
+    while both are linked to the main node, which can loop audio.
+    """
+    def endpoints(item: dict) -> set[tuple[str, str]]:
+        return {(kind, value) for kind, value in (
+            ("destination", str(item.get("fixedDestination") or "")),
+            ("address", f"{item.get('reflectorHost')}:{item.get('reflectorPort')}"
+             if item.get("reflectorHost") and item.get("reflectorPort") else "")) if value}
+    return any(endpoints(bridge) & endpoints(item) for item in config.get("bridges", [])
+               if isinstance(item, dict) and item.get("cardType") not in NET_CARD_TYPES
+               and str(item.get("mode", "")).lower() == mode)
+
+
 def validate_mode_preflight(mode: str, bridge: dict) -> None:
     """Reject permanent configuration failures before disturbing the live mode."""
     if (mode == "m17" and bridge.get("m17AudioQualified") is not True
@@ -433,15 +449,39 @@ def strip_managed(text: str, bridge_ids: list[str]) -> str:
     return text
 
 
+def pre_registration_doorway(text: str, mode: str, bridge: dict) -> bool:
+    """Recognize the doorway that ASR's own mode switch wrote before Beta 8.9.
+
+    Those releases replaced the installer's creation markers with setup markers
+    and never updated the ownership record. Only the exact, unedited block that
+    ASR renders for the selected bridge qualifies, as the sole node 1999 section.
+    """
+    identity = str(bridge["id"])
+    begin, end = (f"{m17.MANAGED_PREFIX}{edge} {identity}" for edge in ("BEGIN", "END"))
+    rendered = m17.upsert_node_section("", identity, NODE, *selected_ports(mode, bridge))
+    block = rendered[rendered.index(begin):rendered.index(end) + len(end)] + "\n"
+    return (text.count(begin + "\n") == 1 and text.count("\n" + block) == 1
+            and len(re.findall(rf"(?m)^[ \t]*\[{NODE}\]", text)) == 1)
+
+
+def installed_root(lifecycle):
+    """Resolve logical ownership paths natively or through the container profile."""
+    return lifecycle.container_root_map(backend) if CONTAINERIZED else lifecycle.RootMap()
+
+
 def registered_dmr_transition(original: str, rendered: str, bridge: dict | None,
                               old_mode: str, mode: str, rpt_path: Path,
-                              manifest_root: Path | None = None):
+                              manifest_root: Path | None = None,
+                              old_bridge: dict | None = None):
     """Plan a shared-doorway handoff without losing installer provenance.
 
     A registered inactive DMR owns a reservation, not the other mode's node
     section. A registered active DMR owns exactly its marked, hashed block.
     The caller publishes the new manifest with the transport configuration and
     restores its byte-for-byte preimage on ordinary switch failure.
+
+    ``old_bridge`` is given only for an operator's mode change. It lets that
+    change bring a doorway written before Beta 8.9 under registration.
     """
     if bridge is None:
         return rendered, None
@@ -466,12 +506,18 @@ def registered_dmr_transition(original: str, rendered: str, bridge: dict | None,
         # Creation markers are exact, not inferred from the Settings card.
         begin = f"; BEGIN ASR BRIDGE {identity} {creation}"
         end = f"; END ASR BRIDGE {identity} {creation}"
-        found = lifecycle.marked_block(rpt_path, identity, creation, require_root=live)
+        found = lifecycle.marked_block(rpt_path, identity, creation, require_root=live,
+                                       allow_directory_owner=True)
         previous_blocks = manifest["asteriskBlocks"]
         marker_lines = re.findall(
             rf"(?m)^\s*; (?:BEGIN ASR BRIDGE|END ASR BRIDGE|ASR BRIDGE SETUP BEGIN|ASR BRIDGE SETUP END|ASR MANAGED BRIDGE BEGIN|ASR MANAGED BRIDGE END) {re.escape(identity)}(?:[ \t].*)?$",
             original)
-        if old_mode == "dmr":
+        adopting = (old_bridge is not None and mode != old_mode and found is None
+                    and len(marker_lines) == (2 if old_mode == "dmr" else 0)
+                    and pre_registration_doorway(original, old_mode, old_bridge))
+        if adopting:
+            manifest = dict(manifest, asteriskBlocks=[])
+        elif old_mode == "dmr":
             if len(previous_blocks) != 1 or found is None or len(marker_lines) != 2:
                 raise ModeError("Registered DMR doorway provenance is missing; administrator reconciliation required")
             owned = "".join(found[1])
@@ -482,7 +528,8 @@ def registered_dmr_transition(original: str, rendered: str, bridge: dict | None,
         elif previous_blocks or found is not None or marker_lines:
             raise ModeError("Inactive registered DMR has contradictory doorway ownership")
         if live and old_mode != "dmr" and mode == "dmr":
-            lifecycle.verify_created_resources(manifest, inactive_net_dmr=True)
+            lifecycle.verify_created_resources(manifest, installed_root(lifecycle),
+                                               inactive_net_dmr=True, content_may_change=True)
         updated = dict(manifest)
         if mode == "dmr":
             temporary_begin = f"{m17.MANAGED_PREFIX}BEGIN {identity}"
@@ -501,7 +548,7 @@ def registered_dmr_transition(original: str, rendered: str, bridge: dict | None,
         else:
             updated["asteriskBlocks"] = []
         lifecycle.validate_manifest(updated)
-        if updated == manifest:
+        if updated["asteriskBlocks"] == previous_blocks:
             return rendered, None
         # The manifest contains ownership metadata, not credential values.
         return rendered, (path, path.read_text(encoding="utf-8"),
@@ -815,7 +862,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
             previous_linked = False
     new_rpt = unified_rpt(original_rpt, bridges, mode, m17.configured_iax_port(profile.asterisk_config, container=CONTAINERIZED))
     new_rpt, ownership = registered_dmr_transition(original_rpt, new_rpt, bridges.get("dmr"),
-                                                  old_mode, mode, rpt_path, manifest_root)
+                                                  old_mode, mode, rpt_path, manifest_root,
+                                                  bridges.get(old_mode))
 
     updated = json.loads(original_config)
     for bridge in updated["bridges"]:
@@ -863,7 +911,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
                                 and bridges[mode].get("m17QualificationState") == "qualifying")
         if mode == "dmr":
             verify_dmr_access(bridges[mode],runner)
-        if mode not in {"dmr", "m17"} or qualification_active:
+        shared_ysf = mode == "ysf" and shares_standard_reflector(mode, bridges[mode], config)
+        if (mode not in {"dmr", "m17"} and not shared_ysf) or qualification_active:
             connect_selected_backend(mode, bridges[mode], runner)
             ensure_transport_link(str(updated.get("node", "")), runner)
         else:
@@ -890,7 +939,8 @@ def switch_mode(mode: str, profile, runner: Runner = run, *, manifest_root: Path
             reload_and_verify(runner, rollback_node, rollback_ports)
             if old_mode:
                 start_backend(old_mode, bridges[old_mode], runner)
-                if previous_linked:
+                if previous_linked and not (old_mode == "ysf" and shares_standard_reflector(
+                        old_mode, bridges[old_mode], config)):
                     connect_selected_backend(old_mode, rollback_bridge, runner)
                     ensure_transport_link(str(config.get("node", "")), runner)
                 else:
