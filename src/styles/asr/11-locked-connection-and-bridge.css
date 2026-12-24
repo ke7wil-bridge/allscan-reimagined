@@ -377,12 +377,15 @@
 }
 /* #343: collapsed Net and Standard cards share five information bands.
    Net has two information bands plus two control rows occupying three bands.
-   Keep Mode/Ref/Mod on one line, including at narrow card widths. */
+   Keep Mode/Ref/Mod on one line, including at narrow card widths.
+   The Mode column fits its longest option (NXDN) in the browser's own font;
+   the destination input gives up that space, so the card width never changes.
+   M17 keeps a fixed column because its Ref and Mod inputs need the room. */
 .allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls {
   box-sizing: border-box;
   height: calc(3 * var(--asr-bridge-info-height));
   grid-template-rows: repeat(2, minmax(0,1fr)) !important;
-  grid-template-columns: max-content 52px max-content minmax(0,1fr) !important;
+  grid-template-columns: max-content max-content max-content minmax(0,1fr) !important;
   justify-content: stretch !important;
   column-gap: 3px !important;
   padding: 0 5px !important;
@@ -415,7 +418,7 @@
 }
 @container (max-width: 200px) {
   .allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls {
-    grid-template-columns: max-content 44px max-content minmax(0,1fr) !important;
+    grid-template-columns: max-content max-content max-content minmax(0,1fr) !important;
     column-gap: 2px !important;
     padding-inline: 3px !important;
   }

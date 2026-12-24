@@ -118,7 +118,7 @@ try {
           const buttons='<div class="allscan-bridge-link-buttons'+(m17?' allscan-m17-link-buttons':'')+'"><button class="allscan-action-button">Connect</button><button class="allscan-action-button">Disconnect</button></div>';
           net.innerHTML=base.querySelector('.allscan-bridge-head').outerHTML+
             '<div class="allscan-bridge-body"><div class="allscan-bridge-row allscan-bridge-status-row"><span>Current Reflector</span><b>–</b></div><div class="allscan-bridge-row allscan-bridge-status-row"><span>Talking</span><b>–</b></div></div>'+
-            '<div class="allscan-bridge-controls allscan-net-bridge-controls allscan-net-bridge-'+mode+'"><div class="allscan-bridge-tune allscan-net-bridge-mode-row"><label>Mode</label><select><option>'+mode.toUpperCase()+'</option></select>'+(!m17?buttons:'')+'</div>'+
+            '<div class="allscan-bridge-controls allscan-net-bridge-controls allscan-net-bridge-'+mode+'"><div class="allscan-bridge-tune allscan-net-bridge-mode-row"><label>Mode</label><select>'+['dmr','ysf','p25','nxdn','m17'].map(m=>'<option'+(m===mode?' selected':'')+'>'+m.toUpperCase()+'</option>').join('')+'</select>'+(!m17?buttons:'')+'</div>'+
             '<div class="allscan-bridge-tune allscan-net-bridge-destination-row'+(m17?' allscan-m17-net-tune':'')+'"><label>'+(m17?'Ref':mode==='ysf'?'Reflector':mode==='dmr'?'TG':'Target')+'</label><input value="'+(m17?'M17-WIL':'12345')+'">'+(m17?'<label>Mod</label><input class="allscan-m17-module-input" value="A">':'')+'</div>'+(m17?buttons:'')+'</div>';
           grid.replaceChildren(standard,net);
           const sr=standard.getBoundingClientRect(),nr=net.getBoundingClientRect();
@@ -126,6 +126,17 @@ try {
           const oneLine=fields.every(r=>Math.abs((r.top+r.bottom-fields[0].top-fields[0].bottom)/2)<=2);
           const controls=[...net.querySelectorAll('.allscan-net-bridge-controls :is(label,input,select,button)')].map(e=>e.getBoundingClientRect());
           const inside=controls.every(r=>r.left>=nr.left-1&&r.right<=nr.right+1&&r.width>0);
+          // The selected mode name must fit beside the arrow, and a five-digit destination must still fit.
+          const select=net.querySelector('select');
+          const probe=select.cloneNode(true);
+          for(const option of [...probe.options]) if(option.textContent!==mode.toUpperCase()) option.remove();
+          probe.style.cssText='position:absolute;visibility:hidden;width:max-content!important';
+          select.after(probe);
+          const needed=probe.getBoundingClientRect().width;probe.remove();
+          const modeWidth=select.getBoundingClientRect().width;
+          const destination=net.querySelector('.allscan-net-bridge-destination-row input');
+          const destinationFits=m17||destination.scrollWidth<=destination.clientWidth+1;
+          if(modeWidth+.5<needed||!destinationFits) return {ok:false,mode,modeWidth,needed,destinationFits,destinationWidth:destination.clientWidth,width:nr.width};
           if(Math.abs(sr.height-nr.height)>2||!oneLine||!inside) return {ok:false,mode,standardHeight:sr.height,netHeight:nr.height,oneLine,inside,width:nr.width,bands:[...standard.children].map(e=>[e.className,e.getBoundingClientRect().height]),netBands:[...net.children].map(e=>[e.className,e.getBoundingClientRect().height])};
         }
         return {ok:true};
