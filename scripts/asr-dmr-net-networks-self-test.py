@@ -20,6 +20,15 @@ def load(name: str, filename: str):
 
 control = load("dmr_net_control_under_test", "asr-managed-dmr-net-control.py")
 networks = load("asr_dmr_net_networks_under_test", "asr-dmr-net-networks.py")
+# Sections below patch the control module for their own fakes. Remember the real
+# functions so a section can start from a clean module (see restore_control()).
+_pristine = dict(vars(control))
+
+
+def restore_control() -> None:
+    for name, value in _pristine.items():
+        setattr(control, name, value)
+
 planner = load("dmr_planner_under_test", "asr-bridge-setup-dmr.py")
 
 
@@ -355,6 +364,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "disconnect is not confirmed" in vk.status(config, bridge, target, None)["error"]
     control.RUNTIME_DIR = saved_runtime
 # custom:
+restore_control()
 import os, tempfile, time
 from pathlib import Path
 custom = networks.Custom(control)
