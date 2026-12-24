@@ -3,8 +3,11 @@ set -Eeuo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 VERSION=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/package.json" | head -1)
-VERSION_LABEL="v$(printf '%s' "$VERSION" | sed -E 's/-beta\.([0-9]+)/ Beta \1/; s/-test/ Test/; s/-/ /g')"
-PUBLIC_BETA_LABEL="Beta ${VERSION#*-beta.}"
+VERSION_LABEL="v$(printf '%s' "$VERSION" | sed -E 's/-beta\.([0-9]+)/ Beta \1/; s/-rc\.([0-9.]+)/ RC.\1/; s/-test/ Test/; s/-/ /g')"
+case "$VERSION" in
+  *-rc.*) PUBLIC_BETA_LABEL="RC.${VERSION#*-rc.}" ;;
+  *) PUBLIC_BETA_LABEL="Beta ${VERSION#*-beta.}" ;;
+esac
 OUT="$ROOT/release"
 STAGE="$OUT/allscan-reimagined-$VERSION"
 PACKAGE="$OUT/allscan-reimagined-$VERSION.tar.gz"

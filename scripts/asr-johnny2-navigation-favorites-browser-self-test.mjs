@@ -12,7 +12,7 @@ const chromePort = 9394, vitePort = 4194
 const vite = spawn('./node_modules/.bin/vite', ['--host','127.0.0.1','--port',String(vitePort),'--strictPort'], {env:{...process.env,ASR_MOCK:'1'},stdio:'ignore'})
 const profile = await mkdtemp(join(tmpdir(),'asr-johnny2-navigation-'))
 const chrome = spawn(process.env.CHROME_BIN || (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : '/usr/bin/chromium'), [
-  '--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage',`--remote-debugging-port=${chromePort}`,`--user-data-dir=${profile}`,'about:blank'
+  '--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--password-store=basic','--use-mock-keychain',`--remote-debugging-port=${chromePort}`,`--user-data-dir=${profile}`,'about:blank'
 ], {stdio:'ignore'})
 let ws
 let nextId = 1
