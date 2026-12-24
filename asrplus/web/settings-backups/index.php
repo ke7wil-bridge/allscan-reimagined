@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
+require __DIR__ . '/share-fieldsets.php';
 
 // Only a bounded, root-owned status projection is readable by the web user.
 // No backup, key or config contents are exposed; restore goes through the admin-only helper.
@@ -113,25 +114,7 @@ if ($ok):
             <p><label>Secret key <input id="d-secret" type="password" maxlength="128" autocomplete="new-password"></label></p>
             <p>Use a key limited to this bucket. Saved keys are kept only on this node and are never shown again; leave them blank to keep the saved ones.</p>
         </fieldset>
-        <fieldset data-kind="smb">
-            <legend>Windows / Samba share (SMB)</legend>
-            <p><label>Server <input id="d-shost" type="text" maxlength="253" placeholder="nas.local or 192.168.1.20" autocomplete="off"></label></p>
-            <p><label>Share name <input id="d-sshare" type="text" maxlength="80" placeholder="backups" autocomplete="off"></label></p>
-            <p><label>Folder on the share (optional) <input id="d-spath" type="text" maxlength="200" placeholder="asrplus" autocomplete="off"></label></p>
-            <p><label>User name (empty for a guest share) <input id="d-suser" type="text" maxlength="64" autocomplete="off"></label></p>
-            <p><label>Password <input id="d-spass" type="password" maxlength="128" autocomplete="new-password"></label></p>
-            <p><label>Domain or workgroup (optional) <input id="d-sdomain" type="text" maxlength="64" autocomplete="off"></label></p>
-            <p><label>Windows share version
-                <select id="d-sver"><option value="3.0">3.0 (most servers)</option><option value="3.1.1">3.1.1 (newest)</option><option value="2.1">2.1 (older NAS)</option></select></label></p>
-            <p>The share is connected only while a copy is sent, then disconnected. The saved password stays on this node and is never shown again; leave it blank to keep it. This needs the cifs-utils package, which ASRPlus never installs for you.</p>
-        </fieldset>
-        <fieldset data-kind="nfs">
-            <legend>NFS share</legend>
-            <p><label>Server <input id="d-nhost" type="text" maxlength="253" placeholder="nas.local or 192.168.1.20" autocomplete="off"></label></p>
-            <p><label>Exported folder <input id="d-nexport" type="text" maxlength="200" placeholder="/volume1/backups" autocomplete="off"></label></p>
-            <p><label>Folder inside it (optional) <input id="d-npath" type="text" maxlength="200" placeholder="asrplus" autocomplete="off"></label></p>
-            <p>The share is connected only while a copy is sent, then disconnected. The server must allow this node's address. This needs the nfs-common package, which ASRPlus never installs for you.</p>
-        </fieldset>
+        <?php asrplus_share_fieldsets('d', 'copy', 'asrplus'); ?>
         <fieldset data-kind="rclone">
             <legend>rclone remote (Google Drive, Dropbox, OneDrive and others)</legend>
             <p><label>Remote name <input id="d-remote" type="text" maxlength="32" placeholder="mydrive" autocomplete="off"></label></p>
@@ -203,25 +186,7 @@ if ($ok):
             <p><label>Secret key <input id="f-secret" type="password" maxlength="128" autocomplete="new-password"></label></p>
             <p>Use a key limited to this bucket. Saved keys are kept only on this node and are never shown again; leave them blank to keep the saved ones.</p>
         </fieldset>
-        <fieldset data-kind="smb">
-            <legend>Windows / Samba share (SMB)</legend>
-            <p><label>Server <input id="f-shost" type="text" maxlength="253" placeholder="nas.local or 192.168.1.20" autocomplete="off"></label></p>
-            <p><label>Share name <input id="f-sshare" type="text" maxlength="80" placeholder="backups" autocomplete="off"></label></p>
-            <p><label>Folder on the share (optional) <input id="f-spath" type="text" maxlength="200" placeholder="asrplus-full" autocomplete="off"></label></p>
-            <p><label>User name (empty for a guest share) <input id="f-suser" type="text" maxlength="64" autocomplete="off"></label></p>
-            <p><label>Password <input id="f-spass" type="password" maxlength="128" autocomplete="new-password"></label></p>
-            <p><label>Domain or workgroup (optional) <input id="f-sdomain" type="text" maxlength="64" autocomplete="off"></label></p>
-            <p><label>Windows share version
-                <select id="f-sver"><option value="3.0">3.0 (most servers)</option><option value="3.1.1">3.1.1 (newest)</option><option value="2.1">2.1 (older NAS)</option></select></label></p>
-            <p>The share is connected only while a backup is sent, then disconnected. The saved password stays on this node and is never shown again; leave it blank to keep it. This needs the cifs-utils package, which ASRPlus never installs for you.</p>
-        </fieldset>
-        <fieldset data-kind="nfs">
-            <legend>NFS share</legend>
-            <p><label>Server <input id="f-nhost" type="text" maxlength="253" placeholder="nas.local or 192.168.1.20" autocomplete="off"></label></p>
-            <p><label>Exported folder <input id="f-nexport" type="text" maxlength="200" placeholder="/volume1/backups" autocomplete="off"></label></p>
-            <p><label>Folder inside it (optional) <input id="f-npath" type="text" maxlength="200" placeholder="asrplus-full" autocomplete="off"></label></p>
-            <p>The share is connected only while a backup is sent, then disconnected. The server must allow this node's address. This needs the nfs-common package, which ASRPlus never installs for you.</p>
-        </fieldset>
+        <?php asrplus_share_fieldsets('f', 'backup', 'asrplus-full'); ?>
         <fieldset data-kind="rclone">
             <legend>rclone remote</legend>
             <p><label>Remote name <input id="f-remote" type="text" maxlength="32" placeholder="mydrive" autocomplete="off"></label></p>
@@ -238,6 +203,7 @@ if ($ok):
         <thead><tr><th scope="col">Node</th><th scope="col">Full backup</th></tr></thead>
         <tbody></tbody>
     </table></div>
+    <script src="<?= asrplus_asset('../', 'settings-backups/share-fields.js') ?>"></script>
     <script src="<?= asrplus_asset('../', 'settings-backups/full.js') ?>"></script>
     <script src="<?= asrplus_asset('../', 'settings-backups/now.js') ?>"></script>
 </section>

@@ -117,6 +117,7 @@
   const notice = document.getElementById('backup-notice');
   const kind = document.getElementById('destination-type');
   const field = id => document.getElementById(id);
+  const shares = window.asrplusShareFields('d');
   const STATES = ['off', 'waiting', 'uploaded', 'failed'];
   async function call(body) {
     const response = await fetch('api.php', {method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -155,17 +156,7 @@
     field('d-access').placeholder = place.accessKeyHint ? `Saved (${place.accessKeyHint}); leave blank to keep` : '';
     field('d-secret').value = '';
     field('d-secret').placeholder = place.secretSaved ? 'Saved; leave blank to keep' : '';
-    field('d-shost').value = place.type === 'smb' ? (place.host || '') : '';
-    field('d-sshare').value = place.share || '';
-    field('d-spath').value = place.type === 'smb' ? (place.path || '') : '';
-    field('d-suser').value = place.type === 'smb' ? (place.user || '') : '';
-    field('d-spass').value = '';
-    field('d-spass').placeholder = place.passwordSaved ? 'Saved; leave blank to keep' : '';
-    field('d-sdomain').value = place.domain || '';
-    field('d-sver').value = place.smbVersion || '3.0';
-    field('d-nhost').value = place.type === 'nfs' ? (place.host || '') : '';
-    field('d-nexport').value = place.export || '';
-    field('d-npath').value = place.type === 'nfs' ? (place.path || '') : '';
+    shares.fill(place);
     field('d-remote').value = place.remote || '';
     field('d-rpath').value = place.type === 'rclone' ? (place.path || '') : '';
     form.hidden = !toggle.checked;
@@ -180,11 +171,7 @@
     if (kind.value === 's3') Object.assign(value, {endpoint: field('d-endpoint').value.trim(), region: field('d-region').value.trim(),
       bucket: field('d-bucket').value.trim(), prefix: field('d-prefix').value.trim(),
       accessKey: field('d-access').value.trim(), secretKey: field('d-secret').value});
-    if (kind.value === 'smb') Object.assign(value, {host: field('d-shost').value.trim(), share: field('d-sshare').value.trim(),
-      path: field('d-spath').value.trim(), user: field('d-suser').value.trim(), password: field('d-spass').value,
-      domain: field('d-sdomain').value.trim(), smbVersion: field('d-sver').value});
-    if (kind.value === 'nfs') Object.assign(value, {host: field('d-nhost').value.trim(), export: field('d-nexport').value.trim(),
-      path: field('d-npath').value.trim()});
+    if (kind.value === 'smb' || kind.value === 'nfs') Object.assign(value, shares.read(kind.value));
     if (kind.value === 'rclone') Object.assign(value, {remote: field('d-remote').value.trim(), path: field('d-rpath').value.trim()});
     return value;
   }

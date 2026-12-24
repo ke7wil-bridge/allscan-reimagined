@@ -346,7 +346,9 @@ class Destination:
             latest = copies[0]
             data = backup.read_file(latest, limit=backup.MAX_ARCHIVE, owner=self.owner, private=True)
             record = self.read_private(STATE_NAME)
-            fingerprint = hashlib.sha256(backup.json_bytes(config)).hexdigest()
+            # Change detection only; secrets are left out (save() already resets the bookkeeping when any field changes).
+            fingerprint = hashlib.sha256(backup.json_bytes(
+                {k: v for k, v in config.items() if k not in ("password", "secretKey", "accessKey")})).hexdigest()
             if record.get("config") != fingerprint:
                 record = {"config": fingerprint}
             if record.get("name") == latest.name and record.get("done"):
