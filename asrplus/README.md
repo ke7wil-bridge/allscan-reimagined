@@ -214,6 +214,10 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   apply copies exactly those values into the master's capacity settings and
   each keyed member's signed settings as "held": capacity, refusing and idle
   enforcement stay off, so the network's own system keeps doing the work.
+  Every held member gets the master's values: `adopt values` (read-only, run on
+  a member) prints that member's own, and `memberValues` in the import block
+  names the copies on the master. A difference refuses the apply and names the
+  hub and the setting; a member without a copy is reported as not compared.
   Tiers given in stations must convert to a percent exactly, or the import is
   refused. A malformed or changed source refuses the whole apply with a plain
   message and changes nothing; existing ASRPlus capacity files are never

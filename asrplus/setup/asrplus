@@ -15,7 +15,7 @@ nodes. Nothing runs until you set a node up.
   On the member:       sudo asrplus finish <approval code>
   Anywhere:            sudo asrplus status | check | remove <node> | off
   On the master:       sudo asrplus policy show | set <node|all> name=value ... | rollback <node|all>
-  Existing ASRPlus:    sudo asrplus adopt scan | apply | verify | rollback  [--profile <file>]
+  Existing ASRPlus:    sudo asrplus adopt scan | values | apply | verify | rollback  [--profile <file>]
 """
 
 from __future__ import annotations
@@ -656,6 +656,12 @@ def adopt(args) -> int:
                     print("  " + line)
             return 0
         require_root()
+        if args.action == "values":
+            if not args.node or not args.profile:
+                raise SetupError("values needs --node (this member's own number) and --profile")
+            print(json.dumps(asrplus_adopt.member_values(host, asrplus_adopt.load_profile(host, args.profile),
+                                                         check_node(args.node)), indent=2, sort_keys=True))
+            return 0
         if args.action == "apply":
             if not args.yes or not args.node or not args.name:
                 raise SetupError("apply needs --node, --name and --yes (run scan first)")
@@ -868,9 +874,9 @@ def main(argv: list[str] | None = None) -> int:
     item.add_argument("node")
     item.set_defaults(handler=remove)
     item = commands.add_parser("adopt", help="take over an ASRPlus this network already runs, in place")
-    item.add_argument("action", choices=["scan", "apply", "verify", "rollback"])
+    item.add_argument("action", choices=["scan", "values", "apply", "verify", "rollback"])
     item.add_argument("--profile", help="file describing this network's own pieces (see asrplus_adopt.py)")
-    item.add_argument("--node", help="for apply (and optionally scan): this node's number")
+    item.add_argument("--node", help="for apply and values (and optionally scan): this node's number")
     item.add_argument("--name", help="for apply: the network's name")
     item.add_argument("--json", action="store_true", help="for scan: machine-readable output")
     item.add_argument("--yes", action="store_true", help="confirm apply or rollback")
