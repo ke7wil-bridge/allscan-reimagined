@@ -71,9 +71,7 @@ try {
     assert(card.lastTransmitter === call, `${card.mode} card has no last talker: ${card.lastTransmitter}`)
     const actions = card.recentRows.filter((row) => !row.empty).map((row) => `${row.activityType}:${row.label}`)
     assert(actions.includes(`TX:${call}`), `${card.mode} card shows no TX: ${JSON.stringify(actions)}`)
-    if (card.mode === 'zello') {
-      assert(actions.every((action) => action.startsWith('TX:')), 'Zello Recent Activity must stay TX-only')
-    } else if (card.mode === 'dstar') {
+    if (card.mode === 'dstar') {
       assert(actions.includes('CONN:REF001 C'), `D-Star card hides its reflector link: ${JSON.stringify(actions)}`)
     } else {
       const leaver = `W${card.mode.toUpperCase().replace(/[^A-Z0-9]/g, '')}9`

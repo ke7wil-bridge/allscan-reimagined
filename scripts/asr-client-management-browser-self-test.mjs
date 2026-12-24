@@ -278,7 +278,7 @@ async function runBrowser(unauthorized = false, netMode = 'dmr', layoutOnly = fa
               rosterHeights:current?[...roster.querySelectorAll('.allscan-bridge-client:not(.is-empty)')].map(row=>row.getBoundingClientRect().height):[]}
           })
         })
-        assert(entries.length===6 && entries.every(card=>card.colors && card.detail && card.fit && card.noLastTx && card.rosterFit && card.rosterHeights.every(h=>h<=70) && card.types.join(',')===(card.mode==='Zello'?'TX':'TX,DISC,CONN')), `#317 entry mismatch ${theme}/${mode}/${width}: ${JSON.stringify(entries)}`)
+        assert(entries.length===6 && entries.every(card=>card.colors && card.detail && card.fit && card.noLastTx && card.rosterFit && card.rosterHeights.every(h=>h<=70) && card.types.join(',')==='TX,DISC,CONN'), `#317 entry mismatch ${theme}/${mode}/${width}: ${JSON.stringify(entries)}`)
         if (width>=1440) assert(entries.every(card=>card.compactDesktop&&card.zelloActivitySingleLine), '#320 desktop entries must fit one line: '+JSON.stringify(entries))
         console.log('ENTRY LAYOUT',netMode,theme,mode,width,JSON.stringify(entries))
 

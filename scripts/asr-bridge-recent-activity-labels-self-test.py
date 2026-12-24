@@ -22,8 +22,8 @@ check("event === 'connect' ? 'CONN' : event === 'disconnect' ? 'DISC' : ''" in l
 check("[entry?.tx_events, 'TX']" in live and ": 'TX'" in live,
       "Recent Activity does not merge TX and connection events")
 check("'CON'" not in live and "'DIS'" not in live, "abbreviated CON/DIS labels are back")
-check("normalizedMode === 'zello' ? undefined : entry?.client_events" in live,
-      "Zello Recent Activity is not TX-only")
+check("normalizedMode === 'zello' ? undefined : entry?.client_events" not in live,
+      "Zello Recent Activity must show connect/disconnect events (#777)")
 check("sourceProtocol !== 'unknown' && sourceProtocol !== normalizedMode" in live,
       "cross-protocol transmission events are not rejected")
 check("def reconcile_client_snapshot" in status and '("disconnect", old - new), ("connect", new - old)' in status,

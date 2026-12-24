@@ -1960,7 +1960,7 @@ function formatBridgeRecentRows(entry: BridgeEntry | undefined, mode: string): B
   }
   const rows: (BridgeDetailItem & { epoch: number })[] = []
   for (const [records, kind] of [
-    [entry?.tx_events, 'TX'], [normalizedMode === 'zello' ? undefined : entry?.client_events, 'CLIENT'],
+    [entry?.tx_events, 'TX'], [entry?.client_events, 'CLIENT'],
   ] as const) {
     if (!Array.isArray(records)) continue
     records.forEach((record, index) => {
