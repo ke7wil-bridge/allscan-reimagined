@@ -126,8 +126,11 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
             root, "KEY=VALUE")
     refused(settings("dmr_free", "freedmr", master_host="free.example.net", options="Password=a b"),
             root, "KEY=VALUE")
-    refused(settings("dmr_free", "freedmr", master_host="free.example.net", bridge_role="net"),
-            root, "only on TGIF")
+    # A network refuses the Net Bridge until its adapter lists "net" in ROLES.
+    for _key in (k for k in planner.NETWORKS if k != "tgif" and "net" not in planner.NETWORKS[k]["roles"]):
+        refused(settings("dmr_free", _key, master_host="free.example.net", bridge_role="net"),
+                root, "only on TGIF")
+        break
 
     # --- Three networks side by side -----------------------------------------
     tgif = settings("dmr_tgif", "tgif", talkgroup=67498, bridge_node=1001)
