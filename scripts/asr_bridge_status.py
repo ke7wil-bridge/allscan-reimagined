@@ -1113,6 +1113,18 @@ def all_configured_standard_bridges(config: dict[str, Any]) -> list[dict[str, An
     return rows
 
 
+def zello_link_bridges(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Zello cards (built by asr-api.php) whose AllStar link we can track."""
+    rows = []
+    for bridge in config.get("bridges", []) if isinstance(config.get("bridges"), list) else []:
+        if (isinstance(bridge, dict) and bridge.get("cardType", "standard") == "standard"
+                and re.sub(r"[^a-z0-9]", "", str(bridge.get("mode", "")).lower()).startswith("zello")
+                and BRIDGE_ID_RE.fullmatch(str(bridge.get("id", "")))
+                and NODE_RE.fullmatch(str(bridge.get("node", "")))):
+            rows.append(bridge)
+    return rows
+
+
 def configured_standard_bridges(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     by_mode: dict[str, list[dict[str, Any]]] = {m: [] for m in ("dmr", "ysf", "p25", "nxdn", "dstar")}
     for bridge in all_configured_standard_bridges(config):
@@ -2184,6 +2196,8 @@ def standard_live_payload(
         node = str(bridge["node"])
         node_counts[node] = node_counts.get(node, 0) + 1
     bridge_nodes = {str(bridge["node"]) for bridge in visible.values()}
+    zello_cards = zello_link_bridges(config)
+    bridge_nodes |= {str(bridge["node"]) for bridge in zello_cards}
     astapi = astapi_bridge_evidence(
         str(config.get("node", "")), bridge_nodes, now, cache_dir
     )
@@ -2387,7 +2401,17 @@ def standard_live_payload(
         # configured standard bridges disappear from the live-status feed.
         entries[bridge_id] = public_entry(bridge, state, list(cached.get("units", [])),
                                           dstar_issues + list(cached.get("issues", [])))
-    valid_ids = set(visible)
+    for bridge in zello_cards:
+        # Zello's card is built by asr-api.php; only its own link up/down is
+        # published here, as CONN/DISC rows for Recent Activity (#777).
+        zstate = states.setdefault(str(bridge["id"]), initial_activity_state())
+        note_bridge_link_event(zstate, connected.get(str(bridge["node"])), now)
+        zstate["client_events"] = [
+            row for row in zstate.get("client_events", []) if isinstance(row, dict)
+            and 0 < int(row.get("epoch", 0) or 0) <= now + 300
+            and now - int(row.get("epoch", 0) or 0) <= BRIDGE_RECENT_MAX_AGE_SECONDS][:100]
+        entries[str(bridge["id"])] = {"client_events": list(zstate["client_events"])}
+    valid_ids = set(visible) | {str(bridge["id"]) for bridge in zello_cards}
     for bridge_id in set(states) - valid_ids - {"__service_health__"}:
         states.pop(bridge_id, None)
     for bridge_id in set(health_cache) - valid_ids:
