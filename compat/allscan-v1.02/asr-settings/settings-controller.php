@@ -5028,6 +5028,19 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			setupPanel.scrollIntoView({behavior:'smooth',block:'start'}); if(setupPreview) setupPreview.focus();
 		});
 	});
+	// Dashboard Net Bridge Mode box: "?dmrSetup=<network>" opens DMR setup with that network preselected.
+	(function() {
+		var wanted = (new URLSearchParams(window.location.search).get('dmrSetup') || '').toLowerCase();
+		if(!wanted || !setupButton || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
+		var known = Array.prototype.some.call(setupDmrNetwork.options, function(option) { return option.value === wanted; });
+		if(!known) return;
+		delete setupPanel.dataset.editingManagedDmr;
+		setupMode.value = 'dmr'; setupPath.value = 'standard'; setupDmrNetwork.value = wanted;
+		if(setupTitle) delete setupTitle.dataset.userEdited;
+		updateSetupMode();
+		setupPanel.hidden = false;
+		setupPanel.scrollIntoView({block:'start'});
+	})();
 	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { if(bridgeInstallInProgress) return; setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
 	document.querySelectorAll('[data-dmr-security-maintenance]').forEach(function(panel) {
 		var button = panel.querySelector('[data-dmr-security-update]');

@@ -586,10 +586,8 @@ function asr_runtime_config(): array {
         ? json_decode((string) file_get_contents(ASR_RUNTIME_CONFIG), true)
         : null;
     if (!is_array($stored)) $stored = [];
-    $selectedNetBridgeMode = in_array(
-        strtolower((string) ($stored['netBridgeMode'] ?? 'dmr')),
-        ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true,
-    ) ? strtolower((string) ($stored['netBridgeMode'] ?? 'dmr')) : 'dmr';
+    $selectedNetBridgeMode = asr_net_bridge_mode_key((string) ($stored['netBridgeMode'] ?? ''));
+    $selectedNetBridgeProtocol = asr_net_bridge_mode_protocol($selectedNetBridgeMode);
 
     $messages = [];
     $storedNode = preg_match('/^\d{3,10}$/', (string) ($stored['node'] ?? '')) ? (string) $stored['node'] : '';
@@ -664,8 +662,15 @@ function asr_runtime_config(): array {
             'm17QualificationState' => $mode === 'm17' && in_array((string) ($bridge['m17QualificationState'] ?? ''), ['not_qualified', 'qualifying', 'qualified', 'failed'], true)
                 ? (string) $bridge['m17QualificationState'] : ($mode === 'm17' ? 'not_qualified' : ''),
             'adminCapabilities' => asr_bridge_admin_capabilities($bridge),
-            'dmrNetwork' => $mode === 'dmr' ? asr_dmr_network($bridge) : '',
-            'dmrNetworkLabel' => $mode === 'dmr' ? asr_dmr_network_label($bridge) : '',
+            // The one DMR Net Bridge card follows the DMR network picked in the Mode box.
+            'dmrNetwork' => $mode === 'dmr'
+                ? ($cardType === 'dmr_net' && $selectedNetBridgeProtocol === 'dmr' ? substr($selectedNetBridgeMode, 4) : asr_dmr_network($bridge))
+                : '',
+            'dmrNetworkLabel' => $mode === 'dmr'
+                ? ($cardType === 'dmr_net' && $selectedNetBridgeProtocol === 'dmr'
+                    ? (['tgif' => 'TGIF', 'freedmr' => 'FreeDMR', 'dmrplus' => 'DMR+', 'systemx' => 'System X', 'amcomm' => 'AmComm', 'vkdmr' => 'VKDMR', 'custom' => 'Custom (ADN)'][substr($selectedNetBridgeMode, 4)] ?? 'DMR')
+                    : asr_dmr_network_label($bridge))
+                : '',
         ];
     }
 
@@ -676,7 +681,7 @@ function asr_runtime_config(): array {
     $otherCards = [];
     foreach ($bridges as $bridge) {
         if (($bridge['node'] ?? '') === '1999'
-            && ($bridge['cardType'] ?? '') === $selectedNetBridgeMode . '_net') {
+            && ($bridge['cardType'] ?? '') === $selectedNetBridgeProtocol . '_net') {
             $selectedNetCards[] = $bridge;
         } else {
             $otherCards[] = $bridge;
@@ -2868,8 +2873,29 @@ function asr_bridge_config_by_id(string $bridgeId): ?array {
     return null;
 }
 
+/** Net Bridge mode keys: ysf, p25, nxdn, m17, or dmr-<network>. The old plain "dmr" means dmr-tgif. */
+const ASR_NET_BRIDGE_DMR_NETWORKS = ['tgif', 'freedmr', 'dmrplus', 'systemx', 'amcomm', 'vkdmr', 'custom'];
+
+function asr_net_bridge_mode_key(string $mode): string {
+    $mode = strtolower(trim($mode));
+    if ($mode === '' || $mode === 'dmr') return 'dmr-tgif';
+    if (in_array($mode, ['ysf', 'p25', 'nxdn', 'm17'], true)) return $mode;
+    if (str_starts_with($mode, 'dmr-') && in_array(substr($mode, 4), ASR_NET_BRIDGE_DMR_NETWORKS, true)) return $mode;
+    return 'dmr-tgif';
+}
+
+function asr_net_bridge_mode_valid(string $mode): bool {
+    $mode = strtolower(trim($mode));
+    return $mode === 'dmr' || asr_net_bridge_mode_key($mode) === $mode;
+}
+
+function asr_net_bridge_mode_protocol(string $mode): string {
+    return str_starts_with($mode, 'dmr-') ? 'dmr' : $mode;
+}
+
 function asr_net_bridge_activate_mode(string $mode): array {
-    if (!in_array($mode, ['dmr', 'ysf', 'p25', 'nxdn', 'm17'], true)) asr_error('Invalid Net Bridge mode.');
+    if (!asr_net_bridge_mode_valid($mode)) asr_error('Invalid Net Bridge mode.');
+    $mode = asr_net_bridge_mode_key($mode);
     $helper = '/usr/local/sbin/allscan-reimagined-net-bridge-mode-control';
     if (!is_executable($helper)) asr_error('Unified Net Bridge mode control is not installed.', 503);
     $lines = []; $status = 1;
@@ -4381,7 +4407,7 @@ function asr_bridge_diagnostics(): array {
     $config = asr_raw_runtime_config();
     $runtime = asr_runtime_config();
     $bridges = is_array($config['bridges'] ?? null) ? $config['bridges'] : [];
-    $selectedNetMode = strtolower(trim((string) ($config['netBridgeMode'] ?? '')));
+    $selectedNetMode = asr_net_bridge_mode_protocol(asr_net_bridge_mode_key((string) ($config['netBridgeMode'] ?? '')));
     $clients = asr_bridge_clients_payload();
     $collectorTimer = asr_unit_state('allscan-reimagined-bridge-clients.timer');
     $collectorService = asr_unit_state('allscan-reimagined-bridge-clients.service');
@@ -5109,9 +5135,12 @@ if ($action === 'bridge-connect') {
     $bridgeId = (string) ($_POST['bridgeId'] ?? '');
     $netBridge = asr_bridge_config_by_id($bridgeId);
     if (is_array($netBridge) && in_array((string) ($netBridge['cardType'] ?? ''), ['dmr_net', 'ysf_net', 'p25_net', 'nxdn_net', 'm17_net'], true)) {
-        $requestedMode = strtolower((string) ($netBridge['mode'] ?? ''));
-        $activeMode = strtolower((string) (asr_raw_runtime_config()['netBridgeMode'] ?? ''));
-        if ($activeMode !== $requestedMode) asr_net_bridge_activate_mode($requestedMode);
+        $requestedMode = asr_net_bridge_mode_key((string) ($netBridge['mode'] ?? ''));
+        $activeMode = asr_net_bridge_mode_key((string) (asr_raw_runtime_config()['netBridgeMode'] ?? ''));
+        // The DMR card serves whichever DMR network is selected; only switch protocol when it differs.
+        if (asr_net_bridge_mode_protocol($activeMode) !== asr_net_bridge_mode_protocol($requestedMode)) {
+            asr_net_bridge_activate_mode($requestedMode);
+        }
     }
     if (asr_next_mode_bridge_config($bridgeId) !== null) {
         asr_json(asr_next_mode_connect($bridgeId, (string) ($_POST['destination'] ?? '')));
