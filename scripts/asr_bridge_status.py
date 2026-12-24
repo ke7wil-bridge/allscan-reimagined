@@ -2293,7 +2293,9 @@ def standard_live_payload(
             # On Docker the host has no TGIF roster; its empty list is not
             # evidence that TGIF clients left, so it must not make events.
             reconcile_client_snapshot(state, client_snapshots[bridge_id], now, client_snapshot_source)
-        if mode == "dmr":
+        if mode in ("dmr", "zello") or (mode == "dstar" and state.get("client_snapshot_source") != "xlx"):
+            # No per-user feed: the card's own AllStar link is the only honest
+            # connect/disconnect evidence (#777). XLX D-Star keeps its roster.
             note_bridge_link_event(state, connected.get(str(bridge["node"])), now)
         active_start = int(state.get("active_start_epoch", 0) or 0)
         if (

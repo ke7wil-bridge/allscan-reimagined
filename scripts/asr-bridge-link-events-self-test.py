@@ -23,7 +23,6 @@ state["client_events"].append({"callsign": "USER1", "event": "connect", "epoch":
 status.note_bridge_link_event(state, True, now + 30)
 assert len(state["client_events"]) == 3 and sum(r["source"] == "bridge_link" for r in state["client_events"] if "source" in r) == 2, "link events duplicated or user rows lost"
 src = pathlib.Path(__file__).with_name("asr_bridge_status.py").read_text()
-assert 'if mode == "dmr":\n            note_bridge_link_event' in src, "every DMR card must record its own link events"
 own = status.own_tgif_session_id({"dmrId": "3224939", "tgifEssid": "97"})
 assert own == "322493997" and status.own_tgif_session_id({"dmrId": "3224939"}) == "", own
 feed = {"events": [{"dmrid": "322493997", "event": "connect", "callsign": "KE7WIL"},
@@ -47,3 +46,5 @@ _api = (pathlib.Path(__file__).resolve().parent.parent / "asr-api.php").read_tex
 assert "asr_tgif_rows_for_bridge($tgifRows, $id, (string) ($tgif['talkgroup'] ?? ''))" in _api
 assert "if ($linked === false) return [];" in _api
 print("TGIF API roster scoping self-test: ok")
+
+assert 'if mode in ("dmr", "zello") or (mode == "dstar" and state.get("client_snapshot_source") != "xlx"):\n            # No per-user feed' in src, "Zello and non-XLX D-Star must record their own link events (#777)"

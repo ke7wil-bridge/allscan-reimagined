@@ -61,7 +61,7 @@ try {
     assert(rows.every((row) => row.label !== 'CROSS-BRIDGE' && row.label !== 'OLD1'), `${card.mode} leaked false or stale activity`)
     assert(actions.filter((action) => action === 'TX').length === 1, `${card.mode} did not retain exactly its authentic TX`)
     assert(rows.some((row) => row.label === (card.mode === 'm17' ? 'N5M17' : card.mode === 'zello' ? 'ZELLOUSER' : `${card.mode.toUpperCase()}-USER`)), `${card.mode} identity is wrong`)
-    if (card.mode === 'zello') assert(actions.length === 1 && actions[0] === 'TX', 'Zello Recent Activity must be TX-only')
+    if (card.mode === 'zello') assert(actions.includes('CONN') && actions.includes('DISC'), 'Zello Recent Activity must show connect and disconnect (#777)')
   }
   assert(cards.find((card) => card.mode === 'ysf').recentRows.some((row) => row.label === 'YSF-24H'), '24-hour activity retention regressed')
   assert(/^TX · .+ · 12s$/.test(cards.find((card) => card.mode === 'p25').recentRows.find((row) => row.meta.startsWith('TX')).meta), 'TX row must show its duration')
