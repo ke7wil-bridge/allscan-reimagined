@@ -4891,7 +4891,11 @@ function asr_assistant_quick_answer(string $question, callable $reader): array {
     $name = static fn(array $r): string => trim(($r['callsign'] ?? '') . ' ' . ($r['node'] ?? '')) ?: 'unknown station';
     $text = '';
 
-    if ($has('/\b(talking|transmitting|on the air|keyed|current talker)\b/')) {
+    if (preg_match('/\bis\s+(?:node\s+)?([0-9]{1,7})\s+(?:connected|linked|on)\b/', $q, $nm)) {
+        $rows = $read('connections');
+        $hit = array_values(array_filter($rows, static fn($r) => (string) ($r['node'] ?? '') === $nm[1]));
+        $text = $hit ? 'Yes, node ' . $nm[1] . ' is linked to this node.' : 'No, node ' . $nm[1] . ' is not linked to this node' . ($rows ? '.' : ' (or link data is not available yet).');
+    } elseif ($has('/\b(talking|transmitting|on the air|keyed|current talker)\b/')) {
         $rows = $read('current_talker');
         $text = $rows ? 'Talking now: ' . implode(', ', array_map(static fn($r) => ($r['callsign'] ?? '') !== '' ? $r['callsign'] . ' on ' . ($r['source'] ?? 'a bridge') : 'someone on ' . ($r['source'] ?? 'a bridge'), $rows)) . '.'
             : 'Nobody is talking on the bridges right now.';
@@ -4915,7 +4919,7 @@ function asr_assistant_quick_answer(string $question, callable $reader): array {
     } elseif ($has('/\b(who am i|my node|callsign|this node|identity|which node)\b/')) {
         $text = 'This is ' . $name($read('node_identity')) . '.';
     } else {
-        $text = 'Quick answers can tell you: who is connected, who is talking, who was heard recently, how the bridges are doing, or the node status. Try one of those.';
+        $text = 'I only help with this node. Try: who is connected, is 2000 connected, who is talking, who was heard recently, how the bridges are doing, the node status, or a command like connect to 2000, drop 2000, or listen to 2000.';
     }
     return ['text' => asr_assistant_clean_text($text, ASR_ASSISTANT_LIMITS['replyChars']), 'tools' => array_values(array_unique($used)), 'mode' => 'quick'];
 }
@@ -5196,8 +5200,10 @@ function asr_assistant_action_check($action, $node): ?array {
 /** Quick answers: a plain command such as "connect to 2000" becomes an action. */
 function asr_assistant_quick_action(string $question): ?array {
     $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
-    if (!preg_match('/^(?:please\s+)?(connect|disconnect|monitor|local\s*monitor|localmonitor)(?:\s+(?:to|from|node))*\s+([0-9]{1,7})\s*[.!]?$/', $q, $m)) return null;
-    return asr_assistant_action_check(str_replace(' ', '', $m[1]), $m[2]);
+    if (!preg_match('/^(?:please\s+|can you\s+|could you\s+)?(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor|localmonitor)(?:\s+(?:me\s+)?(?:to|from|on|up|node|the node))*\s+([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return null;
+    $verb = str_replace(' ', '', $m[1]);
+    $map = ['link' => 'connect', 'dial' => 'connect', 'join' => 'connect', 'drop' => 'disconnect', 'hangup' => 'disconnect', 'unlink' => 'disconnect', 'leave' => 'disconnect', 'listen' => 'monitor'];
+    return asr_assistant_action_check($map[$verb] ?? $verb, $m[2]);
 }
 
 /**

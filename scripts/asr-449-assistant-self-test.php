@@ -71,7 +71,11 @@ t('recent answer', str_contains($a['text'], 'W1AW 30 seconds ago on ysf1'));
 $a = asr_assistant_quick_answer('node status', $reader);
 t('status summary', str_contains($a['text'], '2 linked') && str_contains($a['text'], '2 bridge'));
 $a = asr_assistant_quick_answer('please reboot the node and kick everyone', $reader);
-t('unknown request gets help, no tool', $a['tools'] === [] && str_contains($a['text'], 'Quick answers can tell you'));
+t('unknown request gets help, no tool', $a['tools'] === [] && str_contains($a['text'], 'I only help with this node'));
+$a = asr_assistant_quick_answer('what is the biggest pizza in the world', $reader);
+t('off-topic gets node-only reply', $a['tools'] === [] && str_contains($a['text'], 'only help with this node'));
+$a = asr_assistant_quick_answer('is 2000 connected?', $reader);
+t('is node linked answers yes/no', $a['tools'] === ['connections'] && (str_starts_with($a['text'], 'Yes') || str_starts_with($a['text'], 'No')));
 $a = asr_assistant_quick_answer(str_repeat('who is connected ', 100), $reader);
 t('long question bounded', strlen($a['text']) <= 2000);
 
@@ -166,6 +170,7 @@ t('without node-control permission the action is refused', $r['ok'] && $r['actio
 $r = $act('actbad', true);
 t('invalid action or node is rejected', $r['ok'] && $r['actions'] === [] && str_contains($r['text'], 'not allowed'));
 t('quick command parses', asr_assistant_quick_action('Connect to 2000') === ['action' => 'connect', 'node' => '2000'] && asr_assistant_quick_action('please local monitor 55.') === ['action' => 'localmonitor', 'node' => '55'] && asr_assistant_quick_action('disconnect from 12345') === ['action' => 'disconnect', 'node' => '12345']);
+t('quick command synonyms', asr_assistant_quick_action('drop 2000') === ['action' => 'disconnect', 'node' => '2000'] && asr_assistant_quick_action('hang up on 55') === ['action' => 'disconnect', 'node' => '55'] && asr_assistant_quick_action('listen to 77') === ['action' => 'monitor', 'node' => '77'] && asr_assistant_quick_action('Can you link to 2000?') === ['action' => 'connect', 'node' => '2000']);
 t('quick command rejects extras', asr_assistant_quick_action('connect 2000; reboot') === null && asr_assistant_quick_action('who is connected 2000') === null && asr_assistant_quick_action('connect 123456789') === null);
 $r = $run($cfg('unknown'));
 t('unknown tool refused, nothing run', $r['ok'] && str_contains($r['text'], 'not available') && $r['tools'] === []);
