@@ -3,6 +3,7 @@ import {
   echoLinkControl,
   fetchEchoLinkStatus,
   formatDb,
+  sessionText,
   type EchoLinkControlVerb,
   type EchoLinkFields,
   type EchoLinkStatus,
@@ -122,7 +123,7 @@ export default function EchoLinkSetupDialog({ onClose }: Props) {
   // Changes that reload chan_echolink drop active EchoLink calls: ask first.
   function guarded(verb: EchoLinkControlVerb, body: Record<string, string | number | boolean>, label: string, action: string) {
     if (status?.loaded) {
-      setPending({ verb, body, action, message: 'This reloads EchoLink and drops any active EchoLink connections. AllStar links stay up.' })
+      setPending({ verb, body, action, message: `This reloads EchoLink and drops any active EchoLink connections (${sessionText(status.activeSessions)}). AllStar links stay up.` })
       return
     }
     // Docker: EchoLink set up by hand before ASR. Never change it silently.

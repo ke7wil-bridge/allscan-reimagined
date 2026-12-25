@@ -121,6 +121,61 @@ with holder:
     except install.planner.PlanError as error:
         assert "node 1999" in str(error)
 
+# 1b. A second DMR network's Net backend (FreeDMR) while TGIF is the selected network:
+#     no TGIF token is needed, it installs stopped, and TGIF keeps node 1999.
+root, stage, holder = host({"node": "674982", "bridges": []},
+                           "[nodes]\n674982 = radio@127.0.0.1/674982,NONE\n[674982]\n")
+with holder:
+    tgif_settings = net_settings()
+    tgif_plan = install.planner.plan(root, tgif_settings)
+    install.install(root, tgif_settings, stage, "hotspot-key", expected_digest=tgif_plan["digest"], static_token=TOKEN)
+    rpt_before = (root / install.planner.RPT.lstrip("/")).read_text()
+    free_settings = net_settings(bridge_id="dmr_freedmr_net", network="freedmr", master_host="free.example.net",
+                                 talkgroup=0, title="FreeDMR Net Bridge")
+    free_plan = install.planner.plan(root, free_settings)
+    assert free_plan["role"] == "net" and free_plan["bridgeNode"] == 1999
+    result = install.install(root, free_settings, stage, "passw0rd", expected_digest=free_plan["digest"])
+    config = json.loads((root / install.planner.CONFIG.lstrip("/")).read_text())
+    assert config["netBridgeMode"] == "dmr" and config["netBridgeDmrNetwork"] == "tgif", config
+    free = next(item for item in config["bridges"] if item["id"] == "dmr_freedmr_net")
+    assert free["cardType"] == "dmr_net" and free["dmrNetwork"] == "freedmr" and free["node"] == "1999"
+    assert "tgifStaticTokenPath" not in free
+    assert not (root / free_plan["resources"]["staticToken"].lstrip("/")).exists()
+    assert (root / install.planner.RPT.lstrip("/")).read_text() == rpt_before  # TGIF keeps node 1999
+    assert result.get("provisioningVerified") is False, result  # installed stopped
+    # TGIF still demands its Static TG token.
+    again = install.planner.plan(root, tgif_settings)
+    try:
+        install.install(root, tgif_settings, stage, "hotspot-key", expected_digest=again["digest"])
+        raise AssertionError("TGIF Net bridge installed without its token")
+    except install.InstallError as error:
+        assert "Static TG API token" in str(error), error
+    # With FreeDMR selected, a TGIF Net bridge is the inactive one.
+    selected = {"netBridgeMode": "dmr", "netBridgeDmrNetwork": "freedmr", "bridges": config["bridges"]}
+    assert install.dmr_net_selected(selected, "freedmr")
+    assert not install.dmr_net_selected(selected, "tgif")
+    legacy = {"netBridgeMode": "dmr", "bridges": config["bridges"]}  # no saved network: TGIF wins
+    assert install.dmr_net_selected(legacy, "tgif")
+    assert not install.dmr_net_selected(legacy, "freedmr")
+    assert not install.dmr_net_selected({"netBridgeMode": "ysf", "bridges": []}, "tgif")
+
+# 1c. FreeDMR first, saved by an older build without its network: adding TGIF must not take over.
+root, stage, holder = host({"node": "674982", "bridges": []},
+                           "[nodes]\n674982 = radio@127.0.0.1/674982,NONE\n[674982]\n")
+with holder:
+    free_plan = install.planner.plan(root, free_settings)
+    install.install(root, free_settings, stage, "passw0rd", expected_digest=free_plan["digest"])
+    path = root / install.planner.CONFIG.lstrip("/")
+    config = json.loads(path.read_text())
+    assert config["netBridgeMode"] == "dmr" and config.pop("netBridgeDmrNetwork") == "freedmr"
+    path.write_text(json.dumps(config))
+    rpt_before = (root / install.planner.RPT.lstrip("/")).read_text()
+    assert "(dmr_freedmr_net)" in rpt_before
+    tgif_plan = install.planner.plan(root, tgif_settings)
+    install.install(root, tgif_settings, stage, "hotspot-key", expected_digest=tgif_plan["digest"], static_token=TOKEN)
+    assert json.loads(path.read_text())["netBridgeDmrNetwork"] == "freedmr"
+    assert (root / install.planner.RPT.lstrip("/")).read_text() == rpt_before
+
 # 2. Inactive Net backend: another mode owns node 1999, so rpt.conf is untouched.
 live_rpt = ("[nodes]\n674982 = radio@127.0.0.1/674982,NONE\n[674982]\n"
             "; ASR MANAGED BEGIN ysf_net\n[1999]\nrxchannel = usrp/127.0.0.1:52000:52001\n"

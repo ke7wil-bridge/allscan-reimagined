@@ -151,6 +151,26 @@ def container_rpt_owner(path: Path) -> tuple[int, int]:
     return info.st_uid, info.st_gid
 
 
+def saved_dmr_network(config: dict) -> str:
+    """The selected DMR network; without a saved choice TGIF is it, or the first set up."""
+    saved = str(config.get("netBridgeDmrNetwork") or "").lower()
+    present = [str(item.get("dmrNetwork") or "tgif").lower() for item in config.get("bridges", [])
+               if isinstance(item, dict) and item.get("cardType") == "dmr_net"]
+    return saved or ("tgif" if "tgif" in present or not present else present[0])
+
+
+def dmr_net_selected(config: dict, network: str) -> bool:
+    """True when this DMR Net bridge's network is the one the Net Bridge has selected.
+
+    Each DMR network is its own Net Bridge mode (saved as netBridgeMode "dmr" plus
+    netBridgeDmrNetwork). A Net bridge for any other network installs stopped, so
+    two backends never share node 1999's audio ports.
+    """
+    if str(config.get("netBridgeMode") or "").lower() != "dmr":
+        return False
+    return saved_dmr_network(config) == network
+
+
 def is_net(plan: dict) -> bool:
     return str(plan.get("role") or plan["settings"].get("bridge_role") or "standard") == "net"
 
@@ -196,9 +216,10 @@ def file_spec(plan: dict, stage: Path, password: str, creation_id: str,
     if admin.is_symlink() or not admin.is_file():
         raise InstallError("direct DMR administration adapter is unavailable")
     outputs[f"{base}/admin/asr-dmr-standalone-admin-adapter.py"] = admin.read_bytes(), 0o750
-    if is_net(plan):
+    if is_net(plan) and str(plan["settings"].get("network") or "tgif") == "tgif":
         # Static talkgroup membership is how the managed Net DMR controller
-        # moves this TGIF session between destinations.
+        # moves this TGIF session between destinations. Other networks have no
+        # such API; their adapters (asr-dmr-net-networks.py) control the talkgroup.
         token = static_token.strip()
         if not 16 <= len(token) <= 4096 or any(ord(ch) < 33 or ord(ch) > 126 for ch in token):
             raise InstallError("the DMR Net Bridge requires a valid TGIF Static TG API token")
@@ -260,9 +281,10 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
             "cardType": "dmr_net", "title": s["title"] or "DMR Net Bridge",
             "managedNetControl": True, "fixedBridgeRecovery": False,
             "managedTargetFile": plan["resources"]["netTarget"],
-            "tgifStaticTokenPath": plan["resources"]["staticToken"],
             "allowTune": True, "approvedDestinations": [],
         })
+        if str(s.get("network") or "tgif") == "tgif":
+            entry["tgifStaticTokenPath"] = plan["resources"]["staticToken"]
         entry.pop("fixedDestination", None)
     bridges = config.setdefault("bridges", [])
     prior_net_ids = [str(item.get("id")) for item in bridges
@@ -271,6 +293,9 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
     matches = [index for index, item in enumerate(bridges) if isinstance(item, dict) and item.get("id") == identity]
     if len(matches) > 1:
         raise InstallError("duplicate DMR bridge identity")
+    if net and prior_net_ids and str(config.get("netBridgeMode") or "").lower() == "dmr":
+        # Record today's selection before adding a network, so the new one cannot become the default.
+        config["netBridgeDmrNetwork"] = saved_dmr_network(config)
     if matches:
         previous = bridges[matches[0]]
         if (not net and previous.get("cardType", "standard") == "standard"
@@ -281,14 +306,16 @@ def integration_files(root: Path, plan: dict, outputs: dict[str, tuple[bytes, in
         bridges[matches[0]] = entry
     else:
         bridges.append(entry)
+    network = str(s.get("network") or "tgif").lower()
     if net and (not prior_net_ids or "netBridgeMode" not in config):
         config["netBridgeMode"] = "dmr"
+        config["netBridgeDmrNetwork"] = network
     outputs[planner.CONFIG] = json.dumps(config, indent=2, sort_keys=True).encode() + b"\n", config_path.stat().st_mode & 0o777
     rpt_path = rooted(root, planner.RPT)
     # Net backends share node 1999. Only the selected Net mode owns its
     # rpt.conf section; installing an inactive DMR Net backend leaves the live
     # transport alone and the mode controller performs later swaps.
-    if net and str(config.get("netBridgeMode") or "").lower() != "dmr":
+    if net and not dmr_net_selected(config, network):
         modules_path = rooted(root, planner.MODULES)
         outputs[planner.MODULES] = m17.ensure_usrp_module(modules_path.read_text()).encode(), modules_path.stat().st_mode & 0o777
         integration_secrets(root, outputs, identity, password, creation_id)
@@ -614,7 +641,8 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             if not parent.exists() and not parent.is_symlink():
                 absent_directories.add(parent)
             parent = parent.parent
-    net_inactive = is_net(plan) and str(json.loads(outputs[planner.CONFIG][0]).get("netBridgeMode") or "").lower() != "dmr"
+    net_inactive = is_net(plan) and not dmr_net_selected(
+        json.loads(outputs[planner.CONFIG][0]), str(plan["settings"].get("network") or "tgif").lower())
     record = {"schema": 1, "bridgeType": "dmr", "architecture": "direct-dvswitch",
               "role": plan.get("role", "standard"),
               "bridgeId": settings.bridge_id, "bridgeNode": plan["bridgeNode"],
@@ -682,8 +710,9 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             for logical in outputs:
                 if logical.startswith(plan["resources"]["root"] + "/"):
                     os.chown(rooted(root, logical), 0, group)
-        net_inactive = is_net(plan) and str(json.loads(rooted(root, planner.CONFIG).read_text()).get(
-            "netBridgeMode") or "").lower() != "dmr"
+        net_inactive = is_net(plan) and not dmr_net_selected(
+            json.loads(rooted(root, planner.CONFIG).read_text()),
+            str(plan["settings"].get("network") or "tgif").lower())
         if manage_services:
             if journal:
                 journal.touch(plan["services"],radio=asterisk_changed and not net_inactive,reload=True)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry protected metadata reconciliation if Settings held the lock
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+Unit=asrplus-protected-config-guard.service
+
+[Install]
+WantedBy=timers.target

@@ -65,7 +65,9 @@ for key in planner.NETWORKS:
     assert set(caps.values()) <= {"native", "local", "unsupported", "supported"}, key
     if key != "tgif":
         # Never claim a provider-wide action ASR cannot perform there.
-        assert caps["kick"] == caps["ban"] == "local" and caps["netBridge"] == "unsupported", key
+        assert caps["kick"] == caps["ban"] == "local", key
+        # Net Bridge support is claimed only when the network's adapter enables the "net" role.
+        assert caps["netBridge"] == ("supported" if "net" in planner.NETWORKS[key]["roles"] else "unsupported"), key
 try:
     planner.network_profile("urf")
     raise AssertionError("unknown network accepted")
@@ -124,8 +126,11 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
             root, "KEY=VALUE")
     refused(settings("dmr_free", "freedmr", master_host="free.example.net", options="Password=a b"),
             root, "KEY=VALUE")
-    refused(settings("dmr_free", "freedmr", master_host="free.example.net", bridge_role="net"),
-            root, "only on TGIF")
+    # A network refuses the Net Bridge until its adapter lists "net" in ROLES.
+    for _key in (k for k in planner.NETWORKS if k != "tgif" and "net" not in planner.NETWORKS[k]["roles"]):
+        refused(settings("dmr_free", _key, master_host="free.example.net", bridge_role="net"),
+                root, "only on TGIF")
+        break
 
     # --- Three networks side by side -----------------------------------------
     tgif = settings("dmr_tgif", "tgif", talkgroup=67498, bridge_node=1001)
@@ -257,6 +262,77 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
                           "--config", str(config_path), "--backup-dir", str(backups)],
                          capture_output=True, text=True)
     assert cli.returncode == 3, cli
+
+    # --- Lifecycle isolation (#123 gap 5): edit/remove one bridge, others untouched ---
+    cfg_file = root / planner.CONFIG.lstrip("/")
+    config = json.loads(cfg_file.read_text())
+    for entry in config["bridges"]:
+        if entry["id"] in ("dmr_tgif", "dmr_sx"):
+            entry["manualDisconnect"] = True
+    cfg_file.write_text(json.dumps(config))
+    fixed_passwords = {"dmr_tgif": "tgif-hotspot-key", "dmr_sx": "sx-hotspot-password"}
+
+    def fingerprint(bridge_id: str) -> dict:
+        plan = plans[bridge_id]
+        entry = next(item for item in json.loads(cfg_file.read_text())["bridges"] if item["id"] == bridge_id)
+        owned = {}
+        for path in sorted((base / bridge_id).rglob("*")):
+            if path.is_file():
+                owned[str(path.relative_to(root))] = (path.read_bytes(), path.stat().st_mode & 0o777)
+        units = {name: (root / "etc/systemd/system" / name).read_bytes()
+                 for name in plan["services"] if (root / "etc/systemd/system" / name).is_file()}
+        rpt_text = (root / planner.RPT.lstrip("/")).read_text()
+        block = rpt_text[rpt_text.index(f"[{plan['bridgeNode']}]"):] if f"[{plan['bridgeNode']}]" in rpt_text else ""
+        return {"entry": entry, "files": owned, "units": units, "node": plan["bridgeNode"],
+                "ports": dict(plan["ports"]), "services": list(plan["services"]), "rpt": block.split("\n[", 1)[0]}
+
+    others = ("dmr_tgif", "dmr_sx")
+    before = {bid: fingerprint(bid) for bid in others}
+    assert all(before[bid]["entry"]["manualDisconnect"] is True and before[bid]["files"] for bid in others)
+
+    # Edit FreeDMR (talkgroup, options, credential): the others must not change.
+    edited_free = settings("dmr_freedmr", "freedmr", master_host="free.example.net", talkgroup=2351,
+                           bridge_node=1011, options="TS2=2351;DIAL=0")
+    edit_plan = planner.plan(root, edited_free)
+    assert install.install(root, edited_free, stage, "edited-free-key",
+                           expected_digest=edit_plan["digest"])["changedFiles"] > 0
+    assert {bid: fingerprint(bid) for bid in others} == before, "editing FreeDMR changed another bridge"
+    free_entry = next(i for i in json.loads(cfg_file.read_text())["bridges"] if i["id"] == "dmr_freedmr")
+    assert free_entry["dmrOptions"] == "TS2=2351;DIAL=0"
+    secrets = json.loads((root / install.SECRETS.lstrip("/")).read_text())["bridges"]
+    assert secrets["dmr_freedmr"]["dmrMasterPassword"] == "edited-free-key"
+    assert secrets["dmr_tgif"]["dmrMasterPassword"] == "tgif-hotspot-key"
+    assert secrets["dmr_sx"]["dmrMasterPassword"] == "sx-hotspot-password"
+
+    # Reapplying an unchanged bridge is idempotent for every bridge.
+    for bid, value in (("dmr_tgif", tgif), ("dmr_sx", sx)):
+        again = planner.plan(root, value)
+        assert install.install(root, value, stage, fixed_passwords[bid],
+                               expected_digest=again["digest"])["changedFiles"] == 0, bid
+    assert {bid: fingerprint(bid) for bid in others} == before, "reapply changed a bridge"
+
+    # Remove FreeDMR through the real cleanup path; the others must not change.
+    mapping = install.lifecycle.RootMap(root)
+    free_plan = planner.plan(root, edited_free)
+    free_outputs = install.file_spec(free_plan, stage, "edited-free-key", "0" * 32)
+    manifest = {"bridgeId": "dmr_freedmr", "creationId": "0" * 32, "mainNode": "623123",
+                "bridgeNode": "1011", "mode": "dmr", "role": "standard", "units": [],
+                "asteriskBlocks": [{"path": planner.RPT, "sha256": "0" * 64}], "ownedPaths": install.dedicated_ownership(free_plan, free_outputs)}
+    removal = install.lifecycle.cleanup_manifest(
+        manifest, root_map=mapping, runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""))
+    # The offline install writes no ownership-marked Asterisk block, so cleanup
+    # must preserve the doorway (safe) and finish everything else it owns.
+    assert not removal["ok"] and {"owned-config", "owned-directory"} <= set(removal["removedCategories"]), removal
+    assert all("Asterisk doorway" in line or "Asterisk block" in line for line in removal["remaining"]), removal
+    assert not (base / "dmr_freedmr").exists()
+    config = json.loads(cfg_file.read_text())
+    config["bridges"] = [item for item in config["bridges"] if item["id"] != "dmr_freedmr"]
+    cfg_file.write_text(json.dumps(config))
+    assert {bid: fingerprint(bid) for bid in others} == before, "removing FreeDMR changed another bridge"
+    assert planner.plan(root, tgif)["bridgeNode"] == 1001 and planner.plan(root, sx)["bridgeNode"] == 1012
+    # Migration stays a no-op across the edited and reduced config.
+    assert migrate.run(cfg_file, backups) == migrate.UNCHANGED
+    assert {bid: fingerprint(bid) for bid in others} == before
 
 # --- Network gates outside the installer ----------------------------------------
 admin = (HERE / "asr-standalone-admin.py").read_text()

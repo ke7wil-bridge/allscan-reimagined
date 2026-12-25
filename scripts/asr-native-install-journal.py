@@ -235,9 +235,14 @@ def net_rows(config):
         if row.get("cardType") not in {f"{m}_net" for m in NET_IDS}:
             continue
         mode=row.get("mode")
-        if mode not in NET_IDS or row.get("cardType")!=f"{mode}_net" or str(row.get("node"))!="1999" or mode in rows:
+        if mode not in NET_IDS or row.get("cardType")!=f"{mode}_net" or str(row.get("node"))!="1999":
             raise JournalError("Ambiguous existing Net bridge configuration")
-        rows[mode]=row
+        # Other DMR networks are their own Net bridges next to TGIF's "dmr".
+        network=str(row.get("dmrNetwork") or "tgif").lower()
+        key=f"dmr-{network}" if mode=="dmr" and network!="tgif" else mode
+        if key in rows:
+            raise JournalError("Ambiguous existing Net bridge configuration")
+        rows[key]=row
     return rows
 
 
@@ -249,13 +254,18 @@ def net_selection(before,after,kind,identity):
     if kind in old or set(new)!=set(old)|{kind} or new[kind].get("id")!=identity:
         raise JournalError("Unexpected Net recovery bridge mapping")
     active=before.get("netBridgeMode") if old else kind
-    if old and active not in old:
+    if old and not any(row["mode"]==active for row in old.values()):
         raise JournalError("Existing Net selection is ambiguous; reconcile it first")
     if after.get("netBridgeMode")!=active:
         raise JournalError("Net recovery changed the selected mode")
     if [r for r in after["bridges"] if r.get("id")!=identity]!=before["bridges"]:
         raise JournalError("Net recovery altered unrelated bridge definitions")
-    if {k:v for k,v in before.items() if k not in {"bridges","netBridgeMode"}} != {k:v for k,v in after.items() if k not in {"bridges","netBridgeMode"}}:
+    networks={str(row.get("dmrNetwork") or "tgif").lower() for row in (old or new).values() if row["mode"]=="dmr"}
+    saved=before.get("netBridgeDmrNetwork"),after.get("netBridgeDmrNetwork")
+    if saved[0]!=saved[1] and (active!="dmr" or saved[0] and old or saved[1] not in networks):
+        raise JournalError("Net recovery changed the selected DMR network")
+    selection={"bridges","netBridgeMode","netBridgeDmrNetwork"}
+    if {k:v for k,v in before.items() if k not in selection} != {k:v for k,v in after.items() if k not in selection}:
         raise JournalError("Net recovery altered unrelated configuration")
     return {"activeMode":active,"preserved":bool(old)}
 

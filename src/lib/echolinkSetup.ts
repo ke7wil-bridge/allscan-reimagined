@@ -23,6 +23,8 @@ export type EchoLinkStatus = {
   configState: 'enabled' | 'disabled' | 'automatic-or-unspecified' | 'unknown'
   loaded: boolean
   asteriskRunning: boolean
+  activeSessions?: number | null
+  noChange?: boolean
   config: { present: boolean; fields: Partial<EchoLinkFields>; passwordSet: boolean; configured: boolean; missing: string[]; port?: string; origin?: 'hand-made' }
   localNodes: string[]
   gainNode: string | null
@@ -92,4 +94,9 @@ export function validateEchoLinkForm(fields: EchoLinkFields, password: string, p
   const max = Number(fields.maxstns)
   if (!Number.isInteger(max) || max < 1 || max > 50) errors.maxstns = 'A whole number from 1 to 50.'
   return errors
+}
+
+export function sessionText(count: number | null | undefined): string {
+  if (typeof count !== 'number') return 'they may be interrupted'
+  return count === 0 ? 'none are active now' : `${count} active now`
 }

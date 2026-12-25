@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe ASR protected configuration replacements
+
+[Path]
+PathChanged=/etc/allscan-reimagined/config.json
+PathChanged=/etc/allscan-reimagined/secrets.json
+Unit=asrplus-protected-config-guard.service
+
+[Install]
+WantedBy=multi-user.target

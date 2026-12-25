@@ -72,6 +72,23 @@ def provisioning_backend(name: str):
     return module
 
 
+def network_adapter(bridge: dict):
+    """None for TGIF (handled in this file); the adapter for any other DMR network."""
+    network = str(bridge.get("dmrNetwork") or "tgif").strip().lower()
+    if network == "tgif":
+        return None
+    source = Path(__file__).resolve().parent / "asr-dmr-net-networks.py"
+    if not source.is_file():
+        source = Path("/usr/local/libexec/allscan-reimagined/asr-dmr-net-networks.py")
+    spec = importlib.util.spec_from_file_location("asr_dmr_net_networks", source)
+    if not spec or not spec.loader:
+        raise ControlError("DMR network adapters are unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.adapter_for(network, sys.modules[__name__])
+
+
 def config_path() -> Path:
     if not os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
         return Path("/etc/allscan-reimagined/config.json")
@@ -945,17 +962,28 @@ def main() -> int:
             config, bridge = bridge_config(args.bridge)
             path = target_path(bridge)
             token_path = static_token_path(bridge)
+            adapter = network_adapter(bridge)
+            if adapter is not None and (args.set_static_token or args.clear_static_token):
+                raise ControlError(f"{adapter.LABEL} does not use a Static TG token")
             if args.connect is not None:
                 def _run_connect():
                     require_no_pending_retirement(args.bridge)
+                    if adapter is not None:
+                        return adapter.connect(config, bridge, path, talkgroup, run)
                     return connect(config, bridge, path, talkgroup)
                 result = _admit_managed_dmr_mutation("connect", args.bridge, _run_connect,
                                                      lambda: require_no_pending_retirement(args.bridge))
             elif args.disconnect:
-                result = _admit_managed_dmr_mutation("disconnect", args.bridge, lambda: disconnect(config, bridge, path))
+                result = _admit_managed_dmr_mutation(
+                    "disconnect", args.bridge,
+                    lambda: adapter.disconnect(config, bridge, path, run) if adapter is not None
+                    else disconnect(config, bridge, path))
             elif args.verify_static_access:
                 verify_owner(config, bridge)
-                verify_static_access(bridge, token_path)
+                if adapter is not None:
+                    adapter.verify_access(config, bridge, run)
+                else:
+                    verify_static_access(bridge, token_path)
                 result = {"ok": True, "bridgeId": bridge["id"], "staticAccessVerified": True}
             elif args.set_static_token:
                 def _run_set_token():
@@ -976,7 +1004,8 @@ def main() -> int:
                 result = _admit_managed_dmr_mutation("clear-static-token", args.bridge, _run_clear_token,
                                                      _require_disconnected)
             else:
-                result = status_payload(config, bridge, path)
+                result = (adapter.status(config, bridge, path, run) if adapter is not None
+                          else status_payload(config, bridge, path))
         print(json.dumps(result, separators=(",", ":")))
         return 0
     except (ControlError, OSError, ValueError, subprocess.SubprocessError) as exc:

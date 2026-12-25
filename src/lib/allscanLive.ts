@@ -49,6 +49,7 @@ export type RuntimeConfig = {
   node: string
   callsign: string
   netBridgeMode: string
+  netBridgeDmrNetwork?: string
   bridgeOrderVersion?: number
   storageWarning?: string
   phpSecurityWarning?: string
@@ -80,12 +81,80 @@ export function provisionedNetBridgeModes(bridges: RuntimeBridgeConfig[]): Set<s
   )))
 }
 
+const NET_BRIDGE_MODE_NAMES: Record<string, string> = {
+  ysf: 'YSF', p25: 'P25', nxdn: 'NXDN', m17: 'M17',
+}
+
+// Each DMR network is its own Net Bridge mode key, `dmr-<network>`. BrandMeister is not offered.
+export const DMR_NET_BRIDGE_NETWORKS: ReadonlyArray<{ key: string; name: string }> = [
+  { key: 'tgif', name: 'TGIF' },
+  { key: 'freedmr', name: 'FreeDMR' },
+  { key: 'dmrplus', name: 'DMR+' },
+  { key: 'systemx', name: 'System X' },
+  { key: 'amcomm', name: 'AmComm' },
+  { key: 'vkdmr', name: 'VKDMR' },
+  { key: 'custom', name: 'Custom (ADN)' },
+]
+
+/** Selected Net Bridge key from saved config: `netBridgeMode` plus, for DMR, `netBridgeDmrNetwork`. */
+export function netBridgeSelectedKey(mode: string | undefined | null, dmrNetwork?: string | null): string {
+  const key = String(mode || '').trim().toLowerCase()
+  if (key === 'dmr') return `dmr-${String(dmrNetwork || 'tgif').trim().toLowerCase() || 'tgif'}`
+  return normalizeNetBridgeModeKey(key)
+}
+
+/** True when a Net Bridge card (config entry) serves the selected mode key; DMR cards match by network. */
+export function netBridgeCardMatchesKey(bridge: Pick<RuntimeBridgeConfig, 'cardType' | 'dmrNetwork'>, key: string): boolean {
+  const selected = normalizeNetBridgeModeKey(key)
+  if (bridge.cardType === 'dmr_net') return selected === `dmr-${String(bridge.dmrNetwork || 'tgif').toLowerCase()}`
+  return bridge.cardType === `${netBridgeModeProtocol(selected)}_net` && !selected.startsWith('dmr-')
+}
+
+/** Net Bridge mode key as stored: the old plain `dmr` means `dmr-tgif`. */
+export function normalizeNetBridgeModeKey(mode: string | undefined | null): string {
+  const key = String(mode || '').trim().toLowerCase()
+  return key === 'dmr' ? 'dmr-tgif' : key
+}
+
+/** Protocol part of a Net Bridge mode key (`dmr-freedmr` is `dmr`). */
+export function netBridgeModeProtocol(mode: string | undefined | null): string {
+  const key = normalizeNetBridgeModeKey(mode)
+  return key.startsWith('dmr-') ? 'dmr' : key
+}
+
+/** Network part of a DMR mode key, or '' for other modes. */
+export function netBridgeModeDmrNetwork(mode: string | undefined | null): string {
+  const key = normalizeNetBridgeModeKey(mode)
+  return key.startsWith('dmr-') ? key.slice(4) : ''
+}
+
+export type NetBridgeModeOption = { value: string; label: string; setUp: boolean }
+
+// Full names for the Net Bridge Mode box. All DMR networks sit side by side first
+// (set up or not), then the other modes.
+export function netBridgeModeOptions(bridges: RuntimeBridgeConfig[]): NetBridgeModeOption[] {
+  const available = provisionedNetBridgeModes(bridges)
+  const setUpNetworks = new Set(bridges
+    .filter((bridge) => bridge.node === '1999' && bridge.cardType === 'dmr_net')
+    .map((bridge) => String(bridge.dmrNetwork || 'tgif').toLowerCase()))
+  const options: NetBridgeModeOption[] = []
+  if (available.size > 0) {
+    for (const network of DMR_NET_BRIDGE_NETWORKS) {
+      options.push({ value: `dmr-${network.key}`, label: `DMR – ${network.name}`, setUp: setUpNetworks.has(network.key) })
+    }
+  }
+  for (const mode of NET_BRIDGE_MODES) {
+    if (mode !== 'dmr' && available.has(mode)) options.push({ value: mode, label: NET_BRIDGE_MODE_NAMES[mode], setUp: true })
+  }
+  return options
+}
+
 export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
   callsign: '',
-  netBridgeMode: 'dmr',
+  netBridgeMode: 'dmr-tgif',
   headerTitle: 'AllScan Reimagined',
   browserTitle: 'AllScan Reimagined',
   brandByline: 'by KE7WIL',
@@ -250,14 +319,17 @@ export function orderedVisibleBridgeCards(
     .filter((index) => index >= 0)
   const netSlot = netIndexes.length ? netIndexes[netIndexes.length - 1] : -1
   const availableModes = provisionedNetBridgeModes(bridges)
-  const requestedMode = normalizedBridgeMode(activeNetBridgeMode, '')
+  const requestedMode = netBridgeModeProtocol(activeNetBridgeMode)
   const selectedMode = availableModes.has(requestedMode)
     ? requestedMode
     : NET_BRIDGE_MODES.find((mode) => availableModes.has(mode)) || ''
-  const selectedNetCard = cards.find((card) =>
-    isNetMode(card)
-      && normalizedBridgeMode(card.mode, card.id) === selectedMode,
-  )
+  const configById = new Map(bridges.map((bridge) => [bridge.id, bridge]))
+  const selectedNetCard = cards.find((card) => {
+    if (!isNetMode(card) || normalizedBridgeMode(card.mode, card.id) !== selectedMode) return false
+    const config = configById.get(card.id)
+    // DMR has one Net Bridge per network; fall back to any DMR card if none matches.
+    return selectedMode !== 'dmr' || !config || netBridgeCardMatchesKey(config, activeNetBridgeMode)
+  }) || cards.find((card) => isNetMode(card) && normalizedBridgeMode(card.mode, card.id) === selectedMode)
   const hiddenStandardIds = new Set<string>()
   const ordered: BridgeCardView[] = []
   const included = new Set<string>()
@@ -1132,12 +1204,13 @@ export function bridgeConnectionIdentities(
   configuredBridges: RuntimeBridgeConfig[],
   activeNetBridgeMode = '',
 ) {
-  const activeMode = String(activeNetBridgeMode || '').toLowerCase()
+  const activeMode = netBridgeModeProtocol(activeNetBridgeMode)
   return new Map(
     configuredBridges.flatMap((bridge) => {
       const identities: Array<[string, RuntimeBridgeConfig]> = []
       if (bridge.node === '1999' && activeMode
-          && normalizedBridgeMode(bridge.mode, bridge.id) !== activeMode) {
+          && (normalizedBridgeMode(bridge.mode, bridge.id) !== activeMode
+            || (activeMode === 'dmr' && bridge.cardType === 'dmr_net' && !netBridgeCardMatchesKey(bridge, activeNetBridgeMode)))) {
         return identities
       }
       if (bridge.linkAlias && bridge.node) identities.push([String(bridge.linkAlias), bridge])

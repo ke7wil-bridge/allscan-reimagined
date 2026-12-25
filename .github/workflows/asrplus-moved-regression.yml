@@ -1,0 +1,25 @@
+name: ASRPlus moved regression (config guard, menu layout)
+on:
+  pull_request:
+    paths:
+      - 'asrplus/update-management/**'
+      - 'tools/vm-qualification/**'
+      - 'asrplus/bin/asrplus-protected-config-guard'
+      - 'asrplus/tests/protected-config-guard-test.py'
+      - '.github/workflows/asrplus-moved-regression.yml'
+permissions:
+  contents: read
+jobs:
+  moved:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11'
+      - run: python -m unittest -q test_menu_layout
+        working-directory: asrplus/update-management
+      - run: python asrplus/tests/protected-config-guard-test.py
+      - run: python -m unittest -q
+        working-directory: tools/vm-qualification

@@ -222,9 +222,30 @@ def ownership_payload(bridge_id: str, creation_id: str) -> dict[str, Any]:
     }
 
 
+def selected_net_rows(config: dict[str, Any], bridge_id: str) -> list[dict[str, Any]]:
+    """The selected Net Bridge, unless that is ``bridge_id`` itself.
+
+    Each DMR network is its own Net Bridge mode: netBridgeMode "dmr" plus
+    netBridgeDmrNetwork. Without a saved network TGIF is the default, or the
+    only DMR Net bridge. Exactly one row proves another bridge owns node 1999.
+    """
+    active, rows = config.get("netBridgeMode"), config.get("bridges")
+    if active not in {"dmr", "ysf", "p25", "nxdn", "m17"} or not isinstance(rows, list):
+        return []
+    selected = [r for r in rows if isinstance(r, dict) and r.get("mode") == active
+                and r.get("cardType") == f"{active}_net" and str(r.get("node")) == "1999"]
+    if active == "dmr":
+        def network(row): return str(row.get("dmrNetwork") or "tgif").lower()
+        saved = str(config.get("netBridgeDmrNetwork") or "").lower()
+        if not saved and len(selected) > 1:
+            saved = "tgif"
+        if saved:
+            selected = [r for r in selected if network(r) == saved]
+    return [r for r in selected if r.get("id") != bridge_id]
+
+
 def reserved_dmr_doorway(manifest: dict[str, Any]) -> bool:
-    return (manifest.get("bridgeId") == "dmr_tgif_net"
-            and manifest.get("mode") == "dmr" and manifest.get("role") == "net"
+    return (manifest.get("mode") == "dmr" and manifest.get("role") == "net"
             and str(manifest.get("bridgeNode")) == "1999"
             and manifest.get("asteriskBlocks") == [])
 
@@ -742,12 +763,10 @@ def cleanup_manifest(
         # If selection/provenance is ambiguous, preserve every resource.
         try:
             config = read_json_regular(root_map.path(CONFIG_PATH))
-            active = config.get("netBridgeMode")
             rows = config.get("bridges")
-            if active not in {"ysf","p25","nxdn","m17"} or not isinstance(rows,list):
+            selected = selected_net_rows(config, bridge_id)
+            if not selected:
                 raise LifecycleError("Select and verify another Net mode before removing the DMR reservation.")
-            selected = [r for r in rows if isinstance(r,dict) and r.get("mode")==active
-                        and r.get("cardType")==f"{active}_net" and str(r.get("node"))=="1999"]
             if len(selected)!=1 or any(isinstance(r,dict) and r.get("id")==bridge_id for r in rows):
                 raise LifecycleError("The shared Net doorway selection is ambiguous or DMR is still configured.")
             path = root_map.path(RPT_PATH)
@@ -1300,12 +1319,10 @@ def verify_inactive_net_dmr(manifest: dict[str, Any], root_map: RootMap, runner:
     if manifest.get("mode") != "dmr" or manifest.get("role") != "net" or str(manifest.get("bridgeNode")) != "1999":
         raise LifecycleError("Inactive runtime registration is limited to Unified Net DMR.")
     config = read_json_regular(root_map.path(CONFIG_PATH))
-    active = config.get("netBridgeMode")
     rows = config.get("bridges")
-    if active not in {"ysf","p25","nxdn","m17"} or not isinstance(rows,list):
+    selected = selected_net_rows(config, str(manifest["bridgeId"]))
+    if not selected:
         raise LifecycleError("Inactive DMR requires a different selected Net mode.")
-    selected = [r for r in rows if isinstance(r,dict) and r.get("mode")==active
-                and r.get("cardType")==f"{active}_net" and str(r.get("node"))=="1999"]
     dmr = [r for r in rows if isinstance(r,dict) and r.get("id")==manifest["bridgeId"]
            and r.get("mode")=="dmr" and r.get("cardType")=="dmr_net" and str(r.get("node"))=="1999"]
     if len(selected)!=1 or len(dmr)!=1:
@@ -1633,6 +1650,20 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("Unverified reservation accepted")
+        # Another DMR network may be the selected Net Bridge.
+        free = dict(dmr,id="dmr_freedmr_net",dmrNetwork="freedmr")
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"freedmr","bridges":[dmr,free]}))
+        verify_created_resources(manifest,mapping,runner,inactive_net_dmr=True)
+        other = dict(manifest,bridgeId="dmr_freedmr_net")
+        assert reserved_dmr_doorway(other)
+        for network in ("tgif",""):  # this bridge is itself the selected one
+            config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":network,"bridges":[dmr,free]}))
+            try:
+                verify_created_resources(manifest,mapping,runner,inactive_net_dmr=True)
+            except LifecycleError:
+                pass
+            else:
+                raise AssertionError("Selected DMR network accepted as inactive")
         config.write_text(json.dumps({"netBridgeMode":"dmr","bridges":[dmr,p25]}))
         calls.clear()
         assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"] is False and not calls

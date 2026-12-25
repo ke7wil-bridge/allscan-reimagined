@@ -2963,7 +2963,7 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 	elseif($payload['digitalId'] < 1 || $payload['digitalId'] > 9999999) $error = 'Enter a valid 1-7 digit DMR ID.';
 	elseif($hotspotEssid !== '' && (!ctype_digit($hotspotEssid) || (int)$hotspotEssid < 1 || (int)$hotspotEssid > 99)) $error = 'Enter a TGIF hotspot ESSID from 1 to 99.';
 	elseif($payload['digitalId'] <= 999999 && $hotspotEssid !== '') $error = 'Six-digit repeater DMR IDs must not use a TGIF hotspot ESSID.';
-	elseif($payload['destination'] < 1 || $payload['destination'] > 16777215 || $payload['destination'] === 4000) $error = 'Enter a valid TGIF talkgroup other than 4000.';
+	elseif(!($payload['bridgeRole'] === 'net' && $payload['destination'] === 0) && ($payload['destination'] < 1 || $payload['destination'] > 16777215 || $payload['destination'] === 4000)) $error = 'Enter a valid TGIF talkgroup other than 4000.';
 	elseif($payload['bridgePath'] === 'standard' && ($payload['host'] === '' || preg_match('/\s/', $payload['host']))) $error = 'Enter a valid TGIF master hostname.';
 	elseif($payload['bridgePath'] === 'standard' && ($payload['port'] < 1 || $payload['port'] > 65535)) $error = 'Enter a valid TGIF master port.';
 	elseif($payload['bridgePath'] === 'standard' && !in_array($payload['timeslot'], [1,2], true)) $error = 'DMR timeslot must be 1 or 2.';
@@ -4941,7 +4941,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var isUnifiedNet = mode === 'net_bridge';
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
-		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork : '')).toLowerCase();
+		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork + (path === 'net' ? '_net' : '') : '')).toLowerCase();
 		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
 			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
@@ -4976,7 +4976,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(note) note.textContent = isBeacon ? 'Leave blank for the vendor default Beacon node 1977. For existing installations enter the current private node.' : 'Leave blank and ASR allocates an unused private node automatically.';
 		}
 		document.querySelectorAll('[data-bridge-setup-digital]').forEach(function(field) { field.hidden = !isDigital; });
-		if(setupFields.setupDestination && setupFields.setupDestination.closest('label')) setupFields.setupDestination.closest('label').hidden = !isDigital;
+		if(setupFields.setupDestination && setupFields.setupDestination.closest('label')) setupFields.setupDestination.closest('label').hidden = !isDigital || (mode === 'dmr' && path === 'net');
 		document.querySelectorAll('[data-bridge-setup-dmr]').forEach(function(field) { field.hidden = !isDmr; });
 		document.querySelectorAll('[data-bridge-setup-tgif-auth]').forEach(function(field) { field.hidden = !(isDmr && dmrNetwork === 'tgif'); });
 		document.querySelectorAll('[data-bridge-setup-tgif-key]').forEach(function(field) { field.hidden = !(isDmr && dmrNetwork === 'tgif' && setupTgifAuthMode && setupTgifAuthMode.value === 'secured'); });
@@ -5068,6 +5068,22 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			if(setupPreview) setupPreview.focus();
 		});
 	});
+	// Dashboard Net Bridge Mode box: "?dmrSetup=<network>" opens DMR setup with that network preselected.
+	(function() {
+		var wanted = (new URLSearchParams(window.location.search).get('dmrSetup') || '').toLowerCase();
+		if(!wanted || !setupButton || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
+		var known = Array.prototype.some.call(setupDmrNetwork.options, function(option) { return option.value === wanted; });
+		if(!known) return;
+		delete setupPanel.dataset.editingManagedDmr;
+		setupMode.value = 'dmr'; setupDmrNetwork.value = wanted;
+		// Prefer the Net Bridge path (one DMR Net Bridge per network) when it is available.
+		var netOption = setupPath.querySelector('option[value="net"]');
+		setupPath.value = netOption && !netOption.disabled ? 'net' : 'standard';
+		if(setupTitle) delete setupTitle.dataset.userEdited;
+		updateSetupMode();
+		setupPanel.hidden = false;
+		setupPanel.scrollIntoView({block:'start'});
+	})();
 	if(setupCancel && setupPanel) setupCancel.addEventListener('click', function () { if(bridgeInstallInProgress) return; setupPanel.hidden = true; if(setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = ''; });
 	document.querySelectorAll('[data-dmr-security-maintenance]').forEach(function(panel) {
 		var button = panel.querySelector('[data-dmr-security-update]');

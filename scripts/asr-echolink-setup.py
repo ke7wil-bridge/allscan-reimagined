@@ -646,6 +646,19 @@ def config_view(text: str | None, nodes: list[str]) -> dict[str, Any]:
             "port": values.get("port", "5198"), "context": values.get("context", "radio-secure")}
 
 
+def active_sessions() -> int | None:
+    """Count of connected EchoLink stations, or None when it cannot be read."""
+    ok, out = asterisk("core show channels concise")
+    if not ok:
+        return None
+    count = 0
+    for line in out.splitlines():
+        fields = line.split("!")
+        if fields[0].lower().startswith("echolink/") and len(fields) > 4 and fields[4] == "Up":
+            count += 1
+    return count
+
+
 def status() -> dict[str, Any]:
     rpt_text = read_text(RPT_CONF) or ""
     nodes = local_nodes(rpt_text)
@@ -682,7 +695,8 @@ def status() -> dict[str, Any]:
     if gains:
         warnings += clip_warnings(gains["rx"]["db"], gains["tx"]["db"])
     return {"ok": True, "state": state, "reason": reason, "installed": installed, "configState": config_state,
-            "loaded": loaded, "asteriskRunning": running, "config": config, "localNodes": nodes,
+            "loaded": loaded, "asteriskRunning": running,
+            "activeSessions": active_sessions() if loaded else (0 if running else None), "config": config, "localNodes": nodes,
             "gainNode": astnode, "gains": gains,
             "gainLimits": {"min": GAIN_MIN, "max": GAIN_MAX, "step": 0.5,
                            "defaultRx": DEFAULT_RX_GAIN, "defaultTx": DEFAULT_TX_GAIN, "clipWarn": CLIP_WARN_DB},
@@ -824,6 +838,15 @@ def do_apply(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     if not module_installed() and enable:
         raise SetupError("The ASL3 EchoLink driver (chan_echolink.so) is not installed. Update the asl3-asterisk package.")
     loaded = module_loaded()
+    if enable and current_text is not None and section is not None \
+            and set_keys(current_text, section, updates) == current_text \
+            and not (ECHOLINK_CONF.exists() and ECHOLINK_CONF.stat().st_mode & 0o007) \
+            and modules_state(read_text(MODULES_CONF) or "") == "enabled" \
+            and (loaded or not asterisk_running()):
+        result = status()
+        result["noChange"] = True
+        result["message"] = "Nothing changed. These settings are already saved, so EchoLink was not reloaded."
+        return result
     require_confirm(payload, loaded)
     original = hand_made(config_view(current_text, nodes))
     if original and payload.get("confirmDisrupt") is not True:

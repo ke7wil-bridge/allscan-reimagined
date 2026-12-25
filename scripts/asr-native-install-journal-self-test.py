@@ -359,6 +359,23 @@ prior["netBridgeMode"]="p25"
 after=dict(after,netBridgeMode="p25")
 after["bridges"][0]=dict(after["bridges"][0],manualDisconnect=False)
 reject(lambda:journal.net_selection(prior,after,"dmr","dmr_tgif_net"))
+# Other DMR networks sit next to TGIF's Net bridge; the same network twice is ambiguous.
+free={"id":"dmr_freedmr_net","mode":"dmr","cardType":"dmr_net","node":"1999","dmrNetwork":"freedmr"}
+prior={"node":"55552","netBridgeMode":"dmr","netBridgeDmrNetwork":"freedmr","bridges":[free]}
+for added in ({"id":"ysf_net","mode":"ysf","cardType":"ysf_net","node":"1999"},
+              {"id":"dmr_tgif_net","mode":"dmr","cardType":"dmr_net","node":"1999"}):
+    after=dict(prior,bridges=[free,added])
+    check(journal.net_selection(prior,after,added["mode"],added["id"])=={"activeMode":"dmr","preserved":True})
+reject(lambda:journal.net_rows({"bridges":[free,dict(free,id="other")]}))
+# The installer records the current network, never a different one.
+unsaved={k:v for k,v in prior.items() if k!="netBridgeDmrNetwork"}
+tgif={"id":"dmr_tgif_net","mode":"dmr","cardType":"dmr_net","node":"1999"}
+after=dict(prior,bridges=[free,tgif])
+check(journal.net_selection(unsaved,after,"dmr","dmr_tgif_net")["preserved"])
+for changed in (prior,unsaved):
+    reject(lambda:journal.net_selection(changed,dict(after,netBridgeDmrNetwork="tgif"),"dmr","dmr_tgif_net"))
+first={"node":"55552","bridges":[]}
+check(not journal.net_selection(first,dict(first,netBridgeMode="dmr",netBridgeDmrNetwork="tgif",bridges=[tgif]),"dmr","dmr_tgif_net")["preserved"])
 print("Native Net: ambiguous selected mode and unrelated existing-bridge mutation rejected")
 
 with tempfile.TemporaryDirectory() as tmp:

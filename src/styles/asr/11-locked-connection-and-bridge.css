@@ -908,3 +908,37 @@ html[data-asr-theme] .allscan-connection-table tbody tr:is(.allscan-connection-r
     border-color: #25272b !important;
   }
 }
+
+/* Net Bridge Mode box shows the full mode name ("DMR – TGIF", "YSF"). Three lines:
+   "Mode" label + dropdown, then the TG/Reflector/Target line, then the buttons. The
+   dropdown and the TG box share one narrower column (same width), and the controls
+   are slightly shorter (24px) so the buttons are not cut off at the bottom of the
+   card. The three lines share the same bands as before, so the card height does
+   not change. M17 keeps its one-line Ref/Mod layout. */
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) {
+  grid-template-rows: repeat(3, minmax(0,1fr)) !important;
+  grid-template-columns: max-content minmax(0, 156px) minmax(0, 1fr) !important;
+  column-gap: 4px !important;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) .allscan-net-bridge-mode-row > label {
+  grid-column: 1 !important; grid-row: 1 !important;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) .allscan-net-bridge-mode-row > select {
+  grid-column: 2 !important; grid-row: 1 !important;
+  text-overflow: ellipsis;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) .allscan-net-bridge-destination-row > label:first-child {
+  grid-column: 1 !important; grid-row: 2 !important;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) .allscan-net-bridge-destination-row > :is(input,select):first-of-type {
+  grid-column: 2 !important; grid-row: 2 !important;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) :is(input,select) {
+  height: 24px !important; min-height: 24px !important;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) .allscan-net-bridge-mode-row .allscan-bridge-link-buttons {
+  grid-column: 1 / -1 !important; grid-row: 3 !important;
+}
+.allscan-bridge-grid .allscan-net-bridge-card .allscan-net-bridge-controls:not(.allscan-net-bridge-m17) .allscan-net-bridge-mode-row .allscan-action-button {
+  height: 24px !important; min-height: 24px !important; padding-block: 0 !important;
+}

@@ -121,6 +121,7 @@ Each card shows:
 
 - A **Standard Bridge** stays on one fixed destination, such as one talkgroup or reflector.
 - A **Net Bridge** lets operators pick among the modes you installed. Only one mode is active at a time, and it remembers the last destination for each. Do not point a Net Bridge at the same destination that a fixed bridge on your node already carries. That creates an audio loop.
+- The Net Bridge Mode box lists full mode names, such as DMR, YSF, P25, NXDN and M17. The DMR mode can use any DMR network you have set up, each with its own server and password. Switching modes takes a short while, and the card shows when the new mode is connected. A Standard YSF bridge's reflector is never joined by the Net Bridge. On Docker nodes the same controls work, and managed DMR bridges can be installed, edited and removed from the Admin page. The M17 bridge links itself again after the node reboots.
 
 ### Adding a bridge
 
