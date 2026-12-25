@@ -5,7 +5,7 @@ import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
 import SystemHealthPanel, { HealthMenuDot } from './components/SystemHealthPanel'
 import AssistantHost from './components/AssistantHost'
-import { rebootNode, rollbackAsr, type AssistantAction } from './lib/assistant'
+import { rebootNode, rollbackAsr, runSchedule, type AssistantAction } from './lib/assistant'
 import { useBrowserUpdateJob } from './lib/browserUpdateJob'
 import { healthAttention, useSystemHealth } from './lib/systemHealth'
 import { readJobId } from './lib/browserUpdateJob'
@@ -1635,6 +1635,10 @@ function App({ config }: { config: RuntimeConfig }) {
       if (!authStatus.canWrite) { say('You do not have permission to restart Asterisk.'); return }
       say('restarting Asterisk now. All links drop for a few seconds and the node is back in about a minute.')
       try { say(await restartAsteriskCommand(config.node) || 'Restart Asterisk command sent.') } catch (error) { say(error instanceof Error ? error.message : 'Restart Asterisk failed.') }
+      return
+    }
+    if (item.action === 'schedule') {
+      try { say(await runSchedule(item)) } catch (error) { say(error instanceof Error ? error.message : 'The schedule did not change.') }
       return
     }
     if (item.action === 'reboot_node') {

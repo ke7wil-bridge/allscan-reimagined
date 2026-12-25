@@ -1,0 +1,49 @@
+// Spoken replies for ASR Assist: browser voices only (free, nothing leaves the device unless the browser's own voice does).
+export const MIC_KEY = 'asr-assistant-mic'
+export const SPEAK_KEY = 'asr-assistant-speak'
+export const VOICE_NAME_KEY = 'asr-assistant-voice-name'
+export const RATE_KEY = 'asr-assistant-rate'
+
+export function readFlag(key: string): boolean { try { return localStorage.getItem(key) === '1' } catch { return false } }
+export function writeValue(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
+export function readValue(key: string): string { try { return localStorage.getItem(key) ?? '' } catch { return '' } }
+
+/** Higher is more natural-sounding. Neural/"Natural" voices (Edge, Chrome on Windows), Apple Enhanced/Premium, then Google. */
+export function voiceScore(v: { name: string; lang: string; localService?: boolean }, wantLang = 'en-US'): number {
+  const n = v.name.toLowerCase(); let score = 0
+  if (/natural|neural|online \(natural\)/.test(n)) score += 100
+  if (/premium|enhanced|siri/.test(n)) score += 85
+  if (/google/.test(n)) score += 40
+  if (v.localService) score += 8
+  if (/espeak|compact|novelty|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|fred|junior|kathy|ralph/.test(n)) score -= 100
+  const lang = v.lang.replace('_', '-').toLowerCase(), want = wantLang.toLowerCase()
+  if (lang === want) score += 20
+  else if (lang.split('-')[0] === want.split('-')[0]) score += 10
+  else score -= 50
+  return score
+}
+
+export function rankVoices<T extends { name: string; lang: string; localService?: boolean }>(voices: T[], wantLang = 'en-US'): T[] {
+  return [...voices].sort((a, b) => voiceScore(b, wantLang) - voiceScore(a, wantLang) || a.name.localeCompare(b.name))
+}
+
+/** Split into sentences so long replies stay smooth (browsers cut off or stutter on long utterances). */
+export function speechChunks(text: string): string[] {
+  const parts = text.replace(/\s+/g, ' ').trim().match(/[^.!?;:]+[.!?;:]*\s*/g) ?? []
+  const out: string[] = []
+  for (const part of parts) { const p = part.trim(); if (!p) continue; const last = out[out.length - 1]; if (last && last.length + p.length < 60) out[out.length - 1] = `${last} ${p}`; else out.push(p) }
+  return out
+}
+
+export function speakReply(text: string, voiceName: string, rate: number) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return
+  const synth = window.speechSynthesis; synth.cancel()
+  const voices = synth.getVoices()
+  const voice = voices.find(v => v.name === voiceName) ?? rankVoices(voices, navigator.language || 'en-US')[0]
+  for (const chunk of speechChunks(text)) {
+    const u = new SpeechSynthesisUtterance(chunk)
+    if (voice) { u.voice = voice; u.lang = voice.lang }
+    u.rate = Math.min(1.4, Math.max(0.7, rate || 1)); u.pitch = 1
+    synth.speak(u)
+  }
+}

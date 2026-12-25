@@ -47,8 +47,8 @@ export async function saveAssistantSettings(value: {
 }
 
 const NODE_ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor'] as const
-const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick', 'net_connect', 'net_disconnect', 'net_mode', 'update_check', 'update_install', 'update_rollback', 'reboot_node'] as const
-export type AssistantAction = { action: typeof NODE_ACTIONS[number] | typeof ADMIN_ACTIONS[number]; node?: string; target?: string; bridge?: string }
+const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick', 'net_connect', 'net_disconnect', 'net_mode', 'update_check', 'update_install', 'update_rollback', 'reboot_node', 'schedule'] as const
+export type AssistantAction = { action: typeof NODE_ACTIONS[number] | typeof ADMIN_ACTIONS[number]; node?: string; target?: string; bridge?: string; op?: string; pos?: string; state?: string; time?: string; sact?: string; days?: string; duration?: string }
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/
 const CALL = /^[A-Za-z0-9/-]{3,16}$/
 
@@ -59,6 +59,17 @@ function cleanAction(value: unknown): AssistantAction | null {
   const str = (v: unknown) => typeof v === 'string' ? v : ''
   if ((NODE_ACTIONS as readonly string[]).includes(action)) return /^[0-9]{1,7}$/.test(str(a.node)) ? { action: action as AssistantAction['action'], node: str(a.node) } : null
   if (!(ADMIN_ACTIONS as readonly string[]).includes(action)) return null
+  if (action === 'schedule') {
+    const op = str(a.op)
+    if (!['list', 'add', 'edit', 'toggle', 'delete'].includes(op)) return null
+    const out: AssistantAction = { action: 'schedule', op }
+    for (const key of ['pos', 'state', 'time', 'sact', 'node', 'days', 'duration'] as const) {
+      const v = str(a[key]); if (!v) continue
+      if (!/^[A-Za-z0-9:,]{1,12}$/.test(v)) return null
+      out[key] = v
+    }
+    return out
+  }
   if (action === 'restart_asterisk' || action === 'net_disconnect' || action === 'update_check' || action === 'update_install' || action === 'update_rollback' || action === 'reboot_node') return { action }
   if (action === 'kick') return CALL.test(str(a.target)) && (!str(a.bridge) || NAME.test(str(a.bridge))) ? { action, target: str(a.target), ...(str(a.bridge) ? { bridge: str(a.bridge) } : {}) } : null
   return NAME.test(str(a.target)) ? { action: action as AssistantAction['action'], target: str(a.target) } : null
@@ -70,6 +81,13 @@ export async function fetchAssistantCapabilities(): Promise<NonNullable<Assistan
     const data = await response.json()
     return response.ok && data?.ok === true && Array.isArray(data.capabilities) ? data.capabilities : []
   } catch { return [] }
+}
+
+export async function runSchedule(item: AssistantAction): Promise<string> {
+  const body = new URLSearchParams()
+  for (const key of ['op', 'pos', 'state', 'time', 'sact', 'node', 'days', 'duration'] as const) if (item[key]) body.set(key, item[key] as string)
+  const data = await post('assistant-schedule', 'assistant', body)
+  return String(data.message ?? 'Done.')
 }
 
 export async function rebootNode(): Promise<string> {
