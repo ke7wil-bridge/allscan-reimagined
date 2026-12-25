@@ -4996,11 +4996,37 @@ function asr_assistant_config(string $path = ASR_ASSISTANT_STATE): array {
     ];
 }
 
+/** What the assistant can use on THIS node right now (read-only checks, nothing sent anywhere). */
+function asr_assistant_capabilities(?callable $reader = null): array {
+    $reader = $reader ?? static fn(string $tool) => asr_assistant_collect($tool);
+    $defs = [
+        'connections' => ['Who is connected', 'node(s) linked'],
+        'current_talker' => ['Who is talking', null],
+        'recent_talkers' => ['Who was heard recently', null],
+        'bridge_status' => ['Bridge status', 'bridge(s) set up'],
+        'node_identity' => ['This node\'s number and callsign', null],
+    ];
+    $out = [];
+    foreach ($defs as $tool => [$label, $unit]) {
+        try {
+            $rows = $reader($tool);
+            $n = is_array($rows) ? count($rows) : 0;
+            $ok = $tool === 'node_identity' ? !empty($rows['node']) : true;
+            $detail = $ok ? ($unit !== null ? $n . ' ' . $unit : 'Ready') : 'Not available on this node yet';
+            if ($ok && $unit !== null && $n === 0) $detail = 'Ready (none right now)';
+        } catch (Throwable $e) { $ok = false; $detail = 'Not available on this node yet'; }
+        $out[] = ['label' => $label, 'ok' => $ok, 'detail' => $detail];
+    }
+    $out[] = ['label' => 'Connect, disconnect, monitor', 'ok' => true, 'detail' => 'Only for users who may control nodes'];
+    return $out;
+}
+
 function asr_assistant_settings_view(array $config, string $keyPath = ASR_ASSISTANT_KEY_FILE): array {
     return [
         'provider' => $config['provider'], 'localUrl' => $config['localUrl'], 'cloudUrl' => $config['cloudUrl'], 'model' => $config['model'],
         'share' => $config['share'], 'items' => array_values(asr_assistant_share_items()),
         'keySaved' => asr_assistant_key_load($keyPath) !== '',
+        'capabilities' => asr_assistant_capabilities(),
     ];
 }
 

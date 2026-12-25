@@ -58,6 +58,11 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
       <label className="asr-assistant-switch"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
         <span>Turn on the assistant for signed-in users</span></label>
 
+      {settings.capabilities?.length ? <div className="asr-assistant-help" aria-label="What works on this node">
+        <strong>What works on this node right now</strong>
+        <ul>{settings.capabilities.map(c => <li key={c.label}>{c.ok ? '✓' : '✗'} {c.label} &mdash; {c.detail}</li>)}</ul>
+      </div> : null}
+
       <fieldset>
         <legend>How should it answer?</legend>
         <label><input type="radio" name="provider" value="quick" checked={provider === 'quick'} onChange={() => setProvider('quick')} />
@@ -69,10 +74,12 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
       </fieldset>
 
       {provider === 'local' ? <div className="asr-assistant-fields">
+        <p className="asr-assistant-help">This runs on your own computer, never on this node, so a small node such as a Raspberry Pi 3B is fine. Free, no account. A small model that can call tools, such as Llama 3.2 3B (about 2 GB download, about 3 GB of RAM or video memory) or Qwen 2.5 7B (about 4.7 GB download, about 8 GB RAM), is enough. The computer must be on and reachable from this node. Only the items ticked below are sent to it, over your own network.</p>
         <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder="http://192.168.1.20:11434/v1" autoComplete="off" /></label>
         <label>Model name<input type="text" value={model} maxLength={80} onChange={event => setModel(event.target.value)} placeholder="llama3.2" autoComplete="off" /></label>
       </div> : null}
       {provider === 'cloud' ? <div className="asr-assistant-fields">
+        <p className="asr-assistant-help">How this works: this node sends your question and only the items ticked below to the AI company whose address you enter here, over the internet. It uses your own account and key, so the company may charge you (usually a few cents per hundred questions, set by them) and may keep what it receives under its own rules. ASR charges nothing and sees nothing. It is off until you choose it, and there is a daily limit of 200 questions to cap cost. Choose Quick answers or a model on your computer to keep everything private and free.</p>
         <label>Service address<input type="url" value={cloudUrl} onChange={event => setCloudUrl(event.target.value)} autoComplete="off" /></label>
         <label>Model name<input type="text" value={model} maxLength={80} onChange={event => setModel(event.target.value)} placeholder="gpt-4o-mini" autoComplete="off" /></label>
         <label>API key

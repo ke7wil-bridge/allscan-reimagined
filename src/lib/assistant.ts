@@ -4,6 +4,7 @@ export type AssistantItem = { key: string; group: string; label: string; private
 export type AssistantSettings = {
   provider: 'quick' | 'local' | 'cloud'; localUrl: string; cloudUrl: string; model: string
   share: string[]; items: AssistantItem[]; keySaved: boolean
+  capabilities?: { label: string; ok: boolean; detail: string }[]
 }
 export type AssistantStatus = {
   ok: boolean; enabled: boolean; mode: 'quick' | 'local' | 'cloud'
