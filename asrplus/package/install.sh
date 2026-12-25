@@ -1,6 +1,10 @@
 #!/bin/sh
 # Install (or with --remove, uninstall) the ASRPlus test package on an ASR node.
 # Installing turns nothing on. Run `sudo asrplus create` or `sudo asrplus join` next.
+# --docker: for a node where ASR runs in Docker (ASR's container profile must
+# exist). Installs on the host only, as a member: no page in ASR's web folder,
+# no web sudo rule. ASRPlus reaches the containers only through fixed
+# `docker exec` calls named in asrplus_runtime.py. Never picked automatically.
 # --side-by-side: for a node that already runs its own ASRPlus. Installs the
 # files and a second page at /asr/asrplus-next/, and no services; nothing that
 # is already there is replaced. Then: sudo asrplus adopt scan
@@ -22,7 +26,7 @@ docker_node() {
     return 0
   fi
   if [ -e "$r/etc/allscan-reimagined/container-provisioning.json" ]; then
-    echo "This node runs ASR in Docker. ASRPlus does not support Docker nodes yet." >&2
+    echo "This node runs ASR in Docker. ASRPlus does not support Docker nodes yet, except as a network member: install with --docker for that." >&2
     return 0
   fi
   if [ ! -d "$r/var/www/html/asr" ] && [ ! -e "$r/usr/sbin/asterisk" ] && command -v docker >/dev/null 2>&1; then
@@ -31,8 +35,25 @@ docker_node() {
   fi
   return 1
 }
+runtime_py() {
+  for file in "$here/lib/asrplus_runtime.py" "$here/../common/asrplus_runtime.py"; do
+    if [ -f "$file" ]; then echo "$file"; return 0; fi
+  done
+  return 1
+}
 case "${1:-}" in
   --remove|--upgrade) ;;
+  --docker)
+    r=${ASRPLUS_ROOT:-}
+    if [ -e "$r/.dockerenv" ] || [ -e "$r/run/.containerenv" ]; then
+      echo "This is running inside a container. Run the ASRPlus installer on the Docker host, not inside a container. Nothing was changed." >&2
+      exit 1
+    fi
+    py=$(runtime_py) || { echo "This package is incomplete (asrplus_runtime.py is missing). Nothing was changed." >&2; exit 1; }
+    if ! python3 -I "$py" check-docker >&2; then
+      echo "Nothing was changed. --docker is only for nodes where ASR runs in Docker and ASR's container profile is set up." >&2
+      exit 1
+    fi ;;
   *) if docker_node; then
        echo "Nothing was changed. ASR keeps working as before. ASRPlus can be installed on nodes where ASR and AllStarLink are installed directly (not in Docker)." >&2
        exit 1
@@ -54,6 +75,7 @@ fi
 
 install_mode=normal
 [ "${1:-}" = "--side-by-side" ] && install_mode=side
+[ "${1:-}" = "--docker" ] && install_mode=docker
 
 # Never replace an ASRPlus that was set up some other way.
 [ "$install_mode" = side ] || [ "${1:-}" = "--remove" ] || for tool in $tools; do
@@ -98,15 +120,16 @@ if [ "${1:-}" = "--remove" ]; then
   if cmp -s /etc/sudoers.d/asrplus-web "$here/web/asrplus-web.sudoers"; then rm -f /etc/sudoers.d/asrplus-web; fi
   if [ -f "$web/.asrplus-package" ]; then rm -rf "$web"; fi
   rm -rf "$lib" /etc/sudoers.d/asrplus-member
+  rm -f /etc/asrplus/runtime.json
   echo "ASRPlus is removed from this node."
   exit 0
 fi
 
-[ -d /var/www/html/asr ] || { echo "ASR is not installed here (no /var/www/html/asr). Install ASR first." >&2; exit 1; }
+[ "$install_mode" = docker ] || [ -d /var/www/html/asr ] || { echo "ASR is not installed here (no /var/www/html/asr). Install ASR first." >&2; exit 1; }
 
 # This optional service is new; never replace a locally managed unit of the same name.
 echo_unit=asrplus-echolink-logging.service
-if [ "$install_mode" = normal ] && { [ -e "/etc/systemd/system/$echo_unit" ] || [ -L "/etc/systemd/system/$echo_unit" ]; }; then
+if [ "$install_mode" != side ] && { [ -e "/etc/systemd/system/$echo_unit" ] || [ -L "/etc/systemd/system/$echo_unit" ]; }; then
   if [ -L "/etc/systemd/system/$echo_unit" ] || ! cmp -s "/etc/systemd/system/$echo_unit" "$lib/systemd/$echo_unit"; then
     echo "An existing EchoLink logging unit is not owned by this package. Stopping." >&2; exit 1
   fi
@@ -152,6 +175,16 @@ else
   install -d -m 0700 -o root -g root /var/lib/asrplus-settings-backup
   install -d -m 0755 -o root -g root /var/lib/asrplus-settings-backup-status
   systemctl daemon-reload
+fi
+
+if [ "$install_mode" = docker ]; then
+  # Host only. ASR's web folder is a container volume that ASR's updater
+  # checks against its manifest, so nothing is written there, and the web
+  # container gets no sudo rule and never the Docker socket.
+  python3 -I "$lib/asrplus_runtime.py" set-mode docker
+  echo "ASRPlus $(cat "$here/VERSION") is installed on the Docker host and off (member only; no ASRPlus page on this node)."
+  echo "Member node: sudo asrplus join --node <number> --address <this node's address>"
+  exit 0
 fi
 
 # Ours: the marker, or (installs before 0.3.1) our own tool links.

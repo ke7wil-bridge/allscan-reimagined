@@ -287,9 +287,10 @@ def main(argv: list[str]) -> int:
     """Installer checks: `check-docker` and `set-mode <native|docker>`."""
     try:
         if argv == ["check-docker"]:
-            web, asterisk, _config = docker_profile(
-                Path(os.environ.get("ASRPLUS_ROOT", "") + str(PROFILE)),
-                int(os.environ.get("ASRPLUS_TEST_OWNER", "0")))
+            # Offline tests use a temporary root owned by the test user.
+            root = os.environ.get("ASRPLUS_ROOT", "")
+            owner = int(os.environ.get("ASRPLUS_TEST_OWNER", "0")) if root else 0
+            web, asterisk, _config = docker_profile(Path(root + str(PROFILE)), owner)
             print(f"ASR web container: {web}; Asterisk container: {asterisk}")
             return 0
         if len(argv) == 2 and argv[0] == "set-mode":
