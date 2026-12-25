@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import AssistantVoiceSettings from './AssistantVoiceSettings'
 import { fetchAssistantCapabilities, saveAssistantSettings, type AssistantSettings, type AssistantStatus } from '../lib/assistant'
 
-export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
-  status: AssistantStatus | null; onSaved: (status: AssistantStatus) => void; onClose: () => void
+export default function AssistantSettingsDialog({ status, isAdmin = true, onSaved, onClose }: {
+  status: AssistantStatus | null; isAdmin?: boolean; onSaved: (status: AssistantStatus) => void; onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const settings = status?.settings
@@ -56,8 +56,8 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
       <h2 id="asr-assistant-settings-title">ASR Assist</h2>
       <button type="button" aria-label="Close ASR Assist settings" onClick={onClose}>×</button>
     </header>
-    {!settings ? <p role="status">Loading…</p> : <form onSubmit={event => { event.preventDefault(); void save() }}>
-      <p className="asr-assistant-note">An optional helper that answers questions about this node. It is off until you turn it on, and it can only look. It cannot change anything.</p>
+    {!isAdmin ? <><p className="asr-assistant-note">Voice settings for this browser only.</p><AssistantVoiceSettings /></> : !settings ? <p role="status">Loading…</p> : <form onSubmit={event => { event.preventDefault(); void save() }}>
+      <p className="asr-assistant-note">An optional helper that answers questions about this node. It is off until you turn it on. Signed-in users can ask questions and run the same actions as the buttons, under their own permissions. Each action is logged as “ASR Assist: …”.</p>
       <label className="asr-assistant-switch"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
         <span>Turn on ASR Assist for signed-in users</span></label>
 

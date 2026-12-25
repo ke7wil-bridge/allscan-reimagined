@@ -1406,6 +1406,8 @@ function asrSettingsRenderAccount($userModel, &$user) {
 			<section class="asr-account-flat-form asr-account-passkeys"><header><h3>Passkeys</h3><p>Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. Your password always keeps working.</p></header>
 			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?passkeys=1'); ?>">Manage Passkeys</a></div></section>
 			<?php endif; ?>
+			<section class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
+			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?assistant=1'); ?>">ASR Assist settings</a></div></section>
 		</main>
 	</div>
 	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>

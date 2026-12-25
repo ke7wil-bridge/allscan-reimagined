@@ -19,8 +19,8 @@ export default function AssistantHost({ loggedIn, isAdmin, username, settingsOpe
   }, [loggedIn, username])
   return <>
     {status?.canUse ? <Suspense fallback={null}><AssistantChat mode={status.mode} key={username} onAction={status.canAct ? onAction : undefined} /></Suspense> : null}
-    {settingsOpen && isAdmin ? <Suspense fallback={null}>
-      <AssistantSettingsDialog status={status} onSaved={next => setStatus(next)} onClose={onCloseSettings} />
+    {settingsOpen && (isAdmin || status?.canUse) ? <Suspense fallback={null}>
+      <AssistantSettingsDialog status={status} isAdmin={isAdmin} onSaved={next => setStatus(next)} onClose={onCloseSettings} />
     </Suspense> : null}
   </>
 }

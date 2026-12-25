@@ -70,10 +70,13 @@ try {
         await page.waitForTimeout(150)
         await page.screenshot({ path: `${evidence}/${name}-${theme}-${mode}-${mobile ? 'mobile' : 'desktop'}.png` })
       }
+      // ASR Assist settings live in ASR Settings > My Account, which links here with ?assistant=1 (not in the Admin menu).
       const openAssistantMenu = async () => {
         await page.locator('.allscan-menu-button').click()
         await page.locator('.allscan-menu-proxy-row').filter({ hasText: /^Admin$/ }).click()
-        await page.getByRole('menuitem', { name: 'ASR Assist', exact: true }).click()
+        assert.equal(await page.getByRole('menuitem', { name: 'ASR Assist', exact: true }).count(), 0, 'no ASR Assist item in the Admin menu')
+        await page.keyboard.press('Escape')
+        await page.goto(url + (url.includes('?') ? '&' : '?') + 'assistant=1', { waitUntil: 'domcontentloaded' })
       }
       if (fixture === 'guest') {
         await page.waitForTimeout(500)
