@@ -124,8 +124,11 @@ def _clients(document: dict, row: dict, mode: str) -> list[dict]:
 
 def collect(*, config_path: Path = CONFIG, clients_path: Path = CLIENTS,
             ysf_root: Path = YSF_RUNTIME,
-            kick_supported: Callable[[dict], bool] = asrplus_bridge_control.kick_supported) -> dict:
-    config, clients = _json(config_path), _json(clients_path)
+            kick_supported: Callable[[dict], bool] = asrplus_bridge_control.kick_supported,
+            clients: dict | None = None) -> dict:
+    """``clients`` is the already-read connected-clients document (Docker nodes)."""
+    config = _json(config_path)
+    clients = clients if isinstance(clients, dict) else _json(clients_path)
     active = str(config.get("netBridgeMode", "")).lower()
     if active not in MODES - {"zello", "dstar"}:
         active = ""

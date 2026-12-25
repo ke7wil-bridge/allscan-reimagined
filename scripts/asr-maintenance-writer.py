@@ -211,7 +211,7 @@ def run(request, profile, execute, *, coordinator=None):
     if route == "updater":
         if request.get("update") in {"check","status","diagnostic","preflight"}:
             return execute()
-        if request.get("update") in {"queue","recover"}:
+        if request.get("update") in {"queue","recover","rollback"}:
             # The updater requires an exact offer and a ready coordinator
             # before queueing; its fixed worker and recovery unit own durable
             # admission. The broker must not admit them a second time.
