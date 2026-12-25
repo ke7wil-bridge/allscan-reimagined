@@ -160,7 +160,7 @@ recording, or idle disconnect, name where each value lives in the adoption
 profile (a file and key, or a value you state). The scan shows what it found.
 Apply copies those same values into ASRPlus but holds every member: capacity
 and idle disconnect stay off or watch-only, so the existing system keeps doing
-the work until you move a node over. Rollback removes everything adopt added.
+the work until you move a node over. Rollback removes everything adopt added. If adopt fails part-way, or the node does not check out right afterwards, adopt puts everything back by itself and says so.
 
 Every member receives the master's values, so compare them first. On each
 member, copy the same profile over, install side by side, and run
