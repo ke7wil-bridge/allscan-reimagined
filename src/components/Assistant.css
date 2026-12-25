@@ -48,3 +48,4 @@ html[data-asr-mode="light"] .asr-assistant-log p[data-who="error"] { border-colo
   .asr-assistant-chat { right: 8px; left: 8px; bottom: 8px; width: auto; height: min(70dvh, 520px); }
   .asr-assistant-launch { right: 12px; bottom: 12px; }
 }
+.asr-assistant-voice { display: block; margin: 4px 8px; font-size: 0.8em; }

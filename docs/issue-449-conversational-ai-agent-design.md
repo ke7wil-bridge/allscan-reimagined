@@ -242,3 +242,7 @@ Admin: Menu > Admin > Assistant opens a settings dialog (admin only). Signed-in 
 
 Checks: `php scripts/asr-449-assistant-self-test.php` (fake local model server) and `node scripts/asr-449-assistant-browser-self-test.mjs` (set `ASR_ASSISTANT_EVIDENCE_DIR` for 5-theme desktop+mobile screenshots).
 Unverified until a real node: write access to the key file location and the settings dialog in the real running app; a real Ollama/cloud model.
+
+### M3: actions and voice
+- Actions: the model (or a plain Quick-answers command like "connect to 2000") may only name one of connect, disconnect, monitor, localmonitor plus a numeric node. The server validates and returns it; the browser then runs it through the same path as the button, with the signed-in user's own permissions, no confirm tap (owner ruling 2026-12-25), logged as "Assistant: ...". Users without node-control permission never get the action tool.
+- Voice: opt-in checkbox in the chat, off by default, stored only in the browser. Talk uses the browser's own speech recognition (may send audio to Google/Apple, said in the label); replies are read with the browser's speech. Nothing goes through the node. Hidden where the browser lacks support.

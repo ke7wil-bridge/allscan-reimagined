@@ -134,6 +134,7 @@ try {
           await chat.getByLabel('Your question').fill('connect to 2000'); await chat.getByRole('button', { name: 'Send' }).click()
           await chat.getByText('Sending: connect 2000.').waitFor(); await page.waitForTimeout(600)
           assert.equal(seen.connect.length, 1, 'exactly one action runs, no confirm tap'); assert.equal(seen.connect[0].button, 'connect'); assert.equal(seen.connect[0].remotenode, '2000')
+          assert.equal(await chat.getByRole('button', { name: /talk/i }).count(), 0, 'voice is off until the user opts in')
           assert(await chat.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0), 'panel fits viewport')
           for (const [theme, mode] of themes) await shot('chat', theme, mode)
         }
