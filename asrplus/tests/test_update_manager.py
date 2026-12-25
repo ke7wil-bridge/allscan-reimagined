@@ -661,5 +661,42 @@ class MemberTests(unittest.TestCase):
         self.assertLessEqual(set(result), allowed)
 
 
+class LookupWithInstalledUpdaterTests(unittest.TestCase):
+    """The lookup works with both ASR updater generations (8.9.7 has no final_only)."""
+
+    class _Error(Exception):
+        pass
+
+    def lookup(self, release_for_update, channel):
+        fake = type("Updater", (), {"UpdateError": self._Error, "release_for_update": staticmethod(release_for_update)})
+        original = manager._load_updater_module
+        manager._load_updater_module = lambda env: fake
+        try:
+            env = type("E", (), {"release_lookup": None})()
+            return manager.lookup_release(env, channel)
+        finally:
+            manager._load_updater_module = original
+
+    def test_old_updater_without_final_only(self):
+        calls = []
+
+        def old(installed):
+            calls.append(installed)
+            return {"version": "1.0.0-rc.1", "sha256": SHA}
+        self.assertEqual(self.lookup(old, "preview")["version"], "1.0.0-rc.1")
+        self.assertEqual(self.lookup(old, "final")["version"], "1.0.0-rc.1")   # check() holds previews back on final
+        self.assertEqual(calls, ["0.0.0", "0.0.0"])
+
+    def test_new_updater_gets_final_only(self):
+        seen = []
+
+        def new(installed, pinned=None, final_only=False):
+            seen.append(final_only)
+            return {"version": "1.0.0", "sha256": SHA}
+        self.lookup(new, "final")
+        self.lookup(new, "preview")
+        self.assertEqual(seen, [True, False])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
