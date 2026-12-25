@@ -709,6 +709,8 @@ def status(env: Env) -> dict:
         "message": str(state.get("message") or "")[:300],
         "enforce": want.get("enforce") == 1, "limit": want.get("limit"),
         "recording": bool(state.get("recording")),
+        # A leftover "asrplus-capacity off" marker silently overrides the master; show it.
+        "localOff": env.path(LOCAL_OFF).exists(),
         "recordingProblem": str(state.get("recordingProblem") or "")[:200],
         "exemptList": _list_view(state.get("exemptList")),
         "live": None,

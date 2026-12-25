@@ -497,6 +497,7 @@ def finish(args) -> int:
         if not re.fullmatch(r"[0-9A-Fa-f:.]{2,45}(/[0-9]{1,3})?", args.allow_from):
             raise SetupError("--allow-from takes the master's IP address, for example 192.168.1.10")
         source = f'from="{args.allow_from}",'
+    path("/etc/asrplus/capacity-off").unlink(missing_ok=True)  # never carry an old local override into a new network
     make_member_user()
     save_authorized([f'{source}restrict,command="{FORCED}" {master_key} {MARK}master'])
     write(MASTER_SIGNING_KEY, master_key + "\n", 0o600)
@@ -532,6 +533,10 @@ def policy_targets(master: dict, selector: str) -> list[dict]:
             raise SetupError("this network has no members yet")
         return members
     entry = next((item for item in members if selector in {item["node"], item["id"]}), None)
+    if entry is None and any(item.get("controller") and selector in {item["node"], item["id"]} for item in master["hubs"]):
+        raise SetupError(f"{selector} is this master. Its own capacity and idle disconnect follow the network settings: "
+                         "run sudo asrplus-capacity idle set --mode off|monitor|enforce (the master must be included "
+                         "in the capacity nodes)")
     if entry is None:
         raise SetupError(f"{selector} is not a member of this network")
     return [entry]
@@ -841,7 +846,8 @@ def off(args) -> int:
     removed = [NETWORK, INTEGRITY, ROLE, AGENT_CONFIG, MASTER_KEY, MASTER_KEY + ".pub",
                KNOWN_HOSTS, COMMAND_KEY, KEY_ID_FILE, ENROLL_OPEN, JOIN_STATE,
                "/etc/asrplus/policy.json", "/etc/asrplus/policy.last-good.json", MASTER_SIGNING_KEY,
-               "/etc/asrplus/capacity-exemptions.signed.json", "/etc/asrplus/capacity-exemptions.last-good.json"]
+               "/etc/asrplus/capacity-exemptions.signed.json", "/etc/asrplus/capacity-exemptions.last-good.json",
+               "/etc/asrplus/capacity-off"]  # a left-over local "off" would override the next network's master
     for item in removed:
         path(item).unlink(missing_ok=True)
     for directory in (KEYS, "/var/lib/asrplus", "/var/lib/asrplus-agent", MEMBER_HOME):
