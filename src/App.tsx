@@ -1640,7 +1640,14 @@ function App({ config }: { config: RuntimeConfig }) {
   // ASR Assist runs one validated action with the signed-in user's own permissions (no confirm tap, by owner ruling).
   async function runAssistantAction(item: AssistantAction) {
     const say = (text: string) => appendNodeMessage(`ASR Assist: ${text}`)
-    if (item.action === 'connect' || item.action === 'disconnect' || item.action === 'monitor' || item.action === 'localmonitor') {
+    if (item.action === 'custom_command') {
+      const wanted = (item.target ?? '').toLowerCase()
+      const found = customCommands.find((command) => command.label.toLowerCase() === wanted) ?? customCommands.find((command) => command.label.toLowerCase().includes(wanted))
+      if (!authStatus.canModify) { say('You do not have permission to run commands.'); return }
+      if (!found || !customCommandsEnabled) { say(found ? 'Custom command buttons are turned off.' : `no custom command is named "${item.target}".`); return }
+      say(`running custom command "${found.label}"`); await runCommandForNode('dtmf', found.command, false, false); return
+    }
+    if (item.action === 'connect' || item.action === 'disconnect' || item.action === 'monitor' || item.action === 'localmonitor' || item.action === 'addfav' || item.action === 'delfav') {
       say(`${item.action} ${item.node}`); await runCommandForNode(item.action, item.node ?? ''); return
     }
     if (!authStatus.isAdmin) { say('That needs an administrator.'); return }
@@ -1648,6 +1655,13 @@ function App({ config }: { config: RuntimeConfig }) {
       if (!authStatus.canWrite) { say('You do not have permission to restart Asterisk.'); return }
       say('restarting Asterisk now. All links drop for a few seconds and the node is back in about a minute.')
       try { say(await restartAsteriskCommand(config.node) || 'Restart Asterisk command sent.') } catch (error) { say(error instanceof Error ? error.message : 'Restart Asterisk failed.') }
+      return
+    }
+    if (item.action === 'ban' || item.action === 'unban') {
+      try {
+        await changeAslBan(item.action, item.bridge as AslBanKind, item.target ?? '', 'permanent', 'ASR Assist')
+        say(`${item.action === 'ban' ? 'banned' : 'unbanned'} ${item.target}.`)
+      } catch (error) { say(error instanceof Error ? error.message : 'The ban list did not change.') }
       return
     }
     if (item.action === 'schedule') {

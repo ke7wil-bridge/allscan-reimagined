@@ -46,9 +46,9 @@ export async function saveAssistantSettings(value: {
   return await post('assistant-settings-save', 'assistant-settings', body) as unknown as AssistantStatus
 }
 
-const NODE_ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor'] as const
-const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick', 'net_connect', 'net_disconnect', 'net_mode', 'update_check', 'update_install', 'update_rollback', 'reboot_node', 'schedule'] as const
-export type AssistantAction = { action: typeof NODE_ACTIONS[number] | typeof ADMIN_ACTIONS[number]; node?: string; target?: string; bridge?: string; op?: string; pos?: string; state?: string; time?: string; sact?: string; days?: string; duration?: string }
+const NODE_ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor', 'addfav', 'delfav'] as const
+const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick', 'net_connect', 'net_disconnect', 'net_mode', 'update_check', 'update_install', 'update_rollback', 'reboot_node', 'schedule', 'ban', 'unban'] as const
+export type AssistantAction = { action: typeof NODE_ACTIONS[number] | typeof ADMIN_ACTIONS[number] | 'custom_command'; node?: string; target?: string; bridge?: string; op?: string; pos?: string; state?: string; time?: string; sact?: string; days?: string; duration?: string }
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/
 const CALL = /^[A-Za-z0-9/-]{3,16}$/
 
@@ -58,7 +58,12 @@ function cleanAction(value: unknown): AssistantAction | null {
   const a = value as Record<string, unknown>, action = String(a.action ?? '')
   const str = (v: unknown) => typeof v === 'string' ? v : ''
   if ((NODE_ACTIONS as readonly string[]).includes(action)) return /^[0-9]{1,7}$/.test(str(a.node)) ? { action: action as AssistantAction['action'], node: str(a.node) } : null
+  if (action === 'custom_command') return NAME.test(str(a.target)) ? { action, target: str(a.target) } : null
   if (!(ADMIN_ACTIONS as readonly string[]).includes(action)) return null
+  if (action === 'ban' || action === 'unban') {
+    const kind = str(a.bridge), target = str(a.target)
+    return ['node', 'allstar-call', 'echolink-call'].includes(kind) && (kind === 'node' ? /^[0-9]{3,8}$/.test(target) : CALL.test(target)) ? { action, target, bridge: kind } : null
+  }
   if (action === 'schedule') {
     const op = str(a.op)
     if (!['list', 'add', 'edit', 'toggle', 'delete', 'master_on', 'master_off', 'master_status'].includes(op)) return null
