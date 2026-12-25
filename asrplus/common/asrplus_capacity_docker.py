@@ -153,7 +153,7 @@ def compose_command(env, info: dict, compose: dict, with_override: bool) -> list
 
 def dropin_text(gid: int) -> str:
     """The container's asterisk group reaches the socket and settings; the folder survives restarts."""
-    return (f"{MARK}\n[Unit]\nBefore=docker.service\n\n[Service]\nSupplementaryGroups=\n"
+    return (f"{MARK}\n[Unit]\nBefore=docker.service\n\n[Service]\nGroup={gid}\nSupplementaryGroups=\n"
             f"SupplementaryGroups={gid}\nRuntimeDirectoryPreserve=yes\nExecStart=\n"
             f"ExecStart=/usr/local/sbin/asrplus-capacityd --state-dir=/var/lib/asrplus-capacity --group={gid}\n")
 

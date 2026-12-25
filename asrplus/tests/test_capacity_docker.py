@@ -162,6 +162,7 @@ class DockerCapacity(unittest.TestCase):
         self.assertEqual(config["allowedUids"], [0, 100])
         dropin = (self.root / docker.DROPIN).read_text()
         self.assertIn("--group=101", dropin)
+        self.assertIn("Group=101\n", dropin)
         self.assertIn("RuntimeDirectoryPreserve=yes", dropin)
         self.assertFalse(any(c[0] in ("apt-mark", "dpkg-divert") for c in self.node.calls))
 
