@@ -11,7 +11,8 @@ as it is, so no feature is lost on the day of the switch.
             master to compare before importing
   apply     import the node list and command keys, snapshot every piece left
             alone, back up whatever is changed, and take over only what the
-            package fully covers
+            package fully covers. If any step fails, or verify finds a
+            difference right after, everything is put back automatically
   verify    prove that nothing left alone has changed since apply
   rollback  put every backed-up file and service back exactly as it was
 
@@ -450,6 +451,43 @@ def _write(target: Path, data: str, mode: int) -> None:
 
 def apply(host: Host, profile: dict, node: str, name: str,
           save_network: Callable[[dict], None]) -> dict:
+    """Adopt in place. If any step fails, or the node does not check out afterwards,
+    everything adopt changed is put back automatically; nobody has to run rollback."""
+    progress: dict[str, Any] = {"replaced": []}
+    try:
+        state = _apply(host, profile, node, name, save_network, progress)
+        problems = verify(host)  # the node must look exactly as it was, apart from what adopt took over
+    except Exception as error:  # noqa: BLE001 - any failure after the first change must undo it
+        if progress.get("backup") is None or progress.get("undone"):
+            raise
+        _undo(host, progress)
+        if isinstance(error, AdoptError):
+            raise AdoptError(f"{error}; everything adopt had changed was put back") from None
+        raise AdoptError(f"adopt failed ({type(error).__name__}: {error}); "
+                         "everything adopt had changed was put back") from None
+    if problems:
+        _undo(host, progress)
+        raise AdoptError("adopt did not check out, so everything it changed was put back: "
+                         + "; ".join(problems)[:600])
+    return state
+
+
+def _undo(host: Host, progress: dict) -> None:
+    """Roll back a half-finished or failed adopt, whatever state it was left in."""
+    backup = progress["backup"]
+    if not host.path(STATE).is_file():
+        _write(host.path(STATE), json.dumps({"schema": SCHEMA, "stamp": backup.stamp,
+                                              "replaced": progress["replaced"]}) + "\n", 0o600)
+    progress["undone"] = True
+    try:
+        rollback(host)
+    except AdoptError as error:
+        raise AdoptError(f"adopt failed and the automatic undo could not finish ({error}); "
+                         f"run: sudo asrplus adopt rollback --yes  (backup {ADOPT_DIR}/{backup.stamp})") from None
+
+
+def _apply(host: Host, profile: dict, node: str, name: str,
+           save_network: Callable[[dict], None], progress: dict) -> dict:
     if not NODE.fullmatch(node):
         raise AdoptError("a node number is 3 to 10 digits")
     if host.path(STATE).is_file():
@@ -482,6 +520,7 @@ def apply(host: Host, profile: dict, node: str, name: str,
             raise AdoptError(f"{error}; nothing was changed") from None
 
     backup = Backup(host, _now_stamp())
+    progress["backup"] = backup
     # 1. Snapshot what is left alone, before anything changes.
     snapshot = {item["id"]: {"units": item["units"], "files": item["files"], "values": item["values"]}
                 for item in report["features"] if item["action"] == "leave"}
@@ -511,13 +550,10 @@ def apply(host: Host, profile: dict, node: str, name: str,
         try:
             issued = importer.write(host, imported, keys, int(_dt.datetime.now(_dt.timezone.utc).timestamp()))
         except (importer.ImportProblem, OSError) as error:
-            # Nothing else has changed yet: put back what adopt wrote so far.
-            _write(host.path(STATE), json.dumps({"schema": SCHEMA, "stamp": backup.stamp, "replaced": []}) + "\n", 0o600)
-            rollback(host)
-            raise AdoptError(f"{error}; everything adopt had changed was put back") from None
+            raise AdoptError(str(error)) from None  # apply() puts back what adopt wrote so far
 
     # 3. Take over only what the package fully covers.
-    replaced = []
+    replaced = progress["replaced"]
     for piece in report["pieces"]:
         if piece["action"] != "replace":
             continue
