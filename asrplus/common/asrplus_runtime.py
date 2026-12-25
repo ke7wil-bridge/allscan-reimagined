@@ -284,7 +284,7 @@ def write_mode(mode: str, mode_file: Path = MODE_FILE) -> None:
     mode_file.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     staged = mode_file.with_name("." + mode_file.name + ".new")
     staged.write_text(json.dumps({"schema": 1, "mode": mode}) + "\n", encoding="utf-8")
-    os.chmod(staged, 0o640)
+    os.chmod(staged, 0o600)
     os.replace(staged, mode_file)
 
 
