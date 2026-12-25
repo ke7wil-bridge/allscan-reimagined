@@ -6,7 +6,7 @@ It is off until you set it up, and you can turn it off at any time.
 
 What you need:
 
-- ASR already installed and working on every node.
+- ASR already installed and working on every node, directly on the machine. A Docker node can only be a member (test stage): `sudo sh install.sh --docker` on the Docker host; a plain install there refuses and changes nothing. On a Docker member, turning the capacity limit on stages the module and waits: press "Restart now" on the node (calls drop about a minute), then check the limit counts and refuses, and that turning it off and restarting again brings the stock module back.
 - The controller must be reachable from each member over SSH (port 22) on
   your own network. Members never need to be reachable from outside.
 - About 10 minutes for the first two nodes.

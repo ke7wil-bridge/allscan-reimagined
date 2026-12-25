@@ -71,6 +71,7 @@ export default function UpdateAsrDialog({
   const { job, jobId, running, connectionMessage, start, clearFinished } = useBrowserUpdateJob()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
+  const [confirmRollback, setConfirmRollback] = useState(false)
   const activeView = running ? 'update' : view
 
   useEffect(() => {
@@ -115,6 +116,7 @@ export default function UpdateAsrDialog({
     })
   }
   const targetNotes = resolveOfferedNotes(available)
+  const rollback = () => { setConfirmRollback(false); void run(() => start('rollback')) }
   const apply = () => { if (targetNotes) void run(() => start(targetNotes.offer)) }
   const notes = installedNotes || (available && !available.updateAvailable && available.checkStatus !== 'pending' && !busy)
     ? ASR_WHATS_NEW : targetNotes
@@ -190,18 +192,18 @@ export default function UpdateAsrDialog({
             ? 'Check for supported AllScan and ASR updates, then install them here. The authenticated host broker verifies the release, backs up persistent volumes, replaces the container, and runs health checks.'
             : 'Check for supported AllScan and ASR updates, then install them here in the browser. ASR verifies pinned release files and creates a rollback backup automatically.'}</p>
         {job ? <div className="asr-update-job" role="status" aria-live="polite">
-          <strong className={job.state === 'complete' && !running ? 'asr-update-success' : undefined}>{job.state === 'complete' && !running ? 'Update Successful' : running && (connectionMessage || job.state === 'complete' || job.state === 'failed') ? 'Checking update status…' : LABELS[job.state] || 'Checking update status…'}</strong>
+          <strong className={job.state === 'complete' && !running ? 'asr-update-success' : undefined}>{job.state === 'complete' && !running ? (job.rollback ? 'Rollback Successful' : 'Update Successful') : running && (connectionMessage || job.state === 'complete' || job.state === 'failed') ? 'Checking update status…' : LABELS[job.state] || 'Checking update status…'}</strong>
           <UpdateProgress jobId={job.jobId} state={job.state} running={running} />
           {running && <p>{connectionMessage ? 'Waiting to reconnect and confirm the latest update status.' : STAGE_DETAILS[job.state] || 'Waiting for confirmed update status.'}</p>}
           {!connectionMessage && job.message && job.state !== 'complete' && job.state !== 'failed' ? <p>{job.message}</p> : null}
           {running ? <ActiveUpdateNotice /> : null}
           {job.state === 'complete' && !running ? <>
-            <p>{job.availableVersion ? `ASR ${job.availableVersion} was installed successfully.` : 'ASR reported a successful installation.'}</p>
+            <p>{job.rollback ? `ASR went back to ${job.rollback.toVersion}. Your settings from before the last update were restored; a copy of the newer settings was kept.` : job.availableVersion ? `ASR ${job.availableVersion} was installed successfully.` : 'ASR reported a successful installation.'}</p>
             <p>It is safe to close this window. Select Reload ASR to load the updated interface.</p>
             <button type="button" onClick={() => window.location.reload()}>Reload ASR</button>
           </> : null}
           {job.state === 'failed' && !running ? <>
-            <p><strong>Update not installed.</strong></p>
+            <p><strong>{job.rollback ? 'Rollback not completed.' : 'Update not installed.'}</strong></p>
             <p><strong>Failure:</strong> {job.failureReason || 'The safety checks or installation did not complete.'}</p>
             <p><strong>Restoration:</strong> {job.restoration === 'succeeded'
               ? 'The previous installation was restored successfully.'
@@ -244,6 +246,18 @@ export default function UpdateAsrDialog({
           {available && !hasUpdate && available.checkStatus !== 'pending' ? <p>ASR is up to date.</p> : null}
           {available?.checkStatus === 'pending' ? <p>Release information is not available yet. Try checking again shortly.</p> : null}
         </> : null}
+        {!job && !running && containerManaged && available?.rollback ? <section className="asr-release-details" aria-label="Go back to the previous version">
+          <h3>Go back to the previous version</h3>
+          {available.rollback.available ? <>
+            <p>The last update changed ASR from <strong>{available.rollback.toVersion}</strong> to <strong>{available.rollback.fromVersion}</strong>. If something is not working, you can go back. ASR will be briefly unavailable and settings changed since that update will be set back (a copy is kept).</p>
+            {confirmRollback
+              ? <div className="asr-update-actions">
+                  <button type="button" disabled={busy} onClick={rollback}>Yes, go back to {available.rollback.toVersion}</button>
+                  <button type="button" disabled={busy} onClick={() => setConfirmRollback(false)}>Cancel</button>
+                </div>
+              : <div className="asr-update-actions"><button type="button" disabled={busy} onClick={() => setConfirmRollback(true)}>Roll Back…</button></div>}
+          </> : <p>Going back is not available: {available.rollback.reason || 'no earlier version is saved.'}</p>}
+        </section> : null}
         {!job && connectionMessage ? <p role="status">{connectionMessage}</p> : null}
         {error ? <p className="asr-update-error" role="alert">{error}</p> : null}
         </>}

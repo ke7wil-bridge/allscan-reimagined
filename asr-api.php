@@ -882,6 +882,7 @@ function asr_updater_command(string $operation, string $jobId = '', ?array $offe
         'preflight' => '--preflight-json',
         'queue' => '--queue-update',
         'recover' => '--recover-json',
+        'rollback' => '--rollback',
         'status' => '--status-json',
         'diagnostic' => '--diagnostic-json',
     ];
@@ -5908,7 +5909,7 @@ if ($action === 'update-job-report') {
     echo $report;
     exit;
 }
-if (in_array($action, ['update-check', 'update-preflight', 'update-queue', 'update-recover', 'update-job-status'], true)) {
+if (in_array($action, ['update-check', 'update-preflight', 'update-queue', 'update-recover', 'update-rollback', 'update-job-status'], true)) {
     header('Cache-Control: no-store');
     asr_require_admin();
     if ($action === 'update-check') asr_json(asr_updater_command('check'));
@@ -5931,7 +5932,7 @@ if (in_array($action, ['update-check', 'update-preflight', 'update-queue', 'upda
         }
         asr_json(asr_updater_command('queue', '', $offer));
     }
-    asr_json(asr_updater_command($action === 'update-preflight' ? 'preflight' : 'recover'));
+    asr_json(asr_updater_command(['update-preflight' => 'preflight', 'update-rollback' => 'rollback'][$action] ?? 'recover'));
 }
 if ($action === 'bridge-clients') {
     asr_require_read();
