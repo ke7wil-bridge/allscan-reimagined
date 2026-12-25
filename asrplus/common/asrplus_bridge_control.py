@@ -57,6 +57,34 @@ class BridgeControlError(ValueError):
     """A bridge request is not one of ASR's bounded controls."""
 
 
+# ASR's own Net Bridge keys: each DMR network is "dmr-<network>" (same pattern as
+# scripts/asr-net-bridge-mode-control.py). ASRPlus takes the choices from ASR's
+# provisioned bridge cards, never from a list of its own.
+NETWORK_RE = re.compile(r"[a-z][a-z0-9]{1,23}")
+
+
+def net_key(bridge: dict) -> str:
+    """ASR's Net Bridge key for a card: dmr-<network> for DMR networks, else the mode."""
+    mode = _mode(bridge)
+    if mode == "dmr" and str(bridge.get("cardType", "")) == "dmr_net":
+        network = str(bridge.get("dmrNetwork") or "tgif").lower()
+        return f"dmr-{network}" if NETWORK_RE.fullmatch(network) else "dmr"
+    return mode
+
+
+def active_key(config: dict) -> str:
+    """The saved Net Bridge selection as ASR's key (netBridgeMode + netBridgeDmrNetwork)."""
+    mode = str(config.get("netBridgeMode", "")).lower()
+    if mode == "dmr":
+        network = str(config.get("netBridgeDmrNetwork") or "tgif").lower()
+        return f"dmr-{network}" if NETWORK_RE.fullmatch(network) else "dmr"
+    return mode
+
+
+def valid_net_key(value: str) -> bool:
+    return value in NET_MODES or (value.startswith("dmr-") and bool(NETWORK_RE.fullmatch(value[4:])))
+
+
 def _mode(bridge: dict) -> str:
     mode = str(bridge.get("mode", "")).lower()
     if mode in MODES:
@@ -173,7 +201,7 @@ def clean_request(command: dict) -> dict:
         raise BridgeControlError("bridge client is not allowed for this action")
     if client_id and (operation != "kick" or not CLIENT_ID.fullmatch(client_id) or int(client_id) < 1):
         raise BridgeControlError("invalid bridge client ID")
-    if operation == "mode" and mode not in NET_MODES:
+    if operation == "mode" and not valid_net_key(mode):
         raise BridgeControlError("invalid Net Bridge mode")
     if operation != "mode" and mode:
         raise BridgeControlError("bridge mode is not allowed for this action")
@@ -265,16 +293,16 @@ def plan(request: dict, bridge: dict, actor: str, *, active_mode: str = "",
     steps = []
     mode = _mode(bridge)
     if (operation == "connect" and str(bridge.get("cardType", "")) in NET_CARD_TYPES
-            and active_mode != mode):
+            and active_mode != net_key(bridge)):
         # Node 1999 carries one mode at a time: switch first, as asr-api.php does.
-        steps.append(([MODE_HELPER, "--mode", mode], "mode"))
+        steps.append(([MODE_HELPER, "--mode", net_key(bridge)], "mode"))
     steps.append((_link_argv(request, bridge, actor, ysf_runtime), "link"))
     return steps
 
 
 def arguments(request: dict, bridge: dict, actor: str) -> list[str]:
     """The final helper invocation for a request (the step that does the action)."""
-    return plan(request, bridge, actor, active_mode=_mode(bridge))[-1][0]
+    return plan(request, bridge, actor, active_mode=net_key(bridge))[-1][0]
 
 
 def _payload(stdout: str) -> Optional[dict]:
@@ -310,10 +338,14 @@ def execute(command: dict, *, config_path: Path = CONFIG, ysf_runtime: Path = YS
         bridge = _bridges(config).get(request["bridgeId"])
         if bridge is None:
             raise BridgeControlError("bridge is not configured in ASR")
+        if request["operation"] == "mode" and request["bridgeMode"] not in {
+                net_key(row) for row in _bridges(config).values()
+                if str(row.get("cardType", "")) in NET_CARD_TYPES}:
+            raise BridgeControlError("that Net Bridge mode is not installed in ASR on this node")
         if request["operation"] == "kick" and not kick_supported(bridge):
             raise BridgeControlError("ASR has no verified Kick for this bridge")
         steps = plan(request, bridge, str(command.get("actor", "unknown")),
-                     active_mode=str(config.get("netBridgeMode", "")).lower(), ysf_runtime=ysf_runtime)
+                     active_mode=active_key(config), ysf_runtime=ysf_runtime)
         message = ""
         for index, (argv, check) in enumerate(steps):
             result = runner(argv, capture_output=True, text=True, timeout=STEP_TIMEOUT, check=False)
@@ -332,4 +364,4 @@ def execute(command: dict, *, config_path: Path = CONFIG, ysf_runtime: Path = YS
 
 
 __all__ = ["BridgeControlError", "MAX_SECONDS", "clean_request", "execute", "kick_supported",
-           "load_bridges", "plan"]
+           "load_bridges", "plan", "net_key", "active_key", "valid_net_key"]
