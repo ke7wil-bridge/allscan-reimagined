@@ -461,7 +461,7 @@ def problems(env: capnet.Env, settings: dict, state: dict | None = None) -> tupl
     net = capnet.network(env)
     current = capnet.load_settings(env, net)
     feed = capacity._read_json(env.path(MASTER_FEED))
-    feed_age = _age((feed if isinstance(feed, dict) else {}).get("generated_epoch"), now)
+    feed_age = _age((feed if isinstance(feed, dict) else {}).get("generatedEpoch"), now)
     if events["stale"] and (feed_age is None or feed_age >= limits["staleMinutes"] * 60):
         active["stale:" + net.controller.id] = {
             "kind": "stale", "urgent": True,
