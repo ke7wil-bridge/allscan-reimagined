@@ -6,7 +6,7 @@ const speechCtor = (): (new () => Recognition) | null => { const w = window as u
 const VOICE_KEY = 'asr-assistant-voice'
 type Line = { who: 'you' | 'assistant' | 'error'; text: string }
 
-export default function AssistantChat({ mode, onAction }: { mode: string; onAction?: (action: AssistantAction['action'], node: string) => Promise<void> }) {
+export default function AssistantChat({ mode, onAction }: { mode: string; onAction?: (item: AssistantAction) => Promise<void> }) {
   const [open, setOpen] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
@@ -39,7 +39,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
       if (voice && canSpeak && answer.text) { window.speechSynthesis.cancel(); window.speechSynthesis.speak(new SpeechSynthesisUtterance(answer.text)) }
       // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as ASR Assist.
       if (onAction) for (const item of answer.actions) {
-        try { await onAction(item.action, item.node) } catch { setLines(prev => [...prev, { who: 'error', text: 'That action did not run.' }]) }
+        try { await onAction(item) } catch { setLines(prev => [...prev, { who: 'error', text: 'That action did not run.' }]) }
       }
     } catch (error) { setLines(prev => [...prev, { who: 'error', text: error instanceof Error ? error.message : 'That did not work.' }]) }
     finally { setBusy(false) }

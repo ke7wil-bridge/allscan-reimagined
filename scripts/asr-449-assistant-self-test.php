@@ -175,6 +175,10 @@ t('capabilities report this node', count($caps) === 6 && $caps[0]['detail'] === 
 $caps = asr_assistant_capabilities(static function ($t) { throw new RuntimeException('x'); });
 t('capabilities survive a broken tool', $caps[0]['ok'] === false);
 t('quick command synonyms', asr_assistant_quick_action('drop 2000') === ['action' => 'disconnect', 'node' => '2000'] && asr_assistant_quick_action('hang up on 55') === ['action' => 'disconnect', 'node' => '55'] && asr_assistant_quick_action('listen to 77') === ['action' => 'monitor', 'node' => '77'] && asr_assistant_quick_action('Can you link to 2000?') === ['action' => 'connect', 'node' => '2000']);
+t('admin quick commands', asr_assistant_quick_action('restart asterisk', true) === ['action' => 'restart_asterisk'] && asr_assistant_quick_action('repair dmr', true) === ['action' => 'bridge_repair', 'target' => 'dmr'] && asr_assistant_quick_action('reconnect the ysf bridge', true) === ['action' => 'bridge_connect', 'target' => 'ysf'] && asr_assistant_quick_action('kick w1aw from dmr', true) === ['action' => 'kick', 'target' => 'W1AW', 'bridge' => 'dmr'] && asr_assistant_quick_action('kick w1aw', true) === ['action' => 'kick', 'target' => 'W1AW']);
+t('admin commands refused for non-admins', asr_assistant_quick_action('restart asterisk', false) === null && asr_assistant_quick_action('repair dmr', false) === null && asr_assistant_action_check('restart_asterisk', '', '', '', false) === null && asr_assistant_action_check('kick', '', 'W1AW', '', false) === null);
+t('admin action input is validated', asr_assistant_action_check('kick', '', 'W1;reboot', '', true) === null && asr_assistant_action_check('bridge_repair', '', '../etc', '', true) === null && asr_assistant_action_check('format_disk', '', 'x', '', true) === null);
+t('admin tool only offered to admins', !str_contains(json_encode(asr_assistant_action_tool(false)), 'restart_asterisk') && str_contains(json_encode(asr_assistant_action_tool(true)), 'restart_asterisk'));
 t('quick command rejects extras', asr_assistant_quick_action('connect 2000; reboot') === null && asr_assistant_quick_action('who is connected 2000') === null && asr_assistant_quick_action('connect 123456789') === null);
 $r = $run($cfg('unknown'));
 t('unknown tool refused, nothing run', $r['ok'] && str_contains($r['text'], 'not available') && $r['tools'] === []);
@@ -221,7 +225,7 @@ t('ask route requires POST, same origin, header, enabled and sign-in',
 t('settings route is admin-only POST', (bool) preg_match("/action === 'assistant-settings-save'\)\s*\{\s*asr_require_post\(\); asr_require_same_origin\(\); asr_require_admin\(\);/", $api));
 t('provider block has no shell or file-write of secrets elsewhere', !preg_match('/shell_exec|\bexec\(|system\(|passthru|proc_open|asr_runtime_secrets|amipass/i', $provider));
 t('key is never returned by an API payload', !str_contains($provider, "'apiKey' =>") || substr_count($provider, "'apiKey' =>") === 1);
-t('settings route is admin-only and ask route uses provider path', str_contains($api, 'asr_assistant_model_turn($config, $question, null, null, null, null, null, modifyOk())'));
+t('settings route is admin-only and ask route uses provider path', str_contains($api, 'asr_assistant_model_turn($config, $question, null, null, null, null, null, modifyOk(), adminUser())'));
 t('server copies identical', file_get_contents(__DIR__ . '/../asr-api.php') === $api);
 foreach (glob($dir . '/*') as $f) is_dir($f) ? (array_map('unlink', glob($f . '/*')) + [rmdir($f)]) : unlink($f); rmdir($dir);
 echo "OK $n checks\n";

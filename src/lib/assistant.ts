@@ -8,7 +8,7 @@ export type AssistantSettings = {
 }
 export type AssistantStatus = {
   ok: boolean; enabled: boolean; mode: 'quick' | 'local' | 'cloud'
-  canUse: boolean; canAct?: boolean; canConfigure: boolean; settings?: AssistantSettings
+  canUse: boolean; canAct?: boolean; canActAdmin?: boolean; canConfigure: boolean; settings?: AssistantSettings
 }
 
 const api = (action: string) => `${asrPath('asr-api.php')}?action=${action}`
@@ -46,12 +46,27 @@ export async function saveAssistantSettings(value: {
   return await post('assistant-settings-save', 'assistant-settings', body) as unknown as AssistantStatus
 }
 
-export type AssistantAction = { action: 'connect' | 'disconnect' | 'monitor' | 'localmonitor'; node: string }
-const ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor']
+const NODE_ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor'] as const
+const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick'] as const
+export type AssistantAction = { action: typeof NODE_ACTIONS[number] | typeof ADMIN_ACTIONS[number]; node?: string; target?: string; bridge?: string }
+const NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/
+const CALL = /^[A-Za-z0-9/-]{3,16}$/
+
+/** Keep only well-formed actions from the allowlist; the page re-checks permission before running any. */
+function cleanAction(value: unknown): AssistantAction | null {
+  if (!value || typeof value !== 'object') return null
+  const a = value as Record<string, unknown>, action = String(a.action ?? '')
+  const str = (v: unknown) => typeof v === 'string' ? v : ''
+  if ((NODE_ACTIONS as readonly string[]).includes(action)) return /^[0-9]{1,7}$/.test(str(a.node)) ? { action: action as AssistantAction['action'], node: str(a.node) } : null
+  if (!(ADMIN_ACTIONS as readonly string[]).includes(action)) return null
+  if (action === 'restart_asterisk') return { action }
+  if (action === 'kick') return CALL.test(str(a.target)) && (!str(a.bridge) || NAME.test(str(a.bridge))) ? { action, target: str(a.target), ...(str(a.bridge) ? { bridge: str(a.bridge) } : {}) } : null
+  return NAME.test(str(a.target)) ? { action: action as AssistantAction['action'], target: str(a.target) } : null
+}
 
 export async function askAssistant(text: string): Promise<{ text: string; mode: string; actions: AssistantAction[] }> {
   const data = await post('assistant-ask', 'assistant', new URLSearchParams({ text }))
-  const actions = (Array.isArray(data.actions) ? data.actions : []).filter((a): a is AssistantAction => !!a && typeof a === 'object' && ACTIONS.includes((a as AssistantAction).action) && /^[0-9]{1,7}$/.test(String((a as AssistantAction).node))).slice(0, 1)
+  const actions = (Array.isArray(data.actions) ? data.actions : []).map(cleanAction).filter((a): a is AssistantAction => a !== null).slice(0, 1)
   return { text: String(data.text ?? ''), mode: String(data.mode ?? 'quick'), actions }
 }
 

@@ -25,7 +25,7 @@ try {
     for (const mobile of fixture === 'admin-settings' || fixture === 'user-chat' ? [false, true] : [false]) {
       const page = await browser.newPage({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 } })
       const server = { enabled: fixture === 'user-chat' || fixture === 'user-error', provider: 'quick', localUrl: '', cloudUrl: 'https://api.openai.com/v1', model: '', share: [], keySaved: false }
-      const seen = { status: 0, ask: [], save: [], connect: [] }
+      const seen = { status: 0, ask: [], save: [], connect: [], restart: 0 }
       await page.route('**/*', async route => {
         const req = route.request(), u = new URL(req.url()), action = u.searchParams.get('action')
         if (u.origin !== new URL(url).origin) return route.abort()
@@ -35,6 +35,7 @@ try {
           const response = await route.fetch(), payload = await response.json(), signed = fixture !== 'guest'
           return route.fulfill({ response, json: { ...payload, loggedIn: signed, isAdmin: false, canModify: signed, canWrite: false, permission: signed ? 4 : 0 } })
         }
+        if (u.pathname.endsWith('/astapi/cmd.php')) { seen.restart++; return route.fulfill({ body: 'ok' }) }
         if (u.pathname.endsWith('/astapi/connect.php')) { seen.connect.push(Object.fromEntries(new URLSearchParams(req.postData() || ''))); return route.fulfill({ body: 'Connected 2000' }) }
         if (action === 'assistant-status') {
           seen.status++; assert.equal(req.method(), 'GET')
@@ -46,6 +47,7 @@ try {
           const text = new URLSearchParams(req.postData() || '').get('text'); seen.ask.push(text)
           if (fixture === 'user-error') return route.fulfill({ status: 502, json: { ok: false, error: 'The model could not be reached.' } })
           if (text === 'connect to 2000') return route.fulfill({ json: { ok: true, text: 'Sending: connect 2000.', tools: [], mode: 'quick', actions: [{ action: 'connect', node: '2000' }, { action: 'connect', node: '3000' }] } })
+          if (text === 'restart asterisk') return route.fulfill({ json: { ok: true, text: 'Restarting.', tools: [], mode: 'quick', actions: [{ action: 'restart_asterisk' }] } })
           if (text === 'connect to 9; reboot') return route.fulfill({ json: { ok: true, text: 'No.', tools: [], mode: 'quick', actions: [{ action: 'restart', node: '9' }] } })
           return route.fulfill({ json: { ok: true, text: text.includes('<') ? 'Plain <b>text</b> only' : '2 node(s) linked: HUB 2000, W1AW 1234.', tools: ['connections'], mode: 'quick' } })
         }
@@ -131,6 +133,8 @@ try {
           await chat.getByText(/2 node\(s\) linked/).waitFor(); assert.equal(seen.ask.length, 2)
           await chat.getByLabel('Your question').fill('connect to 9; reboot'); await chat.getByRole('button', { name: 'Send' }).click()
           await chat.getByText('No.').waitFor(); assert.deepEqual(seen.connect, [], 'unknown action from the server is never run')
+          await chat.getByLabel('Your question').fill('restart asterisk'); await chat.getByRole('button', { name: 'Send' }).click()
+          await chat.getByText('Restarting.').waitFor(); await page.waitForTimeout(400); assert.equal(seen.restart, 0, 'a non-admin can never restart Asterisk through ASR Assist')
           await chat.getByLabel('Your question').fill('connect to 2000'); await chat.getByRole('button', { name: 'Send' }).click()
           await chat.getByText('Sending: connect 2000.').waitFor(); await page.waitForTimeout(600)
           assert.equal(seen.connect.length, 1, 'exactly one action runs, no confirm tap'); assert.equal(seen.connect[0].button, 'connect'); assert.equal(seen.connect[0].remotenode, '2000')

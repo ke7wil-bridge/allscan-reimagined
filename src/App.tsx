@@ -5,6 +5,7 @@ import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
 import SystemHealthPanel, { HealthMenuDot } from './components/SystemHealthPanel'
 import AssistantHost from './components/AssistantHost'
+import type { AssistantAction } from './lib/assistant'
 import { healthAttention, useSystemHealth } from './lib/systemHealth'
 import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
@@ -1620,6 +1621,37 @@ function App({ config }: { config: RuntimeConfig }) {
     setOpenSubmenu(null)
   }
 
+  // ASR Assist runs one validated action with the signed-in user's own permissions (no confirm tap, by owner ruling).
+  async function runAssistantAction(item: AssistantAction) {
+    const say = (text: string) => appendNodeMessage(`ASR Assist: ${text}`)
+    if (item.action === 'connect' || item.action === 'disconnect' || item.action === 'monitor' || item.action === 'localmonitor') {
+      say(`${item.action} ${item.node}`); await runCommandForNode(item.action, item.node ?? ''); return
+    }
+    if (!authStatus.isAdmin) { say('That needs an administrator.'); return }
+    if (item.action === 'restart_asterisk') {
+      if (!authStatus.canWrite) { say('You do not have permission to restart Asterisk.'); return }
+      say('restarting Asterisk now. All links drop for a few seconds and the node is back in about a minute.')
+      try { say(await restartAsteriskCommand(config.node) || 'Restart Asterisk command sent.') } catch (error) { say(error instanceof Error ? error.message : 'Restart Asterisk failed.') }
+      return
+    }
+    const want = (item.action === 'kick' ? item.bridge : item.target)?.toLowerCase().trim() ?? ''
+    const cards = bridgeState.cards
+    const matches = want ? cards.filter(card => card.id.toLowerCase() === want || card.title.toLowerCase() === want || card.mode.toLowerCase() === want || card.title.toLowerCase().includes(want)) : []
+    if (item.action !== 'kick') {
+      if (matches.length !== 1) { say(matches.length ? `"${item.target}" matches more than one bridge. Say the full bridge name.` : `no bridge is named "${item.target}".`); return }
+      const card = matches[0]
+      if (item.action === 'bridge_repair') { say(`repairing ${card.title}. Other bridges are not touched.`); await repairBridge(card, false); return }
+      if (!card.standardLinkControl) { say(`${card.title} has no link control.`); return }
+      say(`${item.action === 'bridge_connect' ? 'connecting' : 'disconnecting'} ${card.title}`)
+      await controlStandardLink(card, item.action === 'bridge_connect' ? 'connect' : 'disconnect'); return
+    }
+    const callsign = (item.target ?? '').toUpperCase()
+    const found = (want ? matches : cards).flatMap(card => card.detailRows.filter(row => !row.empty && row.label.replace(/\s+[A-Z]$/i, '').trim().toUpperCase() === callsign).map(row => ({ card, row })))
+    if (found.length !== 1) { say(found.length ? `${callsign} is on more than one bridge. Say which bridge.` : `${callsign} is not connected to a bridge.`); return }
+    say(`kicking ${callsign} from ${found[0].card.title}`)
+    await kickBridgeConnectedClient(callsign, found[0].card.id, found[0].card.mode, found[0].row.clientId)
+  }
+
   const restartAsterisk = () => {
     if (!authStatus.canWrite) return
     if (!confirmDestructive('Restart Asterisk now? Active connections will drop.')) return
@@ -3011,10 +3043,10 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function repairBridge(card: BridgeCardView) {
+  async function repairBridge(card: BridgeCardView, askFirst = true) {
     const owner = `repair-${card.id}`
     if (!card.repairAvailable || !beginBridgeControl(owner)) return
-    if (!window.confirm(`Restart only the approved ${card.title} service chain? Other bridges will not be restarted.`)) {
+    if (askFirst && !window.confirm(`Restart only the approved ${card.title} service chain? Other bridges will not be restarted.`)) {
       endBridgeControl(owner)
       return
     }
@@ -4937,7 +4969,7 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
       ) : null}
 
-      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} onAction={async (action, node) => { appendNodeMessage(`ASR Assist: ${action} ${node}`); await runCommandForNode(action, node) }} /> : null}
+      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} onAction={runAssistantAction} /> : null}
 
       {systemHealthOpen && authStatus.isAdmin ? <SectionErrorBoundary section="System Health" onClose={() => setSystemHealthOpen(false)}><SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /></SectionErrorBoundary> : null}
 
