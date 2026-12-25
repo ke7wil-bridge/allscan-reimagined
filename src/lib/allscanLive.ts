@@ -122,12 +122,6 @@ export function netBridgeModeProtocol(mode: string | undefined | null): string {
   return key.startsWith('dmr-') ? 'dmr' : key
 }
 
-/** Network part of a DMR mode key, or '' for other modes. */
-export function netBridgeModeDmrNetwork(mode: string | undefined | null): string {
-  const key = normalizeNetBridgeModeKey(mode)
-  return key.startsWith('dmr-') ? key.slice(4) : ''
-}
-
 export type NetBridgeModeOption = { value: string; label: string; setUp: boolean }
 
 // Full names for the Net Bridge Mode box. All DMR networks sit side by side first
