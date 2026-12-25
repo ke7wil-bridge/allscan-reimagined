@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import AssistantVoiceSettings from './AssistantVoiceSettings'
 import { fetchAssistantCapabilities, saveAssistantSettings, type AssistantSettings, type AssistantStatus } from '../lib/assistant'
 
 export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
@@ -65,6 +66,7 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
         <ul>{capabilities.map(c => <li key={c.label}>{c.ok ? '✓' : '✗'} {c.label} &mdash; {c.detail}</li>)}</ul>
       </div> : null}
 
+      <AssistantVoiceSettings />
       <fieldset>
         <legend>How should it answer?</legend>
         <label><input type="radio" name="provider" value="quick" checked={provider === 'quick'} onChange={() => setProvider('quick')} />

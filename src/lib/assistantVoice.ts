@@ -65,3 +65,8 @@ export function spokenDigits(text: string): string {
     .replace(/\b(node|nodes|tg|talkgroup|reflector|schedule|number)(\s+)(\d+)\b/gi, (_m, w: string, sp: string, d: string) => `${w}${sp}${spell(d)}`)
     .replace(/\b\d{3,}\b/g, d => spell(d))
 }
+
+export const VOICE_EVENT = 'asr-assistant-voice-changed'
+export function announceVoiceChange() { try { window.dispatchEvent(new Event(VOICE_EVENT)) } catch { /* no window */ } }
+/** Current voice preferences for this browser, read when needed (the settings page changes them). */
+export function readVoicePrefs() { return { mic: readFlag(MIC_KEY) || readFlag('asr-assistant-voice'), speak: readFlag(SPEAK_KEY), voiceName: readValue(VOICE_NAME_KEY), rate: Number(readValue(RATE_KEY)) || 1 } }
