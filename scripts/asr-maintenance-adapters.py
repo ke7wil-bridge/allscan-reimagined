@@ -89,6 +89,14 @@ def recover_public_virtual_update(backend, job):
     if status.get("state") == "complete":
         return ("succeeded" if public_update_proven(
             job, backend.public_completion_evidence(job)) else None)
+    if (status.get("state") == "failed" and status.get("manualInterventionRequired") is False
+            and status.get("restoration") in ("not_needed", "succeeded")):
+        # The job refused before changing anything, or its own recovery
+        # already restored the node. Clear only on fresh independent proof.
+        evidence = backend.public_failure_evidence(job)
+        return ("recovered" if isinstance(evidence, dict) and evidence.get("ok") is True
+                and evidence.get("jobId") == job and evidence.get("healthVerified") is True
+                and not backend.active_jobs() else None)
     if not backend.requires_recovery(status):
         return None
     # The #555 integration must add expected_job and validate it while holding

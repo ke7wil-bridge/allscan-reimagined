@@ -1830,6 +1830,18 @@ def stable_file_digest(directory: Path, name: str) -> str:
         os.close(parent)
 
 
+def live_entry_exists(directory: Path, name: str) -> bool:
+    """Whether a name exists in the live volume directory, without following links."""
+    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.stat(name, dir_fd=parent, follow_symlinks=False)
+        return True
+    except FileNotFoundError:
+        return False
+    finally:
+        os.close(parent)
+
+
 def verify_public_preservation(backup: Path, mounts: list[dict[str, str]]) -> None:
     """Compare selected live configuration and favorites against pre-update data.
 
@@ -1845,6 +1857,10 @@ def verify_public_preservation(backup: Path, mounts: list[dict[str, str]]) -> No
         with tarfile.open(backup / f"volume-{index}.tar.gz", "r:gz") as archive:
             for name in names:
                 members = [m for m in archive.getmembers() if m.name == "data/" + name]
+                if not members and not live_entry_exists(directory, name):
+                    # Never created (for example no favorites saved yet) and
+                    # still absent: nothing to preserve, nothing migrated.
+                    continue
                 if (len(members) != 1 or not members[0].isfile()
                         or members[0].size > 4 * 1024 * 1024):
                     raise UpdateError("Required configuration backup entry missing or invalid")
@@ -2613,12 +2629,7 @@ def public_completion_evidence(job: str) -> dict[str, Any]:
         verify_public_preservation(BACKUPS / job, mounts)
         verify_public_authority_files(authority)
         require_persistent_echolink_consumer(container, record["compose"], authority["consumerMarkers"])
-        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
-        feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
-                    "/run/asr-echolink-identity/sessions.json"], timeout=10)
-        if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
-                or state.get("NRestarts") != "0" or state.get("Result") != "success"
-                or feed.returncode or not fresh_echolink_feed(feed.stdout, now=time.time(), not_before=0)):
+        if not public_producer_healthy(web):
             raise UpdateError("Completed EchoLink authority is not healthy")
         if active_jobs() or inspect(web).get("Id") != container.get("Id"):
             raise UpdateError("Completed container changed during verification")
@@ -2648,20 +2659,87 @@ def public_rollback_evidence(job: str) -> dict[str, Any]:
         if (selected.web_container != web or result.get("currentVersion") != version
                 or result.get("offer") != {k: authority["hold"][k] for k in ("version", "sha256")}):
             raise UpdateError("Rollback identity mismatch")
+        backend().validate_active_profile(selected)
         container = inspect(web)
-        if installed_version(web) != version or not healthy(web, version):
+        if (container.get("Image") != result.get("imageId")
+                or installed_version(web) != version or not healthy(web, version)):
             raise UpdateError("Rolled-back container identity or health mismatch")
         verify_public_authority_files(authority)
         require_persistent_echolink_consumer(container, record["compose"], authority["consumerMarkers"])
-        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
-        feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
-                    "/run/asr-echolink-identity/sessions.json"], timeout=10)
-        if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
-                or state.get("NRestarts") != "0" or state.get("Result") != "success"
-                or feed.returncode or not fresh_echolink_feed(feed.stdout, now=time.time(), not_before=0)):
+        if not public_producer_healthy(web):
             raise UpdateError("Rolled-back EchoLink authority is not healthy")
+        if active_jobs() or inspect(web).get("Id") != container.get("Id"):
+            raise UpdateError("Rolled-back container changed during verification")
         return {"ok": True, "node": "641890", "jobId": job, "installedVersion": version,
                 "healthVerified": True, "echoLinkVerified": True}
+
+
+def public_failure_evidence(job: str) -> dict[str, Any]:
+    """Read-only proof that a failed coordinated job left the node working.
+
+    Covers a job that refused before changing anything (radio busy, changed
+    producer, ...) and one whose own recovery already put the current version
+    back and re-armed the EchoLink producer. Without this proof the
+    coordinator keeps the admission for administrator review.
+    """
+    with guard():
+        if active_jobs():
+            raise UpdateError("Unresolved maintenance prevents failure proof")
+        result = read_status(job)
+        if (result.get("state") != "failed" or result.get("manualInterventionRequired") is not False
+                or result.get("restoration") not in {"not_needed", "succeeded"}):
+            raise UpdateError("Failure evidence is unavailable")
+        selected = profile()
+        web = "allscan-reimagined-layered-allscan-1"
+        if selected.web_container != web or selected.asterisk_container != "allstarlink3":
+            raise UpdateError("Failure proof is restricted to the reviewed Virtual host profile")
+        backend().validate_active_profile(selected)
+        container = inspect(web)
+        version = installed_version(web)
+        if not healthy(web, version):
+            raise UpdateError("Current container is not healthy")
+        meta = approved_compose(compose_metadata(container))
+        if not any(os.path.lexists(path) for path in ECHOLINK_DOCKER_SERVICE_PATHS):
+            require_echolink_service_removed(web)
+        else:
+            unit = ECHOLINK_DOCKER_UNIT_PATH
+            if (not host_existing(unit)
+                    or hashlib.sha256(unit.read_bytes()).hexdigest() != PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA
+                    or not all(host_existing(ECHOLINK_DOCKER_DEST / name) for name in ECHOLINK_DOCKER_FILES)):
+                raise UpdateError("Public authority producer is incomplete")
+            for path in ECHOLINK_HOST_MARKERS:
+                trusted_marker(path)
+            link = ECHOLINK_DOCKER_SERVICE_PATHS[2]
+            if not link.is_symlink() or link.resolve() != unit:
+                raise UpdateError("Public authority boot enablement changed")
+            require_public_boot_interlock()
+            require_persistent_echolink_consumer(container, meta, public_consumer_snapshot())
+            if not public_producer_healthy(web):
+                raise UpdateError("EchoLink authority is not healthy")
+        if active_jobs() or inspect(web).get("Id") != container.get("Id"):
+            raise UpdateError("Container changed during verification")
+        return {"ok": True, "node": "641890", "jobId": job, "installedVersion": version,
+                "healthVerified": True}
+
+
+def public_producer_healthy(web: str, *, samples: int = 10) -> bool:
+    """Producer running cleanly with a fresh feed (<= 5 s old).
+
+    The freshness limit is unchanged; a few one-second samples only absorb a
+    single slow publication on a loaded host instead of blocking maintenance.
+    """
+    for sample in range(samples):
+        state = systemd_properties(ECHOLINK_DOCKER_UNIT)
+        if (state.get("ActiveState") != "active" or state.get("SubState") != "running"
+                or state.get("NRestarts") != "0" or state.get("Result") != "success"):
+            return False
+        feed = run(["/usr/bin/docker", "exec", web, "/usr/bin/head", "-c", "2097153",
+                    "/run/asr-echolink-identity/sessions.json"], timeout=10)
+        if feed.returncode == 0 and fresh_echolink_feed(feed.stdout, now=time.time(), not_before=0):
+            return True
+        if sample + 1 < samples:
+            time.sleep(1)
+    return False
 
 
 def diagnostic(job: str) -> dict[str, Any]:
@@ -2806,10 +2884,19 @@ def coordinator_enrolled():
         raise UpdateError("Host maintenance enrollment is unavailable or invalid") from exc
 
 
-def require_coordinator_ready():
+def require_coordinator_ready(wait_seconds: float = 5):
     core = maintenance_module("asr-maintenance-coordinator.py")
-    if core.Coordinator().status().get("state") != "ready":
-        raise UpdateError("Host maintenance is busy or requires review; no update was queued")
+    # Routine repair (every 15 s) holds the coordinator lock briefly; a click
+    # that lands in that moment waits instead of failing. Anything other than
+    # a short "busy" (pending recovery, blocked records) still refuses.
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        state = core.Coordinator().status().get("state")
+        if state == "ready":
+            return
+        if state != "busy" or time.monotonic() >= deadline:
+            raise UpdateError("Host maintenance is busy or requires review; no update was queued")
+        time.sleep(0.25)
 
 
 def dispatch_update_worker(job):
@@ -2817,26 +2904,34 @@ def dispatch_update_worker(job):
         is_rollback = read_status(job).get("rollback") is not None
     except UpdateError:
         is_rollback = False
-    if is_rollback:
-        if not coordinator_enrolled():
-            return run_rollback(job)
-        return coordinated_worker(["run-coordinated-rollback", job])
     if not coordinator_enrolled():
-        return run_job(job)
-    try:
-        return coordinated_worker(["run-coordinated-job", job])
-    except UpdateError:
-        # A queue can race admission. Record a known unstarted job as failed
-        # only under the existing updater lock; never erase a transaction or
-        # an authority hold or claim that an interrupted update was restored.
-        with guard(wait_seconds=5):
-            record = read_status(job)
-            if (record["state"] == "queued" and not os.path.lexists(transaction_path(job))
-                    and not os.path.lexists(PUBLIC_AUTHORITY_HOLD)):
-                status(job, "failed", message="Update was not admitted; retry from the browser.",
-                       failureReason="Host maintenance did not admit this queued job.",
-                       restoration="not_needed", manualInterventionRequired=False)
-        raise
+        return run_rollback(job) if is_rollback else run_job(job)
+    command = "run-coordinated-rollback" if is_rollback else "run-coordinated-job"
+    # Routine repair holds the coordinator lock for a moment every 15 s.
+    # Admission that loses that race changed nothing, so retry briefly.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return coordinated_worker([command, job])
+        except UpdateError as exc:
+            if (str(exc) == "Another maintenance operation is in progress."
+                    and time.monotonic() < deadline and read_status(job)["state"] == "queued"
+                    and not os.path.lexists(transaction_path(job))):
+                time.sleep(0.5)
+                continue
+            # A queue can race admission. Record a known unstarted job as failed
+            # only under the existing updater lock; never erase a transaction or
+            # an authority hold or claim that an interrupted update was restored.
+            with guard(wait_seconds=5):
+                record = read_status(job)
+                if (record["state"] == "queued" and not os.path.lexists(transaction_path(job))
+                        and not os.path.lexists(PUBLIC_AUTHORITY_HOLD)):
+                    extra = {"rollback": record["rollback"]} if is_rollback else {}
+                    status(job, "failed", message=("Rollback" if is_rollback else "Update")
+                           + " was not admitted; retry from the browser.",
+                           failureReason="Host maintenance did not admit this queued job.",
+                           restoration="not_needed", manualInterventionRequired=False, **extra)
+            raise
 
 
 def maintenance_projection():
@@ -2867,7 +2962,7 @@ def coordinated_worker(argv: list[str]):
     current = SimpleNamespace(**{name: globals()[name] for name in (
         "read_status", "run_job", "public_completion_evidence",
         "requires_recovery", "recover", "active_jobs", "run_rollback",
-        "public_rollback_evidence")})
+        "public_rollback_evidence", "public_failure_evidence")})
     try:
         if len(argv) == 2 and argv[0] == "run-coordinated-job":
             selected = profile()
@@ -2910,6 +3005,15 @@ def coordinated_worker(argv: list[str]):
         if argv == ["recover-coordinated"]:
             result = coordinator.recover_verified({
                 "install": lambda job: adapters.recover_public_virtual_update(current, job)}, only_kind="install")
+            if result == "nothing_pending" and active_jobs() and not os.path.lexists(PUBLIC_AUTHORITY_HOLD):
+                # A queued job whose worker never got admission has no
+                # coordinator record. The bound legacy recovery only marks it
+                # not started after proving its unit is not running.
+                stale = [read_status(path.stem) for path in STATE.glob("[0-9]*.json")
+                         if JOB_RE.fullmatch(path.stem) and requires_recovery(read_status(path.stem))]
+                if (len(stale) == 1 and stale[0]["state"] == "queued"
+                        and not os.path.lexists(transaction_path(stale[0]["jobId"]))):
+                    recover(expected_job=stale[0]["jobId"])
             if active_jobs():
                 raise UpdateError("An updater transaction still needs administrator review")
             return {"ok": True, "status": result}

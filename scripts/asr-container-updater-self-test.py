@@ -230,6 +230,7 @@ def exercise_public_completion(up):
         patch("require_persistent_echolink_consumer")
         patch("systemd_properties",return_value={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"})
         patch("run",return_value=completed());fresh=patch("fresh_echolink_feed",return_value=True)
+        stack.enter_context(mock.patch.object(up.time,"sleep"))
         proof=up.public_completion_evidence(job)
         assert proof["backupVerified"] and proof["storageVerified"] and proof["echoLinkVerified"]
         assert proof["configurationVerified"] is True
@@ -244,6 +245,57 @@ def exercise_public_completion(up):
         fresh.return_value=False;denied();fresh.return_value=True
         backup.side_effect=up.UpdateError("backup corrupt");denied();backup.side_effect=None
         preserve.side_effect=up.UpdateError("configuration changed");denied();preserve.side_effect=None
+        active.return_value=True;denied()
+
+
+def exercise_public_failure_evidence(up):
+    """A refused or self-recovered coordinated job clears only on live proof."""
+    from contextlib import ExitStack
+    job="20261225-230000-abcdef12";web="allscan-reimagined-layered-allscan-1"
+    result={"state":"failed","restoration":"not_needed","manualInterventionRequired":False}
+    container={"Image":"sha256:"+"b"*64,"Id":"fixture"}
+    unit=b"reviewed unit"
+    with ExitStack() as stack:
+        def patch(name,**kw):return stack.enter_context(mock.patch.object(up,name,**kw))
+        patch("guard",return_value=__import__("contextlib").nullcontext())
+        active=patch("active_jobs",return_value=False)
+        patch("read_status",return_value=result)
+        selected=SimpleNamespace(web_container=web,asterisk_container="allstarlink3")
+        patch("profile",return_value=selected);patch("backend");patch("inspect",return_value=container)
+        patch("installed_version",return_value="1.0.0-rc.1");health=patch("healthy",return_value=True)
+        patch("compose_metadata");patch("approved_compose",return_value={})
+        patch("PUBLIC_ECHOLINK_REVIEWED_UNIT_SHA",new=__import__("hashlib").sha256(unit).hexdigest())
+        patch("host_existing",return_value=True);marker=patch("trusted_marker")
+        patch("require_public_boot_interlock");patch("public_consumer_snapshot",return_value={})
+        consumer=patch("require_persistent_echolink_consumer")
+        props={"ActiveState":"active","SubState":"running","Result":"success","NRestarts":"0"}
+        patch("systemd_properties",return_value=props)
+        patch("run",return_value=completed());fresh=patch("fresh_echolink_feed",return_value=True)
+        sleep=stack.enter_context(mock.patch.object(up.time,"sleep"))
+        link=up.ECHOLINK_DOCKER_SERVICE_PATHS[2]
+        stack.enter_context(mock.patch.object(up.os.path,"lexists",return_value=True))
+        stack.enter_context(mock.patch.object(Path,"read_bytes",return_value=unit))
+        stack.enter_context(mock.patch.object(Path,"is_symlink",return_value=True))
+        stack.enter_context(mock.patch.object(Path,"resolve",return_value=up.ECHOLINK_DOCKER_UNIT_PATH))
+        for restoration in ("not_needed","succeeded"):
+            result["restoration"]=restoration
+            proof=up.public_failure_evidence(job)
+            assert proof=={"ok":True,"node":"641890","jobId":job,"installedVersion":"1.0.0-rc.1","healthVerified":True}
+        consumer.assert_called()
+        def denied():
+            try:up.public_failure_evidence(job)
+            except up.UpdateError:pass
+            else:raise AssertionError("Unverified failed job cleared")
+        result["restoration"]="failed";denied();result["restoration"]="not_needed"
+        result["manualInterventionRequired"]=True;denied();result["manualInterventionRequired"]=False
+        health.return_value=False;denied();health.return_value=True
+        marker.side_effect=up.UpdateError("disarmed");denied();marker.side_effect=None
+        props["ActiveState"]="failed";denied();props["ActiveState"]="active"
+        # One stale sample is absorbed; a feed that stays stale is refused.
+        sleep.reset_mock();fresh.side_effect=[False,True];up.public_failure_evidence(job)
+        assert sleep.call_count==1;fresh.side_effect=None
+        fresh.return_value=False;denied();assert fresh.call_count>=10;fresh.return_value=True
+        selected.web_container="other";denied();selected.web_container=web
         active.return_value=True;denied()
 
 
@@ -747,6 +799,7 @@ def main() -> int:
             exercise_public_forward(up,root,fail_at=failure)
         exercise_public_candidate(up,root)
         exercise_public_completion(up)
+        exercise_public_failure_evidence(up)
         exercise_public_activity(up)
         exercise_public_admission(up,root)
         exercise_public_write_access(up,root)
@@ -1499,6 +1552,19 @@ def main() -> int:
         cfg.symlink_to(root/"unrelated");rejects_preservation();cfg.unlink()
         cfg.write_bytes(b"fixture configuration\n")
         up.verify_public_preservation(preserve_backup,preservation_mounts)
+        # A favorites file that was never created and is still absent is preserved;
+        # one that appears or disappears after the backup is not.
+        fav=next(Path(row["source"])/"favorites-user.json" for row in preservation_mounts if row["destination"]=="/etc/allscan")
+        fav.unlink()
+        sparse_backup=up.create_backup("20261124-120004-aabbccdd",meta,preservation_mounts)
+        up.verify_public_preservation(sparse_backup,preservation_mounts)
+        rejects_preservation()
+        fav.write_bytes(b"new favorites\n")
+        try:up.verify_public_preservation(sparse_backup,preservation_mounts)
+        except up.UpdateError:pass
+        else:raise AssertionError("Favorites created after the backup accepted")
+        fav.write_bytes(b"fixture configuration\n")
+        up.verify_public_preservation(preserve_backup,preservation_mounts)
         # Public completion must independently verify the durable backup.
         with mock.patch.object(up, "read_host_backup", return_value=({}, {}, {})):
             up.verify_public_update_backup(backup, backup.name, meta, mounts)
@@ -1766,6 +1832,32 @@ def main() -> int:
                 raise AssertionError("Denied admission accepted")
         assert up.read_status(race_job)["state"] == "failed"
         assert up.read_status(race_job)["restoration"] == "not_needed"
+        # Losing admission to the 15 s routine repair is retried, for updates
+        # and rollbacks alike; a rollback that is never admitted keeps its
+        # request and is recorded as not started.
+        busy = up.UpdateError("Another maintenance operation is in progress.")
+        for request in (None, {"sourceJob": "20261216-031000-abcdef12"}):
+            up.status(race_job, "queued", **({"rollback": request} if request else {}))
+            with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                    up, "coordinated_worker", side_effect=[busy, busy, 0]) as worker, \
+                    mock.patch.object(up.time, "sleep"):
+                assert up.dispatch_update_worker(race_job) == 0
+            assert worker.call_args.args[0] == ["run-coordinated-rollback" if request else "run-coordinated-job", race_job]
+            assert worker.call_count == 3
+        clock = iter([0, 5, 11, 12, 13])
+        with mock.patch.object(up, "coordinator_enrolled", return_value=True), mock.patch.object(
+                up, "coordinated_worker", side_effect=busy), mock.patch.object(up.time, "sleep"), \
+                mock.patch.object(up.time, "monotonic", side_effect=lambda: next(clock)):
+            try:
+                up.dispatch_update_worker(race_job)
+            except up.UpdateError:
+                pass
+            else:
+                raise AssertionError("Never-admitted rollback accepted")
+        denied = up.read_status(race_job)
+        assert denied["state"] == "failed" and denied["restoration"] == "not_needed"
+        assert denied["rollback"] == {"sourceJob": "20261216-031000-abcdef12"}
+        assert denied["message"].startswith("Rollback was not admitted")
         # A transaction, hold, or changed status must never be rewritten as
         # a harmless denial. Existing recovery evidence remains intact.
         up.status(race_job, "installing")
@@ -1779,11 +1871,18 @@ def main() -> int:
                 raise AssertionError("Interrupted update accepted")
         assert up.read_status(race_job)["state"] == "installing"
         up.status(race_job, "failed", manualInterventionRequired=False)
+        # A brief routine-repair "busy" is waited out; anything else refuses at once.
+        states = iter(["busy", "busy", "ready"])
+        with mock.patch.object(up, "maintenance_module", return_value=SimpleNamespace(
+                Coordinator=lambda: SimpleNamespace(status=lambda: {"state": next(states)}))), \
+                mock.patch.object(up.time, "sleep") as pause:
+            up.require_coordinator_ready()
+            assert pause.call_count == 2
         for state in ("busy", "blocked", "recovery_required", "unavailable"):
             with mock.patch.object(up, "maintenance_module", return_value=SimpleNamespace(
                     Coordinator=lambda: SimpleNamespace(status=lambda: {"state":state}))):
                 try:
-                    up.require_coordinator_ready()
+                    up.require_coordinator_ready(wait_seconds=0 if state == "busy" else 5)
                 except up.UpdateError:
                     pass
                 else:
