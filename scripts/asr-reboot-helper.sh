@@ -8,6 +8,9 @@ set -eu
 
 case "$1" in
   --self-test)
+    if { [ -e /.dockerenv ] || grep -qaE 'docker|containerd|lxc' /proc/1/cgroup 2>/dev/null; } && [ -e /etc/allscan-reimagined/container-restart-ok ]; then
+      echo "reboot helper self-test: ok (container restart mode)"; exit 0
+    fi
     [ -x /bin/systemctl ] || [ -x /usr/bin/systemctl ] || { echo "systemctl is missing." >&2; exit 1; }
     echo "reboot helper self-test: ok"
     ;;
