@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { askAssistant, modeLabel, type AssistantAction } from '../lib/assistant'
-import { MIC_KEY, RATE_KEY, SPEAK_KEY, VOICE_NAME_KEY, plainDigits, rankVoices, readFlag, readValue, speakReply, writeValue } from '../lib/assistantVoice'
+import { MIC_KEY, RATE_KEY, SPEAK_KEY, VOICE_NAME_KEY, pickVoices, plainDigits, readFlag, readValue, speakReply, writeValue } from '../lib/assistantVoice'
 
 type Recognition = { lang: string; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onend: (() => void) | null; onerror: ((e?: { error?: string }) => void) | null; start: () => void; stop: () => void }
 const speechCtor = (): (new () => Recognition) | null => { const w = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition }; return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null }
@@ -18,6 +18,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
   const [speak, setSpeak] = useState(() => readFlag(SPEAK_KEY))
   const [voiceName, setVoiceName] = useState(() => readValue(VOICE_NAME_KEY))
   const [rate, setRate] = useState(() => Number(readValue(RATE_KEY)) || 1)
+  const [preferred, setPreferred] = useState(true)
   const [voices, setVoices] = useState<{ name: string; lang: string; localService: boolean }[]>([])
   const [listening, setListening] = useState(false)
   const recRef = useRef<Recognition | null>(null)
@@ -28,7 +29,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
   useEffect(() => { if (open) inputRef.current?.focus() }, [open])
   useEffect(() => {
     if (!canSpeak) return
-    const load = () => setVoices(rankVoices(window.speechSynthesis.getVoices().map(v => ({ name: v.name, lang: v.lang, localService: v.localService })), navigator.language || 'en-US'))
+    const load = () => { const picked = pickVoices(window.speechSynthesis.getVoices().map(v => ({ name: v.name, lang: v.lang, localService: v.localService })), navigator.language || 'en-US'); setVoices(picked.list); setPreferred(picked.preferred) }
     load(); window.speechSynthesis.addEventListener?.('voiceschanged', load)
     return () => window.speechSynthesis.removeEventListener?.('voiceschanged', load)
   }, [canSpeak])
@@ -79,7 +80,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
       <label>Voice <select value={chosenVoice} onChange={e => { setVoiceName(e.target.value); writeValue(VOICE_NAME_KEY, e.target.value) }}>{voices.map(v => <option key={v.name} value={v.name}>{v.name} ({v.lang})</option>)}</select></label>
       <label> Speed <input type="range" min="0.7" max="1.4" step="0.05" value={rate} onChange={e => { setRate(Number(e.target.value)); writeValue(RATE_KEY, e.target.value) }} aria-label="Speaking speed" /></label>
       <button type="button" onClick={() => speakReply('This is how ASR Assist sounds. Node 5 3 4 3 0 is connected.', chosenVoice, rate)}>Preview</button>
-      <span> Voices named Natural or Neural sound best. Add more in your system settings.</span>
+      {preferred ? null : <span> The best-sounding voices are Chrome’s Google voices (Google UK English Female, Google US English, Google UK English Male). This browser does not have them, so the best available voice is used.</span>}
     </div> : null}
     <form className="asr-assistant-input" onSubmit={event => { event.preventDefault(); void send() }}>
       <input ref={inputRef} type="text" value={text} maxLength={500} onChange={event => setText(event.target.value)} aria-label="Your question" placeholder="Type a question" autoComplete="off" />

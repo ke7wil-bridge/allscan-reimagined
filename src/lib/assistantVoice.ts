@@ -27,6 +27,13 @@ export function rankVoices<T extends { name: string; lang: string; localService?
   return [...voices].sort((a, b) => voiceScore(b, wantLang) - voiceScore(a, wantLang) || a.name.localeCompare(b.name))
 }
 
+/** The only voices offered when present (Chrome's Google voices), best first. Other browsers fall back to the best-ranked voices. */
+export const PREFERRED_VOICES = ['Google UK English Female', 'Google US English', 'Google UK English Male']
+export function pickVoices<T extends { name: string; lang: string; localService?: boolean }>(voices: T[], wantLang = 'en-US'): { list: T[]; preferred: boolean } {
+  const chosen = PREFERRED_VOICES.map(n => voices.find(v => v.name === n)).filter((v): v is T => Boolean(v))
+  return chosen.length ? { list: chosen, preferred: true } : { list: rankVoices(voices, wantLang), preferred: false }
+}
+
 /** Split into sentences so long replies stay smooth (browsers cut off or stutter on long utterances). */
 export function speechChunks(text: string): string[] {
   const parts = text.replace(/\s+/g, ' ').trim().match(/[^.!?;:]+[.!?;:]*\s*/g) ?? []
@@ -39,7 +46,7 @@ export function speakReply(text: string, voiceName: string, rate: number) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return
   const synth = window.speechSynthesis; synth.cancel()
   const voices = synth.getVoices()
-  const voice = voices.find(v => v.name === voiceName) ?? rankVoices(voices, navigator.language || 'en-US')[0]
+  const voice = voices.find(v => v.name === voiceName) ?? pickVoices(voices, navigator.language || 'en-US').list[0]
   for (const chunk of speechChunks(spokenDigits(text))) {
     const u = new SpeechSynthesisUtterance(chunk)
     if (voice) { u.voice = voice; u.lang = voice.lang }
