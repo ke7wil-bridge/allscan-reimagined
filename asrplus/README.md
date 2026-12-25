@@ -222,8 +222,9 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   "Restart now" button (calls on that node drop for about a minute; the limit
   starts as soon as it is back), and once more when the limit is turned off
   (override and line removed, so the stock module in the image runs again).
-  The service unit runs with the container's asterisk group number as its own group, so
-  its socket is born in that group (mode 0660, never chowned, never world-connectable); the
+  The service unit runs as a fixed system account `asrplus-capacity` (a dynamic user can
+  come out owned by nobody on a runtime folder) with the container's asterisk group number as
+  its own group, so its socket is born in that group (mode 0660, never chowned, never world-connectable); the
   service also answers only the allowed container accounts (SO_PEERCRED).
   Refused (nothing changed): another module mount, no single Compose project, no
   Compose plugin, no shipped module for the release. A rebuilt image drops the

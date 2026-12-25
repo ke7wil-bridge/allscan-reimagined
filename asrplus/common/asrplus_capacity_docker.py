@@ -30,6 +30,7 @@ STAGE = "var/lib/asrplus-capacity-docker"
 STAGED_MODULE = STAGE + "/app_rpt.so"
 OVERRIDE = STAGE + "/compose-override.yml"
 DROPIN = "etc/systemd/system/asrplus-capacityd.service.d/asrplus-docker.conf"
+SERVICE_USER = "asrplus-capacity"
 SOCKET_DIR = "/run/asrplus-capacity"
 # The idle disconnect reads the node's activity log from this host folder (mounted into the container).
 ARCHIVE = "/var/log/asrplus-idle"
@@ -153,7 +154,7 @@ def compose_command(env, info: dict, compose: dict, with_override: bool) -> list
 
 def dropin_text(gid: int) -> str:
     """The container's asterisk group reaches the socket and settings; the folder survives restarts."""
-    return (f"{MARK}\n[Unit]\nBefore=docker.service\n\n[Service]\nGroup={gid}\nSupplementaryGroups=\n"
+    return (f"{MARK}\n[Unit]\nBefore=docker.service\n\n[Service]\nDynamicUser=no\nUser={SERVICE_USER}\nGroup={gid}\nSupplementaryGroups=\n"
             f"SupplementaryGroups={gid}\nRuntimeDirectoryPreserve=yes\nExecStart=\n"
             f"ExecStart=/usr/local/sbin/asrplus-capacityd --state-dir=/var/lib/asrplus-capacity --group={gid}\n")
 
@@ -165,6 +166,13 @@ def write_file(path: Path, data: bytes, mode: int, gid: int | None = None) -> No
 
 def prepare(env, info: dict, compose: dict, module: dict, gid: int, uid: int | None = None) -> None:
     """Stage everything on the host. Nothing here touches the running container."""
+    # A fixed system account: with a dynamic one the runtime folder can come out owned by
+    # nobody, and the socket could not be put in the container's group.
+    if env.run("getent", "passwd", SERVICE_USER).returncode != 0:
+        made = env.run("useradd", "--system", "--user-group", "--no-create-home",
+                       "--shell", "/usr/sbin/nologin", SERVICE_USER)
+        if made.returncode != 0:
+            raise _error(f"The service account could not be created: {made.stderr.strip()[-120:]}")
     archive = env.path(ARCHIVE)
     archive.mkdir(parents=True, exist_ok=True)
     if uid is not None and os.geteuid() == 0:
@@ -196,6 +204,7 @@ def unstage(env, *, everything: bool) -> None:
             except OSError:
                 pass
             env.run("systemctl", "daemon-reload")
+        env.run("userdel", SERVICE_USER)
         try:
             env.path(STAGE).rmdir()
         except OSError:

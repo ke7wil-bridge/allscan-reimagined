@@ -54,6 +54,7 @@ class FakeDocker:
         self.compose_ok = True
         self.recreates = 0
         self.enable_fails = False
+        self.user_exists = False
 
     @staticmethod
     def iso(seconds: float) -> str:
@@ -97,6 +98,12 @@ class FakeDocker:
                 out = "Name:\tasterisk\nUid:\t0\t0\t0\t0\n"
             elif inner[0] == "sha256sum":
                 out = f"{self.live_hash()}  {inner[1]}\n"
+        elif command[:2] == ["getent", "passwd"]:
+            code = 0 if self.user_exists else 2
+        elif command[0] == "useradd":
+            self.user_exists = True
+        elif command[0] == "userdel":
+            self.user_exists = False
         elif command[:3] == ["systemctl", "is-active", "--quiet"]:
             code = 0
         elif command[:2] == ["systemctl", "enable"] and self.enable_fails:
@@ -163,6 +170,8 @@ class DockerCapacity(unittest.TestCase):
         dropin = (self.root / docker.DROPIN).read_text()
         self.assertIn("--group=101", dropin)
         self.assertIn("Group=101\n", dropin)
+        self.assertIn("DynamicUser=no\nUser=asrplus-capacity\n", dropin)
+        self.assertTrue(self.node.user_exists)
         self.assertIn("RuntimeDirectoryPreserve=yes", dropin)
         self.assertFalse(any(c[0] in ("apt-mark", "dpkg-divert") for c in self.node.calls))
 
@@ -196,6 +205,7 @@ class DockerCapacity(unittest.TestCase):
         self.assertEqual(view["phase"], "off")
         self.assertFalse((self.root / docker.STAGED_MODULE).exists())
         self.assertFalse((self.root / docker.DROPIN).exists())
+        self.assertFalse(self.node.user_exists)
 
     def test_somebody_elses_module_mount_is_left_alone(self):
         self.node.mounts = [{"Destination": docker.MODULE_IN_CONTAINER, "Source": "/opt/their/app_rpt.so"}]
