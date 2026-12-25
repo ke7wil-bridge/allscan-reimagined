@@ -42,7 +42,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
     } catch (error) { setLines(prev => [...prev, { who: 'error', text: error instanceof Error ? error.message : 'That did not work.' }]) }
     finally { setBusy(false) }
   }
-  if (!open) return <button type="button" className="asr-assistant-launch" onClick={() => setOpen(true)}>Ask ASR Assist</button>
+  if (!open) return <button type="button" className="asr-assistant-launch" onClick={() => setOpen(true)}>ASR Assist</button>
   return <section className="asr-assistant-chat" aria-label="ASR Assist">
     <header className="asr-assistant-header">
       <h2>ASR Assist <small>{modeLabel(mode)}</small></h2>

@@ -233,7 +233,7 @@ Unverified until a real node: write access to `/etc/allscan-reimagined`, and the
 
 ## M2 status (2026-12-25, built, off by default)
 
-Admin: Menu > Admin > ASR Assist opens a settings dialog (admin only). Signed-in users see an "Ask ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
+Admin: Menu > Admin > ASR Assist opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
 
 - Settings: on/off, provider (Quick answers, a model on your own computer, a cloud model), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
 - Key: cloud API key is write-only, saved in `/etc/allscan-reimagined/assistant-key.json` (0600), never returned by any API (status only says `keySaved`). A blank field keeps the key; "Remove saved key" deletes it.
