@@ -4,6 +4,19 @@ ASRPlus uses one node as the master. The master polls every member, stores the
 network view, serves the dashboard, and runs optional reports and backups.
 Members run ASL3 and ASR normally and add only the small ASRPlus agent.
 
+ASR and ASL3 should be installed directly on each machine. A node where ASR
+runs in Docker can only be a **member** for now (test stage): install with
+`sudo sh install.sh --docker` on the Docker host (ASR's container profile must
+exist). It gets status, signed link/unlink, Drop Client, network bans, fleet
+updates (queued with ASR's host container updater), the capacity limit, idle
+disconnect and exemptions. The capacity limit needs one restart of the node's
+Asterisk container when it is turned on and one when it is turned off (about
+a minute each; calls on that node drop; the master's "Restart now" button asks
+first), and a Compose-managed container whose ASL3 release ASRPlus ships a
+module for. Not yet on Docker: being a master, the ASRPlus page, EchoLink
+logging, backups, bridge controls and the live talker feed. A plain install on a Docker
+node still refuses and changes nothing.
+
 These baselines come from read-only measurements of a five-node master, an
 x86 member, and a small two-core x86 master. They are planning limits, not a
 promise that unrelated bridge or radio software will fit on the same machine.
