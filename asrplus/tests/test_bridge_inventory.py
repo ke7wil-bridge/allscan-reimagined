@@ -70,3 +70,37 @@ class InventoryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NetBridgeCatalogTests(unittest.TestCase):
+    """ASRPlus mirrors ASR's Net Bridge keys, labels and card titles; no list of its own."""
+
+    def test_dmr_networks_use_asr_keys_labels_and_titles(self):
+        from asrplus_bridge_control import net_key, active_key, valid_net_key, plan
+        import asrplus_bridge_inventory as inv
+        rows = [{"id": "dmr_a", "mode": "dmr", "cardType": "dmr_net", "dmrNetwork": "freedmr",
+                 "dmrNetworkLabel": "FreeDMR", "node": "1999", "title": "x"},
+                {"id": "dmr_b", "mode": "dmr", "cardType": "dmr_net", "dmrNetwork": "tgif", "node": "1999"},
+                {"id": "ysf", "mode": "ysf", "cardType": "ysf_net", "node": "1999"},
+                {"id": "dmr_std", "mode": "dmr", "cardType": "standard", "dmrNetwork": "amcomm", "title": "DMR Bridge"}]
+        import tempfile, json, pathlib
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp, "config.json")
+            path.write_text(json.dumps({"netBridgeMode": "dmr", "netBridgeDmrNetwork": "freedmr", "bridges": rows}))
+            result = inv.collect(config_path=path, clients_path=pathlib.Path(tmp, "none"),
+                                 kick_supported=lambda row: False)
+        cards = {c["id"]: c for c in result["cards"]}
+        self.assertEqual(result["activeKey"], "dmr-freedmr")
+        self.assertEqual(cards["dmr_a"]["netKey"], "dmr-freedmr")
+        self.assertEqual(cards["dmr_a"]["netLabel"], "DMR \u2013 FreeDMR")
+        self.assertTrue(cards["dmr_a"]["selected"])
+        self.assertFalse(cards["dmr_b"]["selected"])
+        self.assertEqual(cards["ysf"]["netLabel"], "YSF")
+        self.assertEqual(cards["dmr_a"]["title"], "Net Bridge")
+        self.assertEqual(cards["dmr_std"]["title"], "DMR AmComm")
+        self.assertEqual(inv.sanitize(result)["cards"][0]["netKey"], "dmr-freedmr")
+        self.assertTrue(valid_net_key("dmr-vkdmr") and not valid_net_key("dmr-../x"))
+        self.assertEqual(plan({"operation": "mode", "bridgeMode": "dmr-vkdmr"}, rows[0], "a")[0][0][-1], "dmr-vkdmr")
+        steps = plan({"operation": "connect", "bridgeId": "dmr_a", "destination": "91"}, rows[0], "a",
+                     active_mode="dmr-tgif")
+        self.assertEqual(steps[0][0][-1], "dmr-freedmr")
