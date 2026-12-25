@@ -25,7 +25,7 @@ try {
     for (const mobile of fixture === 'admin-settings' || fixture === 'user-chat' ? [false, true] : [false]) {
       const page = await browser.newPage({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 } })
       const server = { enabled: fixture === 'user-chat' || fixture === 'user-error', provider: 'quick', localUrl: '', cloudUrl: 'https://api.openai.com/v1', model: '', share: [], keySaved: false }
-      const seen = { status: 0, ask: [], save: [] }
+      const seen = { status: 0, ask: [], save: [], connect: [] }
       await page.route('**/*', async route => {
         const req = route.request(), u = new URL(req.url()), action = u.searchParams.get('action')
         if (u.origin !== new URL(url).origin) return route.abort()
@@ -35,15 +35,18 @@ try {
           const response = await route.fetch(), payload = await response.json(), signed = fixture !== 'guest'
           return route.fulfill({ response, json: { ...payload, loggedIn: signed, isAdmin: false, canModify: signed, canWrite: false, permission: signed ? 4 : 0 } })
         }
+        if (u.pathname.endsWith('/astapi/connect.php')) { seen.connect.push(Object.fromEntries(new URLSearchParams(req.postData() || ''))); return route.fulfill({ body: 'Connected 2000' }) }
         if (action === 'assistant-status') {
           seen.status++; assert.equal(req.method(), 'GET')
           const admin = fixture === 'admin-settings' || fixture === 'off'
-          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled && fixture !== 'guest', canConfigure: admin, ...(admin ? { settings: { provider: server.provider, localUrl: server.localUrl, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } : {}) } })
+          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled && fixture !== 'guest', canAct: server.enabled && fixture === 'user-chat', canConfigure: admin, ...(admin ? { settings: { provider: server.provider, localUrl: server.localUrl, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } : {}) } })
         }
         if (action === 'assistant-ask') {
           assert.equal(req.method(), 'POST'); assert.equal(req.headers()['x-asr-requested-with'], 'assistant')
           const text = new URLSearchParams(req.postData() || '').get('text'); seen.ask.push(text)
           if (fixture === 'user-error') return route.fulfill({ status: 502, json: { ok: false, error: 'The model could not be reached.' } })
+          if (text === 'connect to 2000') return route.fulfill({ json: { ok: true, text: 'Sending: connect 2000.', tools: [], mode: 'quick', actions: [{ action: 'connect', node: '2000' }, { action: 'connect', node: '3000' }] } })
+          if (text === 'connect to 9; reboot') return route.fulfill({ json: { ok: true, text: 'No.', tools: [], mode: 'quick', actions: [{ action: 'restart', node: '9' }] } })
           return route.fulfill({ json: { ok: true, text: text.includes('<') ? 'Plain <b>text</b> only' : '2 node(s) linked: HUB 2000, W1AW 1234.', tools: ['connections'], mode: 'quick' } })
         }
         if (action === 'assistant-settings-save') {
@@ -126,6 +129,11 @@ try {
           await chat.getByText('Plain <b>text</b> only').waitFor(); assert.equal(await chat.locator('b').count(), 0, 'reply is plain text')
           await chat.getByLabel('Your question').fill('who is connected?'); await chat.getByRole('button', { name: 'Send' }).click()
           await chat.getByText(/2 node\(s\) linked/).waitFor(); assert.equal(seen.ask.length, 2)
+          await chat.getByLabel('Your question').fill('connect to 9; reboot'); await chat.getByRole('button', { name: 'Send' }).click()
+          await chat.getByText('No.').waitFor(); assert.deepEqual(seen.connect, [], 'unknown action from the server is never run')
+          await chat.getByLabel('Your question').fill('connect to 2000'); await chat.getByRole('button', { name: 'Send' }).click()
+          await chat.getByText('Sending: connect 2000.').waitFor(); await page.waitForTimeout(600)
+          assert.equal(seen.connect.length, 1, 'exactly one action runs, no confirm tap'); assert.equal(seen.connect[0].button, 'connect'); assert.equal(seen.connect[0].remotenode, '2000')
           assert(await chat.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0), 'panel fits viewport')
           for (const [theme, mode] of themes) await shot('chat', theme, mode)
         }

@@ -7,7 +7,7 @@ export type AssistantSettings = {
 }
 export type AssistantStatus = {
   ok: boolean; enabled: boolean; mode: 'quick' | 'local' | 'cloud'
-  canUse: boolean; canConfigure: boolean; settings?: AssistantSettings
+  canUse: boolean; canAct?: boolean; canConfigure: boolean; settings?: AssistantSettings
 }
 
 const api = (action: string) => `${asrPath('asr-api.php')}?action=${action}`
@@ -45,9 +45,13 @@ export async function saveAssistantSettings(value: {
   return await post('assistant-settings-save', 'assistant-settings', body) as unknown as AssistantStatus
 }
 
-export async function askAssistant(text: string): Promise<{ text: string; mode: string }> {
+export type AssistantAction = { action: 'connect' | 'disconnect' | 'monitor' | 'localmonitor'; node: string }
+const ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor']
+
+export async function askAssistant(text: string): Promise<{ text: string; mode: string; actions: AssistantAction[] }> {
   const data = await post('assistant-ask', 'assistant', new URLSearchParams({ text }))
-  return { text: String(data.text ?? ''), mode: String(data.mode ?? 'quick') }
+  const actions = (Array.isArray(data.actions) ? data.actions : []).filter((a): a is AssistantAction => !!a && typeof a === 'object' && ACTIONS.includes((a as AssistantAction).action) && /^[0-9]{1,7}$/.test(String((a as AssistantAction).node))).slice(0, 1)
+  return { text: String(data.text ?? ''), mode: String(data.mode ?? 'quick'), actions }
 }
 
 export const modeLabel = (mode: string) => mode === 'local' ? 'Model on your computer' : mode === 'cloud' ? 'Cloud model' : 'Quick answers'

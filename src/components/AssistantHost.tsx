@@ -6,8 +6,9 @@ const AssistantChat = lazy(() => import('./AssistantChat'))
 const AssistantSettingsDialog = lazy(() => import('./AssistantSettings'))
 
 /** Loads the assistant UI only when it is needed: the chat when it is on, the settings when an admin opens them. */
-export default function AssistantHost({ loggedIn, isAdmin, username, settingsOpen, onCloseSettings }: {
+export default function AssistantHost({ loggedIn, isAdmin, username, settingsOpen, onCloseSettings, onAction }: {
   loggedIn: boolean; isAdmin: boolean; username: string; settingsOpen: boolean; onCloseSettings: () => void
+  onAction?: (action: 'connect' | 'disconnect' | 'monitor' | 'localmonitor', node: string) => Promise<void>
 }) {
   const [status, setStatus] = useState<AssistantStatus | null>(null)
   useEffect(() => {
@@ -17,7 +18,7 @@ export default function AssistantHost({ loggedIn, isAdmin, username, settingsOpe
     return () => { cancelled = true }
   }, [loggedIn, username])
   return <>
-    {status?.canUse ? <Suspense fallback={null}><AssistantChat mode={status.mode} key={username} /></Suspense> : null}
+    {status?.canUse ? <Suspense fallback={null}><AssistantChat mode={status.mode} key={username} onAction={status.canAct ? onAction : undefined} /></Suspense> : null}
     {settingsOpen && isAdmin ? <Suspense fallback={null}>
       <AssistantSettingsDialog status={status} onSaved={next => setStatus(next)} onClose={onCloseSettings} />
     </Suspense> : null}

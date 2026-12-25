@@ -119,6 +119,8 @@ $say = fn($t) => ['choices' => [['message' => ['role' => 'assistant', 'content' 
 if ($model === 'ok') echo json_encode($say('All quiet.'));
 elseif ($model === 'tool') echo json_encode($hasToolResult ? $say('Saw: ' . $toolContent) : $call('connections'));
 elseif ($model === 'unknown') echo json_encode($hasToolResult ? $say('Result: ' . $toolContent) : $call('disconnect_node'));
+elseif ($model === 'act') echo json_encode($hasToolResult ? $say('Done: ' . $toolContent) : ['choices' => [['message' => ['role' => 'assistant', 'content' => null, 'tool_calls' => [['id' => 'a1', 'type' => 'function', 'function' => ['name' => 'run_action', 'arguments' => '{"action":"connect","node":"2000"}']]]]]]]);
+elseif ($model === 'actbad') echo json_encode($hasToolResult ? $say('Done: ' . $toolContent) : ['choices' => [['message' => ['role' => 'assistant', 'content' => null, 'tool_calls' => [['id' => 'a1', 'type' => 'function', 'function' => ['name' => 'run_action', 'arguments' => '{"action":"restart","node":"2000; reboot"}']]]]]]]);
 elseif ($model === 'loop') echo json_encode($call('connections'));
 elseif ($model === 'slow') { sleep(3); echo json_encode($say('late')); }
 elseif ($model === 'big') echo json_encode($say(str_repeat('x', 20000)));
@@ -153,6 +155,18 @@ $sent = json_decode((string) file_get_contents($dir . '/last-request.json'), tru
 t('request to model carries no secret or unticked field', !str_contains(json_encode($sent['body']), 'hunter2') && !str_contains(json_encode($sent['body']), '2000'));
 $r = $run($cfg('tool', ['connections.node', 'connections.callsign']));
 t('ticking more shares more', str_contains($r['text'], '2000') && str_contains($r['text'], 'HUB'));
+$act = static fn(string $m, bool $can) => asr_assistant_model_turn($cfg($m), 'connect 2000', $rd, $http, $kf, $lock, $dir, $can);
+$r = $act('act', true);
+t('model action is only proposed, validated', $r['ok'] && $r['actions'] === [['action' => 'connect', 'node' => '2000']]);
+t('action tool offered when allowed', str_contains((string) file_get_contents($dir . '/last-request.json'), 'run_action'));
+$act('ok', false);
+t('action tool hidden when not allowed', !str_contains((string) file_get_contents($dir . '/last-request.json'), 'run_action'));
+$r = $act('act', false);
+t('without node-control permission the action is refused', $r['ok'] && $r['actions'] === [] && str_contains($r['text'], 'not available'));
+$r = $act('actbad', true);
+t('invalid action or node is rejected', $r['ok'] && $r['actions'] === [] && str_contains($r['text'], 'not allowed'));
+t('quick command parses', asr_assistant_quick_action('Connect to 2000') === ['action' => 'connect', 'node' => '2000'] && asr_assistant_quick_action('please local monitor 55.') === ['action' => 'localmonitor', 'node' => '55'] && asr_assistant_quick_action('disconnect from 12345') === ['action' => 'disconnect', 'node' => '12345']);
+t('quick command rejects extras', asr_assistant_quick_action('connect 2000; reboot') === null && asr_assistant_quick_action('who is connected 2000') === null && asr_assistant_quick_action('connect 123456789') === null);
 $r = $run($cfg('unknown'));
 t('unknown tool refused, nothing run', $r['ok'] && str_contains($r['text'], 'not available') && $r['tools'] === []);
 $r = $run($cfg('loop'));
@@ -198,7 +212,7 @@ t('ask route requires POST, same origin, header, enabled and sign-in',
 t('settings route is admin-only POST', (bool) preg_match("/action === 'assistant-settings-save'\)\s*\{\s*asr_require_post\(\); asr_require_same_origin\(\); asr_require_admin\(\);/", $api));
 t('provider block has no shell or file-write of secrets elsewhere', !preg_match('/shell_exec|\bexec\(|system\(|passthru|proc_open|asr_runtime_secrets|amipass/i', $provider));
 t('key is never returned by an API payload', !str_contains($provider, "'apiKey' =>") || substr_count($provider, "'apiKey' =>") === 1);
-t('settings route is admin-only and ask route uses provider path', str_contains($api, 'asr_assistant_model_turn($config, $question)'));
+t('settings route is admin-only and ask route uses provider path', str_contains($api, 'asr_assistant_model_turn($config, $question, null, null, null, null, null, modifyOk())'));
 t('server copies identical', file_get_contents(__DIR__ . '/../asr-api.php') === $api);
 foreach (glob($dir . '/*') as $f) is_dir($f) ? (array_map('unlink', glob($f . '/*')) + [rmdir($f)]) : unlink($f); rmdir($dir);
 echo "OK $n checks\n";

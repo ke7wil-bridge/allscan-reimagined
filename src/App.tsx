@@ -4937,7 +4937,7 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
       ) : null}
 
-      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} /> : null}
+      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} onAction={async (action, node) => { appendNodeMessage(`Assistant: ${action} ${node}`); await runCommandForNode(action, node) }} /> : null}
 
       {systemHealthOpen && authStatus.isAdmin ? <SectionErrorBoundary section="System Health" onClose={() => setSystemHealthOpen(false)}><SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /></SectionErrorBoundary> : null}
 

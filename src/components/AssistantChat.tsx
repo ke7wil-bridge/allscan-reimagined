@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { askAssistant, modeLabel } from '../lib/assistant'
+import { askAssistant, modeLabel, type AssistantAction } from '../lib/assistant'
 
 type Line = { who: 'you' | 'assistant' | 'error'; text: string }
 
-export default function AssistantChat({ mode }: { mode: string }) {
+export default function AssistantChat({ mode, onAction }: { mode: string; onAction?: (action: AssistantAction['action'], node: string) => Promise<void> }) {
   const [open, setOpen] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
@@ -19,6 +19,10 @@ export default function AssistantChat({ mode }: { mode: string }) {
     try {
       const answer = await askAssistant(question)
       setLines(prev => [...prev, { who: 'assistant', text: answer.text }])
+      // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as Assistant.
+      if (onAction) for (const item of answer.actions) {
+        try { await onAction(item.action, item.node) } catch { setLines(prev => [...prev, { who: 'error', text: 'That action did not run.' }]) }
+      }
     } catch (error) { setLines(prev => [...prev, { who: 'error', text: error instanceof Error ? error.message : 'That did not work.' }]) }
     finally { setBusy(false) }
   }
