@@ -92,6 +92,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
     </section>
   </main>
   <footer><span id="updated">Waiting for connections…</span><span class="footer-brand"><?= asrplus_logo_img('', 'ASR', '') ?><?= $h(asrplus_branding() !== null ? asrplus_display_name($network['name']) : 'ASRPlus') ?></span></footer>
+  <script src="assist.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/assist.js') ?: '', 0, 16)) ?>"></script>
   <script src="asrplus.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/asrplus.js') ?: '', 0, 16)) ?>" defer></script>
 </body>
 </html>

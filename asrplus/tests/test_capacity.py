@@ -265,6 +265,20 @@ class Service(unittest.TestCase):
         self.write_config(limit=2)
         self.assertTrue(self.reserve(2, "2002")["ok"])
 
+    def test_numeric_group_socket_is_never_world_connectable_and_a_wrong_group_is_refused(self):
+        """Docker: the unit runs with the container's gid as its own group; nothing is chowned."""
+        mine = Path(self.temp.name) / "mine.sock"
+        thread = threading.Thread(target=capd.serve, args=(self.service, mine, str(os.getgid())), daemon=True)
+        thread.start()
+        for _ in range(100):
+            if mine.exists():
+                break
+            time.sleep(0.02)
+        self.assertEqual(mine.stat().st_mode & 0o777, 0o660)
+        other = Path(self.temp.name) / "other.sock"
+        with self.assertRaises(ValueError):
+            capd.serve(self.service, other, str(os.getgid() + 1))
+
     def test_socket_round_trip_is_canonical_only(self):
         path = Path(self.temp.name) / "s.sock"
         import grp
@@ -408,6 +422,14 @@ class Installer(unittest.TestCase):
         self.assertEqual(capacity.desired(env, lambda _c: policy)["limit"], 7)
         (self.root / capacity.LOCAL_OFF).write_text("off\n")
         self.assertEqual(capacity.desired(env, lambda _c: policy)["capacity"], 0)
+
+
+    def test_status_shows_local_off(self):
+        env = capacity.Env(self.root, runner=FakeNode(self.root))
+        self.assertFalse(capacity.status(env)["localOff"])
+        (self.root / "etc/asrplus").mkdir(parents=True, exist_ok=True)
+        (self.root / capacity.LOCAL_OFF).write_text("off\n")
+        self.assertTrue(capacity.status(env)["localOff"])
 
 
 class NetworkSettings(unittest.TestCase):
