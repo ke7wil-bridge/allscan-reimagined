@@ -31,6 +31,7 @@ from __future__ import annotations
 import fcntl
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -386,7 +387,17 @@ def lookup_release(env: Env, channel: str = CHANNEL_DEFAULT) -> dict:
     try:
         # A floor of 0.0.0 always returns the newest release, so members behind
         # an already-updated master still get the same pinned offer.
-        release = module.release_for_update("0.0.0", final_only=channel != "preview")
+        # Older installed updaters (ASR 8.9.7) have no final_only argument and
+        # return the newest release including previews; check() already holds
+        # back a preview offer on the final channel.
+        try:
+            takes_final_only = "final_only" in inspect.signature(module.release_for_update).parameters
+        except (TypeError, ValueError):
+            takes_final_only = True
+        if takes_final_only:
+            release = module.release_for_update("0.0.0", final_only=channel != "preview")
+        else:
+            release = module.release_for_update("0.0.0")
     except module.UpdateError as error:
         if channel != "preview" and str(error) == "No published release":
             raise UpdateManagerError(NO_FINAL_RELEASE) from error
