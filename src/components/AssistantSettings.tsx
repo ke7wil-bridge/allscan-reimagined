@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { saveAssistantSettings, type AssistantStatus } from '../lib/assistant'
 
+// Local models are plain http on the user's own network by design (cloud URLs must be https).
+const LOCAL_URL_EXAMPLE = 'http://192.168.1.20:11434/v1' // NOSONAR
+
 export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
   status: AssistantStatus | null; onSaved: (status: AssistantStatus) => void; onClose: () => void
 }) {
@@ -69,7 +72,7 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
       </fieldset>
 
       {provider === 'local' ? <div className="asr-assistant-fields">
-        <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder="http://192.168.1.20:11434/v1" autoComplete="off" /></label>
+        <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder={LOCAL_URL_EXAMPLE} autoComplete="off" /></label>
         <label>Model name<input type="text" value={model} maxLength={80} onChange={event => setModel(event.target.value)} placeholder="llama3.2" autoComplete="off" /></label>
       </div> : null}
       {provider === 'cloud' ? <div className="asr-assistant-fields">
