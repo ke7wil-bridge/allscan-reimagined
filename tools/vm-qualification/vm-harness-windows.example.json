@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "enabled": false,
+  "profile": "windows-mock",
+  "nodes": [
+    {"name": "asrp-test-d13", "role": "controller", "node_number": "1800", "synthetic_caller": "19101"},
+    {"name": "asrp-test-d12", "role": "member", "node_number": "1801", "synthetic_caller": "19102"},
+    {"name": "asrp-test-u24", "role": "member", "node_number": "1802", "synthetic_caller": "19103"}
+  ]
+}
