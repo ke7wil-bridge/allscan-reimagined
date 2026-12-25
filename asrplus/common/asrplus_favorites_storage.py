@@ -25,12 +25,23 @@ LOCK = Path("run/allscan-reimagined/favorites.lock")
 JOURNAL = Path("var/lib/asrplus/favorites-transaction.json")
 
 
+REQUIRED = ("atomic_write", "encode_ini_value", "open_lock", "read_recovery_file", "recovery_entries")
+
+
+def _require(manager: dict) -> dict:
+    # An older ASR lacks helpers this sync needs: say so plainly instead of
+    # failing the member's whole status with a raw KeyError.
+    if any(name not in manager for name in REQUIRED):
+        raise fav.FavoritesError("This node's ASR is too old for shared Favorites. Update ASR on it.")
+    return manager
+
+
 def _installed_manager() -> dict:
     info = MANAGER.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
             info.st_mode & 0o022):
         raise fav.FavoritesError("ASR Favorites manager is not trusted.")
-    return runpy.run_path(str(MANAGER))
+    return _require(runpy.run_path(str(MANAGER)))
 
 
 def _fsync_dir(path: Path) -> None:
@@ -87,7 +98,7 @@ class Storage:
     def __init__(self, root: Path, local_node: str, manager: dict | None = None):
         self.root = root
         self.node = local_node
-        self.manager = manager if manager is not None else _installed_manager()
+        self.manager = _require(manager) if manager is not None else _installed_manager()
         self.ini, self.metadata = root / INI, root / METADATA
         self.lock, self.journal = root / LOCK, root / JOURNAL
 
