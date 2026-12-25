@@ -256,8 +256,14 @@ def serve(service: AdmissionService, socket_path: Path, group: str) -> None:
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     try:
         sock.bind(str(socket_path))
-        os.chmod(socket_path, 0o660 & 0o770)
-        os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
+        if group.isdigit():
+            # Docker: the caller is the container's asterisk account, which has no group on this
+            # host. Anyone who can reach the folder may connect, but the service answers only
+            # the allowed account (checked by SO_PEERCRED on every request).
+            os.chmod(socket_path, 0o666)
+        else:
+            os.chmod(socket_path, 0o660 & 0o770)
+            os.chown(socket_path, -1, grp.getgrnam(group).gr_gid)
         sock.listen(256)
         service.write_status(force=True)
         notify_ready()

@@ -121,6 +121,11 @@ if [ "${1:-}" = "--remove" ]; then
   if [ -f "$web/.asrplus-package" ]; then rm -rf "$web"; fi
   rm -rf "$lib" /etc/sudoers.d/asrplus-member
   rm -f /etc/asrplus/runtime.json
+  for unit in asrplus-capacity-apply asrplus-idle; do
+    rm -f "/etc/systemd/system/$unit.service.d/asrplus-docker.conf"
+    rmdir "/etc/systemd/system/$unit.service.d" 2>/dev/null || true
+  done
+  systemctl daemon-reload
   echo "ASRPlus is removed from this node."
   exit 0
 fi
@@ -182,6 +187,14 @@ if [ "$install_mode" = docker ]; then
   # checks against its manifest, so nothing is written there, and the web
   # container gets no sudo rule and never the Docker socket.
   python3 -I "$lib/asrplus_runtime.py" set-mode docker
+  # The capacity limit and idle disconnect edit the Asterisk settings folder and read the
+  # Compose file of the Asterisk container; on Docker hosts those often live under /home.
+  for unit in asrplus-capacity-apply asrplus-idle; do
+    install -d -m 0755 -o root -g root "/etc/systemd/system/$unit.service.d"
+    printf '# ASRPlus on Docker: written by the ASRPlus installer.\n[Service]\nProtectHome=no\n' \
+      > "/etc/systemd/system/$unit.service.d/asrplus-docker.conf"
+  done
+  systemctl daemon-reload
   echo "ASRPlus $(cat "$here/VERSION") is installed on the Docker host and off (member only; no ASRPlus page on this node)."
   echo "Member node: sudo asrplus join --node <number> --address <this node's address>"
   exit 0
