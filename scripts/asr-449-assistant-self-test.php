@@ -1,5 +1,11 @@
 <?php
 /** Standalone checks for the #449 M1 assistant block (no node, network or model). */
+/** Load code extracted from asr-api.php by writing it to a temporary file and requiring it (no eval). */
+function load_code(string $code): void {
+    $file = tempnam(sys_get_temp_dir(), 'asr449-');
+    file_put_contents($file, "<?php\n" . $code);
+    try { require $file; } finally { unlink($file); }
+}
 $api = file_get_contents(__DIR__ . '/../server/asr-api.php');
 $start = strpos($api, '// ASR-ASSISTANT-BEGIN');
 $end = strpos($api, '// ASR-ASSISTANT-END', $start);
@@ -7,7 +13,7 @@ if ($start === false || $end === false) throw new RuntimeException('assistant bl
 $block = substr($api, $start, $end - $start);
 // Pure helpers only; the node-data collectors and HTTP wrappers are covered by the static checks below.
 $pure = substr($block, 0, strpos($block, '/** Collect raw rows')) . substr($block, strpos($block, 'function asr_assistant_age('), strpos($block, 'function asr_assistant_status_payload') - strpos($block, 'function asr_assistant_age('));
-eval(preg_replace('/^\/\/.*$/m', '', $pure));
+load_code(preg_replace('/^\/\/.*$/m', '', $pure));
 $n = 0;
 function t(string $name, bool $ok): void { global $n; if (!$ok) throw new RuntimeException('FAIL ' . $name); $n++; echo "PASS $name\n"; }
 
