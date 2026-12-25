@@ -107,7 +107,7 @@ def sample(proc_root: Path) -> dict[str, object]:
 def docker_events(duration: float) -> subprocess.Popen[str]:
     try:
         return subprocess.Popen(
-            ["docker", "events", "--since", "0s", "--until", f"{duration:.3f}s",
+            ["docker", "events", "--since", f"{time.time():.3f}", "--until", f"{time.time() + duration:.3f}",
              "--filter", "event=exec_create", "--format", "{{json .}}"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
