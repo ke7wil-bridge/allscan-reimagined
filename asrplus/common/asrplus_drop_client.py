@@ -29,6 +29,26 @@ def _run(arguments: list[str]) -> tuple[int, str]:
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
+def runtime_runner(rt) -> Runner:
+    """Run the two fixed calls below through a Docker node's runtime adapter.
+
+    ASR's Drop Client helper runs inside the web container (as ASR's page runs
+    it); the Asterisk listing runs inside the Asterisk container.
+    """
+    def run(arguments: list[str]) -> tuple[int, str]:
+        try:
+            if arguments[0] == WT_HELPER:
+                argv = rt.helper_argv("wt-clients", arguments[1:])
+            elif arguments[:2] == [ASTERISK, "-rx"] and len(arguments) == 3:
+                argv = rt.asterisk_argv(arguments[2])
+            else:
+                return 2, "not allowed"
+        except RuntimeError as error:
+            return 2, str(error)
+        return _run(argv)
+    return run
+
+
 def normalize_callsign(value: object) -> str:
     """Upper-case base callsign, or '' when the value is not a plain callsign."""
     text = str(value or "").strip().upper()

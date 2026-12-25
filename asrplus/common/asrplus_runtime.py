@@ -62,7 +62,10 @@ WEB_FILES = {
     "connected-clients": "/var/www/html/asr/asr-connected-clients.json",
     "public-status": "/var/www/html/allscan/public-status.json",
     "talkers": "/run/allscan-reimagined/astapi-{node}.json",
+    "asr-api": "/opt/asr-source/asr-api.php",
 }
+# Files read only from their start (the version line is near the top).
+WEB_FILE_HEAD = {"asr-api": 4096}
 
 # Fixed ASR helpers inside the web container, run as ASR's web page runs them.
 # name -> (use sudo -n, helper path)
@@ -118,7 +121,8 @@ class Runtime:
             raise RuntimeUnavailable("That ASR file is not allowed.")
         if "{node}" in WEB_FILES[name] and not NODE_RE.fullmatch(str(node)):
             raise RuntimeUnavailable("The node number is not valid.")
-        return [self.docker_bin, "exec", self.web_container, "cat",
+        reader = (["head", "-c", str(WEB_FILE_HEAD[name])] if name in WEB_FILE_HEAD else ["cat"])
+        return [self.docker_bin, "exec", self.web_container, *reader,
                 WEB_FILES[name].format(node=node)]
 
     def updater_argv(self, operation: str, job: str = "") -> list[str]:
