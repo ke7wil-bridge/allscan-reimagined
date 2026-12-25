@@ -464,7 +464,8 @@ class DockerSetupRefusals(unittest.TestCase):
             runtime.write_mode("native", mode)
             self.assertFalse(runtime.docker_mode(mode))
 
-    def test_capacity_apply_is_a_plain_no_op_on_docker(self):
+    def test_capacity_apply_on_docker_is_no_longer_refused(self):
+        """The capacity limit now works on Docker members (see test_capacity_docker.py)."""
         with tempfile.TemporaryDirectory() as tmp:
             runtime.write_mode("docker", Path(tmp + str(runtime.MODE_FILE)))
             env = os.environ | {"ASRPLUS_ROOT": tmp}
@@ -472,10 +473,7 @@ class DockerSetupRefusals(unittest.TestCase):
             apply = subprocess.run([sys.executable, str(tool), "apply"], capture_output=True, text=True,
                                    env=env, timeout=30, check=False)
             self.assertEqual(apply.returncode, 0)
-            self.assertIn("runs ASR in Docker", apply.stderr)
-            on = subprocess.run([sys.executable, str(tool), "on"], capture_output=True, text=True,
-                                env=env, timeout=30, check=False)
-            self.assertEqual(on.returncode, 1)
+            self.assertNotIn("member only for now", apply.stderr)
 
 
 if __name__ == "__main__":

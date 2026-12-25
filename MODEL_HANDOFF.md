@@ -4,7 +4,7 @@ Updated 2026-12-22. Live state (git, `gh`, CI) beats this file. Also read `CLAUD
 
 ## State
 - Origin `ke7wil-bridge/allscan-reimagined`. Published: Beta 8.9.7. `main` has `release-notes/v1.0.0-beta.8.9.8.md` (unreleased). RC.1 build planned 2026-12-28.
-- ASRPlus lives in `asrplus/` (v0.4.0, off by default, rides ASR releases). Private Netoholics repo: `~/repos/netoholics-vps`. Docker nodes: plain install refuses (no change); `install.sh --docker` = host-only member via `asrplus_runtime.py` (fixed docker exec tables, updates via ASR container updater queue; master/page/capacity/backups not yet); plan: ~/qa-evidence/asrplus-docker-20261225/PLAN.md (local).
+- ASRPlus lives in `asrplus/` (v0.4.0, off by default, rides ASR releases). Private Netoholics repo: `~/repos/netoholics-vps`. Docker nodes: plain install refuses (no change); `install.sh --docker` = host-only member via `asrplus_runtime.py` (fixed docker exec tables, updates via ASR container updater queue; master/page/backups not yet; capacity limit, idle, exemptions work via a staged patched module + one compose override and a "Restart now" container recreate: `asrplus_capacity_docker.py`); plan: ~/qa-evidence/asrplus-docker-20261225/PLAN.md (local).
 - Open issues: #123 multi-DMR, #160 EchoLink, #434 passkeys, #449 AI agent (rc.2+), #511 Beacon, #547 Opus, #562 log storage (waiting on Adam's Pi report), #567 resources, #638 D-Star.
 
 ## Architecture
