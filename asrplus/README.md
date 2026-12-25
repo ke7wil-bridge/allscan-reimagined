@@ -238,7 +238,7 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   or leave alone; `adopt apply` imports the node list and keeps the existing
   command keys where they are, snapshots everything left alone and backs up
   whatever it changes in `/var/lib/asrplus-adopt`; `adopt verify` proves
-  nothing left alone has changed; `adopt rollback --yes` restores it all.
+  nothing left alone has changed; `adopt rollback --yes` restores it all. A failed or unverified `adopt apply` undoes itself automatically.
   Features the package cannot run yet are described in an operator profile
   (`--profile`) and are always left alone, so no feature stops on the switch.
   Because pieces left alone are not this package's, an adopted node does not

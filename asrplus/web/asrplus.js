@@ -700,7 +700,7 @@
     if (!card) return false
     if (request.operation === 'connect') return request.matches.includes(String(card.destination || '').toLowerCase())
     if (request.operation === 'disconnect') return !card.destination || card.status === 'offline'
-    if (request.operation === 'mode') return card.activeMode === request.value
+    if (request.operation === 'mode') return (card.activeKey || card.activeMode) === request.value
     if (request.operation === 'kick') return !(card.clients || []).some(client => client.identity === request.value)
     return false
   }
@@ -935,10 +935,10 @@
         head.append(element('strong','',card.title),element('span','bridge-card-state',card.bridgeState||card.status||'Unknown'))
         box.append(head,element('div','bridge-card-destination',card.destination||'Disconnected'))
         const key=bridgeTargetKey(hub,card.id),busy=bridgeRequests.has(key)||bridgeObservations.has(key)
-        const netModes=(hub.bridgeCards||[]).filter(item=>item.cardType!=='standard').map(item=>item.mode)
+        const netModes=(hub.bridgeCards||[]).filter(item=>item.cardType!=='standard').map(item=>({key:item.netKey||item.mode,label:item.netLabel||item.mode.toUpperCase()}))
         if(card.cardType!=='standard'&&card.linkControl&&hubAllows(hub,'bridgeControl')) {
           const controls=element('div','bridge-card-controls')
-          if(netModes.length>1){const mode=element('select');mode.setAttribute('aria-label',`${card.title} mode`);for(const name of netModes){const option=element('option','',name.toUpperCase());option.value=name;mode.append(option)}mode.value=card.activeMode;mode.disabled=busy||!commandAvailable(hub);mode.addEventListener('change',()=>void bridgeControl(hub,card,'mode',mode.value));controls.append(mode)}
+          if(netModes.length>1){const mode=element('select');mode.setAttribute('aria-label',`${card.title} mode`);for(const item of netModes){const option=element('option','',item.label);option.value=item.key;mode.append(option)}mode.value=card.activeKey||card.activeMode;mode.disabled=busy||!commandAvailable(hub);mode.addEventListener('change',()=>void bridgeControl(hub,card,'mode',mode.value));controls.append(mode)}
           const destination=card.destinations?.length?element('select'):element('input')
           destination.setAttribute('aria-label',`${card.title} destination`)
           if(destination.tagName==='SELECT'){destination.append(element('option','','Destination'));destination.options[0].value='';for(const item of card.destinations){const option=element('option','',item.label);option.value=item.value;destination.append(option)}}else{destination.maxLength=80;destination.value=card.destination||''}
