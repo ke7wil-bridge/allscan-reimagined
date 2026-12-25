@@ -250,6 +250,19 @@ def load(mode_file: Path = MODE_FILE, profile: Path = PROFILE, owner: int = 0,
     return Runtime(True, web, asterisk, config, docker_bin, CONTAINER_UPDATER, runner)
 
 
+DOCKER_UNSUPPORTED = ("This node runs ASR in Docker. ASRPlus on Docker is a member only for now; "
+                      "this feature is not available here yet. Nothing was changed.")
+
+
+def docker_mode(mode_file: Path = MODE_FILE) -> bool:
+    """True when this node was installed with --docker (used to refuse features plainly)."""
+    try:
+        value = json.loads(mode_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(value, dict) and value.get("mode") == "docker"
+
+
 def for_config(config: dict) -> Runtime:
     """The runtime for an agent config. Tests may point at their own files."""
     if "runtimeFile" not in config and "containerProfile" not in config:
