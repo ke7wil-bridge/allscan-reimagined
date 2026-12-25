@@ -43,6 +43,7 @@ import asrplus_capacity_network  # noqa: E402
 import asrplus_network  # noqa: E402  (validates exactly as the controller tools do)
 import asrplus_policy  # noqa: E402
 import asrplus_policy_store  # noqa: E402
+import asrplus_runtime  # noqa: E402
 import asrplus_update_executor  # noqa: E402
 import asrplus_update_manager  # noqa: E402
 from asrplus_command_integrity import IntegrityError, load_key  # noqa: E402
@@ -191,10 +192,20 @@ def check_label(label: str) -> str:
     return label
 
 
+def docker_node() -> bool:
+    return asrplus_runtime.docker_mode(path(str(asrplus_runtime.MODE_FILE)))
+
+
 def local_node_exists(node: str) -> bool:
     if not SYSTEM:
         return True
-    result = run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {node}"])
+    if docker_node():
+        try:
+            result = asrplus_runtime.load().asterisk(f"rpt lstats {node}", timeout=30)
+        except (asrplus_runtime.RuntimeUnavailable, OSError, subprocess.SubprocessError) as error:
+            raise SetupError(f"ASR's Docker containers cannot be reached: {error}") from error
+    else:
+        result = run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {node}"])
     # A node that is not running prints nothing at all; a running one prints the header.
     return result.returncode == 0 and "NODE" in result.stdout and "not found" not in result.stdout.lower()
 
@@ -303,6 +314,9 @@ def create(args) -> int:
     node, name = check_node(args.node), check_label(args.name)
     if role():
         raise SetupError(f"this node is already set up as a {role()}; run: sudo asrplus off first")
+    if docker_node():
+        raise SetupError("this node runs ASR in Docker; for now a Docker node can only join a network "
+                         "as a member. Make the master on a node where ASR is installed directly.")
     if not local_node_exists(node):
         raise SetupError(f"node {node} is not running on this machine")
     for warning in master_resource_warnings():
@@ -794,6 +808,8 @@ def echo_logging(args) -> int:
         raise SetupError('EchoLink identity logging unit is not owned by this package')
     if path(asrplus_adopt.STATE).is_file():
         raise SetupError('This node uses an adopted ASRPlus; keep its existing EchoLink logging setup')
+    if args.action == 'on' and docker_node():
+        raise SetupError(asrplus_runtime.DOCKER_UNSUPPORTED)
     if args.action == 'on':
         if role() not in {'controller', 'member'}:
             raise SetupError('Set up ASRPlus on this node first')

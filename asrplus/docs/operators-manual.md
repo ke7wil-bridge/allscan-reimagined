@@ -49,7 +49,7 @@ Digital bridges and vocoder emulation normally use more CPU than ASRPlus.
 
 Each node also needs:
 
-1. A working ASL3 and ASR installation.
+1. A working ASL3 and ASR installation, installed directly on the machine. A node where ASR runs in Docker can join only as a member (test stage): install with `sudo sh install.sh --docker` on the Docker host. The capacity limit, idle disconnect and exemptions work there too, with one Asterisk container restart (about a minute, you press "Restart now" and are warned first) when the limit is turned on or off. See the system requirements for what works there.
 2. Python 3.9 or newer, PHP, systemd, and OpenSSH.
 3. A stable node number and address reachable from the master.
 4. Correct time synchronization. Signed commands reject excessive clock skew.
