@@ -1416,8 +1416,9 @@ else
     --stock-favorites "$STOCK_ALLSCAN_DIR/favorites.ini" \
     --migration-dir /var/lib/allscan-reimagined/migrations
 fi
+# Keep this step labelled "installing": "restoring" makes the browser show "Install failed, undoing the update" while the update is still succeeding.
 if [ "$BROWSER_UPDATE" -eq 1 ]; then
-  /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" restoring >/dev/null
+  /usr/local/sbin/allscan-reimagined-updater internal-progress "$ASR_UPDATE_JOB_ID" installing >/dev/null
 fi
 ASR_INSTALL_LOCK_HELD=1 STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" ASR_WEB_DIR="$ASR_WEB_DIR" \
   "$RELEASE_DIR/scripts/asr-reapply.sh"
