@@ -13,6 +13,10 @@ $pend = strpos($api, '// ASR-ASSISTANT-PROVIDER-END', $pstart);
 if ($pstart === false || $pend === false) throw new RuntimeException('provider block missing');
 $provider = substr($api, $pstart, $pend - $pstart);
 eval(preg_replace('/^\/\/.*$/m', '', $provider));
+// Extra read-only answers live right after the provider block.
+$xs = strpos($api, 'function asr_assistant_extra_answer(', $pend); $xe = strpos($api, "\n}\n", $xs) + 3;
+if (!defined('ASR_VERSION_LABEL')) define('ASR_VERSION_LABEL', 'v1.0.0 RC.1');
+eval(substr($api, $xs, $xe - $xs));
 $n = 0;
 function t(string $name, bool $ok): void { global $n; if (!$ok) throw new RuntimeException('FAIL ' . $name); $n++; echo "PASS $name\n"; }
 
@@ -175,11 +179,27 @@ t('status stays fast: capabilities are not part of it', !str_contains(substr($ap
 t('capabilities report this node', count($caps) === 6 && $caps[0]['detail'] === '1 node(s) linked' && $caps[0]['ok'] && str_contains($caps[3]['detail'], 'none right now'));
 $caps = asr_assistant_capabilities(static function ($t) { throw new RuntimeException('x'); });
 t('capabilities survive a broken tool', $caps[0]['ok'] === false);
+$ex = static fn(string $q, bool $a, array $stubs = []) => asr_assistant_extra_answer($q, $a, $stubs);
+$r = $ex('how hot is the cpu', false, ['cpu' => static fn() => ['value' => '140&deg;F']]);
+t('extra: cpu temperature', $r && str_contains($r['text'], 'CPU temperature') && $r['tools'] === ['cpu_temp']);
+$r = $ex('is anything wrong?', false); t('extra: health is admin-only', $r && str_contains($r['text'], 'Only an administrator'));
+$r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => true, 'stale' => false, 'checks' => [['name' => 'asterisk', 'ok' => false], ['name' => 'web', 'ok' => true]]]]);
+t('extra: health lists failing checks', $r && str_contains($r['text'], 'Needs attention: asterisk'));
+$r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => true, 'stale' => false, 'checks' => [['name' => 'web', 'ok' => true]]]]); t('extra: healthy', $r && str_contains($r['text'], 'No problems'));
+$r = $ex('what version is this', true, ['release' => static fn() => ['updateAvailable' => true, 'availableVersion' => '1.0.1']]); t('extra: version and update', $r && str_contains($r['text'], 'RC.1') && str_contains($r['text'], '1.0.1'));
+$r = $ex('what are my favorites', false, ['favorites' => static fn() => ['rows' => [['label' => 'Hub', 'node' => '2000']]]]); t('extra: favorites', $r && str_contains($r['text'], 'Hub 2000'));
+$r = $ex('who is banned', false); t('extra: bans admin-only', $r && str_contains($r['text'], 'Only an administrator'));
+$r = $ex('any bans', true, ['bans' => static fn() => ['ok' => true, 'bans' => [['v' => 'W1AW'], ['v' => 'N0CALL']]]]); t('extra: ban count', $r && str_contains($r['text'], '2 ban entries'));
+$r = $ex('what is node 2000', false, ['node' => static fn($n) => ['name' => 'HUB', 'desc' => 'Test hub', 'location' => 'TX']]); t('extra: node lookup', $r && str_contains($r['text'], 'HUB') && str_contains($r['text'], 'Test hub'));
+$r = $ex('who is w1aw', false, ['lookup' => static fn() => ['items' => [['source' => 'IAX Client', 'callsign' => 'W1AW', 'label' => 'W1AW', 'node' => '1234']]]]); t('extra: callsign lookup', $r && str_contains($r['text'], 'W1AW is on this node'));
+$r = $ex('who is connected', false); t('extra: leaves other questions alone', $r === null && $ex('is the dmr bridge up', true) === null);
+$r = $ex('i can\'t hear anything', false); t('extra: troubleshooting', $r && str_contains($r['text'], 'Quick checks'));
 t('quick command synonyms', asr_assistant_quick_action('drop 2000') === ['action' => 'disconnect', 'node' => '2000'] && asr_assistant_quick_action('hang up on 55') === ['action' => 'disconnect', 'node' => '55'] && asr_assistant_quick_action('listen to 77') === ['action' => 'monitor', 'node' => '77'] && asr_assistant_quick_action('Can you link to 2000?') === ['action' => 'connect', 'node' => '2000']);
 t('admin quick commands', asr_assistant_quick_action('restart asterisk', true) === ['action' => 'restart_asterisk'] && asr_assistant_quick_action('repair dmr', true) === ['action' => 'bridge_repair', 'target' => 'dmr'] && asr_assistant_quick_action('reconnect the ysf bridge', true) === ['action' => 'bridge_connect', 'target' => 'ysf'] && asr_assistant_quick_action('kick w1aw from dmr', true) === ['action' => 'kick', 'target' => 'W1AW', 'bridge' => 'dmr'] && asr_assistant_quick_action('kick w1aw', true) === ['action' => 'kick', 'target' => 'W1AW']);
 t('net bridge commands', asr_assistant_quick_action('disconnect the net bridge', true) === ['action' => 'net_disconnect'] && asr_assistant_quick_action('connect the net bridge to tg 91', true) === ['action' => 'net_connect', 'target' => '91'] && asr_assistant_quick_action('switch the net bridge to ysf', true) === ['action' => 'net_mode', 'target' => 'ysf'] && asr_assistant_quick_action('net bridge mode dmr', true) === ['action' => 'net_mode', 'target' => 'dmr'] && asr_assistant_quick_action('connect the net bridge to ysf12345', true) === ['action' => 'net_connect', 'target' => 'ysf12345'] && asr_assistant_quick_action('disconnect the net bridge', false) === null);
 t('update commands', asr_assistant_quick_action('check for updates', true) === ['action' => 'update_check'] && asr_assistant_quick_action('install the update', true) === ['action' => 'update_install'] && asr_assistant_quick_action('update asr', true) === ['action' => 'update_install'] && asr_assistant_quick_action('install the update', false) === null);
 t('rollback command', asr_assistant_quick_action('roll back the update', true) === ['action' => 'update_rollback'] && asr_assistant_quick_action('roll back', true) === ['action' => 'update_rollback'] && asr_assistant_quick_action('roll back the update', false) === null);
+t('reboot command', asr_assistant_quick_action('reboot the node', true) === ['action' => 'reboot_node'] && asr_assistant_quick_action('reboot', true) === ['action' => 'reboot_node'] && asr_assistant_quick_action('reboot the node', false) === null && asr_assistant_quick_action('restart asterisk', true) === ['action' => 'restart_asterisk']);
 t('admin commands refused for non-admins', asr_assistant_quick_action('restart asterisk', false) === null && asr_assistant_quick_action('repair dmr', false) === null && asr_assistant_action_check('restart_asterisk', '', '', '', false) === null && asr_assistant_action_check('kick', '', 'W1AW', '', false) === null);
 t('admin action input is validated', asr_assistant_action_check('kick', '', 'W1;reboot', '', true) === null && asr_assistant_action_check('bridge_repair', '', '../etc', '', true) === null && asr_assistant_action_check('format_disk', '', 'x', '', true) === null);
 t('admin tool only offered to admins', !str_contains(json_encode(asr_assistant_action_tool(false)), 'restart_asterisk') && str_contains(json_encode(asr_assistant_action_tool(true)), 'restart_asterisk'));

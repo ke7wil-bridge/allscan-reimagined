@@ -177,6 +177,7 @@ def assert_installer_order(installer: Path) -> None:
     assert 'allscan-reimagined-asterisk-read --self-test' in text
     assert 'validate_command "restricted EchoLink reader access"' not in text
     assert 'scripts/asr-asterisk-read.sh:/usr/local/sbin/allscan-reimagined-asterisk-read' in text
+    assert 'scripts/asr-reboot-helper.sh:/usr/local/sbin/allscan-reimagined-reboot' in text
     assert 'install -o root -g root -m 755 "$RELEASE_DIR/scripts/asr-rollback.py" /usr/local/sbin/allscan-reimagined-rollback' in text
     assert "allscan-reimagined-rollback@.service" in text
     assert 'python3 "$RELEASE_DIR/scripts/asr-rollback.py" self-test' in text
