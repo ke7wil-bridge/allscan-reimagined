@@ -123,6 +123,8 @@ def web(env: network.Env, raw: str) -> dict:
 def print_node(view: dict) -> None:
     phase = {"off": "off", "installed": "installed", "removing": "being removed"}[view["phase"]]
     print(f"Capacity limit: {phase}" + (" (Asterisk restart needed)" if view["restartNeeded"] else ""))
+    if view.get("localOff"):
+        print("  A local 'off' is set on this node and overrides the master. Run: sudo asrplus-capacity on")
     live = view.get("live")
     if live:
         mode = "enforcing" if live.get("enforce") else "counting only"
