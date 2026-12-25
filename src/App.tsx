@@ -1634,6 +1634,25 @@ function App({ config }: { config: RuntimeConfig }) {
       try { say(await restartAsteriskCommand(config.node) || 'Restart Asterisk command sent.') } catch (error) { say(error instanceof Error ? error.message : 'Restart Asterisk failed.') }
       return
     }
+    if (item.action === 'net_mode') {
+      const want = (item.target ?? '').toLowerCase().trim()
+      const choices = netBridgeModeChoices.filter(option => option.value.toLowerCase() === want || option.label.toLowerCase().includes(want))
+      if (choices.length !== 1) { say(choices.length ? `"${item.target}" matches more than one Net Bridge mode. Say the full mode name.` : `the Net Bridge has no mode "${item.target}". Modes: ${netBridgeModeChoices.map(option => option.label).join(', ')}.`); return }
+      say(`switching the Net Bridge to ${choices[0].label}`); await selectNetBridgeMode(choices[0].value); return
+    }
+    if (item.action === 'net_connect' || item.action === 'net_disconnect') {
+      const protocol = netBridgeModeProtocol(activeNetBridgeModeRef.current)
+      const card = bridgeState.cards.find(c => (c.cardType ?? '').endsWith('_net') && c.mode.toLowerCase() === protocol)
+      if (!card) { say('the Net Bridge is not set up on this node, or has no active mode.'); return }
+      if (item.action === 'net_disconnect') {
+        say(`disconnecting the Net Bridge (${card.title})`)
+        if (card.cardType === 'dmr_net') await disconnectDmrNetCard(card); else await disconnectReflectorNetCard(card)
+        return
+      }
+      say(`connecting the Net Bridge (${card.title}) to ${item.target}`)
+      if (card.cardType === 'dmr_net') await connectDmrNetCard(card, (item.target ?? '').replace(/^(?:tg|talkgroup)\s*/i, '')); else await connectReflectorNetCard(card, item.target ?? '')
+      return
+    }
     const want = (item.action === 'kick' ? item.bridge : item.target)?.toLowerCase().trim() ?? ''
     const cards = bridgeState.cards
     const matches = want ? cards.filter(card => card.id.toLowerCase() === want || card.title.toLowerCase() === want || card.mode.toLowerCase() === want || card.title.toLowerCase().includes(want)) : []
@@ -3177,14 +3196,14 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function connectDmrNetCard(card: BridgeCardView) {
+  async function connectDmrNetCard(card: BridgeCardView, spokenTalkgroup = '') {
     if (!authStatus.canModify) return
     if (dmrSetupChoice) {
       const network = dmrSetupChoice.replace(/^dmr-/, '')
       window.location.href = asrPath(`asr-settings/?section=bridges&dmrSetup=${encodeURIComponent(network)}`)
       return
     }
-    const talkgroup = String(dmrTalkgroupInputs[card.id] || '').trim()
+    const talkgroup = (spokenTalkgroup || String(dmrTalkgroupInputs[card.id] || '')).trim()
     if (!/^\d{1,8}$/.test(talkgroup) || Number(talkgroup) < 1 || Number(talkgroup) > 16777215) {
       appendNodeMessage('Enter a valid DMR talkgroup.')
       return
@@ -3231,9 +3250,9 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function connectReflectorNetCard(card: BridgeCardView) {
+  async function connectReflectorNetCard(card: BridgeCardView, spoken = '') {
     if (!authStatus.canModify) return
-    const reflectorInput = String(bridgeDestinationInputs[card.id] || '').trim().toUpperCase()
+    const reflectorInput = (spoken || String(bridgeDestinationInputs[card.id] || '')).trim().toUpperCase()
     const reflector = card.cardType === 'm17_net' && /^[A-Z0-9]{3}$/.test(reflectorInput)
       ? `M17-${reflectorInput}`
       : reflectorInput
