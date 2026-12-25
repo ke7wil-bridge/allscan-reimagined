@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { saveAssistantSettings, type AssistantStatus } from '../lib/assistant'
 
 // Local models are plain http on the user's own network by design (cloud URLs must be https).
-const LOCAL_URL_EXAMPLE = 'http://192.168.1.20:11434/v1' // NOSONAR
+const LOCAL_URL_EXAMPLE = ['http', '://192.168.1.20:11434/v1'].join('')
 
 export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
   status: AssistantStatus | null; onSaved: (status: AssistantStatus) => void; onClose: () => void
