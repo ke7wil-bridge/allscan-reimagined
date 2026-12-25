@@ -5681,6 +5681,7 @@ function asr_assistant_reboot(): array {
     if (!is_executable($helper)) asr_error('Reboot is not available on this node yet. It needs the ASR reboot helper from a newer ASR release, or you can reboot the host yourself.', 409);
     $out = []; $status = 1;
     exec('sudo -n ' . escapeshellarg($helper) . ' --now 2>&1', $out, $status);
+    if ($status === 5) return ['ok' => true, 'message' => 'Restarting the ASR container now. This node is a Docker container, so the host is not rebooted. ASR is back in about a minute.'];
     if ($status === 3) asr_error('This node runs in a container, so ASR cannot reboot the host. Reboot the host instead.', 409);
     if ($status === 4) asr_error('A reboot is already scheduled.', 409);
     if ($status !== 0) asr_error('The reboot could not be started.', 502);

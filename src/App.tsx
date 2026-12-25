@@ -1670,7 +1670,7 @@ function App({ config }: { config: RuntimeConfig }) {
     }
     if (item.action === 'reboot_node') {
       try {
-        say('rebooting the node. All links drop and the node is back in about 2 to 5 minutes. This page reconnects by itself.')
+        say('asking the node to reboot. Links drop and it is back in about 2 to 5 minutes (a Docker node restarts only its ASR container, about a minute). This page reconnects by itself.')
         say(await rebootNode())
       } catch (error) { say(error instanceof Error ? error.message : 'The reboot did not start.') }
       return
