@@ -30,7 +30,7 @@ import stat
 import subprocess
 from asrplus_native_link_result import execute_native_link
 from asrplus_bridge_hold import link_or_hold
-from asrplus_drop_client import drop_client, normalize_callsign
+from asrplus_drop_client import drop_client, normalize_callsign, runtime_runner
 import sys
 import tempfile
 import threading
@@ -46,6 +46,7 @@ import asrplus_backup_destination
 import asrplus_full_backup
 import asrplus_bridge_inventory
 import asrplus_site
+import asrplus_runtime
 import asrplus_favorites_transport as favorites_wire
 
 from asrplus_command_integrity import (
@@ -67,6 +68,20 @@ CRON_APPLY_UNIT = "asrplus-schedules-apply.service"
 DEFAULT_SITE_HOOKS = asrplus_site.DEFAULT_DIR / "asrplus_agent_hooks.py"
 SITE_HOOKS_OWNER = 0
 _SITE: dict[str, object] = {}
+
+
+def runtime(config: dict) -> asrplus_runtime.Runtime:
+    """Native, or Docker when installed with --docker (fails closed if unsafe)."""
+    return asrplus_runtime.for_config(config)
+
+
+def hold_runner(rt: asrplus_runtime.Runtime):
+    """ASR's bridge hold control, run inside the web container on a Docker node."""
+    def run(arguments: list[str]) -> tuple[int, str]:
+        result = subprocess.run(rt.helper_argv("bridge-recovery", arguments[1:]),
+                                capture_output=True, text=True, timeout=30, check=False)
+        return result.returncode, result.stdout or ""
+    return run
 
 
 def site_hooks(config: dict):
@@ -111,14 +126,18 @@ def run_ssh(config: dict, command: str, stdin: str = "") -> subprocess.Completed
 
 
 def labels(path: str) -> dict[str, str]:
-    result = {}
     try:
-        for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-            parts = line.split("|")
-            if len(parts) >= 4 and parts[0].isdigit():
-                result[parts[0]] = " ".join(value for value in parts[1:4] if value).strip()[:140]
+        return labels_text(Path(path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
-        pass
+        return {}
+
+
+def labels_text(text: str) -> dict[str, str]:
+    result = {}
+    for line in text.splitlines():
+        parts = line.split("|")
+        if len(parts) >= 4 and parts[0].isdigit():
+            result[parts[0]] = " ".join(value for value in parts[1:4] if value).strip()[:140]
     return result
 
 
@@ -181,6 +200,8 @@ def watch_talkers(config: dict) -> int:
         raise ValueError("talkerHeartbeatSeconds must be 1..60")
     status_path = Path(config.get("talkerStatus", "/run/asrplus/talkers.json"))
     event_path = Path(config.get("talkerEvent", "/run/asrplus/talker-event"))
+    # On Docker each read is a `docker exec`; poll less often.
+    pause = 2.0 if runtime(config).docker else 0.5
     while True:
         snapshot = read_asr_talkers(config)
         signature = json.dumps([bool(snapshot), snapshot.get("current_talker", {}), snapshot.get("last_talkers", []),
@@ -198,7 +219,7 @@ def watch_talkers(config: dict) -> int:
             event_path.parent.mkdir(parents=True, exist_ok=True)
             event_path.touch()
             publisher.trigger()
-        time.sleep(0.5)
+        time.sleep(pause)
 
 
 def echo_connections(local: dict, timing: dict) -> dict:
@@ -259,7 +280,11 @@ def read_asr_talkers(config: dict) -> dict:
     try:
         path = Path(config.get("authoritativeTalkerCache",
             f"/run/allscan-reimagined/astapi-{config['node']}.json"))
-        cache = json.loads(path.read_text(encoding="utf-8"))
+        rt = runtime(config)
+        if rt.docker:
+            cache = json.loads(rt.read_text("talkers", path, str(config["node"])) or "")
+        else:
+            cache = json.loads(path.read_text(encoding="utf-8"))
         if 0 <= time.time() - float(cache.get("updated", 0)) <= 10:
             local = cache.get("current", {}).get(str(config["node"]))
             if isinstance(local, dict):
@@ -275,16 +300,22 @@ def read_asr_talkers(config: dict) -> dict:
                         "current_talker": local.get("current_talker") or {},
                         "last_talkers": local.get("last_talkers") or [],
                         "echo_connections": echo_connections(local, cache.get("nodeTime", {}).get(str(config["node"]), {}))} | telemetry
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, asrplus_runtime.RuntimeUnavailable):
         pass
     return {}
 
 
 def collect(config: dict) -> dict:
-    result = subprocess.run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {config['node']}"], capture_output=True, text=True, timeout=8, check=False)
+    rt = runtime(config)
+    if rt.docker:
+        result = rt.asterisk(f"rpt lstats {config['node']}", timeout=8)
+        names = labels_text(rt.read_text("astdb", "") or "")
+    else:
+        result = subprocess.run(["/usr/sbin/asterisk", "-rx", f"rpt lstats {config['node']}"], capture_output=True, text=True, timeout=8, check=False)
     if result.returncode != 0:
         raise RuntimeError("rpt lstats failed")
-    names = labels(config.get("astdb", "/var/lib/asterisk/astdb.txt"))
+    if not rt.docker:
+        names = labels(config.get("astdb", "/var/lib/asterisk/astdb.txt"))
     rows = []
     pending = []
     for line in result.stdout.splitlines():
@@ -308,7 +339,8 @@ def collect(config: dict) -> dict:
     bridges = {}
     public_path = Path(config.get("publicStatus", "/var/www/html/allscan/public-status.json"))
     try:
-        public = json.loads(public_path.read_text(encoding="utf-8"))
+        public = (rt.read_json("public-status", public_path) if rt.docker
+                  else json.loads(public_path.read_text(encoding="utf-8")))
         if str(public.get("node", {}).get("number")) == str(config["node"]) and isinstance(public.get("bridges"), dict):
             bridges = public["bridges"]
     except (OSError, ValueError):
@@ -326,8 +358,10 @@ def collect(config: dict) -> dict:
     return {"hub": config["hub"], "node": str(config["node"]), "generated_epoch": int(time.time()),
         "connections": rows, "pending_connections": pending, "bridges": bridges,
         "bridge_inventory": asrplus_bridge_inventory.collect(
-            config_path=Path(config.get("asrRuntimeConfig", "/etc/allscan-reimagined/config.json")),
+            config_path=(rt.asr_config_path() if rt.docker else
+                         Path(config.get("asrRuntimeConfig", "/etc/allscan-reimagined/config.json"))),
             clients_path=Path(config.get("connectedClients", "/var/www/html/asr/asr-connected-clients.json")),
+            clients=rt.read_json("connected-clients", "") if rt.docker else None,
             ysf_root=Path(config.get("ysfRuntime", "/run/allscan-reimagined-ysf-bridge-control"))),
         "talker_authority": "asr", "talker_source_epoch": talkers.get("talker_source_epoch", 0), "current_talker": talkers.get("current_talker", {}),
         "last_talkers": talkers.get("last_talkers", [])} | telemetry
@@ -448,12 +482,16 @@ def capacity_restart(config: dict) -> dict:
             "message": str(result.get("message", ""))[:200]}
 
 
-def update_facts() -> dict:
+def update_facts(rt: asrplus_runtime.Runtime = asrplus_runtime.NATIVE) -> dict:
     """ASR version and the last ASRPlus self-update, for the master's Update Manager."""
     facts = {"asr_version": "", "asrplus_managed": "unknown"}
     try:
-        with ASR_API.open("r", encoding="utf-8") as handle:
-            match = re.search(r"^const ASR_VERSION = '([^']{1,80})';", handle.read(4096), re.M)
+        if rt.docker:
+            head = (rt.read_text("asr-api", "") or "")[:4096]
+        else:
+            with ASR_API.open("r", encoding="utf-8") as handle:
+                head = handle.read(4096)
+        match = re.search(r"^const ASR_VERSION = '([^']{1,80})';", head, re.M)
         facts["asr_version"] = match[1] if match else ""
     except (OSError, UnicodeError):
         pass
@@ -545,7 +583,7 @@ def stamped_status(config: dict) -> dict:
     try:
         snapshot = collect(config) | (extra if isinstance(extra, dict) else {}) | {"app_rpt": "running"}
     except (RuntimeError, OSError, subprocess.TimeoutExpired):
-        # app_rpt did not answer: still report in, so the master can tell "radio software down"
+        # app_rpt did not answer (RuntimeUnavailable is a RuntimeError): still report in, so the master can tell "radio software down"
         # from "node not reporting". Nothing else about the node is claimed.
         snapshot = {"hub": config["hub"], "node": str(config["node"]), "generated_epoch": int(time.time()),
                     "connections": [], "pending_connections": [], "app_rpt": "down"}
@@ -557,7 +595,7 @@ def stamped_status(config: dict) -> dict:
         "settings_backup": settings_backup_status(config),
         "asrplus_version": asrplus_version(),
         "link_modes": True,  # this agent understands monitor / local-monitor links
-        **update_facts(),
+        **update_facts(runtime(config)),
         **capacity_facts(),
         **schedule_facts(config),
         "agent_started_epoch_ms": started_ms,
@@ -684,6 +722,7 @@ def execute_action(config: dict, command: dict) -> dict:
         except ValueError:
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
         ilink = asrplus_link_mode.ilink_code(str(action), link_mode, command.get("permanent") is True)
+        rt = runtime(config)
         configured_helper = config.get("controlHelper", "")
         helper = ([str(item) for item in configured_helper]
                   if isinstance(configured_helper, list) else
@@ -692,14 +731,19 @@ def execute_action(config: dict, command: dict) -> dict:
                       "permanent" if command.get("permanent") is True else "temporary"]
                      + (["--link-mode", link_mode] if link_mode else [])
                      if helper else
-                     ["/usr/sbin/asterisk", "-rx",
-                      f"rpt cmd {config['node']} ilink {ilink} {remote}"])
+                     rt.asterisk_argv(f"rpt cmd {config['node']} ilink {ilink} {remote}"))
         # ASR bridge doorways get a durable hold so recovery does not relink them (#685).
+        if rt.docker:
+            return link_or_hold(action, str(config["node"]), remote, lambda: execute_native_link(arguments),
+                                config_path=rt.asr_config_path(), runner=hold_runner(rt))
         return link_or_hold(action, str(config["node"]), remote, lambda: execute_native_link(arguments))
     if action == "drop-client":
         # Drop one callsign-only web/IaxRpt client on this node.
         if not normalize_callsign(remote):
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
+        rt = runtime(config)
+        if rt.docker:
+            return drop_client(remote, str(config["node"]), runtime_runner(rt, str(config["node"])))
         return drop_client(remote, str(config["node"]))
     if action == "bridge-control":
         return broker_bridge(config, command)
@@ -732,7 +776,13 @@ def execute_action(config: dict, command: dict) -> dict:
                 arguments.extend(["--duration", duration, "--reason", reason])
     # The documented setting is "banBroker": {} (defaults), which is falsy;
     # presence of the key, not its contents, turns the broker on.
-    if isinstance(config.get("banBroker"), dict):
+    rt = runtime(config)
+    global_helper = str(config.get("globalBanHelper", "/usr/local/sbin/allscan-reimagined-global-ban"))
+    if rt.docker:
+        # ASR's own helpers inside the web container, run as ASR's web page runs them.
+        name = "global-ban" if arguments[0] == global_helper else "asl-ban"
+        arguments = rt.helper_argv(name, arguments[1:])
+    elif isinstance(config.get("banBroker"), dict):
         # An unprivileged agent (NoNewPrivileges) hands the verified signed
         # command to the root ban broker, which verifies it again.
         return broker_ban(config, command)
@@ -755,7 +805,7 @@ def execute_action(config: dict, command: dict) -> dict:
         # as callsign bans so they can be reviewed and removed from ASRPlus.
         try:
             listed = subprocess.run(
-                [str(config.get("globalBanHelper", "/usr/local/sbin/allscan-reimagined-global-ban")), "list"],
+                rt.helper_argv("global-ban", ["list"]) if rt.docker else [global_helper, "list"],
                 capture_output=True, text=True, timeout=45, check=False)
             global_payload = json.loads(listed.stdout.strip().splitlines()[-1]) if listed.stdout.strip() else {}
         except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
@@ -863,7 +913,8 @@ def execute_once(config: dict, command: dict) -> dict:
 
     if action in UPDATE_ACTIONS:
         _, broker_update = update_modules()
-        outcome = broker_update(config, command)
+        rt = runtime(config)
+        outcome = broker_update(config, command, runtime=rt) if rt.docker else broker_update(config, command)
         acknowledgment = sign_acknowledgment(outcome, command, integrity["key"], integrity["keyId"])
     elif action in site_actions(config):
         def central(name, payload):

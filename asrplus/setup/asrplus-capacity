@@ -39,6 +39,7 @@ import argparse
 import importlib.machinery
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -50,6 +51,7 @@ import asrplus_activity as activity  # noqa: E402
 import asrplus_capacity_network as network  # noqa: E402
 import asrplus_idle as idle  # noqa: E402
 import asrplus_network  # noqa: E402
+import asrplus_runtime  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
 
 WEB_KEYS = {"action", "actor", "enforce", "limit", "nodes", "node", "text", "voice", "name", "data", "idle", "exempt"}
@@ -319,6 +321,11 @@ def main(argv: list[str]) -> int:
     item.add_argument("--nodes", nargs="*")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    # The capacity limit and idle disconnect patch or drive native Asterisk; not on Docker yet.
+    if ((args.command in {"apply", "on"} or (args.command == "idle" and args.what in {"run", "set"}))
+            and asrplus_runtime.docker_mode(Path(os.environ.get("ASRPLUS_ROOT", "") + str(asrplus_runtime.MODE_FILE)))):
+        print(asrplus_runtime.DOCKER_UNSUPPORTED, file=sys.stderr)
+        return 0 if args.command == "apply" or getattr(args, "what", "") == "run" else 1
     env = network.Env()
     if args.command in {"idle", "exempt"}:
         try:
