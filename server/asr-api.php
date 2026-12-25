@@ -5363,7 +5363,7 @@ function asr_assistant_find_favorite(string $name, ?callable $favorites = null):
 function asr_assistant_speech_numbers(string $q): string {
     $q = preg_replace('/(?<=\d),(?=\d{3}(?!\d))/', '', $q);
     $units = ['zero' => 0, 'oh' => 0, 'o' => 0, 'one' => 1, 'two' => 2, 'to' => 2, 'too' => 2, 'three' => 3, 'four' => 4, 'for' => 4, 'five' => 5, 'six' => 6, 'seven' => 7, 'eight' => 8, 'nine' => 9, 'ten' => 10, 'eleven' => 11, 'twelve' => 12, 'thirteen' => 13, 'fourteen' => 14, 'fifteen' => 15, 'sixteen' => 16, 'seventeen' => 17, 'eighteen' => 18, 'nineteen' => 19, 'twenty' => 20, 'thirty' => 30, 'forty' => 40, 'fifty' => 50, 'sixty' => 60, 'seventy' => 70, 'eighty' => 80, 'ninety' => 90];
-    if (!preg_match('/^(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor|localmonitor)\b(?:\s+(?:me|up|to|from|on|the|node))*\s+(.+)$/', $q, $m)) return $q;
+    if (!preg_match('/^(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor)\b(?:\s+(?:me|up|to|from|on|the|node))*\s+(.+)$/', $q, $m)) return $q;
     $tokens = preg_split('/[\s\-]+/', trim((string) preg_replace('/[.!?]+$/', '', $m[2])));
     $out = ''; $started = false; $big = (bool) array_intersect($tokens, ['hundred', 'thousand']); $chunks = []; $cur = 0; $lastTens = 0;
     foreach ($tokens as $i => $t) {
@@ -5388,7 +5388,7 @@ function asr_assistant_quick_action(string $question, bool $admin = false, ?call
     $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
     $q = preg_replace('/^(?:please\s+|can you\s+|could you\s+)/', '', (string) $q);
     $q = asr_assistant_speech_numbers((string) $q);
-    if (preg_match('/^(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor|localmonitor)(?:\s+(?:me\s+)?(?:to|from|on|up|node|the node))*\s+([0-9]{1,7})\s*[.!?]?$/', $q, $m)) {
+    if (preg_match('/^(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor)(?:\s+(?:me\s+)?(?:to|from|on|up|node|the node))*\s+([0-9]{1,7})\s*[.!?]?$/', $q, $m)) {
         $verb = str_replace(' ', '', $m[1]);
         $map = ['link' => 'connect', 'dial' => 'connect', 'join' => 'connect', 'drop' => 'disconnect', 'hangup' => 'disconnect', 'unlink' => 'disconnect', 'leave' => 'disconnect', 'listen' => 'monitor'];
         return asr_assistant_action_check($map[$verb] ?? $verb, $m[2]);
@@ -5659,7 +5659,7 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         $tools[] = 'favorites';
         $hits = asr_assistant_find_favorite(trim($m[1]), $get('favorites', null) ? static fn() => ($get('favorites', 'asr_favorites_payload'))() : null);
         $text = $hits ? 'More than one favorite matches "' . $clean($m[1], 40) . '". Say the node number instead, for example "connect to ' . $hits[0] . '".' : 'No favorite matches "' . $clean($m[1], 40) . '". Say "list favorites" to see them.';
-    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|lookup|find)\s+(?:node\s+)?([a-z0-9]{3,10})\s*[.!?]?$/', $q, $m) && !$has('/\b(connected|talking|keyed|on)\b/')) {
+    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|find)\s+(?:node\s+)?([a-z0-9]{3,10})\s*[.!?]?$/', $q, $m) && !$has('/\b(connected|talking|keyed|on)\b/')) {
         $tools[] = 'lookup';
         $needle = strtoupper($m[1]);
         if (ctype_digit($needle)) {

@@ -1638,6 +1638,12 @@ function App({ config }: { config: RuntimeConfig }) {
 
   const assistUpdate = useBrowserUpdateJob()
   // ASR Assist runs one validated action with the signed-in user's own permissions (no confirm tap, by owner ruling).
+  // "W1AW A" -> "W1AW": drop a trailing single-letter suffix without a backtracking regular expression.
+  const stripTrailingLetter = (label: string) => {
+    const text = label.trimEnd()
+    const last = text.at(-1) ?? ''
+    return text.length > 1 && /^[A-Za-z]$/.test(last) && /\s/.test(text.at(-2) ?? '') ? text.slice(0, -1).trim() : text.trim()
+  }
   async function runAssistantAction(item: AssistantAction) {
     const say = (text: string) => appendNodeMessage(`ASR Assist: ${text}`)
     if (item.action === 'custom_command') {
@@ -1725,7 +1731,7 @@ function App({ config }: { config: RuntimeConfig }) {
       await controlStandardLink(card, item.action === 'bridge_connect' ? 'connect' : 'disconnect'); return
     }
     const callsign = (item.target ?? '').toUpperCase()
-    const found = (want ? matches : cards).flatMap(card => card.detailRows.filter(row => !row.empty && row.label.replace(/\s+[A-Z]$/i, '').trim().toUpperCase() === callsign).map(row => ({ card, row })))
+    const found = (want ? matches : cards).flatMap(card => card.detailRows.filter(row => !row.empty && stripTrailingLetter(row.label).toUpperCase() === callsign).map(row => ({ card, row })))
     if (found.length !== 1) { say(found.length ? `${callsign} is on more than one bridge. Say which bridge.` : `${callsign} is not connected to a bridge.`); return }
     say(`kicking ${callsign} from ${found[0].card.title}`)
     await kickBridgeConnectedClient(callsign, found[0].card.id, found[0].card.mode, found[0].row.clientId)

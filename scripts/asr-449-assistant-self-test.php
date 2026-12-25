@@ -1,5 +1,11 @@
 <?php
 /** Standalone checks for the #449 M1 assistant block (no node, network or model). */
+/** Load code extracted from asr-api.php by writing it to a temporary file and requiring it (no eval). */
+function load_code(string $code): void {
+    $file = tempnam(sys_get_temp_dir(), 'asr449-');
+    file_put_contents($file, "<?php\n" . $code);
+    try { require $file; } finally { unlink($file); }
+}
 $api = file_get_contents(__DIR__ . '/../server/asr-api.php');
 $start = strpos($api, '// ASR-ASSISTANT-BEGIN');
 $end = strpos($api, '// ASR-ASSISTANT-END', $start);
@@ -7,16 +13,16 @@ if ($start === false || $end === false) throw new RuntimeException('assistant bl
 $block = substr($api, $start, $end - $start);
 // Pure helpers only; the node-data collectors and HTTP wrappers are covered by the static checks below.
 $pure = substr($block, 0, strpos($block, '/** Collect raw rows')) . substr($block, strpos($block, 'function asr_assistant_age('), strpos($block, 'function asr_assistant_status_payload') - strpos($block, 'function asr_assistant_age('));
-eval(preg_replace('/^\/\/.*$/m', '', $pure));
+load_code(preg_replace('/^\/\/.*$/m', '', $pure));
 $pstart = strpos($api, '// ASR-ASSISTANT-PROVIDER-BEGIN');
 $pend = strpos($api, '// ASR-ASSISTANT-PROVIDER-END', $pstart);
 if ($pstart === false || $pend === false) throw new RuntimeException('provider block missing');
 $provider = substr($api, $pstart, $pend - $pstart);
-eval(preg_replace('/^\/\/.*$/m', '', $provider));
+load_code(preg_replace('/^\/\/.*$/m', '', $provider));
 // Extra read-only answers live right after the provider block.
 $xs = strpos($api, 'function asr_assistant_extra_answer(', $pend); $xe = strpos($api, "\n}\n", $xs) + 3;
 if (!defined('ASR_VERSION_LABEL')) define('ASR_VERSION_LABEL', 'v1.0.0 RC.1');
-eval(substr($api, $xs, $xe - $xs));
+load_code(substr($api, $xs, $xe - $xs));
 $n = 0;
 function t(string $name, bool $ok): void { global $n; if (!$ok) throw new RuntimeException('FAIL ' . $name); $n++; echo "PASS $name\n"; }
 
@@ -222,7 +228,7 @@ $sd = sys_get_temp_dir() . '/asr449-sched-' . getmypid(); mkdir($sd);
 file_put_contents($sd . '/scheduleUtils.php', str_replace('/etc/allscan/', $sd . '/', file_get_contents(__DIR__ . '/../compat/allscan-v1.09/include/scheduleUtils.php')));
 if (!function_exists('asr_error')) { function asr_error(string $m, int $s = 400) { throw new RuntimeException($m); } }
 function xs_run_schedule(array $post): string { $_POST = $post; return asr_assistant_schedule($GLOBALS['sd'] . '/scheduleUtils.php')['message']; }
-$xs2 = strpos($api, 'function asr_assistant_schedule(', $pend); $xe2 = strpos($api, "\n}\n", $xs2) + 3; eval(substr($api, $xs2, $xe2 - $xs2));
+$xs2 = strpos($api, 'function asr_assistant_schedule(', $pend); $xe2 = strpos($api, "\n}\n", $xs2) + 3; load_code(substr($api, $xs2, $xe2 - $xs2));
 $xs3 = strpos($api, 'function asr_assistant_schedule_check(', 0); $xe3 = strpos($api, "\n}\n", $xs3) + 3;
 t('schedule route: empty list', xs_run_schedule(['op' => 'list']) === 'Nothing is scheduled.');
 t('schedule route: add', str_contains(xs_run_schedule(['op' => 'add', 'sact' => 'connect', 'node' => '2000', 'time' => '20:00', 'days' => '']), '1. Connect 2000 at 20:00 Daily'));
