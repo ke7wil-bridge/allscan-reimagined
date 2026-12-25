@@ -100,7 +100,7 @@ t('bad provider rejected', asr_assistant_settings_save(['provider' => 'robot'], 
 t('quick save with ticks', asr_assistant_settings_save(['provider' => 'quick', 'share' => ['connections.callsign', 'connections.callsign']], $st, $kf) === '' && asr_assistant_config($st)['share'] === ['connections.callsign']);
 t('toggle keeps settings', asr_assistant_set_enabled(true, $st) && asr_assistant_config($st)['share'] === ['connections.callsign'] && asr_assistant_config($st)['enabled']);
 t('cloud needs key', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://api.openai.com/v1', 'model' => 'm'], $st, $kf) !== '');
-t('cloud rejects http', str_contains(asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'http://8.8.8.8/v1', 'model' => 'm', 'apiKey' => 'sk-test-ABC'], $st, $kf), 'https'));
+t('cloud rejects http', str_contains(asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'http://8.8.8.8/v1', 'model' => 'm', 'apiKey' => 'sk-test-ABC'], $st, $kf), 'https')); // NOSONAR: plain-http local-model URLs are the case being tested
 t('cloud rejects private address', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://192.168.1.5/v1', 'model' => 'm', 'apiKey' => 'sk-test-ABC'], $st, $kf) !== '');
 t('key with spaces rejected', asr_assistant_settings_save(['provider' => 'quick', 'apiKey' => 'a b'], $st, $kf) !== '');
 t('cloud saves with key', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://8.8.8.8/v1', 'model' => 'gpt-test', 'apiKey' => 'sk-test-ABC', 'share' => ['connections.node']], $st, $kf) === '');
@@ -114,9 +114,9 @@ t('clear removes key', asr_assistant_settings_save(['provider' => 'quick', 'clea
 foreach (['127.0.0.1' => 'loopback', '::1' => 'loopback', '169.254.169.254' => 'blocked', '10.1.2.3' => 'private', '192.168.1.9' => 'private', '172.20.0.1' => 'private', '100.101.102.103' => 'private', 'fd00::1' => 'private', '8.8.8.8' => 'public', '::ffff:127.0.0.1' => 'loopback', 'fe80::1' => 'blocked'] as $ip => $want) t("ip class $ip", asr_assistant_ip_class($ip) === $want);
 t('local rejects loopback', asr_assistant_url_problem('http://127.0.0.1:11434/v1', 'local') !== '' && asr_assistant_url_problem('http://localhost:11434/v1', 'local') !== '');
 t('local rejects link-local', asr_assistant_url_problem('http://169.254.169.254/v1', 'local') !== '');
-t('local accepts LAN and tailscale', asr_assistant_url_problem('http://192.168.1.20:11434/v1', 'local') === '' && asr_assistant_url_problem('http://100.64.1.2:11434/v1', 'local') === '');
-t('local public needs https', asr_assistant_url_problem('http://8.8.8.8/v1', 'local') !== '' && asr_assistant_url_problem('https://8.8.8.8/v1', 'local') === '');
-t('url with credentials or odd scheme rejected', asr_assistant_url_problem('http://u:p@192.168.1.2/v1', 'local') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'local') !== '' && asr_assistant_url_problem('ftp://192.168.1.2', 'local') !== '');
+t('local accepts LAN and tailscale', asr_assistant_url_problem('http://192.168.1.20:11434/v1', 'local') === '' && asr_assistant_url_problem('http://100.64.1.2:11434/v1', 'local') === ''); // NOSONAR: plain-http local-model URLs are the case being tested
+t('local public needs https', asr_assistant_url_problem('http://8.8.8.8/v1', 'local') !== '' && asr_assistant_url_problem('https://8.8.8.8/v1', 'local') === ''); // NOSONAR: plain-http local-model URLs are the case being tested
+t('url with credentials or odd scheme rejected', asr_assistant_url_problem('http://u:p@192.168.1.2/v1', 'local') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'local') !== '' && asr_assistant_url_problem('ftp://192.168.1.2', 'local') !== ''); // NOSONAR: plain-http local-model URLs are the case being tested
 
 // Fake local OpenAI-compatible server (php -S).
 $router = $dir . '/router.php';

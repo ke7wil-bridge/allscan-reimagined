@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import AssistantVoiceSettings from './AssistantVoiceSettings'
 import { fetchAssistantCapabilities, saveAssistantSettings, type AssistantSettings, type AssistantStatus } from '../lib/assistant'
 
+// Local models are plain http on the user's own network by design (cloud URLs must be https).
+const LOCAL_URL_EXAMPLE = 'http://192.168.1.20:11434/v1' // NOSONAR
+
 export default function AssistantSettingsDialog({ status, isAdmin = true, onSaved, onClose }: {
   status: AssistantStatus | null; isAdmin?: boolean; onSaved: (status: AssistantStatus) => void; onClose: () => void
 }) {
@@ -79,7 +82,7 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, onSave
 
       {provider === 'local' ? <div className="asr-assistant-fields">
         <p className="asr-assistant-help">This runs on your own computer, never on this node, so a small node such as a Raspberry Pi 3B is fine. Free, no account. A small model that can call tools, such as Llama 3.2 3B (about 2 GB download, about 3 GB of RAM or video memory) or Qwen 2.5 7B (about 4.7 GB download, about 8 GB RAM), is enough. The computer must be on and reachable from this node. Only the items ticked below are sent to it, over your own network.</p>
-        <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder="http://192.168.1.20:11434/v1" autoComplete="off" /></label>
+        <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder={LOCAL_URL_EXAMPLE} autoComplete="off" /></label>
         <label>Model name<input type="text" value={model} maxLength={80} onChange={event => setModel(event.target.value)} placeholder="llama3.2" autoComplete="off" /></label>
       </div> : null}
       {provider === 'cloud' ? <div className="asr-assistant-fields">

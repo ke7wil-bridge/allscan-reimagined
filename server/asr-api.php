@@ -5643,7 +5643,7 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         $text = $line !== '' ? 'EchoLink: ' . $line : ($r === null ? 'EchoLink status is not available on this node.' : 'EchoLink status was read. Open Menu > Admin > EchoLink for the details.');
     } elseif ($has('/\b(can.?t hear|cannot hear|no audio|no sound|not working|isn.?t working|won.?t connect|troubleshoot)\b/')) {
         $text = 'Quick checks: 1) Who is connected? Say "who is connected". 2) Is the bridge up? Say "bridge status". 3) Is anything wrong? Say "is anything wrong" (admins). 4) If a bridge is down, an admin can say "repair <bridge name>". Menu > System Health lists every check.';
-    } elseif (preg_match('/^(?:look\s*up|lookup|find|tell me about)\s+(?:whoever|whomever|the\s+(?:last\s+)?(?:person|talker|station|ham)|who)?\s*(?:just\s+)?(?:keyed(?:\s+up)?|talked|talking|was\s+(?:just\s+)?(?:talking|keyed)|heard|last\s+talker|the\s+last\s+talker|talking\s+now)\s*(?:now|last)?\s*[.!?]?$/', $q)) {
+    } elseif (preg_match('/^(?:look\s*up|lookup|find|tell me about)\s+(?:whoever|whomever|the\s+(?:last\s+)?(?:person|talker|station|ham)|who)?\s*(?:just\s+)?(?:keyed(?:\s+up)?|talked|talking|was\s+(?:just\s+)?(?:talking|keyed)|heard|(?:the\s+)?last\s+talker)\s*(?:now|last)?\s*[.!?]?$/', $q)) {
         $tools[] = 'lookup';
         $rows = ($get('talkers', static function () {
             $now = asr_assistant_normalize('current_talker', asr_assistant_collect('current_talker'));
