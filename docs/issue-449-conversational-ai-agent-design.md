@@ -216,3 +216,17 @@ still **untested**; KJ5IRQ owns the plain-3B run, due about Jan 10): request
 Tools: node_identity, connections, current_talker, recent_talkers,
 bridge_status. Companion URLs must be https (http only for loopback), on a
 private network, and exactly match an operator-approved origin.
+
+## M1 status (2026-12-25, built, off by default)
+
+Backend only; there is no chat panel yet because Settings has no Assistant
+entry (M2). `asr-api.php` (and its `server/` copy) holds a delimited
+`ASR-ASSISTANT` block:
+
+- `assistant-status` (GET, same-origin): enabled flag and whether the caller may use it.
+- `assistant-settings-save` (admin POST, header `assistant-settings`): the on/off switch, stored in `/etc/allscan-reimagined/assistant.json`. Off when missing or invalid.
+- `assistant-ask` (POST, header `assistant`): any signed-in user with read access; 500-character questions, 6 per minute per user (fails closed if the counter cannot be kept).
+- Read-only tools `node_identity`, `connections`, `current_talker`, `recent_talkers`, `bridge_status`, every field tagged public/private/secret; unlisted and secret fields are dropped. Quick answers are rule-based, no model, no network.
+
+Checks: `php scripts/asr-449-assistant-self-test.php` (also run by `build-release.sh`).
+Unverified until a real node: write access to `/etc/allscan-reimagined`, and the live shape of bridge and link data.
