@@ -608,7 +608,7 @@
     finally {commandPending=false;updateCommandControls()}
   })
   // ASR Assist panel (assist.js): typed or spoken node commands run through control() above.
-  if (typeof window.asrplusAssistInit === 'function') window.asrplusAssistInit({ hubs: () => currentHubs, selectedHub: selectedCommandHub, hubAllows, control })
+  if (typeof window.asrplusAssistInit === 'function') window.asrplusAssistInit({ hubs: () => currentHubs, selectedHub: selectedCommandHub, hubAllows, control, bridgeControl })
   // A web transceiver / IaxRpt client row carries a callsign, not a node.
   const isCallsignClientNode = node => /^[A-Za-z0-9]{1,3}[0-9][A-Za-z0-9]{1,7}$/.test(String(node)) && /[A-Za-z]/.test(String(node))
   const isCallsignClient = connection => isCallsignClientNode(connection?.node) &&
