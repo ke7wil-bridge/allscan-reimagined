@@ -258,6 +258,16 @@ class AdoptTests(unittest.TestCase):
         self.assertEqual(tree_hashes(self.node), before)
         self.assertTrue(failures)
 
+    def test_rollback_removes_the_page_link_the_status_unit_creates_later(self):
+        self._replace_node()
+        link = self.node / "var/www/html/asr/asrplus"
+        link.unlink()  # a node whose page link is not there yet
+        before = tree_hashes(self.node)
+        self.assertEqual(self.apply().returncode, 0)
+        link.symlink_to("/var/www/html/asrplus")  # what the unit's ExecStartPre does on first start
+        self.assertEqual(self.run_setup("adopt", "rollback", "--yes").returncode, 0)
+        self.assertEqual(tree_hashes(self.node), before)
+
     def test_apply_that_does_not_verify_is_undone_by_itself(self):
         self._replace_node()
         before = tree_hashes(self.node)

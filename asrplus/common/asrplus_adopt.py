@@ -537,6 +537,10 @@ def _apply(host: Host, profile: dict, node: str, name: str,
         network_id = f"net-{node}"
     for item in (NETWORK, ROLE, STATE):
         backup.keep(item)
+    route = host.path(ROUTE)
+    if not route.exists() and not route.is_symlink():
+        # Starting the package's status unit later creates this link; remember it as absent so rollback removes it.
+        backup.keep(ROUTE)
     for folder in ("/var/lib/asrplus", "/var/lib/asrplus/remote-status", "/var/lib/asrplus/policy",
                    "/var/lib/asrplus/queue", "/var/lib/asrplus/results", "/etc/asrplus/keys"):
         backup.make_dirs(folder)
