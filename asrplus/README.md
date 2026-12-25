@@ -207,8 +207,30 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   read-only `cat` of fixed ASR files and ASR's own helpers (as `www-data`, like
   ASR's page) in the web container, and fleet updates queued with ASR's host
   container updater. No page or sudo rule in the web container; no container
-  gets the Docker socket. Docker masters, the page, capacity, idle, EchoLink
+  gets the Docker socket. Docker masters, the page, EchoLink
   logging, backups and bridge controls refuse plainly or are not wired yet.
+- Capacity limit, idle disconnect and exemptions on a Docker member
+  (`common/asrplus_capacity_docker.py`): `asrplus-capacityd` runs on the Docker
+  host as it does natively. ASRPlus never edits the operator's image or compose
+  file. It stages the shipped patched `app_rpt.so` (it must match the
+  container's exact ASL3 release and stock hash) under
+  `/var/lib/asrplus-capacity-docker/` and writes ONE ASRPlus-owned compose override
+  there that mounts the module read-only over the stock one, plus the service's
+  socket folder and the idle activity-log folder. `rpt.conf` (the container's
+  bind-mounted settings folder, from ASR's profile) gets the one marked
+  `capacity_socket` line. The container is recreated once, from the master's
+  "Restart now" button (calls on that node drop for about a minute; the limit
+  starts as soon as it is back), and once more when the limit is turned off
+  (override and line removed, so the stock module in the image runs again).
+  The service unit runs as a fixed system account `asrplus-capacity` (a dynamic user can
+  come out owned by nobody on a runtime folder) with the container's asterisk group number as
+  its own group, so its socket is born in that group (mode 0660, never chowned, never world-connectable); the
+  service also answers only the allowed container accounts (SO_PEERCRED).
+  Refused (nothing changed): another module mount, no single Compose project, no
+  Compose plugin, no shipped module for the release. A rebuilt image drops the
+  override; a container recreated by hand without it is reported with a restart
+  prompt. Idle and exemptions reuse the same service; their Asterisk commands go
+  through `docker exec`. Tests: `tests/test_capacity_docker.py`.
 - Adopting an existing ASRPlus (`common/asrplus_adopt.py`): for a network
   that already runs its own ASRPlus pieces. `install.sh --side-by-side`
   installs the files and a second page at `/asr/asrplus-next/` and replaces

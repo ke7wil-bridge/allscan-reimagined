@@ -31,7 +31,7 @@ COMMANDS = frozenset({
     "dmr-security-update",
     "net-bridge-plan", "net-bridge-install", "net-bridge-reset",
 })
-UPDATE_OPERATIONS = frozenset({"check", "preflight", "queue", "recover", "status", "diagnostic"})
+UPDATE_OPERATIONS = frozenset({"check", "preflight", "queue", "recover", "rollback", "status", "diagnostic"})
 PROGRAMS = {
     "asterisk-read": str(HERE / "asr-container-asterisk.py"),
     "service-status": str(HERE / "asr-container-systemctl.py"),
