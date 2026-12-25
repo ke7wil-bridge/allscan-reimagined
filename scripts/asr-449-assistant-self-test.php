@@ -217,7 +217,7 @@ t('block has no write-capable helpers', !preg_match('/asr_(next_mode|dmr_net|ysf
 t('block reads no secrets', !str_contains($block, 'asr_runtime_secrets') && !str_contains($block, 'ASR_RUNTIME_SECRETS') && !str_contains($block, 'amipass'));
 t('ask route requires POST, same origin, header, enabled and sign-in',
     (bool) preg_match("/action === 'assistant-ask'\)\s*\{[^}]*asr_require_post\(\); asr_require_same_origin\(\);[^}]*'assistant'/s", $api)
-    && str_contains($block, "asr_error('The assistant is turned off.'") && str_contains($block, '!asr_logged_in() || !readOk()'));
+    && str_contains($block, "asr_error('ASR Assist is turned off.'") && str_contains($block, '!asr_logged_in() || !readOk()'));
 t('settings route is admin-only POST', (bool) preg_match("/action === 'assistant-settings-save'\)\s*\{\s*asr_require_post\(\); asr_require_same_origin\(\); asr_require_admin\(\);/", $api));
 t('provider block has no shell or file-write of secrets elsewhere', !preg_match('/shell_exec|\bexec\(|system\(|passthru|proc_open|asr_runtime_secrets|amipass/i', $provider));
 t('key is never returned by an API payload', !str_contains($provider, "'apiKey' =>") || substr_count($provider, "'apiKey' =>") === 1);

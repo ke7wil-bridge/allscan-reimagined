@@ -35,18 +35,18 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
       const answer = await askAssistant(question)
       setLines(prev => [...prev, { who: 'assistant', text: answer.text }])
       if (voice && canSpeak && answer.text) { window.speechSynthesis.cancel(); window.speechSynthesis.speak(new SpeechSynthesisUtterance(answer.text)) }
-      // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as Assistant.
+      // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as ASR Assist.
       if (onAction) for (const item of answer.actions) {
         try { await onAction(item.action, item.node) } catch { setLines(prev => [...prev, { who: 'error', text: 'That action did not run.' }]) }
       }
     } catch (error) { setLines(prev => [...prev, { who: 'error', text: error instanceof Error ? error.message : 'That did not work.' }]) }
     finally { setBusy(false) }
   }
-  if (!open) return <button type="button" className="asr-assistant-launch" onClick={() => setOpen(true)}>Ask the assistant</button>
-  return <section className="asr-assistant-chat" aria-label="Assistant">
+  if (!open) return <button type="button" className="asr-assistant-launch" onClick={() => setOpen(true)}>Ask ASR Assist</button>
+  return <section className="asr-assistant-chat" aria-label="ASR Assist">
     <header className="asr-assistant-header">
-      <h2>Assistant <small>{modeLabel(mode)}</small></h2>
-      <button type="button" aria-label="Close assistant" onClick={() => setOpen(false)}>×</button>
+      <h2>ASR Assist <small>{modeLabel(mode)}</small></h2>
+      <button type="button" aria-label="Close ASR Assist" onClick={() => setOpen(false)}>×</button>
     </header>
     <div className="asr-assistant-log" role="log" aria-live="polite">
       {lines.length === 0 ? <p className="asr-assistant-help">Ask about this node, for example “Who is connected?” or “Is the DMR bridge up?”</p> : null}

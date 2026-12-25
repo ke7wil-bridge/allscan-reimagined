@@ -71,7 +71,7 @@ try {
       const openAssistantMenu = async () => {
         await page.locator('.allscan-menu-button').click()
         await page.locator('.allscan-menu-proxy-row').filter({ hasText: /^Admin$/ }).click()
-        await page.getByRole('menuitem', { name: 'Assistant', exact: true }).click()
+        await page.getByRole('menuitem', { name: 'ASR Assist', exact: true }).click()
       }
       if (fixture === 'guest') {
         await page.waitForTimeout(500)
@@ -81,15 +81,15 @@ try {
         assert.equal(await launch.count(), 0, 'no chat button when off'); assert.deepEqual(seen.ask, [])
         const chunks = []; page.on('request', r => { if (/Assistant(Chat|Settings)/.test(r.url())) chunks.push(r.url()) }); assert.deepEqual(chunks, [])
         await openAssistantMenu()
-        const dialog = page.getByRole('dialog', { name: 'Assistant' }); await dialog.waitFor()
-        assert.equal(await dialog.getByRole('checkbox', { name: /Turn on the assistant/ }).isChecked(), false, 'off by default')
+        const dialog = page.getByRole('dialog', { name: 'ASR Assist' }); await dialog.waitFor()
+        assert.equal(await dialog.getByRole('checkbox', { name: /Turn on ASR Assist/ }).isChecked(), false, 'off by default')
         assert.equal(await dialog.getByRole('radio', { name: /Quick answers/ }).isChecked(), true)
         assert.equal(await dialog.locator('.asr-assistant-share input:checked').count(), 0, 'nothing ticked by default')
         assert.equal(await dialog.locator('.asr-assistant-share').evaluate(el => el.disabled), true, 'checklist inactive with Quick answers')
         assert.equal(await dialog.getByText(/password/i).count() > 0, true); assert.equal(await dialog.getByLabel(/password|secret|token/i).count(), 0, 'no secret can be ticked')
       } else if (fixture === 'admin-settings') {
         await openAssistantMenu()
-        const dialog = page.getByRole('dialog', { name: 'Assistant' }); await dialog.waitFor()
+        const dialog = page.getByRole('dialog', { name: 'ASR Assist' }); await dialog.waitFor()
         await dialog.getByRole('radio', { name: /cloud model/i }).check()
         assert.equal(await dialog.locator('.asr-assistant-share').evaluate(el => el.disabled), false)
         await dialog.getByLabel('Model name').fill('gpt-test')
@@ -98,7 +98,7 @@ try {
         await key.fill('sk-test-browser-key')
         await dialog.getByLabel('Callsigns').first().check().catch(() => {})
         await dialog.locator('label', { hasText: 'Bridge state' }).locator('input').check()
-        await dialog.getByRole('checkbox', { name: /Turn on the assistant/ }).check()
+        await dialog.getByRole('checkbox', { name: /Turn on ASR Assist/ }).check()
         await shot('settings-cloud', 'standard', 'dark')
         await dialog.getByRole('button', { name: 'Save', exact: true }).click(); await dialog.getByText('Saved.').waitFor()
         assert.equal(seen.save.length, 1); const sent = seen.save[0]
@@ -109,7 +109,7 @@ try {
         await dialog.getByRole('button', { name: 'Close', exact: true }).click(); await dialog.waitFor({ state: 'detached' })
         await launch.waitFor()
         await openAssistantMenu()
-        const again = page.getByRole('dialog', { name: 'Assistant' }); await again.waitFor()
+        const again = page.getByRole('dialog', { name: 'ASR Assist' }); await again.waitFor()
         assert.equal(await again.getByLabel('API key').inputValue(), ''); assert.equal(await again.getByLabel('API key').getAttribute('placeholder'), 'Saved. Leave blank to keep it.')
         await again.getByRole('button', { name: 'Save', exact: true }).click(); await again.getByText('Saved.').waitFor()
         assert.equal(seen.save[1].apiKey, '', 'blank key keeps the old one')
@@ -119,9 +119,9 @@ try {
         assert(await again.evaluate(el => el.scrollWidth <= el.clientWidth + 2), 'no horizontal overflow')
         for (const [theme, mode] of themes) await shot('settings-cloud', theme, mode)
       } else {
-        await launch.waitFor(); assert.equal(await page.getByRole('menuitem', { name: 'Assistant', exact: true }).count(), 0, 'non-admin has no settings entry')
+        await launch.waitFor(); assert.equal(await page.getByRole('menuitem', { name: 'ASR Assist', exact: true }).count(), 0, 'non-admin has no settings entry')
         await launch.click()
-        const chat = page.getByRole('region', { name: 'Assistant' }); await chat.waitFor()
+        const chat = page.getByRole('region', { name: 'ASR Assist' }); await chat.waitFor()
         await chat.getByLabel('Your question').fill(fixture === 'user-error' ? 'who is connected?' : 'who is connected <b>?')
         await chat.getByRole('button', { name: 'Send' }).click()
         if (fixture === 'user-error') { await chat.getByText('The model could not be reached.').waitFor(); assert.equal(await chat.locator('[data-who="assistant"]').count(), 0, 'no fallback answer') }

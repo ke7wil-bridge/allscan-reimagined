@@ -4055,7 +4055,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity<HealthMenuDot attention={systemHealthAttention} /></button> : null}
-                  {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setAssistantSettingsOpen(true) }}>Assistant</button> : null}
+                  {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setAssistantSettingsOpen(true) }}>ASR Assist</button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
                   <a role="menuitem" href={`https://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
@@ -4937,7 +4937,7 @@ function App({ config }: { config: RuntimeConfig }) {
         </div>
       ) : null}
 
-      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} onAction={async (action, node) => { appendNodeMessage(`Assistant: ${action} ${node}`); await runCommandForNode(action, node) }} /> : null}
+      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} onAction={async (action, node) => { appendNodeMessage(`ASR Assist: ${action} ${node}`); await runCommandForNode(action, node) }} /> : null}
 
       {systemHealthOpen && authStatus.isAdmin ? <SectionErrorBoundary section="System Health" onClose={() => setSystemHealthOpen(false)}><SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /></SectionErrorBoundary> : null}
 

@@ -4934,8 +4934,8 @@ function asr_assistant_status_payload(): array {
 
 function asr_assistant_ask_payload(): array {
     global $user;
-    if (!asr_assistant_enabled()) asr_error('The assistant is turned off.', 403);
-    if (!asr_logged_in() || !readOk()) asr_error('Sign in to use the assistant.', 403);
+    if (!asr_assistant_enabled()) asr_error('ASR Assist is turned off.', 403);
+    if (!asr_logged_in() || !readOk()) asr_error('Sign in to use ASR Assist.', 403);
     $question = (string) ($_POST['text'] ?? '');
     if (trim($question) === '') asr_error('Ask a question first.', 400);
     if (preg_match('/^.{' . (ASR_ASSISTANT_LIMITS['userTextChars'] + 1) . ',}/us', $question)) asr_error('Please keep the question under 500 characters.', 400);
@@ -5060,7 +5060,7 @@ function asr_assistant_settings_save(array $input, string $path = ASR_ASSISTANT_
     $items = asr_assistant_share_items();
     $shareIn = $input['share'] ?? [];
     if (!is_array($shareIn)) return 'The sharing list is not valid.';
-    foreach ($shareIn as $k) if (!is_string($k) || !isset($items[$k])) return 'That item cannot be shared with the assistant.';
+    foreach ($shareIn as $k) if (!is_string($k) || !isset($items[$k])) return 'That item cannot be shared with ASR Assist.';
     $localUrl = trim((string) ($input['localUrl'] ?? '')); $cloudUrl = trim((string) ($input['cloudUrl'] ?? ''));
     $model = asr_assistant_clean_text((string) ($input['model'] ?? ''), 80);
     $newKey = trim((string) ($input['apiKey'] ?? ''));
@@ -5076,7 +5076,7 @@ function asr_assistant_settings_save(array $input, string $path = ASR_ASSISTANT_
     }
     if ($provider !== 'quick' && $model === '') return 'Enter the model name to use.';
     $directory = dirname($path);
-    if (!is_dir($directory) || !is_writable($directory)) return 'The assistant settings could not be saved on this node.';
+    if (!is_dir($directory) || !is_writable($directory)) return 'ASR Assist settings could not be saved on this node.';
     if (($input['clearKey'] ?? '') === '1' && $newKey === '') { if (!asr_assistant_key_clear($keyPath)) return 'The saved key could not be removed.'; }
     elseif ($newKey !== '' && !asr_assistant_key_save($newKey, $keyPath)) return 'The API key could not be saved on this node.';
     $current = is_readable($path) ? json_decode((string) file_get_contents($path), true) : null;
@@ -5084,9 +5084,9 @@ function asr_assistant_settings_save(array $input, string $path = ASR_ASSISTANT_
     $enabled = array_key_exists('enabled', $input) ? (string) $input['enabled'] === '1' : ($current['enabled'] ?? false) === true;
     $next = ['enabled' => $enabled, 'provider' => $provider, 'localUrl' => $localUrl, 'cloudUrl' => $cloudUrl, 'model' => $model, 'share' => array_values(array_unique($shareIn))];
     $temporary = $path . '.tmp.' . getmypid();
-    if (@file_put_contents($temporary, (string) json_encode($next, JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX) === false) return 'The assistant settings could not be saved on this node.';
+    if (@file_put_contents($temporary, (string) json_encode($next, JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX) === false) return 'ASR Assist settings could not be saved on this node.';
     @chmod($temporary, 0660);
-    if (!@rename($temporary, $path)) { @unlink($temporary); return 'The assistant settings could not be saved on this node.'; }
+    if (!@rename($temporary, $path)) { @unlink($temporary); return 'ASR Assist settings could not be saved on this node.'; }
     return '';
 }
 
@@ -5250,9 +5250,9 @@ function asr_assistant_model_turn(array $config, string $question, ?callable $re
         $headers[] = 'Authorization: Bearer ' . $key;
     }
     $dailyDir = $dailyDir ?? ASR_ASSISTANT_RATE_DIR;
-    if (!asr_assistant_daily_ok($dailyDir)) return $fail('The assistant reached its daily limit. Try again tomorrow.', 429);
+    if (!asr_assistant_daily_ok($dailyDir)) return $fail('ASR Assist reached its daily limit. Try again tomorrow.', 429);
     $lock = @fopen($lockPath ?? ASR_ASSISTANT_LOCK_FILE, 'c');
-    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return $fail('The assistant is busy with another question. Try again in a moment.', 429);
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return $fail('ASR Assist is busy with another question. Try again in a moment.', 429);
     try {
         $tools = asr_assistant_tool_defs($config);
         $names = array_map(static fn($d) => $d['function']['name'], $tools);
@@ -5997,11 +5997,11 @@ if ($action === 'assistant-status') {
 }
 if ($action === 'assistant-settings-save') {
     asr_require_post(); asr_require_same_origin(); asr_require_admin();
-    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant-settings') asr_error('Invalid assistant settings request.', 403);
+    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant-settings') asr_error('Invalid ASR Assist settings request.', 403);
     $input = $_POST;
     if (isset($_POST['shareJson'])) { $decoded = json_decode((string) $_POST['shareJson'], true); $input['share'] = is_array($decoded) ? $decoded : false; }
     if (!array_key_exists('provider', $input)) {
-        if (!asr_assistant_set_enabled((string) ($_POST['enabled'] ?? '0') === '1')) asr_error('The assistant setting could not be saved on this node.', 500);
+        if (!asr_assistant_set_enabled((string) ($_POST['enabled'] ?? '0') === '1')) asr_error('The ASR Assist setting could not be saved on this node.', 500);
     } else {
         $problem = asr_assistant_settings_save($input);
         if ($problem !== '') asr_error($problem, 400);
@@ -6012,7 +6012,7 @@ if ($action === 'assistant-settings-save') {
 if ($action === 'assistant-ask') {
     header('Cache-Control: no-store');
     asr_require_post(); asr_require_same_origin();
-    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant') asr_error('Invalid assistant request.', 403);
+    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant') asr_error('Invalid ASR Assist request.', 403);
     asr_json(asr_assistant_ask_payload());
 }
 if ($action === 'settings-users') {

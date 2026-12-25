@@ -50,13 +50,13 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
   return <dialog ref={dialogRef} className="asr-assistant-settings" aria-labelledby="asr-assistant-settings-title"
     onCancel={event => { event.preventDefault(); onClose() }}>
     <header className="asr-assistant-header">
-      <h2 id="asr-assistant-settings-title">Assistant</h2>
-      <button type="button" aria-label="Close Assistant settings" onClick={onClose}>×</button>
+      <h2 id="asr-assistant-settings-title">ASR Assist</h2>
+      <button type="button" aria-label="Close ASR Assist settings" onClick={onClose}>×</button>
     </header>
     {!settings ? <p role="status">Loading…</p> : <form onSubmit={event => { event.preventDefault(); void save() }}>
       <p className="asr-assistant-note">An optional helper that answers questions about this node. It is off until you turn it on, and it can only look. It cannot change anything.</p>
       <label className="asr-assistant-switch"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
-        <span>Turn on the assistant for signed-in users</span></label>
+        <span>Turn on ASR Assist for signed-in users</span></label>
 
       {settings.capabilities?.length ? <div className="asr-assistant-help" aria-label="What works on this node">
         <strong>What works on this node right now</strong>
