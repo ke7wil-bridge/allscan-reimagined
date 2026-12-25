@@ -542,6 +542,87 @@ def exercise_release_signature(up, root: Path) -> None:
             raise AssertionError("container updater offered an unsigned release")
 
 
+def exercise_rollback(up, root: Path) -> None:
+    """User-requested rollback to the version before the last update."""
+    src, now_job = "20261225-100000-aabbccdd", "20261225-110000-aabbccdd"
+    old_image, new_image = "sha256:" + "1" * 64, "sha256:" + "3" * 64
+    meta_old = {"image": "asr:old", "imageId": old_image, "service": "layered-allscan",
+                "webContainer": "asr-web", "workingDir": str(root),
+                "configFiles": [str(root / "compose.yml")], "project": "asr"}
+    meta_now = dict(meta_old, imageId=new_image)
+    (up.BACKUPS / src).mkdir(exist_ok=True)
+    (up.BACKUPS / src / "manifest.json").write_text(json.dumps({"jobId": src, "compose": meta_old}))
+    up.status(src, "complete", currentVersion="1.0.0-beta.8.7", backupId=src)
+    up.transaction_path(src).write_text(json.dumps({
+        "schema": 1, "jobId": src, "phase": "backup_ready", "compose": meta_old,
+        "previousVersion": "1.0.0-beta.8.6.1"}))
+    up.transaction_path(src).chmod(0o600)
+    selected = SimpleNamespace(web_container="asr-web")
+    image_ok = completed(0, old_image + "\n")
+    common = [mock.patch.object(up, "profile", return_value=selected),
+              mock.patch.object(up, "installed_version", return_value="1.0.0-beta.8.7"),
+              mock.patch.object(up, "coordinator_enrolled", return_value=False),
+              mock.patch.object(up, "read_host_backup", return_value={}),
+              mock.patch.object(up, "host_existing", return_value=True),
+              mock.patch.object(up, "validate_restart_policy"),
+              mock.patch.object(up, "run", return_value=image_ok)]
+    for item in common:
+        item.start()
+    try:
+        info = up.rollback_info()
+        assert info["available"] is True and info["toVersion"] == "1.0.0-beta.8.6.1", info
+        # Wrong current version, a missing image or authority records hide it.
+        with mock.patch.object(up, "installed_version", return_value="9.9.9"):
+            assert up.rollback_info()["available"] is False
+        with mock.patch.object(up, "run", return_value=completed(0, "sha256:" + "9" * 64)):
+            assert up.rollback_info()["available"] is False
+        # Success: safety backup first, then the old backup and image are restored.
+        up.status(now_job, "queued", rollback={"sourceJob": src, "fromVersion": "1.0.0-beta.8.7",
+                                               "toVersion": "1.0.0-beta.8.6.1"})
+        safety = up.BACKUPS / now_job
+        safety.mkdir(exist_ok=True)
+        order = []
+        with mock.patch.object(up, "inspect", return_value={}), \
+                mock.patch.object(up, "compose_metadata", return_value=meta_now), \
+                mock.patch.object(up, "approved_compose", return_value=meta_now), \
+                mock.patch.object(up, "persistent_mounts", return_value=[]), \
+                mock.patch.object(up, "create_backup", side_effect=lambda *a: order.append("safety") or safety), \
+                mock.patch.object(up, "backup_host_helpers"), \
+                mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024 ** 3)), \
+                mock.patch.object(up, "restore_backup", side_effect=lambda *a: order.append(a) or True) as restore:
+            assert up.run_rollback(now_job) == 0, up.read_status(now_job)
+            assert order[0] == "safety" and restore.call_count == 1
+            assert restore.call_args.args == (up.BACKUPS / src, old_image, "1.0.0-beta.8.6.1")
+        done = up.read_status(now_job)
+        assert done["state"] == "complete" and done["currentVersion"] == "1.0.0-beta.8.6.1"
+        # After a rollback the same update cannot be rolled back twice.
+        with mock.patch.object(up, "installed_version", return_value="1.0.0-beta.8.6.1"):
+            assert up.rollback_info()["available"] is False
+        # Failure: the safety backup is put back and the job reports it.
+        fail_job = "20261225-120000-aabbccdd"
+        up.status(fail_job, "queued", rollback={"sourceJob": src, "fromVersion": "1.0.0-beta.8.7",
+                                                "toVersion": "1.0.0-beta.8.6.1"})
+        (up.BACKUPS / fail_job).mkdir(exist_ok=True)
+        calls = []
+        with mock.patch.object(up, "inspect", return_value={}), \
+                mock.patch.object(up, "compose_metadata", return_value=meta_now), \
+                mock.patch.object(up, "approved_compose", return_value=meta_now), \
+                mock.patch.object(up, "persistent_mounts", return_value=[]), \
+                mock.patch.object(up, "create_backup", return_value=up.BACKUPS / fail_job), \
+                mock.patch.object(up, "backup_host_helpers"), \
+                mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024 ** 3)), \
+                mock.patch.object(up, "installed_version", return_value="1.0.0-beta.8.7"), \
+                mock.patch.object(up, "restore_backup", side_effect=lambda b, i, v: calls.append((b, i)) or len(calls) > 1):
+            # The older done-rollback is newest-complete-skipped; the source job is still eligible.
+            assert up.run_rollback(fail_job) == 1
+        failed = up.read_status(fail_job)
+        assert failed["state"] == "failed" and failed["restoration"] == "succeeded", failed
+        assert calls[1] == (up.BACKUPS / fail_job, new_image), calls
+    finally:
+        for item in reversed(common):
+            item.stop()
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -561,6 +642,7 @@ def main() -> int:
         exercise_public_admission(up,root)
         exercise_public_write_access(up,root)
         exercise_clear_resolved_failed_units(up,root)
+        exercise_rollback(up,root)
 
         class FakeUpdateError(RuntimeError):
             pass

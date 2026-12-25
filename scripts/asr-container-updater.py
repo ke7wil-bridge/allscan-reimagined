@@ -2040,6 +2040,168 @@ def read_transaction(job: str) -> dict:
         raise UpdateError("Interrupted update transaction is invalid") from exc
 
 
+ROLLBACK_TAG_REPO = "allscan-reimagined-rollback"
+
+
+def retain_rollback_image(job: str, image_id: str) -> None:
+    """Keep the previous image tagged so `docker image prune` cannot remove it.
+
+    Best effort: only the newest rollback tag is kept. A failure here never
+    fails the update; rollback_info() re-checks the image before offering it.
+    """
+    try:
+        if re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) is None:
+            return
+        run(["/usr/bin/docker", "tag", image_id, f"{ROLLBACK_TAG_REPO}:{job}"], timeout=30)
+        listing = run(["/usr/bin/docker", "image", "ls", ROLLBACK_TAG_REPO,
+                       "--format", "{{.Tag}}"], timeout=30)
+        for tag in listing.stdout.split():
+            if tag != job and JOB_RE.fullmatch(tag):
+                run(["/usr/bin/docker", "rmi", f"{ROLLBACK_TAG_REPO}:{tag}"], timeout=30)
+    except Exception:
+        pass
+
+
+def rollback_info(ignore_job: str = "") -> dict[str, Any]:
+    """Describe whether the last browser update can be undone. Read only.
+
+    Never raises: the result is {"available": bool, ...} so the update check
+    can always report it. Plain-language reasons are safe to show to users.
+    """
+    def no(reason: str) -> dict[str, Any]:
+        return {"available": False, "reason": reason}
+    try:
+        selected = profile()
+        installed = installed_version(selected.web_container)
+        newest = None
+        for path in sorted(STATE.glob("[0-9]*.json"), reverse=True) if STATE.exists() else []:
+            if not JOB_RE.fullmatch(path.stem):
+                continue
+            if path.stem == ignore_job:
+                continue
+            data = read_status(path.stem)
+            if data["state"] in ACTIVE or (data["state"] == "failed" and data.get("manualInterventionRequired") is True):
+                return no("Another update or recovery is in progress.")
+            if data["state"] == "complete" and data.get("rollback") is None and newest is None:
+                newest = data
+        if newest is None:
+            return no("There is no earlier update to go back to.")
+        job = newest["jobId"]
+        if newest.get("currentVersion") != installed:
+            return no("ASR has changed since the last update, so it cannot go back automatically.")
+        if os.path.lexists(PUBLIC_AUTHORITY_HOLD) or coordinator_enrolled():
+            return no("This node is managed by the host maintenance tools. Ask the node administrator to roll back.")
+        record = read_transaction(job)
+        if "echoLinkAuthority" in record or "publicAuthority" in record:
+            return no("This node runs live services that need the host maintenance tools to go back. Ask the node administrator to roll back.")
+        manifest = json.loads((BACKUPS / job / "manifest.json").read_text())
+        if manifest.get("jobId") != job or read_host_backup(BACKUPS / job) is None:
+            return no("The backup from the last update is missing or damaged.")
+        image_id = record["compose"]["imageId"]
+        if run(["/usr/bin/docker", "image", "inspect", "--format", "{{.Id}}", image_id], timeout=30).stdout.strip() != image_id:
+            return no("The previous version's container image is no longer on this node.")
+        return {"available": True, "sourceJob": job, "fromVersion": installed,
+                "toVersion": record["previousVersion"], "updatedAt": newest.get("updatedAt", "")}
+    except (UpdateError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return no("Going back to the previous version is not available right now.")
+
+
+def queue_rollback() -> dict[str, Any]:
+    with guard():
+        if active_jobs():
+            raise UpdateError("Another maintenance operation is running")
+        info = rollback_info()
+        if info.get("available") is not True:
+            raise UpdateError(info.get("reason", "Rollback is not available."))
+        job = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
+        status(job, "queued", currentVersion=info["fromVersion"], availableVersion=info["toVersion"],
+               rollback={"sourceJob": info["sourceJob"], "fromVersion": info["fromVersion"],
+                         "toVersion": info["toVersion"]})
+        result = run(["/usr/bin/systemctl", "start", "--no-block",
+                      f"allscan-reimagined-container-update@{job}.service"])
+        if result.returncode:
+            status(job, "failed", message="Rollback could not start.",
+                   failureReason="The host update worker could not start.",
+                   restoration="not_needed", manualInterventionRequired=False)
+            raise UpdateError("Rollback job could not start")
+        return read_status(job)
+
+
+def run_rollback(job: str) -> int:
+    """Return to the version installed before the last update.
+
+    The current state is backed up first and written as a transaction, so a
+    failed or interrupted rollback is itself undone by the normal recovery.
+    """
+    with guard(wait_seconds=5):
+        data = read_status(job)
+        request = data.get("rollback")
+        if data["state"] != "queued" or not isinstance(request, dict):
+            raise UpdateError("Job is not a queued rollback")
+        backup = None
+        web_container = ""
+        current_version = ""
+        current_image = ""
+        stopped = False
+        writers = ExitStack()
+        try:
+            status(job, "preflight", rollback=request)
+            info = rollback_info_for_job(job, request)
+            source = BACKUPS / info["sourceJob"]
+            record = read_transaction(info["sourceJob"])
+            previous_image, previous_version = record["compose"]["imageId"], record["previousVersion"]
+            web_container = profile().web_container
+            container = inspect(web_container)
+            meta = approved_compose(compose_metadata(container))
+            mounts = persistent_mounts(container)
+            current_image, current_version = meta["imageId"], info["fromVersion"]
+            if shutil.disk_usage(BACKUPS).free < 2 * 1024 ** 3:
+                raise UpdateError("Insufficient free space for the rollback safety backup")
+            writers.enter_context(maintenance_writer_guard())
+            write_transaction(job, meta, current_version, "prepared")
+            status(job, "backup", rollback=request)
+            stopped = True
+            if run(["/usr/bin/docker", "stop", web_container], timeout=120).returncode:
+                raise UpdateError("ASR container could not stop for a consistent backup")
+            backup = create_backup(job, meta, mounts)
+            backup_host_helpers(backup)
+            write_transaction(job, meta, current_version, "backup_ready")
+            status(job, "restoring", rollback=request)
+            if not restore_backup(source, previous_image, previous_version):
+                raise UpdateError("The previous version could not be restored")
+            status(job, "complete", currentVersion=previous_version, availableVersion=previous_version,
+                   message="Rolled back.", backupId=job, rollback=request)
+            clear_resolved_failed_units(job)
+            return 0
+        except Exception as exc:
+            reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The rollback failed unexpectedly."
+            restored = True
+            if stopped:
+                try:
+                    if backup is None:
+                        restored = (run(["/usr/bin/docker", "start", web_container], timeout=120).returncode == 0
+                                    and healthy(web_container, current_version))
+                    else:
+                        restored = restore_backup(backup, current_image, current_version)
+                except Exception:
+                    restored = False
+            status(job, "failed", message="Rollback failed; the current version was kept." if restored
+                   else "Rollback failed; recovery needs attention.",
+                   failureReason=reason, restoration=("succeeded" if restored else "failed") if stopped else "not_needed",
+                   manualInterventionRequired=not restored, rollback=request)
+            return 1
+        finally:
+            writers.close()
+
+
+def rollback_info_for_job(job: str, request: dict[str, Any]) -> dict[str, Any]:
+    # Re-validate at run time; the queue-time answer may be stale.
+    info = rollback_info(ignore_job=job)
+    if info.get("available") is not True or info.get("sourceJob") != request.get("sourceJob"):
+        raise UpdateError(info.get("reason", "Rollback is no longer available."))
+    return info
+
+
 def run_job(job: str) -> int:
     with guard(wait_seconds=5):
         job_data = read_status(job)
@@ -2179,6 +2341,7 @@ def run_job(job: str) -> int:
                 restore_public_authority(public_authority, meta, release["version"])
                 if inspect(web_container).get("Image") != public_target_id:
                     raise UpdateError("Updated container image identity differs from the built release")
+            retain_rollback_image(job, previous_image)
             status(job, "complete", currentVersion=release["version"],
                    availableVersion=release["version"], message="Update complete.",
                    backupId=job,
@@ -2544,6 +2707,12 @@ def require_coordinator_ready():
 
 
 def dispatch_update_worker(job):
+    try:
+        is_rollback = read_status(job).get("rollback") is not None
+    except UpdateError:
+        is_rollback = False
+    if is_rollback:
+        return run_rollback(job)
     if not coordinator_enrolled():
         return run_job(job)
     try:
@@ -2666,9 +2835,12 @@ def main(argv: list[str]) -> int:
                     result.update(verifier.browser_offer_details(release))
                 except verifier.UpdateError as exc:
                     raise UpdateError(str(exc)) from exc
+            result["rollback"] = rollback_info()
             if (selected.web_container == "allscan-reimagined-layered-allscan-1"
                     and selected.asterisk_container == "allstarlink3"):
                 result["maintenance"] = maintenance_projection()
+        elif argv == ["rollback"]:
+            result = queue_rollback()
         elif argv == ["preflight"]:
             with guard():
                 if active_jobs():
