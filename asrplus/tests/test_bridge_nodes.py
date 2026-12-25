@@ -25,7 +25,7 @@ class BridgeNodeTests(unittest.TestCase):
         STATUS.load_bridge_nodes({})
 
     def test_stock_numbers_without_config(self):
-        self.assertEqual(STATUS.load_bridge_nodes({}), {"dmr": "1001", "ysf": "1002", "p25": "1003", "m17": "1004", "nxdn": "1005"})
+        self.assertEqual(STATUS.load_bridge_nodes({}), {"dmr": "1001", "ysf": "1002", "p25": "1003", "m17": "1004", "nxdn": "1005", "dstar": "1007"})
 
     def test_config_node_numbers_win(self):
         nodes = STATUS.load_bridge_nodes({"bridges": [
@@ -33,6 +33,11 @@ class BridgeNodeTests(unittest.TestCase):
             {"id": "m17", "mode": "m17", "node": "1104"},
             {"id": "net", "mode": "dmr", "cardType": "unified_net", "node": "1999"}]})
         self.assertEqual((nodes["dmr"], nodes["m17"], nodes["ysf"]), ("1101", "1104", "1002"))
+
+    def test_dstar_card_gets_its_own_configured_node(self):
+        nodes = STATUS.load_bridge_nodes({"bridges": [{"id": "dstar", "mode": "dstar", "node": "1106"}]})
+        self.assertEqual(nodes["dstar"], "1106")
+        self.assertIn("dstar", STATUS.BRIDGE_ORDER)
 
     def test_bad_or_duplicate_numbers_keep_stock_map(self):
         for bridges in ([{"mode": "dmr", "node": "1002"}], [{"mode": "dmr", "node": "9; x"}], [{"mode": "dmr", "node": "1999"}]):
