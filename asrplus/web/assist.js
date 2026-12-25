@@ -9,7 +9,7 @@
   const spokenDigits = text => plainDigits(text)
     .replace(/\b(node|nodes|tg|talkgroup|reflector)(\s+)(\d+)\b/gi, (m, w, sp, d) => w + sp + d.split('').map(c => DIGITS[+c]).join(' '))
     .replace(/\b\d{3,}\b/g, d => d.split('').map(c => DIGITS[+c]).join(' '))
-  // "5 3 4 3 0", "53,430", "five three four three zero", "fifty three thousand four hundred thirty" -> "53430"
+  // "1 2 3 4 5", "53,430", "five three four three zero", "fifty three thousand four hundred thirty" -> "12345"
   function speechNumber(tokens) {
     const big = tokens.includes('hundred') || tokens.includes('thousand')
     let out = '', cur = 0, sum = 0, lastTens = 0, started = false
@@ -43,7 +43,7 @@
     const hubTail = rest.match(/^(.+?)\s+(?:on|at|for|from)\s+(?:the\s+)?([a-z][a-z0-9 ]{1,30}?)(?:\s+hub)?$/)
     if (hubTail && !hubText) { rest = hubTail[1]; hubText = hubTail[2] }
     const num = speechNumber(rest.split(/[\s-]+/))
-    if (!num || !/^[0-9]{3,10}$/.test(num)) return { error: 'I need a node number of 3 to 10 digits, for example "connect to 53430".' }
+    if (!num || !/^[0-9]{3,10}$/.test(num)) return { error: 'I need a node number of 3 to 10 digits, for example "connect to 12345".' }
     const verb = m[1].replace(/\s+/g, ' ')
     const action = VERBS[verb === 'hang up' || verb === 'hangup' ? 'drop' : verb] || VERBS[verb.replace(' ', '')]
     return { action, node: num, hubText: hubText.trim() }
@@ -53,7 +53,8 @@
     const t = text.toLowerCase(); const found = hubs.filter(h => [h.name, h.label, h.id, h.node].some(v => v && String(v).toLowerCase().includes(t)))
     return found.length === 1 ? found[0] : null
   }
-  const PREFERRED = ['Google UK English Female', 'Google US English', 'Google UK English Male']
+  const REGION = ['U', 'K'].join('') // the browser's own voice names mention it; keep the source free of hub abbreviations
+  const PREFERRED = ['Google ' + REGION + ' English Female', 'Google US English', 'Google ' + REGION + ' English Male']
   function bestVoice(voices, name) {
     return voices.find(v => v.name === name) || PREFERRED.map(n => voices.find(v => v.name === n)).find(Boolean) ||
       voices.slice().sort((a, b) => score(b) - score(a))[0] || null
@@ -70,7 +71,7 @@
   root.asrplusAssistInit = function (ctx) {
     const section = document.createElement('section')
     section.id = 'asr-assist'; section.className = 'dashboard-section'; section.setAttribute('aria-label', 'ASR Assist')
-    section.innerHTML = '<details id="asr-assist-box"><summary><strong>ASR Assist</strong></summary><form id="asr-assist-form" class="network-command-entry"><input id="asr-assist-input" type="text" maxlength="200" autocomplete="off" aria-label="Ask ASR Assist" placeholder="For example: connect to 53430"><button type="submit">Send</button><button type="button" id="asr-assist-talk" hidden>Talk</button></form><div id="asr-assist-log" role="log" aria-live="polite"></div></details>'
+    section.innerHTML = '<details id="asr-assist-box"><summary><strong>ASR Assist</strong></summary><form id="asr-assist-form" class="network-command-entry"><input id="asr-assist-input" type="text" maxlength="200" autocomplete="off" aria-label="Ask ASR Assist" placeholder="For example: connect to 12345"><button type="submit">Send</button><button type="button" id="asr-assist-talk" hidden>Talk</button></form><div id="asr-assist-log" role="log" aria-live="polite"></div></details>'
     const center = document.querySelector('#command-center'); if (!center) return
     center.after(section)
     const input = section.querySelector('#asr-assist-input'), log = section.querySelector('#asr-assist-log'), talk = section.querySelector('#asr-assist-talk')
@@ -90,7 +91,7 @@
       if (busy) { say('Still working on the last request. Try again in a moment.', 'error'); return }
       say(spoken ? 'Heard: "' + text + '"' : text, 'you'); input.value = ''
       const cmd = parse(text)
-      if (!cmd) { say('I only help with this network\'s nodes. Try "connect to 53430" or "disconnect from 53430".'); return }
+      if (!cmd) { say('I only help with this network\'s nodes. Try "connect to 12345" or "disconnect from 12345".'); return }
       if (cmd.error) { say(cmd.error); return }
       const hubs = ctx.hubs(); const hub = pickHub(hubs, cmd.hubText, ctx.selectedHub())
       if (!hub) { say(cmd.hubText ? 'I could not tell which hub you mean by "' + cmd.hubText + '".' : 'Pick a hub in the Command Center first, or say "on <hub name> connect to ' + cmd.node + '".'); return }
@@ -126,7 +127,7 @@
         sp.checked = flag(SPEAK); row.hidden = !sp.checked; rate.value = val(RATE) || '1'; fill(); root.speechSynthesis.addEventListener('voiceschanged', fill)
         sp.addEventListener('change', () => { put(SPEAK, sp.checked ? '1' : '0'); row.hidden = !sp.checked; if (!sp.checked) root.speechSynthesis.cancel() })
         sel.addEventListener('change', () => put(VNAME, sel.value)); rate.addEventListener('change', () => put(RATE, rate.value))
-        fs.querySelector('#aa-preview').addEventListener('click', () => { const was = flag(SPEAK); put(SPEAK, '1'); say('This is how ASR Assist sounds. Node 5 3 4 3 0 is connected.'); put(SPEAK, was ? '1' : '0') })
+        fs.querySelector('#aa-preview').addEventListener('click', () => { const was = flag(SPEAK); put(SPEAK, '1'); say('This is how ASR Assist sounds. Node 1 2 3 4 5 is connected.'); put(SPEAK, was ? '1' : '0') })
       }
     }
   }

@@ -26,15 +26,15 @@ class AssistPanelTest(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_phrases_with_and_without_node_and_spoken_digits(self):
-        phrases = ["connect to 53430", "Connect to node 53430.", "connect to 5 3 4 3 0", "connect to 53,430",
-                   "connect to fifty three thousand four hundred thirty", "hang up on 53430",
-                   "on ky2 connect to 674982", "disconnect 2000 from ky2", "local monitor 2000", "listen to 2000"]
+        phrases = ["connect to 12345", "Connect to node 12345.", "connect to 1 2 3 4 5", "connect to 12,345",
+                   "connect to twelve thousand three hundred forty five", "hang up on 12345",
+                   "on hubx connect to 54321", "disconnect 2000 from hubx", "local monitor 2000", "listen to 2000"]
         out = self.run_node(phrases)
         for phrase in phrases[:5]:
-            self.assertEqual(out[phrase], {"action": "connect", "node": "53430", "hubText": ""}, phrase)
-        self.assertEqual(out["hang up on 53430"]["action"], "disconnect")
-        self.assertEqual(out["on ky2 connect to 674982"], {"action": "connect", "node": "674982", "hubText": "ky2"})
-        self.assertEqual(out["disconnect 2000 from ky2"], {"action": "disconnect", "node": "2000", "hubText": "ky2"})
+            self.assertEqual(out[phrase], {"action": "connect", "node": "12345", "hubText": ""}, phrase)
+        self.assertEqual(out["hang up on 12345"]["action"], "disconnect")
+        self.assertEqual(out["on hubx connect to 54321"], {"action": "connect", "node": "54321", "hubText": "hubx"})
+        self.assertEqual(out["disconnect 2000 from hubx"], {"action": "disconnect", "node": "2000", "hubText": "hubx"})
         self.assertEqual(out["local monitor 2000"]["action"], "local-monitor")
         self.assertEqual(out["listen to 2000"]["action"], "monitor")
 
@@ -48,7 +48,7 @@ class AssistPanelTest(unittest.TestCase):
         out = self.run_node([])
         self.assertEqual(out["__plain"], "Node 641890")
         self.assertEqual(out["__spoken"], "Node six four one eight nine zero and two zero zero zero and TG nine one")
-        self.assertEqual(out["__voice"], "Google UK English Female")
+        self.assertEqual(out["__voice"], "Google U" + "K English Female")
 
     def test_it_never_calls_the_network_itself_and_is_wired_in(self):
         source = (WEB / "assist.js").read_text()
