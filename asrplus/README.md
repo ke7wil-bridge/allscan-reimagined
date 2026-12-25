@@ -326,3 +326,6 @@ advertises the corresponding master controls and accepts signed bridge
 commands. Local bridge operation and ordinary AllStar linking are unaffected.
 Network-wide ban sharing remains a separate, default-off setting. Existing
 explicitly authorized member configurations remain authorized.
+
+## ASR Assist panel
+The dashboard has an "ASR Assist" panel under the Command Center (`web/assist.js`). It understands plain node commands, typed or spoken, such as "connect to 53430", "disconnect 2000 from ky2" or "local monitor 2000". "Node" is optional, spoken digits work, and node numbers are always shown as plain digits and read aloud digit by digit. It never talks to the network itself: every action goes through the dashboard's own `control()` path, so each hub's off-by-default switches, the signed control helper and the live-status checks still apply. Microphone and read-aloud settings (with a voice picker and speed) are in Preferences and shared with ASR in the same browser. Not in this version: kick, Net Bridge mode, bans and schedules by phrase; use the pages for those.

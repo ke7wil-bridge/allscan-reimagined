@@ -38,7 +38,7 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 
 | File | Goes to | Mode |
 |---|---|---|
-| `index.php`, `api.php`, `asrplus-common.php`, `network-graph.php`, `node-info.php`, `asrplus.js`, `asrplus.css` | `/var/www/html/asrplus/` | 0644 root:root |
+| `index.php`, `api.php`, `asrplus-common.php`, `network-graph.php`, `node-info.php`, `asrplus.js`, `assist.js`, `asrplus.css` | `/var/www/html/asrplus/` | 0644 root:root |
 | `reports/index.php`, `reports/api.php`, `reports/export.php`, `reports/reports-common.php`, `reports/reports.js`, `reports/reports.css` | `/var/www/html/asrplus/reports/` | 0644 root:root |
 | `asrplus-web.sudoers` | `/etc/sudoers.d/asrplus-web` (check with `visudo -cf` first) | 0440 root:root |
 | `README.md` | not installed | |
