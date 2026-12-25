@@ -12,6 +12,7 @@ if ($ok): ?>
       <label><input id="enforce" type="checkbox"> Refuse new stations when a node is full</label>
     </div>
     <p class="muted">With refusing off, nodes only count. Nodes of this network never count, and a station already connected is never dropped.</p>
+    <p class="muted">A node that runs AllStarLink in Docker needs one restart before the limit starts, and one more if you turn the limit off. When it says “Press Restart now”, press the button on that node's row: calls on that node drop for about 1 minute, and the limit starts as soon as the node is back. You are asked before anything restarts.</p>
   </section>
   <section class="panel" aria-labelledby="nodes-title">
     <h2 id="nodes-title">Nodes</h2>

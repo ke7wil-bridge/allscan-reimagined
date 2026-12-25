@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import statistics
+import shutil
 import subprocess
 import sys
 import time
@@ -105,14 +106,15 @@ def sample(proc_root: Path) -> dict[str, object]:
 
 
 def docker_events(duration: float) -> subprocess.Popen[str]:
-    try:
-        return subprocess.Popen(
-            ["docker", "events", "--since", f"{time.time():.3f}", "--until", f"{time.time() + duration:.3f}",
-             "--filter", "event=exec_create", "--format", "{{json .}}"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-    except FileNotFoundError:
+    docker = shutil.which("docker", path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    if docker is None:
         raise QualificationError("docker CLI is required for exec-event counts")
+    start = time.time()
+    return subprocess.Popen(
+        [docker, "events", "--since", f"{start:.3f}", "--until", f"{start + duration:.3f}",
+         "--filter", "event=exec_create", "--format", "{{json .}}"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
 
 
 def finish_events(process: subprocess.Popen[str]) -> dict[str, object]:

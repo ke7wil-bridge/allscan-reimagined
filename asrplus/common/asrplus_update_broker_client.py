@@ -38,17 +38,21 @@ def _outcome(command: dict, state: str, job: str, message: str, extra: dict | No
     return row | (extra or {})
 
 
-def broker_update(config: dict, command: dict, *, updater: Path = UPDATER) -> dict:
+def broker_update(config: dict, command: dict, *, updater: Path = UPDATER, runtime=None) -> dict:
+    """``runtime``: a Docker node's adapter; the update goes to ASR's host
+    container updater queue (same exact-offer check), never into a container."""
     offer = {"version": command["targetVersion"], "sha256": command["targetSha256"]}
+    docker = runtime is not None and runtime.docker
     if command["action"] == "asr-update-start":
-        reply = _run(["--queue-update"], json.dumps(offer), updater)
+        reply = runtime.update("queue", offer) if docker else _run(["--queue-update"], json.dumps(offer), updater)
         if reply.get("ok") is False:
             error = str(reply.get("error", "ASR's updater refused the update"))
             if error == UP_TO_DATE:
                 return _outcome(command, "current", "", error)
             return _outcome(command, "busy" if error == BUSY else "failed", "", error)
     else:
-        reply = _run(["--status-json", str(command["jobId"])], "", updater)
+        reply = (runtime.update("status", job=str(command["jobId"])) if docker
+                 else _run(["--status-json", str(command["jobId"])], "", updater))
         if reply.get("ok") is False and "state" not in reply:
             return _outcome(command, "failed", str(command["jobId"]),
                             str(reply.get("error", "update job not found")))
