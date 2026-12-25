@@ -23,12 +23,14 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
   function listen() {
     const Ctor = speechCtor(); if (!Ctor || listening) return
     const rec = new Ctor(); rec.lang = navigator.language || 'en-US'; rec.interimResults = false
-    rec.onresult = e => { const said = Array.from(e.results).map(r => r[0]?.transcript ?? '').join(' ').trim(); if (said) setText(said.slice(0, 500)) }
-    rec.onend = () => setListening(false); rec.onerror = () => setListening(false)
+    let said = ''
+    rec.onresult = e => { said = Array.from(e.results).map(r => r[0]?.transcript ?? '').join(' ').trim().slice(0, 500); setText(said) }
+    // Speech ended: send what was heard (the text box shows it and the Send button stays available for typing).
+    rec.onend = () => { setListening(false); if (said) void send(said) }; rec.onerror = () => setListening(false)
     recRef.current = rec; setListening(true); try { rec.start() } catch { setListening(false) }
   }
-  async function send() {
-    const question = text.trim()
+  async function send(spoken?: string) {
+    const question = (spoken ?? text).trim()
     if (!question || busy) return
     setText(''); setBusy(true); setLines(prev => [...prev, { who: 'you', text: question }])
     try {
@@ -46,7 +48,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
   return <section className="asr-assistant-chat" aria-label="ASR Assist">
     <header className="asr-assistant-header">
       <h2>ASR Assist <small>{modeLabel(mode)}</small></h2>
-      <button type="button" aria-label="Close ASR Assist" onClick={() => setOpen(false)}>×</button>
+      <button type="button" aria-label="Minimize ASR Assist" title="Minimize" onClick={() => setOpen(false)}>−</button>
     </header>
     <div className="asr-assistant-log" role="log" aria-live="polite">
       {lines.length === 0 ? <p className="asr-assistant-help">Ask about this node, for example “Who is connected?” or “Is the DMR bridge up?”</p> : null}
@@ -57,8 +59,8 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
     {canListen || canSpeak ? <label className="asr-assistant-help asr-assistant-voice"><input type="checkbox" checked={voice} onChange={e => toggleVoice(e.target.checked)} /> Use voice on this device. Your browser may send your speech to its maker (Google or Apple) to turn it into text. Nothing goes through this node.</label> : null}
     <form className="asr-assistant-input" onSubmit={event => { event.preventDefault(); void send() }}>
       <input ref={inputRef} type="text" value={text} maxLength={500} onChange={event => setText(event.target.value)} aria-label="Your question" placeholder="Type a question" autoComplete="off" />
-      {voice && canListen ? <button type="button" aria-pressed={listening} aria-label="Hold to talk: tap and speak" onClick={listen} disabled={busy || listening}>{listening ? 'Listening…' : 'Talk'}</button> : null}
-      <button type="submit" disabled={busy || !text.trim()}>Send</button>
+      {voice && canListen ? <button type="button" aria-pressed={listening} aria-label="Talk: tap, speak, and it sends when you stop" onClick={listen} disabled={busy || listening}>{listening ? 'Listening…' : 'Talk'}</button> : null}
+      <button type="submit" disabled={busy || !text.trim()}>{busy ? 'Sending…' : 'Send'}</button>
     </form>
   </section>
 }
