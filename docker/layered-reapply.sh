@@ -62,13 +62,6 @@ install_helper() {
   install -o root -g root -m 755 "$source_path" "$target_path"
 }
 
-# Drop Client helper (same file and sudo rule as native installs).
-wt_source="$SOURCE_DIR/allscan_wt_clients.sh"
-test -f "$wt_source" || {
-  echo "Required ASR helper is missing: allscan_wt_clients.sh" >&2
-  exit 1
-}
-install -o root -g root -m 755 "$wt_source" /usr/local/bin/allscan_wt_clients.sh
 install_helper asr-asterisk-read.sh allscan-reimagined-asterisk-read
 install_helper asr-friendly-names.php allscan-reimagined-friendly-names
 install_helper asr-bridge-clients.php allscan-reimagined-bridge-clients
@@ -220,7 +213,6 @@ if [ -e "$CONFIG_DIR/secrets.json" ]; then
 fi
 
 cat > /etc/sudoers.d/allscan-reimagined-docker <<EOF
-$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/bin/allscan_wt_clients.sh
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-docker-reapply
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-updater --check-json
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-updater --preflight-json

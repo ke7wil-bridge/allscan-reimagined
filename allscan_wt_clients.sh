@@ -27,11 +27,6 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-if [ ! -x "$AST" ]; then
-  echo "Error: Asterisk is not available in this container" >&2
-  exit 5
-fi
-
 if [ "${1:-}" = "drop" ]; then
   CHANNEL="${2:-}"
   if ! [[ "$CHANNEL" =~ ^IAX2/[A-Za-z0-9_.@:+-]+-[0-9]+$ ]]; then
