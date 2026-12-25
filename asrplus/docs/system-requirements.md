@@ -4,6 +4,10 @@ ASRPlus uses one node as the master. The master polls every member, stores the
 network view, serves the dashboard, and runs optional reports and backups.
 Members run ASL3 and ASR normally and add only the small ASRPlus agent.
 
+ASR and ASL3 must be installed directly on each machine. Docker nodes (ASR or
+AllStarLink in containers) are not supported yet: the installer says so and
+changes nothing.
+
 These baselines come from read-only measurements of a five-node master, an
 x86 member, and a small two-core x86 master. They are planning limits, not a
 promise that unrelated bridge or radio software will fit on the same machine.

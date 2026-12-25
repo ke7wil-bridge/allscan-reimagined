@@ -13,6 +13,32 @@ lib=/usr/local/lib/asrplus
 web=/var/www/html/asrplus
 link=/var/www/html/asr/asrplus
 side=/var/www/html/asr/asrplus-next
+# Docker nodes are not supported yet. Say so plainly and change nothing.
+# ASRPLUS_ROOT is only for the offline tests (sudo drops it).
+docker_node() {
+  r=${ASRPLUS_ROOT:-}
+  if [ -e "$r/.dockerenv" ] || [ -e "$r/run/.containerenv" ]; then
+    echo "This is running inside a container. ASRPlus is not supported in Docker or other containers yet." >&2
+    return 0
+  fi
+  if [ -e "$r/etc/allscan-reimagined/container-provisioning.json" ]; then
+    echo "This node runs ASR in Docker. ASRPlus does not support Docker nodes yet." >&2
+    return 0
+  fi
+  if [ ! -d "$r/var/www/html/asr" ] && [ ! -e "$r/usr/sbin/asterisk" ] && command -v docker >/dev/null 2>&1; then
+    echo "ASR and AllStarLink are not installed directly on this machine; they may be running in Docker. ASRPlus does not support Docker nodes yet." >&2
+    return 0
+  fi
+  return 1
+}
+case "${1:-}" in
+  --remove|--upgrade) ;;
+  *) if docker_node; then
+       echo "Nothing was changed. ASR keeps working as before. ASRPlus can be installed on nodes where ASR and AllStarLink are installed directly (not in Docker)." >&2
+       exit 1
+     fi ;;
+esac
+
 units="asrplus-agent.service asrplus-agent.timer asrplus-agent.path asrplus-bridge-broker.service asrplus-talker-watcher.service asrplus-status.service asrplus-report-recorder.service asrplus-puller.service asrplus-update-manager.service asrplus-update-manager.timer asrplus-capacityd.service asrplus-capacity-apply.service asrplus-capacity-apply.timer asrplus-idle.service asrplus-idle.timer asrplus-alerts.service asrplus-alerts.timer asrplus-echolink-logging.service asrplus-settings-backup.service asrplus-settings-backup.timer asrplus-settings-backup-upload.service asrplus-full-backup.service asrplus-schedules-apply.service asrplus-schedules-resume.service asrplus-schedules-resume.timer"
 tools="asrplus asrplus-agent asrplus-bridge-broker asrplus-control asrplus-remote-endpoint asrplus-status asrplus-report-recorder asrplus-update-manager asrplus-capacity asrplus-capacityd asrplus-bans asrplus-alerts asrplus-branding asrplus-fast asrplus-dtmf asrplus-backups asrplus-favorites asrplus-schedules"
 

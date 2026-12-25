@@ -49,7 +49,7 @@ Digital bridges and vocoder emulation normally use more CPU than ASRPlus.
 
 Each node also needs:
 
-1. A working ASL3 and ASR installation.
+1. A working ASL3 and ASR installation, installed directly on the machine. Docker nodes are not supported yet; the installer says so and changes nothing.
 2. Python 3.9 or newer, PHP, systemd, and OpenSSH.
 3. A stable node number and address reachable from the master.
 4. Correct time synchronization. Signed commands reject excessive clock skew.
