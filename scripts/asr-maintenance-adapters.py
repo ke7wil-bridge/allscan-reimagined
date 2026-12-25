@@ -58,10 +58,34 @@ def run_public_virtual_update(coordinator, backend, job):
         return 0
 
 
+def run_public_virtual_rollback(coordinator, backend, job):
+    """Same admission and recovery binding as an update, for a user rollback."""
+    job = valid_job(job)
+    with coordinator.admit("install", request_id("install", job), reference=job) as op:
+        status = backend.read_status(job)
+        if status.get("state") != "queued" or status.get("rollback") is None:
+            op.cancel_before_start()
+            raise RuntimeError("Existing rollback job is not queued.")
+        op.start()
+        result = backend.run_rollback(job)
+        if result != 0:
+            return result
+        evidence = backend.public_rollback_evidence(job)
+        if not (isinstance(evidence, dict) and evidence.get("ok") is True
+                and evidence.get("jobId") == job and evidence.get("echoLinkVerified") is True
+                and evidence.get("healthVerified") is True):
+            return 1
+        op.finish_verified()
+        return 0
+
+
 def recover_public_virtual_update(backend, job):
     """Recover the exact bound job; never start or replay an update."""
     job = valid_job(job)
     status = backend.read_status(job)
+    if status.get("state") == "complete" and status.get("rollback") is not None:
+        evidence = backend.public_rollback_evidence(job)
+        return "succeeded" if evidence.get("ok") is True and evidence.get("jobId") == job else None
     if status.get("state") == "complete":
         return ("succeeded" if public_update_proven(
             job, backend.public_completion_evidence(job)) else None)

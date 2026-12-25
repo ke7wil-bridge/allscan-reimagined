@@ -623,6 +623,115 @@ def exercise_rollback(up, root: Path) -> None:
             item.stop()
 
 
+def exercise_public_rollback(up, root: Path) -> None:
+    """641890-style rollback: authority is quiesced first and restored last."""
+    import hashlib
+    from contextlib import ExitStack
+    src = "20261225-200000-aaaaaaaa"
+    web = "allscan-reimagined-layered-allscan-1"
+    old_image, new_image = "sha256:" + "1" * 64, "sha256:" + "3" * 64
+    meta_old = {"webContainer": web, "imageId": old_image, "service": "asr"}
+    meta_now = dict(meta_old, imageId=new_image)
+    markers = {n: hashlib.sha256(b"1\n").hexdigest() for n in up.PRIVATE_CONSUMER_MARKERS}
+    src_auth = {"hold": {"schema": 1, "node": "641890", "jobId": src, "version": "1.0.0-rc.1", "sha256": "a" * 64},
+                "consumerMarkers": markers,
+                "files": {**{n: hashlib.sha256(b"x").hexdigest() for n in up.ECHOLINK_DOCKER_FILES},
+                          up.ECHOLINK_DOCKER_UNIT: hashlib.sha256(b"x").hexdigest()},
+                "hostMarkers": {p.name: hashlib.sha256(b"1\n").hexdigest() for p in up.ECHOLINK_HOST_MARKERS}}
+    (up.BACKUPS / src).mkdir(exist_ok=True)
+    (up.BACKUPS / src / "manifest.json").write_text(json.dumps({"jobId": src, "compose": meta_old}))
+    up.status(src, "complete", currentVersion="1.0.0-rc.1", backupId=src)
+    up.transaction_path(src).write_text(json.dumps({
+        "schema": 1, "jobId": src, "phase": "backup_ready", "compose": meta_old,
+        "previousVersion": "1.0.0-beta.8.9.6", "publicAuthority": src_auth}))
+    up.transaction_path(src).chmod(0o600)
+    selected = SimpleNamespace(web_container=web, asterisk_container="allstarlink3")
+    for enrolled, expect in ((False, False), (True, True)):
+        with ExitStack() as stack:
+            def patch(name, **kw): return stack.enter_context(mock.patch.object(up, name, **kw))
+            patch("profile", return_value=selected); patch("installed_version", return_value="1.0.0-rc.1")
+            patch("coordinator_enrolled", return_value=enrolled); patch("read_host_backup", return_value={})
+            patch("host_existing", return_value=True); patch("run", return_value=completed(0, old_image + "\n"))
+            patch("validate_public_authority_record")
+            patch("read_public_authority_hold", return_value=None)
+            pathmock = mock.patch.object(Path, "read_bytes", return_value=b"x")
+            with pathmock:
+                info = up.rollback_info()
+            assert info["available"] is expect, info
+            if expect:
+                assert info["publicAuthority"] is True
+    # A changed producer file hides rollback.
+    with ExitStack() as stack:
+        def patch(name, **kw): return stack.enter_context(mock.patch.object(up, name, **kw))
+        patch("profile", return_value=selected); patch("installed_version", return_value="1.0.0-rc.1")
+        patch("coordinator_enrolled", return_value=True); patch("read_host_backup", return_value={})
+        patch("host_existing", return_value=True); patch("run", return_value=completed(0, old_image + "\n"))
+        patch("validate_public_authority_record"); patch("read_public_authority_hold", return_value=None)
+        with mock.patch.object(Path, "read_bytes", return_value=b"changed"):
+            assert up.rollback_info()["available"] is False
+    for fail in (False, True):
+        job = "20261225-210000-" + ("bbbbbbbb" if not fail else "cccccccc")
+        request = {"sourceJob": src, "fromVersion": "1.0.0-rc.1", "toVersion": "1.0.0-beta.8.9.6"}
+        up.status(job, "queued", rollback=request)
+        (up.BACKUPS / job).mkdir(exist_ok=True)
+        info = {"available": True, "sourceJob": src, "fromVersion": "1.0.0-rc.1", "toVersion": "1.0.0-beta.8.9.6", "publicAuthority": True}
+        order = []
+        held = {"hold": None}
+        def quiesce(a):
+            assert up.read_transaction(job)["phase"] == "prepared"
+            assert a["hold"]["jobId"] == job and a["hold"]["version"] == "1.0.0-beta.8.9.6"
+            order.append("quiesce")
+            held["hold"] = a["hold"]
+        def restore(b, i, v):
+            assert (b, i, v) == (up.BACKUPS / src, old_image, "1.0.0-beta.8.9.6")
+            assert up.read_transaction(job)["phase"] == "backup_ready"
+            order.append("restore")
+            return True
+        def authority_restore(a, m, v):
+            order.append("authority-restore")
+            if fail: raise up.UpdateError("fixture feed failed")
+        def recover(j, r):
+            assert j == job and r["publicAuthority"]["hold"]["jobId"] == job and r["compose"]["imageId"] == new_image
+            order.append("recovery")
+            up.status(j, "failed", restoration="succeeded", manualInterventionRequired=False)
+        def cmd(args, **kwargs):
+            if args[:2] == ["/usr/bin/docker", "stop"]: order.append("container-stop")
+            return completed()
+        with ExitStack() as stack:
+            def patch(name, **kw): return stack.enter_context(mock.patch.object(up, name, **kw))
+            patch("rollback_info", return_value=info); patch("profile", return_value=selected)
+            patch("inspect", return_value={"Image": new_image}); patch("compose_metadata", return_value=meta_now)
+            patch("approved_compose", return_value=meta_now); patch("persistent_mounts", return_value=[])
+            patch("public_authority_admission", return_value=True)
+            patch("public_consumer_snapshot", return_value=markers)
+            patch("verify_public_authority_files"); patch("require_public_marker_writable")
+            patch("validate_public_authority_record")
+            patch("read_public_authority_hold", side_effect=lambda: held["hold"]); patch("require_persistent_echolink_consumer")
+            idle = patch("require_public_radio_idle"); patch("require_public_consumer_state")
+            patch("maintenance_writer_guard", return_value=ExitStack())
+            patch("quiesce_public_authority", side_effect=quiesce); patch("restore_backup", side_effect=restore)
+            patch("restore_public_authority", side_effect=authority_restore)
+            patch("recover_transaction", side_effect=recover)
+            patch("run", side_effect=cmd); patch("create_backup", return_value=up.BACKUPS / job)
+            patch("backup_host_helpers")
+            patch("trusted_marker", return_value=hashlib.sha256(b"1\n").hexdigest())
+            patch("shutil", **{}) if False else None
+            stack.enter_context(mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024 ** 3)))
+            patch("require_echolink_service_removed")
+            patch("inspect", return_value={"Image": new_image})
+            assert up.run_rollback(job) == (1 if fail else 0), up.read_status(job)
+        if fail:
+            assert order == ["quiesce", "container-stop", "restore", "authority-restore", "recovery"], order
+            assert up.read_status(job)["state"] == "failed"
+        else:
+            assert order == ["quiesce", "container-stop", "restore", "authority-restore"], order
+            done = up.read_status(job)
+            assert done["state"] == "complete" and done["echoLinkAuthority"] == "restored"
+            assert done["offer"]["version"] == "1.0.0-beta.8.9.6" and done["currentVersion"] == "1.0.0-beta.8.9.6"
+        up.transaction_path(job).unlink()
+        up.status(job, "complete" if not fail else "failed", manualInterventionRequired=False)
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -643,6 +752,7 @@ def main() -> int:
         exercise_public_write_access(up,root)
         exercise_clear_resolved_failed_units(up,root)
         exercise_rollback(up,root)
+        exercise_public_rollback(up,root)
 
         class FakeUpdateError(RuntimeError):
             pass
