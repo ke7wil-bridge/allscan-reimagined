@@ -211,6 +211,13 @@ class Rclone(Share):
         found = offnode.OffNode(self.place).list_rclone(self.place.config())
         self.assertEqual(found, [(NAME2, 40), (NAME1, 39)])
 
+    def test_offnode_fetch_uses_count_not_max_size(self):
+        # rclone refuses --max-size when cat reads one named file (real rclone 1.60 test).
+        offnode.OffNode(self.place).fetch_rclone(self.place.config(), NAME1)
+        cat = [c[0] for c in self.rcalls if "cat" in c[0]][0]
+        self.assertNotIn("--max-size", cat)
+        self.assertIn("--count", cat)
+
 
 class FullBackupOverShare(fulltests.Base):
     def setUp(self):
