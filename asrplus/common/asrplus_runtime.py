@@ -1,0 +1,290 @@
+"""Where ASR and Asterisk live on this node: installed directly, or in Docker.
+
+Native is the default and behaves exactly as before. Docker mode is used only
+when the installer was run with ``--docker`` (it writes MODE_FILE) *and* ASR's
+own root-owned container profile is present and valid. Docker is never
+inferred from Docker merely being installed.
+
+In Docker mode the host-side ASRPlus (already root) reaches the containers
+only through the fixed argv tables below:
+
+- Asterisk: ``docker exec <asterisk container> /usr/sbin/asterisk -rx <cmd>``
+  for an allowlisted command only.
+- ASR files: ``docker exec <web container> cat <fixed path>`` (read-only), or a
+  direct read of ASR's config volume the profile records.
+- ASR helpers: ``docker exec -u www-data <web container> [sudo -n] <helper>``,
+  the same way ASR's own web page runs them, so ASR stays the source of truth.
+- ASR updates: ASR's host container updater (``queue`` / ``status <job>``).
+
+Container names come only from ASR's root-owned profile, never from a command
+or the network. Any mismatch fails closed with a plain message. No container
+is ever given the Docker socket.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MODE_FILE = Path("/etc/asrplus/runtime.json")
+PROFILE = Path("/etc/allscan-reimagined/container-provisioning.json")
+DOCKER = "/usr/bin/docker"
+ASTERISK = "/usr/sbin/asterisk"
+CONTAINER_UPDATER = "/usr/local/libexec/allscan-reimagined/asr-container-updater.py"
+# Host folder for the dashboard status feed on a Docker node. ASR's Compose
+# file mounts it read-only into the web container (a later ASR change).
+DOCKER_STATUS_DIR = Path("/run/asrplus-status-feed")
+NATIVE_STATUS_DIR = Path("/run/allscan-reimagined")
+
+CONTAINER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+HOST_PATH_RE = re.compile(r"/[A-Za-z0-9_./-]+")
+NODE_RE = re.compile(r"[0-9]{3,10}")
+JOB_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}")
+READ_LIMIT = 16 * 1024 * 1024
+TIMEOUT = 10
+
+# The only Asterisk commands ASRPlus sends into the Asterisk container.
+ASTERISK_ALLOWED = (
+    re.compile(r"rpt lstats [0-9]{3,10}"),
+    re.compile(r"rpt stats [0-9]{3,10}"),
+    re.compile(r"rpt cmd [0-9]{3,10} ilink (?:2|3|8|11|12|13|18) [0-9]{3,10}"),
+    re.compile(r"core show channels concise"),
+)
+
+# Fixed ASR files inside the web container ({node} is checked as a node number).
+WEB_FILES = {
+    "astdb": "/var/www/html/asr/astdb.txt",
+    "connected-clients": "/var/www/html/asr/asr-connected-clients.json",
+    "public-status": "/var/www/html/allscan/public-status.json",
+    "talkers": "/run/allscan-reimagined/astapi-{node}.json",
+}
+
+# Fixed ASR helpers inside the web container, run as ASR's web page runs them.
+# name -> (use sudo -n, helper path)
+WEB_HELPERS = {
+    "asl-ban": (True, "/usr/local/sbin/allscan-reimagined-asl-ban"),
+    "global-ban": (True, "/usr/local/sbin/allscan-reimagined-global-ban"),
+    "wt-clients": (True, "/usr/local/bin/allscan_wt_clients.sh"),
+    "bridge-recovery": (False, "/usr/local/sbin/allscan-reimagined-fixed-bridge-recovery"),
+}
+NATIVE_HELPERS = {name: path for name, (_sudo, path) in WEB_HELPERS.items()}
+
+# Container updater states that ASRPlus's update manager does not name itself.
+UPDATE_STATE_MAP = {"building": "staging", "authority-stopping": "installing",
+                    "authority-restoring": "restoring"}
+
+
+class RuntimeUnavailable(RuntimeError):
+    """Docker mode is set but cannot be used safely. The message is plain words."""
+
+
+@dataclass(frozen=True)
+class Runtime:
+    docker: bool = False
+    web_container: str = ""
+    asterisk_container: str = ""
+    asr_config: Path = Path("/etc/allscan-reimagined")
+    docker_bin: str = DOCKER
+    updater: str = CONTAINER_UPDATER
+    runner: object = field(default=None, compare=False, repr=False)
+
+    # ---------------------------------------------------------- argv tables
+    def asterisk_argv(self, command: str) -> list[str]:
+        if not self.docker:
+            return [ASTERISK, "-rx", command]
+        if not any(rule.fullmatch(command) for rule in ASTERISK_ALLOWED):
+            raise RuntimeUnavailable("That Asterisk command is not allowed on a Docker node.")
+        return [self.docker_bin, "exec", self.asterisk_container, ASTERISK, "-rx", command]
+
+    def helper_argv(self, name: str, args: list[str]) -> list[str]:
+        if name not in WEB_HELPERS:
+            raise RuntimeUnavailable("That ASR helper is not allowed.")
+        clean = [str(item) for item in args]
+        if any("\x00" in item or len(item) > 400 for item in clean) or len(clean) > 16:
+            raise RuntimeUnavailable("The ASR helper arguments are not allowed.")
+        if not self.docker:
+            return [NATIVE_HELPERS[name], *clean]
+        sudo, helper = WEB_HELPERS[name]
+        return ([self.docker_bin, "exec", "-u", "www-data", self.web_container]
+                + (["sudo", "-n"] if sudo else []) + [helper, *clean])
+
+    def web_file_argv(self, name: str, node: str = "") -> list[str]:
+        if name not in WEB_FILES:
+            raise RuntimeUnavailable("That ASR file is not allowed.")
+        if "{node}" in WEB_FILES[name] and not NODE_RE.fullmatch(str(node)):
+            raise RuntimeUnavailable("The node number is not valid.")
+        return [self.docker_bin, "exec", self.web_container, "cat",
+                WEB_FILES[name].format(node=node)]
+
+    def updater_argv(self, operation: str, job: str = "") -> list[str]:
+        if operation == "queue":
+            return [self.updater, "queue"]
+        if operation == "status" and JOB_RE.fullmatch(job):
+            return [self.updater, "status", job]
+        raise RuntimeUnavailable("That update operation is not allowed.")
+
+    # ---------------------------------------------------------- running
+    def _run(self, argv: list[str], stdin: str = "", timeout: float = TIMEOUT) -> tuple[int, str, str]:
+        if self.runner is not None:
+            return self.runner(argv, stdin)
+        result = subprocess.run(argv, input=stdin, capture_output=True, text=True,
+                                timeout=timeout, check=False)
+        return result.returncode, result.stdout or "", result.stderr or ""
+
+    def asterisk(self, command: str, timeout: float = TIMEOUT) -> subprocess.CompletedProcess:
+        argv = self.asterisk_argv(command)
+        code, out, err = self._run(argv, timeout=timeout)
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    def helper(self, name: str, args: list[str], timeout: float = 45) -> subprocess.CompletedProcess:
+        argv = self.helper_argv(name, args)
+        code, out, err = self._run(argv, timeout=timeout)
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    def read_text(self, name: str, native_path: str | Path, node: str = "") -> str | None:
+        """An ASR file's text, or None when it cannot be read. Never writes."""
+        if not self.docker:
+            try:
+                return Path(native_path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+        try:
+            code, out, _err = self._run(self.web_file_argv(name, node))
+        except (OSError, subprocess.SubprocessError, RuntimeUnavailable):
+            return None
+        return out[:READ_LIMIT] if code == 0 else None
+
+    def read_json(self, name: str, native_path: str | Path, node: str = "") -> dict:
+        text = self.read_text(name, native_path, node)
+        try:
+            value = json.loads(text) if text else {}
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def asr_config_path(self) -> Path:
+        """ASR's config.json on the host: the volume the profile records."""
+        return self.asr_config / "config.json"
+
+    def status_dir(self) -> Path:
+        return DOCKER_STATUS_DIR if self.docker else NATIVE_STATUS_DIR
+
+    def update(self, operation: str, offer: dict | None = None, job: str = "") -> dict:
+        """Queue or read an ASR update through ASR's host container updater."""
+        argv = self.updater_argv(operation, job)
+        stdin = json.dumps(offer, separators=(",", ":")) if operation == "queue" else ""
+        try:
+            _code, out, _err = self._run(argv, stdin=stdin, timeout=12)
+            reply = json.loads(out or "{}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {"ok": False, "error": "ASR's updater did not answer"}
+        if not isinstance(reply, dict):
+            return {"ok": False, "error": "ASR's updater answer is invalid"}
+        if reply.get("state") in UPDATE_STATE_MAP:
+            reply = reply | {"state": UPDATE_STATE_MAP[reply["state"]]}
+        return reply
+
+
+NATIVE = Runtime()
+
+
+def _safe_root_file(path: Path, owner: int) -> dict:
+    info = path.lstat()
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_uid != owner
+            or info.st_mode & 0o022 or info.st_nlink != 1):
+        raise RuntimeUnavailable(f"{path} must be a root-owned file that only root can change.")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeUnavailable(f"{path} cannot be read.") from error
+    if not isinstance(value, dict):
+        raise RuntimeUnavailable(f"{path} is not valid.")
+    return value
+
+
+def parse_profile(value: dict) -> tuple[str, str, Path]:
+    """Container names and ASR's config volume from ASR's own profile (schema 1)."""
+    if value.get("schema") != 1 or value.get("backend") != "container-host":
+        raise RuntimeUnavailable("ASR's Docker profile is a version ASRPlus does not know.")
+    web, asterisk = value.get("webContainer"), value.get("asteriskContainer")
+    if (not isinstance(web, str) or not CONTAINER_RE.fullmatch(web)
+            or not isinstance(asterisk, str) or not CONTAINER_RE.fullmatch(asterisk)
+            or web == asterisk):
+        raise RuntimeUnavailable("ASR's Docker profile does not name two valid containers.")
+    raw = value.get("asrConfig")
+    if (not isinstance(raw, str) or not HOST_PATH_RE.fullmatch(raw)
+            or ".." in Path(raw).parts or len(Path(raw).parts) < 3):
+        raise RuntimeUnavailable("ASR's Docker profile has an invalid settings folder.")
+    return web, asterisk, Path(raw)
+
+
+def docker_profile(profile: Path = PROFILE, owner: int = 0) -> tuple[str, str, Path]:
+    if not profile.exists() and not profile.is_symlink():
+        raise RuntimeUnavailable("ASR's Docker profile is missing; is ASR installed in Docker here?")
+    web, asterisk, config = parse_profile(_safe_root_file(profile, owner))
+    if config.is_symlink() or not config.is_dir():
+        raise RuntimeUnavailable("ASR's Docker settings folder is missing.")
+    return web, asterisk, config
+
+
+def load(mode_file: Path = MODE_FILE, profile: Path = PROFILE, owner: int = 0,
+         docker_bin: str = DOCKER, runner=None) -> Runtime:
+    """The runtime this node was installed for. Native unless set up with --docker."""
+    if not mode_file.exists() and not mode_file.is_symlink():
+        return NATIVE if runner is None else Runtime(runner=runner)
+    mode = _safe_root_file(mode_file, owner)
+    if mode.get("schema") != 1 or mode.get("mode") not in {"native", "docker"}:
+        raise RuntimeUnavailable(f"{mode_file} is not valid.")
+    if mode["mode"] == "native":
+        return NATIVE if runner is None else Runtime(runner=runner)
+    web, asterisk, config = docker_profile(profile, owner)
+    return Runtime(True, web, asterisk, config, docker_bin, CONTAINER_UPDATER, runner)
+
+
+def for_config(config: dict) -> Runtime:
+    """The runtime for an agent config. Tests may point at their own files."""
+    if "runtimeFile" not in config and "containerProfile" not in config:
+        return load()
+    return load(Path(config.get("runtimeFile", MODE_FILE)),
+                Path(config.get("containerProfile", PROFILE)),
+                owner=int(config.get("runtimeOwner", 0)),
+                docker_bin=str(config.get("dockerBin", DOCKER)))
+
+
+def write_mode(mode: str, mode_file: Path = MODE_FILE) -> None:
+    if mode not in {"native", "docker"}:
+        raise ValueError("mode is native or docker")
+    mode_file.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    staged = mode_file.with_name("." + mode_file.name + ".new")
+    staged.write_text(json.dumps({"schema": 1, "mode": mode}) + "\n", encoding="utf-8")
+    os.chmod(staged, 0o644)
+    os.replace(staged, mode_file)
+
+
+def main(argv: list[str]) -> int:
+    """Installer checks: `check-docker` and `set-mode <native|docker>`."""
+    try:
+        if argv == ["check-docker"]:
+            web, asterisk, _config = docker_profile(
+                Path(os.environ.get("ASRPLUS_ROOT", "") + str(PROFILE)),
+                int(os.environ.get("ASRPLUS_TEST_OWNER", "0")))
+            print(f"ASR web container: {web}; Asterisk container: {asterisk}")
+            return 0
+        if len(argv) == 2 and argv[0] == "set-mode":
+            write_mode(argv[1], Path(os.environ.get("ASRPLUS_ROOT", "") + str(MODE_FILE)))
+            return 0
+    except (RuntimeUnavailable, OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print("usage: asrplus_runtime.py check-docker | set-mode <native|docker>",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
