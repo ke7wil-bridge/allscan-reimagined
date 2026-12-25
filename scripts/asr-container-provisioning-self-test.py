@@ -1652,6 +1652,13 @@ def main() -> int:
     assert "ASR_IMAGE" in compose_source and "ASR_UPDATE_MODE" in compose_source
     assert "allscan-reimagined-container-update@.service" in installer_source
     assert '"asr-container-updater.py", "asr-updater.py"' in installer_source
+    # Drop Client helper and its single narrow sudo rule ship in the web container.
+    release_dockerfile = (HERE.parent / "docker/Dockerfile.release").read_text(encoding="utf-8")
+    assert "COPY payload/bin/allscan_wt_clients.sh /opt/asr-source/allscan_wt_clients.sh" in release_dockerfile
+    assert 'install -o root -g root -m 755 "$wt_source" /usr/local/bin/allscan_wt_clients.sh' in layered_reapply
+    assert layered_reapply.count("NOPASSWD: /usr/local/bin/allscan_wt_clients.sh\n") == 1
+    assert "NOPASSWD: /usr/local/bin/allscan_wt_clients.sh " not in layered_reapply
+    assert "NOPASSWD: ALL" not in layered_reapply
     assert "allscan-reimagined-tgif-user-session status node" in layered_reapply
     assert "allscan-reimagined-tgif-user-session login node" in layered_reapply
     assert "allscan-reimagined-tgif-user-session logout node" in layered_reapply

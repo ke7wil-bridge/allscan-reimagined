@@ -17,6 +17,7 @@ COPY payload/compat /opt/asr-source/compat
 COPY payload/scripts /opt/asr-source/scripts
 COPY payload/runtime /opt/asr-source/runtime
 COPY payload/server/asr-api.php /opt/asr-source/asr-api.php
+COPY payload/bin/allscan_wt_clients.sh /opt/asr-source/allscan_wt_clients.sh
 COPY payload/public /opt/asr-source/public
 COPY payload/personalization /opt/asr-source/personalization
 COPY payload/web /opt/asr-ui-dist
