@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { askAssistant, modeLabel, type AssistantAction } from '../lib/assistant'
-import { MIC_KEY, RATE_KEY, SPEAK_KEY, VOICE_NAME_KEY, rankVoices, readFlag, readValue, speakReply, writeValue } from '../lib/assistantVoice'
+import { MIC_KEY, RATE_KEY, SPEAK_KEY, VOICE_NAME_KEY, plainDigits, rankVoices, readFlag, readValue, speakReply, writeValue } from '../lib/assistantVoice'
 
 type Recognition = { lang: string; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onend: (() => void) | null; onerror: ((e?: { error?: string }) => void) | null; start: () => void; stop: () => void }
 const speechCtor = (): (new () => Recognition) | null => { const w = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition }; return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null }
@@ -49,10 +49,10 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
     const question = (spoken ?? text).trim()
     if (!question) return
     if (busy) { setLines(prev => [...prev, { who: 'error', text: 'Still working on the last request. Try again in a moment.' }]); return }
-    setText(''); setBusy(true); setLines(prev => [...prev, { who: 'you', text: spoken ? `Heard: “${question}”` : question }])
+    setText(''); setBusy(true); setLines(prev => [...prev, { who: 'you', text: spoken ? `Heard: “${plainDigits(question)}”` : question }])
     try {
       const answer = await askAssistant(question)
-      setLines(prev => [...prev, { who: 'assistant', text: answer.text || 'I did not understand that. Try “connect to 2000” or “who is connected?”.' }])
+      setLines(prev => [...prev, { who: 'assistant', text: plainDigits(answer.text) || 'I did not understand that. Try “connect to 2000” or “who is connected?”.' }])
       if (speak && canSpeak && answer.text) speakReply(answer.text, chosenVoice, rate)
       // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as ASR Assist.
       if (onAction) for (const item of answer.actions) {

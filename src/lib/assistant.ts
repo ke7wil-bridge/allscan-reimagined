@@ -61,7 +61,7 @@ function cleanAction(value: unknown): AssistantAction | null {
   if (!(ADMIN_ACTIONS as readonly string[]).includes(action)) return null
   if (action === 'schedule') {
     const op = str(a.op)
-    if (!['list', 'add', 'edit', 'toggle', 'delete'].includes(op)) return null
+    if (!['list', 'add', 'edit', 'toggle', 'delete', 'master_on', 'master_off', 'master_status'].includes(op)) return null
     const out: AssistantAction = { action: 'schedule', op }
     for (const key of ['pos', 'state', 'time', 'sact', 'node', 'days', 'duration'] as const) {
       const v = str(a[key]); if (!v) continue

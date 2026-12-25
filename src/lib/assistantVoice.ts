@@ -40,10 +40,21 @@ export function speakReply(text: string, voiceName: string, rate: number) {
   const synth = window.speechSynthesis; synth.cancel()
   const voices = synth.getVoices()
   const voice = voices.find(v => v.name === voiceName) ?? rankVoices(voices, navigator.language || 'en-US')[0]
-  for (const chunk of speechChunks(text)) {
+  for (const chunk of speechChunks(spokenDigits(text))) {
     const u = new SpeechSynthesisUtterance(chunk)
     if (voice) { u.voice = voice; u.lang = voice.lang }
     u.rate = Math.min(1.4, Math.max(0.7, rate || 1)); u.pitch = 1
     synth.speak(u)
   }
+}
+
+const DIGIT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
+/** Node and talkgroup numbers are never shown with thousands separators ("641,890" becomes "641890"). */
+export function plainDigits(text: string): string { return text.replace(/(?<=\d),(?=\d{3}(?!\d))/g, '') }
+/** For speech only: node, talkgroup and other long numbers are read digit by digit ("2000" becomes "two zero zero zero"), never as whole numbers. */
+export function spokenDigits(text: string): string {
+  const spell = (d: string) => d.split('').map(c => DIGIT_WORDS[Number(c)]).join(' ')
+  return plainDigits(text)
+    .replace(/\b(node|nodes|tg|talkgroup|reflector|schedule|number)(\s+)(\d+)\b/gi, (_m, w: string, sp: string, d: string) => `${w}${sp}${spell(d)}`)
+    .replace(/\b\d{3,}\b/g, d => spell(d))
 }

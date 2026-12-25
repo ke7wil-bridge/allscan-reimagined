@@ -5283,6 +5283,11 @@ function asr_assistant_parse_days(string $d): ?string {
 function asr_assistant_schedule_parse(string $q): ?array {
     $q = trim($q);
     if (preg_match('/^(?:list|show|what.?s|what is)\s+(?:the\s+|my\s+|all\s+)?(?:scheduled|schedules?|schedule list)\s*[.!?]?$/', $q) || preg_match('/^what(?:.s| is)\s+scheduled\s*[.!?]?$/', $q)) return ['action' => 'schedule', 'op' => 'list'];
+    if (preg_match('/^(?:is\s+(?:the\s+)?(?:scheduler|scheduling)\s+(?:on|off|enabled|disabled|running|working)|(?:scheduler|scheduling)\s+status|what.?s\s+the\s+scheduler\s+(?:status|doing))\s*[.!?]?$/', $q)) return ['action' => 'schedule', 'op' => 'master_status'];
+    if (preg_match('/^(?:turn|switch|set)\s+(?:the\s+)?(?:scheduler|scheduling)\s+(on|off)\s*[.!?]?$|^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:scheduler|scheduling)\s*[.!?]?$|^(enable|disable)\s+(?:the\s+)?(?:scheduler|scheduling)\s*[.!?]?$/', $q, $m)) {
+        $w = $m[1] ?: ($m[2] ?: $m[3]);
+        return ['action' => 'schedule', 'op' => in_array($w, ['on', 'enable'], true) ? 'master_on' : 'master_off'];
+    }
     if (preg_match('/^(pause|disable|stop|resume|enable|turn on|turn off|remove|delete|cancel)\s+(?:the\s+)?schedule\s+(?:number\s+|#)?(\d{1,2})\s*[.!?]?$/', $q, $m)) {
         $op = in_array($m[1], ['remove', 'delete', 'cancel'], true) ? 'delete' : 'toggle';
         $want = in_array($m[1], ['resume', 'enable', 'turn on'], true) ? 'on' : (in_array($m[1], ['pause', 'disable', 'stop', 'turn off'], true) ? 'off' : '');
@@ -5311,9 +5316,9 @@ function asr_assistant_schedule_parse(string $q): ?array {
 /** Validate the fields of a schedule action (no scheduler code here; the admin route re-validates with the scheduler's own rules). */
 function asr_assistant_schedule_check(array $x): ?array {
     $op = (string) ($x['op'] ?? '');
-    if (!in_array($op, ['list', 'add', 'edit', 'toggle', 'delete'], true)) return null;
+    if (!in_array($op, ['list', 'add', 'edit', 'toggle', 'delete', 'master_on', 'master_off', 'master_status'], true)) return null;
     $out = ['action' => 'schedule', 'op' => $op];
-    if ($op === 'list') return $out;
+    if ($op === 'list' || str_starts_with($op, 'master_')) return $out;
     if ($op !== 'add') {
         $pos = (string) ($x['pos'] ?? '');
         if (!preg_match('/^[1-9][0-9]?$/D', $pos)) return null;
@@ -5495,6 +5500,24 @@ function asr_assistant_schedule(?string $utilsPath = null): array {
         return 'Schedules: ' . implode('; ', $lines) . '.';
     };
     $op = $x['op'];
+    if (str_starts_with($op, 'master_')) {
+        global $gCfg, $gCfgUpdated, $cfgModel;
+        $now = !empty($gCfg[schedulerEnabled]);
+        if ($op === 'master_status') return ['ok' => true, 'message' => $now ? 'The scheduler is on. Enabled schedules run at their set times.' : 'The scheduler is off. Schedules are kept but will not run.'];
+        $want = $op === 'master_on';
+        if ($want === $now) return ['ok' => true, 'message' => $want ? 'The scheduler is already on.' : 'The scheduler is already off.'];
+        // Same order as the Scheduling page: change the cron entry first, then save the setting, and undo the cron change if the save fails.
+        $cronErr = '';
+        if (!schedCronSync($want, $cronErr)) asr_error('The scheduler could not be turned ' . ($want ? 'on' : 'off') . ': ' . $cronErr, 500);
+        $gCfg[schedulerEnabled] = $want ? 1 : 0;
+        $gCfgUpdated[schedulerEnabled] = time();
+        $cfgModel->saveCfgs();
+        if (!empty($cfgModel->error)) {
+            $gCfg[schedulerEnabled] = $now ? 1 : 0; $undo = ''; schedCronSync($now, $undo);
+            asr_error('The scheduler setting could not be saved.', 500);
+        }
+        return ['ok' => true, 'message' => $want ? 'The scheduler is on. Enabled schedules now run at their set times.' : 'The scheduler is off. Schedules are kept but will not run.'];
+    }
     $list = array_values($entries);
     if ($op === 'list') return ['ok' => true, 'message' => $describe($list)];
     $err = '';
