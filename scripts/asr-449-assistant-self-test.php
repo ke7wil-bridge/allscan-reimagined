@@ -171,6 +171,7 @@ $r = $act('actbad', true);
 t('invalid action or node is rejected', $r['ok'] && $r['actions'] === [] && str_contains($r['text'], 'not allowed'));
 t('quick command parses', asr_assistant_quick_action('Connect to 2000') === ['action' => 'connect', 'node' => '2000'] && asr_assistant_quick_action('please local monitor 55.') === ['action' => 'localmonitor', 'node' => '55'] && asr_assistant_quick_action('disconnect from 12345') === ['action' => 'disconnect', 'node' => '12345']);
 $caps = asr_assistant_capabilities(static fn($tool) => $tool === 'connections' ? [['node' => '1']] : ($tool === 'node_identity' ? ['node' => '9'] : []));
+t('status stays fast: capabilities are not part of it', !str_contains(substr($api, strpos($api, 'function asr_assistant_settings_view'), 900), 'capabilities'));
 t('capabilities report this node', count($caps) === 6 && $caps[0]['detail'] === '1 node(s) linked' && $caps[0]['ok'] && str_contains($caps[3]['detail'], 'none right now'));
 $caps = asr_assistant_capabilities(static function ($t) { throw new RuntimeException('x'); });
 t('capabilities survive a broken tool', $caps[0]['ok'] === false);

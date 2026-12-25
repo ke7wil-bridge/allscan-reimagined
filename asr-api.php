@@ -5026,7 +5026,6 @@ function asr_assistant_settings_view(array $config, string $keyPath = ASR_ASSIST
         'provider' => $config['provider'], 'localUrl' => $config['localUrl'], 'cloudUrl' => $config['cloudUrl'], 'model' => $config['model'],
         'share' => $config['share'], 'items' => array_values(asr_assistant_share_items()),
         'keySaved' => asr_assistant_key_load($keyPath) !== '',
-        'capabilities' => asr_assistant_capabilities(),
     ];
 }
 
@@ -6070,6 +6069,11 @@ if ($action === 'assistant-ask') {
     asr_require_post(); asr_require_same_origin();
     if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant') asr_error('Invalid ASR Assist request.', 403);
     asr_json(asr_assistant_ask_payload());
+}
+if ($action === 'assistant-capabilities') {
+    header('Cache-Control: no-store');
+    asr_require_admin();
+    asr_json(['ok' => true, 'capabilities' => asr_assistant_capabilities()]);
 }
 if ($action === 'assistant-rollback') {
     header('Cache-Control: no-store');

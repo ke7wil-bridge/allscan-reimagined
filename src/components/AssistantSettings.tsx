@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { saveAssistantSettings, type AssistantStatus } from '../lib/assistant'
+import { fetchAssistantCapabilities, saveAssistantSettings, type AssistantSettings, type AssistantStatus } from '../lib/assistant'
 
 export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
   status: AssistantStatus | null; onSaved: (status: AssistantStatus) => void; onClose: () => void
@@ -16,6 +16,8 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
   const [clearKey, setClearKey] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
+  const [capabilities, setCapabilities] = useState<NonNullable<AssistantSettings['capabilities']>>([])
+  useEffect(() => { let cancelled = false; void fetchAssistantCapabilities().then(list => { if (!cancelled) setCapabilities(list) }); return () => { cancelled = true } }, [])
   const loaded = useRef(!!settings)
   useEffect(() => {
     const dialog = dialogRef.current
@@ -58,9 +60,9 @@ export default function AssistantSettingsDialog({ status, onSaved, onClose }: {
       <label className="asr-assistant-switch"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
         <span>Turn on ASR Assist for signed-in users</span></label>
 
-      {settings.capabilities?.length ? <div className="asr-assistant-help" aria-label="What works on this node">
+      {capabilities.length ? <div className="asr-assistant-help" aria-label="What works on this node">
         <strong>What works on this node right now</strong>
-        <ul>{settings.capabilities.map(c => <li key={c.label}>{c.ok ? '✓' : '✗'} {c.label} &mdash; {c.detail}</li>)}</ul>
+        <ul>{capabilities.map(c => <li key={c.label}>{c.ok ? '✓' : '✗'} {c.label} &mdash; {c.detail}</li>)}</ul>
       </div> : null}
 
       <fieldset>

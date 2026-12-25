@@ -64,6 +64,14 @@ function cleanAction(value: unknown): AssistantAction | null {
   return NAME.test(str(a.target)) ? { action: action as AssistantAction['action'], target: str(a.target) } : null
 }
 
+export async function fetchAssistantCapabilities(): Promise<NonNullable<AssistantSettings['capabilities']>> {
+  try {
+    const response = await fetch(api('assistant-capabilities'), { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(30000) })
+    const data = await response.json()
+    return response.ok && data?.ok === true && Array.isArray(data.capabilities) ? data.capabilities : []
+  } catch { return [] }
+}
+
 export async function rollbackAsr(): Promise<{ version: string; jobId: string }> {
   const data = await post('assistant-rollback', 'assistant', new URLSearchParams())
   return { version: String(data.version ?? ''), jobId: String(data.jobId ?? '') }
