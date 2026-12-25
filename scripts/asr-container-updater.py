@@ -2109,7 +2109,7 @@ def rollback_info(ignore_job: str = "") -> dict[str, Any]:
             return no("A maintenance hold is active on this node. Ask the node administrator to review it.")
         record = read_transaction(job)
         authority = record.get("publicAuthority")
-        if "echoLinkAuthority" in record or (authority is None) != (not coordinator_enrolled()):
+        if "echoLinkAuthority" in record:
             return no("This node's live services need the host maintenance tools to go back. Ask the node administrator to roll back.")
         if authority is not None:
             # The EchoLink producer must be exactly what that update reviewed;
@@ -2143,7 +2143,7 @@ def queue_rollback() -> dict[str, Any]:
         info = rollback_info()
         if info.get("available") is not True:
             raise UpdateError(info.get("reason", "Rollback is not available."))
-        if info["publicAuthority"]:
+        if info["publicAuthority"] and coordinator_enrolled():
             require_coordinator_ready()
         job = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)
         status(job, "queued", currentVersion=info["fromVersion"], availableVersion=info["toVersion"],

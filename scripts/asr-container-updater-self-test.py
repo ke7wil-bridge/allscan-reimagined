@@ -698,7 +698,7 @@ def exercise_public_rollback(up, root: Path) -> None:
         "previousVersion": "1.0.0-beta.8.9.6", "publicAuthority": src_auth}))
     up.transaction_path(src).chmod(0o600)
     selected = SimpleNamespace(web_container=web, asterisk_container="allstarlink3")
-    for enrolled, expect in ((False, False), (True, True)):
+    for enrolled, expect in ((False, True), (True, True)):
         with ExitStack() as stack:
             def patch(name, **kw): return stack.enter_context(mock.patch.object(up, name, **kw))
             patch("profile", return_value=selected); patch("installed_version", return_value="1.0.0-rc.1")
