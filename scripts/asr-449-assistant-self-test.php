@@ -285,5 +285,8 @@ t('provider block has no shell or file-write of secrets elsewhere', !preg_match(
 t('key is never returned by an API payload', !str_contains($provider, "'apiKey' =>") || substr_count($provider, "'apiKey' =>") === 1);
 t('settings route is admin-only and ask route uses provider path', str_contains($api, 'asr_assistant_model_turn($config, $question, null, null, null, null, null, modifyOk(), adminUser())'));
 t('server copies identical', file_get_contents(__DIR__ . '/../asr-api.php') === $api);
+$reapply = file_get_contents(__DIR__ . '/../docker/layered-reapply.sh');
+t('docker reapply installs the reboot helper, sudoers line and a restart-policy-gated marker', str_contains($reapply, 'install_helper asr-reboot-helper.sh allscan-reimagined-reboot') && str_contains($reapply, 'NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now') && str_contains($reapply, 'ASR_CONTAINER_RESTART_OK:-0}" = "1"') && str_contains($reapply, '/etc/allscan-reimagined/container-restart-ok'));
 foreach (glob($dir . '/*') as $f) is_dir($f) ? (array_map('unlink', glob($f . '/*')) + [rmdir($f)]) : unlink($f); rmdir($dir);
 echo "OK $n checks\n";
+

@@ -65,6 +65,14 @@ install_helper() {
 install_helper asr-asterisk-read.sh allscan-reimagined-asterisk-read
 install_helper asr-friendly-names.php allscan-reimagined-friendly-names
 install_helper asr-bridge-clients.php allscan-reimagined-bridge-clients
+# ASR Assist "reboot the node": in a container this only restarts the container. The marker that allows it is
+# written only when the operator set ASR_CONTAINER_RESTART_OK=1, which must go with a Docker restart policy
+# (for example unless-stopped); without the marker the helper refuses and nothing is stopped.
+install_helper asr-reboot-helper.sh allscan-reimagined-reboot
+if [ "${ASR_CONTAINER_RESTART_OK:-0}" = "1" ]; then
+  install -d -o root -g "$WEB_GROUP" -m 2775 /etc/allscan-reimagined
+  install -o root -g "$WEB_GROUP" -m 0644 /dev/null /etc/allscan-reimagined/container-restart-ok
+fi
 install_helper asr-bridge-lifecycle.py allscan-reimagined-bridge-lifecycle
 install_helper asr-favorites-update.py allscan-reimagined-favorites-update
 install_helper asr-favorites-manager.py allscan-reimagined-favorites-manager
@@ -223,6 +231,7 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-updater --dia
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-asterisk-read
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-friendly-names
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-clients
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle preview-all
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle queue-deletion
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-bridge-lifecycle status
