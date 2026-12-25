@@ -96,6 +96,29 @@ class SelfUpdateTests(unittest.TestCase):
     def result(self) -> dict:
         return json.loads((self.node / "var/lib/asrplus/self-update.json").read_text())
 
+    def test_docker_node_gets_the_service_drop_ins(self):
+        self.install_old(web=False)
+        mode = self.node / "etc/asrplus/runtime.json"
+        mode.parent.mkdir(parents=True)
+        mode.write_text('{"schema": 1, "mode": "docker"}\n')
+        dropins = [self.node / f"etc/systemd/system/{unit}.service.d/asrplus-docker.conf"
+                   for unit in ("asrplus-capacity-apply", "asrplus-idle")]
+        done = self.upgrade()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for dropin in dropins:
+            self.assertIn("[Service]\nProtectHome=no\n", dropin.read_text())
+        # An already current node that still lacks one is repaired too.
+        dropins[0].unlink()
+        again = self.upgrade()
+        self.assertIn("already current", again.stdout)
+        self.assertTrue(dropins[0].is_file())
+
+    def test_native_node_gets_no_docker_drop_ins(self):
+        self.install_old()
+        done = self.upgrade()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(list((self.node / "etc/systemd/system").glob("*.d")), [])
+
     def test_nothing_installed_is_left_alone(self):
         self.node.mkdir()
         done = self.upgrade()
