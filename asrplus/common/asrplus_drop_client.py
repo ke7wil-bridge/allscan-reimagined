@@ -29,24 +29,56 @@ def _run(arguments: list[str]) -> tuple[int, str]:
     return result.returncode, (result.stdout or "") + (result.stderr or "")
 
 
-def runtime_runner(rt) -> Runner:
-    """Run the two fixed calls below through a Docker node's runtime adapter.
+def runtime_runner(rt, local_node: str) -> Runner:
+    """Run the fixed calls below through a Docker node's runtime adapter.
 
-    ASR's Drop Client helper runs inside the web container (as ASR's page runs
-    it); the Asterisk listing runs inside the Asterisk container.
+    ASR's web container has no Drop Client helper, so everything runs in the
+    Asterisk container through the adapter's exact-command allowlist: the same
+    channel listing, labelling and one-channel hangup that ASR's script does.
     """
+    def ast(command: str) -> tuple[int, str]:
+        return _run(rt.asterisk_argv(command))
+
     def run(arguments: list[str]) -> tuple[int, str]:
         try:
-            if arguments[0] == WT_HELPER:
-                argv = rt.helper_argv("wt-clients", arguments[1:])
-            elif arguments[:2] == [ASTERISK, "-rx"] and len(arguments) == 3:
-                argv = rt.asterisk_argv(arguments[2])
-            else:
-                return 2, "not allowed"
+            if arguments == [WT_HELPER]:
+                return 0, _wt_listing(ast, local_node)
+            if len(arguments) == 3 and arguments[:2] == [WT_HELPER, "drop"]:
+                if not (WEB_CHANNEL.fullmatch(arguments[2]) or IAXRPT_CHANNEL.fullmatch(arguments[2])):
+                    return 2, "unsafe channel name"
+                code, out = ast(f"channel request hangup {arguments[2]}")
+                if code == 0 and re.search(r"requested hangup|success", out, re.I):
+                    return 0, f"Drop requested: {arguments[2]}\n"
+                return 3, out
+            if arguments[:2] == [ASTERISK, "-rx"] and len(arguments) == 3:
+                return _run(rt.asterisk_argv(arguments[2]))
+            return 2, "not allowed"
         except RuntimeError as error:
             return 2, str(error)
-        return _run(argv)
     return run
+
+
+def _wt_listing(ast: Callable[[str], tuple[int, str]], node: str) -> str:
+    """Web Transceiver lines like ASR's helper: 'CALL (Web Transceiver)|ip|channel'."""
+    code, concise = ast("core show channels concise")
+    if code != 0:
+        return ""
+    lines = []
+    for row in concise.splitlines():
+        channel = row.split("!")[0]
+        if not WEB_CHANNEL.fullmatch(channel):
+            continue
+        padded = f"{int(channel.rsplit('-', 1)[1]):05d}"
+        _c, iax = ast("iax2 show channels")
+        ip = next((f[0] for f in (l.split() for l in iax.splitlines())
+                   if len(f) > 3 and f[2].startswith(padded + "/")), "")
+        if not ip:
+            continue
+        _c, stats = ast(f"rpt lstats {node}")
+        call = next((f[0] for f in (l.split() for l in stats.splitlines())
+                     if len(f) > 3 and f[1] == ip and f[3] == "IN"), "Web Transceiver")
+        lines.append(f"{call} (Web Transceiver)|{ip}|{channel}")
+    return "\n".join(lines) + "\n"
 
 
 def normalize_callsign(value: object) -> str:

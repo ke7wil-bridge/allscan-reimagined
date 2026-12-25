@@ -54,6 +54,10 @@ ASTERISK_ALLOWED = (
     re.compile(r"rpt stats [0-9]{3,10}"),
     re.compile(r"rpt cmd [0-9]{3,10} ilink (?:2|3|8|11|12|13|18) [0-9]{3,10}"),
     re.compile(r"core show channels concise"),
+    # Drop Client on a Docker node: ASR's web container has no allscan_wt_clients.sh,
+    # so the same two reads and the one exact-channel hangup run in Asterisk itself.
+    re.compile(r"iax2 show channels"),
+    re.compile(r"channel request hangup IAX2/[A-Za-z0-9_.@:+-]+-[0-9]+"),
 )
 
 # Fixed ASR files inside the web container ({node} is checked as a node number).
@@ -72,10 +76,11 @@ WEB_FILE_HEAD = {"asr-api": 4096}
 WEB_HELPERS = {
     "asl-ban": (True, "/usr/local/sbin/allscan-reimagined-asl-ban"),
     "global-ban": (True, "/usr/local/sbin/allscan-reimagined-global-ban"),
-    "wt-clients": (True, "/usr/local/bin/allscan_wt_clients.sh"),
     "bridge-recovery": (False, "/usr/local/sbin/allscan-reimagined-fixed-bridge-recovery"),
 }
 NATIVE_HELPERS = {name: path for name, (_sudo, path) in WEB_HELPERS.items()}
+# Native-only: the ASR web container (rc.1) ships no such helper or sudo rule.
+NATIVE_HELPERS["wt-clients"] = "/usr/local/bin/allscan_wt_clients.sh"
 
 # Container updater states that ASRPlus's update manager does not name itself.
 UPDATE_STATE_MAP = {"building": "staging", "authority-stopping": "installing",
@@ -105,7 +110,7 @@ class Runtime:
         return [self.docker_bin, "exec", self.asterisk_container, ASTERISK, "-rx", command]
 
     def helper_argv(self, name: str, args: list[str]) -> list[str]:
-        if name not in WEB_HELPERS:
+        if name not in NATIVE_HELPERS or (self.docker and name not in WEB_HELPERS):
             raise RuntimeUnavailable("That ASR helper is not allowed.")
         clean = [str(item) for item in args]
         if any("\x00" in item or len(item) > 400 for item in clean) or len(clean) > 16:

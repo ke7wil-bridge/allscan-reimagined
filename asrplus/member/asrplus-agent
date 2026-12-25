@@ -743,7 +743,7 @@ def execute_action(config: dict, command: dict) -> dict:
             return {"ok": False, "exitCode": 2, "message": "command validation failed"}
         rt = runtime(config)
         if rt.docker:
-            return drop_client(remote, str(config["node"]), runtime_runner(rt))
+            return drop_client(remote, str(config["node"]), runtime_runner(rt, str(config["node"])))
         return drop_client(remote, str(config["node"]))
     if action == "bridge-control":
         return broker_bridge(config, command)

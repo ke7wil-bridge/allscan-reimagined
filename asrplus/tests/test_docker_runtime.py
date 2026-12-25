@@ -43,10 +43,12 @@ case "$*" in
   "exec asl3-1 /usr/sbin/asterisk -rx rpt lstats 1998")
     echo "NODE PEER RECONNECTS DIRECTION CONNECT TIME CONNECT STATE"
     echo "2000 192.0.2.1 0 OUT 00:01:02 ESTABLISHED"
-    echo "2001 192.0.2.2 0 IN 00:00:02 CONNECTING" ;;
+    echo "2001 192.0.2.2 0 IN 00:00:02 CONNECTING"
+    echo "N0WEB 198.51.100.7 0 IN 00:00:02 ESTABLISHED" ;;
   "exec asl3-1 /usr/sbin/asterisk -rx rpt cmd 1998 ilink "*) echo "" ;;
   "exec asl3-1 /usr/sbin/asterisk -rx core show channels concise")
-    echo "IAX2/client-77!allstar!s!1!Up!Rpt!1998,X,N0CALL!!!3!10!!" ;;
+    echo "IAX2/client-77!allstar!s!1!Up!Rpt!1998,X,N0CALL!!!3!10!!"
+    echo "IAX2/allstar-public-5!allstar!s!1!Up!Rpt!1998,X,N0WEB!!!3!10!!" ;;
   "exec asr-web-1 cat /var/www/html/asr/astdb.txt") echo "2000|W1AW|Newington|CT" ;;
   "exec asr-web-1 cat /run/allscan-reimagined/astapi-1998.json")
     printf '{"updated": %s, "current": {"1998": {"current_talker": {"node": "2000", "last_keyed": "now"}, "last_talkers": []}}}\n' "$(date +%s)" ;;
@@ -58,9 +60,11 @@ case "$*" in
   "exec -u www-data asr-web-1 sudo -n /usr/local/sbin/allscan-reimagined-global-ban list")
     echo '{"ok": true, "bans": []}' ;;
   "exec -u www-data asr-web-1 sudo -n /usr/local/sbin/allscan-reimagined-"*) echo '{"ok": true, "bans": []}' ;;
-  "exec -u www-data asr-web-1 sudo -n /usr/local/bin/allscan_wt_clients.sh")
-    echo "N0WEB (Web Transceiver) | 1998 | IAX2/allstar-public-5" ;;
-  "exec -u www-data asr-web-1 sudo -n /usr/local/bin/allscan_wt_clients.sh drop "*) echo "Drop requested: ok" ;;
+  "exec asl3-1 /usr/sbin/asterisk -rx iax2 show channels")
+    echo "Peer Username ID (Lo/Rem) ID (Lo/Rem) Seq"
+    echo "198.51.100.7 allstar-public 00005/00009 00009/00005" ;;
+  "exec asl3-1 /usr/sbin/asterisk -rx channel request hangup IAX2/allstar-public-5")
+    echo "Requested Hangup on channel 'IAX2/allstar-public-5'" ;;
   *) echo "unexpected docker call" >&2; exit 97 ;;
 esac
 """
@@ -299,7 +303,7 @@ class DockerAgent(unittest.TestCase):
 
     def test_collect_reads_through_containers(self):
         status = self.agent.collect(self.config)
-        self.assertEqual([row["node"] for row in status["connections"]], ["2000"])
+        self.assertEqual([row["node"] for row in status["connections"]], ["2000", "N0WEB"])
         self.assertEqual(status["connections"][0]["label"], "W1AW Newington CT")
         self.assertTrue(status["connections"][0]["keyed"])
         self.assertEqual(status["pending_connections"][0]["node"], "2001")
@@ -338,12 +342,22 @@ class DockerAgent(unittest.TestCase):
                                  "/usr/local/sbin/allscan-reimagined-fixed-bridge-recovery",
                                  "--manual-link", "disconnect", "beacon"]])
 
-    def test_drop_client_uses_asr_helper_and_asterisk_container(self):
+    def test_drop_client_runs_only_in_asterisk_container(self):
+        # ASR's web container has no allscan_wt_clients.sh and no sudo rule for it.
         result = self.agent.execute_action(self.config, self.command("drop-client", node="N0WEB"))
         self.assertTrue(result["ok"], result)
-        self.assertIn([ "exec", "-u", "www-data", WEB, "sudo", "-n", asrplus_drop_client.WT_HELPER,
-                       "drop", "IAX2/allstar-public-5"], self.node.calls())
+        calls = self.node.calls()
+        self.assertIn(["exec", AST, "/usr/sbin/asterisk", "-rx",
+                       "channel request hangup IAX2/allstar-public-5"], calls)
+        self.assertFalse(any("allscan_wt_clients" in " ".join(call) for call in calls))
         self.assert_only_fixed_calls()
+
+    def test_docker_has_no_wt_clients_web_helper(self):
+        rt = runtime.Runtime(docker=True, web_container=WEB, asterisk_container=AST)
+        with self.assertRaises(runtime.RuntimeUnavailable):
+            rt.helper_argv("wt-clients", [])
+        with self.assertRaises(runtime.RuntimeUnavailable):
+            rt.asterisk_argv("channel request hangup IAX2/x;y-1")
 
     def test_bans_run_asr_helpers_in_web_container(self):
         policy = {"settings": {"banSharing": 1}}
