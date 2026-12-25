@@ -6,7 +6,7 @@ It is off until you set it up, and you can turn it off at any time.
 
 What you need:
 
-- ASR already installed and working on every node.
+- ASR already installed and working on every node, directly on the machine (Docker nodes are not supported yet; the installer refuses them and changes nothing).
 - The controller must be reachable from each member over SSH (port 22) on
   your own network. Members never need to be reachable from outside.
 - About 10 minutes for the first two nodes.
