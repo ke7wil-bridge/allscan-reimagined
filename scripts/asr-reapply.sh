@@ -478,7 +478,11 @@ done
 # renderer and its status helper before any runtime mutation.
 install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_bridge_status.py" /usr/local/libexec/allscan-reimagined/asr_bridge_status.py
 # Bridge-path Kick/Ban adapter shared by the YSF/P25/NXDN filter and M17 (#708).
-install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_kick_admin.py" /usr/local/libexec/allscan-reimagined/asr_kick_admin.py
+# Rollback runs this newer reapply against an older release tree that predates
+# the file (#708 boundary, e.g. rc.1 -> 8.9.6); install only what it ships.
+if [ -f "$MASTER_DIR/scripts/asr_kick_admin.py" ]; then
+  install -o root -g root -m 644 "$MASTER_DIR/scripts/asr_kick_admin.py" /usr/local/libexec/allscan-reimagined/asr_kick_admin.py
+fi
 # Zello setup imports its session patch from the helper's own directory (#372).
 # Keep the existing sbin entry point and install the matching sibling too.
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-zello-session-patch.py" \
