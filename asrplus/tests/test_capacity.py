@@ -424,6 +424,14 @@ class Installer(unittest.TestCase):
         self.assertEqual(capacity.desired(env, lambda _c: policy)["capacity"], 0)
 
 
+    def test_status_shows_local_off(self):
+        env = capacity.Env(self.root, runner=FakeNode(self.root))
+        self.assertFalse(capacity.status(env)["localOff"])
+        (self.root / "etc/asrplus").mkdir(parents=True, exist_ok=True)
+        (self.root / capacity.LOCAL_OFF).write_text("off\n")
+        self.assertTrue(capacity.status(env)["localOff"])
+
+
 class NetworkSettings(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
