@@ -199,6 +199,16 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   and that running services stay up, and puts the backup back if not. The
   result is in `/var/lib/asrplus/self-update.json`; the dashboard shows each
   node's ASRPlus version and marks a node still waiting for its update.
+- Docker members (`common/asrplus_runtime.py`, test stage): `install.sh --docker`
+  on the Docker host of an ASR Docker node (ASR's root-owned container profile
+  required; never auto-picked) installs host-only and writes
+  `/etc/asrplus/runtime.json`. The agent then reaches the containers only
+  through fixed tables: allowlisted `asterisk -rx` in the Asterisk container,
+  read-only `cat` of fixed ASR files and ASR's own helpers (as `www-data`, like
+  ASR's page) in the web container, and fleet updates queued with ASR's host
+  container updater. No page or sudo rule in the web container; no container
+  gets the Docker socket. Docker masters, the page, capacity, idle, EchoLink
+  logging, backups and bridge controls refuse plainly or are not wired yet.
 - Adopting an existing ASRPlus (`common/asrplus_adopt.py`): for a network
   that already runs its own ASRPlus pieces. `install.sh --side-by-side`
   installs the files and a second page at `/asr/asrplus-next/` and replaces
