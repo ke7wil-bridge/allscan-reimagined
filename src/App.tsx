@@ -5,7 +5,8 @@ import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
 import SystemHealthPanel, { HealthMenuDot } from './components/SystemHealthPanel'
 import AssistantHost from './components/AssistantHost'
-import type { AssistantAction } from './lib/assistant'
+import { rollbackAsr, type AssistantAction } from './lib/assistant'
+import { useBrowserUpdateJob } from './lib/browserUpdateJob'
 import { healthAttention, useSystemHealth } from './lib/systemHealth'
 import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
@@ -108,6 +109,7 @@ import {
   type RuntimeConfig,
   type ReleaseStatus,
   type UpdateCheck,
+  checkAsrUpdate,
   type GlobalBan,
   type GlobalBanAuditEvent,
   type AslBan,
@@ -1621,6 +1623,7 @@ function App({ config }: { config: RuntimeConfig }) {
     setOpenSubmenu(null)
   }
 
+  const assistUpdate = useBrowserUpdateJob()
   // ASR Assist runs one validated action with the signed-in user's own permissions (no confirm tap, by owner ruling).
   async function runAssistantAction(item: AssistantAction) {
     const say = (text: string) => appendNodeMessage(`ASR Assist: ${text}`)
@@ -1632,6 +1635,25 @@ function App({ config }: { config: RuntimeConfig }) {
       if (!authStatus.canWrite) { say('You do not have permission to restart Asterisk.'); return }
       say('restarting Asterisk now. All links drop for a few seconds and the node is back in about a minute.')
       try { say(await restartAsteriskCommand(config.node) || 'Restart Asterisk command sent.') } catch (error) { say(error instanceof Error ? error.message : 'Restart Asterisk failed.') }
+      return
+    }
+    if (item.action === 'update_rollback') {
+      try {
+        say('rolling back to the previous ASR version. ASR restarts briefly and the page reconnects.')
+        const done = await rollbackAsr(); say(`rollback to ${done.version} started${done.jobId ? ` (job ${done.jobId})` : ''}.`)
+      } catch (error) { say(error instanceof Error ? error.message : 'The roll back did not start.') }
+      return
+    }
+    if (item.action === 'update_check' || item.action === 'update_install') {
+      try {
+        const found = await checkAsrUpdate()
+        if (found.updateMode === 'external') { say(found.updateAvailable ? `ASR ${found.availableVersion} is available, but updates for this node are managed by the host administrator.` : `ASR ${found.installedVersion} is up to date.`); return }
+        if (!found.updateAvailable || !found.offer) { say(`ASR ${found.installedVersion} is up to date.`); return }
+        if (item.action === 'update_check') { say(`ASR ${found.availableVersion} is available (installed ${found.installedVersion}). Say "install the update" to install it.`); return }
+        if (assistUpdate.running) { say('an update is already running.'); return }
+        say(`installing the signed update ASR ${found.availableVersion}. ASR restarts briefly and the page reconnects; a rollback backup is made first.`)
+        await assistUpdate.start(found.offer)
+      } catch (error) { say(error instanceof Error ? error.message : 'The update did not start.') }
       return
     }
     if (item.action === 'net_mode') {

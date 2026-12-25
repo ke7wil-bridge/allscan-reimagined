@@ -47,7 +47,7 @@ export async function saveAssistantSettings(value: {
 }
 
 const NODE_ACTIONS = ['connect', 'disconnect', 'monitor', 'localmonitor'] as const
-const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick', 'net_connect', 'net_disconnect', 'net_mode'] as const
+const ADMIN_ACTIONS = ['restart_asterisk', 'bridge_connect', 'bridge_disconnect', 'bridge_repair', 'kick', 'net_connect', 'net_disconnect', 'net_mode', 'update_check', 'update_install', 'update_rollback'] as const
 export type AssistantAction = { action: typeof NODE_ACTIONS[number] | typeof ADMIN_ACTIONS[number]; node?: string; target?: string; bridge?: string }
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/
 const CALL = /^[A-Za-z0-9/-]{3,16}$/
@@ -59,9 +59,14 @@ function cleanAction(value: unknown): AssistantAction | null {
   const str = (v: unknown) => typeof v === 'string' ? v : ''
   if ((NODE_ACTIONS as readonly string[]).includes(action)) return /^[0-9]{1,7}$/.test(str(a.node)) ? { action: action as AssistantAction['action'], node: str(a.node) } : null
   if (!(ADMIN_ACTIONS as readonly string[]).includes(action)) return null
-  if (action === 'restart_asterisk' || action === 'net_disconnect') return { action }
+  if (action === 'restart_asterisk' || action === 'net_disconnect' || action === 'update_check' || action === 'update_install' || action === 'update_rollback') return { action }
   if (action === 'kick') return CALL.test(str(a.target)) && (!str(a.bridge) || NAME.test(str(a.bridge))) ? { action, target: str(a.target), ...(str(a.bridge) ? { bridge: str(a.bridge) } : {}) } : null
   return NAME.test(str(a.target)) ? { action: action as AssistantAction['action'], target: str(a.target) } : null
+}
+
+export async function rollbackAsr(): Promise<{ version: string; jobId: string }> {
+  const data = await post('assistant-rollback', 'assistant', new URLSearchParams())
+  return { version: String(data.version ?? ''), jobId: String(data.jobId ?? '') }
 }
 
 export async function askAssistant(text: string): Promise<{ text: string; mode: string; actions: AssistantAction[] }> {
