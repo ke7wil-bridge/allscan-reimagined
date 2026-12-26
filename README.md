@@ -150,6 +150,8 @@ QRZ XML credentials, opt Standard Bridges into fixed-link recovery, import a
 validated YSF reflector list, add persistent custom YSF reflectors, control whether ASR login is required, and roll back to
 one of the five newest valid previous ASR versions.
 
+**ASR Assist** is an optional helper that is off by default; see [docs/asr-assist-guide.md](docs/asr-assist-guide.md).
+
 **Admin → Help & Instructions** explains the dashboard, Favorites, bridge
 cards, isolated DMR/YSF/P25/NXDN/M17 Net Bridge controls, Lookup and the station map, update notices,
 rollback, diagnostics, and hard-refresh behavior.

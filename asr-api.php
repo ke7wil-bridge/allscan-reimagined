@@ -5577,7 +5577,7 @@ function asr_assistant_model_turn(array $config, string $question, ?callable $re
     $headers = [];
     if ($kind === 'cloud') {
         $key = asr_assistant_key_load($keyPath);
-        if ($key === '') return $fail('The cloud API key is not saved yet. An admin can add it in Admin, Assistant.', 503);
+        if ($key === '') return $fail('The cloud API key is not saved yet. An admin can add it in Settings > My Account > ASR Assist.', 503);
         $headers[] = 'Authorization: Bearer ' . $key;
     }
     $dailyDir = $dailyDir ?? ASR_ASSISTANT_RATE_DIR;
