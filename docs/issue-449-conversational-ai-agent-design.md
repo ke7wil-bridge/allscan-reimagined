@@ -235,7 +235,7 @@ Unverified until a real node: write access to `/etc/allscan-reimagined`, and the
 
 Admin: Menu > Admin > ASR Assist opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
 
-- Settings: on/off, provider (Quick answers, a model on your own computer, a cloud model), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
+- Settings: on/off, provider (Quick answers, a cloud model; a model on your own computer was removed 2026-12-26), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
 - Key: cloud API key is write-only, saved in `/etc/allscan-reimagined/assistant-key.json` (0600), never returned by any API (status only says `keySaved`). A blank field keeps the key; "Remove saved key" deletes it.
 - Providers (`ASR-ASSISTANT-PROVIDER` block): OpenAI-compatible `/chat/completions` over a bounded socket call (5 s connect, 30 s turn, 16 KB reply, at most 4 tool calls, one turn at a time, 200 model turns a day). Local addresses must be LAN/Tailscale (loopback and link-local refused; public needs https). Cloud must be https to a public address. The checked IP is connected to directly. No fallback between providers. Only ticked fields reach the model.
 - Not in M2: Anthropic-native API, voice (M3), actions (M4).

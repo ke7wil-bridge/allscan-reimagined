@@ -2,9 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import AssistantVoiceSettings from './AssistantVoiceSettings'
 import { fetchAssistantCapabilities, saveAssistantSettings, type AssistantSettings, type AssistantStatus } from '../lib/assistant'
 
-// Local models are plain http on the user's own network by design (cloud URLs must be https).
-const LOCAL_URL_EXAMPLE = ['http', '://192.168.1.20:11434/v1'].join('')
-
 export default function AssistantSettingsDialog({ status, isAdmin = true, embedded = false, onSaved, onClose }: {
   status: AssistantStatus | null; isAdmin?: boolean; embedded?: boolean; onSaved: (status: AssistantStatus) => void; onClose: () => void
 }) {
@@ -13,7 +10,6 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, embedd
   const settings = status?.settings
   const [enabled, setEnabled] = useState(status?.enabled ?? false)
   const [provider, setProvider] = useState<string>(settings?.provider ?? 'quick')
-  const [localUrl, setLocalUrl] = useState(settings?.localUrl ?? '')
   const [cloudUrl, setCloudUrl] = useState(settings?.cloudUrl ?? 'https://api.openai.com/v1')
   const [model, setModel] = useState(settings?.model ?? '')
   const [share, setShare] = useState<string[]>(settings?.share ?? [])
@@ -37,17 +33,17 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, embedd
   useEffect(() => {
     if (!settings || loaded.current) return
     loaded.current = true
-    setEnabled(status?.enabled ?? false); setProvider(settings.provider); setLocalUrl(settings.localUrl)
+    setEnabled(status?.enabled ?? false); setProvider(settings.provider)
     setCloudUrl(settings.cloudUrl); setModel(settings.model); setShare(settings.share)
   }, [settings, status?.enabled])
   const groups = (settings?.items ?? []).reduce<Record<string, NonNullable<typeof settings>['items']>>((acc, item) => {
     (acc[item.group] ||= []).push(item); return acc
   }, {})
-  const usesModel = provider !== 'quick'
+  const usesModel = provider === 'cloud'
   async function save() {
     setBusy(true); setMessage(null)
     try {
-      const next = await saveAssistantSettings({ enabled, provider, localUrl, cloudUrl, model, share, apiKey, clearKey })
+      const next = await saveAssistantSettings({ enabled, provider, cloudUrl, model, share, apiKey, clearKey })
       onSaved(next); setApiKey(''); setClearKey(false)
       setMessage({ tone: 'ok', text: 'Saved.' })
     } catch (error) { setMessage({ tone: 'error', text: error instanceof Error ? error.message : 'Could not save.' }) }
@@ -74,17 +70,10 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, embedd
         <legend>How should it answer?</legend>
         <label><input type="radio" name="provider" value="quick" checked={provider === 'quick'} onChange={() => setProvider('quick')} />
           <span><strong>Quick answers</strong> (free) &mdash; ready-made answers from this node. No AI, nothing leaves this node.</span></label>
-        <label><input type="radio" name="provider" value="local" checked={provider === 'local'} onChange={() => setProvider('local')} />
-          <span><strong>A model on your own computer</strong> (free) &mdash; for example Ollama or LM Studio on your home network.</span></label>
         <label><input type="radio" name="provider" value="cloud" checked={provider === 'cloud'} onChange={() => setProvider('cloud')} />
           <span><strong>A cloud model</strong> &mdash; uses your own account and key with an AI service.</span></label>
       </fieldset>
 
-      {provider === 'local' ? <div className="asr-assistant-fields">
-        <p className="asr-assistant-help">This runs on your own computer, never on this node, so a small node such as a Raspberry Pi 3B is fine. Free, no account. A small model that can call tools, such as Llama 3.2 3B (about 2 GB download, about 3 GB of RAM or video memory) or Qwen 2.5 7B (about 4.7 GB download, about 8 GB RAM), is enough. The computer must be on and reachable from this node. Only the items ticked below are sent to it, over your own network.</p>
-        <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder={LOCAL_URL_EXAMPLE} autoComplete="off" /></label>
-        <label>Model name<input type="text" value={model} maxLength={80} onChange={event => setModel(event.target.value)} placeholder="llama3.2" autoComplete="off" /></label>
-      </div> : null}
       {provider === 'cloud' ? <div className="asr-assistant-fields">
         <p className="asr-assistant-help">How this works: this node sends your question and only the items ticked below to the AI company whose address you enter here, over the internet. It uses your own account and key, so the company may charge you (usually a few cents per hundred questions, set by them) and may keep what it receives under its own rules. ASR charges nothing and sees nothing. It is off until you choose it, and there is a daily limit of 200 questions to cap cost. Choose Quick answers or a model on your computer to keep everything private and free.</p>
         <label>Service address<input type="url" value={cloudUrl} onChange={event => setCloudUrl(event.target.value)} autoComplete="off" /></label>

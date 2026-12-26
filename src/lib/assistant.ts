@@ -2,12 +2,12 @@ import { asrPath } from './allscanLive'
 
 export type AssistantItem = { key: string; group: string; label: string; private: boolean }
 export type AssistantSettings = {
-  provider: 'quick' | 'local' | 'cloud'; localUrl: string; cloudUrl: string; model: string
+  provider: 'quick' | 'cloud'; cloudUrl: string; model: string
   share: string[]; items: AssistantItem[]; keySaved: boolean
   capabilities?: { label: string; ok: boolean; detail: string }[]
 }
 export type AssistantStatus = {
-  ok: boolean; enabled: boolean; mode: 'quick' | 'local' | 'cloud'
+  ok: boolean; enabled: boolean; mode: 'quick' | 'cloud'
   canUse: boolean; canAct?: boolean; canActAdmin?: boolean; canConfigure: boolean; settings?: AssistantSettings
 }
 
@@ -36,11 +36,11 @@ async function post(action: string, header: string, body: URLSearchParams): Prom
 }
 
 export async function saveAssistantSettings(value: {
-  enabled: boolean; provider: string; localUrl: string; cloudUrl: string; model: string
+  enabled: boolean; provider: string; cloudUrl: string; model: string
   share: string[]; apiKey: string; clearKey: boolean
 }): Promise<AssistantStatus> {
   const body = new URLSearchParams({
-    enabled: value.enabled ? '1' : '0', provider: value.provider, localUrl: value.localUrl, cloudUrl: value.cloudUrl,
+    enabled: value.enabled ? '1' : '0', provider: value.provider, cloudUrl: value.cloudUrl,
     model: value.model, shareJson: JSON.stringify(value.share), apiKey: value.apiKey, clearKey: value.clearKey ? '1' : '0',
   })
   return await post('assistant-settings-save', 'assistant-settings', body) as unknown as AssistantStatus
@@ -111,4 +111,4 @@ export async function askAssistant(text: string): Promise<{ text: string; mode: 
   return { text: String(data.text ?? ''), mode: String(data.mode ?? 'quick'), actions }
 }
 
-export const modeLabel = (mode: string) => mode === 'local' ? 'Model on your computer' : mode === 'cloud' ? 'Cloud model' : 'Quick answers'
+export const modeLabel = (mode: string) => mode === 'cloud' ? 'Cloud model' : 'Quick answers'
