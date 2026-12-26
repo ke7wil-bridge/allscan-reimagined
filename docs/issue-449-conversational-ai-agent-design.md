@@ -256,3 +256,11 @@ Settings > My Account > ASR Assist settings shows: what works on this node right
 ## Health answer on Docker nodes
 
 "Is anything wrong?" / "what is the node health" (admins only) normally reads the post-reboot health report. A Docker node has no such report (the host health timer does not run there), so Assist answers from what the ASR container can see: the live Asterisk status feed (stale = Asterisk may be down), disk, memory, 5-minute load per core, and uptime. Example: "This Docker node looks healthy. Asterisk is answering. Disk 68% used, memory 24% used, load 3.1 on 8 cores, up 3d 4h." Warnings start at 90% disk or memory, load at one per core, or a feed older than 60 seconds; failures at 95%, two per core, or a feed older than 5 minutes. Menu > System Health still says it does not apply to Docker. Code: `asr_assistant_docker_health_text()` in `asr-api.php` (mirrored in `server/asr-api.php`).
+
+## Phrase coverage (2026-12-26)
+
+Callsign and node lookup accepts "who is X", "look up X", "lookup X", "find X"
+with an optional "callsign", "call sign", "station" or "node" before X. It reads
+only this node's own data (current connections), never an outside callsign
+database. Favorites accept "add favorite 12345", "add 12345 to my favorites",
+"remove favorite 12345" and "remove 12345 from favorites".

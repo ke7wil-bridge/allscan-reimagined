@@ -5484,6 +5484,8 @@ function asr_assistant_quick_action(string $question, bool $admin = false, ?call
         $map = ['link' => 'connect', 'dial' => 'connect', 'join' => 'connect', 'drop' => 'disconnect', 'hangup' => 'disconnect', 'unlink' => 'disconnect', 'leave' => 'disconnect', 'listen' => 'monitor'];
         return asr_assistant_action_check($map[$verb] ?? $verb, $m[2]);
     }
+    if (preg_match('/^(?:add|save)\s+(?:a\s+|the\s+|my\s+)?(?:new\s+)?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:remove|delete|drop)\s+(?:the\s+|my\s+)?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:add|save)\s+(?:node\s+)?([0-9]{1,7})\s+(?:to|in|as)\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
     if (preg_match('/^(?:remove|delete|drop)\s+(?:node\s+)?([0-9]{1,7})\s+from\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:run|press|send|use)\s+(?:the\s+)?(?:custom\s+)?command\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('custom_command', '', trim($m[1]));
@@ -5779,7 +5781,7 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         $tools[] = 'favorites';
         $hits = asr_assistant_find_favorite(trim($m[1]), $get('favorites', null) ? static fn() => ($get('favorites', 'asr_favorites_payload'))() : null);
         $text = $hits ? 'More than one favorite matches "' . $clean($m[1], 40) . '". Say the node number instead, for example "connect to ' . $hits[0] . '".' : 'No favorite matches "' . $clean($m[1], 40) . '". Say "list favorites" to see them.';
-    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|find)\s+(?:node\s+)?([a-z0-9]{3,10})\s*[.!?]?$/', $q, $m) && !$has('/\b(connected|talking|keyed|on)\b/')) {
+    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|lookup|find)\s+(?:(?:the\s+)?(?:node|call\s*sign|callsign|station)\s+)?([a-z0-9]{3,10})\s*[.!?]?$/', $q, $m) && !$has('/\b(connected|talking|keyed|on)\b/')) {
         $tools[] = 'lookup';
         $needle = strtoupper($m[1]);
         if (ctype_digit($needle)) {
