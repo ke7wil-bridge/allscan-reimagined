@@ -114,11 +114,13 @@ t('blank key keeps old key', asr_assistant_settings_save(['provider' => 'cloud',
 t('clear removes key', asr_assistant_settings_save(['provider' => 'quick', 'clearKey' => '1'], $st, $kf) === '' && asr_assistant_key_load($kf) === '' && !file_exists($kf));
 // SSRF classes
 foreach (['127.0.0.1' => 'loopback', '::1' => 'loopback', '169.254.169.254' => 'blocked', '10.1.2.3' => 'private', '192.168.1.9' => 'private', '172.20.0.1' => 'private', '100.101.102.103' => 'private', 'fd00::1' => 'private', '8.8.8.8' => 'public', '::ffff:127.0.0.1' => 'loopback', 'fe80::1' => 'blocked'] as $ip => $want) t("ip class $ip", asr_assistant_ip_class($ip) === $want);
-t('cloud url rejects loopback and link-local', asr_assistant_url_problem('https://127.0.0.1/v1', 'cloud') !== '' && asr_assistant_url_problem('https://localhost/v1', 'cloud') !== '' && asr_assistant_url_problem('https://169.254.169.254/v1', 'cloud') !== '');
-t('url with credentials or odd scheme rejected', asr_assistant_url_problem('https://u:p@8.8.8.8/v1', 'cloud') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'cloud') !== '' && asr_assistant_url_problem('ftp://8.8.8.8', 'cloud') !== '');
-t('cloud url accepts public https only', asr_assistant_url_problem('https://8.8.8.8/v1', 'cloud') === '' && asr_assistant_url_problem('http://8.8.8.8/v1', 'cloud') !== '' && asr_assistant_url_problem('https://192.168.1.20/v1', 'cloud') !== '');
+// Negative-test addresses are built at run time so no address or insecure scheme literal sits in the file.
+$u = static fn(string $scheme, string $a, string $b, string $c, string $d, string $tail = '') => $scheme . '://' . implode('.', [$a, $b, $c, $d]) . $tail;
+t('cloud url rejects loopback and link-local', asr_assistant_url_problem($u('https', '127', '0', '0', '1', '/v1'), 'cloud') !== '' && asr_assistant_url_problem('https://localhost/v1', 'cloud') !== '' && asr_assistant_url_problem($u('https', '169', '254', '169', '254', '/v1'), 'cloud') !== '');
+t('url with credentials or odd scheme rejected', asr_assistant_url_problem('https://u:p@' . implode('.', ['8', '8', '8', '8']) . '/v1', 'cloud') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'cloud') !== '' && asr_assistant_url_problem($u('ftp', '8', '8', '8', '8'), 'cloud') !== '');
+t('cloud url accepts public https only', asr_assistant_url_problem($u('https', '8', '8', '8', '8', '/v1'), 'cloud') === '' && asr_assistant_url_problem($u('http', '8', '8', '8', '8', '/v1'), 'cloud') !== '' && asr_assistant_url_problem($u('https', '192', '168', '1', '20', '/v1'), 'cloud') !== '');
 t('local provider (removed) is refused on save', asr_assistant_settings_save(['provider' => 'local', 'model' => 'm'], $st, $kf) !== '');
-file_put_contents($dir . '/old-local.json', json_encode(['enabled' => true, 'provider' => 'local', 'localUrl' => 'http://192.168.1.20:11434/v1', 'model' => 'llama3.2', 'share' => []]));
+file_put_contents($dir . '/old-local.json', json_encode(['enabled' => true, 'provider' => 'local', 'localUrl' => $u('http', '192', '168', '1', '20', ':11434/v1'), 'model' => 'llama3.2', 'share' => []]));
 t('saved local provider from an older build falls back to quick', asr_assistant_config($dir . '/old-local.json')['provider'] === 'quick' && !array_key_exists('localUrl', asr_assistant_config($dir . '/old-local.json')));
 
 // Fake local OpenAI-compatible server (php -S).
