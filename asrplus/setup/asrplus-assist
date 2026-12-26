@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""ASR Assist across the network (master only).
+
+  asrplus-assist show            the panel's switches, the nodes and their settings
+  asrplus-assist off             stop setting the nodes; each one gets its own settings back
+  asrplus-assist --web           one JSON request on stdin (the ASR Assist page)
+
+The settings are edited on the page. A cloud API key is never handled here:
+it is entered in ASR on the node that uses it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "common")]
+
+import asrplus_activity as activity  # noqa: E402
+import asrplus_assist as assist  # noqa: E402
+import asrplus_capacity as capacity  # noqa: E402
+import asrplus_capacity_network as network  # noqa: E402
+import asrplus_network  # noqa: E402
+from asrplus_command_integrity import IntegrityError  # noqa: E402
+
+WEB_KEYS = {"action", "actor", "panel", "on", "settings", "chosen"}
+ERRORS = (assist.AssistError, capacity.CapacityError, IntegrityError, asrplus_network.NetworkError, OSError)
+# What each button did, in plain words, for the activity log.
+ACTIVITY = {
+    "save-panel": lambda r: "Change what ASR Assist may do on the dashboard",
+    "save-nodes": lambda r: (f"Set ASR Assist on {len(r.get('chosen') or [])} nodes"
+                             if r.get("on") is True else "Give each node its own ASR Assist settings back"),
+}
+
+
+def web(env: network.Env, raw: str) -> dict:
+    try:
+        request = json.loads(raw or "{}")
+    except ValueError:
+        request = None
+    if not isinstance(request, dict) or set(request) - WEB_KEYS:
+        return {"ok": False, "error": "Invalid ASR Assist request."}
+    action = request.get("action", "overview")
+    actor = str(request.get("actor", ""))[:80]
+    try:
+        if capacity.role(env) != "controller":
+            return {"ok": False, "error": "ASR Assist for the network is managed on the master."}
+        if action == "save-panel":
+            return assist.save_panel(env, request.get("panel"), actor)
+        if action == "save-nodes":
+            return assist.save_nodes(env, on=request.get("on"), settings=request.get("settings"),
+                                     chosen=request.get("chosen"), actor=actor)
+        if action != "overview":
+            return {"ok": False, "error": "Unknown ASR Assist action."}
+        return assist.overview(env)
+    except ERRORS as error:
+        return {"ok": False, "error": str(error)[:300]}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="asrplus-assist", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("show")
+    commands.add_parser("off")
+    args = parser.parse_args(argv)
+    env = network.Env()
+    if args.web:
+        raw = sys.stdin.read(16384)
+        result = web(env, raw)
+        activity.log_web("assist", raw, result, ACTIVITY, activity.env_path(env))
+        print(json.dumps(result))
+        return 0
+    try:
+        if capacity.role(env) != "controller":
+            raise capacity.CapacityError("Run this on the master.")
+        if args.command == "off":
+            state = assist.load(env)["nodes"]
+            result = assist.save_nodes(env, on=False, settings=state["settings"],
+                                       chosen=state["chosen"] or [], actor="command line")
+        else:
+            result = assist.overview(env)
+    except ERRORS as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+    print("ASR Assist on the dashboard: " + ("on" if result["panel"]["on"] else "off"))
+    print("One command for every node: " + ("on" if result["panel"]["allNodes"] else "off"))
+    print("Set by the master on the nodes: " + ("yes" if result["nodesOn"] else "no"))
+    for node in result["nodes"]:
+        state = "the network's settings" if node["sent"] else "its own settings"
+        print(f"  {node['label']} ({node['node']}): {state}")
+    if result.get("message"):
+        print(result["message"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

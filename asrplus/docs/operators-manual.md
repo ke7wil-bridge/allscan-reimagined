@@ -255,13 +255,15 @@ ordinary ASR dashboard.
 | Group | Pages |
 | --- | --- |
 | Reports | Today so far, Daily reports, Graphs, Station history, Activity log, Download |
-| Rules | Capacity limit, Idle disconnect, Whitelist & exemptions, Bans, DTMF buttons, Shared Favorites, Schedules |
+| Rules | Capacity limit, Idle disconnect, Whitelist & exemptions, Bans, DTMF buttons, ASR Assist, Shared Favorites, Schedules |
 | Alerts & email | Alerts, Where to send, Report email, Recent messages |
 | Updates | Rolling updates, Recent activity, Settings backups |
 | Theme | Logo & name and the colour themes |
 
 Every page needs an ASR administrator account. Every optional feature on these
-pages is **off by default** and does nothing until you turn it on.
+pages is **off by default** and does nothing until you turn it on. The one
+exception is the ASR Assist panel on the dashboard, which is shown until you
+hide it (section 4.7).
 
 ### 4.6 Reports and the Activity log
 
@@ -284,6 +286,43 @@ previous older file, so about two files' worth is kept. If the page says
 the web server cannot read the log, run `sudo asrplus check` on that node.
 
 [screenshot: Activity log with a date range and an account filter]
+
+### 4.7 ASR Assist
+
+The **ASR Assist** panel is under the Command Center. Open it, type what you
+want, and press **Send**. Use a node's name or its number.
+
+| Say | What happens |
+| --- | --- |
+| connect 12345 using *node* | That node connects to 12345. |
+| connect 12345 to 54321 using *node* | That node connects to both, which joins them. |
+| disconnect 12345 from *node* | That node drops 12345. |
+| monitor 12345 using *node* | That node only listens to 12345. |
+| connect all nodes to 12345 | Every node connects (turn this on first, below). |
+| disconnect 12345 from all nodes | Every node that has 12345 drops it (same switch). |
+| kick W1AW on *node* | Removes that station from a bridge. |
+| ban W1AW for 1 hour | Network ban, when ban sharing is on. |
+| list schedules, pause schedule *name* for 1 hour | Schedules, when schedule control is on. |
+| who is connected, who is talking, where is W1AW, network status | Answers from the live page. |
+
+If you do not say a node, the one picked in the Command Center is used. If none
+is picked, ASR Assist asks. It acts at once, with no second question.
+
+ASR Assist can do only what the dashboard buttons can do. A node that has a
+control turned off still refuses it. It says a node is connected only after that
+node confirms it. With "all nodes", a node that already reaches the place you
+named is left alone so the audio cannot loop. It never drops every link at once.
+
+To speak instead of typing, open **Menu > Preferences** and turn on **Talk to
+ASR Assist**. Your browser may send your speech to its maker (Google or Apple).
+
+[screenshot: ASR Assist panel on the dashboard]
+
+Open **Rules > ASR Assist** to choose what it may do:
+
+1. **On the ASRPlus dashboard** hides the panel or turns off one kind of
+   command. **Commands for more than one node at once** is off by default.
+2. **On the nodes** is covered in section 5.14.
 
 ## 5. Optional features
 
@@ -608,6 +647,32 @@ sudo asrplus echolink-logging off
 
 Enable it only when ASR's EchoLink session sampler and the private rotated
 debug log are installed. Do not run it beside another owner of the same log.
+
+### 5.14 ASR Assist on your nodes
+
+Each node's own ASR page has its own ASR Assist. Setting it from the master is
+**off by default**.
+
+1. Open **Rules > ASR Assist** and go to **On the nodes**.
+2. Turn on **Set ASR Assist on the nodes ticked below** and tick the nodes.
+3. Choose whether it is on, and where answers come from. **Quick answers** is
+   free, needs no AI and is enough for node commands.
+4. For a model on your own computer, enter an address every ticked node can
+   reach. Tick only what the model may see.
+5. Press **Save and send**, then wait until each node says **Set from here**.
+
+[screenshot: ASR Assist settings page]
+
+Each node keeps its own settings aside first. Untick a node, or turn this off,
+and that node gets them back. Changes made on a ticked node are replaced by the
+master's settings. **Needs a newer ASRPlus** means that node must be updated
+first; nothing is sent to it.
+
+A cloud model's API key is never sent from the master. Enter it on each node
+under **Settings > My Account > ASR Assist settings**.
+
+From a terminal on the master, `sudo asrplus-assist show` prints the state and
+`sudo asrplus-assist off` gives every node its own settings back.
 
 ## 6. Security model
 

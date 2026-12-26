@@ -2,7 +2,14 @@
 const { chromium } = require('playwright'); const path = require('path'); const assert = require('assert')
 ;(async () => {
   const b = await chromium.launch(); const p = await b.newPage()
+  // A real origin, so the browser storage the panel uses works.
+  await p.route('**/*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>x</title>' })); await p.goto('http://asrplus.test/')
   await p.setContent('<section id="command-center"></section><dialog id="appearance-settings-dialog"><form method="dialog"><button>Done</button></form></dialog>')
+  await p.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<div id="asr-assist-place"></div>') })
+  const panel = async choices => { await p.evaluate(c => { document.querySelector('#asr-assist-place').dataset.panel = JSON.stringify(c) }, choices) }
+  const ALL_ON = { on: true, links: true, bridges: true, bans: true, schedules: true, allNodes: true }
+  await panel({ ...ALL_ON, allNodes: false })
+  await p.addScriptTag({ path: path.join(__dirname, '../web/assist-network.js') })
   await p.addScriptTag({ path: path.join(__dirname, '../web/assist.js') })
   await p.evaluate(() => {
     window.calls = []
@@ -10,10 +17,11 @@ const { chromium } = require('playwright'); const path = require('path'); const 
       { id: 'net-ysf', title: 'Net Bridge', mode: 'ysf', cardType: 'net', selected: true, linkControl: true, netKey: 'ysf', netLabel: 'YSF' },
       { id: 'net-dmr', title: 'Net Bridge', mode: 'dmr', cardType: 'net', netKey: 'dmr', netLabel: 'DMR' }]
     window.bcalls = []; window.allowBridge = true; window.xcalls = []
-    const hubs = [{ id: 'h1', name: 'Hub One', node: '100001', bridgeCards: cards }, { id: 'h2', name: 'Hub Two', node: '100002', bridgeCards: [] }]
-    window.asrplusAssistInit({ hubs: () => hubs, selectedHub: () => hubs[0], hubAllows: (h, a) => a !== 'bridgeControl' || window.allowBridge, bansCall: async body => { window.xcalls.push(['ban', body]); return { ok: true, message: 'Done: ' + body.action } },
+    const hubs = [{ id: 'h1', name: 'Hub One', node: '100001', available: true, connections: [{ node: '777777' }], bridgeCards: cards }, { id: 'h2', name: 'Hub Two', node: '100002', available: true, connections: [], bridgeCards: [] }]
+    window.start = () => window.asrplusAssistInit({ watch: fn => { window.tell = (i, m) => fn(hubs[i], m) }, hubs: () => hubs, selectedHub: () => hubs[0], hubAllows: (h, a) => a !== 'bridgeControl' || window.allowBridge, bansCall: async body => { window.xcalls.push(['ban', body]); return { ok: true, message: 'Done: ' + body.action } },
       schedCall: async body => { if (!body) return { ok: true, on: true, nodes: [{ id: 'n1', node: '100001', label: 'Hub One', allowed: true, scheduleControl: { schedules: [{ name: 'nightly', state: 'active' }], timers: [{ unit: 'backup.timer', found: true, active: true }] } }] }; window.xcalls.push(['sched', body]); return { ok: true, message: 'Done: ' + body.op } },
       bridgeControl: async (h, c, op, v, x) => { window.bcalls.push([h.id, c.id, op, v == null ? '' : v, x && x.clientId || '']) }, control: async (...a) => { window.calls.push(a.map(x => x && x.id ? x.id : x)) } })
+    window.start()
   })
   await p.locator('#asr-assist-box summary').click()
   const ask = async t => { await p.fill('#asr-assist-input', t); await p.click('#asr-assist-form button[type=submit]'); await p.waitForTimeout(80) }
@@ -39,5 +47,30 @@ const { chromium } = require('playwright'); const path = require('path'); const 
   assert(/do not see a schedule called "nope"/.test(await p.locator('#asr-assist-log').innerText()))
   assert.strictEqual(await p.locator('#asr-assist-talk').isHidden(), true, 'mic off by default')
   assert.strictEqual(await p.locator('#aa-speak').isChecked(), false, 'read-aloud off by default')
+  // Which node connects, and commands for every node (their own switch, off by default).
+  await p.evaluate(() => { window.calls = [] })
+  await ask('connect 12345 to 54321 using hub two')
+  assert.deepStrictEqual(await p.evaluate(() => window.calls), [['h2', 'connect', '12345', false, ''], ['h2', 'connect', '54321', false, '']])
+  await p.evaluate(() => { window.tell(1, 'Connect 12345: confirmed by the node.'); window.tell(1, 'Node 12345: listed as connected in a newer status snapshot.'); window.tell(1, 'Connect 54321: the node reported it failed.') })
+  const log3 = await p.locator('#asr-assist-log').innerText()
+  assert.strictEqual(log3.match(/Hub Two is connected to 12345\./g).length, 1, log3)
+  assert(/Hub Two, node 54321: the node reported it failed/.test(log3), log3)
+  await p.evaluate(() => { window.calls = [] }); await ask('connect all nodes to 12345'); await ask('kick w1aw everywhere')
+  assert.deepStrictEqual(await p.evaluate(() => window.calls), [], 'every-node commands are off by default')
+  assert(/more than one node at once are turned off.*Rules, ASR Assist/.test(await p.locator('#asr-assist-log').innerText()))
+  await ask('who is connected'); assert(/Hub One has 1 connection: 777777\. Hub Two has no connections\./.test(await p.locator('#asr-assist-log').innerText()))
+  const again = async choices => { await p.evaluate(() => { document.querySelector('#asr-assist')?.remove(); window.calls = []; window.bcalls = []; window.xcalls = []; window.allowBridge = true }); await panel(choices); await p.evaluate(() => window.start()) }
+  await again(ALL_ON)
+  assert.strictEqual(await p.locator('#asr-assist-box').evaluate(e => e.open), true, 'the panel stays open')
+  await ask('connect all nodes to 12345'); await ask('disconnect 777777 from all nodes'); await ask('kick w1aw from all nodes'); await ask('net connect to 12345 on all nodes')
+  assert.deepStrictEqual(await p.evaluate(() => window.calls), [['h1', 'connect', '12345', false, ''], ['h2', 'connect', '12345', false, ''], ['h1', 'disconnect', '777777', false, '']])
+  assert.deepStrictEqual(await p.evaluate(() => window.bcalls), [['h1', 'dmr', 'kick', 'W1AW', 'c1']])
+  assert(/would make a loop/.test(await p.locator('#asr-assist-log').innerText()))
+  await again({ on: true, links: false, bridges: false, bans: false, schedules: false, allNodes: false })
+  for (const t of ['connect to 12345', 'kick w1aw', 'ban w1aw', 'list schedules']) await ask(t)
+  assert.deepStrictEqual(await p.evaluate(() => [window.calls, window.bcalls, window.xcalls]), [[], [], []])
+  assert.strictEqual((await p.locator('#asr-assist-log').innerText()).match(/turned off/g).length, 4)
+  await again({ ...ALL_ON, on: false })
+  assert.strictEqual(await p.locator('#asr-assist').count(), 0, 'switched off: no panel')
   console.log('ASRPlus ASR Assist browser check passed'); await b.close()
 })().catch(e => { console.error(e); process.exit(1) })
