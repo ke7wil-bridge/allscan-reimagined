@@ -4975,7 +4975,7 @@ function asr_assistant_age(int $seconds): string {
  * read tools through $reader(tool) (already normalized), return plain text.
  */
 function asr_assistant_quick_answer(string $question, callable $reader): array {
-    $q = strtolower(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars']));
+    $q = asr_assistant_join_digits(strtolower(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
     $has = static fn(string $pattern): bool => (bool) preg_match($pattern, $q);
     $used = [];
     $read = static function (string $tool) use ($reader, &$used) { $used[] = $tool; return $reader($tool)['untrustedData']; };
@@ -5021,7 +5021,19 @@ function asr_assistant_action_phrase(array $a): string {
     if (isset($names[$act])) return $names[$act] . '.';
     if ($act === 'schedule') return 'Updating the schedule.';
     $what = (string) ($a['node'] ?? $a['target'] ?? '');
-    return 'Sending: ' . str_replace('_', ' ', $act) . ($what !== '' ? ' ' . $what : '') . '.';
+    $on = (string) ($a['bridge'] ?? '');
+    // Plain words, never the internal action name (a voice would read "addfav" as a word).
+    $plain = [
+        'connect' => 'Connecting to node ' . $what, 'disconnect' => 'Disconnecting node ' . $what,
+        'monitor' => 'Listening to node ' . $what, 'localmonitor' => 'Local monitoring node ' . $what,
+        'addfav' => 'Adding ' . $what . ' to your favorites', 'delfav' => 'Removing ' . $what . ' from your favorites',
+        'custom_command' => 'Running the custom command ' . $what, 'net_connect' => 'Connecting the Net Bridge to ' . $what,
+        'net_mode' => 'Changing the Net Bridge mode to ' . $what, 'bridge_connect' => 'Connecting bridge ' . $what,
+        'bridge_disconnect' => 'Disconnecting bridge ' . $what, 'bridge_repair' => 'Repairing bridge ' . $what,
+        'kick' => 'Kicking ' . $what . ($on !== '' ? ' off bridge ' . $on : ''), 'ban' => 'Banning ' . $what, 'unban' => 'Removing the ban on ' . $what,
+    ];
+    if (isset($plain[$act])) return $plain[$act] . '.';
+    return 'Working on it.';
 }
 
 function asr_assistant_status_payload(): array {
@@ -5043,7 +5055,11 @@ function asr_assistant_ask_payload(): array {
     $config = asr_assistant_config();
     // Plain commands are matched on the node first, in every mode, so they never depend on a model.
     $quick = modifyOk() ? asr_assistant_quick_action($question, adminUser()) : null;
+    $lenHint = asr_assistant_favorite_length_hint($quick);
+    if ($lenHint !== null) return ['ok' => true, 'text' => $lenHint, 'tools' => [], 'actions' => [], 'mode' => $config['provider']];
     if ($quick) return ['ok' => true, 'text' => asr_assistant_action_phrase($quick), 'tools' => [], 'actions' => [$quick], 'mode' => $config['provider']];
+    $favHint = asr_assistant_favorite_edit_hint($question, modifyOk());
+    if ($favHint !== null) return ['ok' => true, 'text' => $favHint, 'tools' => [], 'actions' => [], 'mode' => $config['provider']];
     if ($config['provider'] !== 'quick') {
         $result = asr_assistant_model_turn($config, $question, null, null, null, null, null, modifyOk(), adminUser());
         if (!$result['ok']) asr_error($result['error'], $result['status'] ?? 502);
@@ -5451,6 +5467,13 @@ function asr_assistant_find_favorite(string $name, ?callable $favorites = null):
 }
 
 /** Turns spoken numbers into digits: "53,430", "5 3 4 3 0", "five three four three zero", "fifty three thousand four hundred thirty". */
+/** Voice often writes a node number as "641-895" or "641 895": join digit groups into one number. */
+function asr_assistant_join_digits(string $q): string {
+    // "641-895", "641 895" and "641.895" (a dot some voice typing adds) are one node number.
+    $q = (string) preg_replace('/(?<=\d{3})\.(?=\d{3}(?!\d))/', '', $q);
+    return (string) preg_replace('/(?<=\d)[\s\-]+(?=\d)/', '', $q);
+}
+
 function asr_assistant_speech_numbers(string $q): string {
     $q = preg_replace('/(?<=\d),(?=\d{3}(?!\d))/', '', $q);
     $units = ['zero' => 0, 'oh' => 0, 'o' => 0, 'one' => 1, 'two' => 2, 'to' => 2, 'too' => 2, 'three' => 3, 'four' => 4, 'for' => 4, 'five' => 5, 'six' => 6, 'seven' => 7, 'eight' => 8, 'nine' => 9, 'ten' => 10, 'eleven' => 11, 'twelve' => 12, 'thirteen' => 13, 'fourteen' => 14, 'fifteen' => 15, 'sixteen' => 16, 'seventeen' => 17, 'eighteen' => 18, 'nineteen' => 19, 'twenty' => 20, 'thirty' => 30, 'forty' => 40, 'fifty' => 50, 'sixty' => 60, 'seventy' => 70, 'eighty' => 80, 'ninety' => 90];
@@ -5475,17 +5498,43 @@ function asr_assistant_speech_numbers(string $q): string {
     return trim($m[1]) . ' ' . $out;
 }
 
+/** Favorites need a real node number: a voice mishear often adds or drops a digit, so ask again instead of guessing. */
+function asr_assistant_favorite_length_hint(?array $action): ?string {
+    if (!$action || !in_array($action['action'] ?? '', ['addfav', 'delfav'], true)) return null;
+    $n = (string) ($action['node'] ?? '');
+    if (strlen($n) >= 4 && strlen($n) <= 6) return null;
+    return 'I heard ' . $n . '; node numbers have 4 to 6 digits, please say it again.';
+}
+/** A favorites edit (verb + node number + "favorite") must never fall through to the favorites list. */
+function asr_assistant_favorite_edit_hint(string $question, bool $canModify): ?string {
+    $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
+    $q = asr_assistant_join_digits(asr_assistant_speech_numbers($q));
+    if (!preg_match('/\b(?:add|save|put|store|keep|remove|delete|drop|take|clear|make|set|mark|un-?favou?rite|favou?rite)\b/', $q) || !preg_match('/\bfavou?rites?\b/', $q) || !preg_match('/\b[0-9]{1,7}\b/', $q)) return null;
+    if (!$canModify) return 'Changing favorites needs permission to control nodes.';
+    return 'I did not catch that. Say, for example, "add 641895 to favorites" or "remove 641895 from favorites".';
+}
 function asr_assistant_quick_action(string $question, bool $admin = false, ?callable $favorites = null): ?array {
     $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
     $q = preg_replace('/^(?:please\s+|can you\s+|could you\s+)/', '', (string) $q);
     $q = asr_assistant_speech_numbers((string) $q);
+    $q = asr_assistant_join_digits((string) $q);
     if (preg_match('/^(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor)(?:\s+(?:me\s+)?(?:to|from|on|up|node|the node))*\s+([0-9]{1,7})\s*[.!?]?$/', $q, $m)) {
         $verb = str_replace(' ', '', $m[1]);
         $map = ['link' => 'connect', 'dial' => 'connect', 'join' => 'connect', 'drop' => 'disconnect', 'hangup' => 'disconnect', 'unlink' => 'disconnect', 'leave' => 'disconnect', 'listen' => 'monitor'];
         return asr_assistant_action_check($map[$verb] ?? $verb, $m[2]);
     }
-    if (preg_match('/^(?:add|save)\s+(?:node\s+)?([0-9]{1,7})\s+(?:to|in|as)\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
-    if (preg_match('/^(?:remove|delete|drop)\s+(?:node\s+)?([0-9]{1,7})\s+from\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
+    if (preg_match('/^(?:add|save)\s+(?:a\s+|the\s+|my\s+)?(?:new\s+)?favou?rites?\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:remove|delete|drop)\s+(?:the\s+|my\s+)?favou?rites?\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
+    // Natural favorites phrasings: "add 641895 to favorites", "put 641895 in my favorites list", "favorite 641895", "make node 641895 a favorite".
+    $favNoise = preg_replace('/[\s,.!?]*\b(?:please|thanks|thank you)\b[\s.!?]*$/', '', $q);
+    if (preg_match('/^(?:add|save|put|store|keep)\s+(?:node\s+)?([0-9]{1,7})\s+(?:to|in|into|on|as|under)\s+(?:my\s+|the\s+|a\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m)
+        || preg_match('/^(?:make|set|mark)\s+(?:node\s+)?([0-9]{1,7})\s+(?:as\s+)?a\s+favou?rite\s*[.!?]?$/', (string) $favNoise, $m)
+        || preg_match('/^favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', (string) $favNoise, $m)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:remove|delete|drop|take|clear)\s+(?:node\s+)?([0-9]{1,7})\s+(?:from|out\s+of|off)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m)
+        || preg_match('/^un-?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', (string) $favNoise, $m)) return asr_assistant_action_check('delfav', $m[1]);
+    // Voice typing often mishears "add" ("at 641895 to favorites"): a node number plus "to/in favorites" is an add, "from/off favorites" a remove.
+    if (preg_match('/^(?:[a-z]+\s+){0,2}?(?:node\s+)?([0-9]{3,7})\s+(?:to|in|into)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m) && !preg_match('/^(?:remove|delete|drop|take|clear)\b/', (string) $favNoise)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:[a-z]+\s+){0,2}?(?:node\s+)?([0-9]{3,7})\s+(?:from|off|out\s+of)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m) && !preg_match('/^(?:add|save|put|store|keep)\b/', (string) $favNoise)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:run|press|send|use)\s+(?:the\s+)?(?:custom\s+)?command\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('custom_command', '', trim($m[1]));
     if (preg_match('/^(?:run|call|dial|connect(?:\s+to)?|go\s+to)\s+(?:the\s+)?favou?rite\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) {
         $hits = asr_assistant_find_favorite(trim($m[1]), $favorites);
@@ -5672,12 +5721,37 @@ function asr_assistant_schedule(?string $utilsPath = null): array {
 }
 
 /**
+ * Plain health answer for a Docker node, where ASR's host health timer does not run. Uses only what the ASR
+ * container can see: the live Asterisk status feed, disk, memory, load and uptime. Pure: stats come in.
+ */
+function asr_assistant_docker_health_text(array $stats, int $cpus): string {
+    $bad = []; $warn = [];
+    $age = $stats['statusCacheAge'] ?? null;
+    if ($age === null) $bad[] = 'ASR has no live status from Asterisk yet';
+    elseif ((int) $age > 300) $bad[] = 'the Asterisk status feed is ' . (int) round(((int) $age) / 60) . ' minutes old, so Asterisk may be down';
+    elseif ((int) $age > 60) $warn[] = 'the Asterisk status feed is ' . (int) $age . ' seconds old';
+    $disk = (float) ($stats['disk']['percent'] ?? 0);
+    if ($disk >= 95) $bad[] = 'the disk is ' . round($disk) . '% full';
+    elseif ($disk >= 90) $warn[] = 'the disk is ' . round($disk) . '% full';
+    $mem = (float) ($stats['memory']['percent'] ?? 0);
+    if ($mem >= 95) $bad[] = 'memory is ' . round($mem) . '% used';
+    elseif ($mem >= 90) $warn[] = 'memory is ' . round($mem) . '% used';
+    $load = (float) ($stats['load']['five'] ?? 0);
+    if ($cpus > 0 && $load / $cpus >= 2.0) $bad[] = 'the 5-minute load is ' . $load . ' on ' . $cpus . ' cores';
+    elseif ($cpus > 0 && $load / $cpus >= 1.0) $warn[] = 'the 5-minute load is ' . $load . ' on ' . $cpus . ' cores';
+    $facts = 'Disk ' . round($disk) . '% used, memory ' . round($mem) . '% used, load ' . $load . ($cpus > 0 ? ' on ' . $cpus . ' cores' : '') . ', up ' . asr_assistant_clean_text((string) ($stats['uptime'] ?? ''), 40) . '.';
+    if ($bad) return 'Needs attention: ' . implode('; ', $bad) . '. ' . $facts;
+    if ($warn) return 'Running, but watch: ' . implode('; ', $warn) . '. ' . $facts;
+    return 'This Docker node looks healthy. Asterisk is answering. ' . $facts;
+}
+
+/**
  * ASR Assist extra read-only answers (no model, no network): CPU temperature, health, version, favorites,
  * bans and EchoLink (admins), and node / callsign lookup from this node's own data. Returns null when the
  * question is not one of these, so the normal Quick answers handle it.
  */
 function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs = null): ?array {
-    $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
+    $q = asr_assistant_join_digits(strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars']))));
     $has = static fn(string $p): bool => (bool) preg_match($p, $q);
     $clean = static fn($v, int $max = 80): string => asr_assistant_clean_text(is_scalar($v) ? (string) $v : '', $max);
     $get = static fn(string $name, $default) => $stubs[$name] ?? $default;
@@ -5691,7 +5765,11 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         if (!$admin) { $text = 'Only an administrator can see the health report. Ask an admin to check Menu > System Health.'; }
         else {
             $r = ($get('health', 'asr_post_reboot_health_payload'))();
-            if (empty($r['available'])) $text = !empty($r['containerReportUnavailable']) ? 'The health check does not apply to a Docker node.' : 'The health check has not run on this node yet.';
+            if (empty($r['available']) && !empty($r['containerReportUnavailable'])) {
+                $cpus = max(0, (int) preg_match_all('/^processor\s*:/m', (string) @file_get_contents('/proc/cpuinfo')));
+                $text = asr_assistant_docker_health_text(($get('perf', 'asr_performance_stats'))(), $get('cpus', $cpus));
+            }
+            elseif (empty($r['available'])) $text = 'The health check has not run on this node yet.';
             elseif (!empty($r['stale'])) $text = 'The last health check is out of date. Open Menu > System Health and run it again.';
             else {
                 $soft = ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled', 'remote-ingest-unverified', 'remote-registration-unavailable', 'remote-status-stale', 'remote-status-unavailable', 'link-state-unavailable', 'settings-save-in-progress', 'probe-unavailable', 'storage-unverified'];
@@ -5750,17 +5828,50 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         $tools[] = 'favorites';
         $hits = asr_assistant_find_favorite(trim($m[1]), $get('favorites', null) ? static fn() => ($get('favorites', 'asr_favorites_payload'))() : null);
         $text = $hits ? 'More than one favorite matches "' . $clean($m[1], 40) . '". Say the node number instead, for example "connect to ' . $hits[0] . '".' : 'No favorite matches "' . $clean($m[1], 40) . '". Say "list favorites" to see them.';
-    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|find)\s+(?:node\s+)?([a-z0-9]{3,10})\s*[.!?]?$/', $q, $m) && !$has('/\b(connected|talking|keyed|on)\b/')) {
+    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|find)\s+(?:the\s+)?(?:(?:node|call\s*sign|station)\s+)?(.+?)\s*[.!?]?$/', $q, $m) && ($needle = (static function (string $s): string {
+        // Voice writes "ke7 wil", "k e 7 w i l" or "641-895": join the pieces only when the result is a node number or looks like a callsign.
+        $s = trim((string) preg_replace('/\s+/', ' ', strtolower($s)));
+        $j = (string) preg_replace('/(?<=[a-z0-9])[\s\-.]+(?=[a-z0-9])/', '', $s);
+        if (preg_match('/^[0-9]{3,8}$/', $j)) return $j;
+        return strlen($s) <= 20 && preg_match('/^(?:[a-z]{1,2}|[0-9][a-z]|[a-z][0-9])[0-9][a-z]{1,4}$/', $j) ? strtoupper($j) : '';
+    })($m[1])) !== '') {
         $tools[] = 'lookup';
-        $needle = strtoupper($m[1]);
+        $lookupFn = $get('lookup', 'asr_lookup_payload');
+        $items = is_callable($lookupFn) ? array_values(array_filter((array) ($lookupFn()['items'] ?? []), 'is_array')) : [];
+        $nodeFn = $get('node', 'asr_lookup_node_record');
+        $recOf = static fn(string $node): array => is_callable($nodeFn) ? (array) $nodeFn($node) : [];
+        $nodeRec = static function (string $node) use ($recOf, $clean): string {
+            $r = $recOf($node);
+            if (!$r) return '';
+            return implode(', ', array_filter([$clean($r['desc'] ?? '', 80), $clean($r['location'] ?? '', 80)], static fn($v) => $v !== ''));
+        };
         if (ctype_digit($needle)) {
-            $rec = ($get('node', 'asr_lookup_node_record'))($needle);
-            $text = $rec ? 'Node ' . $needle . ': ' . trim($clean($rec['name'] ?? '', 40) . ' ' . $clean($rec['desc'] ?? '', 60) . (($rec['location'] ?? '') !== '' ? ' (' . $clean($rec['location'], 60) . ')' : '')) . '.' : 'Node ' . $needle . ' is not in this node\'s AllStar database.';
+            $rec = $recOf($needle);
+            $here = array_filter($items, static fn($it) => (string) ($it['node'] ?? '') === $needle);
+            $selfFn = $get('self', null);
+            $self = is_callable($selfFn) ? (string) $selfFn() : (function_exists('asr_runtime_config') ? (string) (asr_runtime_config()['node'] ?? '') : '');
+            $text = $rec ? 'Node ' . $needle . ' is ' . implode(', ', array_filter([$clean($rec['name'] ?? '', 60), $nodeRec($needle)], static fn($v) => $v !== '')) . '.' : 'Node ' . $needle . ' is not in this node\'s AllStar database.';
+            if ($self !== '' && $needle === $self && $rec) $text = 'Node ' . $needle . ' is this node: ' . implode(', ', array_filter([$clean($rec['name'] ?? '', 60), $nodeRec($needle)], static fn($v) => $v !== '')) . '.';
+            else $text .= $here ? ' It is connected to this node now.' : ' It is not connected to this node right now.';
         } else {
-            $items = (array) (($get('lookup', 'asr_lookup_payload'))()['items'] ?? []);
             $hits = [];
-            foreach ($items as $it) if (is_array($it) && (strcasecmp((string) ($it['callsign'] ?? ''), $needle) === 0 || strcasecmp((string) ($it['label'] ?? ''), $needle) === 0)) $hits[] = $clean($it['source'] ?? '', 30) . ' ' . $clean($it['label'] ?? $it['callsign'] ?? '', 40) . (($it['node'] ?? '') !== '' ? ' node ' . $clean($it['node'], 10) : '');
-            $text = $hits ? $needle . ' is on this node: ' . implode('; ', array_slice($hits, 0, 4)) . '.' : $needle . ' is not connected to this node right now. ASR Assist only reads this node\'s own data.';
+            foreach ($items as $it) {
+                if (strcasecmp((string) ($it['callsign'] ?? ''), $needle) !== 0 && strcasecmp((string) ($it['label'] ?? ''), $needle) !== 0 && stripos((string) ($it['label'] ?? ''), $needle . ' ') !== 0) continue;
+                $node = $clean($it['node'] ?? '', 10);
+                $what = $node !== '' && ctype_digit($node) ? $nodeRec($node) : '';
+                if ($what === '') $what = trim((string) preg_replace('/^' . preg_quote($needle, '/') . '\b\s*/i', '', $clean($it['label'] ?? '', 120)));
+                $hits[] = $node !== '' ? 'node ' . $node . ($what !== '' ? ' (' . $what . ')' : '') : 'a direct client' . ($what !== '' ? ' (' . $what . ')' : '');
+            }
+            $info = '';
+            $station = $get('station', 'asr_station_map_payload');
+            if (preg_match('/^[A-Z]{1,2}[0-9][A-Z0-9]{1,4}$/', $needle) && is_callable($station)) {
+                try {
+                    $p = (array) ($station([$needle])['points'] ?? []);
+                    if ($p && is_array($p[0])) $info = implode(', ', array_filter([$clean($p[0]['name'] ?? '', 60), $clean($p[0]['location'] ?? '', 80)], static fn($v) => $v !== ''));
+                } catch (Throwable $e) { $info = ''; }
+            }
+            $text = $needle . ($hits ? ' is connected to this node via ' . implode('; ', array_slice($hits, 0, 3)) . '.' : ' is not connected to this node right now.')
+                . ($info !== '' ? ' Station: ' . $info . '.' : ($hits ? '' : ' I have no name or location for it (ASR shows those only when a QRZ login is set up).'));
         }
     }
     return $text === null ? null : ['text' => asr_assistant_clean_text($text, ASR_ASSISTANT_LIMITS['replyChars']), 'tools' => $tools, 'mode' => 'quick'];

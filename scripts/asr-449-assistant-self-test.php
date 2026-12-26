@@ -23,6 +23,8 @@ load_code(preg_replace('/^\/\/.*$/m', '', $provider));
 $xs = strpos($api, 'function asr_assistant_extra_answer(', $pend); $xe = strpos($api, "\n}\n", $xs) + 3;
 if (!defined('ASR_VERSION_LABEL')) define('ASR_VERSION_LABEL', 'v1.0.0 RC.1');
 load_code(substr($api, $xs, $xe - $xs));
+$ds = strpos($api, 'function asr_assistant_docker_health_text(', $pend); $de = strpos($api, "\n}\n", $ds) + 3;
+load_code(substr($api, $ds, $de - $ds));
 $n = 0;
 function t(string $name, bool $ok): void { global $n; if (!$ok) throw new RuntimeException('FAIL ' . $name); $n++; echo "PASS $name\n"; }
 
@@ -192,12 +194,51 @@ $r = $ex('is anything wrong?', false); t('extra: health is admin-only', $r && st
 $r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => true, 'stale' => false, 'checks' => [['name' => 'asterisk', 'ok' => false], ['name' => 'web', 'ok' => true]]]]);
 t('extra: health lists failing checks', $r && str_contains($r['text'], 'Needs attention: asterisk'));
 $r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => true, 'stale' => false, 'checks' => [['name' => 'web', 'ok' => true]]]]); t('extra: healthy', $r && str_contains($r['text'], 'No problems'));
+$dock = static fn(array $perf) => ['health' => static fn() => ['available' => false, 'stale' => true, 'checks' => [], 'containerReportUnavailable' => true], 'perf' => static fn() => $perf, 'cpus' => 8];
+$okPerf = ['statusCacheAge' => 2, 'disk' => ['percent' => 68.0], 'memory' => ['percent' => 24.3], 'load' => ['five' => 3.1], 'uptime' => '3d 4h'];
+$r = $ex('is anything wrong?', true, $dock($okPerf));
+t('extra: docker health is healthy and plain', $r && str_contains($r['text'], 'looks healthy') && str_contains($r['text'], 'Disk 68% used') && !str_contains($r['text'], 'does not apply'));
+$r = $ex('what is the node health', true, $dock(['statusCacheAge' => 900] + $okPerf));
+t('extra: docker health flags a stale Asterisk feed', $r && str_contains($r['text'], 'Needs attention') && str_contains($r['text'], '15 minutes old'));
+$r = $ex('any problems', true, $dock(['disk' => ['percent' => 96.0], 'load' => ['five' => 20.0]] + $okPerf));
+t('extra: docker health flags full disk and heavy load', $r && str_contains($r['text'], 'disk is 96% full') && str_contains($r['text'], 'load is 20'));
+$r = $ex('health', true, $dock(['memory' => ['percent' => 91.0]] + $okPerf));
+t('extra: docker health warns without failing', $r && str_starts_with($r['text'], 'Running, but watch'));
+$r = $ex('is anything wrong?', true, $dock(['statusCacheAge' => null] + $okPerf));
+t('extra: docker health with no Asterisk feed', $r && str_contains($r['text'], 'no live status from Asterisk'));
+$r = $ex('is anything wrong?', false, $dock($okPerf));
+t('extra: docker health still admin-only', $r && str_contains($r['text'], 'Only an administrator'));
+$r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => false, 'stale' => true, 'checks' => []]]);
+t('extra: native node with no report still says not run yet', $r && str_contains($r['text'], 'has not run on this node yet'));
 $r = $ex('what version is this', true, ['release' => static fn() => ['updateAvailable' => true, 'availableVersion' => '1.0.1']]); t('extra: version and update', $r && str_contains($r['text'], 'RC.1') && str_contains($r['text'], '1.0.1'));
 $r = $ex('what are my favorites', false, ['favorites' => static fn() => ['rows' => [['label' => 'Hub', 'node' => '2000']]]]); t('extra: favorites', $r && str_contains($r['text'], 'Hub 2000'));
 $r = $ex('who is banned', false); t('extra: bans admin-only', $r && str_contains($r['text'], 'Only an administrator'));
 $r = $ex('any bans', true, ['bans' => static fn() => ['ok' => true, 'bans' => [['v' => 'W1AW'], ['v' => 'N0CALL']]]]); t('extra: ban count', $r && str_contains($r['text'], '2 ban entries'));
 $r = $ex('what is node 2000', false, ['node' => static fn($n) => ['name' => 'HUB', 'desc' => 'Test hub', 'location' => 'TX']]); t('extra: node lookup', $r && str_contains($r['text'], 'HUB') && str_contains($r['text'], 'Test hub'));
-$r = $ex('who is w1aw', false, ['lookup' => static fn() => ['items' => [['source' => 'IAX Client', 'callsign' => 'W1AW', 'label' => 'W1AW', 'node' => '1234']]]]); t('extra: callsign lookup', $r && str_contains($r['text'], 'W1AW is on this node'));
+$r = $ex('who is w1aw', false, ['lookup' => static fn() => ['items' => [['source' => 'IAX Client', 'callsign' => 'W1AW', 'label' => 'W1AW', 'node' => '1234']]]]); t('extra: callsign lookup', $r && str_contains($r['text'], 'W1AW is connected to this node via node 1234'));
+foreach (['look up callsign KE7WIL', 'lookup ke7wil', 'who is callsign ke7wil', 'find station KE7WIL'] as $p) { $r = $ex($p, false, ['lookup' => static fn() => ['items' => [['source' => 'IAX Client', 'callsign' => 'KE7WIL', 'label' => 'KE7WIL', 'node' => '1234']]]]); t('extra: lookup phrase ' . $p, $r && str_contains($r['text'], 'KE7WIL is connected to this node via node 1234')); }
+$ph = static fn(array $a) => asr_assistant_action_phrase($a);
+t('action replies use plain words', $ph(['action' => 'addfav', 'node' => '641895']) === 'Adding 641895 to your favorites.' && $ph(['action' => 'delfav', 'node' => '641895']) === 'Removing 641895 from your favorites.' && $ph(['action' => 'connect', 'node' => '2000']) === 'Connecting to node 2000.' && $ph(['action' => 'localmonitor', 'node' => '2000']) === 'Local monitoring node 2000.' && $ph(['action' => 'kick', 'target' => 'W1AW', 'bridge' => 'DMR 1']) === 'Kicking W1AW off bridge DMR 1.' && $ph(['action' => 'net_mode', 'target' => 'ysf']) === 'Changing the Net Bridge mode to ysf.');
+foreach (array_merge(ASR_ASSISTANT_ACTIONS, ASR_ASSISTANT_ADMIN_ACTIONS, ['custom_command']) as $act) { $t = $ph(['action' => $act, 'node' => '2000', 'target' => 'X']); t('no internal action name in reply: ' . $act, !preg_match('/addfav|delfav|localmonitor|custom_command|net_connect|net_mode|bridge_connect|bridge_disconnect|bridge_repair|restart_asterisk|reboot_node|update_|_/', $t)); }
+t('voice digits: hyphen and space joined', asr_assistant_quick_action('add favorite 641-895') === ['action' => 'addfav', 'node' => '641895'] && asr_assistant_quick_action('Remove favorite 641 895.') === ['action' => 'delfav', 'node' => '641895'] && asr_assistant_quick_action('drop 641-895') === ['action' => 'disconnect', 'node' => '641895'] && asr_assistant_quick_action('listen to 641-895') === ['action' => 'monitor', 'node' => '641895'] && asr_assistant_quick_action('add 641-895 to my favorites') === ['action' => 'addfav', 'node' => '641895']);
+$r = $ex('what is node 641-895', false, ['node' => static fn($n) => ['name' => 'D13', 'desc' => 'Test', 'location' => '']]); t('voice digits: node lookup', $r && str_contains($r['text'], 'D13') && str_contains($r['text'], '641895'));
+t('favorite phrases: add favorite N / remove favorite N', asr_assistant_quick_action('add favorite 641895') === ['action' => 'addfav', 'node' => '641895'] && asr_assistant_quick_action('add a favorite node 641895') === ['action' => 'addfav', 'node' => '641895'] && asr_assistant_quick_action('remove favorite 641895') === ['action' => 'delfav', 'node' => '641895']);
+$lk = ['lookup' => static fn() => ['items' => [['source' => 'Connection Status', 'callsign' => 'KE7WIL', 'label' => 'KE7WIL Debian 13 ASR Test Phoenix, Arizona', 'node' => '641895']]],
+    'node' => static fn($n) => $n === '641895' ? ['name' => 'KE7WIL', 'desc' => 'Debian 13 ASR Test', 'location' => 'Phoenix, Arizona'] : [],
+    'station' => static fn($c) => ['points' => [['callsign' => 'KE7WIL', 'name' => 'Josh', 'location' => 'Phoenix, AZ']]]];
+$r = $ex('look up ke7wil', false, $lk);
+t('lookup: clean sentence, no table headings, whole location', $r && $r['text'] === 'KE7WIL is connected to this node via node 641895 (Debian 13 ASR Test, Phoenix, Arizona). Station: Josh, Phoenix, AZ.');
+foreach (['look up ke7 wil', 'Look up K E 7 W I L.', 'lookup ke7-wil', 'who is ke7 w i l', 'find station ke7 wil'] as $p) { $r = $ex($p, false, $lk); t('lookup: spoken callsign ' . $p, $r && str_starts_with($r['text'], 'KE7WIL is connected to this node via node 641895')); }
+$r = $ex('look up w1aw', false, ['lookup' => static fn() => ['items' => []], 'station' => static fn($c) => ['points' => []]]);
+t('lookup: not here, no source says so plainly', $r && str_contains($r['text'], 'W1AW is not connected to this node right now') && str_contains($r['text'], 'QRZ login'));
+$r = $ex('look up w1aw', false, ['lookup' => static fn() => ['items' => []], 'station' => static fn($c) => ['points' => [['name' => 'Ward', 'location' => 'Newington, CT']]]]);
+t('lookup: not here but known by the station map', $r && $r['text'] === 'W1AW is not connected to this node right now. Station: Ward, Newington, CT.');
+$r = $ex('look up 641-895', false, $lk); t('lookup: node number joined', $r && $r['text'] === 'Node 641895 is KE7WIL, Debian 13 ASR Test, Phoenix, Arizona. It is connected to this node now.');
+$r = $ex('look up 641895', false, ['self' => static fn() => '641895'] + $lk); t('lookup: this node itself', $r && $r['text'] === 'Node 641895 is this node: KE7WIL, Debian 13 ASR Test, Phoenix, Arizona.');
+foreach (['add favorites 641-895', 'Add favourites 641 895', 'add 641895 to favourites', 'save node 641895 in my favorites'] as $p) t('favorites phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'addfav', 'node' => '641895']);
+foreach (['remove favorites 641-895', 'delete favourite 641895', 'remove 641895 from favourites'] as $p) t('favorites phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'delfav', 'node' => '641895']);
+$r = $ex('look up 641890', false, $lk + ['node' => static fn($n) => []]); t('lookup: unknown node and not connected', $r && str_contains($r['text'], 'not in this node\'s AllStar database') && str_contains($r['text'], 'not connected'));
+t('lookup: ordinary words are not joined', $ex('look up the last talker', true, ['talkers' => static fn() => []]) !== null && ($ex('who is talking now please', false) === null));
 $r = $ex('who is connected', false); t('extra: leaves other questions alone', $r === null && $ex('is the dmr bridge up', true) === null);
 $r = $ex('i can\'t hear anything', false); t('extra: troubleshooting', $r && str_contains($r['text'], 'Quick checks'));
 t('spoken node numbers', (function () { foreach (['connect to 53430', 'Connect to node 53430.', 'connect to 5 3 4 3 0', 'connect to 53,430', 'connect to five three four three zero', 'connect to fifty three thousand four hundred thirty', 'link 53430', 'connect me to node 5-3-4-3-0'] as $p) { if (asr_assistant_quick_action($p) !== ['action' => 'connect', 'node' => '53430']) { fwrite(STDERR, "bad: $p\n"); return false; } } return asr_assistant_quick_action('hang up on 53430') === ['action' => 'disconnect', 'node' => '53430'] && asr_assistant_quick_action('drop node 674984') === ['action' => 'disconnect', 'node' => '674984'] && asr_assistant_quick_action('connect to fifty three four thirty') === ['action' => 'connect', 'node' => '53430']; })());
@@ -206,7 +247,7 @@ $favStub = static fn() => ['rows' => [['label' => 'Netoholics Hub', 'node' => '6
 t('favorite and custom command phrases', asr_assistant_quick_action('add node 2000 to my favorites') === ['action' => 'addfav', 'node' => '2000'] && asr_assistant_quick_action('remove 2000 from favorites') === ['action' => 'delfav', 'node' => '2000'] && asr_assistant_quick_action('run favorite netoholics hub', false, $favStub) === ['action' => 'connect', 'node' => '674982'] && asr_assistant_quick_action('run favorite test', false, $favStub) === null && asr_assistant_quick_action('run command Status Check') === ['action' => 'custom_command', 'target' => 'status check']);
 t('ban phrases', asr_assistant_quick_action('ban w1aw', true) === ['action' => 'ban', 'target' => 'W1AW', 'bridge' => 'allstar-call'] && asr_assistant_quick_action('unban node 12345', true) === ['action' => 'unban', 'target' => '12345', 'bridge' => 'node'] && asr_assistant_quick_action('ban w1aw on echolink', true) === ['action' => 'ban', 'target' => 'W1AW', 'bridge' => 'echolink-call'] && asr_assistant_quick_action('ban w1aw', false) === null);
 $lk = asr_assistant_extra_answer('look up whoever just keyed up', true, ['talkers' => static fn() => [['callsign' => 'W1AW', 'node' => '2000']], 'lookup' => static fn() => ['items' => [['callsign' => 'W1AW', 'source' => 'ASL', 'node' => '2000']]]]);
-t('lookup whoever keyed up', is_array($lk) && str_contains($lk['text'], 'Last heard: W1AW') && str_contains($lk['text'], 'W1AW is on this node'));
+t('lookup whoever keyed up', is_array($lk) && str_contains($lk['text'], 'Last heard: W1AW') && str_contains($lk['text'], 'W1AW is connected to this node via node 2000'));
 $none = asr_assistant_extra_answer('look up the last talker', true, ['talkers' => static fn() => []]);
 t('lookup with nobody heard', is_array($none) && str_contains($none['text'], 'Nobody has keyed up'));
 $nf = asr_assistant_extra_answer('run favorite zzz', false, ['favorites' => $favStub]);
@@ -294,5 +335,18 @@ t('server copies identical', file_get_contents(__DIR__ . '/../asr-api.php') === 
 $reapply = file_get_contents(__DIR__ . '/../docker/layered-reapply.sh');
 t('docker reapply installs the reboot helper, sudoers line and a restart-policy-gated marker', str_contains($reapply, 'install_helper asr-reboot-helper.sh allscan-reimagined-reboot') && str_contains($reapply, 'NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now') && str_contains($reapply, 'ASR_CONTAINER_RESTART_OK:-0}" = "1"') && str_contains($reapply, '/etc/allscan-reimagined/container-restart-ok'));
 foreach (glob($dir . '/*') as $f) is_dir($f) ? (array_map('unlink', glob($f . '/*')) + [rmdir($f)]) : unlink($f); rmdir($dir);
+$favAdd = ['add 641895 to favorites', 'add 641-895 to favorites', 'add 641 895 to favorites', 'add 641895 to my favorites', 'add node 641895 to favorites', 'put 641895 in favorites', 'favorite 641895', 'Add 641895 to the favourites.', 'add 641895 to favorites please', 'Add 641895 to favorites, please.', 'save 641895 as a favorite', 'make 641895 a favorite', 'put node 641895 in my favorites list'];
+foreach ($favAdd as $p) t('favorites add phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'addfav', 'node' => '641895']);
+$favDel = ['remove 641895 from favorites', 'delete 641895 from my favorites', 'remove 641895 from the favourites.', 'remove node 641895 from favorites please', 'take 641895 off my favorites', 'drop 641895 from favorites', 'unfavorite 641895', 'remove 641-895 from favorites'];
+foreach ($favDel as $p) t('favorites remove phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'delfav', 'node' => '641895']);
+t('favorites edit never lists favorites', asr_assistant_favorite_edit_hint('add 641895 to favorites now sir', true) !== null && str_contains((string) asr_assistant_favorite_edit_hint('add 641895 to favorites now sir', false), 'permission') && asr_assistant_favorite_edit_hint('show my favorites', true) === null && asr_assistant_favorite_edit_hint('list favorites', true) === null && asr_assistant_favorite_edit_hint('what are my favorites', true) === null);
+t('favorites: dotted node number from voice typing', asr_assistant_quick_action('Add 641.895 to favorites.') === ['action' => 'addfav', 'node' => '641895'] && asr_assistant_quick_action('connect to 641.895') === ['action' => 'connect', 'node' => '641895']);
+foreach (['At 641-895 to favorites', 'ad 641895 to favorites', 'and 641895 in favorites'] as $p) t('mishear add: ' . $p, asr_assistant_quick_action($p) === ['action' => 'addfav', 'node' => '641895']);
+t('mishear remove', asr_assistant_quick_action('Rimove 641895 from favorites') === ['action' => 'delfav', 'node' => '641895']);
+t('garbled add never lists or adds a wrong node', asr_assistant_quick_action('Add 641-8952 favorites') === null && str_contains((string) asr_assistant_favorite_edit_hint('Add 641-8952 favorites', true), 'did not catch'));
+t('favorite number length guard', str_contains((string) asr_assistant_favorite_length_hint(asr_assistant_quick_action('add 641-8952 to favorites')), 'I heard 6418952; node numbers have 4 to 6 digits') && str_contains((string) asr_assistant_favorite_length_hint(asr_assistant_quick_action('add 64 to favorites')), 'I heard 64') && asr_assistant_favorite_length_hint(asr_assistant_quick_action('add 641895 to favorites')) === null && asr_assistant_favorite_length_hint(['action' => 'connect', 'node' => '12']) === null);
+foreach (['removed 641895 from favorites', 'move 641895 from favorites', 'I remove 641895 from favorites'] as $p) t('mishear remove: ' . $p, asr_assistant_quick_action($p) === ['action' => 'delfav', 'node' => '641895']);
+t('mishear never makes destructive non-favorites actions', asr_assistant_quick_action('at 641895 to favorites') === ['action' => 'addfav', 'node' => '641895'] && asr_assistant_quick_action('kik 641895') === null && asr_assistant_quick_action('and 641895') === null);
+t('plain verbs still win', asr_assistant_quick_action('remove 641895 from favorites') === ['action' => 'delfav', 'node' => '641895'] && asr_assistant_quick_action('add 641895 to favorites') === ['action' => 'addfav', 'node' => '641895']);
 echo "OK $n checks\n";
 
