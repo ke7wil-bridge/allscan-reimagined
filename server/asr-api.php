@@ -5021,7 +5021,19 @@ function asr_assistant_action_phrase(array $a): string {
     if (isset($names[$act])) return $names[$act] . '.';
     if ($act === 'schedule') return 'Updating the schedule.';
     $what = (string) ($a['node'] ?? $a['target'] ?? '');
-    return 'Sending: ' . str_replace('_', ' ', $act) . ($what !== '' ? ' ' . $what : '') . '.';
+    $on = (string) ($a['bridge'] ?? '');
+    // Plain words, never the internal action name (a voice would read "addfav" as a word).
+    $plain = [
+        'connect' => 'Connecting to node ' . $what, 'disconnect' => 'Disconnecting node ' . $what,
+        'monitor' => 'Listening to node ' . $what, 'localmonitor' => 'Local monitoring node ' . $what,
+        'addfav' => 'Adding ' . $what . ' to your favorites', 'delfav' => 'Removing ' . $what . ' from your favorites',
+        'custom_command' => 'Running the custom command ' . $what, 'net_connect' => 'Connecting the Net Bridge to ' . $what,
+        'net_mode' => 'Changing the Net Bridge mode to ' . $what, 'bridge_connect' => 'Connecting bridge ' . $what,
+        'bridge_disconnect' => 'Disconnecting bridge ' . $what, 'bridge_repair' => 'Repairing bridge ' . $what,
+        'kick' => 'Kicking ' . $what . ($on !== '' ? ' off bridge ' . $on : ''), 'ban' => 'Banning ' . $what, 'unban' => 'Removing the ban on ' . $what,
+    ];
+    if (isset($plain[$act])) return $plain[$act] . '.';
+    return 'Working on it.';
 }
 
 function asr_assistant_status_payload(): array {
