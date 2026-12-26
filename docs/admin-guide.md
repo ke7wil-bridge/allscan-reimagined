@@ -163,6 +163,8 @@ Each section has its own **Save** button, and it says what it saves. Updating an
 
 Themes are a per-browser choice (Menu → Theme), not a node setting.
 
+**ASR Assist** (optional, off by default) is under **My Account**. It answers questions about your node using Quick answers, a model on your own computer, or a cloud model. See the [ASR Assist guide](asr-assist-guide.md).
+
 ## 7. Signing in, and passkeys
 
 You sign in with your AllScan username and password. Nothing about this has changed.
