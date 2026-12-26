@@ -36,9 +36,9 @@ On the node you want in charge (use its own node number and any name you like):
 
 ## 3. Add each member
 
-On the member (its node number, and the controller's address on your network):
+On the member (its node number, and its own address on your network, as the controller reaches it):
 
-    sudo asrplus join --node 2001 --controller 192.168.1.10
+    sudo asrplus join --node 2001 --address 192.168.1.11
 
 It prints a line starting with `sudo asrplus approve ASRPLUS-JOIN-1:`.
 Copy that whole line and run it on the **controller**. The controller prints
@@ -77,7 +77,7 @@ Handy commands on any node:
 
 - Remove one member (on the controller): `sudo asrplus remove 2001`
 - Turn ASRPlus off on a node and delete its keys: `sudo asrplus off --yes`
-- Remove the program too: `sudo ./install.sh --remove` (after `off`)
+- Remove the program too: `sudo ./install.sh --remove` (after `off`; it also clears the old settings files so a new network starts clean)
 
 - [ ] After `remove`, that member can no longer reach the controller.
 
