@@ -5787,17 +5787,47 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         $tools[] = 'favorites';
         $hits = asr_assistant_find_favorite(trim($m[1]), $get('favorites', null) ? static fn() => ($get('favorites', 'asr_favorites_payload'))() : null);
         $text = $hits ? 'More than one favorite matches "' . $clean($m[1], 40) . '". Say the node number instead, for example "connect to ' . $hits[0] . '".' : 'No favorite matches "' . $clean($m[1], 40) . '". Say "list favorites" to see them.';
-    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|lookup|find)\s+(?:(?:the\s+)?(?:node|call\s*sign|callsign|station)\s+)?([a-z0-9]{3,10})\s*[.!?]?$/', $q, $m) && !$has('/\b(connected|talking|keyed|on)\b/')) {
+    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|lookup|find)\s+(?:the\s+)?(?:(?:node|call\s*sign|callsign|station)\s+)?(.+?)\s*[.!?]?$/', $q, $m) && ($needle = (static function (string $s): string {
+        // Voice writes "ke7 wil", "k e 7 w i l" or "641-895": join the pieces only when the result is a node number or looks like a callsign.
+        $s = trim((string) preg_replace('/\s+/', ' ', strtolower($s)));
+        $j = (string) preg_replace('/(?<=[a-z0-9])[\s\-.]+(?=[a-z0-9])/', '', $s);
+        if (preg_match('/^[0-9]{3,8}$/', $j)) return $j;
+        return strlen($s) <= 20 && preg_match('/^(?:[a-z]{1,2}|[0-9][a-z]|[a-z][0-9])[0-9][a-z]{1,4}$/', $j) ? strtoupper($j) : '';
+    })($m[1])) !== '') {
         $tools[] = 'lookup';
-        $needle = strtoupper($m[1]);
+        $lookupFn = $get('lookup', 'asr_lookup_payload');
+        $items = is_callable($lookupFn) ? array_values(array_filter((array) ($lookupFn()['items'] ?? []), 'is_array')) : [];
+        $nodeFn = $get('node', 'asr_lookup_node_record');
+        $recOf = static fn(string $node): array => is_callable($nodeFn) ? (array) $nodeFn($node) : [];
+        $nodeRec = static function (string $node) use ($recOf, $clean): string {
+            $r = $recOf($node);
+            if (!$r) return '';
+            return implode(', ', array_filter([$clean($r['desc'] ?? '', 80), $clean($r['location'] ?? '', 80)], static fn($v) => $v !== ''));
+        };
         if (ctype_digit($needle)) {
-            $rec = ($get('node', 'asr_lookup_node_record'))($needle);
-            $text = $rec ? 'Node ' . $needle . ': ' . trim($clean($rec['name'] ?? '', 40) . ' ' . $clean($rec['desc'] ?? '', 60) . (($rec['location'] ?? '') !== '' ? ' (' . $clean($rec['location'], 60) . ')' : '')) . '.' : 'Node ' . $needle . ' is not in this node\'s AllStar database.';
+            $rec = $recOf($needle);
+            $here = array_filter($items, static fn($it) => (string) ($it['node'] ?? '') === $needle);
+            $text = $rec ? 'Node ' . $needle . ' is ' . implode(', ', array_filter([$clean($rec['name'] ?? '', 60), $nodeRec($needle)], static fn($v) => $v !== '')) . '.' : 'Node ' . $needle . ' is not in this node\'s AllStar database.';
+            $text .= $here ? ' It is connected to this node now.' : ' It is not connected to this node right now.';
         } else {
-            $items = (array) (($get('lookup', 'asr_lookup_payload'))()['items'] ?? []);
             $hits = [];
-            foreach ($items as $it) if (is_array($it) && (strcasecmp((string) ($it['callsign'] ?? ''), $needle) === 0 || strcasecmp((string) ($it['label'] ?? ''), $needle) === 0)) $hits[] = $clean($it['source'] ?? '', 30) . ' ' . $clean($it['label'] ?? $it['callsign'] ?? '', 40) . (($it['node'] ?? '') !== '' ? ' node ' . $clean($it['node'], 10) : '');
-            $text = $hits ? $needle . ' is on this node: ' . implode('; ', array_slice($hits, 0, 4)) . '.' : $needle . ' is not connected to this node right now. ASR Assist only reads this node\'s own data.';
+            foreach ($items as $it) {
+                if (strcasecmp((string) ($it['callsign'] ?? ''), $needle) !== 0 && strcasecmp((string) ($it['label'] ?? ''), $needle) !== 0 && stripos((string) ($it['label'] ?? ''), $needle . ' ') !== 0) continue;
+                $node = $clean($it['node'] ?? '', 10);
+                $what = $node !== '' && ctype_digit($node) ? $nodeRec($node) : '';
+                if ($what === '') $what = trim((string) preg_replace('/^' . preg_quote($needle, '/') . '\b\s*/i', '', $clean($it['label'] ?? '', 120)));
+                $hits[] = $node !== '' ? 'node ' . $node . ($what !== '' ? ' (' . $what . ')' : '') : 'a direct client' . ($what !== '' ? ' (' . $what . ')' : '');
+            }
+            $info = '';
+            $station = $get('station', 'asr_station_map_payload');
+            if (preg_match('/^[A-Z]{1,2}[0-9][A-Z0-9]{1,4}$/', $needle) && is_callable($station)) {
+                try {
+                    $p = (array) ($station([$needle])['points'] ?? []);
+                    if ($p && is_array($p[0])) $info = implode(', ', array_filter([$clean($p[0]['name'] ?? '', 60), $clean($p[0]['location'] ?? '', 80)], static fn($v) => $v !== ''));
+                } catch (Throwable $e) { $info = ''; }
+            }
+            $text = $needle . ($hits ? ' is connected to this node via ' . implode('; ', array_slice($hits, 0, 3)) . '.' : ' is not connected to this node right now.')
+                . ($info !== '' ? ' Station: ' . $info . '.' : ($hits ? '' : ' I have no name or location for it (ASR shows those only when a QRZ login is set up).'));
         }
     }
     return $text === null ? null : ['text' => asr_assistant_clean_text($text, ASR_ASSISTANT_LIMITS['replyChars']), 'tools' => $tools, 'mode' => 'quick'];

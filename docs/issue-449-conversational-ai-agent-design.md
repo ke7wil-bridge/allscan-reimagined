@@ -269,3 +269,16 @@ Voice often types a node number with a hyphen or a space ("641-895", "641 895").
 Quick commands and answers join such digit groups into one number before they
 parse it (connect, disconnect, monitor, favorites, lookup, "is N connected").
 Read-aloud still says node numbers digit by digit.
+
+### Lookup answers (2026-12-26)
+
+"look up X" / "who is X" / "find X" takes a callsign or a node number. Spoken
+callsigns split by spaces or hyphens ("ke7 wil", "K E 7 W I L", "ke7-wil") are
+joined first, but only when the result looks like a callsign or a node number;
+ordinary words are never joined. It uses only what the Lookup page already uses:
+this node's connection list (`asr_lookup_payload`), the AllStar node database
+(`asr_lookup_node_record`) and the station map backend (`asr_station_map_payload`,
+QRZ only when a QRZ login is set up, with its own cache and limits). Answer:
+"KE7WIL is connected to this node via node 641895 (Debian 13 ASR Test, Phoenix,
+Arizona). Station: Name, City, ST." When the station is not connected here it
+says so, and it says plainly when no name or location is available.
