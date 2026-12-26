@@ -33,6 +33,7 @@ DOCKER_HOME = Path("/var/cache/allscan-reimagined/docker-home")
 DOCKER_CONFIG = Path("/var/cache/allscan-reimagined/docker-config")
 DOCKER_BUILDX = Path("/var/cache/allscan-reimagined/buildx")
 GATE = Path("/run/lock/allscan-reimagined-container-updater.lock")
+ASRPLUS_LIB = Path("/usr/local/lib/asrplus")
 JOB_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}")
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*")
 ACTIVE = {"queued", "preflight", "downloading", "verifying", "staging", "building",
@@ -2289,6 +2290,24 @@ def rollback_info_for_job(job: str, request: dict[str, Any]) -> dict[str, Any]:
     return info
 
 
+def update_asrplus(staged: Path, job: str) -> None:
+    """Update an ASRPlus installed on this Docker host, as install.sh does on a
+    native node. It never installs ASRPlus and a problem never undoes ASR."""
+    installer = staged / "payload/asrplus/install.sh"
+    if not ASRPLUS_LIB.is_dir() or not installer.is_file():
+        return
+    try:
+        # Its own transient unit: this worker's sandbox cannot write /etc or /usr/local/lib.
+        updated = run(["/usr/bin/systemd-run", "--wait", "--collect", "--quiet",
+                       f"--unit=allscan-reimagined-asrplus-update-{job}",
+                       "/bin/sh", str(installer), "--upgrade"], timeout=600).returncode == 0
+    except Exception:  # ASR is already complete; nothing here may restore it
+        updated = False
+    if not updated:
+        print("WARNING: ASRPlus was not updated; the previous ASRPlus was kept running.",
+              file=sys.stderr, flush=True)
+
+
 def run_job(job: str) -> int:
     with guard(wait_seconds=5):
         job_data = read_status(job)
@@ -2438,6 +2457,7 @@ def run_job(job: str) -> int:
                       {"echoLinkAuthority": "restored", "imageId": public_target_id,
                        "offer": expected} if public_authority is not None else {}))
             clear_resolved_failed_units(job)
+            update_asrplus(staged, job)
             return 0
         except Exception as exc:
             reason = str(exc)[:240] if isinstance(exc, UpdateError) else "The container update failed unexpectedly."

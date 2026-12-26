@@ -3970,8 +3970,84 @@ function asr_favorite_manage_action(string $operation, string $requested, string
     return asr_favorites_manager($arguments);
 }
 
+/**
+ * Docker nodes: the ASR web container has no Asterisk binary, so Drop Client talks
+ * to the Asterisk container over the AMI link AllScan already uses. Only the fixed
+ * commands below are ever sent; the node and channel are format-checked.
+ */
+function asr_drop_uses_ami(): bool {
+    return !is_executable('/usr/sbin/asterisk');
+}
+
+function asr_drop_ami_run(array $commands): array {
+    global $amicfg;
+
+    require_once __DIR__ . '/astapi/AMI.php';
+    $messages = [];
+    if (!getAmiCfg($messages) || empty($amicfg->host) || empty($amicfg->port) || empty($amicfg->user)) {
+        asr_error('Asterisk manager credentials are unavailable.', 503);
+    }
+    $ami = new AMI();
+    $fp = $ami->connect($amicfg->host, $amicfg->port);
+    if ($fp === false) asr_error('Could not reach the Asterisk container.', 503);
+    if ($ami->login($fp, $amicfg->user, $amicfg->pass, false) === false) {
+        fclose($fp);
+        asr_error('Asterisk manager login failed.', 503);
+    }
+    $out = [];
+    foreach ($commands as $key => $command) {
+        $out[$key] = (string) $ami->commandOutput($fp, $command);
+    }
+    fclose($fp);
+    return $out;
+}
+
+function asr_drop_ami_node(): string {
+    $node = (string) (asr_runtime_config()['node'] ?? '');
+    if (!preg_match('/^\d{3,10}$/', $node)) asr_error('Local node number is unavailable.', 503);
+    return $node;
+}
+
+/** Same lines as allscan_wt_clients.sh ("label|ip|channel"), built from fixed AMI commands. */
+function asr_drop_ami_listing(): string {
+    $node = asr_drop_ami_node();
+    $base = asr_drop_ami_run([
+        'channels' => 'core show channels concise',
+        'iax' => 'iax2 show channels',
+        'lstats' => 'rpt lstats ' . $node,
+    ]);
+    $lines = [];
+    foreach (preg_split('/\R/', $base['channels']) ?: [] as $row) {
+        $channel = explode('!', $row)[0];
+        if (!preg_match('/^IAX2\/[A-Za-z0-9_.@:+-]+-[0-9]+$/', $channel)) continue;
+        if (str_starts_with($channel, 'IAX2/allstar-public-')) {
+            $padded = sprintf('%05d', (int) substr($channel, strrpos($channel, '-') + 1));
+            $ip = '';
+            foreach (preg_split('/\R/', $base['iax']) ?: [] as $iaxRow) {
+                $f = preg_split('/\s+/', trim($iaxRow));
+                if (isset($f[3]) && str_starts_with($f[3], $padded . '/')) { $ip = $f[1]; break; }
+            }
+            if ($ip === '') continue;
+            $call = 'Web Transceiver';
+            foreach (preg_split('/\R/', $base['lstats']) ?: [] as $stat) {
+                $f = preg_split('/\s+/', trim($stat));
+                if (isset($f[3]) && $f[1] === $ip && $f[3] === 'IN') { $call = $f[0]; break; }
+            }
+            $lines[] = "$call (Web Transceiver)|$ip|$channel";
+            continue;
+        }
+        $name = preg_replace('/-[0-9]+$/', '', substr($channel, 5));
+        if (preg_match('/^(127\.0\.0\.1:.*|radio-secure|radio)$/', $name)) continue;
+        if (preg_match('/^(\d{1,3}\.){3}\d{1,3}(:\d+)?$/', $name)) continue;
+        $lines[] = "$name|0.0.0.0|$channel";
+    }
+    return implode("\n", $lines) . "\n";
+}
+
 function asr_drop_clients(): array {
-    $raw = shell_exec('sudo /usr/local/bin/allscan_wt_clients.sh 2>/dev/null');
+    $raw = asr_drop_uses_ami()
+        ? asr_drop_ami_listing()
+        : shell_exec('sudo /usr/local/bin/allscan_wt_clients.sh 2>/dev/null');
     $clients = [];
     foreach (preg_split('/\R/', (string) $raw) ?: [] as $line) {
         $parts = explode('|', trim($line), 3);
@@ -4000,10 +4076,24 @@ function asr_drop_client(string $channel): array {
         asr_error('Unsafe channel name rejected.');
     }
 
-    $command = 'sudo /usr/local/bin/allscan_wt_clients.sh drop ' . escapeshellarg($channel) . ' 2>&1';
-    $output = trim((string) shell_exec($command));
-    if (stripos($output, 'Drop requested:') !== 0) {
-        asr_error($output ?: 'Asterisk did not accept the hangup request.', 500);
+    if (asr_drop_uses_ami()) {
+        // Only an IAX2 channel Asterisk is listing right now can be hung up.
+        $live = asr_drop_ami_run(['channels' => 'core show channels concise'])['channels'];
+        $found = false;
+        foreach (preg_split('/\R/', $live) ?: [] as $row) {
+            if (explode('!', $row)[0] === $channel) { $found = true; break; }
+        }
+        if (!$found) asr_error('That client is no longer connected.', 404);
+        $output = trim(asr_drop_ami_run(['hangup' => 'channel request hangup ' . $channel])['hangup']);
+        if (!preg_match('/requested hangup|success/i', $output)) {
+            asr_error($output ?: 'Asterisk did not accept the hangup request.', 500);
+        }
+    } else {
+        $command = 'sudo /usr/local/bin/allscan_wt_clients.sh drop ' . escapeshellarg($channel) . ' 2>&1';
+        $output = trim((string) shell_exec($command));
+        if (stripos($output, 'Drop requested:') !== 0) {
+            asr_error($output ?: 'Asterisk did not accept the hangup request.', 500);
+        }
     }
 
     $message = "Dropped {$channel}.";

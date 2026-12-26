@@ -222,6 +222,69 @@ class AdoptTests(unittest.TestCase):
             result = self.run_setup("adopt", "scan", "--profile", str(self.profile))
             self.assertEqual(result.returncode, 2, features)
 
+    def _replace_node(self):
+        self.temp.cleanup()
+        self.temp = tempfile.TemporaryDirectory()
+        self.node = Path(self.temp.name) / "node"
+        self.profile = Path(self.temp.name) / "profile.json"
+        self.seed(extras=False)
+
+    def _adopt_in_process(self, host):
+        sys.path.insert(0, str(ROOT / "common"))
+        import asrplus_adopt as adopt
+        profile = adopt.load_profile(host, str(self.profile))
+        saved = lambda payload: (self.node / "etc/allscan-reimagined").mkdir(parents=True, exist_ok=True) or \
+            (self.node / "etc/allscan-reimagined/asrplus-network.json").write_text(json.dumps(payload))
+        return adopt, lambda: adopt.apply(host, profile, "1999", "Example Net", saved)
+
+    def test_apply_that_fails_midway_puts_everything_back_by_itself(self):
+        self._replace_node()
+        before = tree_hashes(self.node)
+        sys.path.insert(0, str(ROOT / "common"))
+        import asrplus_adopt as adopt
+        host = adopt.Host(self.node, False)
+
+        failures = []
+
+        def broken(*args):  # fails once, like a unit that will not start; the undo then works
+            if args and args[0] == "enable" and not failures:
+                failures.append(args)
+                raise adopt.AdoptError("systemctl enable failed")
+        host.systemctl = broken
+        adopt_module, run = self._adopt_in_process(host)
+        with self.assertRaises(adopt.AdoptError) as caught:
+            run()
+        self.assertIn("put back", str(caught.exception))
+        self.assertEqual(tree_hashes(self.node), before)
+        self.assertTrue(failures)
+
+    def test_rollback_removes_the_page_link_the_status_unit_creates_later(self):
+        self._replace_node()
+        link = self.node / "var/www/html/asr/asrplus"
+        link.unlink()  # a node whose page link is not there yet
+        before = tree_hashes(self.node)
+        self.assertEqual(self.apply().returncode, 0)
+        link.symlink_to("/var/www/html/asrplus")  # what the unit's ExecStartPre does on first start
+        self.assertEqual(self.run_setup("adopt", "rollback", "--yes").returncode, 0)
+        self.assertEqual(tree_hashes(self.node), before)
+
+    def test_apply_that_does_not_verify_is_undone_by_itself(self):
+        self._replace_node()
+        before = tree_hashes(self.node)
+        sys.path.insert(0, str(ROOT / "common"))
+        import asrplus_adopt as adopt
+        host = adopt.Host(self.node, False)
+        adopt_module, run = self._adopt_in_process(host)
+        original = adopt.verify
+        adopt.verify = lambda host: ["asrplus-status.service changed"]
+        try:
+            with self.assertRaises(adopt.AdoptError) as caught:
+                run()
+        finally:
+            adopt.verify = original
+        self.assertIn("did not check out", str(caught.exception))
+        self.assertEqual(tree_hashes(self.node), before)
+
     def test_install_side_by_side_is_sound_shell(self):
         script = (ROOT / "package/install.sh").read_text()
         self.assertEqual(RUN(["sh", "-n", str(ROOT / "package/install.sh")]).returncode, 0)

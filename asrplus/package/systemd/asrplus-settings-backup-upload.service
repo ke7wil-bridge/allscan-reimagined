@@ -23,6 +23,9 @@ ProtectClock=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RuntimeDirectory=asrplus-share
 RuntimeDirectoryMode=0700
+# Shared by the two backup copy units, which can run at the same moment: without
+# this, whichever finishes first deletes the folder under the other (226/NAMESPACE).
+RuntimeDirectoryPreserve=yes
 ReadWritePaths=/var/lib/asrplus-settings-backup
 ReadWritePaths=/var/lib/asrplus-settings-backup-status
 # Folder destinations are limited to these roots by the uploader itself.
