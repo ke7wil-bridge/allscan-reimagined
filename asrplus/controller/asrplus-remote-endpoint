@@ -300,7 +300,7 @@ def update_facts(payload: dict) -> dict:
              if payload.get("asrplus_managed") in {"package", "adopted"} else "unknown"}
     facts["app_rpt"] = payload.get("app_rpt") if payload.get("app_rpt") in {"running", "down"} else "unknown"
     record = payload.get("asrplus_self_update")
-    if isinstance(record, dict) and record.get("result") in {"updated", "restored", "failed"}:
+    if isinstance(record, dict) and record.get("result") in {"updated", "current", "restored", "failed"}:
         facts["asrplus_self_update"] = {"result": record["result"]} | {
             key: record[key] for key in ("from", "to")
             if asrplus_network.clean_version(record.get(key))} | (
