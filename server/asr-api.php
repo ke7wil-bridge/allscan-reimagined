@@ -5056,6 +5056,8 @@ function asr_assistant_ask_payload(): array {
     // Plain commands are matched on the node first, in every mode, so they never depend on a model.
     $quick = modifyOk() ? asr_assistant_quick_action($question, adminUser()) : null;
     if ($quick) return ['ok' => true, 'text' => asr_assistant_action_phrase($quick), 'tools' => [], 'actions' => [$quick], 'mode' => $config['provider']];
+    $favHint = asr_assistant_favorite_edit_hint($question, modifyOk());
+    if ($favHint !== null) return ['ok' => true, 'text' => $favHint, 'tools' => [], 'actions' => [], 'mode' => $config['provider']];
     if ($config['provider'] !== 'quick') {
         $result = asr_assistant_model_turn($config, $question, null, null, null, null, null, modifyOk(), adminUser());
         if (!$result['ok']) asr_error($result['error'], $result['status'] ?? 502);
@@ -5492,6 +5494,14 @@ function asr_assistant_speech_numbers(string $q): string {
     return trim($m[1]) . ' ' . $out;
 }
 
+/** A favorites edit (verb + node number + "favorite") must never fall through to the favorites list. */
+function asr_assistant_favorite_edit_hint(string $question, bool $canModify): ?string {
+    $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
+    $q = asr_assistant_join_digits(asr_assistant_speech_numbers($q));
+    if (!preg_match('/\b(?:add|save|put|store|keep|remove|delete|drop|take|clear|make|set|mark|un-?favou?rite|favou?rite)\b/', $q) || !preg_match('/\bfavou?rites?\b/', $q) || !preg_match('/\b[0-9]{1,7}\b/', $q)) return null;
+    if (!$canModify) return 'Changing favorites needs permission to control nodes.';
+    return 'I did not catch that. Say, for example, "add 641895 to favorites" or "remove 641895 from favorites".';
+}
 function asr_assistant_quick_action(string $question, bool $admin = false, ?callable $favorites = null): ?array {
     $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
     $q = preg_replace('/^(?:please\s+|can you\s+|could you\s+)/', '', (string) $q);
@@ -5504,8 +5514,13 @@ function asr_assistant_quick_action(string $question, bool $admin = false, ?call
     }
     if (preg_match('/^(?:add|save)\s+(?:a\s+|the\s+|my\s+)?(?:new\s+)?favou?rites?\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
     if (preg_match('/^(?:remove|delete|drop)\s+(?:the\s+|my\s+)?favou?rites?\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
-    if (preg_match('/^(?:add|save)\s+(?:node\s+)?([0-9]{1,7})\s+(?:to|in|as)\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
-    if (preg_match('/^(?:remove|delete|drop)\s+(?:node\s+)?([0-9]{1,7})\s+from\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
+    // Natural favorites phrasings: "add 641895 to favorites", "put 641895 in my favorites list", "favorite 641895", "make node 641895 a favorite".
+    $favNoise = preg_replace('/[\s,.!?]*\b(?:please|thanks|thank you)\b[\s.!?]*$/', '', $q);
+    if (preg_match('/^(?:add|save|put|store|keep)\s+(?:node\s+)?([0-9]{1,7})\s+(?:to|in|into|on|as|under)\s+(?:my\s+|the\s+|a\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m)
+        || preg_match('/^(?:make|set|mark)\s+(?:node\s+)?([0-9]{1,7})\s+(?:as\s+)?a\s+favou?rite\s*[.!?]?$/', (string) $favNoise, $m)
+        || preg_match('/^favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', (string) $favNoise, $m)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:remove|delete|drop|take|clear)\s+(?:node\s+)?([0-9]{1,7})\s+(?:from|out\s+of|off)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m)
+        || preg_match('/^un-?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', (string) $favNoise, $m)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:run|press|send|use)\s+(?:the\s+)?(?:custom\s+)?command\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('custom_command', '', trim($m[1]));
     if (preg_match('/^(?:run|call|dial|connect(?:\s+to)?|go\s+to)\s+(?:the\s+)?favou?rite\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) {
         $hits = asr_assistant_find_favorite(trim($m[1]), $favorites);

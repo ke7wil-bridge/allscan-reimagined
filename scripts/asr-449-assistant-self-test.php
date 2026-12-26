@@ -335,5 +335,10 @@ t('server copies identical', file_get_contents(__DIR__ . '/../asr-api.php') === 
 $reapply = file_get_contents(__DIR__ . '/../docker/layered-reapply.sh');
 t('docker reapply installs the reboot helper, sudoers line and a restart-policy-gated marker', str_contains($reapply, 'install_helper asr-reboot-helper.sh allscan-reimagined-reboot') && str_contains($reapply, 'NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now') && str_contains($reapply, 'ASR_CONTAINER_RESTART_OK:-0}" = "1"') && str_contains($reapply, '/etc/allscan-reimagined/container-restart-ok'));
 foreach (glob($dir . '/*') as $f) is_dir($f) ? (array_map('unlink', glob($f . '/*')) + [rmdir($f)]) : unlink($f); rmdir($dir);
+$favAdd = ['add 641895 to favorites', 'add 641-895 to favorites', 'add 641 895 to favorites', 'add 641895 to my favorites', 'add node 641895 to favorites', 'put 641895 in favorites', 'favorite 641895', 'Add 641895 to the favourites.', 'add 641895 to favorites please', 'Add 641895 to favorites, please.', 'save 641895 as a favorite', 'make 641895 a favorite', 'put node 641895 in my favorites list'];
+foreach ($favAdd as $p) t('favorites add phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'addfav', 'node' => '641895']);
+$favDel = ['remove 641895 from favorites', 'delete 641895 from my favorites', 'remove 641895 from the favourites.', 'remove node 641895 from favorites please', 'take 641895 off my favorites', 'drop 641895 from favorites', 'unfavorite 641895', 'remove 641-895 from favorites'];
+foreach ($favDel as $p) t('favorites remove phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'delfav', 'node' => '641895']);
+t('favorites edit never lists favorites', asr_assistant_favorite_edit_hint('add 641895 to favorites now sir', true) !== null && str_contains((string) asr_assistant_favorite_edit_hint('add 641895 to favorites now sir', false), 'permission') && asr_assistant_favorite_edit_hint('show my favorites', true) === null && asr_assistant_favorite_edit_hint('list favorites', true) === null && asr_assistant_favorite_edit_hint('what are my favorites', true) === null);
 echo "OK $n checks\n";
 
