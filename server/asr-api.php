@@ -5104,11 +5104,11 @@ function asr_assistant_config(string $path = ASR_ASSISTANT_STATE): array {
     $raw = is_array($raw) ? $raw : [];
     $items = asr_assistant_share_items();
     $share = array_values(array_filter(is_array($raw['share'] ?? null) ? $raw['share'] : [], static fn($k) => is_string($k) && isset($items[$k])));
-    $provider = in_array($raw['provider'] ?? '', ['local', 'cloud'], true) ? $raw['provider'] : 'quick';
+    // A saved 'local' (model on your own computer) choice from an earlier build falls back to Quick answers.
+    $provider = ($raw['provider'] ?? '') === 'cloud' ? 'cloud' : 'quick';
     return [
         'enabled' => ($raw['enabled'] ?? false) === true,
         'provider' => $provider,
-        'localUrl' => is_string($raw['localUrl'] ?? null) ? $raw['localUrl'] : '',
         'cloudUrl' => is_string($raw['cloudUrl'] ?? null) && $raw['cloudUrl'] !== '' ? $raw['cloudUrl'] : 'https://api.openai.com/v1',
         'model' => is_string($raw['model'] ?? null) ? $raw['model'] : '',
         'share' => array_values(array_unique($share)),
@@ -5142,7 +5142,7 @@ function asr_assistant_capabilities(?callable $reader = null): array {
 
 function asr_assistant_settings_view(array $config, string $keyPath = ASR_ASSISTANT_KEY_FILE): array {
     return [
-        'provider' => $config['provider'], 'localUrl' => $config['localUrl'], 'cloudUrl' => $config['cloudUrl'], 'model' => $config['model'],
+        'provider' => $config['provider'], 'cloudUrl' => $config['cloudUrl'], 'model' => $config['model'],
         'share' => $config['share'], 'items' => array_values(asr_assistant_share_items()),
         'keySaved' => asr_assistant_key_load($keyPath) !== '',
     ];
@@ -5174,19 +5174,15 @@ function asr_assistant_key_clear(string $path = ASR_ASSISTANT_KEY_FILE): bool {
 /** Validate and store admin settings. Returns an error string or '' on success. */
 function asr_assistant_settings_save(array $input, string $path = ASR_ASSISTANT_STATE, string $keyPath = ASR_ASSISTANT_KEY_FILE, bool $allowLoopback = false): string {
     $provider = (string) ($input['provider'] ?? 'quick');
-    if (!in_array($provider, ['quick', 'local', 'cloud'], true)) return 'Choose Quick answers, a model on your computer, or a cloud model.';
+    if (!in_array($provider, ['quick', 'cloud'], true)) return 'Choose Quick answers or a cloud model.';
     $items = asr_assistant_share_items();
     $shareIn = $input['share'] ?? [];
     if (!is_array($shareIn)) return 'The sharing list is not valid.';
     foreach ($shareIn as $k) if (!is_string($k) || !isset($items[$k])) return 'That item cannot be shared with ASR Assist.';
-    $localUrl = trim((string) ($input['localUrl'] ?? '')); $cloudUrl = trim((string) ($input['cloudUrl'] ?? ''));
+    $cloudUrl = trim((string) ($input['cloudUrl'] ?? ''));
     $model = asr_assistant_clean_text((string) ($input['model'] ?? ''), 80);
     $newKey = trim((string) ($input['apiKey'] ?? ''));
     if (strlen($newKey) > 300 || preg_match('/[\x00-\x1f\x7f\s]/', $newKey)) return 'The API key looks invalid.';
-    if ($provider === 'local') {
-        $bad = asr_assistant_url_problem($localUrl, 'local', $allowLoopback);
-        if ($bad !== '') return $bad;
-    }
     if ($provider === 'cloud') {
         $bad = asr_assistant_url_problem($cloudUrl, 'cloud', $allowLoopback);
         if ($bad !== '') return $bad;
@@ -5200,7 +5196,7 @@ function asr_assistant_settings_save(array $input, string $path = ASR_ASSISTANT_
     $current = is_readable($path) ? json_decode((string) file_get_contents($path), true) : null;
     $current = is_array($current) ? $current : [];
     $enabled = array_key_exists('enabled', $input) ? (string) $input['enabled'] === '1' : ($current['enabled'] ?? false) === true;
-    $next = ['enabled' => $enabled, 'provider' => $provider, 'localUrl' => $localUrl, 'cloudUrl' => $cloudUrl, 'model' => $model, 'share' => array_values(array_unique($shareIn))];
+    $next = ['enabled' => $enabled, 'provider' => $provider, 'cloudUrl' => $cloudUrl, 'model' => $model, 'share' => array_values(array_unique($shareIn))];
     $temporary = $path . '.tmp.' . getmypid();
     if (@file_put_contents($temporary, (string) json_encode($next, JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX) === false) return 'ASR Assist settings could not be saved on this node.';
     @chmod($temporary, 0660);
@@ -5231,7 +5227,7 @@ function asr_assistant_ip_class(string $ip): string {
 function asr_assistant_url_resolve(string $url, string $kind, bool $allowLoopback = false): array {
     $fail = static fn(string $m): array => [$m, '', '', '', 0, ''];
     $parts = parse_url($url);
-    if (!is_array($parts) || !isset($parts['host']) || !in_array($parts['scheme'] ?? '', ['http', 'https'], true) || isset($parts['user']) || isset($parts['pass'])) return $fail('Enter a full address such as http://192.168.1.20:11434/v1.');
+    if (!is_array($parts) || !isset($parts['host']) || !in_array($parts['scheme'] ?? '', ['http', 'https'], true) || isset($parts['user']) || isset($parts['pass'])) return $fail('Enter a full address such as https://api.openai.com/v1.');
     $host = trim((string) $parts['host'], '[]');
     $scheme = (string) $parts['scheme'];
     $port = (int) ($parts['port'] ?? ($scheme === 'https' ? 443 : 80));
@@ -5244,10 +5240,9 @@ function asr_assistant_url_resolve(string $url, string $kind, bool $allowLoopbac
     if (!$ips) return $fail('That address could not be found.');
     foreach ($ips as $ip) {
         $class = asr_assistant_ip_class($ip);
-        if ($class === 'loopback' && !$allowLoopback) return $fail('That address is this node itself. Use the address of your own computer.');
+        if ($class === 'loopback' && !$allowLoopback) return $fail('That address is this node itself. Enter the public address of your cloud service.');
         if ($class === 'blocked' || $class === 'invalid') return $fail('That address is not allowed.');
         if ($kind === 'cloud' && $class === 'private' && !$allowLoopback) return $fail('A cloud address must be a public internet address.');
-        if ($kind === 'local' && $class === 'public' && $scheme !== 'https') return $fail('A model outside your network must use https.');
     }
     if ($kind === 'cloud' && $scheme !== 'https' && !$allowLoopback) return $fail('A cloud address must start with https://.');
     return ['', $ips[0], $host, $scheme, $port, $path];
@@ -5573,7 +5568,7 @@ function asr_assistant_model_turn(array $config, string $question, ?callable $re
     $transport = $transport ?? static fn(string $url, string $kind, array $h, array $p): array => asr_assistant_http_post($url, $kind, $h, $p);
     $fail = static fn(string $e, int $s = 502): array => ['ok' => false, 'error' => $e, 'status' => $s];
     $kind = $config['provider'];
-    $url = $kind === 'cloud' ? $config['cloudUrl'] : $config['localUrl'];
+    $url = $config['cloudUrl'];
     $headers = [];
     if ($kind === 'cloud') {
         $key = asr_assistant_key_load($keyPath);
@@ -5608,7 +5603,13 @@ function asr_assistant_model_turn(array $config, string $question, ?callable $re
                 return ['ok' => true, 'text' => asr_assistant_clean_text($text, ASR_ASSISTANT_LIMITS['replyChars']), 'tools' => array_values(array_unique($used)), 'actions' => $actions];
             }
             if ($calls >= ASR_ASSISTANT_MODEL_LIMITS['toolCalls']) return $fail('The model kept asking for more data. Try a simpler question.');
-            $messages[] = ['role' => 'assistant', 'content' => is_string($message['content'] ?? null) ? $message['content'] : '', 'tool_calls' => array_map(static fn($c) => ['id' => (string) ($c['id'] ?? ''), 'type' => 'function', 'function' => ['name' => (string) ($c['function']['name'] ?? ''), 'arguments' => '{}']], $toolCalls)];
+            $messages[] = ['role' => 'assistant', 'content' => is_string($message['content'] ?? null) ? $message['content'] : '', 'tool_calls' => array_map(static function ($c) {
+                $call = ['id' => (string) ($c['id'] ?? ''), 'type' => 'function', 'function' => ['name' => (string) ($c['function']['name'] ?? ''), 'arguments' => '{}']];
+                // Gemini 3 models require their thought signature to be handed back with the tool call.
+                $sig = $c['extra_content']['google']['thought_signature'] ?? null;
+                if (is_string($sig) && $sig !== '' && strlen($sig) <= 8192) $call['extra_content'] = ['google' => ['thought_signature' => $sig]];
+                return $call;
+            }, $toolCalls)];
             foreach ($toolCalls as $call) {
                 $name = (string) ($call['function']['name'] ?? '');
                 if (++$calls > ASR_ASSISTANT_MODEL_LIMITS['toolCalls']) $content = json_encode(['error' => 'Too many tool calls.']);

@@ -24,7 +24,7 @@ try {
   for (const fixture of ['off', 'guest', 'user-chat', 'user-error', 'admin-settings']) {
     for (const mobile of fixture === 'admin-settings' || fixture === 'user-chat' ? [false, true] : [false]) {
       const page = await browser.newPage({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 } })
-      const server = { enabled: fixture === 'user-chat' || fixture === 'user-error', provider: 'quick', localUrl: '', cloudUrl: 'https://api.openai.com/v1', model: '', share: [], keySaved: false }
+      const server = { enabled: fixture === 'user-chat' || fixture === 'user-error', provider: 'quick', cloudUrl: 'https://api.openai.com/v1', model: '', share: [], keySaved: false }
       const seen = { status: 0, ask: [], save: [], connect: [], restart: 0 }
       await page.route('**/*', async route => {
         const req = route.request(), u = new URL(req.url()), action = u.searchParams.get('action')
@@ -40,7 +40,7 @@ try {
         if (action === 'assistant-status') {
           seen.status++; assert.equal(req.method(), 'GET')
           const admin = fixture === 'admin-settings' || fixture === 'off'
-          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled && fixture !== 'guest', canAct: server.enabled && fixture === 'user-chat', canConfigure: admin, ...(admin ? { settings: { provider: server.provider, localUrl: server.localUrl, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } : {}) } })
+          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled && fixture !== 'guest', canAct: server.enabled && fixture === 'user-chat', canConfigure: admin, ...(admin ? { settings: { provider: server.provider, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } : {}) } })
         }
         if (action === 'assistant-ask') {
           assert.equal(req.method(), 'POST'); assert.equal(req.headers()['x-asr-requested-with'], 'assistant')
@@ -54,10 +54,10 @@ try {
         if (action === 'assistant-settings-save') {
           assert.equal(req.method(), 'POST'); assert.equal(req.headers()['x-asr-requested-with'], 'assistant-settings')
           const body = Object.fromEntries(new URLSearchParams(req.postData() || '')); seen.save.push(body)
-          Object.assign(server, { enabled: body.enabled === '1', provider: body.provider, localUrl: body.localUrl, cloudUrl: body.cloudUrl, model: body.model, share: JSON.parse(body.shareJson) })
+          Object.assign(server, { enabled: body.enabled === '1', provider: body.provider, cloudUrl: body.cloudUrl, model: body.model, share: JSON.parse(body.shareJson) })
           if (body.apiKey) server.keySaved = true
           if (body.clearKey === '1' && !body.apiKey) server.keySaved = false
-          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled, canConfigure: true, settings: { provider: server.provider, localUrl: server.localUrl, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } })
+          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled, canConfigure: true, settings: { provider: server.provider, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } })
         }
         return route.continue()
       })

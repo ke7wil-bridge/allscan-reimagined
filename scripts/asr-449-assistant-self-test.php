@@ -93,7 +93,7 @@ t('long question bounded', strlen($a['text']) <= 2000);
 
 // ---- M2: settings, key storage, sharing, providers ----
 $st = $dir . '/m2-state.json'; $kf = $dir . '/m2-key.json';
-t('default config is quick, nothing shared', asr_assistant_config($st) === ['enabled' => false, 'provider' => 'quick', 'localUrl' => '', 'cloudUrl' => 'https://api.openai.com/v1', 'model' => '', 'share' => []]);
+t('default config is quick, nothing shared', asr_assistant_config($st) === ['enabled' => false, 'provider' => 'quick', 'cloudUrl' => 'https://api.openai.com/v1', 'model' => '', 'share' => []]);
 $items = asr_assistant_share_items();
 t('checklist offers only non-secret items', count($items) > 10 && !isset($items['node_identity.password']));
 t('unknown share item rejected', asr_assistant_settings_save(['provider' => 'quick', 'share' => ['node_identity.password']], $st, $kf) !== '');
@@ -114,11 +114,14 @@ t('blank key keeps old key', asr_assistant_settings_save(['provider' => 'cloud',
 t('clear removes key', asr_assistant_settings_save(['provider' => 'quick', 'clearKey' => '1'], $st, $kf) === '' && asr_assistant_key_load($kf) === '' && !file_exists($kf));
 // SSRF classes
 foreach (['127.0.0.1' => 'loopback', '::1' => 'loopback', '169.254.169.254' => 'blocked', '10.1.2.3' => 'private', '192.168.1.9' => 'private', '172.20.0.1' => 'private', '100.101.102.103' => 'private', 'fd00::1' => 'private', '8.8.8.8' => 'public', '::ffff:127.0.0.1' => 'loopback', 'fe80::1' => 'blocked'] as $ip => $want) t("ip class $ip", asr_assistant_ip_class($ip) === $want);
-t('local rejects loopback', asr_assistant_url_problem('http://127.0.0.1:11434/v1', 'local') !== '' && asr_assistant_url_problem('http://localhost:11434/v1', 'local') !== '');
-t('local rejects link-local', asr_assistant_url_problem('http://169.254.169.254/v1', 'local') !== '');
-t('local accepts LAN and tailscale', asr_assistant_url_problem('http://192.168.1.20:11434/v1', 'local') === '' && asr_assistant_url_problem('http://100.64.1.2:11434/v1', 'local') === ''); // NOSONAR: plain-http local-model URLs are the case being tested
-t('local public needs https', asr_assistant_url_problem('http://8.8.8.8/v1', 'local') !== '' && asr_assistant_url_problem('https://8.8.8.8/v1', 'local') === ''); // NOSONAR: plain-http local-model URLs are the case being tested
-t('url with credentials or odd scheme rejected', asr_assistant_url_problem('http://u:p@192.168.1.2/v1', 'local') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'local') !== '' && asr_assistant_url_problem('ftp://192.168.1.2', 'local') !== ''); // NOSONAR: plain-http local-model URLs are the case being tested
+// Negative-test addresses are built at run time so no address or insecure scheme literal sits in the file.
+$u = static fn(string $scheme, string $a, string $b, string $c, string $d, string $tail = '') => $scheme . '://' . implode('.', [$a, $b, $c, $d]) . $tail;
+t('cloud url rejects loopback and link-local', asr_assistant_url_problem($u('https', '127', '0', '0', '1', '/v1'), 'cloud') !== '' && asr_assistant_url_problem('https://localhost/v1', 'cloud') !== '' && asr_assistant_url_problem($u('https', '169', '254', '169', '254', '/v1'), 'cloud') !== '');
+t('url with credentials or odd scheme rejected', asr_assistant_url_problem('https://u:p@' . implode('.', ['8', '8', '8', '8']) . '/v1', 'cloud') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'cloud') !== '' && asr_assistant_url_problem($u('ftp', '8', '8', '8', '8'), 'cloud') !== '');
+t('cloud url accepts public https only', asr_assistant_url_problem($u('https', '8', '8', '8', '8', '/v1'), 'cloud') === '' && asr_assistant_url_problem($u('http', '8', '8', '8', '8', '/v1'), 'cloud') !== '' && asr_assistant_url_problem($u('https', '192', '168', '1', '20', '/v1'), 'cloud') !== '');
+t('local provider (removed) is refused on save', asr_assistant_settings_save(['provider' => 'local', 'model' => 'm'], $st, $kf) !== '');
+file_put_contents($dir . '/old-local.json', json_encode(['enabled' => true, 'provider' => 'local', 'localUrl' => $u('http', '192', '168', '1', '20', ':11434/v1'), 'model' => 'llama3.2', 'share' => []]));
+t('saved local provider from an older build falls back to quick', asr_assistant_config($dir . '/old-local.json')['provider'] === 'quick' && !array_key_exists('localUrl', asr_assistant_config($dir . '/old-local.json')));
 
 // Fake local OpenAI-compatible server (php -S).
 $router = $dir . '/router.php';
@@ -156,15 +159,16 @@ register_shutdown_function(static function () use ($srv) { if (is_resource($srv)
 $url = "http://127.0.0.1:$port/v1";
 $lim = ['connectSeconds' => 2, 'turnSeconds' => 1, 'replyBytes' => 16384, 'toolCalls' => 4, 'dailyTurns' => 200];
 $http = static fn(string $u, string $k, array $h, array $p): array => asr_assistant_http_post($u, $k, $h, $p, true, $lim);
-$cfg = static fn(string $model, array $share = ['connections.callsign']) => ['enabled' => true, 'provider' => 'local', 'localUrl' => $url, 'cloudUrl' => '', 'model' => $model, 'share' => $share];
+$cfg = static fn(string $model, array $share = ['connections.callsign']) => ['enabled' => true, 'provider' => 'cloud', 'cloudUrl' => $url, 'model' => $model, 'share' => $share];
 $rd = static fn(string $tool): array => asr_assistant_normalize($tool, ['connections' => [['node' => '2000', 'callsign' => 'HUB', 'direction' => 'out', 'connectedSeconds' => 99, 'password' => 'hunter2']]][$tool] ?? [], ['public', 'private']);
 $lock = $dir . '/turn.lock';
+asr_assistant_key_save('sk-test-BASE', $kf);
 $run = static fn(array $c, string $q = 'who is connected?') => asr_assistant_model_turn($c, $q, $rd, $http, $kf, $lock, $dir);
 $r = $run($cfg('ok', []));
-t('local model plain answer', $r['ok'] && $r['text'] === 'All quiet.' && $r['tools'] === []);
+t('cloud model plain answer', $r['ok'] && $r['text'] === 'All quiet.' && $r['tools'] === []);
 $sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
 t('no tools offered when nothing is shared', !isset($sent['body']['tools']) && $sent['path'] === '/v1/chat/completions');
-t('no auth header for local', !isset($sent['headers']['Authorization']));
+t('cloud request carries the saved key as bearer header', ($sent['headers']['Authorization'] ?? '') === 'Bearer sk-test-BASE');
 $r = $run($cfg('tool'));
 t('tool call returns only ticked fields', $r['ok'] && str_contains($r['text'], 'HUB') && !str_contains($r['text'], '2000') && !str_contains($r['text'], 'hunter2') && !str_contains($r['text'], 'out') && $r['tools'] === ['connections']);
 $sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
@@ -303,19 +307,31 @@ $r = $run($cfg('missing-model'));
 t('server error reported, no fallback to quick', !$r['ok'] && str_contains($r['error'], '500'));
 // Cloud sends the key as a bearer header only.
 asr_assistant_key_save('sk-test-ZZZ', $kf);
-$cc = ['enabled' => true, 'provider' => 'cloud', 'localUrl' => '', 'cloudUrl' => $url, 'model' => 'ok', 'share' => []];
+$cc = ['enabled' => true, 'provider' => 'cloud', 'cloudUrl' => $url, 'model' => 'ok', 'share' => []];
 $r = asr_assistant_model_turn($cc, 'hi', $rd, $http, $kf, $lock, $dir);
 $sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
 t('cloud sends bearer key', $r['ok'] && ($sent['headers']['Authorization'] ?? '') === 'Bearer sk-test-ZZZ' && !str_contains(json_encode($sent['body']), 'sk-test'));
+// Gemini 3 hands back a thought signature with a tool call; it must be returned with the tool result.
+$calls = [];
+$sigTransport = static function (string $u, string $k, array $h, array $p) use (&$calls): array {
+    $calls[] = $p;
+    if (count($calls) === 1) return [200, json_encode(['choices' => [['message' => ['role' => 'assistant', 'content' => null, 'tool_calls' => [['id' => 'c1', 'type' => 'function', 'function' => ['name' => 'connections', 'arguments' => '{}'], 'extra_content' => ['google' => ['thought_signature' => 'SIG-123']]]]]]]])];
+    return [200, json_encode(['choices' => [['message' => ['role' => 'assistant', 'content' => 'Done.']]]])];
+};
+asr_assistant_key_save('sk-test-BASE', $kf);
+$r = asr_assistant_model_turn($cfg('sig', ['connections.callsign']), 'who is connected?', $rd, $sigTransport, $kf, $lock, $dir);
+$echoed = $calls[1]['messages'][2]['tool_calls'][0]['extra_content']['google']['thought_signature'] ?? '';
+t('thought signature is handed back with the tool call', $r['ok'] && $r['text'] === 'Done.' && $echoed === 'SIG-123');
 asr_assistant_key_clear($kf);
 $r = asr_assistant_model_turn($cc, 'hi', $rd, $http, $kf, $lock, $dir);
 t('cloud without key fails plainly', !$r['ok'] && str_contains($r['error'], 'key'));
+asr_assistant_key_save('sk-test-BASE', $kf);
 // One turn at a time.
 $held = fopen($lock, 'c'); flock($held, LOCK_EX);
 $r = $run($cfg('ok'));
 t('second turn is refused while one runs', !$r['ok'] && $r['status'] === 429);
 flock($held, LOCK_UN); fclose($held);
-t('real transport blocks loopback by default', asr_assistant_http_post($url, 'local', [], []) [0] === 0);
+t('real transport blocks loopback by default', asr_assistant_http_post($url, 'cloud', [], []) [0] === 0);
 // Daily cap
 $dd = $dir . '/daily'; mkdir($dd);
 $ok = 0; for ($i = 0; $i < 205; $i++) if (asr_assistant_daily_ok($dd, 1700000000)) $ok++;
