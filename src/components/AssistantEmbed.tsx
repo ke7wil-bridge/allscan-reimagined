@@ -3,7 +3,7 @@ import AssistantSettingsDialog from './AssistantSettings'
 import { fetchAssistantStatus, type AssistantStatus } from '../lib/assistant'
 import './Assistant.css'
 
-/** ASR Assist settings as a plain page section, shown inline on the Settings > ASR Assist page. */
+/** ASR Assist settings as a plain page section, shown inline in Settings > My Account. */
 export default function AssistantEmbed() {
   const [status, setStatus] = useState<AssistantStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
