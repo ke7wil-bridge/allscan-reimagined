@@ -412,6 +412,38 @@ html .brand-preview img.custom-logo {
 .asrp-page .updates-row input[type="number"] {
   width: 6em;
 }
+.asrp-page .updates-row input[type="url"] {
+  width: min(24em, 100%);
+}
+
+/* ASR Assist page: one choice per line. */
+.assist-choices label,
+.asrp-page #share label,
+.asrp-page #nodes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.assist-choices label,
+.asrp-page #share label {
+  min-height: 32px;
+}
+.assist-choices input,
+.asrp-page #share input,
+.asrp-page #nodes input {
+  flex: none;
+}
+.asrp-page #share {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.asrp-page #share fieldset {
+  min-width: 0;
+  border: 1px solid var(--line, currentColor);
+  border-radius: 6px;
+}
 
 @media (max-width: 760px) {
   .menu-toggle {

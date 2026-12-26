@@ -19,11 +19,12 @@ GROUPS = ["reports", "rules", "alerts", "updates", "theme"]
 # page -> (group that starts open, chip labels in order)
 PAGES = {
     "/reports/": ("reports", ["Today so far", "Daily reports", "Graphs", "Station history", "Activity log", "Download"]),
-    "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites", "Schedules"]),
-    "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites", "Schedules"]),
-    "/dtmf/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites", "Schedules"]),
-    "/favorites/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites", "Schedules"]),
-    "/schedules/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "Shared Favorites", "Schedules"]),
+    "/capacity/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "ASR Assist", "Shared Favorites", "Schedules"]),
+    "/bans/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "ASR Assist", "Shared Favorites", "Schedules"]),
+    "/dtmf/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "ASR Assist", "Shared Favorites", "Schedules"]),
+    "/assist/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "ASR Assist", "Shared Favorites", "Schedules"]),
+    "/favorites/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "ASR Assist", "Shared Favorites", "Schedules"]),
+    "/schedules/": ("rules", ["Capacity limit", "Idle disconnect", "Whitelist &amp; exemptions", "Bans", "DTMF buttons", "ASR Assist", "Shared Favorites", "Schedules"]),
     "/alerts/": ("alerts", ["Alerts", "Where to send", "Report email", "Recent messages"]),
     "/updates/": ("updates", ["Rolling updates", "Recent activity", "Settings backups"]),
     "/settings-backups/": ("updates", ["Rolling updates", "Recent activity", "Settings backups"]),

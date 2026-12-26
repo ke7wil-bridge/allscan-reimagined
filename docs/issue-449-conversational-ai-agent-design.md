@@ -233,7 +233,7 @@ Unverified until a real node: write access to `/etc/allscan-reimagined`, and the
 
 ## M2 status (2026-12-25, built, off by default)
 
-Admin: Menu > Admin > ASR Assist opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
+Admin: Settings > My Account > ASR Assist settings opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
 
 - Settings: on/off, provider (Quick answers, a model on your own computer, a cloud model), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
 - Key: cloud API key is write-only, saved in `/etc/allscan-reimagined/assistant-key.json` (0600), never returned by any API (status only says `keySaved`). A blank field keeps the key; "Remove saved key" deletes it.
@@ -251,4 +251,7 @@ Unverified until a real node: write access to the key file location and the sett
 The feature is named **ASR Assist** (Josh, 2026-12-25). It helps with node functions only (no general questions). Quick answers is the core: free, on the node, no model. It understands synonyms (drop/hang up/leave, link/dial/join, listen to), "is 2000 connected?", and answers anything else with a plain "I only help with this node" list. A model is an optional extra, never required.
 
 ### Settings page (2026-12-25)
-Menu > Admin > ASR Assist shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
+Settings > My Account > ASR Assist settings shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
+
+### ASRPlus: the whole network (2026-12-25)
+The ASRPlus dashboard has its own ASR Assist panel that commands any node of the network ("connect 12345 using NODE", "disconnect 12345 from all nodes") through the dashboard's signed control paths, and a Rules > ASR Assist page that sets each node's own ASR Assist (`assistant.json`, never the API key). No model is involved in the ASRPlus panel. See `asrplus/README.md`, "ASR Assist panel".
