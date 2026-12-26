@@ -143,7 +143,7 @@ export function netBridgeModeOptions(bridges: RuntimeBridgeConfig[]): NetBridgeM
   return options
 }
 
-export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1'
+export const ASR_BUILD_VERSION_LABEL = 'v1.0.0 RC.1.1'
 
 export const defaultRuntimeConfig: RuntimeConfig = {
   node: '',
