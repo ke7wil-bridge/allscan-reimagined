@@ -1509,6 +1509,7 @@ def build_hub(hub: dict, state: dict, astdb: dict[str, str],
                            or raw.get("channel") or normalized.get("destination"), 80)
         bridge_cards.append(card | {
             "activeMode": bridge_inventory.get("activeMode", ""),
+            "activeKey": bridge_inventory.get("activeKey", ""),
             "status": normalized.get("status", "unknown"),
             "bridgeState": normalized.get("bridgeState", "Idle"),
             "destination": destination if destination != "-" else "",
