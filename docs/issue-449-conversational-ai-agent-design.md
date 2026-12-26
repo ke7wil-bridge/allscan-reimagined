@@ -230,3 +230,15 @@ entry (M2). `asr-api.php` (and its `server/` copy) holds a delimited
 
 Checks: `php scripts/asr-449-assistant-self-test.php` (also run by `build-release.sh`).
 Unverified until a real node: write access to `/etc/allscan-reimagined`, and the live shape of bridge and link data.
+
+## M2 status (2026-12-25, built, off by default)
+
+Admin: Menu > Admin > Assistant opens a settings dialog (admin only). Signed-in users see an "Ask the assistant" button only while the assistant is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
+
+- Settings: on/off, provider (Quick answers, a model on your own computer, a cloud model), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
+- Key: cloud API key is write-only, saved in `/etc/allscan-reimagined/assistant-key.json` (0600), never returned by any API (status only says `keySaved`). A blank field keeps the key; "Remove saved key" deletes it.
+- Providers (`ASR-ASSISTANT-PROVIDER` block): OpenAI-compatible `/chat/completions` over a bounded socket call (5 s connect, 30 s turn, 16 KB reply, at most 4 tool calls, one turn at a time, 200 model turns a day). Local addresses must be LAN/Tailscale (loopback and link-local refused; public needs https). Cloud must be https to a public address. The checked IP is connected to directly. No fallback between providers. Only ticked fields reach the model.
+- Not in M2: Anthropic-native API, voice (M3), actions (M4).
+
+Checks: `php scripts/asr-449-assistant-self-test.php` (fake local model server) and `node scripts/asr-449-assistant-browser-self-test.mjs` (set `ASR_ASSISTANT_EVIDENCE_DIR` for 5-theme desktop+mobile screenshots).
+Unverified until a real node: write access to the key file location and the settings dialog in the real running app; a real Ollama/cloud model.

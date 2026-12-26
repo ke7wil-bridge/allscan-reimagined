@@ -14,6 +14,11 @@ $block = substr($api, $start, $end - $start);
 // Pure helpers only; the node-data collectors and HTTP wrappers are covered by the static checks below.
 $pure = substr($block, 0, strpos($block, '/** Collect raw rows')) . substr($block, strpos($block, 'function asr_assistant_age('), strpos($block, 'function asr_assistant_status_payload') - strpos($block, 'function asr_assistant_age('));
 load_code(preg_replace('/^\/\/.*$/m', '', $pure));
+$pstart = strpos($api, '// ASR-ASSISTANT-PROVIDER-BEGIN');
+$pend = strpos($api, '// ASR-ASSISTANT-PROVIDER-END', $pstart);
+if ($pstart === false || $pend === false) throw new RuntimeException('provider block missing');
+$provider = substr($api, $pstart, $pend - $pstart);
+load_code(preg_replace('/^\/\/.*$/m', '', $provider));
 $n = 0;
 function t(string $name, bool $ok): void { global $n; if (!$ok) throw new RuntimeException('FAIL ' . $name); $n++; echo "PASS $name\n"; }
 
@@ -76,6 +81,120 @@ t('unknown request gets help, no tool', $a['tools'] === [] && str_contains($a['t
 $a = asr_assistant_quick_answer(str_repeat('who is connected ', 100), $reader);
 t('long question bounded', strlen($a['text']) <= 2000);
 
+// ---- M2: settings, key storage, sharing, providers ----
+$st = $dir . '/m2-state.json'; $kf = $dir . '/m2-key.json';
+t('default config is quick, nothing shared', asr_assistant_config($st) === ['enabled' => false, 'provider' => 'quick', 'localUrl' => '', 'cloudUrl' => 'https://api.openai.com/v1', 'model' => '', 'share' => []]);
+$items = asr_assistant_share_items();
+t('checklist offers only non-secret items', count($items) > 10 && !isset($items['node_identity.password']));
+t('unknown share item rejected', asr_assistant_settings_save(['provider' => 'quick', 'share' => ['node_identity.password']], $st, $kf) !== '');
+t('secret-like share item rejected', asr_assistant_settings_save(['provider' => 'quick', 'share' => ['secrets.apiKey']], $st, $kf) !== '');
+t('bad provider rejected', asr_assistant_settings_save(['provider' => 'robot'], $st, $kf) !== '');
+t('quick save with ticks', asr_assistant_settings_save(['provider' => 'quick', 'share' => ['connections.callsign', 'connections.callsign']], $st, $kf) === '' && asr_assistant_config($st)['share'] === ['connections.callsign']);
+t('toggle keeps settings', asr_assistant_set_enabled(true, $st) && asr_assistant_config($st)['share'] === ['connections.callsign'] && asr_assistant_config($st)['enabled']);
+t('cloud needs key', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://api.openai.com/v1', 'model' => 'm'], $st, $kf) !== '');
+t('cloud rejects http', str_contains(asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'http://8.8.8.8/v1', 'model' => 'm', 'apiKey' => 'sk-test-ABC'], $st, $kf), 'https')); // NOSONAR: plain-http local-model URLs are the case being tested
+t('cloud rejects private address', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://192.168.1.5/v1', 'model' => 'm', 'apiKey' => 'sk-test-ABC'], $st, $kf) !== '');
+t('key with spaces rejected', asr_assistant_settings_save(['provider' => 'quick', 'apiKey' => 'a b'], $st, $kf) !== '');
+t('cloud saves with key', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://8.8.8.8/v1', 'model' => 'gpt-test', 'apiKey' => 'sk-test-ABC', 'share' => ['connections.node']], $st, $kf) === '');
+t('key file is 0600', (fileperms($kf) & 0777) === 0600);
+$view = json_encode(asr_assistant_settings_view(asr_assistant_config($st), $kf));
+t('settings view says saved and never contains the key', str_contains($view, '"keySaved":true') && !str_contains($view, 'sk-test-ABC'));
+t('state file never contains the key', !str_contains((string) file_get_contents($st), 'sk-test-ABC'));
+t('blank key keeps old key', asr_assistant_settings_save(['provider' => 'cloud', 'cloudUrl' => 'https://8.8.8.8/v1', 'model' => 'gpt-test', 'apiKey' => '', 'share' => []], $st, $kf) === '' && asr_assistant_key_load($kf) === 'sk-test-ABC');
+t('clear removes key', asr_assistant_settings_save(['provider' => 'quick', 'clearKey' => '1'], $st, $kf) === '' && asr_assistant_key_load($kf) === '' && !file_exists($kf));
+// SSRF classes
+foreach (['127.0.0.1' => 'loopback', '::1' => 'loopback', '169.254.169.254' => 'blocked', '10.1.2.3' => 'private', '192.168.1.9' => 'private', '172.20.0.1' => 'private', '100.101.102.103' => 'private', 'fd00::1' => 'private', '8.8.8.8' => 'public', '::ffff:127.0.0.1' => 'loopback', 'fe80::1' => 'blocked'] as $ip => $want) t("ip class $ip", asr_assistant_ip_class($ip) === $want);
+t('local rejects loopback', asr_assistant_url_problem('http://127.0.0.1:11434/v1', 'local') !== '' && asr_assistant_url_problem('http://localhost:11434/v1', 'local') !== '');
+t('local rejects link-local', asr_assistant_url_problem('http://169.254.169.254/v1', 'local') !== '');
+t('local accepts LAN and tailscale', asr_assistant_url_problem('http://192.168.1.20:11434/v1', 'local') === '' && asr_assistant_url_problem('http://100.64.1.2:11434/v1', 'local') === ''); // NOSONAR: plain-http local-model URLs are the case being tested
+t('local public needs https', asr_assistant_url_problem('http://8.8.8.8/v1', 'local') !== '' && asr_assistant_url_problem('https://8.8.8.8/v1', 'local') === ''); // NOSONAR: plain-http local-model URLs are the case being tested
+t('url with credentials or odd scheme rejected', asr_assistant_url_problem('http://u:p@192.168.1.2/v1', 'local') !== '' && asr_assistant_url_problem('file:///etc/passwd', 'local') !== '' && asr_assistant_url_problem('ftp://192.168.1.2', 'local') !== ''); // NOSONAR: plain-http local-model URLs are the case being tested
+
+// Fake local OpenAI-compatible server (php -S).
+$router = $dir . '/router.php';
+file_put_contents($router, <<<'PHPR'
+<?php
+$body = json_decode(file_get_contents('php://input'), true) ?: [];
+file_put_contents(__DIR__ . '/last-request.json', json_encode(['headers' => getallheaders(), 'body' => $body, 'path' => $_SERVER['REQUEST_URI']]));
+$model = $body['model'] ?? '';
+$hasToolResult = false; $toolContent = '';
+foreach ($body['messages'] ?? [] as $m) if (($m['role'] ?? '') === 'tool') { $hasToolResult = true; $toolContent .= $m['content']; }
+header('Content-Type: application/json');
+$call = fn($name) => ['choices' => [['message' => ['role' => 'assistant', 'content' => null, 'tool_calls' => [['id' => 'c1', 'type' => 'function', 'function' => ['name' => $name, 'arguments' => '{}']]]]]]];
+$say = fn($t) => ['choices' => [['message' => ['role' => 'assistant', 'content' => $t]]]];
+if ($model === 'ok') echo json_encode($say('All quiet.'));
+elseif ($model === 'tool') echo json_encode($hasToolResult ? $say('Saw: ' . $toolContent) : $call('connections'));
+elseif ($model === 'unknown') echo json_encode($hasToolResult ? $say('Result: ' . $toolContent) : $call('disconnect_node'));
+elseif ($model === 'loop') echo json_encode($call('connections'));
+elseif ($model === 'slow') { sleep(3); echo json_encode($say('late')); }
+elseif ($model === 'big') echo json_encode($say(str_repeat('x', 20000)));
+elseif ($model === 'garbage') echo 'not json at all';
+elseif ($model === 'html') echo json_encode($say('<script>alert(1)</script> hello'));
+elseif ($model === 'denied') { http_response_code(401); echo '{}'; }
+else { http_response_code(500); echo '{}'; }
+PHPR);
+$srv = null; $port = 0;
+for ($try = 0; $try < 20 && !$srv; $try++) {
+    $port = random_int(20000, 40000);
+    $proc = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", $router], [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, ['PHP_CLI_SERVER_WORKERS' => '4']);
+    for ($w = 0; $w < 50; $w++) { $c = @fsockopen('127.0.0.1', $port, $e1, $e2, 0.1); if ($c) { fclose($c); $srv = $proc; break; } usleep(100000); }
+}
+if (!$srv) throw new RuntimeException('fake model server did not start');
+register_shutdown_function(static function () use ($srv) { if (is_resource($srv)) { proc_terminate($srv); proc_close($srv); } });
+$url = "http://127.0.0.1:$port/v1";
+$lim = ['connectSeconds' => 2, 'turnSeconds' => 1, 'replyBytes' => 16384, 'toolCalls' => 4, 'dailyTurns' => 200];
+$http = static fn(string $u, string $k, array $h, array $p): array => asr_assistant_http_post($u, $k, $h, $p, true, $lim);
+$cfg = static fn(string $model, array $share = ['connections.callsign']) => ['enabled' => true, 'provider' => 'local', 'localUrl' => $url, 'cloudUrl' => '', 'model' => $model, 'share' => $share];
+$rd = static fn(string $tool): array => asr_assistant_normalize($tool, ['connections' => [['node' => '2000', 'callsign' => 'HUB', 'direction' => 'out', 'connectedSeconds' => 99, 'password' => 'hunter2']]][$tool] ?? [], ['public', 'private']);
+$lock = $dir . '/turn.lock';
+$run = static fn(array $c, string $q = 'who is connected?') => asr_assistant_model_turn($c, $q, $rd, $http, $kf, $lock, $dir);
+$r = $run($cfg('ok', []));
+t('local model plain answer', $r['ok'] && $r['text'] === 'All quiet.' && $r['tools'] === []);
+$sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
+t('no tools offered when nothing is shared', !isset($sent['body']['tools']) && $sent['path'] === '/v1/chat/completions');
+t('no auth header for local', !isset($sent['headers']['Authorization']));
+$r = $run($cfg('tool'));
+t('tool call returns only ticked fields', $r['ok'] && str_contains($r['text'], 'HUB') && !str_contains($r['text'], '2000') && !str_contains($r['text'], 'hunter2') && !str_contains($r['text'], 'out') && $r['tools'] === ['connections']);
+$sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
+t('request to model carries no secret or unticked field', !str_contains(json_encode($sent['body']), 'hunter2') && !str_contains(json_encode($sent['body']), '2000'));
+$r = $run($cfg('tool', ['connections.node', 'connections.callsign']));
+t('ticking more shares more', str_contains($r['text'], '2000') && str_contains($r['text'], 'HUB'));
+$r = $run($cfg('unknown'));
+t('unknown tool refused, nothing run', $r['ok'] && str_contains($r['text'], 'not available') && $r['tools'] === []);
+$r = $run($cfg('loop'));
+t('tool-call loop stops', !$r['ok'] && str_contains($r['error'], 'kept asking'));
+$r = $run($cfg('slow'));
+t('slow model times out', !$r['ok'] && str_contains($r['error'], 'too long'));
+$r = $run($cfg('big'));
+t('oversized reply refused', !$r['ok'] && str_contains($r['error'], 'too large'));
+$r = $run($cfg('garbage'));
+t('malformed reply refused', !$r['ok']);
+$r = $run($cfg('html'));
+t('reply markup stripped', $r['ok'] && !str_contains($r['text'], '<') && str_contains($r['text'], 'hello'));
+$r = $run($cfg('denied'));
+t('401 gives plain message', !$r['ok'] && str_contains($r['error'], 'refused'));
+$r = $run($cfg('missing-model'));
+t('server error reported, no fallback to quick', !$r['ok'] && str_contains($r['error'], '500'));
+// Cloud sends the key as a bearer header only.
+asr_assistant_key_save('sk-test-ZZZ', $kf);
+$cc = ['enabled' => true, 'provider' => 'cloud', 'localUrl' => '', 'cloudUrl' => $url, 'model' => 'ok', 'share' => []];
+$r = asr_assistant_model_turn($cc, 'hi', $rd, $http, $kf, $lock, $dir);
+$sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
+t('cloud sends bearer key', $r['ok'] && ($sent['headers']['Authorization'] ?? '') === 'Bearer sk-test-ZZZ' && !str_contains(json_encode($sent['body']), 'sk-test'));
+asr_assistant_key_clear($kf);
+$r = asr_assistant_model_turn($cc, 'hi', $rd, $http, $kf, $lock, $dir);
+t('cloud without key fails plainly', !$r['ok'] && str_contains($r['error'], 'key'));
+// One turn at a time.
+$held = fopen($lock, 'c'); flock($held, LOCK_EX);
+$r = $run($cfg('ok'));
+t('second turn is refused while one runs', !$r['ok'] && $r['status'] === 429);
+flock($held, LOCK_UN); fclose($held);
+t('real transport blocks loopback by default', asr_assistant_http_post($url, 'local', [], []) [0] === 0);
+// Daily cap
+$dd = $dir . '/daily'; mkdir($dd);
+$ok = 0; for ($i = 0; $i < 205; $i++) if (asr_assistant_daily_ok($dd, 1700000000)) $ok++;
+t('daily cap of 200', $ok === 200 && asr_assistant_daily_ok($dd, 1700000000 + 86400));
+
 // Static safety checks on the whole block.
 t('block has no write-capable helpers', !preg_match('/asr_(next_mode|dmr_net|ysf_net)_(connect|disconnect)|bridge_control|_command\(|shell_exec|exec\(|system\(|passthru|curl_|file_get_contents\(\s*[\'"]http/i', $block));
 t('block reads no secrets', !str_contains($block, 'asr_runtime_secrets') && !str_contains($block, 'ASR_RUNTIME_SECRETS') && !str_contains($block, 'amipass'));
@@ -83,6 +202,9 @@ t('ask route requires POST, same origin, header, enabled and sign-in',
     (bool) preg_match("/action === 'assistant-ask'\)\s*\{[^}]*asr_require_post\(\); asr_require_same_origin\(\);[^}]*'assistant'/s", $api)
     && str_contains($block, "asr_error('The assistant is turned off.'") && str_contains($block, '!asr_logged_in() || !readOk()'));
 t('settings route is admin-only POST', (bool) preg_match("/action === 'assistant-settings-save'\)\s*\{\s*asr_require_post\(\); asr_require_same_origin\(\); asr_require_admin\(\);/", $api));
+t('provider block has no shell or file-write of secrets elsewhere', !preg_match('/shell_exec|\bexec\(|system\(|passthru|proc_open|asr_runtime_secrets|amipass/i', $provider));
+t('key is never returned by an API payload', !str_contains($provider, "'apiKey' =>") || substr_count($provider, "'apiKey' =>") === 1);
+t('settings route is admin-only and ask route uses provider path', str_contains($api, 'asr_assistant_model_turn($config, $question)'));
 t('server copies identical', file_get_contents(__DIR__ . '/../asr-api.php') === $api);
-array_map('unlink', glob($dir . '/*')); rmdir($dir);
+foreach (glob($dir . '/*') as $f) is_dir($f) ? (array_map('unlink', glob($f . '/*')) + [rmdir($f)]) : unlink($f); rmdir($dir);
 echo "OK $n checks\n";

@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, Rot
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
 import SystemHealthPanel, { HealthMenuDot } from './components/SystemHealthPanel'
+import AssistantHost from './components/AssistantHost'
 import { healthAttention, useSystemHealth } from './lib/systemHealth'
 import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
@@ -848,6 +849,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [systemHealthOpen, setSystemHealthOpen] = useState(false)
+  const [assistantSettingsOpen, setAssistantSettingsOpen] = useState(false)
   const systemHealth = useSystemHealth(authChecked && authStatus.isAdmin, authStatus.username)
   const systemHealthAttention = healthAttention(systemHealth.reports, systemHealth.loading)
   const [updateDialogView, setUpdateDialogView] = useState<'update' | 'whats-new'>('update')
@@ -1667,7 +1669,7 @@ function App({ config }: { config: RuntimeConfig }) {
             && current.passkeysEnabled === next.passkeysEnabled && current.authMethod === next.authMethod
               ? current : next
           ))
-          if (!next.isAdmin) { setReleaseResult(null); setLiveUpdateResult(null); setSystemHealthOpen(false) }
+          if (!next.isAdmin) { setReleaseResult(null); setLiveUpdateResult(null); setSystemHealthOpen(false); setAssistantSettingsOpen(false) }
           setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
@@ -4053,6 +4055,7 @@ function App({ config }: { config: RuntimeConfig }) {
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('cfg/')} onClick={() => setMenuOpen(false)}>Manage Favorites</a> : null}
                   {authStatus.isAdmin ? <a role="menuitem" href={asrPath('asr-instructions/')} onClick={() => setMenuOpen(false)}>Help &amp; Instructions</a> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setSystemHealthOpen(true) }}>System Health &amp; Integrity<HealthMenuDot attention={systemHealthAttention} /></button> : null}
+                  {authStatus.isAdmin ? <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setAssistantSettingsOpen(true) }}>Assistant</button> : null}
                   {authStatus.isAdmin ? <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setOpenSubmenu(null); setUpdateDialogView('update'); setUpdateDialogOpen(true) }}>Update ASR</button> : null}
                   <a role="menuitem" href={`https://stats.allstarlink.org/stats/${config.node}`} onClick={() => setMenuOpen(false)}>Node Status</a>
                   {authStatus.canWrite ? <button type="button" role="menuitem" onClick={restartAsterisk}>Restart Asterisk</button> : null}
@@ -4933,6 +4936,8 @@ function App({ config }: { config: RuntimeConfig }) {
           </div>
         </div>
       ) : null}
+
+      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} /> : null}
 
       {systemHealthOpen && authStatus.isAdmin ? <SectionErrorBoundary section="System Health" onClose={() => setSystemHealthOpen(false)}><SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /></SectionErrorBoundary> : null}
 
