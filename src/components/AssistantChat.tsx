@@ -40,7 +40,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
     try {
       const answer = await askAssistant(question)
       setLines(prev => [...prev, { who: 'assistant', text: plainDigits(answer.text) || 'I did not understand that. Try “connect to 2000” or “who is connected?”.' }])
-      { const prefs = readVoicePrefs(); if (prefs.speak && answer.text) speakReply(answer.text, prefs.voiceName, prefs.rate) }
+      { const prefs = readVoicePrefs(); if (prefs.speak && answer.text) speakReply(answer.text, prefs.voiceName, prefs.rate, prefs.voiceLang) }
       // Runs now under the signed-in user's own permissions (no confirm tap, by owner ruling); App re-checks permission and logs it as ASR Assist.
       if (onAction) for (const item of answer.actions) {
         try { await onAction(item) } catch (e) { setLines(prev => [...prev, { who: 'error', text: e instanceof Error && e.message ? `That action did not run: ${e.message}` : 'That action did not run.' }]) }

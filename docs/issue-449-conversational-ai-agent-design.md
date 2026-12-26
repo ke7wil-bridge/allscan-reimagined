@@ -282,3 +282,12 @@ QRZ only when a QRZ login is set up, with its own cache and limits). Answer:
 "KE7WIL is connected to this node via node 641895 (Debian 13 ASR Test, Phoenix,
 Arizona). Station: Name, City, ST." When the station is not connected here it
 says so, and it says plainly when no name or location is available.
+
+### Read-aloud voice stays the same after a refresh (2026-12-26)
+
+Browsers load their voice list a moment after the page opens. Speaking before it
+was ready used the system default voice, so a saved or preferred voice (for
+example a British one) could turn into a different one. Now Assist waits for the
+voice list (up to 1.5 s), and the voice picker also saves the voice's language.
+If the saved voice is not installed, Assist uses a voice with the same language
+and region before any other. No new setting was added.
