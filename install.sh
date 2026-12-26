@@ -613,6 +613,7 @@ rollback_on_error() {
       "scripts/asr-rollback.py:/usr/local/sbin/allscan-reimagined-rollback" \
       "scripts/asr-updater.py:/usr/local/sbin/allscan-reimagined-updater" \
       "scripts/asr-asterisk-read.sh:/usr/local/sbin/allscan-reimagined-asterisk-read" \
+      "scripts/asr-reboot-helper.sh:/usr/local/sbin/allscan-reimagined-reboot" \
       "scripts/asr_bridge_status.py:/usr/local/sbin/allscan-reimagined-standard-bridge-status" \
       "scripts/asr-bridge-control.py:/usr/local/sbin/allscan-reimagined-bridge-control" \
       "scripts/asr-managed-dmr-net-control.py:/usr/local/sbin/allscan-reimagined-managed-dmr-net-control" \
@@ -1783,6 +1784,10 @@ validate_command "restricted Asterisk reader shell syntax" \
   sh -n /usr/local/sbin/allscan-reimagined-asterisk-read
 validate_command "restricted Asterisk reader self-test" \
   /usr/local/sbin/allscan-reimagined-asterisk-read --self-test >/dev/null
+validate_command "reboot helper shell syntax" \
+  sh -n /usr/local/sbin/allscan-reimagined-reboot
+validate_command "reboot helper self-test" \
+  /usr/local/sbin/allscan-reimagined-reboot --self-test >/dev/null
 echo "  Enabling the daily release-notification timer..."
 validate_command "enable/start release-check timer" \
   systemctl enable --now allscan-reimagined-release-check.timer >/dev/null

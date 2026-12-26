@@ -25,7 +25,7 @@ try {
     for (const mobile of fixture === 'admin-settings' || fixture === 'user-chat' ? [false, true] : [false]) {
       const page = await browser.newPage({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 } })
       const server = { enabled: fixture === 'user-chat' || fixture === 'user-error', provider: 'quick', localUrl: '', cloudUrl: 'https://api.openai.com/v1', model: '', share: [], keySaved: false }
-      const seen = { status: 0, ask: [], save: [] }
+      const seen = { status: 0, ask: [], save: [], connect: [], restart: 0 }
       await page.route('**/*', async route => {
         const req = route.request(), u = new URL(req.url()), action = u.searchParams.get('action')
         if (u.origin !== new URL(url).origin) return route.abort()
@@ -35,15 +35,20 @@ try {
           const response = await route.fetch(), payload = await response.json(), signed = fixture !== 'guest'
           return route.fulfill({ response, json: { ...payload, loggedIn: signed, isAdmin: false, canModify: signed, canWrite: false, permission: signed ? 4 : 0 } })
         }
+        if (u.pathname.endsWith('/astapi/cmd.php')) { seen.restart++; return route.fulfill({ body: 'ok' }) }
+        if (u.pathname.endsWith('/astapi/connect.php')) { seen.connect.push(Object.fromEntries(new URLSearchParams(req.postData() || ''))); return route.fulfill({ body: 'Connected 2000' }) }
         if (action === 'assistant-status') {
           seen.status++; assert.equal(req.method(), 'GET')
           const admin = fixture === 'admin-settings' || fixture === 'off'
-          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled && fixture !== 'guest', canConfigure: admin, ...(admin ? { settings: { provider: server.provider, localUrl: server.localUrl, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } : {}) } })
+          return route.fulfill({ json: { ok: true, enabled: server.enabled, mode: server.provider, canUse: server.enabled && fixture !== 'guest', canAct: server.enabled && fixture === 'user-chat', canConfigure: admin, ...(admin ? { settings: { provider: server.provider, localUrl: server.localUrl, cloudUrl: server.cloudUrl, model: server.model, share: server.share, items, keySaved: server.keySaved } } : {}) } })
         }
         if (action === 'assistant-ask') {
           assert.equal(req.method(), 'POST'); assert.equal(req.headers()['x-asr-requested-with'], 'assistant')
           const text = new URLSearchParams(req.postData() || '').get('text'); seen.ask.push(text)
           if (fixture === 'user-error') return route.fulfill({ status: 502, json: { ok: false, error: 'The model could not be reached.' } })
+          if (text === 'connect to 2000') return route.fulfill({ json: { ok: true, text: 'Sending: connect 2000.', tools: [], mode: 'quick', actions: [{ action: 'connect', node: '2000' }, { action: 'connect', node: '3000' }] } })
+          if (text === 'restart asterisk') return route.fulfill({ json: { ok: true, text: 'Restarting.', tools: [], mode: 'quick', actions: [{ action: 'restart_asterisk' }] } })
+          if (text === 'connect to 9; reboot') return route.fulfill({ json: { ok: true, text: 'No.', tools: [], mode: 'quick', actions: [{ action: 'restart', node: '9' }] } })
           return route.fulfill({ json: { ok: true, text: text.includes('<') ? 'Plain <b>text</b> only' : '2 node(s) linked: HUB 2000, W1AW 1234.', tools: ['connections'], mode: 'quick' } })
         }
         if (action === 'assistant-settings-save') {
@@ -65,10 +70,13 @@ try {
         await page.waitForTimeout(150)
         await page.screenshot({ path: `${evidence}/${name}-${theme}-${mode}-${mobile ? 'mobile' : 'desktop'}.png` })
       }
+      // ASR Assist settings live in ASR Settings > My Account, which links here with ?assistant=1 (not in the Admin menu).
       const openAssistantMenu = async () => {
         await page.locator('.allscan-menu-button').click()
         await page.locator('.allscan-menu-proxy-row').filter({ hasText: /^Admin$/ }).click()
-        await page.getByRole('menuitem', { name: 'Assistant', exact: true }).click()
+        assert.equal(await page.getByRole('menuitem', { name: 'ASR Assist', exact: true }).count(), 0, 'no ASR Assist item in the Admin menu')
+        await page.keyboard.press('Escape')
+        await page.goto(url + (url.includes('?') ? '&' : '?') + 'assistant=1', { waitUntil: 'domcontentloaded' })
       }
       if (fixture === 'guest') {
         await page.waitForTimeout(500)
@@ -78,15 +86,15 @@ try {
         assert.equal(await launch.count(), 0, 'no chat button when off'); assert.deepEqual(seen.ask, [])
         const chunks = []; page.on('request', r => { if (/Assistant(Chat|Settings)/.test(r.url())) chunks.push(r.url()) }); assert.deepEqual(chunks, [])
         await openAssistantMenu()
-        const dialog = page.getByRole('dialog', { name: 'Assistant' }); await dialog.waitFor()
-        assert.equal(await dialog.getByRole('checkbox', { name: /Turn on the assistant/ }).isChecked(), false, 'off by default')
+        const dialog = page.getByRole('dialog', { name: 'ASR Assist' }); await dialog.waitFor()
+        assert.equal(await dialog.getByRole('checkbox', { name: /Turn on ASR Assist/ }).isChecked(), false, 'off by default')
         assert.equal(await dialog.getByRole('radio', { name: /Quick answers/ }).isChecked(), true)
         assert.equal(await dialog.locator('.asr-assistant-share input:checked').count(), 0, 'nothing ticked by default')
         assert.equal(await dialog.locator('.asr-assistant-share').evaluate(el => el.disabled), true, 'checklist inactive with Quick answers')
         assert.equal(await dialog.getByText(/password/i).count() > 0, true); assert.equal(await dialog.getByLabel(/password|secret|token/i).count(), 0, 'no secret can be ticked')
       } else if (fixture === 'admin-settings') {
         await openAssistantMenu()
-        const dialog = page.getByRole('dialog', { name: 'Assistant' }); await dialog.waitFor()
+        const dialog = page.getByRole('dialog', { name: 'ASR Assist' }); await dialog.waitFor()
         await dialog.getByRole('radio', { name: /cloud model/i }).check()
         assert.equal(await dialog.locator('.asr-assistant-share').evaluate(el => el.disabled), false)
         await dialog.getByLabel('Model name').fill('gpt-test')
@@ -95,7 +103,7 @@ try {
         await key.fill('sk-test-browser-key')
         await dialog.getByLabel('Callsigns').first().check().catch(() => {})
         await dialog.locator('label', { hasText: 'Bridge state' }).locator('input').check()
-        await dialog.getByRole('checkbox', { name: /Turn on the assistant/ }).check()
+        await dialog.getByRole('checkbox', { name: /Turn on ASR Assist/ }).check()
         await shot('settings-cloud', 'standard', 'dark')
         await dialog.getByRole('button', { name: 'Save', exact: true }).click(); await dialog.getByText('Saved.').waitFor()
         assert.equal(seen.save.length, 1); const sent = seen.save[0]
@@ -106,7 +114,7 @@ try {
         await dialog.getByRole('button', { name: 'Close', exact: true }).click(); await dialog.waitFor({ state: 'detached' })
         await launch.waitFor()
         await openAssistantMenu()
-        const again = page.getByRole('dialog', { name: 'Assistant' }); await again.waitFor()
+        const again = page.getByRole('dialog', { name: 'ASR Assist' }); await again.waitFor()
         assert.equal(await again.getByLabel('API key').inputValue(), ''); assert.equal(await again.getByLabel('API key').getAttribute('placeholder'), 'Saved. Leave blank to keep it.')
         await again.getByRole('button', { name: 'Save', exact: true }).click(); await again.getByText('Saved.').waitFor()
         assert.equal(seen.save[1].apiKey, '', 'blank key keeps the old one')
@@ -116,9 +124,9 @@ try {
         assert(await again.evaluate(el => el.scrollWidth <= el.clientWidth + 2), 'no horizontal overflow')
         for (const [theme, mode] of themes) await shot('settings-cloud', theme, mode)
       } else {
-        await launch.waitFor(); assert.equal(await page.getByRole('menuitem', { name: 'Assistant', exact: true }).count(), 0, 'non-admin has no settings entry')
+        await launch.waitFor(); assert.equal(await page.getByRole('menuitem', { name: 'ASR Assist', exact: true }).count(), 0, 'non-admin has no settings entry')
         await launch.click()
-        const chat = page.getByRole('region', { name: 'Assistant' }); await chat.waitFor()
+        const chat = page.getByRole('region', { name: 'ASR Assist' }); await chat.waitFor()
         await chat.getByLabel('Your question').fill(fixture === 'user-error' ? 'who is connected?' : 'who is connected <b>?')
         await chat.getByRole('button', { name: 'Send' }).click()
         if (fixture === 'user-error') { await chat.getByText('The model could not be reached.').waitFor(); assert.equal(await chat.locator('[data-who="assistant"]').count(), 0, 'no fallback answer') }
@@ -126,6 +134,15 @@ try {
           await chat.getByText('Plain <b>text</b> only').waitFor(); assert.equal(await chat.locator('b').count(), 0, 'reply is plain text')
           await chat.getByLabel('Your question').fill('who is connected?'); await chat.getByRole('button', { name: 'Send' }).click()
           await chat.getByText(/2 node\(s\) linked/).waitFor(); assert.equal(seen.ask.length, 2)
+          await chat.getByLabel('Your question').fill('connect to 9; reboot'); await chat.getByRole('button', { name: 'Send' }).click()
+          await chat.getByText('No.').waitFor(); assert.deepEqual(seen.connect, [], 'unknown action from the server is never run')
+          await chat.getByLabel('Your question').fill('restart asterisk'); await chat.getByRole('button', { name: 'Send' }).click()
+          await chat.getByText('Restarting.').waitFor(); await page.waitForTimeout(400); assert.equal(seen.restart, 0, 'a non-admin can never restart Asterisk through ASR Assist')
+          await chat.getByLabel('Your question').fill('connect to 2000'); await chat.getByRole('button', { name: 'Send' }).click()
+          await chat.getByText('Sending: connect 2000.').waitFor(); await page.waitForTimeout(600)
+          assert.equal(seen.connect.length, 1, 'exactly one action runs, no confirm tap'); assert.equal(seen.connect[0].button, 'connect'); assert.equal(seen.connect[0].remotenode, '2000')
+          assert.equal(await chat.getByRole('button', { name: /talk/i }).count(), 0, 'voice is off until the user opts in')
+          assert.equal(await chat.getByRole('checkbox').count() + await chat.locator('select, input[type=range]').count(), 0, 'no voice settings inside the chat window')
           assert(await chat.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0), 'panel fits viewport')
           for (const [theme, mode] of themes) await shot('chat', theme, mode)
         }

@@ -233,7 +233,7 @@ Unverified until a real node: write access to `/etc/allscan-reimagined`, and the
 
 ## M2 status (2026-12-25, built, off by default)
 
-Admin: Menu > Admin > Assistant opens a settings dialog (admin only). Signed-in users see an "Ask the assistant" button only while the assistant is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
+Admin: Menu > Admin > ASR Assist opens a settings dialog (admin only). Signed-in users see an "ASR Assist" button only while ASR Assist is on. The UI is in new files (`AssistantHost`, `AssistantSettings`, `AssistantChat`, `Assistant.css`, `src/lib/assistant.ts`) and the chat and settings code load only when needed.
 
 - Settings: on/off, provider (Quick answers, a model on your own computer, a cloud model), model name, and a per-item sharing checklist. Everything is unticked by default; items that do not exist as public/private fields (secrets) cannot be saved.
 - Key: cloud API key is write-only, saved in `/etc/allscan-reimagined/assistant-key.json` (0600), never returned by any API (status only says `keySaved`). A blank field keeps the key; "Remove saved key" deletes it.
@@ -242,3 +242,13 @@ Admin: Menu > Admin > Assistant opens a settings dialog (admin only). Signed-in 
 
 Checks: `php scripts/asr-449-assistant-self-test.php` (fake local model server) and `node scripts/asr-449-assistant-browser-self-test.mjs` (set `ASR_ASSISTANT_EVIDENCE_DIR` for 5-theme desktop+mobile screenshots).
 Unverified until a real node: write access to the key file location and the settings dialog in the real running app; a real Ollama/cloud model.
+
+### M3: actions and voice
+- Actions: the model (or a plain Quick-answers command like "connect to 2000") may only name one of connect, disconnect, monitor, localmonitor plus a numeric node. The server validates and returns it; the browser then runs it through the same path as the button, with the signed-in user's own permissions, no confirm tap (owner ruling 2026-12-25), logged as "Assistant: ...". Users without node-control permission never get the action tool.
+- Voice: opt-in checkbox in the chat, off by default, stored only in the browser. Talk uses the browser's own speech recognition and sends what it heard when you stop speaking (Enter or Send for typed text). The chat panel has a minus button that minimizes it; the conversation stays until the page reloads (may send audio to Google/Apple, said in the label); replies are read with the browser's speech. Nothing goes through the node. Hidden where the browser lacks support.
+
+### Scope ruling (2026-12-25)
+The feature is named **ASR Assist** (Josh, 2026-12-25). It helps with node functions only (no general questions). Quick answers is the core: free, on the node, no model. It understands synonyms (drop/hang up/leave, link/dial/join, listen to), "is 2000 connected?", and answers anything else with a plain "I only help with this node" list. A model is an optional extra, never required.
+
+### Settings page (2026-12-25)
+Menu > Admin > ASR Assist shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
