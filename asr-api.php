@@ -5055,6 +5055,8 @@ function asr_assistant_ask_payload(): array {
     $config = asr_assistant_config();
     // Plain commands are matched on the node first, in every mode, so they never depend on a model.
     $quick = modifyOk() ? asr_assistant_quick_action($question, adminUser()) : null;
+    $lenHint = asr_assistant_favorite_length_hint($quick);
+    if ($lenHint !== null) return ['ok' => true, 'text' => $lenHint, 'tools' => [], 'actions' => [], 'mode' => $config['provider']];
     if ($quick) return ['ok' => true, 'text' => asr_assistant_action_phrase($quick), 'tools' => [], 'actions' => [$quick], 'mode' => $config['provider']];
     $favHint = asr_assistant_favorite_edit_hint($question, modifyOk());
     if ($favHint !== null) return ['ok' => true, 'text' => $favHint, 'tools' => [], 'actions' => [], 'mode' => $config['provider']];
@@ -5496,6 +5498,13 @@ function asr_assistant_speech_numbers(string $q): string {
     return trim($m[1]) . ' ' . $out;
 }
 
+/** Favorites need a real node number: a voice mishear often adds or drops a digit, so ask again instead of guessing. */
+function asr_assistant_favorite_length_hint(?array $action): ?string {
+    if (!$action || !in_array($action['action'] ?? '', ['addfav', 'delfav'], true)) return null;
+    $n = (string) ($action['node'] ?? '');
+    if (strlen($n) >= 4 && strlen($n) <= 6) return null;
+    return 'I heard ' . $n . '; node numbers have 4 to 6 digits, please say it again.';
+}
 /** A favorites edit (verb + node number + "favorite") must never fall through to the favorites list. */
 function asr_assistant_favorite_edit_hint(string $question, bool $canModify): ?string {
     $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
@@ -5523,6 +5532,9 @@ function asr_assistant_quick_action(string $question, bool $admin = false, ?call
         || preg_match('/^favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', (string) $favNoise, $m)) return asr_assistant_action_check('addfav', $m[1]);
     if (preg_match('/^(?:remove|delete|drop|take|clear)\s+(?:node\s+)?([0-9]{1,7})\s+(?:from|out\s+of|off)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m)
         || preg_match('/^un-?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', (string) $favNoise, $m)) return asr_assistant_action_check('delfav', $m[1]);
+    // Voice typing often mishears "add" ("at 641895 to favorites"): a node number plus "to/in favorites" is an add, "from/off favorites" a remove.
+    if (preg_match('/^(?:[a-z]+\s+){0,2}?(?:node\s+)?([0-9]{3,7})\s+(?:to|in|into)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m) && !preg_match('/^(?:remove|delete|drop|take|clear)\b/', (string) $favNoise)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:[a-z]+\s+){0,2}?(?:node\s+)?([0-9]{3,7})\s+(?:from|off|out\s+of)\s+(?:my\s+|the\s+)?favou?rites?(?:\s+list)?\s*[.!?]?$/', (string) $favNoise, $m) && !preg_match('/^(?:add|save|put|store|keep)\b/', (string) $favNoise)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:run|press|send|use)\s+(?:the\s+)?(?:custom\s+)?command\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('custom_command', '', trim($m[1]));
     if (preg_match('/^(?:run|call|dial|connect(?:\s+to)?|go\s+to)\s+(?:the\s+)?favou?rite\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) {
         $hits = asr_assistant_find_favorite(trim($m[1]), $favorites);
