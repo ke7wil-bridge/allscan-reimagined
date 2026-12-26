@@ -13,11 +13,17 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import tempfile
 from zoneinfo import ZoneInfo
 
 STATE = Path("/var/lib/asrplus-settings-backup")
 STATUS = Path("/var/lib/asrplus-settings-backup-status/status.json")
+# `python3 -I` (the timer, the documented diagnostics) leaves out the script's own folder, so
+# the sibling restore module could not be imported and verify/restore always reported failure.
+HERE = str(Path(__file__).resolve().parent)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 ASR_HELPERS = (Path("/opt/allscan-reimagined/current/scripts/asr-config-export.py"),
                Path("/opt/asr-source/scripts/asr-config-export.py"))
 MAX_FILE = 2 * 1024 * 1024
