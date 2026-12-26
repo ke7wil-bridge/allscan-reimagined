@@ -291,3 +291,8 @@ example a British one) could turn into a different one. Now Assist waits for the
 voice list (up to 1.5 s), and the voice picker also saves the voice's language.
 If the saved voice is not installed, Assist uses a voice with the same language
 and region before any other. No new setting was added.
+
+Favorites phrases accept favorite, favorites and favourite(s): "add favorite 12345",
+"add favorites 12345", "add 12345 to my favourites", "remove 12345 from favorites".
+"look up N" for this node's own number answers "Node N is this node: ..." instead
+of saying it is not connected.

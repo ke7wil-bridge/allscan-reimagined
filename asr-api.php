@@ -5490,8 +5490,8 @@ function asr_assistant_quick_action(string $question, bool $admin = false, ?call
         $map = ['link' => 'connect', 'dial' => 'connect', 'join' => 'connect', 'drop' => 'disconnect', 'hangup' => 'disconnect', 'unlink' => 'disconnect', 'leave' => 'disconnect', 'listen' => 'monitor'];
         return asr_assistant_action_check($map[$verb] ?? $verb, $m[2]);
     }
-    if (preg_match('/^(?:add|save)\s+(?:a\s+|the\s+|my\s+)?(?:new\s+)?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
-    if (preg_match('/^(?:remove|delete|drop)\s+(?:the\s+|my\s+)?favou?rite\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
+    if (preg_match('/^(?:add|save)\s+(?:a\s+|the\s+|my\s+)?(?:new\s+)?favou?rites?\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
+    if (preg_match('/^(?:remove|delete|drop)\s+(?:the\s+|my\s+)?favou?rites?\s+(?:node\s+)?([0-9]{1,7})\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:add|save)\s+(?:node\s+)?([0-9]{1,7})\s+(?:to|in|as)\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('addfav', $m[1]);
     if (preg_match('/^(?:remove|delete|drop)\s+(?:node\s+)?([0-9]{1,7})\s+from\s+(?:my\s+|the\s+)?favou?rites?\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('delfav', $m[1]);
     if (preg_match('/^(?:run|press|send|use)\s+(?:the\s+)?(?:custom\s+)?command\s+([a-z0-9][a-z0-9 _.-]{0,39}?)\s*[.!?]?$/', $q, $m)) return asr_assistant_action_check('custom_command', '', trim($m[1]));
@@ -5807,8 +5807,11 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         if (ctype_digit($needle)) {
             $rec = $recOf($needle);
             $here = array_filter($items, static fn($it) => (string) ($it['node'] ?? '') === $needle);
+            $selfFn = $get('self', null);
+            $self = is_callable($selfFn) ? (string) $selfFn() : (function_exists('asr_runtime_config') ? (string) (asr_runtime_config()['node'] ?? '') : '');
             $text = $rec ? 'Node ' . $needle . ' is ' . implode(', ', array_filter([$clean($rec['name'] ?? '', 60), $nodeRec($needle)], static fn($v) => $v !== '')) . '.' : 'Node ' . $needle . ' is not in this node\'s AllStar database.';
-            $text .= $here ? ' It is connected to this node now.' : ' It is not connected to this node right now.';
+            if ($self !== '' && $needle === $self && $rec) $text = 'Node ' . $needle . ' is this node: ' . implode(', ', array_filter([$clean($rec['name'] ?? '', 60), $nodeRec($needle)], static fn($v) => $v !== '')) . '.';
+            else $text .= $here ? ' It is connected to this node now.' : ' It is not connected to this node right now.';
         } else {
             $hits = [];
             foreach ($items as $it) {

@@ -231,6 +231,9 @@ t('lookup: not here, no source says so plainly', $r && str_contains($r['text'], 
 $r = $ex('look up w1aw', false, ['lookup' => static fn() => ['items' => []], 'station' => static fn($c) => ['points' => [['name' => 'Ward', 'location' => 'Newington, CT']]]]);
 t('lookup: not here but known by the station map', $r && $r['text'] === 'W1AW is not connected to this node right now. Station: Ward, Newington, CT.');
 $r = $ex('look up 641-895', false, $lk); t('lookup: node number joined', $r && $r['text'] === 'Node 641895 is KE7WIL, Debian 13 ASR Test, Phoenix, Arizona. It is connected to this node now.');
+$r = $ex('look up 641895', false, ['self' => static fn() => '641895'] + $lk); t('lookup: this node itself', $r && $r['text'] === 'Node 641895 is this node: KE7WIL, Debian 13 ASR Test, Phoenix, Arizona.');
+foreach (['add favorites 641-895', 'Add favourites 641 895', 'add 641895 to favourites', 'save node 641895 in my favorites'] as $p) t('favorites phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'addfav', 'node' => '641895']);
+foreach (['remove favorites 641-895', 'delete favourite 641895', 'remove 641895 from favourites'] as $p) t('favorites phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'delfav', 'node' => '641895']);
 $r = $ex('look up 641890', false, $lk + ['node' => static fn($n) => []]); t('lookup: unknown node and not connected', $r && str_contains($r['text'], 'not in this node\'s AllStar database') && str_contains($r['text'], 'not connected'));
 t('lookup: ordinary words are not joined', $ex('look up the last talker', true, ['talkers' => static fn() => []]) !== null && ($ex('who is talking now please', false) === null));
 $r = $ex('who is connected', false); t('extra: leaves other questions alone', $r === null && $ex('is the dmr bridge up', true) === null);
