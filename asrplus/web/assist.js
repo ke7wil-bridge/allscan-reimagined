@@ -48,6 +48,92 @@
     const action = VERBS[verb === 'hang up' || verb === 'hangup' ? 'drop' : verb] || VERBS[verb.replace(' ', '')]
     return { action, node: num, hubText: hubText.trim() }
   }
+  /** Bridge phrases: "kick W1AW [from DMR] [on hub]", "net connect to X", "net disconnect", "net mode YSF". Returns null when not one. */
+  function parseBridge(raw) {
+    let q = String(raw || '').trim().replace(/[.!?]+$/, '').replace(/^(?:please|can you|could you)\s+/i, '')
+    let hubText = ''
+    const hubTail = q.match(/^(.*\S)\s+on\s+(?:the\s+)?([a-z][a-z0-9 ]{1,30}?)(?:\s+hub)?$/i)
+    if (hubTail) { q = hubTail[1]; hubText = hubTail[2] }
+    const kick = q.match(/^(?:kick|boot)\s+(?:out\s+)?(.+?)(?:\s+(?:from|off|out of)\s+(?:the\s+)?(.+?))?$/i)
+    if (kick) return { kind: 'kick', who: kick[1].trim(), bridgeText: (kick[2] || '').trim(), hubText }
+    const net = q.match(/^(?:net\s*bridge|net)\s+(connect|disconnect|mode)\b\s*(?:to|from)?\s*(.*)$/i) ||
+      q.match(/^(connect|disconnect)\s+(?:(?:to|from|the)\s+)*net(?:\s*bridge)?\s*(?:to|from)?\s*(.*)$/i) ||
+      q.match(/^(?:switch|change|set)\s+(?:the\s+)?net(?:\s*bridge)?(?:\s+mode)?\s+to\s+(.+)$/i)
+    if (net) {
+      const op = net.length === 2 ? 'mode' : net[1].toLowerCase(); const rest = (net.length === 2 ? net[1] : net[2]).trim()
+      if (op === 'disconnect') return { kind: 'net', op, hubText }
+      if (!rest) return { kind: 'net', op, error: op === 'mode' ? 'Which mode? For example "net mode YSF".' : 'Where should the Net Bridge connect? For example "net connect to 12345".', hubText }
+      const num = speechNumber(rest.toLowerCase().split(/[\s-]+/))
+      return { kind: 'net', op, value: num || rest, hubText }
+    }
+    return null
+  }
+  const BAN_FOR = { '15 minutes': '15m', '15 minute': '15m', 'fifteen minutes': '15m', '1 hour': '1h', 'an hour': '1h', 'one hour': '1h', '1 week': '1w', 'a week': '1w', 'one week': '1w', '30 days': '30d', 'thirty days': '30d', 'a month': '30d', 'one month': '30d', permanently: 'permanent', permanent: 'permanent', forever: 'permanent' }
+  /** "ban W1AW [for 1 hour]", "ban node 12345", "unban W1AW" (network-wide Bans page). Returns null when not a ban phrase. */
+  function parseBan(raw) {
+    const q = plainDigits(String(raw || '').trim()).replace(/[.!?]+$/, '').replace(/^(?:please|can you|could you)\s+/i, '')
+    const m = q.match(/^(ban|unban)\s+(?:the\s+)?(?:(node)\s+)?(.+?)(?:\s+(?:for|from)\s+(.+?))?$/i)
+    if (!m) return null
+    const op = m[1].toLowerCase(); let dur = 'permanent'
+    if (m[4]) { dur = BAN_FOR[m[4].toLowerCase().trim()]; if (!dur) return { kind: 'ban', op, error: 'For how long? Say 15 minutes, 1 hour, 1 week, 30 days or permanently.' } }
+    let value = m[3].trim(), kind = m[2] ? 'node' : 'callsign'
+    const num = speechNumber(value.toLowerCase().split(/[\s-]+/))
+    if (num && /^[0-9]{3,10}$/.test(num)) { value = num; kind = 'node' }
+    value = value.toUpperCase().replace(/\s+/g, '')
+    if (kind === 'callsign' && !/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{1,7}$/.test(value)) return { kind: 'ban', op, error: 'I need a call sign like W1AW or a node number.' }
+    if (kind === 'node' && !/^[0-9]{3,10}$/.test(value)) return { kind: 'ban', op, error: 'I need a node number of 3 to 10 digits.' }
+    return { kind: 'ban', op, banKind: kind, value, duration: dur }
+  }
+  const SCHED_FOR = { '30 minutes': 'pause-30', 'half an hour': 'pause-30', '1 hour': 'pause-60', 'an hour': 'pause-60', 'one hour': 'pause-60', '4 hours': 'pause-240', 'four hours': 'pause-240', '12 hours': 'pause-720', 'twelve hours': 'pause-720', '24 hours': 'pause-1440', 'a day': 'pause-1440', 'one day': 'pause-1440' }
+  /** "list schedules", "pause <name> [for 1 hour] [on hub]", "resume <name>", "enable|disable timer <name>". Returns null when not one. */
+  function parseSchedule(raw) {
+    let q = String(raw || '').trim().replace(/[.!?]+$/, '').replace(/^(?:please|can you|could you)\s+/i, '')
+    if (/^(?:list|show|what are)(?:\s+(?:my|the|all))*\s+(?:schedules|timers|schedules and timers)$/i.test(q)) return { kind: 'schedule', op: 'list' }
+    let hubText = ''
+    const hubTail = q.match(/^(.*\S)\s+on\s+(?:the\s+)?([a-z][a-z0-9 ]{1,30}?)(?:\s+hub)?$/i)
+    if (hubTail) { q = hubTail[1]; hubText = hubTail[2] }
+    const m = q.match(/^(pause|resume|unpause|enable|disable)\s+(?:the\s+)?(schedule|timer)\s+(.+?)(?:\s+for\s+(.+))?$/i) ||
+      q.match(/^(pause|resume|unpause)\s+(?:the\s+)?(.+?)\s+(schedule|timer)(?:\s+for\s+(.+))?$/i)
+    if (!m) return null
+    const swap = /^(schedule|timer)$/i.test(m[3]) && !/^(schedule|timer)$/i.test(m[2])
+    let op = m[1].toLowerCase(), what = (swap ? m[3] : m[2]).toLowerCase(), name = (swap ? m[2] : m[3]).trim().toLowerCase().replace(/\s+/g, '-')
+    if (op === 'unpause') op = 'resume'
+    if (m[4]) { const l = SCHED_FOR[m[4].toLowerCase().trim()]; if (!l || op !== 'pause') return { kind: 'schedule', op, error: 'For how long? Say 30 minutes, 1 hour, 4 hours, 12 hours or 24 hours.' }; op = l }
+    if (what === 'schedule' && ['enable', 'disable'].includes(op)) return { kind: 'schedule', op, error: 'Schedules can be paused or resumed. Only timers can be enabled or disabled.' }
+    return { kind: 'schedule', what, name, op, hubText }
+  }
+  function findSchedule(data, cmd, selectedNode) {
+    const hits = []
+    const wanted = cmd.hubText ? cmd.hubText.toLowerCase() : ''
+    for (const node of data.nodes || []) {
+      if (!node.scheduleControl) continue
+      if (wanted && ![node.label, node.node, node.id].some(v => v && String(v).toLowerCase().includes(wanted))) continue
+      for (const row of node.scheduleControl.schedules || []) if (cmd.what === 'schedule' && clean(row.name).includes(clean(cmd.name))) hits.push({ node, kind: 'schedule', name: row.name })
+      for (const row of node.scheduleControl.timers || []) if (cmd.what === 'timer' && row.found && clean(row.unit).includes(clean(cmd.name))) hits.push({ node, kind: 'timer', name: row.unit })
+    }
+    const mine = hits.filter(h => String(h.node.node) === String(selectedNode))
+    return !wanted && mine.length === 1 ? mine : hits
+  }
+  const clean = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  /** Visible bridge cards of a hub the dashboard also shows (standard cards, plus the selected Net card). */
+  const shownCards = hub => (hub.bridgeCards || []).filter(c => c.cardType === 'standard' || c.selected)
+  function findKick(hub, who, bridgeText) {
+    const w = clean(who); const hits = []
+    for (const card of shownCards(hub)) {
+      if (bridgeText && !clean(card.title).includes(clean(bridgeText)) && clean(card.mode) !== clean(bridgeText)) continue
+      for (const client of card.clients || []) if (clean(client.identity) === w || clean(client.identity).startsWith(w + '-')) hits.push({ card, client })
+    }
+    return hits
+  }
+  function findNetCard(hub) { return shownCards(hub).find(c => c.cardType !== 'standard' && c.linkControl) || null }
+  function netModeKey(hub, text) {
+    const t = clean(text)
+    for (const c of (hub.bridgeCards || []).filter(x => x.cardType !== 'standard')) {
+      const key = c.netKey || c.mode
+      if ([key, c.netLabel, c.mode, c.title].some(v => v && clean(v) === t)) return key
+    }
+    return null
+  }
   function pickHub(hubs, text, current) {
     if (!text) return current || (hubs.length === 1 ? hubs[0] : null)
     const t = text.toLowerCase(); const found = hubs.filter(h => [h.name, h.label, h.id, h.node].some(v => v && String(v).toLowerCase().includes(t)))
@@ -60,7 +146,7 @@
       voices.slice().sort((a, b) => score(b) - score(a))[0] || null
   }
   function score(v) { const n = v.name.toLowerCase(); return (/natural|neural/.test(n) ? 100 : 0) + (/premium|enhanced/.test(n) ? 85 : 0) + (/google/.test(n) ? 40 : 0) + (v.localService ? 8 : 0) + (/^en/i.test(v.lang) ? 20 : -50) }
-  const api = { parse, speechNumber, plainDigits, spokenDigits, pickHub, bestVoice, PREFERRED }
+  const api = { parse, parseBridge, parseBan, parseSchedule, findSchedule, findKick, findNetCard, netModeKey, speechNumber, plainDigits, spokenDigits, pickHub, bestVoice, PREFERRED }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   if (typeof document === 'undefined') return
 
@@ -90,6 +176,12 @@
       text = text.trim(); if (!text) return
       if (busy) { say('Still working on the last request. Try again in a moment.', 'error'); return }
       say(spoken ? 'Heard: "' + text + '"' : text, 'you'); input.value = ''
+      const bc = parseBridge(text)
+      if (bc) { await runBridge(bc); return }
+      const bn = parseBan(text)
+      if (bn) { await runBan(bn); return }
+      const sc = parseSchedule(text)
+      if (sc) { await runSchedule(sc); return }
       const cmd = parse(text)
       if (!cmd) { say('I only help with this network\'s nodes. Try "connect to 12345" or "disconnect from 12345".'); return }
       if (cmd.error) { say(cmd.error); return }
@@ -101,6 +193,79 @@
       try {
         say('ASR Assist: ' + act.replace('-', ' ') + ' ' + cmd.node + ' on ' + hub.name + '.')
         await ctx.control(hub, act === 'disconnect' ? 'disconnect' : 'connect', cmd.node, false, act === 'monitor' || act === 'local-monitor' ? act : '')
+      } catch { say('That did not run. Check the Node Messages for the hub.', 'error') } finally { busy = false }
+    }
+    async function runSchedule(sc) {
+      if (sc.error) { say(sc.error); return }
+      if (!ctx.schedCall) { say('Schedules are not available here.'); return }
+      busy = true
+      try {
+        const data = await ctx.schedCall(null)
+        if (!data.on) { say('Schedule control is turned off. Turn it on in the Schedules page first.'); return }
+        if (sc.op === 'list') {
+          const rows = []
+          for (const n of data.nodes || []) for (const r of (n.scheduleControl && n.scheduleControl.schedules) || []) rows.push(r.name + ' on ' + n.label + ': ' + r.state)
+          for (const n of data.nodes || []) for (const r of (n.scheduleControl && n.scheduleControl.timers) || []) if (r.found) rows.push(r.unit + ' on ' + n.label + ': ' + (r.active ? 'running' : 'stopped'))
+          say(rows.length ? rows.slice(0, 12).join('. ') + '.' : 'No schedules or timers are listed.'); return
+        }
+        const sel = ctx.selectedHub && ctx.selectedHub(); const hits = findSchedule(data, sc, sel && sel.node)
+        if (!hits.length) { say('I do not see a ' + sc.what + ' called "' + sc.name + '"' + (sc.hubText ? ' on ' + sc.hubText : '') + '.'); return }
+        if (hits.length > 1) { say('"' + sc.name + '" is on more than one node (' + hits.map(h => h.node.label).join(', ') + '). Add "on <node name>".'); return }
+        const hit = hits[0]
+        if (hit.node.allowed === false || !hit.node.scheduleControl) { say(hit.node.label + ' does not accept schedule changes.'); return }
+        say('ASR Assist: ' + sc.op + ' ' + hit.kind + ' ' + hit.name + ' on ' + hit.node.label + '.')
+        const res = await ctx.schedCall({ action: 'act', node: hit.node.id, kind: hit.kind, name: hit.name, op: sc.op })
+        say(res.message || 'Done.')
+      } catch (e) { say(e && e.message ? e.message : 'That did not run.', 'error') } finally { busy = false }
+    }
+    async function runBan(bn) {
+      if (bn.error) { say(bn.error); return }
+      if (!ctx.bansCall) { say('Bans are not available here.'); return }
+      busy = true
+      try {
+        say('ASR Assist: ' + bn.op + ' ' + bn.value + (bn.op === 'ban' ? ' (' + bn.duration + ')' : '') + ' on every node.')
+        const body = bn.op === 'ban' ? { action: 'ban', kind: bn.banKind, value: bn.value, duration: bn.duration, reason: 'ASR Assist' } : { action: 'unban', kind: bn.banKind, value: bn.value }
+        const data = await ctx.bansCall(body)
+        say(data.message || 'Done.')
+      } catch (e) { say(e && e.message ? e.message : 'That did not run.', 'error') } finally { busy = false }
+    }
+    async function runBridge(bc) {
+      if (bc.error) { say(bc.error); return }
+      const hubs = ctx.hubs(); const hub = pickHub(hubs, bc.hubText, ctx.selectedHub())
+      if (!hub) { say(bc.hubText ? 'I could not tell which hub you mean by "' + bc.hubText + '".' : 'Pick a hub in the Command Center first, or add "on <hub name>".'); return }
+      if (!ctx.bridgeControl || !ctx.hubAllows(hub, 'bridgeControl')) { say('Bridge controls are turned off for ' + hub.name + '.'); return }
+      busy = true
+      try {
+        if (bc.kind === 'kick') {
+          const hits = findKick(hub, bc.who, bc.bridgeText)
+          if (!hits.length) { say('I do not see ' + bc.who + ' connected to a bridge on ' + hub.name + '.'); return }
+          if (hits.length > 1) { say(bc.who + ' is on more than one bridge (' + hits.map(h => h.card.title).join(', ') + '). Say "kick ' + bc.who + ' from <bridge>".'); return }
+          const { card, client } = hits[0]
+          if (!card.kickControl) { say('Kick is not available for ' + card.title + ' on ' + hub.name + '.'); return }
+          say('ASR Assist: kick ' + client.identity + ' from ' + card.title + ' on ' + hub.name + '.')
+          await ctx.bridgeControl(hub, card, 'kick', client.identity, { clientId: client.clientId || '' })
+          return
+        }
+        const card = findNetCard(hub)
+        if (!card) { say('There is no Net Bridge with controls on ' + hub.name + '.'); return }
+        if (bc.op === 'mode') {
+          const key = netModeKey(hub, bc.value)
+          if (!key) { say('I do not know the Net Bridge mode "' + bc.value + '".'); return }
+          say('ASR Assist: Net Bridge mode ' + key + ' on ' + hub.name + '.')
+          await ctx.bridgeControl(hub, card, 'mode', key)
+        } else if (bc.op === 'connect') {
+          let value = bc.value, matches = []
+          if (card.destinations && card.destinations.length) {
+            const d = card.destinations.filter(x => clean(x.label).includes(clean(bc.value)) || clean(x.value) === clean(bc.value))
+            if (d.length !== 1) { say(d.length ? 'That matches more than one destination. Be more specific.' : 'I do not know that Net Bridge destination.'); return }
+            value = d[0].value; matches = [d[0].label]
+          }
+          say('ASR Assist: Net Bridge connect to ' + value + ' on ' + hub.name + '.')
+          await ctx.bridgeControl(hub, card, 'connect', value, { matches })
+        } else {
+          say('ASR Assist: Net Bridge disconnect on ' + hub.name + '.')
+          await ctx.bridgeControl(hub, card, 'disconnect')
+        }
       } catch { say('That did not run. Check the Node Messages for the hub.', 'error') } finally { busy = false }
     }
     section.querySelector('#asr-assist-form').addEventListener('submit', e => { e.preventDefault(); void run(input.value, false) })

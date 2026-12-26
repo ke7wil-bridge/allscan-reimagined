@@ -10,7 +10,7 @@ HARNESS = """
 const vm=require('vm'),fs=require('fs');
 const m={exports:{}};vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{module:m,globalThis:{},console});
 const a=m.exports;const out={};
-for(const t of JSON.parse(process.argv[2])) out[t]=a.parse(t);
+for(const t of JSON.parse(process.argv[2])) {out[t]=a.parse(t); out['B:'+t]=a.parseBridge(t); out['N:'+t]=a.parseBan(t); out['S:'+t]=a.parseSchedule(t);}
 out.__spoken=a.spokenDigits('Node 641,890 and 2000 and TG 91');
 out.__plain=a.plainDigits('Node 641,890');
 out.__voice=(a.bestVoice([{name:'eSpeak',lang:'en-US'},{name:'Google UK English Female',lang:'en-GB'},{name:'Google US English',lang:'en-US'}],'')||{}).name;
@@ -44,6 +44,42 @@ class AssistPanelTest(unittest.TestCase):
         self.assertIn("error", out["connect to node"])
         self.assertIn("error", out["connect to 12"])
 
+    def test_bridge_phrases(self):
+        phrases = ["kick W1AW", "kick W1AW from DMR on hubx", "net mode ysf", "net connect to 5 3 4 3 0", "net disconnect",
+                   "switch net bridge to dmr", "connect to net bridge 12345", "net connect", "connect to 12345", "who is on"]
+        out = self.run_node(phrases)
+        self.assertEqual(out["B:kick W1AW"], {"kind": "kick", "who": "W1AW", "bridgeText": "", "hubText": ""})
+        self.assertEqual(out["B:kick W1AW from DMR on hubx"], {"kind": "kick", "who": "W1AW", "bridgeText": "DMR", "hubText": "hubx"})
+        self.assertEqual(out["B:net mode ysf"]["op"], "mode")
+        self.assertEqual(out["B:net connect to 5 3 4 3 0"]["value"], "53430")
+        self.assertEqual(out["B:net disconnect"]["op"], "disconnect")
+        self.assertEqual(out["B:switch net bridge to dmr"], {"kind": "net", "op": "mode", "value": "dmr", "hubText": ""})
+        self.assertEqual(out["B:connect to net bridge 12345"]["value"], "12345")
+        self.assertIn("error", out["B:net connect"])
+        for plain in ("connect to 12345", "who is on"):
+            self.assertIsNone(out["B:" + plain])
+        self.assertEqual(out["connect to 12345"]["action"], "connect")  # plain node phrases are unchanged
+
+    def test_ban_and_schedule_phrases(self):
+        phrases = ["ban W1AW", "ban w1aw for 1 hour", "ban node 12345", "ban 5 3 4 3 0 for a week", "unban W1AW", "ban w1aw for ever",
+                   "list schedules", "pause schedule nightly for 1 hour", "resume the nightly schedule", "disable timer backup.timer on hubx",
+                   "enable schedule x", "pause schedule x for 5 years", "connect to 12345", "banana"]
+        out = self.run_node(phrases)
+        self.assertEqual(out["N:ban W1AW"], {"kind": "ban", "op": "ban", "banKind": "callsign", "value": "W1AW", "duration": "permanent"})
+        self.assertEqual(out["N:ban w1aw for 1 hour"]["duration"], "1h")
+        self.assertEqual(out["N:ban node 12345"]["banKind"], "node")
+        self.assertEqual(out["N:ban 5 3 4 3 0 for a week"]["value"], "53430")
+        self.assertEqual(out["N:unban W1AW"]["op"], "unban")
+        self.assertIn("error", out["N:ban w1aw for ever"])
+        self.assertEqual(out["S:list schedules"]["op"], "list")
+        self.assertEqual(out["S:pause schedule nightly for 1 hour"], {"kind": "schedule", "what": "schedule", "name": "nightly", "op": "pause-60", "hubText": ""})
+        self.assertEqual(out["S:resume the nightly schedule"]["op"], "resume")
+        self.assertEqual(out["S:disable timer backup.timer on hubx"], {"kind": "schedule", "what": "timer", "name": "backup.timer", "op": "disable", "hubText": "hubx"})
+        self.assertIn("error", out["S:enable schedule x"])
+        self.assertIn("error", out["S:pause schedule x for 5 years"])
+        for plain in ("connect to 12345", "banana"):
+            self.assertIsNone(out["N:" + plain]); self.assertIsNone(out["S:" + plain]); self.assertIsNone(out["B:" + plain])
+
     def test_digits_only_and_voice_choice(self):
         out = self.run_node([])
         self.assertEqual(out["__plain"], "Node 641890")
@@ -54,6 +90,9 @@ class AssistPanelTest(unittest.TestCase):
         source = (WEB / "assist.js").read_text()
         self.assertNotIn("fetch(", source)  # actions go only through the dashboard's control()
         self.assertIn("ctx.control(", source)
+        self.assertIn("ctx.bridgeControl(", source)
+        self.assertIn("ctx.bansCall(", source)
+        self.assertIn("ctx.schedCall(", source)  # bridge phrases use the same signed path as the buttons
         self.assertIn("assist.js", (WEB / "index.php").read_text())
         self.assertIn("asrplusAssistInit", (WEB / "asrplus.js").read_text())
 
