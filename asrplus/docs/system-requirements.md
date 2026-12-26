@@ -8,7 +8,8 @@ ASR and ASL3 should be installed directly on each machine. A node where ASR
 runs in Docker can only be a **member** for now (test stage): install with
 `sudo sh install.sh --docker` on the Docker host (ASR's container profile must
 exist). It gets status, signed link/unlink, Drop Client, network bans, fleet
-updates (queued with ASR's host container updater), the capacity limit, idle
+updates (queued with ASR's host container updater, which updates ASRPlus on the
+host too), the capacity limit, idle
 disconnect and exemptions. The capacity limit needs one restart of the node's
 Asterisk container when it is turned on and one when it is turned off (about
 a minute each; calls on that node drop; the master's "Restart now" button asks

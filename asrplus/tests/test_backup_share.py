@@ -261,3 +261,12 @@ class FullBackupOverShare(fulltests.Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedRuntimeDirectoryTest(unittest.TestCase):
+    def test_units_sharing_run_dir_keep_it(self):
+        base = Path(__file__).resolve().parents[1] / "package/systemd"
+        for name in ("asrplus-full-backup.service", "asrplus-settings-backup-upload.service"):
+            text = (base / name).read_text(encoding="utf-8")
+            self.assertIn("RuntimeDirectory=asrplus-share", text)
+            self.assertIn("RuntimeDirectoryPreserve=yes", text, name)

@@ -784,6 +784,43 @@ def exercise_public_rollback(up, root: Path) -> None:
         up.status(job, "complete" if not fail else "failed", manualInterventionRequired=False)
 
 
+def exercise_asrplus_update(up, root: Path) -> None:
+    """A finished Docker update also updates ASRPlus on the host, and never undoes ASR."""
+    lib = root / "asrplus-lib"
+    staged = root / "staged-ok"
+    installer = staged / "payload/asrplus/install.sh"
+    installer.parent.mkdir(parents=True, exist_ok=True)
+    installer.write_text("# fixture\n")
+    job = "20261124-120000-aabbccdd"
+    for present, code in ((False, 0), (True, 0), (True, 1)):
+        if present:
+            lib.mkdir(exist_ok=True)
+        calls = []
+
+        def fake_run(argv, **_kwargs):
+            if argv[0] == "/usr/bin/systemd-run":
+                calls.append((argv, up.read_status(job)["state"]))
+                return completed(code)
+            return completed()
+
+        real = up.update_asrplus
+        with mock.patch.object(up, "ASRPLUS_LIB", lib), mock.patch.object(
+                up, "update_asrplus", lambda s, j: _with_run(up, fake_run, real, s, j)):
+            assert exercise_job(up, root, health=True, restored=None)["state"] == "complete"
+        if not present:
+            assert calls == []
+            continue
+        (argv, state), = calls
+        assert argv[-3:] == ["/bin/sh", str(installer), "--upgrade"] and "--wait" in argv
+        assert state == "complete"
+    installer.unlink()
+
+
+def _with_run(up, fake_run, real, staged, job):
+    with mock.patch.object(up, "run", fake_run):
+        real(staged, job)
+
+
 def main() -> int:
     up = load("asr_container_updater_test", "asr-container-updater.py")
     broker = load("asr_container_broker_update_test", "asr-container-host-broker.py")
@@ -804,6 +841,7 @@ def main() -> int:
         exercise_public_admission(up,root)
         exercise_public_write_access(up,root)
         exercise_clear_resolved_failed_units(up,root)
+        exercise_asrplus_update(up,root)
         exercise_rollback(up,root)
         exercise_public_rollback(up,root)
 
