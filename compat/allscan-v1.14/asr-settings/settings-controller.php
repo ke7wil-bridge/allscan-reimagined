@@ -1407,7 +1407,7 @@ function asrSettingsRenderAccount($userModel, &$user) {
 			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?passkeys=1'); ?>">Manage Passkeys</a></div></section>
 			<?php endif; ?>
 			<section class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
-			<iframe class="asr-account-assistant-frame" title="ASR Assist settings" src="<?php echo asrSettingsH(asrSettingsWebPath('') . '?assistant=embed'); ?>" loading="lazy" style="width:100%;min-height:720px;border:1px solid rgba(128,128,128,.4);border-radius:8px;background:#151515"></iframe></section>
+			<iframe class="asr-account-assistant-frame" title="ASR Assist settings" src="<?php echo asrSettingsH(asrSettingsWebPath('') . '?assistant=embed'); ?>" scrolling="no" style="width:100%;height:720px;display:block;overflow:hidden;border:1px solid rgba(128,128,128,.4);border-radius:8px;background:#151515"></iframe></section>
 		</main>
 	</div>
 	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
