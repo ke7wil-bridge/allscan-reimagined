@@ -1284,7 +1284,8 @@ function asrSettingsModernNav($activeSection) {
 	echo '<nav class="asr-settings-nav" aria-label="Settings categories">';
 	echo '<div class="asr-settings-nav-heading"><strong>Settings</strong><span>Choose a task</span></div>';
 	$accountClass = $activeSection === 'account' ? ' class="asr-settings-nav-account is-active" aria-current="page"' : ' class="asr-settings-nav-account"';
-	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, ASR Assist, and password</span></a>';
+	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, and password</span></a>';
+	echo '<a href="?section=account#asr-assist"><strong>ASR Assist</strong><span>Voice, microphone, and answer options</span></a>';
 	if(!adminUser()) {
 		echo '<a href="?section=appearance"' . ($activeSection === 'appearance' ? ' aria-current="page"' : '') . '><strong>Appearance &amp; Display</strong><span>Personal display preferences</span></a>';
 		echo '</nav>';
