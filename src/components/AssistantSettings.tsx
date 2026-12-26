@@ -81,7 +81,7 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, embedd
       </fieldset>
 
       {provider === 'local' ? <div className="asr-assistant-fields">
-        <p className="asr-assistant-help">This runs on your own computer, never on this node, so a small node such as a Raspberry Pi 3B is fine. Free, no account. A small model that can call tools, such as Llama 3.2 3B (about 2 GB download, about 3 GB of RAM or video memory) or Qwen 2.5 7B (about 4.7 GB download, about 8 GB RAM), is enough. The computer must be on and reachable from this node. Only the items ticked below are sent to it, over your own network.</p>
+        <p className="asr-assistant-help">This runs on your own computer, not on this node. Do not run a model on a small machine such as a Raspberry Pi: it will be very slow or fail. The model needs a few gigabytes of spare RAM on top of what the node itself uses, and a GPU makes answers much quicker. Free, no account. Use a model that can call tools, such as Llama 3.2 3B (about 2 GB download, about 3 GB of RAM or video memory) or Qwen 2.5 7B (about 4.7 GB download, about 8 GB RAM). The computer must be on and reachable from this node. Only the items ticked below are sent to it, over your own network.</p>
         <label>Address of your model<input type="url" value={localUrl} onChange={event => setLocalUrl(event.target.value)} placeholder={LOCAL_URL_EXAMPLE} autoComplete="off" /></label>
         <label>Model name<input type="text" value={model} maxLength={80} onChange={event => setModel(event.target.value)} placeholder="llama3.2" autoComplete="off" /></label>
       </div> : null}
