@@ -279,8 +279,8 @@ ordinary words are never joined. It uses only what the Lookup page already uses:
 this node's connection list (`asr_lookup_payload`), the AllStar node database
 (`asr_lookup_node_record`) and the station map backend (`asr_station_map_payload`,
 QRZ only when a QRZ login is set up, with its own cache and limits). Answer:
-"KE7WIL is connected to this node via node 641895 (Debian 13 ASR Test, Phoenix,
-Arizona). Station: Name, City, ST." When the station is not connected here it
+"W1AW is connected to this node via node 12345 (Example Club Node, Newington,
+Connecticut). Station: Name, City, ST." When the station is not connected here it
 says so, and it says plainly when no name or location is available.
 
 ### Read-aloud voice stays the same after a refresh (2026-12-26)
