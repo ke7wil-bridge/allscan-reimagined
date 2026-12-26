@@ -5672,6 +5672,31 @@ function asr_assistant_schedule(?string $utilsPath = null): array {
 }
 
 /**
+ * Plain health answer for a Docker node, where ASR's host health timer does not run. Uses only what the ASR
+ * container can see: the live Asterisk status feed, disk, memory, load and uptime. Pure: stats come in.
+ */
+function asr_assistant_docker_health_text(array $stats, int $cpus): string {
+    $bad = []; $warn = [];
+    $age = $stats['statusCacheAge'] ?? null;
+    if ($age === null) $bad[] = 'ASR has no live status from Asterisk yet';
+    elseif ((int) $age > 300) $bad[] = 'the Asterisk status feed is ' . (int) round(((int) $age) / 60) . ' minutes old, so Asterisk may be down';
+    elseif ((int) $age > 60) $warn[] = 'the Asterisk status feed is ' . (int) $age . ' seconds old';
+    $disk = (float) ($stats['disk']['percent'] ?? 0);
+    if ($disk >= 95) $bad[] = 'the disk is ' . round($disk) . '% full';
+    elseif ($disk >= 90) $warn[] = 'the disk is ' . round($disk) . '% full';
+    $mem = (float) ($stats['memory']['percent'] ?? 0);
+    if ($mem >= 95) $bad[] = 'memory is ' . round($mem) . '% used';
+    elseif ($mem >= 90) $warn[] = 'memory is ' . round($mem) . '% used';
+    $load = (float) ($stats['load']['five'] ?? 0);
+    if ($cpus > 0 && $load / $cpus >= 2.0) $bad[] = 'the 5-minute load is ' . $load . ' on ' . $cpus . ' cores';
+    elseif ($cpus > 0 && $load / $cpus >= 1.0) $warn[] = 'the 5-minute load is ' . $load . ' on ' . $cpus . ' cores';
+    $facts = 'Disk ' . round($disk) . '% used, memory ' . round($mem) . '% used, load ' . $load . ($cpus > 0 ? ' on ' . $cpus . ' cores' : '') . ', up ' . asr_assistant_clean_text((string) ($stats['uptime'] ?? ''), 40) . '.';
+    if ($bad) return 'Needs attention: ' . implode('; ', $bad) . '. ' . $facts;
+    if ($warn) return 'Running, but watch: ' . implode('; ', $warn) . '. ' . $facts;
+    return 'This Docker node looks healthy. Asterisk is answering. ' . $facts;
+}
+
+/**
  * ASR Assist extra read-only answers (no model, no network): CPU temperature, health, version, favorites,
  * bans and EchoLink (admins), and node / callsign lookup from this node's own data. Returns null when the
  * question is not one of these, so the normal Quick answers handle it.
@@ -5691,7 +5716,11 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         if (!$admin) { $text = 'Only an administrator can see the health report. Ask an admin to check Menu > System Health.'; }
         else {
             $r = ($get('health', 'asr_post_reboot_health_payload'))();
-            if (empty($r['available'])) $text = !empty($r['containerReportUnavailable']) ? 'The health check does not apply to a Docker node.' : 'The health check has not run on this node yet.';
+            if (empty($r['available']) && !empty($r['containerReportUnavailable'])) {
+                $cpus = max(0, (int) preg_match_all('/^processor\s*:/m', (string) @file_get_contents('/proc/cpuinfo')));
+                $text = asr_assistant_docker_health_text(($get('perf', 'asr_performance_stats'))(), $get('cpus', $cpus));
+            }
+            elseif (empty($r['available'])) $text = 'The health check has not run on this node yet.';
             elseif (!empty($r['stale'])) $text = 'The last health check is out of date. Open Menu > System Health and run it again.';
             else {
                 $soft = ['configured-not-connectivity-verified', 'transport-unverified', 'not-enrolled', 'remote-ingest-unverified', 'remote-registration-unavailable', 'remote-status-stale', 'remote-status-unavailable', 'link-state-unavailable', 'settings-save-in-progress', 'probe-unavailable', 'storage-unverified'];

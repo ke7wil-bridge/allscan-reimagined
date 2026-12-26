@@ -12,7 +12,7 @@ export default function AssistantChat({ mode, onAction }: { mode: string; onActi
   const [lines, setLines] = useState<Line[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  // Voice settings live in the ASR Assist settings page (Admin menu); the chat only reads them.
+  // Voice settings live in the ASR Assist settings window (Settings > My Account); the chat only reads them.
   const [mic, setMic] = useState(() => readVoicePrefs().mic)
   useEffect(() => { const sync = () => setMic(readVoicePrefs().mic); window.addEventListener(VOICE_EVENT, sync); return () => window.removeEventListener(VOICE_EVENT, sync) }, [])
   const [listening, setListening] = useState(false)

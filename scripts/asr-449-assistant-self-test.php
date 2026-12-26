@@ -23,6 +23,8 @@ load_code(preg_replace('/^\/\/.*$/m', '', $provider));
 $xs = strpos($api, 'function asr_assistant_extra_answer(', $pend); $xe = strpos($api, "\n}\n", $xs) + 3;
 if (!defined('ASR_VERSION_LABEL')) define('ASR_VERSION_LABEL', 'v1.0.0 RC.1');
 load_code(substr($api, $xs, $xe - $xs));
+$ds = strpos($api, 'function asr_assistant_docker_health_text(', $pend); $de = strpos($api, "\n}\n", $ds) + 3;
+load_code(substr($api, $ds, $de - $ds));
 $n = 0;
 function t(string $name, bool $ok): void { global $n; if (!$ok) throw new RuntimeException('FAIL ' . $name); $n++; echo "PASS $name\n"; }
 
@@ -192,6 +194,22 @@ $r = $ex('is anything wrong?', false); t('extra: health is admin-only', $r && st
 $r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => true, 'stale' => false, 'checks' => [['name' => 'asterisk', 'ok' => false], ['name' => 'web', 'ok' => true]]]]);
 t('extra: health lists failing checks', $r && str_contains($r['text'], 'Needs attention: asterisk'));
 $r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => true, 'stale' => false, 'checks' => [['name' => 'web', 'ok' => true]]]]); t('extra: healthy', $r && str_contains($r['text'], 'No problems'));
+$dock = static fn(array $perf) => ['health' => static fn() => ['available' => false, 'stale' => true, 'checks' => [], 'containerReportUnavailable' => true], 'perf' => static fn() => $perf, 'cpus' => 8];
+$okPerf = ['statusCacheAge' => 2, 'disk' => ['percent' => 68.0], 'memory' => ['percent' => 24.3], 'load' => ['five' => 3.1], 'uptime' => '3d 4h'];
+$r = $ex('is anything wrong?', true, $dock($okPerf));
+t('extra: docker health is healthy and plain', $r && str_contains($r['text'], 'looks healthy') && str_contains($r['text'], 'Disk 68% used') && !str_contains($r['text'], 'does not apply'));
+$r = $ex('what is the node health', true, $dock(['statusCacheAge' => 900] + $okPerf));
+t('extra: docker health flags a stale Asterisk feed', $r && str_contains($r['text'], 'Needs attention') && str_contains($r['text'], '15 minutes old'));
+$r = $ex('any problems', true, $dock(['disk' => ['percent' => 96.0], 'load' => ['five' => 20.0]] + $okPerf));
+t('extra: docker health flags full disk and heavy load', $r && str_contains($r['text'], 'disk is 96% full') && str_contains($r['text'], 'load is 20'));
+$r = $ex('health', true, $dock(['memory' => ['percent' => 91.0]] + $okPerf));
+t('extra: docker health warns without failing', $r && str_starts_with($r['text'], 'Running, but watch'));
+$r = $ex('is anything wrong?', true, $dock(['statusCacheAge' => null] + $okPerf));
+t('extra: docker health with no Asterisk feed', $r && str_contains($r['text'], 'no live status from Asterisk'));
+$r = $ex('is anything wrong?', false, $dock($okPerf));
+t('extra: docker health still admin-only', $r && str_contains($r['text'], 'Only an administrator'));
+$r = $ex('is anything wrong?', true, ['health' => static fn() => ['available' => false, 'stale' => true, 'checks' => []]]);
+t('extra: native node with no report still says not run yet', $r && str_contains($r['text'], 'has not run on this node yet'));
 $r = $ex('what version is this', true, ['release' => static fn() => ['updateAvailable' => true, 'availableVersion' => '1.0.1']]); t('extra: version and update', $r && str_contains($r['text'], 'RC.1') && str_contains($r['text'], '1.0.1'));
 $r = $ex('what are my favorites', false, ['favorites' => static fn() => ['rows' => [['label' => 'Hub', 'node' => '2000']]]]); t('extra: favorites', $r && str_contains($r['text'], 'Hub 2000'));
 $r = $ex('who is banned', false); t('extra: bans admin-only', $r && str_contains($r['text'], 'Only an administrator'));
