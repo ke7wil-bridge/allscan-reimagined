@@ -6,7 +6,13 @@ export const RATE_KEY = 'asr-assistant-rate'
 export const VOICE_LANG_KEY = 'asr-assistant-voice-lang'
 
 export function readFlag(key: string): boolean { try { return localStorage.getItem(key) === '1' } catch { return false } }
-export function writeValue(key: string, value: string) { try { localStorage.setItem(key, value) } catch { /* private mode */ } }
+const WRITABLE_KEYS = new Set([MIC_KEY, SPEAK_KEY, VOICE_NAME_KEY, RATE_KEY, VOICE_LANG_KEY])
+/** Only this feature's own keys are written, and the value is plain text of bounded length (voice names, language tags, numbers, flags). */
+export function writeValue(key: string, value: string) {
+  if (!WRITABLE_KEYS.has(key)) return
+  const safe = Array.from(String(value)).filter(ch => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127 && ch !== '<' && ch !== '>').join('').slice(0, 200)
+  try { localStorage.setItem(key, safe) } catch { /* private mode */ }
+}
 export function readValue(key: string): string { try { return localStorage.getItem(key) ?? '' } catch { return '' } }
 
 /** Higher is more natural-sounding. Neural/"Natural" voices (Edge, Chrome on Windows), Apple Enhanced/Premium, then Google. */

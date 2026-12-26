@@ -5828,7 +5828,7 @@ function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs
         $tools[] = 'favorites';
         $hits = asr_assistant_find_favorite(trim($m[1]), $get('favorites', null) ? static fn() => ($get('favorites', 'asr_favorites_payload'))() : null);
         $text = $hits ? 'More than one favorite matches "' . $clean($m[1], 40) . '". Say the node number instead, for example "connect to ' . $hits[0] . '".' : 'No favorite matches "' . $clean($m[1], 40) . '". Say "list favorites" to see them.';
-    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|lookup|find)\s+(?:the\s+)?(?:(?:node|call\s*sign|callsign|station)\s+)?(.+?)\s*[.!?]?$/', $q, $m) && ($needle = (static function (string $s): string {
+    } elseif (preg_match('/^(?:who\s+is|who.?s|what\s+is|what.?s|look\s*up|lookup|find)\s+(?:the\s+)?(?:(?:node|call\s*sign|station)\s+)?(.+?)\s*[.!?]?$/', $q, $m) && ($needle = (static function (string $s): string {
         // Voice writes "ke7 wil", "k e 7 w i l" or "641-895": join the pieces only when the result is a node number or looks like a callsign.
         $s = trim((string) preg_replace('/\s+/', ' ', strtolower($s)));
         $j = (string) preg_replace('/(?<=[a-z0-9])[\s\-.]+(?=[a-z0-9])/', '', $s);
