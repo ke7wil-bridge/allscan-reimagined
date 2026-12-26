@@ -1232,6 +1232,35 @@ def exercise_rollback_keeps_maintenance_workers(installer: Path) -> None:
         assert sorted(p.name for p in units.iterdir()) == sorted(kept_units)
 
 
+def exercise_reapply_kick_admin_guard(scripts_dir: Path) -> None:
+    """Rollback reapply must not fail on an older tree without asr_kick_admin.py."""
+    reapply = (scripts_dir / "asr-reapply.sh").read_text(encoding="utf-8")
+    marker = '"$MASTER_DIR/scripts/asr_kick_admin.py"'
+    start = reapply.index('if [ -f ' + marker)
+    end = reapply.index("\nfi", start) + 3
+    block = reapply[start:end].replace("-o root -g root ", "")
+    assert reapply.count(marker) == 2, "unguarded asr_kick_admin.py install"
+    polling = 'configure-polling-logs'
+    guard = "grep -q 'configure-polling-logs' \"$MASTER_DIR/scripts/asr-apache-listeners.py\""
+    assert guard in reapply, "unguarded configure-polling-logs call"
+    assert reapply.index(guard) < reapply.index('asr-apache-listeners.py" ' + polling)
+    with tempfile.TemporaryDirectory(prefix="asr-kick-guard.") as tmp:
+        root = Path(tmp)
+        master = root / "master"
+        (master / "scripts").mkdir(parents=True)
+        dest = root / "libexec"
+        dest.mkdir()
+        block = block.replace("/usr/local/libexec/allscan-reimagined", str(dest))
+        env = {**os.environ, "MASTER_DIR": str(master)}
+        # Older release (8.9.6 style): file absent, must succeed and install nothing.
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert not (dest / "asr_kick_admin.py").exists()
+        # Newer release: file present, must be installed.
+        (master / "scripts/asr_kick_admin.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert (dest / "asr_kick_admin.py").is_file()
+
+
 def self_test(*, model_only: bool = False) -> None:
     if not model_only:
         script_path = Path(__file__).resolve()
@@ -1259,6 +1288,7 @@ def self_test(*, model_only: bool = False) -> None:
         exercise_rollback_keeps_maintenance_workers(installer)
         exercise_official_stock_upgrade_recovery(installer, scripts_dir)
         exercise_zello_installed_layout(scripts_dir)
+        exercise_reapply_kick_admin_guard(scripts_dir)
         exercise_zello_external_runtime(scripts_dir)
         assert_lifecycle_reapply_contract(
             scripts_dir / "asr-reapply.sh",
