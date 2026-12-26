@@ -251,7 +251,7 @@ Unverified until a real node: write access to the key file location and the sett
 The feature is named **ASR Assist** (Josh, 2026-12-25). It helps with node functions only (no general questions). Quick answers is the core: free, on the node, no model. It understands synonyms (drop/hang up/leave, link/dial/join, listen to), "is 2000 connected?", and answers anything else with a plain "I only help with this node" list. A model is an optional extra, never required.
 
 ### Settings page (2026-12-25)
-Settings > My Account > ASR Assist settings shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
+Settings > My Account > ASR Assist (a section inside Settings, shown through the page `/asr/?assistant=embed` in a frame, not over the dashboard; `?assistant=1` still opens the dashboard window) shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
 
 ## Health answer on Docker nodes
 
@@ -296,3 +296,9 @@ Favorites phrases accept favorite, favorites and favourite(s): "add favorite 123
 "add favorites 12345", "add 12345 to my favourites", "remove 12345 from favorites".
 "look up N" for this node's own number answers "Node N is this node: ..." instead
 of saying it is not connected.
+
+### UI fixes (12-26)
+
+- The voice Preview control is a styled button (same look as the other Assist buttons).
+- ASR Assist settings sit inside Settings > My Account as a normal section; the floating chat button stays on the dashboard.
+- Action replies use plain words ("Adding 641895 to your favorites", "Removing 641895 from your favorites", "Connecting to node N"); no internal action names are spoken or shown.

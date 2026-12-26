@@ -49,3 +49,7 @@ html[data-asr-mode="light"] .asr-assistant-log p[data-who="error"] { border-colo
   .asr-assistant-launch { right: 12px; bottom: 12px; }
 }
 .asr-assistant-voice { display: block; margin: 4px 8px; font-size: 0.8em; }
+.asr-assistant-settings.asr-assistant-embedded { position: static; width: auto; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: 12px; overflow: visible; }
+html[data-asr-assistant-embed], html[data-asr-assistant-embed] body { background: #151515; margin: 0; }
+.asr-assistant-voice button, .asr-assistant-settings fieldset button { min-height: 36px; padding: 0 16px; font: inherit; color: inherit; background: var(--as-soft); border: 1px solid var(--theme-border-strong, #777); border-radius: 6px; cursor: pointer; }
+.asr-assistant-settings fieldset button:hover { border-color: var(--theme-accent, #54b7ed); }
