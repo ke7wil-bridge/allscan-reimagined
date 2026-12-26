@@ -5467,6 +5467,8 @@ function asr_assistant_find_favorite(string $name, ?callable $favorites = null):
 /** Turns spoken numbers into digits: "53,430", "5 3 4 3 0", "five three four three zero", "fifty three thousand four hundred thirty". */
 /** Voice often writes a node number as "641-895" or "641 895": join digit groups into one number. */
 function asr_assistant_join_digits(string $q): string {
+    // "641-895", "641 895" and "641.895" (a dot some voice typing adds) are one node number.
+    $q = (string) preg_replace('/(?<=\d{3})\.(?=\d{3}(?!\d))/', '', $q);
     return (string) preg_replace('/(?<=\d)[\s\-]+(?=\d)/', '', $q);
 }
 

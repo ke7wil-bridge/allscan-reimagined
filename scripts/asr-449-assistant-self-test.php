@@ -340,5 +340,6 @@ foreach ($favAdd as $p) t('favorites add phrase: ' . $p, asr_assistant_quick_act
 $favDel = ['remove 641895 from favorites', 'delete 641895 from my favorites', 'remove 641895 from the favourites.', 'remove node 641895 from favorites please', 'take 641895 off my favorites', 'drop 641895 from favorites', 'unfavorite 641895', 'remove 641-895 from favorites'];
 foreach ($favDel as $p) t('favorites remove phrase: ' . $p, asr_assistant_quick_action($p) === ['action' => 'delfav', 'node' => '641895']);
 t('favorites edit never lists favorites', asr_assistant_favorite_edit_hint('add 641895 to favorites now sir', true) !== null && str_contains((string) asr_assistant_favorite_edit_hint('add 641895 to favorites now sir', false), 'permission') && asr_assistant_favorite_edit_hint('show my favorites', true) === null && asr_assistant_favorite_edit_hint('list favorites', true) === null && asr_assistant_favorite_edit_hint('what are my favorites', true) === null);
+t('favorites: dotted node number from voice typing', asr_assistant_quick_action('Add 641.895 to favorites.') === ['action' => 'addfav', 'node' => '641895'] && asr_assistant_quick_action('connect to 641.895') === ['action' => 'connect', 'node' => '641895']);
 echo "OK $n checks\n";
 
