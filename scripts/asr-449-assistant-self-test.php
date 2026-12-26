@@ -309,6 +309,17 @@ $cc = ['enabled' => true, 'provider' => 'cloud', 'cloudUrl' => $url, 'model' => 
 $r = asr_assistant_model_turn($cc, 'hi', $rd, $http, $kf, $lock, $dir);
 $sent = json_decode((string) file_get_contents($dir . '/last-request.json'), true);
 t('cloud sends bearer key', $r['ok'] && ($sent['headers']['Authorization'] ?? '') === 'Bearer sk-test-ZZZ' && !str_contains(json_encode($sent['body']), 'sk-test'));
+// Gemini 3 hands back a thought signature with a tool call; it must be returned with the tool result.
+$calls = [];
+$sigTransport = static function (string $u, string $k, array $h, array $p) use (&$calls): array {
+    $calls[] = $p;
+    if (count($calls) === 1) return [200, json_encode(['choices' => [['message' => ['role' => 'assistant', 'content' => null, 'tool_calls' => [['id' => 'c1', 'type' => 'function', 'function' => ['name' => 'connections', 'arguments' => '{}'], 'extra_content' => ['google' => ['thought_signature' => 'SIG-123']]]]]]]])];
+    return [200, json_encode(['choices' => [['message' => ['role' => 'assistant', 'content' => 'Done.']]]])];
+};
+asr_assistant_key_save('sk-test-BASE', $kf);
+$r = asr_assistant_model_turn($cfg('sig', ['connections.callsign']), 'who is connected?', $rd, $sigTransport, $kf, $lock, $dir);
+$echoed = $calls[1]['messages'][2]['tool_calls'][0]['extra_content']['google']['thought_signature'] ?? '';
+t('thought signature is handed back with the tool call', $r['ok'] && $r['text'] === 'Done.' && $echoed === 'SIG-123');
 asr_assistant_key_clear($kf);
 $r = asr_assistant_model_turn($cc, 'hi', $rd, $http, $kf, $lock, $dir);
 t('cloud without key fails plainly', !$r['ok'] && str_contains($r['error'], 'key'));

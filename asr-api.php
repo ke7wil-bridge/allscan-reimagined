@@ -5603,7 +5603,13 @@ function asr_assistant_model_turn(array $config, string $question, ?callable $re
                 return ['ok' => true, 'text' => asr_assistant_clean_text($text, ASR_ASSISTANT_LIMITS['replyChars']), 'tools' => array_values(array_unique($used)), 'actions' => $actions];
             }
             if ($calls >= ASR_ASSISTANT_MODEL_LIMITS['toolCalls']) return $fail('The model kept asking for more data. Try a simpler question.');
-            $messages[] = ['role' => 'assistant', 'content' => is_string($message['content'] ?? null) ? $message['content'] : '', 'tool_calls' => array_map(static fn($c) => ['id' => (string) ($c['id'] ?? ''), 'type' => 'function', 'function' => ['name' => (string) ($c['function']['name'] ?? ''), 'arguments' => '{}']], $toolCalls)];
+            $messages[] = ['role' => 'assistant', 'content' => is_string($message['content'] ?? null) ? $message['content'] : '', 'tool_calls' => array_map(static function ($c) {
+                $call = ['id' => (string) ($c['id'] ?? ''), 'type' => 'function', 'function' => ['name' => (string) ($c['function']['name'] ?? ''), 'arguments' => '{}']];
+                // Gemini 3 models require their thought signature to be handed back with the tool call.
+                $sig = $c['extra_content']['google']['thought_signature'] ?? null;
+                if (is_string($sig) && $sig !== '' && strlen($sig) <= 8192) $call['extra_content'] = ['google' => ['thought_signature' => $sig]];
+                return $call;
+            }, $toolCalls)];
             foreach ($toolCalls as $call) {
                 $name = (string) ($call['function']['name'] ?? '');
                 if (++$calls > ASR_ASSISTANT_MODEL_LIMITS['toolCalls']) $content = json_encode(['error' => 'Too many tool calls.']);
