@@ -24,8 +24,11 @@ STATUS = Path("/var/lib/asrplus-settings-backup-status/status.json")
 HERE = str(Path(__file__).resolve().parent)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+# ASR's own helper first. A Docker node has no ASR on the host, so the last entry is the copy of the
+# same helper that the ASRPlus package installs (root-owned, covered by the package digest).
 ASR_HELPERS = (Path("/opt/allscan-reimagined/current/scripts/asr-config-export.py"),
-               Path("/opt/asr-source/scripts/asr-config-export.py"))
+               Path("/opt/asr-source/scripts/asr-config-export.py"),
+               Path("/usr/local/lib/asrplus/asr-config-export.py"))
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 12 * 1024 * 1024
 MAX_FILES = 300
@@ -218,6 +221,50 @@ def allowed(name):
             and (len(parts) == 3 or parts[2] == "custom") and CONF.fullmatch(parts[-1]) is not None)
 
 
+class MappedRoot:
+    """Where a Docker node keeps the settings that a native node keeps under /etc.
+
+    Archives always name files the native way (etc/asterisk/..., etc/allscan-reimagined/...), so a
+    copy made on a Docker node restores on a native node and the other way round. Only the host
+    folder behind two of those prefixes differs. Everything else (etc/asrplus, machine-id) is the
+    host's own file."""
+
+    def __init__(self, mapping, base=Path("/")):
+        self.mapping, self.base = dict(mapping), Path(base)
+
+    def base_for(self, name):
+        name = str(name)
+        for prefix, target in self.mapping.items():
+            if name == prefix or name.startswith(prefix + "/"):
+                return Path(target), Path(prefix)
+        return self.base, Path(".")
+
+    def __truediv__(self, name):
+        target, prefix = self.base_for(name)
+        return target / Path(str(name)).relative_to(prefix)
+
+    def __str__(self):
+        return str(self.base)
+
+
+def node_root(root=Path("/")):
+    """Path("/") on a native node; a MappedRoot on a Docker node, from ASR's own root-owned
+    Docker profile. Any other root (tests, staged restores) is returned unchanged."""
+    if str(root) != "/":
+        return root
+    import asrplus_runtime
+    if not asrplus_runtime.docker_mode():
+        return root
+    profile = asrplus_runtime._safe_root_file(asrplus_runtime.PROFILE, 0)
+    _web, _asterisk, config = asrplus_runtime.parse_profile(profile)
+    folder = profile.get("asteriskConfig")
+    if (not isinstance(folder, str) or not folder.startswith("/") or ".." in Path(folder).parts
+            or len(Path(folder).parts) < 3 or Path(folder).is_symlink() or not Path(folder).is_dir()
+            or config.is_symlink() or not config.is_dir()):
+        raise ValueError("ASR's Docker profile has no usable settings folders")
+    return MappedRoot({"etc/asterisk": Path(folder), "etc/allscan-reimagined": config}, root)
+
+
 def collect(root, require_complete=True):
     # Explicit configuration scope, never whole directories of credentials/data.
     paths = [*EXTRA, *("etc/allscan-reimagined/" + n for n in ASR),
@@ -286,7 +333,7 @@ def load_asr_crypto():
         if not candidate.exists():
             continue
         path = candidate.resolve(strict=True)
-        if not (path == ASR_HELPERS[1] or
+        if not (path in ASR_HELPERS[1:] or
                 (path.name == "asr-config-export.py" and path.parent.name == "scripts"
                  and path.parent.parent.parent == Path("/opt/allscan-reimagined/releases"))):
             raise ValueError("Unrecognized ASR backup helper")
@@ -504,12 +551,12 @@ def main():
         if args.command == "verify":
             # The timer runs this after every backup check; with backups off there is nothing to
             # check, so stay quiet instead of failing on missing encryption support.
-            quiet = Backup(Path("/"), STATE, STATUS, None, owner=0)
+            quiet = Backup(node_root(), STATE, STATUS, None, owner=0)
             quiet.setup()
             if not quiet.settings()["enabled"]:
                 return 0
         crypto = load_asr_crypto() if args.command in ("enable", "preview", "verify", "restore") else None
-        manager = Backup(Path("/"), STATE, STATUS, crypto, owner=0)
+        manager = Backup(node_root(), STATE, STATUS, crypto, owner=0)
         if args.command == "run":
             manager.setup()
             if manager.settings()["enabled"]:

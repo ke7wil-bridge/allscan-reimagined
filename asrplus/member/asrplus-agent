@@ -564,7 +564,7 @@ def apply_settings_backup_policy(config: dict, document: dict, settings: dict) -
     status = Path(config.get("settingsBackupStatus", asrplus_settings_backup.STATUS))
     if not names.intersection(document.get("settings", {})) and not status.exists():
         return None  # Old policies do not create new state; a later reset still turns it off.
-    root = Path(config.get("settingsBackupRoot", "/"))
+    root = asrplus_settings_backup.node_root(Path(config.get("settingsBackupRoot", "/")))
     state = Path(config.get("settingsBackupState", asrplus_settings_backup.STATE))
     crypto = asrplus_settings_backup.load_asr_crypto() if settings["settingsBackup"] == 1 else None
     manager = asrplus_settings_backup.Backup(root, state, status, crypto, owner=os.geteuid())

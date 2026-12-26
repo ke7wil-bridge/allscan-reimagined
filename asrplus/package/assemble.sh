@@ -9,6 +9,8 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 case "$version" in [0-9]*) ;; *) echo "assemble: bad version $version" >&2; exit 1 ;; esac
 mkdir -p "$pkg/lib/docs" "$pkg/systemd" "$pkg/web"
 cp "$src"/common/*.py "$pkg/lib/"
+# ASR's backup encryption helper, for Docker nodes that have no ASR on the host (same file ASR ships).
+cp "$src/../scripts/asr-config-export.py" "$pkg/lib/asr-config-export.py"
 cp "$src/docs/system-requirements.md" "$src/docs/operators-manual.md" "$pkg/lib/docs/"
 cp "$src/controller/asrplus-control" "$src/controller/asrplus-remote-endpoint" \
    "$src/controller/asrplus-status" "$src/controller/asrplus-report-recorder" "$src/controller/asrplus-update-manager" "$src/member/asrplus-agent" "$src/member/asrplus-bridge-broker" "$src/setup/asrplus" \

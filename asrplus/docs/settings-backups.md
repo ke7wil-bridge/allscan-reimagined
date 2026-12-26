@@ -43,6 +43,16 @@ status. On the master open Settings backups and click the checkbox for a node
 (including the master itself) to enable or disable it. Members receive signed
 settings on their next contact; the master applies its own setting locally.
 
+## Docker nodes
+
+A node whose ASR runs in Docker (`install.sh --docker`, member only) backs up the same way. It reads
+and restores `/etc/asterisk` and ASR's config folder from the host folders that ASR's own
+root-owned Docker profile names (`asteriskConfig`, `asrConfig`), and the archive still lists the
+native names, so copies are interchangeable with a native node's. There is no ASR on the host, so
+encryption uses the identical `asr-config-export.py` that the ASRPlus package installs under
+`/usr/local/lib/asrplus/` (root-owned, covered by the package digest). The key stays in the node's
+root-only backup folder. Full (Restic) backups are not yet supported on Docker nodes.
+
 ## Test-restore check and Restore settings (optional)
 
 Both are available only while a node's automatic backups are on. Nothing runs
