@@ -103,10 +103,13 @@ class SelfUpdateTests(unittest.TestCase):
         mode.write_text('{"schema": 1, "mode": "docker"}\n')
         dropins = [self.node / f"etc/systemd/system/{unit}.service.d/asrplus-docker.conf"
                    for unit in ("asrplus-capacity-apply", "asrplus-idle")]
+        backup = self.node / "etc/systemd/system/asrplus-settings-backup.service.d/asrplus-docker.conf"
         done = self.upgrade()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         for dropin in dropins:
             self.assertIn("[Service]\nProtectHome=no\n", dropin.read_text())
+        # The settings backup reads the Asterisk folder under /home but never writes it.
+        self.assertIn("[Service]\nProtectHome=read-only\n", backup.read_text())
         # An already current node that still lacks one is repaired too.
         dropins[0].unlink()
         again = self.upgrade()

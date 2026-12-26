@@ -132,7 +132,7 @@ if [ "${1:-}" = "--remove" ]; then
     done
   fi
   rm -f /etc/asrplus/runtime.json
-  for unit in asrplus-capacity-apply asrplus-idle; do
+  for unit in asrplus-capacity-apply asrplus-idle asrplus-settings-backup; do
     rm -f "/etc/systemd/system/$unit.service.d/asrplus-docker.conf"
     rmdir "/etc/systemd/system/$unit.service.d" 2>/dev/null || true
   done
@@ -205,6 +205,10 @@ if [ "$install_mode" = docker ]; then
     printf '# ASRPlus on Docker: written by the ASRPlus installer.\n[Service]\nProtectHome=no\n' \
       > "/etc/systemd/system/$unit.service.d/asrplus-docker.conf"
   done
+  # The settings backup only reads those folders (it never writes them), so /home stays read-only for it.
+  install -d -m 0755 -o root -g root /etc/systemd/system/asrplus-settings-backup.service.d
+  printf '# ASRPlus on Docker: written by the ASRPlus installer.\n[Service]\nProtectHome=read-only\n' \
+    > /etc/systemd/system/asrplus-settings-backup.service.d/asrplus-docker.conf
   systemctl daemon-reload
   echo "ASRPlus $(cat "$here/VERSION") is installed on the Docker host and off (member only; no ASRPlus page on this node)."
   echo "Member node: sudo asrplus join --node <number> --address <this node's address>"

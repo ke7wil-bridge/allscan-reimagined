@@ -51,7 +51,8 @@ root-owned Docker profile names (`asteriskConfig`, `asrConfig`), and the archive
 native names, so copies are interchangeable with a native node's. There is no ASR on the host, so
 encryption uses the identical `asr-config-export.py` that the ASRPlus package installs under
 `/usr/local/lib/asrplus/` (root-owned, covered by the package digest). The key stays in the node's
-root-only backup folder. Full (Restic) backups are not yet supported on Docker nodes.
+root-only backup folder. The installer adds a systemd drop-in (`ProtectHome=read-only`) to the
+backup service, because Docker hosts often keep the Asterisk folder under `/home`. Full (Restic) backups are not yet supported on Docker nodes.
 
 ## Test-restore check and Restore settings (optional)
 

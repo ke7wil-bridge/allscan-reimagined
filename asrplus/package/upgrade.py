@@ -73,6 +73,9 @@ RUNTIME_MODE = "/etc/asrplus/runtime.json"
 # The same drop-ins install.sh --docker writes.
 DOCKER_UNITS = ["asrplus-capacity-apply", "asrplus-idle"]
 DOCKER_DROPIN = "# ASRPlus on Docker: written by the ASRPlus installer.\n[Service]\nProtectHome=no\n"
+# The settings backup only reads the Asterisk folder, which on a Docker host often lives under /home.
+DOCKER_READ_DROPIN = "# ASRPlus on Docker: written by the ASRPlus installer.\n[Service]\nProtectHome=read-only\n"
+DOCKER_DROPINS = {**{unit: DOCKER_DROPIN for unit in DOCKER_UNITS}, "asrplus-settings-backup": DOCKER_READ_DROPIN}
 
 
 class UpgradeError(RuntimeError):
@@ -340,12 +343,12 @@ def docker_dropins() -> None:
     if not isinstance(mode, dict) or mode.get("mode") != "docker":
         return
     changed = False
-    for unit in DOCKER_UNITS:
+    for unit, text in DOCKER_DROPINS.items():
         target = path(UNIT_DIR) / f"{unit}.service.d" / "asrplus-docker.conf"
-        if target.is_file() and target.read_text(encoding="utf-8") == DOCKER_DROPIN:
+        if target.is_file() and target.read_text(encoding="utf-8") == text:
             continue
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-        target.write_text(DOCKER_DROPIN, encoding="utf-8")
+        target.write_text(text, encoding="utf-8")
         target.chmod(0o644)
         changed = True
     if changed:
