@@ -4975,7 +4975,7 @@ function asr_assistant_age(int $seconds): string {
  * read tools through $reader(tool) (already normalized), return plain text.
  */
 function asr_assistant_quick_answer(string $question, callable $reader): array {
-    $q = strtolower(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars']));
+    $q = asr_assistant_join_digits(strtolower(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
     $has = static fn(string $pattern): bool => (bool) preg_match($pattern, $q);
     $used = [];
     $read = static function (string $tool) use ($reader, &$used) { $used[] = $tool; return $reader($tool)['untrustedData']; };
@@ -5451,6 +5451,11 @@ function asr_assistant_find_favorite(string $name, ?callable $favorites = null):
 }
 
 /** Turns spoken numbers into digits: "53,430", "5 3 4 3 0", "five three four three zero", "fifty three thousand four hundred thirty". */
+/** Voice often writes a node number as "641-895" or "641 895": join digit groups into one number. */
+function asr_assistant_join_digits(string $q): string {
+    return (string) preg_replace('/(?<=\d)[\s\-]+(?=\d)/', '', $q);
+}
+
 function asr_assistant_speech_numbers(string $q): string {
     $q = preg_replace('/(?<=\d),(?=\d{3}(?!\d))/', '', $q);
     $units = ['zero' => 0, 'oh' => 0, 'o' => 0, 'one' => 1, 'two' => 2, 'to' => 2, 'too' => 2, 'three' => 3, 'four' => 4, 'for' => 4, 'five' => 5, 'six' => 6, 'seven' => 7, 'eight' => 8, 'nine' => 9, 'ten' => 10, 'eleven' => 11, 'twelve' => 12, 'thirteen' => 13, 'fourteen' => 14, 'fifteen' => 15, 'sixteen' => 16, 'seventeen' => 17, 'eighteen' => 18, 'nineteen' => 19, 'twenty' => 20, 'thirty' => 30, 'forty' => 40, 'fifty' => 50, 'sixty' => 60, 'seventy' => 70, 'eighty' => 80, 'ninety' => 90];
@@ -5479,6 +5484,7 @@ function asr_assistant_quick_action(string $question, bool $admin = false, ?call
     $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
     $q = preg_replace('/^(?:please\s+|can you\s+|could you\s+)/', '', (string) $q);
     $q = asr_assistant_speech_numbers((string) $q);
+    $q = asr_assistant_join_digits((string) $q);
     if (preg_match('/^(connect|link|dial|join|disconnect|drop|hang\s*up|unlink|leave|monitor|listen|local\s*monitor)(?:\s+(?:me\s+)?(?:to|from|on|up|node|the node))*\s+([0-9]{1,7})\s*[.!?]?$/', $q, $m)) {
         $verb = str_replace(' ', '', $m[1]);
         $map = ['link' => 'connect', 'dial' => 'connect', 'join' => 'connect', 'drop' => 'disconnect', 'hangup' => 'disconnect', 'unlink' => 'disconnect', 'leave' => 'disconnect', 'listen' => 'monitor'];
@@ -5704,7 +5710,7 @@ function asr_assistant_docker_health_text(array $stats, int $cpus): string {
  * question is not one of these, so the normal Quick answers handle it.
  */
 function asr_assistant_extra_answer(string $question, bool $admin, ?array $stubs = null): ?array {
-    $q = strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars'])));
+    $q = asr_assistant_join_digits(strtolower(trim(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars']))));
     $has = static fn(string $p): bool => (bool) preg_match($p, $q);
     $clean = static fn($v, int $max = 80): string => asr_assistant_clean_text(is_scalar($v) ? (string) $v : '', $max);
     $get = static fn(string $name, $default) => $stubs[$name] ?? $default;

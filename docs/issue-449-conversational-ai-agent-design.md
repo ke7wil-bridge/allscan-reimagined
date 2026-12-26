@@ -264,3 +264,8 @@ with an optional "callsign", "call sign", "station" or "node" before X. It reads
 only this node's own data (current connections), never an outside callsign
 database. Favorites accept "add favorite 12345", "add 12345 to my favorites",
 "remove favorite 12345" and "remove 12345 from favorites".
+
+Voice often types a node number with a hyphen or a space ("641-895", "641 895").
+Quick commands and answers join such digit groups into one number before they
+parse it (connect, disconnect, monitor, favorites, lookup, "is N connected").
+Read-aloud still says node numbers digit by digit.
