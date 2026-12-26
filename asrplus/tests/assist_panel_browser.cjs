@@ -18,7 +18,7 @@ const { chromium } = require('playwright'); const path = require('path'); const 
       { id: 'net-dmr', title: 'Net Bridge', mode: 'dmr', cardType: 'net', netKey: 'dmr', netLabel: 'DMR' }]
     window.bcalls = []; window.allowBridge = true; window.xcalls = []
     const hubs = [{ id: 'h1', name: 'Hub One', node: '100001', available: true, connections: [{ node: '777777' }], bridgeCards: cards }, { id: 'h2', name: 'Hub Two', node: '100002', available: true, connections: [], bridgeCards: [] }]
-    window.start = () => window.asrplusAssistInit({ watch: fn => { window.tell = (i, m) => fn(hubs[i], m) }, hubs: () => hubs, selectedHub: () => hubs[0], hubAllows: (h, a) => a !== 'bridgeControl' || window.allowBridge, bansCall: async body => { window.xcalls.push(['ban', body]); return { ok: true, message: 'Done: ' + body.action } },
+    window.start = () => window.asrplusAssistInit({ watch: fn => { window.tell = (i, m) => fn(hubs[i], m) }, hubs: () => hubs, selectedHub: () => hubs[0], linkBusy: (h, n) => n === window.busyNode, hubAllows: (h, a) => a !== 'bridgeControl' || window.allowBridge, bansCall: async body => { window.xcalls.push(['ban', body]); return { ok: true, message: 'Done: ' + body.action } },
       schedCall: async body => { if (!body) return { ok: true, on: true, nodes: [{ id: 'n1', node: '100001', label: 'Hub One', allowed: true, scheduleControl: { schedules: [{ name: 'nightly', state: 'active' }], timers: [{ unit: 'backup.timer', found: true, active: true }] } }] }; window.xcalls.push(['sched', body]); return { ok: true, message: 'Done: ' + body.op } },
       bridgeControl: async (h, c, op, v, x) => { window.bcalls.push([h.id, c.id, op, v == null ? '' : v, x && x.clientId || '']) }, control: async (...a) => { window.calls.push(a.map(x => x && x.id ? x.id : x)) } })
     window.start()
@@ -51,10 +51,17 @@ const { chromium } = require('playwright'); const path = require('path'); const 
   await p.evaluate(() => { window.calls = [] })
   await ask('connect 12345 to 54321 using hub two')
   assert.deepStrictEqual(await p.evaluate(() => window.calls), [['h2', 'connect', '12345', false, ''], ['h2', 'connect', '54321', false, '']])
-  await p.evaluate(() => { window.tell(1, 'Connect 12345: confirmed by the node.'); window.tell(1, 'Node 12345: listed as connected in a newer status snapshot.'); window.tell(1, 'Connect 54321: the node reported it failed.') })
+  await p.evaluate(() => { window.tell(1, 'Connect 12345: confirmed by the node.') })
+  assert(!/is connected to 12345/.test(await p.locator('#asr-assist-log').innerText()), 'a receipt is not a link')
+  await p.evaluate(() => { window.tell(1, 'Node 12345: listed as connected in a newer status snapshot.'); window.tell(1, 'Connect 54321: the node reported it failed.') })
   const log3 = await p.locator('#asr-assist-log').innerText()
   assert.strictEqual(log3.match(/Hub Two is connected to 12345\./g).length, 1, log3)
   assert(/Hub Two, node 54321: the node reported it failed/.test(log3), log3)
+  await p.evaluate(() => { window.calls = []; window.busyNode = '45678' }); await ask('disconnect 45678 from hub two'); await ask('connect 23456 using hub two')
+  assert.deepStrictEqual(await p.evaluate(() => window.calls), [['h2', 'connect', '23456', false, '']], 'a waiting command is not sent twice')
+  assert(/Hub Two is still working on the last command for 45678/.test(await p.locator('#asr-assist-log').innerText()))
+  await p.evaluate(() => { window.busyNode = ''; window.tell(1, 'Node 23456: link change not seen within 60 seconds. Check live status before retrying.') })
+  assert(/Hub Two has not connected to 23456 after a minute/.test(await p.locator('#asr-assist-log').innerText()))
   await p.evaluate(() => { window.calls = [] }); await ask('connect all nodes to 12345'); await ask('kick w1aw everywhere')
   assert.deepStrictEqual(await p.evaluate(() => window.calls), [], 'every-node commands are off by default')
   assert(/more than one node at once are turned off.*Rules, ASR Assist/.test(await p.locator('#asr-assist-log').innerText()))

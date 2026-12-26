@@ -131,10 +131,12 @@
     return { same: (x, y) => top(String(x)) === top(String(y)), join }
   }
   const linked = (hub, node) => (hub.connections || []).some(c => String(c.node) === String(node))
+  // Asked to connect, but the link is not up (yet).
+  const trying = (hub, node) => (hub.pendingConnections || []).some(c => String(c.node) === String(node))
 
   /**
    * Turn an understood phrase into steps { hub, action, node, mode } and notes in plain words, or { error }.
-   * blocked(hub, action): why that node cannot be told to do this now, or ''.
+   * blocked(hub, action, node): why that node cannot be told to do this now, or ''.
    * many is true when one phrase acts on, or connects, more than two nodes of the network.
    */
   function plan(cmd, hubs, selected, blocked) {
@@ -149,7 +151,7 @@
     const a = real(cmd.a), b = real(cmd.b), via = real(cmd.via)
     const group = r => r ? r.all ? hubs : r.set || null : null
     const add = (hub, node) => {
-      const why = blocked(hub, action)
+      const why = blocked(hub, action, String(node))
       if (why) notes.push(why); else steps.push({ hub, action, node: String(node), mode })
       return !why
     }
@@ -159,7 +161,7 @@
       if (group(b)) return refuse('Say one node to disconnect, for example "disconnect 12345 from all nodes". I never drop every link at once.')
       const many = group(via)
       if (many) {
-        for (const h of many) if (String(h.node) !== b.node && !silent(h) && linked(h, b.node)) add(h, b.node)
+        for (const h of many) if (String(h.node) !== b.node && !silent(h) && (linked(h, b.node) || trying(h, b.node))) add(h, b.node)
         return steps.length || notes.length ? done(true) : refuse('None of those nodes is connected to ' + b.node + '.')
       }
       const hub = via ? via.hub : selected
@@ -176,6 +178,7 @@
       for (const h of others) {
         if (h === center || silent(h)) continue
         if (loops && net.same(center.node, h.node)) notes.push(h.name + ' is already linked with ' + center.name + '.')
+        else if (trying(center, h.node)) notes.push(center.name + ' is already trying to reach ' + h.name + '.')
         else if (add(center, h.node)) net.join(center.node, h.node)
       }
       return steps.length || notes.length ? done(true) : refuse('There is no other node to connect.')
@@ -184,6 +187,7 @@
       for (const h of [...from].sort((x, y) => Number(y.controller === true) - Number(x.controller === true))) {
         if (String(h.node) === node || silent(h)) continue
         if (linked(h, node)) notes.push(h.name + ' is already connected to ' + node + '.')
+        else if (trying(h, node)) notes.push(h.name + ' is already trying to reach ' + node + '.')
         else if (loops && net.same(h.node, node)) notes.push(h.name + ' reaches ' + node + ' through another node, so I did not link it twice.')
         else if (add(h, node)) net.join(h.node, node)
       }
@@ -249,8 +253,9 @@
   function answer(raw, hubs, talkers, selected, speechNumber) {
     const q = polite(raw).replace(/^(?:what's|whats)\b/, 'what is').replace(/^(?:who's|whos)\b/, 'who is')
     const up = hubs.filter(h => h.available && !h.stale)
-    const title = c => { const label = String(c.label || '').trim(); return label && label !== String(c.node) ? label + (label.includes(String(c.node)) ? '' : ' (' + c.node + ')') : String(c.node) }
-    const on = h => !h.available || h.stale ? h.name + ' is not reporting.' : (h.connections || []).length
+    const title = c => { const own = hubs.find(h => String(h.node) === String(c.node)); const label = String((own && own.name) || c.label || '').trim(); return label && label !== String(c.node) ? label + (label.includes(String(c.node)) ? '' : ' (' + c.node + ')') : String(c.node) }
+    const on = h => links(h) + (h.available && !h.stale && (h.pendingConnections || []).length ? ' ' + h.name + ' is still trying to reach ' + list(h.pendingConnections.map(title)) + '.' : '')
+    const links = h => !h.available || h.stale ? h.name + ' is not reporting.' : (h.connections || []).length
       ? h.name + ' has ' + h.connections.length + (h.connections.length === 1 ? ' connection: ' : ' connections: ') + list(h.connections.map(title)) + '.' : h.name + ' has no connections.'
     let m
     if (/^(?:help|what can (?:you|i) (?:do|say|ask).*)$/.test(q)) return 'Try: connect 12345 using ' + (hubs[0] ? hubs[0].name : 'my node') + '; connect 12345 to 54321 using ' + (hubs[0] ? hubs[0].name : 'my node') + '; disconnect 12345 from all nodes; who is connected; who is talking; where is W1AW; network status.'
