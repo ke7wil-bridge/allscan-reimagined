@@ -302,3 +302,5 @@ of saying it is not connected.
 - The voice Preview control is a styled button (same look as the other Assist buttons).
 - ASR Assist settings sit inside Settings > My Account as a normal section; the floating chat button stays on the dashboard.
 - Action replies use plain words ("Adding 641895 to your favorites", "Removing 641895 from your favorites", "Connecting to node N"); no internal action names are spoken or shown.
+- Read aloud, "ASR" is spoken as separate letters ("A S R", "A S R Plus"); the shown text is unchanged (speech text only, node numbers still digit by digit).
+- The settings section grows to fit its content, so the Settings page scrolls as one page (no inner scroll box).
