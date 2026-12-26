@@ -80,12 +80,14 @@ export function speakReply(text: string, voiceName: string, rate: number, voiceL
 const DIGIT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
 /** Node and talkgroup numbers are never shown with thousands separators ("641,890" becomes "641890"). */
 export function plainDigits(text: string): string { return text.replace(/(?<=\d),(?=\d{3}(?!\d))/g, '') }
-/** For speech only: node, talkgroup and other long numbers are read digit by digit ("2000" becomes "two zero zero zero"), never as whole numbers. */
+/** For speech only: node, talkgroup and other long numbers are read digit by digit ("2000" becomes "two zero zero zero"), never as whole numbers. ASR is spelled as separate letters ("A S R", "A S R Plus"); the shown text is unchanged. */
 export function spokenDigits(text: string): string {
   const spell = (d: string) => d.split('').map(c => DIGIT_WORDS[Number(c)]).join(' ')
   return plainDigits(text)
     .replace(/\b(node|nodes|tg|talkgroup|reflector|schedule|number)(\s+)(\d+)\b/gi, (_m, w: string, sp: string, d: string) => `${w}${sp}${spell(d)}`)
     .replace(/\b\d{3,}\b/g, d => spell(d))
+    .replace(/\bASRPlus\b/gi, 'A S R Plus')
+    .replace(/\bASR\b/gi, 'A S R')
 }
 
 export const VOICE_EVENT = 'asr-assistant-voice-changed'
