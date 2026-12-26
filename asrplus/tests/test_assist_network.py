@@ -58,6 +58,14 @@ class AssistNetwork(unittest.TestCase):
         self.hubs = [hub("main", "1999", "Main Hub", ["1998"], controller=True), hub("d12", "1998", "d12", ["1999"]), hub("hub2", "1997", "Hub Two", ["1996"])]
         self.steps({"connect all nodes to 54321": ["main connect 54321", "hub2 connect 54321"]})
 
+    def test_links_still_being_tried(self):
+        self.hubs[1]["pendingConnections"] = [{"node": "54321", "label": "54321", "nativeState": "connecting"}]
+        out = self.steps({"connect all nodes to 54321": ["main connect 54321", "hub2 connect 54321"],
+                          "disconnect 54321 from all nodes": ["d12 disconnect 54321"]})
+        self.assertEqual(out["connect all nodes to 54321"]["notes"], ["d12 is already trying to reach 54321."])
+        told = self.run_all("who is connected to d12")["who is connected to d12"]["told"]
+        self.assertEqual(told, "d12 has no connections. d12 is still trying to reach 54321.")
+
     def test_one_node_and_which_node_connects(self):
         self.steps({phrase: ["d12 connect 54321"] for phrase in (
             "connect 54321 using d12", "connect to node 54321 using node d12", "connect using d12 to 54321",

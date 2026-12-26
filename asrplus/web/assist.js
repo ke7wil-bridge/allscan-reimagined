@@ -184,22 +184,26 @@
         for (const c of spokenDigits(text).match(/[^.!?;:]+[.!?;:]*\s*/g) || []) { const u = new SpeechSynthesisUtterance(c.trim()); if (v) { u.voice = v; u.lang = v.lang } u.rate = Math.min(1.4, Math.max(0.7, Number(val(RATE)) || 1)); s.speak(u) }
       }
     }
-    // What became of each command sent here, from the node's own receipt or its next live status.
+    // What became of each command sent here. Only the node's next live status proves a link: its receipt means the
+    // command ran, and a link can still fail to come up after that.
     const following = new Map()
     if (ctx.watch) ctx.watch((hub, message) => {
       const m = message.match(/^(?:Connect|Disconnect|Node) (\d{3,10}): (.*)$/s); if (!m) return
       const key = hub.id + ':' + m[1], sent = following.get(key); if (!sent) return
       if (Date.now() > sent.until) { following.delete(key); return }
-      const good = /confirmed by the node|listed as connected/.test(m[2])
-      const bad = /reported it failed|not seen within|not confirmed|could not tell|did not verify|turned off|not available|refused|other than|cannot|not installed|Too many/i.test(m[2])
+      const good = /listed as connected/.test(m[2])
+      const bad = /reported it failed|not seen within|turned off|not available|refused|other than|cannot|not installed|Too many/i.test(m[2])
       if (!good && !bad) return
       following.delete(key)
       if (good) say(hub.name + (sent.action === 'disconnect' ? ' is disconnected from ' : ' is connected to ') + m[1] + '.')
+      else if (/not seen within/.test(m[2])) say(sent.action === 'disconnect' ? hub.name + ' still shows ' + m[1] + ' connected after a minute. Check it before trying again.'
+        : hub.name + ' has not connected to ' + m[1] + ' after a minute. It may still be trying, or that node may be off or refusing links.', 'error')
       else say(hub.name + ', node ' + m[1] + ': ' + m[2], 'error')
     })
     let busy = false
-    const why = (hub, action) => !ctx.hubAllows(hub, action) ? 'That action is turned off for ' + hub.name + '.'
-      : ctx.commandAvailable && !ctx.commandAvailable(hub) ? hub.name + ' is not taking commands right now.' : ''
+    const why = (hub, action, node) => !ctx.hubAllows(hub, action) ? 'That action is turned off for ' + hub.name + '.'
+      : ctx.commandAvailable && !ctx.commandAvailable(hub) ? hub.name + ' is not taking commands right now.'
+      : node && ctx.linkBusy && ctx.linkBusy(hub, node) ? hub.name + ' is still working on the last command for ' + node + '. Try again in a minute.' : ''
     async function runSteps(plan, words) {
       busy = true
       try {
