@@ -1240,6 +1240,10 @@ def exercise_reapply_kick_admin_guard(scripts_dir: Path) -> None:
     end = reapply.index("\nfi", start) + 3
     block = reapply[start:end].replace("-o root -g root ", "")
     assert reapply.count(marker) == 2, "unguarded asr_kick_admin.py install"
+    polling = 'configure-polling-logs'
+    guard = "grep -q 'configure-polling-logs' \"$MASTER_DIR/scripts/asr-apache-listeners.py\""
+    assert guard in reapply, "unguarded configure-polling-logs call"
+    assert reapply.index(guard) < reapply.index('asr-apache-listeners.py" ' + polling)
     with tempfile.TemporaryDirectory(prefix="asr-kick-guard.") as tmp:
         root = Path(tmp)
         master = root / "master"
