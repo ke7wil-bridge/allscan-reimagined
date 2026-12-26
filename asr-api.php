@@ -4819,6 +4819,213 @@ function asr_settings_config_save(): array {
 }
 
 
+// ASR-ASSISTANT-BEGIN (#449 M1: Quick answers, read-only tools, off by default)
+// No AI model and no network call. Every tool is read-only and answers from
+// data this node already computes. Fields carry a class (public/private/secret);
+// anything unlisted or secret is dropped before it can reach an answer or,
+// in later milestones, a model.
+const ASR_ASSISTANT_STATE = '/etc/allscan-reimagined/assistant.json';
+const ASR_ASSISTANT_RATE_DIR = '/run/allscan-reimagined';
+const ASR_ASSISTANT_LIMITS = [
+    'userTextChars' => 500, 'stringChars' => 64, 'listItems' => 25,
+    'toolResultBytes' => 8192, 'replyChars' => 2000, 'turnsPerMinute' => 6,
+];
+// tool => [list?, field => [kind, class]]
+const ASR_ASSISTANT_TOOLS = [
+    'node_identity' => [false, ['node' => ['string', 'public'], 'callsign' => ['string', 'public'], 'description' => ['string', 'public'], 'location' => ['string', 'private']]],
+    'connections' => [true, ['node' => ['string', 'public'], 'callsign' => ['string', 'public'], 'direction' => ['string', 'public'], 'connectedSeconds' => ['number', 'public']]],
+    'current_talker' => [true, ['node' => ['string', 'public'], 'callsign' => ['string', 'public'], 'talking' => ['boolean', 'public'], 'source' => ['string', 'public']]],
+    'recent_talkers' => [true, ['node' => ['string', 'public'], 'callsign' => ['string', 'public'], 'secondsAgo' => ['number', 'public'], 'source' => ['string', 'public']]],
+    'bridge_status' => [true, ['name' => ['string', 'public'], 'state' => ['string', 'public'], 'clients' => ['number', 'public']]],
+];
+
+function asr_assistant_clean_text(string $value, int $max): string {
+    $value = preg_replace('/[\x00-\x1f\x7f-\x9f<>]/u', ' ', $value) ?? '';
+    $value = trim((string) preg_replace('/\s+/u', ' ', $value));
+    return preg_match('/^.{0,' . $max . '}/us', $value, $m) ? $m[0] : '';
+}
+
+/** Keep only allowlisted fields whose class is allowed; secrets never pass. */
+function asr_assistant_normalize(string $tool, $raw, array $allowClasses = ['public', 'private']): array {
+    if (!isset(ASR_ASSISTANT_TOOLS[$tool])) throw new InvalidArgumentException('unknown tool');
+    [$list, $fields] = ASR_ASSISTANT_TOOLS[$tool];
+    $allowClasses = array_values(array_diff($allowClasses, ['secret']));
+    $one = static function ($item) use ($fields, $allowClasses): array {
+        $out = [];
+        if (!is_array($item)) return $out;
+        foreach ($fields as $name => [$kind, $class]) {
+            if (!in_array($class, $allowClasses, true) || !array_key_exists($name, $item)) continue;
+            $v = $item[$name];
+            if ($kind === 'string' && is_string($v)) $out[$name] = asr_assistant_clean_text($v, ASR_ASSISTANT_LIMITS['stringChars']);
+            elseif ($kind === 'number' && (is_int($v) || is_float($v)) && is_finite((float) $v)) $out[$name] = $v;
+            elseif ($kind === 'boolean' && is_bool($v)) $out[$name] = $v;
+        }
+        return $out;
+    };
+    $data = $list
+        ? array_map($one, array_slice(array_values(is_array($raw) ? $raw : []), 0, ASR_ASSISTANT_LIMITS['listItems']))
+        : $one($raw);
+    $result = ['tool' => $tool, 'untrustedData' => $data];
+    $bytes = strlen((string) json_encode($result));
+    if ($bytes > ASR_ASSISTANT_LIMITS['toolResultBytes']) throw new LengthException('tool result too large');
+    return $result;
+}
+
+function asr_assistant_enabled(string $path = ASR_ASSISTANT_STATE): bool {
+    $state = is_readable($path) ? json_decode((string) file_get_contents($path), true) : null;
+    return is_array($state) && ($state['enabled'] ?? false) === true;
+}
+
+function asr_assistant_set_enabled(bool $enabled, string $path = ASR_ASSISTANT_STATE): bool {
+    $directory = dirname($path);
+    if (!is_dir($directory) || !is_writable($directory)) return false;
+    $temporary = $path . '.tmp.' . getmypid();
+    $json = json_encode(['enabled' => $enabled], JSON_UNESCAPED_SLASHES);
+    if (!is_string($json) || @file_put_contents($temporary, $json . "\n", LOCK_EX) === false) return false;
+    @chmod($temporary, 0660);
+    if (!@rename($temporary, $path)) { @unlink($temporary); return false; }
+    return true;
+}
+
+/** Per-user turn limit. Fails closed if the counter cannot be kept. */
+function asr_assistant_rate_ok(string $userKey, string $directory = ASR_ASSISTANT_RATE_DIR, ?int $now = null): bool {
+    $now = $now ?? time();
+    if (!is_dir($directory) || !is_writable($directory)) return false;
+    $handle = @fopen($directory . '/assistant-rate-' . hash('sha256', $userKey) . '.json', 'c+');
+    if (!$handle) return false;
+    $ok = false;
+    if (flock($handle, LOCK_EX)) {
+        $stamps = json_decode((string) stream_get_contents($handle), true);
+        $stamps = array_values(array_filter(is_array($stamps) ? $stamps : [], static fn($t) => is_int($t) && $t > $now - 60));
+        if (count($stamps) < ASR_ASSISTANT_LIMITS['turnsPerMinute']) {
+            $stamps[] = $now;
+            $ok = true;
+        }
+        ftruncate($handle, 0); rewind($handle);
+        fwrite($handle, (string) json_encode($stamps));
+        flock($handle, LOCK_UN);
+    }
+    fclose($handle);
+    return $ok;
+}
+
+/** Collect raw rows for one tool from existing node data (read-only). */
+function asr_assistant_collect(string $tool) {
+    $now = time();
+    if ($tool === 'node_identity') {
+        $config = asr_runtime_config();
+        return ['node' => (string) ($config['node'] ?? ''), 'callsign' => (string) ($config['callsign'] ?? '')];
+    }
+    if ($tool === 'connections') {
+        $node = (string) (asr_runtime_config()['node'] ?? '');
+        $snapshot = asrLinkStateSnapshot($node, '/run/allscan-reimagined');
+        if (empty($snapshot['available'])) return [];
+        $rows = [];
+        foreach (array_keys((array) ($snapshot['directNodes'] ?? [])) as $linked) {
+            $record = asr_lookup_node_record((string) $linked);
+            $rows[] = ['node' => (string) $linked, 'callsign' => (string) ($record['name'] ?? '')];
+        }
+        return $rows;
+    }
+    $statusPayload = asr_bridge_status_payload();
+    $bridges = (array) ($statusPayload['bridge'] ?? []);
+    $counts = (array) ($statusPayload['clientCounts'] ?? []);
+    if ($tool === 'bridge_status') {
+        $rows = [];
+        foreach ($bridges as $id => $entry) {
+            if (!is_array($entry)) continue;
+            $rows[] = ['name' => (string) $id, 'state' => (string) ($entry['state'] ?? ''), 'clients' => (int) ($counts[$id] ?? 0)];
+        }
+        return $rows;
+    }
+    if ($tool === 'current_talker') {
+        $rows = [];
+        foreach ($bridges as $id => $entry) {
+            if (!is_array($entry) || empty($entry['active'])) continue;
+            $rows[] = ['callsign' => (string) ($entry['current_user'] ?? $entry['caller'] ?? ''), 'talking' => true, 'source' => (string) $id];
+        }
+        return $rows;
+    }
+    if ($tool === 'recent_talkers') {
+        $rows = [];
+        foreach ($bridges as $id => $entry) {
+            foreach ((array) ($entry['recent_users'] ?? []) as $row) {
+                if (!is_array($row)) continue;
+                $epoch = (int) ($row['last_tx_epoch'] ?? $row['epoch'] ?? 0);
+                $rows[] = ['callsign' => (string) ($row['callsign'] ?? $row['name'] ?? ''), 'secondsAgo' => $epoch > 0 ? max(0, $now - $epoch) : null, 'source' => (string) $id];
+            }
+        }
+        usort($rows, static fn($a, $b) => ($a['secondsAgo'] ?? PHP_INT_MAX) <=> ($b['secondsAgo'] ?? PHP_INT_MAX));
+        return $rows;
+    }
+    throw new InvalidArgumentException('unknown tool');
+}
+
+function asr_assistant_age(int $seconds): string {
+    if ($seconds < 90) return $seconds . ' seconds ago';
+    if ($seconds < 5400) return intdiv($seconds, 60) . ' minutes ago';
+    return intdiv($seconds, 3600) . ' hours ago';
+}
+
+/**
+ * Rule-based "Quick answers": pick one intent from the question, call only
+ * read tools through $reader(tool) (already normalized), return plain text.
+ */
+function asr_assistant_quick_answer(string $question, callable $reader): array {
+    $q = strtolower(asr_assistant_clean_text($question, ASR_ASSISTANT_LIMITS['userTextChars']));
+    $has = static fn(string $pattern): bool => (bool) preg_match($pattern, $q);
+    $used = [];
+    $read = static function (string $tool) use ($reader, &$used) { $used[] = $tool; return $reader($tool)['untrustedData']; };
+    $name = static fn(array $r): string => trim(($r['callsign'] ?? '') . ' ' . ($r['node'] ?? '')) ?: 'unknown station';
+    $text = '';
+
+    if ($has('/\b(talking|transmitting|on the air|keyed|current talker)\b/')) {
+        $rows = $read('current_talker');
+        $text = $rows ? 'Talking now: ' . implode(', ', array_map(static fn($r) => ($r['callsign'] ?? '') !== '' ? $r['callsign'] . ' on ' . ($r['source'] ?? 'a bridge') : 'someone on ' . ($r['source'] ?? 'a bridge'), $rows)) . '.'
+            : 'Nobody is talking on the bridges right now.';
+    } elseif ($has('/\b(recent|recently|last heard|heard|who talked|who spoke|activity)\b/')) {
+        $rows = array_slice($read('recent_talkers'), 0, 5);
+        $text = $rows ? 'Recently heard: ' . implode('; ', array_map(static fn($r) => ($r['callsign'] ?? '') . (isset($r['secondsAgo']) ? ' ' . asr_assistant_age((int) $r['secondsAgo']) : '') . (($r['source'] ?? '') !== '' ? ' on ' . $r['source'] : ''), $rows)) . '.'
+            : 'No recent activity on the bridges.';
+    } elseif ($has('/\b(bridge|bridges|dmr|ysf|p25|nxdn|m17|zello|echolink|beacon|d-?star)\b/')) {
+        $rows = $read('bridge_status');
+        $named = array_values(array_filter($rows, static fn($r) => ($r['name'] ?? '') !== '' && str_contains($q, strtolower((string) $r['name']))));
+        $rows = $named ?: $rows;
+        $text = $rows ? 'Bridges: ' . implode('; ', array_map(static fn($r) => ($r['name'] ?? '?') . ' is ' . (($r['state'] ?? '') !== '' ? $r['state'] : 'not reporting') . (($r['clients'] ?? 0) > 0 ? ' with ' . $r['clients'] . ' client(s)' : ''), $rows)) . '.'
+            : 'No bridges are set up on this node.';
+    } elseif ($has('/\b(connected|connections|links?|linked|who is on|who.s on)\b/') && !$has('/\bwho am i|my node|callsign\b/')) {
+        $rows = $read('connections');
+        $text = $rows ? count($rows) . ' node(s) linked: ' . implode(', ', array_map($name, array_slice($rows, 0, 10))) . '.'
+            : 'No nodes are linked right now (or link data is not available yet).';
+    } elseif ($has('/\b(status|health|summary|how is|everything ok|overview)\b/')) {
+        $id = $read('node_identity'); $links = $read('connections'); $bridges = $read('bridge_status');
+        $text = 'Node ' . $name($id) . ': ' . count($links) . ' linked node(s), ' . count($bridges) . ' bridge(s).';
+    } elseif ($has('/\b(who am i|my node|callsign|this node|identity|which node)\b/')) {
+        $text = 'This is ' . $name($read('node_identity')) . '.';
+    } else {
+        $text = 'Quick answers can tell you: who is connected, who is talking, who was heard recently, how the bridges are doing, or the node status. Try one of those.';
+    }
+    return ['text' => asr_assistant_clean_text($text, ASR_ASSISTANT_LIMITS['replyChars']), 'tools' => array_values(array_unique($used)), 'mode' => 'quick'];
+}
+
+function asr_assistant_status_payload(): array {
+    $enabled = asr_assistant_enabled();
+    return ['ok' => true, 'enabled' => $enabled, 'mode' => 'quick', 'canUse' => $enabled && asr_logged_in() && readOk(), 'canConfigure' => asr_logged_in() && adminUser()];
+}
+
+function asr_assistant_ask_payload(): array {
+    global $user;
+    if (!asr_assistant_enabled()) asr_error('The assistant is turned off.', 403);
+    if (!asr_logged_in() || !readOk()) asr_error('Sign in to use the assistant.', 403);
+    $question = (string) ($_POST['text'] ?? '');
+    if (trim($question) === '') asr_error('Ask a question first.', 400);
+    if (preg_match('/^.{' . (ASR_ASSISTANT_LIMITS['userTextChars'] + 1) . ',}/us', $question)) asr_error('Please keep the question under 500 characters.', 400);
+    if (!asr_assistant_rate_ok('user:' . (string) ($user->user_id ?? ''))) asr_error('Please wait a moment before asking again.', 429);
+    $answer = asr_assistant_quick_answer($question, static fn(string $tool): array => asr_assistant_normalize($tool, asr_assistant_collect($tool)));
+    return ['ok' => true] + $answer;
+}
+// ASR-ASSISTANT-END
+
 function asr_custom_command_entries(): array {
     global $gCfg;
     $stored = $gCfg[cmdbuttons] ?? [];
@@ -5486,6 +5693,23 @@ if ($action === 'performance-stats') {
     $performancePayload = asr_performance_stats();
     if (!asrPerformancePayloadValid($performancePayload)) asr_error('Performance statistics are temporarily unavailable.', 503);
     asr_json($performancePayload);
+}
+if ($action === 'assistant-status') {
+    header('Cache-Control: no-store');
+    asr_require_same_origin();
+    asr_json(asr_assistant_status_payload());
+}
+if ($action === 'assistant-settings-save') {
+    asr_require_post(); asr_require_same_origin(); asr_require_admin();
+    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant-settings') asr_error('Invalid assistant settings request.', 403);
+    if (!asr_assistant_set_enabled((string) ($_POST['enabled'] ?? '0') === '1')) asr_error('The assistant setting could not be saved on this node.', 500);
+    asr_json(asr_assistant_status_payload());
+}
+if ($action === 'assistant-ask') {
+    header('Cache-Control: no-store');
+    asr_require_post(); asr_require_same_origin();
+    if ((string) ($_SERVER['HTTP_X_ASR_REQUESTED_WITH'] ?? '') !== 'assistant') asr_error('Invalid assistant request.', 403);
+    asr_json(asr_assistant_ask_payload());
 }
 if ($action === 'settings-users') {
     asr_require_settings_admin_request();
