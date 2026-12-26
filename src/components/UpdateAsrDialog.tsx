@@ -156,7 +156,7 @@ export default function UpdateAsrDialog({
             </aside>
             <aside className="asr-whats-new-callout asr-feedback-callout" aria-label="Report issues, ideas, or feedback">
               <h4>🐞 Report Issues, Ideas, or Feedback</h4>
-              <p>This is RC.1, so there may still be bugs. Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
+              <p>This is RC.1.1, so there may still be bugs. Found a problem, have an idea, or want to share feedback? Open the menu and choose <strong>Support &amp; Feedback</strong>.</p>
             </aside>
             <aside className="asr-whats-new-callout asr-asrplus-callout" aria-label="ASR Plus is coming">
               <h4>📡 Stay Tuned for ASR Plus</h4>
