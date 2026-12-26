@@ -4,6 +4,9 @@ import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronLeft, Menu, Pencil, Rot
 import { headerStats } from './mockData'
 import UpdateAsrDialog from './components/UpdateAsrDialog'
 import SystemHealthPanel, { HealthMenuDot } from './components/SystemHealthPanel'
+import AssistantHost from './components/AssistantHost'
+import { rebootNode, rollbackAsr, runSchedule, type AssistantAction } from './lib/assistant'
+import { useBrowserUpdateJob } from './lib/browserUpdateJob'
 import { healthAttention, useSystemHealth } from './lib/systemHealth'
 import { readJobId } from './lib/browserUpdateJob'
 import ConnectionActionMenu from './components/ConnectionActionMenu'
@@ -106,6 +109,7 @@ import {
   type RuntimeConfig,
   type ReleaseStatus,
   type UpdateCheck,
+  checkAsrUpdate,
   type GlobalBan,
   type GlobalBanAuditEvent,
   type AslBan,
@@ -848,6 +852,7 @@ function App({ config }: { config: RuntimeConfig }) {
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState(readDismissedUpdateVersion)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [systemHealthOpen, setSystemHealthOpen] = useState(false)
+  const [assistantSettingsOpen, setAssistantSettingsOpen] = useState(false)
   const systemHealth = useSystemHealth(authChecked && authStatus.isAdmin, authStatus.username)
   const systemHealthAttention = healthAttention(systemHealth.reports, systemHealth.loading)
   const [updateDialogView, setUpdateDialogView] = useState<'update' | 'whats-new'>('update')
@@ -1544,6 +1549,19 @@ function App({ config }: { config: RuntimeConfig }) {
     setEchoLinkSetupOpen(true)
   }, [authStatus.isAdmin])
 
+  // Settings > My Account links here with ?assistant=1 to open the ASR Assist settings.
+  const assistantParamHandled = useRef(false)
+  useEffect(() => {
+    if (assistantParamHandled.current || !authStatus.loggedIn) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('assistant') !== '1') return
+    assistantParamHandled.current = true
+    params.delete('assistant')
+    replaceDashboardQuery(params)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAssistantSettingsOpen(true)
+  }, [authStatus.loggedIn])
+
   // Settings > My Account links here with ?passkeys=1 to open the Passkeys manager.
   const passkeysParamHandled = useRef(false)
   useEffect(() => {
@@ -1618,6 +1636,107 @@ function App({ config }: { config: RuntimeConfig }) {
     setOpenSubmenu(null)
   }
 
+  const assistUpdate = useBrowserUpdateJob()
+  // ASR Assist runs one validated action with the signed-in user's own permissions (no confirm tap, by owner ruling).
+  // "W1AW A" -> "W1AW": drop a trailing single-letter suffix without a backtracking regular expression.
+  const stripTrailingLetter = (label: string) => {
+    const text = label.trimEnd()
+    const last = text.at(-1) ?? ''
+    return text.length > 1 && /^[A-Za-z]$/.test(last) && /\s/.test(text.at(-2) ?? '') ? text.slice(0, -1).trim() : text.trim()
+  }
+  async function runAssistantAction(item: AssistantAction) {
+    const say = (text: string) => appendNodeMessage(`ASR Assist: ${text}`)
+    if (item.action === 'custom_command') {
+      const wanted = (item.target ?? '').toLowerCase()
+      const found = customCommands.find((command) => command.label.toLowerCase() === wanted) ?? customCommands.find((command) => command.label.toLowerCase().includes(wanted))
+      if (!authStatus.canModify) { say('You do not have permission to run commands.'); return }
+      if (!found || !customCommandsEnabled) { say(found ? 'Custom command buttons are turned off.' : `no custom command is named "${item.target}".`); return }
+      say(`running custom command "${found.label}"`); await runCommandForNode('dtmf', found.command, false, false); return
+    }
+    if (item.action === 'connect' || item.action === 'disconnect' || item.action === 'monitor' || item.action === 'localmonitor' || item.action === 'addfav' || item.action === 'delfav') {
+      say(`${item.action} ${item.node}`); await runCommandForNode(item.action, item.node ?? ''); return
+    }
+    if (!authStatus.isAdmin) { say('That needs an administrator.'); return }
+    if (item.action === 'restart_asterisk') {
+      if (!authStatus.canWrite) { say('You do not have permission to restart Asterisk.'); return }
+      say('restarting Asterisk now. All links drop for a few seconds and the node is back in about a minute.')
+      try { say(await restartAsteriskCommand(config.node) || 'Restart Asterisk command sent.') } catch (error) { say(error instanceof Error ? error.message : 'Restart Asterisk failed.') }
+      return
+    }
+    if (item.action === 'ban' || item.action === 'unban') {
+      try {
+        await changeAslBan(item.action, item.bridge as AslBanKind, item.target ?? '', 'permanent', 'ASR Assist')
+        say(`${item.action === 'ban' ? 'banned' : 'unbanned'} ${item.target}.`)
+      } catch (error) { say(error instanceof Error ? error.message : 'The ban list did not change.') }
+      return
+    }
+    if (item.action === 'schedule') {
+      try { say(await runSchedule(item)) } catch (error) { say(error instanceof Error ? error.message : 'The schedule did not change.') }
+      return
+    }
+    if (item.action === 'reboot_node') {
+      try {
+        say('asking the node to reboot. Links drop and it is back in about 2 to 5 minutes (a Docker node restarts only its ASR container, about a minute). This page reconnects by itself.')
+        say(await rebootNode())
+      } catch (error) { say(error instanceof Error ? error.message : 'The reboot did not start.') }
+      return
+    }
+    if (item.action === 'update_rollback') {
+      try {
+        say('rolling back to the previous ASR version. ASR restarts briefly and the page reconnects.')
+        const done = await rollbackAsr(); say(`rollback to ${done.version} started${done.jobId ? ` (job ${done.jobId})` : ''}.`)
+      } catch (error) { say(error instanceof Error ? error.message : 'The roll back did not start.') }
+      return
+    }
+    if (item.action === 'update_check' || item.action === 'update_install') {
+      try {
+        const found = await checkAsrUpdate()
+        if (found.updateMode === 'external') { say(found.updateAvailable ? `ASR ${found.availableVersion} is available, but updates for this node are managed by the host administrator.` : `ASR ${found.installedVersion} is up to date.`); return }
+        if (!found.updateAvailable || !found.offer) { say(`ASR ${found.installedVersion} is up to date.`); return }
+        if (item.action === 'update_check') { say(`ASR ${found.availableVersion} is available (installed ${found.installedVersion}). Say "install the update" to install it.`); return }
+        if (assistUpdate.running) { say('an update is already running.'); return }
+        say(`installing the signed update ASR ${found.availableVersion}. ASR restarts briefly and the page reconnects; a rollback backup is made first.`)
+        await assistUpdate.start(found.offer)
+      } catch (error) { say(error instanceof Error ? error.message : 'The update did not start.') }
+      return
+    }
+    if (item.action === 'net_mode') {
+      const want = (item.target ?? '').toLowerCase().trim()
+      const choices = netBridgeModeChoices.filter(option => option.value.toLowerCase() === want || option.label.toLowerCase().includes(want))
+      if (choices.length !== 1) { say(choices.length ? `"${item.target}" matches more than one Net Bridge mode. Say the full mode name.` : `the Net Bridge has no mode "${item.target}". Modes: ${netBridgeModeChoices.map(option => option.label).join(', ')}.`); return }
+      say(`switching the Net Bridge to ${choices[0].label}`); await selectNetBridgeMode(choices[0].value); return
+    }
+    if (item.action === 'net_connect' || item.action === 'net_disconnect') {
+      const protocol = netBridgeModeProtocol(activeNetBridgeModeRef.current)
+      const card = bridgeState.cards.find(c => (c.cardType ?? '').endsWith('_net') && c.mode.toLowerCase() === protocol)
+      if (!card) { say('the Net Bridge is not set up on this node, or has no active mode.'); return }
+      if (item.action === 'net_disconnect') {
+        say(`disconnecting the Net Bridge (${card.title})`)
+        if (card.cardType === 'dmr_net') await disconnectDmrNetCard(card); else await disconnectReflectorNetCard(card)
+        return
+      }
+      say(`connecting the Net Bridge (${card.title}) to ${item.target}`)
+      if (card.cardType === 'dmr_net') await connectDmrNetCard(card, (item.target ?? '').replace(/^(?:tg|talkgroup)\s*/i, '')); else await connectReflectorNetCard(card, item.target ?? '')
+      return
+    }
+    const want = (item.action === 'kick' ? item.bridge : item.target)?.toLowerCase().trim() ?? ''
+    const cards = bridgeState.cards
+    const matches = want ? cards.filter(card => card.id.toLowerCase() === want || card.title.toLowerCase() === want || card.mode.toLowerCase() === want || card.title.toLowerCase().includes(want)) : []
+    if (item.action !== 'kick') {
+      if (matches.length !== 1) { say(matches.length ? `"${item.target}" matches more than one bridge. Say the full bridge name.` : `no bridge is named "${item.target}".`); return }
+      const card = matches[0]
+      if (item.action === 'bridge_repair') { say(`repairing ${card.title}. Other bridges are not touched.`); await repairBridge(card, false); return }
+      if (!card.standardLinkControl) { say(`${card.title} has no link control.`); return }
+      say(`${item.action === 'bridge_connect' ? 'connecting' : 'disconnecting'} ${card.title}`)
+      await controlStandardLink(card, item.action === 'bridge_connect' ? 'connect' : 'disconnect'); return
+    }
+    const callsign = (item.target ?? '').toUpperCase()
+    const found = (want ? matches : cards).flatMap(card => card.detailRows.filter(row => !row.empty && stripTrailingLetter(row.label).toUpperCase() === callsign).map(row => ({ card, row })))
+    if (found.length !== 1) { say(found.length ? `${callsign} is on more than one bridge. Say which bridge.` : `${callsign} is not connected to a bridge.`); return }
+    say(`kicking ${callsign} from ${found[0].card.title}`)
+    await kickBridgeConnectedClient(callsign, found[0].card.id, found[0].card.mode, found[0].row.clientId)
+  }
+
   const restartAsterisk = () => {
     if (!authStatus.canWrite) return
     if (!confirmDestructive('Restart Asterisk now? Active connections will drop.')) return
@@ -1668,6 +1787,7 @@ function App({ config }: { config: RuntimeConfig }) {
               ? current : next
           ))
           if (!next.isAdmin) { setReleaseResult(null); setLiveUpdateResult(null); setSystemHealthOpen(false) }
+          if (!next.loggedIn) setAssistantSettingsOpen(false)
           setStickyHeader(next.loggedIn ? next.stickyHeader !== false : true)
           consecutiveFailures = 0
           setAuthChecked(true)
@@ -3009,10 +3129,10 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function repairBridge(card: BridgeCardView) {
+  async function repairBridge(card: BridgeCardView, askFirst = true) {
     const owner = `repair-${card.id}`
     if (!card.repairAvailable || !beginBridgeControl(owner)) return
-    if (!window.confirm(`Restart only the approved ${card.title} service chain? Other bridges will not be restarted.`)) {
+    if (askFirst && !window.confirm(`Restart only the approved ${card.title} service chain? Other bridges will not be restarted.`)) {
       endBridgeControl(owner)
       return
     }
@@ -3143,14 +3263,14 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function connectDmrNetCard(card: BridgeCardView) {
+  async function connectDmrNetCard(card: BridgeCardView, spokenTalkgroup = '') {
     if (!authStatus.canModify) return
     if (dmrSetupChoice) {
       const network = dmrSetupChoice.replace(/^dmr-/, '')
       window.location.href = asrPath(`asr-settings/?section=bridges&dmrSetup=${encodeURIComponent(network)}`)
       return
     }
-    const talkgroup = String(dmrTalkgroupInputs[card.id] || '').trim()
+    const talkgroup = (spokenTalkgroup || String(dmrTalkgroupInputs[card.id] || '')).trim()
     if (!/^\d{1,8}$/.test(talkgroup) || Number(talkgroup) < 1 || Number(talkgroup) > 16777215) {
       appendNodeMessage('Enter a valid DMR talkgroup.')
       return
@@ -3197,9 +3317,9 @@ function App({ config }: { config: RuntimeConfig }) {
     }
   }
 
-  async function connectReflectorNetCard(card: BridgeCardView) {
+  async function connectReflectorNetCard(card: BridgeCardView, spoken = '') {
     if (!authStatus.canModify) return
-    const reflectorInput = String(bridgeDestinationInputs[card.id] || '').trim().toUpperCase()
+    const reflectorInput = (spoken || String(bridgeDestinationInputs[card.id] || '')).trim().toUpperCase()
     const reflector = card.cardType === 'm17_net' && /^[A-Z0-9]{3}$/.test(reflectorInput)
       ? `M17-${reflectorInput}`
       : reflectorInput
@@ -4933,6 +5053,8 @@ function App({ config }: { config: RuntimeConfig }) {
           </div>
         </div>
       ) : null}
+
+      {authChecked ? <AssistantHost loggedIn={authStatus.loggedIn} isAdmin={authStatus.isAdmin} username={authStatus.username} settingsOpen={assistantSettingsOpen} onCloseSettings={() => setAssistantSettingsOpen(false)} onAction={runAssistantAction} /> : null}
 
       {systemHealthOpen && authStatus.isAdmin ? <SectionErrorBoundary section="System Health" onClose={() => setSystemHealthOpen(false)}><SystemHealthPanel {...systemHealth} onClose={() => setSystemHealthOpen(false)} /></SectionErrorBoundary> : null}
 

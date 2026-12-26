@@ -279,6 +279,8 @@ bash -n "$ROOT/bootstrap.sh"
 bash -n "$ROOT/install.sh"
 sh -n "$ROOT/scripts/asr-asterisk-read.sh"
 sh "$ROOT/scripts/asr-asterisk-read.sh" --self-test
+sh -n "$ROOT/scripts/asr-reboot-helper.sh"
+sh "$ROOT/scripts/asr-reboot-helper.sh" --self-test
 
 )
 
@@ -405,6 +407,9 @@ node "$ROOT/scripts/asr-384-named-drop-browser-self-test.mjs"
 node "$ROOT/scripts/asr-384-connection-commands-browser-self-test.mjs"
 node "$ROOT/scripts/asr-passkeys-browser-self-test.mjs"
 node "$ROOT/scripts/asr-449-ai-protocol-self-test.mjs"
+php "$ROOT/scripts/asr-449-assistant-self-test.php"
+node "$ROOT/scripts/asr-449-assistant-browser-self-test.mjs"
+node --experimental-strip-types "$ROOT/scripts/asr-449-assistant-voice-self-test.mjs"
 
 )
 
@@ -532,6 +537,7 @@ done
 install -m 755 scripts/asr-integrity-check.sh "$STAGE/payload/scripts/asr-integrity-check.sh"
 install -m 755 scripts/asr-protected-config-metadata.py "$STAGE/payload/scripts/asr-protected-config-metadata.py"
 install -m 755 scripts/asr-asterisk-read.sh "$STAGE/payload/scripts/asr-asterisk-read.sh"
+install -m 755 scripts/asr-reboot-helper.sh "$STAGE/payload/scripts/asr-reboot-helper.sh"
 install -m 755 scripts/asr-friendly-names.php "$STAGE/payload/scripts/asr-friendly-names.php"
 install -m 755 scripts/asr-bridge-clients.php "$STAGE/payload/scripts/asr-bridge-clients.php"
 install -m 755 scripts/asr-tgif-user-session.py "$STAGE/payload/scripts/asr-tgif-user-session.py"
@@ -767,6 +773,8 @@ if command -v php >/dev/null 2>&1; then
   php "$STAGE/payload/scripts/asr-talker-history-persistence-self-test.php"
   php "$STAGE/payload/scripts/asr-ami-guard-self-test.php"
 fi
+sh -n "$STAGE/payload/scripts/asr-reboot-helper.sh"
+sh "$STAGE/payload/scripts/asr-reboot-helper.sh" --self-test
 sh -n "$STAGE/payload/scripts/asr-asterisk-read.sh"
 sh "$STAGE/payload/scripts/asr-asterisk-read.sh" --self-test
 python3 "$STAGE/payload/scripts/asr-installer-rollback-self-test.py" --self-test

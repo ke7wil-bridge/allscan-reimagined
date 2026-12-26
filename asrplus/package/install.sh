@@ -119,7 +119,18 @@ if [ "${1:-}" = "--remove" ]; then
   done
   if cmp -s /etc/sudoers.d/asrplus-web "$here/web/asrplus-web.sudoers"; then rm -f /etc/sudoers.d/asrplus-web; fi
   if [ -f "$web/.asrplus-package" ]; then rm -rf "$web"; fi
+  had_lib=0; [ -d "$lib" ] && had_lib=1
   rm -rf "$lib" /etc/sudoers.d/asrplus-member
+  # No network is set up here (checked above), so what is left in the ASRPlus
+  # settings folders is stale state that a new network must not inherit.
+  # Only files directly inside these three folders; nothing else is touched.
+  if [ "$had_lib" = 1 ] || [ -f /etc/asrplus/runtime.json ]; then
+    for dir in /etc/asrplus /etc/asrplus-capacity /etc/asrplus-idle; do
+      [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+      find "$dir" -maxdepth 1 -type f -delete
+      rmdir "$dir" 2>/dev/null || true
+    done
+  fi
   rm -f /etc/asrplus/runtime.json
   for unit in asrplus-capacity-apply asrplus-idle; do
     rm -f "/etc/systemd/system/$unit.service.d/asrplus-docker.conf"

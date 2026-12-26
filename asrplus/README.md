@@ -207,7 +207,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   read-only `cat` of fixed ASR files and ASR's own helpers (as `www-data`, like
   ASR's page) in the web container, and fleet updates queued with ASR's host
   container updater. No page or sudo rule in the web container; no container
-  gets the Docker socket. Docker masters, the page, EchoLink
+  gets the Docker socket. After a successful ASR update the container updater
+  also runs the release's `install.sh --upgrade` on the host (a transient
+  systemd unit, outside the updater's read-only sandbox), so ASRPlus moves with
+  ASR and the master's Update Manager can confirm the node; an ASRPlus problem
+  never undoes ASR. `--upgrade` also writes the Docker service drop-ins if an
+  older install lacks them. Docker masters, the page, EchoLink
   logging, backups and bridge controls refuse plainly or are not wired yet.
 - Capacity limit, idle disconnect and exemptions on a Docker member
   (`common/asrplus_capacity_docker.py`): `asrplus-capacityd` runs on the Docker

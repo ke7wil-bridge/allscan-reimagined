@@ -763,7 +763,7 @@ Remove members first and the master last.
 
 1. On the master run `sudo asrplus remove <node>`.
 2. On that member run `sudo asrplus off --yes`.
-3. From the unpacked package run `sudo ./install.sh --remove`.
+3. From the unpacked package run `sudo ./install.sh --remove`. This also deletes the old settings files in `/etc/asrplus`, `/etc/asrplus-capacity` and `/etc/asrplus-idle`, so a new network starts clean.
 4. Verify ASR and Asterisk still operate normally.
 
 ### 10.2 Remove the master
