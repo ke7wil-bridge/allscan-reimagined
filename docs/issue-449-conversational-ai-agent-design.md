@@ -251,7 +251,7 @@ Unverified until a real node: write access to the key file location and the sett
 The feature is named **ASR Assist** (Josh, 2026-12-25). It helps with node functions only (no general questions). Quick answers is the core: free, on the node, no model. It understands synonyms (drop/hang up/leave, link/dial/join, listen to), "is 2000 connected?", and answers anything else with a plain "I only help with this node" list. A model is an optional extra, never required.
 
 ### Settings page (2026-12-25)
-Settings > My Account > ASR Assist (a section inside Settings, shown through the page `/asr/?assistant=embed` in a frame, not over the dashboard; `?assistant=1` still opens the dashboard window) shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
+Settings > My Account > ASR Assist (a section inside Settings, drawn inline in the page from `assistant-settings.html`, not over the dashboard and with no inner scroll box; `?assistant=1` still opens the dashboard window; the My Account card reads "Profile, nodes, timezone, ASR Assist, and password") shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
 
 ## Health answer on Docker nodes
 
@@ -303,4 +303,4 @@ of saying it is not connected.
 - ASR Assist settings sit inside Settings > My Account as a normal section; the floating chat button stays on the dashboard.
 - Action replies use plain words ("Adding 641895 to your favorites", "Removing 641895 from your favorites", "Connecting to node N"); no internal action names are spoken or shown.
 - Read aloud, "ASR" is spoken as separate letters ("A S R", "A S R Plus"); the shown text is unchanged (speech text only, node numbers still digit by digit).
-- The settings section grows to fit its content, so the Settings page scrolls as one page (no inner scroll box).
+- The settings section is part of the page flow, so the Settings page scrolls as one page (no inner scroll box).
