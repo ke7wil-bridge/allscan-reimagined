@@ -65,6 +65,9 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   only). Each node keeps its own list aside (root-only file) the first time and
   puts it back when sharing is turned off. A node that never had sharing on is
   never touched. Edits made in ASR on a node stay until the master next saves.
+- ASR Assist for the whole network: a dashboard panel for plain typed or spoken
+  commands on any node, and one page that can set each node's own ASR Assist.
+  See "ASR Assist panel" below.
 - Schedule control (`common/asrplus_schedules.py`, `setup/asrplus-schedules`,
   `asrplus-schedules-apply.service`, the dashboard's Schedules page): optional,
   off by default, master only. While on, the master can pause and resume the
@@ -355,4 +358,59 @@ Network-wide ban sharing remains a separate, default-off setting. Existing
 explicitly authorized member configurations remain authorized.
 
 ## ASR Assist panel
-The dashboard has an "ASR Assist" panel under the Command Center (`web/assist.js`). It understands plain node commands, typed or spoken, such as "connect to 53430", "disconnect 2000 from ky2" or "local monitor 2000". "Node" is optional, spoken digits work, and node numbers are always shown as plain digits and read aloud digit by digit. It never talks to the network itself: every action goes through the dashboard's own `control()` path, so each hub's off-by-default switches, the signed control helper and the live-status checks still apply. Microphone and read-aloud settings (with a voice picker and speed) are in Preferences and shared with ASR in the same browser. It also understands bridge phrases, through the same signed `bridgeControl()` path as the buttons and only where the hub's bridge controls are on: "kick W1AW" (add "from DMR" if the station is on more than one bridge), "net mode YSF", "net connect to 12345" and "net disconnect"; add "on <hub name>" to pick a hub. Network bans use the Bans page's own request ("ban W1AW", "ban W1AW for 1 hour", "ban node 12345", "unban W1AW"; permanent unless a length is said), and schedules use the Schedules page's own request ("list schedules", "pause schedule NAME for 1 hour", "resume schedule NAME", "disable timer NAME", add "on <node name>" if the name is on more than one node). Both are administrator-only and still need each page's own off-by-default switch; the root helpers decide and check everything again. No confirm taps.
+The dashboard has an "ASR Assist" panel under the Command Center. It
+understands plain commands, typed or spoken, for every node of the network.
+
+- `web/assist-network.js`: pure functions. Works out which node a phrase means,
+  which node does the connecting, and the steps to take. Touches neither the
+  page nor the network.
+- `web/assist.js`: the panel. Runs those steps only through the dashboard's own
+  `control()`, `bridgeControl()`, Bans and Schedules paths, so each node's
+  off-by-default switches, the signed helpers and the live-status checks all
+  still apply. It never talks to the network itself. No confirm taps.
+- `web/assist.css` and the one mount point `#asr-assist-place` in `index.php`:
+  the panel moves by moving that one line.
+
+What it understands:
+
+- Links: "connect 54321 using NODE", "connect 12345 to 54321 using NODE" (NODE
+  holds both links), "connect NODE to 54321", "disconnect 54321 from NODE",
+  "monitor" and "local monitor". NODE is a node's name or number. With no node
+  said, the one picked in the Command Center is used; with none picked it asks.
+  A node outside the network is never used to connect.
+- More than one node: "connect all nodes to 54321", "disconnect 54321 from all
+  nodes", "connect all nodes together". Off by default (ASR Assist page). A node
+  that already reaches the target is left alone, so links do not loop. There is
+  no "disconnect everything".
+- Bridges, only where the node allows bridge controls: "kick W1AW" (add "from
+  DMR" when needed), "net mode YSF", "net connect to 12345", "net disconnect";
+  add "on NODE". Net Bridge connect and mode are refused for all nodes at once,
+  because the same digital talkgroup on several linked nodes makes a loop.
+- Bans and schedules, through those pages' own requests and switches: "ban W1AW
+  for 1 hour", "unban W1AW", "list schedules", "pause schedule NAME for 1 hour",
+  "disable timer NAME".
+- Questions, answered from the live page: "who is connected", "who is talking",
+  "where is W1AW", "network status", "help".
+
+"Queued" is not success: the panel says a node is connected only after the node
+confirmed it. Spoken digits work and node numbers are read digit by digit.
+Microphone and read-aloud are in Preferences, per browser, shared with ASR.
+
+### ASR Assist settings
+Rules > ASR Assist (`web/assist/`, `setup/asrplus-assist`,
+`common/asrplus_assist.py`, `common/asrplus_assist_format.py`), master only:
+
+- On the ASRPlus dashboard: show the panel, and which kinds of command it may
+  run. On by default except commands for more than one node. Saved in
+  `/var/lib/asrplus/assist/panel.json`; a damaged file turns everything off.
+- On the nodes: off by default. Sends one set of settings for each node's own
+  ASR Assist (on/off, where answers come from, model, what the model may see) to
+  the ticked nodes as the signed `assistSettings` policy setting. Each node
+  checks it again, keeps its own settings aside in a root-only file, and gets
+  them back when it is unticked or the feature is turned off.
+- The cloud API key is never read, sent or changed; it is entered in ASR on each
+  node. A member with an older ASRPlus is never sent the setting and shows
+  "Needs a newer ASRPlus".
+
+`sudo asrplus-assist show` prints the state and `sudo asrplus-assist off` gives
+every node its own settings back.

@@ -272,7 +272,10 @@ class Service(unittest.TestCase):
         thread.start()
         for _ in range(100):
             if mine.exists():
-                break
+                mode = mine.stat().st_mode & 0o777
+                self.assertEqual(mode & 0o002, 0, "others may never connect, not even while it starts")
+                if mode == 0o660:  # the service sets this just after it creates the socket
+                    break
             time.sleep(0.02)
         self.assertEqual(mine.stat().st_mode & 0o777, 0o660)
         other = Path(self.temp.name) / "other.sock"

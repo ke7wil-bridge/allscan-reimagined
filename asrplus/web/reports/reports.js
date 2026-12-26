@@ -742,6 +742,7 @@
     rules: "Rules",
     alerts: "Alerts & email",
     branding: "Logo & name",
+    assist: "ASR Assist",
   };
   function activityRows(rows) {
     return rows

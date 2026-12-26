@@ -30,6 +30,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
   <link rel="icon" type="image/png" href="/asr/favicon-bolt-r-c.png">
   <link rel="stylesheet" href="shell.css?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/shell.css') ?: '', 0, 16)) ?>">
   <link rel="stylesheet" href="asrplus.css?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/asrplus.css') ?: '', 0, 16)) ?>">
+  <link rel="stylesheet" href="assist.css?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/assist.css') ?: '', 0, 16)) ?>">
   <script src="shell.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/shell.js') ?: '', 0, 16)) ?>"></script>
 </head>
 <?php if ($notice !== ''): ?>
@@ -85,6 +86,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
         </details>
       </form>
     </section>
+    <div id="asr-assist-place" data-panel="<?= $h((string) json_encode(asrplus_assist_panel())) ?>"></div>
     <section id="talkers" class="dashboard-section movable-module" data-module="talkers" aria-label="Current and recent talkers"><h2 class="section-heading"><button class="module-handle" type="button" title="Drag to move" aria-label="Move Talkers">⋮⋮</button>Talkers</h2><div id="talker-cards" class="talker-cards"></div></section>
     <section id="connections" class="movable-module" data-module="connections" aria-label="All hub connections">
       <button class="module-handle connection-module-handle" type="button" title="Drag all hub connections" aria-label="Move all hub connections">⋮⋮</button>
@@ -92,6 +94,7 @@ $h = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'U
     </section>
   </main>
   <footer><span id="updated">Waiting for connections…</span><span class="footer-brand"><?= asrplus_logo_img('', 'ASR', '') ?><?= $h(asrplus_branding() !== null ? asrplus_display_name($network['name']) : 'ASRPlus') ?></span></footer>
+  <script src="assist-network.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/assist-network.js') ?: '', 0, 16)) ?>"></script>
   <script src="assist.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/assist.js') ?: '', 0, 16)) ?>"></script>
   <script src="asrplus.js?v=<?= $h(substr(hash_file('sha256', __DIR__ . '/asrplus.js') ?: '', 0, 16)) ?>" defer></script>
 </body>

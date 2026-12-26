@@ -23,6 +23,7 @@ define('ASRPLUS_NETWORK_PATH', asrplus_path('ASRPLUS_NETWORK_PATH', '/etc/allsca
 define('ASRPLUS_STATUS_PATH', asrplus_path('ASRPLUS_STATUS_PATH', '/run/allscan-reimagined/asrplus-status.json'));
 define('ASRPLUS_CONTROL_HELPER', asrplus_path('ASRPLUS_CONTROL_HELPER', '/usr/local/sbin/asrplus-control'));
 define('ASRPLUS_CONTROL_ACTIONS', ['connect', 'disconnect', 'drop-client', 'bridge-control']);
+define('ASRPLUS_ASSIST_PANEL', asrplus_path('ASRPLUS_ASSIST_PANEL', '/var/lib/asrplus/assist/panel.json'));
 define('ASRPLUS_BRANDING_DIR', asrplus_path('ASRPLUS_BRANDING_DIR', '/var/lib/asrplus/branding'));
 
 if (!is_readable(ASRPLUS_ASR_COMMON)) {
@@ -142,6 +143,19 @@ function asrplus_branding_settings(): ?array {
 function asrplus_branding(): ?array {
     $settings = asrplus_branding_settings();
     return $settings !== null && $settings['on'] ? $settings : null;
+}
+
+// What ASR Assist may do on the dashboard (the ASR Assist page's choices,
+// written by the asrplus-assist helper). Without a file: its defaults, with
+// commands for every node at once off.
+function asrplus_assist_panel(): array {
+    $panel = ['on' => true, 'links' => true, 'bridges' => true, 'bans' => true, 'schedules' => true, 'allNodes' => false];
+    $path = ASRPLUS_ASSIST_PANEL;
+    if (!is_file($path)) return $panel;
+    $raw = is_readable($path) && filesize($path) <= 4096 ? json_decode((string) file_get_contents($path), true) : null;
+    // Choices that cannot be read must not switch anything back on.
+    foreach ($panel as $name => $_) $panel[$name] = is_array($raw) && ($raw[$name] ?? false) === true;
+    return $panel;
 }
 
 // The name shown in the headers: the Logo & name page's name when that is
