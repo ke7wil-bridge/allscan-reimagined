@@ -5,10 +5,11 @@ import { fetchAssistantCapabilities, saveAssistantSettings, type AssistantSettin
 // Local models are plain http on the user's own network by design (cloud URLs must be https).
 const LOCAL_URL_EXAMPLE = ['http', '://192.168.1.20:11434/v1'].join('')
 
-export default function AssistantSettingsDialog({ status, isAdmin = true, onSaved, onClose }: {
-  status: AssistantStatus | null; isAdmin?: boolean; onSaved: (status: AssistantStatus) => void; onClose: () => void
+export default function AssistantSettingsDialog({ status, isAdmin = true, embedded = false, onSaved, onClose }: {
+  status: AssistantStatus | null; isAdmin?: boolean; embedded?: boolean; onSaved: (status: AssistantStatus) => void; onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
   const settings = status?.settings
   const [enabled, setEnabled] = useState(status?.enabled ?? false)
   const [provider, setProvider] = useState<string>(settings?.provider ?? 'quick')
@@ -25,14 +26,14 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, onSave
   const loaded = useRef(!!settings)
   useEffect(() => {
     const dialog = dialogRef.current
-    if (!dialog) return
+    if (embedded || !dialog) return
     dialog.showModal()
     return () => {
       if (dialog.open) dialog.close()
       const buttons = document.querySelectorAll<HTMLButtonElement>('.allscan-lcars-access-admin, .allscan-menu-button')
       Array.from(buttons).find(button => button.getClientRects().length > 0)?.focus()
     }
-  }, [])
+  }, [embedded])
   useEffect(() => {
     if (!settings || loaded.current) return
     loaded.current = true
@@ -53,12 +54,11 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, onSave
     finally { setBusy(false) }
   }
   const toggle = (key: string, on: boolean) => setShare(on ? [...share, key] : share.filter(k => k !== key))
-  return <dialog ref={dialogRef} className="asr-assistant-settings" aria-labelledby="asr-assistant-settings-title"
-    onCancel={event => { event.preventDefault(); onClose() }}>
-    <header className="asr-assistant-header">
+  const content = <>
+    {embedded ? null : <header className="asr-assistant-header">
       <h2 id="asr-assistant-settings-title">ASR Assist</h2>
       <button type="button" aria-label="Close ASR Assist settings" onClick={onClose}>×</button>
-    </header>
+    </header>}
     {!isAdmin ? <><p className="asr-assistant-note">Voice settings for this browser only.</p><AssistantVoiceSettings /></> : !settings ? <p role="status">Loading…</p> : <form onSubmit={event => { event.preventDefault(); void save() }}>
       <p className="asr-assistant-note">An optional helper that answers questions about this node. It is off until you turn it on. Signed-in users can ask questions and run the same actions as the buttons, under their own permissions. Each action is logged as “ASR Assist: …”.</p>
       <label className="asr-assistant-switch"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
@@ -108,9 +108,13 @@ export default function AssistantSettingsDialog({ status, isAdmin = true, onSave
 
       <div className="asr-assistant-actions">
         <button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" onClick={onClose}>Close</button>
+        {embedded ? null : <button type="button" onClick={onClose}>Close</button>}
         {message ? <span role={message.tone === 'error' ? 'alert' : 'status'} data-tone={message.tone}>{message.text}</span> : null}
       </div>
     </form>}
-  </dialog>
+  </>
+  return embedded
+    ? <div ref={pageRef} className="asr-assistant-settings asr-assistant-embedded">{content}</div>
+    : <dialog ref={dialogRef} className="asr-assistant-settings" aria-labelledby="asr-assistant-settings-title"
+      onCancel={event => { event.preventDefault(); onClose() }}>{content}</dialog>
 }

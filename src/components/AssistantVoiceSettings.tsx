@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { MIC_KEY, RATE_KEY, SPEAK_KEY, VOICE_NAME_KEY, announceVoiceChange, pickVoices, readVoicePrefs, speakReply, writeValue } from '../lib/assistantVoice'
+import { MIC_KEY, RATE_KEY, SPEAK_KEY, VOICE_LANG_KEY, VOICE_NAME_KEY, announceVoiceChange, pickVoices, readVoicePrefs, speakReply, writeValue } from '../lib/assistantVoice'
 
 type Recognition = unknown
 const hasMic = () => { const w = window as unknown as { SpeechRecognition?: Recognition; webkitSpeechRecognition?: Recognition }; return Boolean(w.SpeechRecognition ?? w.webkitSpeechRecognition) }
@@ -18,7 +18,7 @@ export default function AssistantVoiceSettings() {
     return () => window.speechSynthesis.removeEventListener?.('voiceschanged', load)
   }, [canSpeak])
   const chosen = prefs.voiceName && voices.some(v => v.name === prefs.voiceName) ? prefs.voiceName : voices[0]?.name ?? ''
-  function change(key: string, value: string) { writeValue(key, value); if (key === MIC_KEY) writeValue('asr-assistant-voice', '0'); setPrefs(readVoicePrefs()); announceVoiceChange() }
+  function change(key: string, value: string) { writeValue(key, value); if (key === VOICE_NAME_KEY) writeValue(VOICE_LANG_KEY, voices.find(v => v.name === value)?.lang ?? ''); if (key === MIC_KEY) writeValue('asr-assistant-voice', '0'); setPrefs(readVoicePrefs()); announceVoiceChange() }
   return <fieldset>
     <legend>Voice on this browser</legend>
     {canListen ? <label><input type="checkbox" checked={prefs.mic} onChange={e => change(MIC_KEY, e.target.checked ? '1' : '0')} /> Talk to ASR Assist. Your browser may send your speech to its maker (Google or Apple) to turn it into text. Nothing goes through this node.</label> : <p className="asr-assistant-help">This browser cannot listen. You can still type.</p>}

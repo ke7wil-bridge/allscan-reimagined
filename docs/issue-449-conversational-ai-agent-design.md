@@ -251,4 +251,56 @@ Unverified until a real node: write access to the key file location and the sett
 The feature is named **ASR Assist** (Josh, 2026-12-25). It helps with node functions only (no general questions). Quick answers is the core: free, on the node, no model. It understands synonyms (drop/hang up/leave, link/dial/join, listen to), "is 2000 connected?", and answers anything else with a plain "I only help with this node" list. A model is an optional extra, never required.
 
 ### Settings page (2026-12-25)
-Menu > Admin > ASR Assist shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
+Settings > My Account > ASR Assist (a section inside Settings, drawn inline in the page from `assistant-settings.html`, not over the dashboard and with no inner scroll box; `?assistant=1` still opens the dashboard window; the My Account entry in the left Settings navigation reads "Profile, nodes, timezone, ASR Assist, and password") shows: what works on this node right now (`capabilities`, read-only checks), a local-model note (runs on the user's own computer, example download and RAM sizes, only ticked items are sent), and a plain-English cloud note (what is sent, to whom, who may charge, 200 questions a day cap, off by default). Quick answers stays the default and nothing else is required.
+
+## Health answer on Docker nodes
+
+"Is anything wrong?" / "what is the node health" (admins only) normally reads the post-reboot health report. A Docker node has no such report (the host health timer does not run there), so Assist answers from what the ASR container can see: the live Asterisk status feed (stale = Asterisk may be down), disk, memory, 5-minute load per core, and uptime. Example: "This Docker node looks healthy. Asterisk is answering. Disk 68% used, memory 24% used, load 3.1 on 8 cores, up 3d 4h." Warnings start at 90% disk or memory, load at one per core, or a feed older than 60 seconds; failures at 95%, two per core, or a feed older than 5 minutes. Menu > System Health still says it does not apply to Docker. Code: `asr_assistant_docker_health_text()` in `asr-api.php` (mirrored in `server/asr-api.php`).
+
+## Phrase coverage (2026-12-26)
+
+Callsign and node lookup accepts "who is X", "look up X", "lookup X", "find X"
+with an optional "callsign", "call sign", "station" or "node" before X. It reads
+only this node's own data (current connections), never an outside callsign
+database. Favorites accept "add favorite 12345", "add 12345 to my favorites",
+"remove favorite 12345" and "remove 12345 from favorites".
+
+Voice often types a node number with a hyphen or a space ("641-895", "641 895").
+Quick commands and answers join such digit groups into one number before they
+parse it (connect, disconnect, monitor, favorites, lookup, "is N connected").
+Read-aloud still says node numbers digit by digit.
+
+### Lookup answers (2026-12-26)
+
+"look up X" / "who is X" / "find X" takes a callsign or a node number. Spoken
+callsigns split by spaces or hyphens ("ke7 wil", "K E 7 W I L", "ke7-wil") are
+joined first, but only when the result looks like a callsign or a node number;
+ordinary words are never joined. It uses only what the Lookup page already uses:
+this node's connection list (`asr_lookup_payload`), the AllStar node database
+(`asr_lookup_node_record`) and the station map backend (`asr_station_map_payload`,
+QRZ only when a QRZ login is set up, with its own cache and limits). Answer:
+"W1AW is connected to this node via node 12345 (Example Club Node, Newington,
+Connecticut). Station: Name, City, ST." When the station is not connected here it
+says so, and it says plainly when no name or location is available.
+
+### Read-aloud voice stays the same after a refresh (2026-12-26)
+
+Browsers load their voice list a moment after the page opens. Speaking before it
+was ready used the system default voice, so a saved or preferred voice (for
+example a British one) could turn into a different one. Now Assist waits for the
+voice list (up to 1.5 s), and the voice picker also saves the voice's language.
+If the saved voice is not installed, Assist uses a voice with the same language
+and region before any other. No new setting was added.
+
+Favorites phrases accept favorite, favorites and favourite(s): "add favorite 12345",
+"add favorites 12345", "add 12345 to my favourites", "remove 12345 from favorites".
+"look up N" for this node's own number answers "Node N is this node: ..." instead
+of saying it is not connected.
+
+### UI fixes (12-26)
+
+- The voice Preview control is a styled button (same look as the other Assist buttons).
+- ASR Assist settings sit inside Settings > My Account as a normal section; the floating chat button stays on the dashboard.
+- Action replies use plain words ("Adding 641895 to your favorites", "Removing 641895 from your favorites", "Connecting to node N"); no internal action names are spoken or shown.
+- Read aloud, "ASR" is spoken as separate letters ("A S R", "A S R Plus"); the shown text is unchanged (speech text only, node numbers still digit by digit).
+- The settings section is part of the page flow, so the Settings page scrolls as one page (no inner scroll box).

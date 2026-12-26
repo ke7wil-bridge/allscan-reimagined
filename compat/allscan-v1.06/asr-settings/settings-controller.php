@@ -1292,7 +1292,7 @@ function asrSettingsModernNav($activeSection) {
 	echo '<nav class="asr-settings-nav" aria-label="Settings categories">';
 	echo '<div class="asr-settings-nav-heading"><strong>Settings</strong><span>Choose a task</span></div>';
 	$accountClass = $activeSection === 'account' ? ' class="asr-settings-nav-account is-active" aria-current="page"' : ' class="asr-settings-nav-account"';
-	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, and password</span></a>';
+	echo '<a' . $accountClass . ' href="?section=account"><strong>My Account</strong><span>Profile, nodes, timezone, ASR Assist, and password</span></a>';
 	if(!adminUser()) {
 		echo '<a href="?section=appearance"' . ($activeSection === 'appearance' ? ' aria-current="page"' : '') . '><strong>Appearance &amp; Display</strong><span>Personal display preferences</span></a>';
 		echo '</nav>';
@@ -1319,6 +1319,18 @@ function asrSettingsAccountPostValid($user) {
 	return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
 		&& asrSettingsRollbackPostIsSameOrigin(true)
 		&& $token !== '' && is_string($posted) && hash_equals($token, $posted);
+}
+
+function asrSettingsAssistantAssets() {
+	$html = @file_get_contents(dirname(__DIR__) . '/assistant-settings.html');
+	if(!is_string($html) || !preg_match_all('/<(script|link)\b[^>]*>/i', $html, $tags, PREG_SET_ORDER)) return;
+	foreach($tags as $tag) {
+		if(!preg_match('/(?:src|href)="([A-Za-z0-9_\/.\-]+\/assets\/[A-Za-z0-9_.\-]+\.(?:js|css))"/', $tag[0], $url)) continue;
+		$u = asrSettingsH($url[1]);
+		if(strtolower($tag[1]) === 'script') echo '<script type="module" src="' . $u . '"></script>';
+		elseif(stripos($tag[0], 'modulepreload') !== false) echo '<link rel="modulepreload" href="' . $u . '">';
+		else echo '<link rel="stylesheet" href="' . $u . '">';
+	}
 }
 
 function asrSettingsRenderAccount($userModel, &$user) {
@@ -1406,8 +1418,8 @@ function asrSettingsRenderAccount($userModel, &$user) {
 			<section class="asr-account-flat-form asr-account-passkeys"><header><h3>Passkeys</h3><p>Sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. Your password always keeps working.</p></header>
 			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?passkeys=1'); ?>">Manage Passkeys</a></div></section>
 			<?php endif; ?>
-			<section class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
-			<div class="asr-account-actions"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('') . '?assistant=1'); ?>">ASR Assist settings</a></div></section>
+			<section id="asr-assist" class="asr-account-flat-form asr-account-assistant"><header><h3>ASR Assist</h3><p>Voice, microphone and, for admins, the on/off switch and answer options.</p></header>
+			<div id="asr-assistant-root"><p>Loading ASR Assist settings…</p></div><?php asrSettingsAssistantAssets(); ?></section>
 		</main>
 	</div>
 	<script src="<?php echo asrSettingsH(asrSettingsWebPath('js/asr-settings-modern.js') . '?v=' . rawurlencode(ASR_REIMAGINED_VERSION_LABEL) . '-account-pref'); ?>"></script>
