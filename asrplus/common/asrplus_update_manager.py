@@ -86,6 +86,21 @@ STATE_TEXT = {
     "failed": "Update failed",
 }
 
+# The steps one node goes through. The middle ones are ASR's own browser updater
+# steps (src/lib/updateProgress.ts; a test keeps the two identical).
+INSTALL_STEPS = (
+    ("Get ready", ("queued", "preflight")),
+    ("Download", ("downloading",)),
+    ("Check the download", ("verifying",)),
+    ("Prepare the install", ("staging", "building")),
+    ("Back up", ("backup", "authority-stopping")),
+    ("Install", ("installing", "authority-restoring")),
+    ("Test", ("health",)),
+)
+STEPS = ("Send the update", *(label for label, _ in INSTALL_STEPS), "Check the node and its ASRPlus")
+INSTALL_STEP = {state: number for number, (_, states) in enumerate(INSTALL_STEPS, 1) for state in states}
+RESTORING_TEXT = "Putting the previous version back"
+
 
 class UpdateManagerError(ValueError):
     """A request the Update Manager refuses, with a plain-language reason."""
@@ -504,6 +519,56 @@ def _already_current(view: dict) -> str:
     return text
 
 
+def _note_step(item: dict, step: int, now: int) -> None:
+    """Remember the furthest step this try reached, and when. It never moves back."""
+    if step > int(item.get("step") or 0) or "stepEpoch" not in item:
+        item.update(step=max(step, int(item.get("step") or 0)), stepEpoch=now)
+
+
+def node_progress(item: dict) -> dict:
+    """One node's place in the rollout: whole steps finished, never a guess between them.
+
+    `percent` is steps finished out of STEPS. A failed node keeps the step it
+    stopped at. stepEpoch is when the step began and checkedEpoch when the node
+    last answered, so a page can show that a slow node is still working.
+    """
+    state, steps = item["state"], len(STEPS)
+    if state in {"done", "current"}:
+        number, percent, label = steps, 100, STATE_TEXT[state]
+    elif state in {"pending", "skipped", "excluded"}:
+        number, percent, label = 0, 0, STATE_TEXT[state]
+    else:
+        # A rollout begun by an older version has no recorded step.
+        known = {"dispatched": 0, "installing": 1, "verifying": steps - 1}.get(state, 0)
+        index = min(max(known, int(item.get("step") or 0)), steps - 1)
+        number, percent, label = index + 1, index * 100 // steps, STEPS[index]
+        if item.get("restoring") and state == "installing":
+            label = RESTORING_TEXT
+    row = {"step": number, "steps": steps, "percent": percent, "label": label, "stopped": state == "failed"}
+    if state in UPDATING_STATES | {"failed"}:
+        row.update({key: item[key] for key in ("stepEpoch", "checkedEpoch") if item.get(key)})
+    return row
+
+
+def run_progress(run: dict) -> dict:
+    """The whole rollout: the average of its nodes. 100 only when every node is settled.
+
+    A node the operator skipped is settled; one that a cancel left out is not.
+    Nodes that do not take part are not counted.
+    """
+    rows = [item for item in run["nodes"] if item["state"] != "excluded"]
+    cancelled = run.get("status") == "cancelled"
+    total = sum(100 if item["state"] == "skipped" and not cancelled else node_progress(item)["percent"]
+                for item in rows)
+    current = _current(run) if run.get("status") in ACTIVE else None
+    return {"percent": total // len(rows) if rows else 100 if run.get("status") == "complete" else 0,
+            "nodes": len(rows),
+            "finished": sum(item["state"] in {"done", "current"} for item in rows),
+            "skipped": sum(item["state"] == "skipped" for item in rows),
+            "failed": sum(item["state"] == "failed" for item in rows),
+            "currentNode": current["id"] if current else ""}
+
+
 def _managed_here(env: Env) -> str:
     return "adopted" if env.adopted.exists() else "package"
 
@@ -670,6 +735,7 @@ def _step(env: Env, net: asrplus_network.Network, plan: dict, run: dict) -> bool
             if item.get("attempted"):
                 # This rollout asked for it: a retry still checks the node and its ASRPlus.
                 item.update(state="verifying", since=now, message="")
+                _note_step(item, len(STEPS) - 1, now)
                 journal(env, "verifying", item["id"], view["asrVersion"])
                 return True
             item.update(state="current", message=_already_current(view))
@@ -682,7 +748,8 @@ def _step(env: Env, net: asrplus_network.Network, plan: dict, run: dict) -> bool
                 journal(env, "excluded", item["id"], why)
                 return True
         item.update(fromVersion=view["asrVersion"], asrplusFrom=view["asrplusVersion"], since=now,
-                    attempts=int(item.get("attempts") or 0) + 1, jobId="", message="")
+                    attempts=int(item.get("attempts") or 0) + 1, jobId="", message="",
+                    step=0, stepEpoch=now, checkedEpoch=0, restoring=False)
         if hub.controller:
             return _apply_start(env, run, item, _local_start(env, target), now)
         try:
@@ -749,6 +816,7 @@ def _apply_start(env: Env, run: dict, item: dict, reply: dict, now: int) -> bool
     if state == "current" and item.get("attempted"):
         # An earlier try in this rollout installed it, so check it like any other update.
         item.update(state="verifying", since=now, message="")
+        _note_step(item, len(STEPS) - 1, now)
         journal(env, "verifying", item["id"], message)
     elif state == "current":
         item.update(state="current", message="Already up to date")
@@ -765,7 +833,8 @@ def _apply_start(env: Env, run: dict, item: dict, reply: dict, now: int) -> bool
         _hold(env, run, item, f"The update could not start: {message or 'no reason given'}")
     else:
         item.update(state="installing", jobId=reply["jobId"], since=now, observeSent=now, observeId="",
-                    attempted=True, unreadable=0)
+                    attempted=True, unreadable=0, checkedEpoch=now)
+        _note_step(item, INSTALL_STEP.get(state, 1), now)
         journal(env, "installing", item["id"], reply["jobId"])
     return True
 
@@ -781,9 +850,12 @@ def _apply_progress(env: Env, run: dict, item: dict, reply: dict, now: int) -> b
             detail = str(reply.get("message") or "no reason given").rstrip(".")
             _hold(env, run, item, f"The update's progress could not be read ({detail}). Check the node, then try it again.")
         return True
-    item["unreadable"] = 0
+    item.update(unreadable=0, checkedEpoch=now)
+    _note_step(item, INSTALL_STEP.get(state, 0), now)
+    item["restoring"] = state == "restoring"
     if state == "complete":
         item.update(state="verifying", since=now, message="")
+        _note_step(item, len(STEPS) - 1, now)
         journal(env, "installed", item["id"], run["target"]["version"])
     elif state == "failed":
         item["state"] = "failed"
@@ -1036,10 +1108,12 @@ def overview(env: Env) -> dict:
             view["accepting"], view["acceptNote"] = True, ""
         view["needsUpdate"] = bool(target) and older(view["asrVersion"], target) is True
         view["light"] = update_light(view, run_items.get(hub_id), target or "")
+        view["progress"] = node_progress(run_items[hub_id]) if hub_id in run_items else None
         nodes.append(view)
     if run:
-        run = dict(run)
-        run["nodes"] = [dict(item, stateText=STATE_TEXT.get(item["state"], item["state"])) for item in run["nodes"]]
+        run = dict(run, progress=run_progress(run))
+        run["nodes"] = [dict(item, stateText=STATE_TEXT.get(item["state"], item["state"]),
+                             progress=node_progress(item)) for item in run["nodes"]]
     return {"ok": True, "enabled": plan["enabled"], "order": plan["order"], "window": plan["window"],
             "graceSeconds": plan["graceSeconds"], "channel": plan["channel"], "inWindow": in_window(plan["window"], now),
             "offer": {key: offer.get(key) for key in ("ok", "version", "sha256", "checkedEpoch",
