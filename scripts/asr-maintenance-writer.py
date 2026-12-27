@@ -101,7 +101,7 @@ def completed(response):
 
 SETUP_ROUTES = frozenset({"backup","m17-plan","p25-plan","nxdn-plan","ysf-plan","dstar-plan","dmr-plan",
                          "p25-install","nxdn-install","ysf-install","dstar-install","dmr-install","dmr-diagnose",
-                         "dmr-security-update","net-bridge-plan"})
+                         "dmr-security-update","net-bridge-plan","bridge-renumber-plan","bridge-renumber"})
 
 
 @contextmanager

@@ -1168,6 +1168,20 @@ def dmr_security_update(payload: dict[str, Any]) -> dict[str, Any]:
             "hotspotKeyUpdated": bool(password), "staticTokenUpdated": bool(token)}
 
 
+def bridge_renumber(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+    """Change several bridge node numbers in one safe step (issue 866)."""
+    require_root()
+    module = load_module("asr_bridge_renumber", HERE / "asr-bridge-renumber.py")
+    request = {"operation": "apply" if apply else "plan", **payload}
+    try:
+        result = module.run(request)
+    except (module.RenumberError, ValueError) as exc:
+        raise HelperError(str(exc)) from exc
+    append_audit({"action": "bridge-renumber" if apply else "bridge-renumber-plan",
+                  "bridgeId": ",".join(sorted(result.get("moves", {}))) or "none", "result": "ok"})
+    return result
+
+
 def net_bridge_reset(payload: dict[str, Any],
                      controller: Path = Path("/usr/local/sbin/allscan-reimagined-net-bridge-mode-control"),
                      runner=subprocess.run) -> dict[str, Any]:
@@ -1293,7 +1307,7 @@ def parser() -> argparse.ArgumentParser:
         "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
         "zello-retire-plan", "zello-retire",
         "net-bridge-plan", "net-bridge-install",
-        "net-bridge-reset",
+        "net-bridge-reset", "bridge-renumber-plan", "bridge-renumber",
         "dmr-security-update", "recover-native-install", "prepare-native-runtime",
     ))
     result.add_argument("--native-recovery", action="store_true")
@@ -1394,6 +1408,8 @@ def main() -> int:
                     result = net_bridge_command(payload, args.command == "net-bridge-install", durable=args.native_recovery)
                 elif args.command == "net-bridge-reset":
                     result = net_bridge_reset(payload)
+                elif args.command in ("bridge-renumber-plan", "bridge-renumber"):
+                    result = bridge_renumber(payload, args.command == "bridge-renumber")
                 elif args.command == "dmr-security-update":
                     result = dmr_security_update(payload)
                 elif args.command in ("dmr-plan", "dmr-install"):
