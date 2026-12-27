@@ -86,10 +86,13 @@ for bm_host in ("3103.master.brandmeister.network", "BrandMeister.Network", "x.b
     assert planner.is_brandmeister_host(bm_host), bm_host
 for other in ("brandmeister.network.example.com", "notbrandmeister.network", "usa.freestar.network"):
     assert not planner.is_brandmeister_host(other), other
-# ESSID: TGIF keeps its historic default 01; other networks use the bare ID.
+# ESSID: TGIF keeps its historic default 01; every other 7-digit-ID network gets its
+# own default (a bare ID would equal the Analog Bridge subscriber ID and crash it).
 assert planner.network_id(3135475, None) == 313547501
 assert planner.network_id(3135475, None, "tgif") == 313547501
-assert planner.network_id(3135475, None, "freedmr") == 3135475
+for net, essid in (("freedmr", 11), ("dmrplus", 12), ("systemx", 13), ("amcomm", 14), ("vkdmr", 15), ("custom", 16)):
+    assert planner.network_id(3135475, None, net) == 3135475 * 100 + essid, net
+    assert planner.network_id(3135475, None, net) != 3135475, net
 assert planner.network_id(3135475, 7, "systemx") == 313547507
 assert planner.network_id(311000, None, "freedmr") == 311000
 
@@ -165,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-network-test-") as temporary:
     assert entries["dmr_freedmr"]["dmrCapabilities"]["kick"] == "local"
     assert "dmrOptions" not in entries["dmr_tgif"] and "dmrOptions" not in entries["dmr_sx"]
     assert entries["dmr_sx"]["dmrNetworkId"] == "313547509"
-    assert entries["dmr_freedmr"]["dmrNetworkId"] == "3135475"
+    assert entries["dmr_freedmr"]["dmrNetworkId"] == "313547511"
     secrets = json.loads((root / install.SECRETS.lstrip("/")).read_text())["bridges"]
     assert secrets["dmr_freedmr"]["dmrMasterPassword"] == "passw0rd"
     assert secrets["dmr_sx"]["dmrMasterPassword"] == "sx-hotspot-password"
