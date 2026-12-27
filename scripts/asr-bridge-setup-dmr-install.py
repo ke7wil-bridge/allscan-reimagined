@@ -83,6 +83,25 @@ def atomic(path: Path, data: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def log_parent_mode_ok(st: os.stat_result) -> bool:
+    """No other-write ever; group-write only for root's group or the system log group.
+
+    Ubuntu's rsyslog tmpfiles rule makes /var/log 0775 root:syslog, which is
+    the stock layout, not an unsafe parent.  Any other group-writable parent
+    is still refused.
+    """
+    if st.st_mode & 0o002:
+        return False
+    if not st.st_mode & 0o020:
+        return True
+    trusted = {0}
+    try:
+        trusted.add(grp.getgrnam("syslog").gr_gid)
+    except KeyError:
+        pass
+    return st.st_gid in trusted
+
+
 def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, bridge_gid: int, owner_gid: int = 0) -> None:
     """Prepare shared service log mounts without changing any existing logs."""
     log_root = root / "var/log"
@@ -90,7 +109,7 @@ def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, brid
         if parent != root and root not in parent.parents:
             break
         st = parent.lstat()
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or not log_parent_mode_ok(st):
             raise InstallError("Unsafe DMR log directory parent")
     for name in ("mmdvm", "dvswitch"):
         path = log_root / name
@@ -382,6 +401,20 @@ def asterisk_verify_grant(plan: dict):
     return adapter.install_verify_grant(plan["settings"]["bridge_id"], plan["bridgeNode"])
 
 
+def restart_service(service: str, check: bool = True) -> None:
+    """Restart one unit without tripping systemd's start rate limit.
+
+    Restarting vocoder or MMDVM restarts Analog Bridge too (Requires=), and a
+    crash-looping unit has already used up its start budget.  Without this,
+    systemd answers "Start request repeated too quickly" and the install
+    fails with a bare exit status 1.
+    """
+    subprocess.run(["systemctl", "reset-failed", service], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["systemctl", "restart", service], check=check,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def apply_services(plan: dict, restart_asterisk: bool) -> None:
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     with asterisk_verify_grant(plan):
@@ -392,7 +425,13 @@ def apply_services(plan: dict, restart_asterisk: bool) -> None:
         subprocess.run(["systemctl", "enable", service], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for service in plan["services"]:
-        subprocess.run(["systemctl", "restart", service], check=True,
+        restart_service(service)
+    # A dependency restart also restarts Analog Bridge; make sure the last
+    # one left every unit started instead of rate-limited.
+    for service in plan["services"]:
+        subprocess.run(["systemctl", "reset-failed", service], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "start", service], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     # TGIF may retain the previous connection briefly during a managed
     # replacement.  Allow the old master session to expire and the new proxy
@@ -530,7 +569,35 @@ def reinstall_tombstone(path: Path, identity: str, *, root_only: bool = True) ->
     return path.read_bytes()
 
 
-def install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
+# Creation intents this process persisted; a failed install must not leave one
+# behind, or the next attempt is refused as "preflight already pending".
+CREATED_INTENTS: list[tuple[str, str]] = []
+
+
+def discard_created_intents() -> None:
+    for bridge_id, creation_id in CREATED_INTENTS:
+        path = lifecycle.CREATION_INTENT_ROOT / f"{bridge_id}.json"
+        try:
+            intent = lifecycle.read_json_regular(path, root_only=True)
+            if isinstance(intent, dict) and intent.get("creationId") == creation_id:
+                path.unlink()
+        except (FileNotFoundError, OSError, ValueError, lifecycle.LifecycleError):
+            pass
+    CREATED_INTENTS.clear()
+
+
+def install(*args, **kwargs) -> dict:
+    CREATED_INTENTS.clear()
+    try:
+        return _install(*args, **kwargs)
+    except BaseException:
+        discard_created_intents()
+        raise
+    finally:
+        CREATED_INTENTS.clear()
+
+
+def _install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
             manage_services: bool = False, fail_after: int | None = None,
             static_token: str = "", durable: bool = False) -> dict:
     if manage_services and root != Path("/"):
@@ -576,6 +643,8 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             }, persist=not durable, root_map=host_root_map())
             creation_id = intent["creationId"]
             new_lifecycle = True
+            if not durable:
+                CREATED_INTENTS.append((settings.bridge_id, creation_id))
     outputs = file_spec(plan, stage, password, creation_id, static_token)
     if old_record:
         # Legacy records have only a root marker; an edit must not adopt
@@ -804,8 +873,7 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
                     subprocess.run(["systemctl", "enable", service], check=False,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 for service in plan["services"]:
-                    subprocess.run(["systemctl", "restart", service], check=False,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    restart_service(service, check=False)
             else:
                 if asterisk_changed:
                     subprocess.run(["systemctl", "restart", "asterisk.service"], check=True,

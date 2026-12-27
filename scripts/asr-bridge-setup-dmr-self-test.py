@@ -110,6 +110,25 @@ def verify_tgif_handshake(proxy: Path):
     print("TGIF strict handshake, configured keepalive and health: PASS")
 
 
+# A failed install must discard only the intent it created itself.
+with tempfile.TemporaryDirectory(prefix="asr-dmr-intents-") as tmp:
+    saved_root = install.lifecycle.CREATION_INTENT_ROOT
+    install.lifecycle.CREATION_INTENT_ROOT = Path(tmp)
+    saved_read = install.lifecycle.read_json_regular
+    install.lifecycle.read_json_regular = lambda path, root_only=False: json.loads(Path(path).read_text())
+    try:
+        (Path(tmp) / "dmr_mine.json").write_text(json.dumps({"creationId": "a" * 32}))
+        (Path(tmp) / "dmr_other.json").write_text(json.dumps({"creationId": "b" * 32}))
+        install.CREATED_INTENTS[:] = [("dmr_mine", "a" * 32), ("dmr_other", "c" * 32), ("dmr_gone", "d" * 32)]
+        install.discard_created_intents()
+        assert not (Path(tmp) / "dmr_mine.json").exists(), "own stale intent kept"
+        assert (Path(tmp) / "dmr_other.json").exists(), "foreign intent removed"
+        assert install.CREATED_INTENTS == []
+    finally:
+        install.lifecycle.CREATION_INTENT_ROOT = saved_root
+        install.lifecycle.read_json_regular = saved_read
+print("failed install discards its own creation intent: PASS")
+
 with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
     log_root = Path(tmp) / "var/log"
     log_root.mkdir(parents=True, mode=0o755)
@@ -123,6 +142,13 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
         os.umask(old_umask)
     for name in ("mmdvm", "dvswitch"):
         assert (log_root / name).stat().st_mode & 0o777 == 0o775
+    # Stock Ubuntu /var/log is 0775 root:syslog; a group-writable parent of another group stays unsafe.
+    class _St:
+        def __init__(self, mode, gid): self.st_mode, self.st_gid = mode, gid
+    assert install.log_parent_mode_ok(_St(0o40755, 5))
+    assert install.log_parent_mode_ok(_St(0o40775, 0))
+    assert not install.log_parent_mode_ok(_St(0o40777, 0))
+    assert not install.log_parent_mode_ok(_St(0o40775, 2**31 - 5))
     existing = log_root / "mmdvm"
     sentinel = existing / "existing.log"
     sentinel.write_text("preserve")
@@ -592,5 +618,17 @@ with tempfile.TemporaryDirectory(prefix="asr-direct-dmr-test-") as temporary:
     assert "3205161" in upgraded_control["kicked_ids"]
     assert upgraded_control["policy_digest"] == "0" * 64
     assert upgraded_control["kick_tokens"] == {} and upgraded_control["banned_clients"] == {}
+
+# Restarting a crash-looping bridge must clear systemd's start limit first,
+# otherwise the install fails with "Start request repeated too quickly".
+calls = []
+real_sub_run = install.subprocess.run
+install.subprocess.run = lambda argv, **_: calls.append(list(argv)) or subprocess.CompletedProcess(argv, 0, "", "")
+try:
+    install.restart_service("asr-dmr-analog-test.service")
+    assert calls == [["systemctl", "reset-failed", "asr-dmr-analog-test.service"],
+                     ["systemctl", "restart", "asr-dmr-analog-test.service"]], calls
+finally:
+    install.subprocess.run = real_sub_run
 
 print("direct DMR managed install/edit/rollback/Kick/Ban: PASS")
