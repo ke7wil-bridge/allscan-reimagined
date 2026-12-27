@@ -249,9 +249,86 @@ with tempfile.TemporaryDirectory() as tmp:
     unexpected=file(m["BASE"])/"unrelated"
     unexpected.write_bytes(b"preserve")
     refuse(lambda:m["retirement_resume"](root,legacy,planner,lifecycle))
-    assert not lifecycle.active and lifecycle.firewall and unexpected.read_bytes()==b"preserve"
+    assert lifecycle.firewall and unexpected.read_bytes()==b"preserve"
     assert file(m["RECORD"]).exists()
     unexpected.unlink()
     assert m["retirement_resume"](root,legacy,planner,lifecycle)["retired"]
     finish_check(lifecycle)
 print("Zello retirement forward recovery:",len(checkpoints),"interruption points, stop gate, stale digest and unrelated data refusal PASS")
+
+# Known leftovers of an older Zello install are removed with the bridge;
+# anything unknown stops the removal BEFORE the service is stopped, by name.
+def plant_leftovers(root):
+    uid=os.getuid() if os.geteuid()!=0 else 0
+    for logical in sorted(m["LEFTOVER_FILES"]):
+        f=file(logical)
+        if not f.parent.exists():
+            f.parent.mkdir(parents=True)
+            f.parent.chmod(0o755)
+        f.write_bytes(("leftover "+logical).encode())
+        f.chmod(0o644)
+    return
+
+def refusal_text(fn):
+    try:
+        fn()
+    except m["RetirementRefused"] as error:
+        return str(error)
+    raise AssertionError("unknown item accepted")
+
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    lifecycle=retirement_fixture(root)
+    plant_leftovers(root)
+    plan,_=m["retirement_preview"](root,legacy,planner)
+    assert sorted(plan["leftoverFiles"])==sorted(m["LEFTOVER_FILES"])
+    assert begin(lifecycle)["retired"]
+    finish_check(lifecycle)
+    assert not file(m["BASE"]).exists() and not file(m["STATE"]).exists()
+
+# Josh's case: a journal written before leftovers were recognised, still in the
+# stopping phase, with the leftovers present. Resume adopts them and finishes.
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    lifecycle=retirement_fixture(root)
+    def crash(phase):
+        if phase=="journal":
+            raise RuntimeError("injected interruption")
+    refuse(lambda:begin(lifecycle,crash))
+    journal=json.loads(file(m["RETIRE_PENDING"]).read_bytes())
+    assert journal["phase"]=="stopping" and not (set(journal["owned"])&m["LEFTOVER_FILES"])
+    plant_leftovers(root)
+    assert lifecycle.active
+    assert m["retirement_resume"](root,legacy,planner,lifecycle)["retired"]
+    finish_check(lifecycle)
+    assert not file(m["BASE"]).exists()
+
+# Unknown or unsafe items: refused before the service stops, naming the item.
+for label,make,expect in (
+    ("unknown file",lambda: (file(m["BASE"])/"notes.txt").write_bytes(b"x"),"notes.txt"),
+    ("unknown file inside leftover dir",lambda: (file(m["BASE"]+"/secrets")/"extra.key").write_bytes(b"x"),"extra.key"),
+    ("symlink leftover",lambda: os.symlink("/etc/passwd",file(m["BASE"])/"compose.yml"),"compose.yml"),
+    ("group-writable leftover",lambda: (file(m["BASE"]+"/secrets")/"zello.key").chmod(0o664),"zello.key"),
+):
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        lifecycle=retirement_fixture(root)
+        if label!="unknown file":
+            plant_leftovers(root)
+        if label=="symlink leftover":
+            (file(m["BASE"])/"compose.yml").unlink()
+        make()
+        said=refusal_text(lambda:m["retirement_preview"](root,legacy,planner))
+        assert expect in said and "nothing was changed" in said, (label,said)
+        assert lifecycle.active and file(m["RECORD"]).exists() and not file(m["RETIRE_PENDING"]).exists()
+        # Same refusal from a journal that is already pending (resume path).
+        if label=="unknown file":
+            (file(m["BASE"])/"notes.txt").unlink()
+            def crash2(phase):
+                if phase=="journal":
+                    raise RuntimeError("injected interruption")
+            refuse(lambda:begin(lifecycle,crash2))
+            make()
+            said=refusal_text(lambda:m["retirement_resume"](root,legacy,planner,lifecycle))
+            assert expect in said and lifecycle.active, said
+print("Zello retirement leftovers: known leftovers removed, pending journal adopted, unknown or unsafe items refused by name before stop PASS")

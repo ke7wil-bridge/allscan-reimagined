@@ -326,7 +326,9 @@ body.asr-admin-page-settings-modern .asr-settings-secret-grid {
 	display:none !important;
 }
 
-body.asr-admin-page-settings-modern .asr-bridge-delete {
+body.asr-admin-page-settings-modern .asr-bridge-delete,
+body.asr-admin-page-settings-modern .asr-bridge-open-removal,
+body.asr-admin-page-settings-modern .asr-bridge-delete-style {
 	border-color:rgba(255,107,107,0.52);
 	background:rgba(139,32,32,0.28);
 	color:#ffd1d1;
@@ -4656,6 +4658,15 @@ body.asr-admin-page-settings-modern .asr-reimagined-settings-form .asr-settings-
 }
 .asr-unified-net-bridge-header > span { display:grid; gap:.2rem; min-width:0; }
 .asr-unified-net-bridge-header strong { font-size: 1.15rem; }
+
+@media (max-width: 700px) {
+	.asr-unified-net-bridge-header { flex-direction: column; align-items: stretch; }
+}
+.asr-setup-dmr-net-button:disabled { cursor: not-allowed; opacity: 0.45; }
+.asr-add-net-note { display: block; margin: .5rem 0 .75rem; }
+.asr-add-net-note[hidden] { display: none; }
+.asr-net-row-remove:disabled, .asr-net-remove-all:disabled, .asr-bridge-open-removal:disabled, .asr-bridge-delete:disabled { cursor: not-allowed; opacity: 0.45; }
+.asr-net-row-remove-reason { margin-left: .5rem; font-weight: 400; opacity: .85; }
 .asr-net-mode-settings { margin-top: .65rem; }
 .asr-net-mode-settings > summary { cursor: pointer; font-weight: 700; }
 .asr-net-mode-settings-row .asr-card-basics-section,

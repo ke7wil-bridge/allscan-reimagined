@@ -218,6 +218,9 @@ function asr_dmr_network(array $bridge): string {
 }
 
 function asr_dmr_network_label(array $bridge): string {
+    // A custom network whose server is ADN's is shown as ADN, not "Custom".
+    $host = strtolower(trim((string) ($bridge['dmrMasterHost'] ?? '')));
+    if (asr_dmr_network($bridge) === 'custom' && ($host === 'adn.systems' || str_ends_with($host, '.adn.systems'))) return 'ADN';
     $label = trim((string) ($bridge['dmrNetworkLabel'] ?? ''));
     if ($label !== '' && strlen($label) <= 40 && !preg_match('/[\x00-\x1F\x7F<>]/', $label)) return $label;
     return asr_dmr_network($bridge) === 'tgif' ? 'TGIF' : strtoupper(asr_dmr_network($bridge));
@@ -2756,11 +2759,46 @@ function asr_managed_dmr_net_status(string $bridgeId): ?array {
     return is_array($payload) && !empty($payload['ok']) ? $payload : null;
 }
 
+/**
+ * One shared, short-lived copy of the selected Net network's broker status, so
+ * several open dashboards do not queue broker calls. The cache is tied to the
+ * saved configuration, so a mode switch asks for the new network straight away.
+ * A failed or late refresh is "unavailable", never old data shown as live.
+ */
+function asr_managed_dmr_net_status_cached(string $bridgeId, array $config, int $ttl = 3): ?array {
+    $stamp = (string) @filemtime(ASR_RUNTIME_CONFIG) . ':' . asr_net_bridge_selected_key($config);
+    $path = sys_get_temp_dir() . '/asr-dmr-net-status-' . $bridgeId . '.json';
+    $handle = @fopen($path, 'c+');
+    if (!is_resource($handle)) return asr_managed_dmr_net_status($bridgeId);
+    $locked = false;
+    for ($waited = 0; $waited < 30; $waited++) {
+        if (flock($handle, LOCK_EX | LOCK_NB)) { $locked = true; break; }
+        usleep(100000);
+    }
+    if (!$locked) { fclose($handle); return null; }
+    $cached = json_decode((string) stream_get_contents($handle), true);
+    if (is_array($cached) && ($cached['stamp'] ?? '') === $stamp && is_array($cached['data'] ?? null)
+        && time() - (int) ($cached['time'] ?? 0) <= $ttl) {
+        flock($handle, LOCK_UN); fclose($handle);
+        return $cached['data'];
+    }
+    $fresh = asr_managed_dmr_net_status($bridgeId);
+    ftruncate($handle, 0); rewind($handle);
+    if (is_array($fresh)) fwrite($handle, json_encode(['stamp' => $stamp, 'time' => time(), 'data' => $fresh]));
+    fflush($handle); flock($handle, LOCK_UN); fclose($handle);
+    return $fresh;
+}
+
+function asr_dmr_net_is_unselected(array $bridge, array $config): bool {
+    return asr_net_bridge_mode_key('dmr-' . asr_dmr_network($bridge)) !== asr_net_bridge_selected_key($config);
+}
+
 function asr_dmr_net_control_statuses(): array {
     $config = is_readable(ASR_RUNTIME_CONFIG)
         ? json_decode((string) file_get_contents(ASR_RUNTIME_CONFIG), true)
         : null;
     $statuses = [];
+    $liveNet = asr_dmr_net_live_statuses();
     foreach ((array) ($config['bridges'] ?? []) as $bridge) {
         if (!is_array($bridge) || ($bridge['cardType'] ?? '') !== 'dmr_net') continue;
         $id = (string) ($bridge['id'] ?? '');
@@ -2775,8 +2813,18 @@ function asr_dmr_net_control_statuses(): array {
         $managedStatus = null;
         if ($managed) {
             if (!is_executable('/usr/local/sbin/allscan-reimagined-managed-dmr-net-control')) $reasons[] = 'The managed DMR Net Bridge control helper is not installed.';
+            elseif ($pathsValid && asr_dmr_net_is_unselected($bridge, $config) && !($liveNet[$id]['active'] ?? false)) {
+                // Only the selected network's Net services run, so the others are
+                // idle by design. Asking the host broker about each one made every
+                // dashboard poll take longer than its 5 second limit. A network that
+                // shows live activity while unselected is still asked directly.
+                $managedStatus = ['ok' => true, 'currentTg' => '', 'linked' => false, 'digitalLinked' => false,
+                                  'allstarLinked' => false, 'ready' => false, 'idle' => true,
+                                  'error' => 'managed DMR runtime is not ready'];
+                $reasons[] = $managedStatus['error'];
+            }
             elseif ($pathsValid) {
-                $managedStatus = asr_managed_dmr_net_status($id);
+                $managedStatus = asr_managed_dmr_net_status_cached($id, $config);
                 if (!is_array($managedStatus)) $reasons[] = 'The managed DMR runtime status is unavailable.';
                 elseif (empty($managedStatus['ready'])) $reasons[] = (string) ($managedStatus['error'] ?? 'The managed DMR runtime owner is not ready.');
             }
@@ -4488,11 +4536,42 @@ function asr_bridge_exact_resources(array $bridge): array {
 }
 
 /**
+ * Docker nodes: ask the host broker for the endpoint inventory. Anything but a
+ * well-formed answer is "unavailable", never "no conflicts".
+ */
+function asr_bridge_endpoint_inventory_from_host(string $helper): array {
+    $unavailable = ['ok' => false, 'error' => 'Bridge endpoint inventory is unavailable: the host could not produce it.'];
+    $process = @proc_open([$helper, 'endpoint-inventory'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) return $unavailable;
+    fwrite($pipes[0], '{}');
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1], 2097152);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $status = proc_close($process);
+    $reply = $status === 0 ? json_decode((string) $out, true) : null;
+    $payload = is_array($reply) && ($reply['ok'] ?? false) === true ? ($reply['inventory'] ?? null) : null;
+    if (!is_array($payload) || ($payload['schema'] ?? 0) !== 1
+        || !isset($payload['endpoints'], $payload['conflicts'])
+        || !is_array($payload['endpoints']) || !is_array($payload['conflicts'])) {
+        return $unavailable;
+    }
+    return ['ok' => true] + $payload;
+}
+
+/**
  * Admin-only, read-only endpoint inventory. Fail visibly if it cannot inspect
  * the host; an unavailable probe must never be reported as "no conflicts".
  */
 function asr_bridge_endpoint_diagnostics(): array {
     $script = '/usr/local/libexec/allscan-reimagined/asr-bridge-endpoint-collisions.py';
+    $hostHelper = '/usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py';
+    if ((!is_file($script) || !is_readable($script)) && @filetype('/run/allscan-reimagined-host/bridge-setup.sock') === 'socket'
+        && is_executable($hostHelper)) {
+        // Docker: the inventory reads host ports and containers, so the host runs it.
+        // Fixed, argument-free, read-only request; the browser supplies nothing.
+        return asr_bridge_endpoint_inventory_from_host($hostHelper);
+    }
     if (!is_file($script) || !is_readable($script)) {
         return ['ok' => false, 'error' => 'Bridge endpoint inventory is not installed.'];
     }

@@ -58,7 +58,7 @@ check(settings.includes('Save All Bridge Changes') && modernJs.includes("'Remove
 check(settings.includes('asrBridgeHelpDialog') && !settings.includes('iframe'), 'Bridge Setup Help is not a native modal.')
 check(modernJs.includes('data-modern-tab-hidden') || modernJs.includes('modernTabHidden'), 'Bridge editor conceptual sections are missing.')
 check(settings.includes('This is not a list of signed-in Zello users') && settings.includes('ASR does not kick or disconnect Zello accounts'), 'Zello talker data is still mislabeled as connected-client management.')
-check(settings.includes('data-bridge-tab-label="TGIF Sessions"') && settings.includes('data-bridge-tab-label="Link Recovery"'), 'Mode-specific bridge tab labels are missing.')
+check(settings.includes('data-bridge-tab-label="TGIF Account"') && settings.includes('data-bridge-tab-label="Edit DMR"') && settings.includes('data-bridge-tab-label="Link Recovery"'), 'Mode-specific bridge tab labels are missing.')
 check(settings.includes('bridgeDetailTitle[]') && settings.includes('Client/Talker Heading'), 'Advanced display heading no longer round trips through the existing contract.')
 
 check(cfgModel.includes('function stockRequireLogin') && cfgModel.includes('function setStockRequireLogin'), 'AllScan login control is not wired to stock publicPermission.')

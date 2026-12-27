@@ -413,6 +413,67 @@ def retirement_evidence(root, plan, outputs, legacy, planner, uid, *, existing=F
             "files":{p:digest_bytes(v[0]) for p,v in outputs.items() if p not in shared}}
 
 
+class RetirementRefused(ValueError):
+    """Carries a plain, safe sentence that Settings may show to the user."""
+
+
+# Files an older (non-isolated) Zello install and the audio meter left inside
+# the bridge folder. They are recognised by exact name only; anything else in
+# that folder still stops the removal.
+LEFTOVER_FILES = frozenset({
+    BASE+"/compose.yml",
+    BASE+"/secrets/zello.json", BASE+"/secrets/zello.key",
+    BASE+"/runtime/audio-meter.json", BASE+"/runtime/status.json",
+})
+LEFTOVER_DIRS = frozenset({BASE+"/secrets", BASE+"/runtime"})
+
+
+def retirement_refusal(logical):
+    return RetirementRefused(
+        "Zello was not removed and nothing was changed: the Zello folder holds an item ASR did not "
+        "create ("+logical+"). Move or delete it yourself if you are sure, then check removal again.")
+
+
+def retirement_leftovers(root, legacy, planner):
+    """Exact, read-only inventory of known leftovers: ({path: sha256}, {dir: meta}).
+
+    Regular root-owned files and directories only: no symlinks, mounts, hard
+    links, group/world write, oversized files or unknown names."""
+    uid=root.stat().st_uid
+    base=legacy.rooted(root,BASE)
+    planned_children={Path(p).name for p in directory_spec(1,1,1) if str(Path(p).parent)==BASE}
+    files={}
+    dirs={}
+    if not base.is_dir():
+        return files,dirs
+    for child in sorted(base.iterdir()):
+        logical=BASE+"/"+child.name
+        if child.name in planned_children:
+            continue
+        info=child.lstat()
+        if logical in LEFTOVER_FILES:
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_nlink!=1
+                    or info.st_mode&0o022 or info.st_size>2*1024*1024):
+                raise retirement_refusal(logical)
+            files[logical]=digest_bytes(child.read_bytes())
+        elif logical in LEFTOVER_DIRS:
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid!=uid or info.st_mode&0o022
+                    or os.path.ismount(child)):
+                raise retirement_refusal(logical)
+            dirs[logical]=[info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode)]
+            for inner in sorted(child.iterdir()):
+                inner_logical=logical+"/"+inner.name
+                inner_info=inner.lstat()
+                if (inner_logical not in LEFTOVER_FILES or not stat.S_ISREG(inner_info.st_mode)
+                        or inner_info.st_uid!=uid or inner_info.st_nlink!=1
+                        or inner_info.st_mode&0o022 or inner_info.st_size>2*1024*1024):
+                    raise retirement_refusal(inner_logical)
+                files[inner_logical]=digest_bytes(inner.read_bytes())
+        else:
+            raise retirement_refusal(logical)
+    return files,dirs
+
+
 def retirement_preview(root, legacy, planner):
     """Read-only, exact retirement plan. Never remove shared ASL resources.
 
@@ -480,8 +541,11 @@ def retirement_preview(root, legacy, planner):
     for match in sorted([blocks[0],maps[0]],key=lambda m:m.start(),reverse=True):
         revised=revised[:match.start()]+revised[match.end():]
     cfg["bridges"]=[b for b in rows if b.get("id")!="zello"]
+    leftover_files,leftover_dirs=retirement_leftovers(root,legacy,planner)
     result={"bridgeId":"zello","bridgeNode":node,"service":HostLifecycle.SERVICE,
             "serviceUid":evidence["serviceUid"],"ownedFiles":sorted(dedicated),
+            "leftoverFiles":sorted(leftover_files),
+            "_leftovers":{"files":leftover_files,"directories":leftover_dirs},
             "recordSha256":digest_bytes(record_path.read_bytes()),
             "configSha256":digest_bytes(config_raw),"rptSha256":digest_bytes(rpt_raw),
             "preserve":["local images","service account","shared policies","chan_usrp module",
@@ -531,10 +595,12 @@ def retirement_read(root, legacy, planner):
             or not isinstance(data["before"],dict) or set(data["before"])!=shared
             or not all(sha(v) for v in data["before"].values())
             or not isinstance(data["after"],dict) or set(data["after"])!=shared
-            or not isinstance(data["owned"],dict) or set(data["owned"])!=owned
+            or not isinstance(data["owned"],dict) or not owned<=set(data["owned"])
+            or not set(data["owned"])-owned<=LEFTOVER_FILES
             or not all(sha(v) for v in data["owned"].values())
             or not isinstance(data["directories"],dict)
-            or set(data["directories"])!=set(directory_spec(1,1,1))
+            or not set(directory_spec(1,1,1))<=set(data["directories"])
+            or not set(data["directories"])-set(directory_spec(1,1,1))<=LEFTOVER_DIRS
             or not isinstance(data["generated"],dict)):
         raise ValueError("invalid retirement journal")
     allowed={p+"/"+name for p,names in retirement_generated().items() for name in names}
@@ -597,7 +663,7 @@ def retirement_scan(root,legacy,data,*,capture=False):
             if name in dirs or name in fixed:
                 continue
             if child.name not in generated.get(logical,set()):
-                raise ValueError("unexpected retirement directory contents")
+                raise retirement_refusal(name)
             info=child.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
                     or info.st_uid!=meta[0] or info.st_mode&0o022
@@ -629,11 +695,28 @@ def retirement_validate_files(root,legacy,data):
             raise ValueError("owned file changed during retirement")
 
 
+def retirement_adopt_leftovers(root,legacy,planner,data):
+    """A journal written before leftovers were recognised gains them here,
+    before the service is stopped. Unknown items refuse by name."""
+    files,dirs=retirement_leftovers(root,legacy,planner)
+    before=(dict(data["owned"]),dict(data["directories"]))
+    for logical,digest in files.items():
+        if data["owned"].setdefault(logical,digest)!=digest:
+            raise retirement_refusal(logical)
+    for logical,meta in dirs.items():
+        if data["directories"].setdefault(logical,meta)!=meta:
+            raise retirement_refusal(logical)
+    if before!=(data["owned"],data["directories"]):
+        retirement_save(root,legacy,data)
+    return data
+
+
 def retirement_resume(root,legacy,planner,lifecycle,*,checkpoint=lambda _:None):
     """Resume only forward; never restore an old credential or restart Zello."""
     data=retirement_read(root,legacy,planner)
     if lifecycle.uid!=data["serviceUid"]:
         raise ValueError("retirement service identity changed")
+    retirement_adopt_leftovers(root,legacy,planner,data)
     retirement_validate_files(root,legacy,data)
     if data["phase"]=="stopping":
         lifecycle.stop()
@@ -711,8 +794,10 @@ def retirement_begin(root,legacy,planner,lifecycle,expected_digest,*,checkpoint=
             raise ValueError("unsafe shared integration file")
         after[p]=encode_prior((raw,stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid))
     data={"schema":1,"phase":"stopping","serviceUid":plan["serviceUid"],"bridgeNode":plan["bridgeNode"],
-          "before":before,"after":after,"owned":{**record["retirement"]["files"],RECORD:plan["recordSha256"]},
-          "directories":retirement_directory_metadata(root,legacy,lifecycle.uid),"generated":{}}
+          "before":before,"after":after,"owned":{**record["retirement"]["files"],RECORD:plan["recordSha256"],
+                                                   **plan["_leftovers"]["files"]},
+          "directories":{**retirement_directory_metadata(root,legacy,lifecycle.uid),
+                         **plan["_leftovers"]["directories"]},"generated":{}}
     retirement_validate_files(root,legacy,data)
     retirement_save(root,legacy,data)
     checkpoint("journal")

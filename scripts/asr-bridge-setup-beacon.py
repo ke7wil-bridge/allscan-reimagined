@@ -66,7 +66,8 @@ TUNED_KEYING = ("duplex = 1\nhangtime = 600\nalthangtime = 600\n"
                 "idtime = 0\nidrecording =\nlinkunkeyct =\nunlinkedct =\nremotect =\n")
 
 
-def block(node: int, port: int, ports: dict[str, int] | None = None, *, tuned: bool = True) -> str:
+def block(node: int, port: int, ports: dict[str, int] | None = None, *, tuned: bool = True,
+          telemdynamic: str = "0") -> str:
     ports = PORTS if ports is None else ports
     keying = TUNED_KEYING if tuned else STOCK_KEYING
     return f"""{BEGIN}
@@ -74,7 +75,7 @@ def block(node: int, port: int, ports: dict[str, int] | None = None, *, tuned: b
 rxchannel = USRP/127.0.0.1:{ports['usrp_rx']}:{ports['usrp_tx']}
 {keying}holdofftelem = 1
 telemdefault = 0
-telemdynamic = 0
+telemdynamic = {telemdynamic}
 linktolink = no
 nounkeyct = 1
 totime = 180000
@@ -82,6 +83,21 @@ totime = 180000
 [nodes](+)
 {node} = radio@127.0.0.1:{port}/{node},NONE
 {END}"""
+
+
+# The Connect Announcements feature (#610) may rewrite a Beacon block's
+# "telemdynamic = 0" to "no", which means the same thing (#867). Treat exactly
+# that one spelling as the same block; any other difference is still refused.
+TELEMDYNAMIC_SPELLINGS = ("0", "no")
+
+
+def present_block(rpt: str, node: int, port: int, ports: dict[str, int] | None = None, *,
+                  tuned: bool = True) -> str:
+    for spelling in TELEMDYNAMIC_SPELLINGS:
+        candidate = block(node, port, ports, tuned=tuned, telemdynamic=spelling)
+        if candidate in rpt:
+            return candidate
+    return block(node, port, ports, tuned=tuned)
 
 
 def digest(value: object) -> str:
@@ -335,8 +351,8 @@ def plan(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     if any(p.exists() for p in runtime_paths.values()) and not installed:
         raise PlanError("partial vendor runtime; repair before provisioning")
     ports = vendor_transport(root, node) if installed else dict(PORTS)
-    expected = block(node, port, ports)
-    stock = block(node, port, ports, tuned=False)
+    expected = present_block(rpt, node, port, ports)
+    stock = present_block(rpt, node, port, ports, tuned=False)
     marker_count = rpt.count(BEGIN), rpt.count(END)
     existing = marker_count == (1, 1)
     if marker_count != (0, 0) and not existing:
@@ -447,10 +463,12 @@ def integration_files(root: Path, preview: dict[str, Any]) -> dict[str, bytes]:
     if not current["adoptExisting"]:
         rpt = rpt.rstrip() + "\n\n" + block(current["bridgeNode"], current["iaxPort"], current["ports"]) + "\n"
     elif current.get("keyingUpgrade"):
-        stock = block(current["bridgeNode"], current["iaxPort"], current["ports"], tuned=False)
+        stock = present_block(rpt, current["bridgeNode"], current["iaxPort"], current["ports"], tuned=False)
         if rpt.count(stock) != 1:
             raise PlanError("stock Beacon block changed; preview again")
-        rpt = rpt.replace(stock, block(current["bridgeNode"], current["iaxPort"], current["ports"]), 1)
+        spelling = "no" if "telemdynamic = no" in stock else "0"
+        rpt = rpt.replace(stock, block(current["bridgeNode"], current["iaxPort"], current["ports"],
+                                       telemdynamic=spelling), 1)
     m17 = load("beacon_usrp_renderer", "asr-bridge-setup-m17.py")
     modules = path(root, MODULES, required=True).read_text()
     modules = m17.ensure_usrp_module(modules).replace("ASR M17 bridge", "ASR managed bridge")

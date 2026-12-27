@@ -24,6 +24,12 @@ The browser API requires an authenticated AllScan administrator. State-changing 
 
 The host updater accepts only the fixed GitHub release assets already enforced by the native updater. It verifies the companion SHA-256, validates the archive, requires a packaged container Dockerfile, and derives the Compose project/service/config files from Docker labels on the uniquely configured ASR container.
 
+### Host files that come with an update
+
+The browser update installs every host helper the new release lists (the host broker, the bridge setup, renumber and endpoint-inventory helpers, and so on), publishes the broker last, and checks each file before it finishes. A Docker node updated this way needs no separate host install for new features such as bridge renumbering or the endpoint inventory.
+
+A node that was hand-built, or updated another way (for example a private image that cannot use the browser update), needs an administrator to run the host install once first. Until then those features are unavailable: Bridge diagnostics shows the endpoint inventory as "unavailable" (never "no conflicts"), and a bridge number change cannot be made (the page shows an error and nothing is changed).
+
 ### Administrator-only private candidates
 
 A reviewed private candidate can be installed only through the host command line. It is never accepted from the browser, broker protocol, a URL, or an image name supplied by PHP. The administrator must authorize the exact archive digest, packaged version, local image tag, and immutable image ID. The updater copies the archive into its root-owned cache, validates it with the normal release stager, and rechecks both archive and image identity in the worker before downtime.

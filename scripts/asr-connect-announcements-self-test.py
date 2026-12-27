@@ -83,4 +83,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(list(mod.BACKUP_ROOT.glob("rpt.conf.*"))) == 1
     assert mod.main(["--no-reload"], config_path=cfg, rpt_path=rpt) == 3
 
+# #867: the Beacon planner owns its block exactly; never rewrite it.
+BEACON = """[1977](node-main)
+telemdefault = 0
+telemdynamic = 0
+"""
+beacon_text = ("; >>> QSO One Beacon link (added by beacon-link; remove with: beacon-link remove)\n"
+               + BEACON + "; <<< QSO One Beacon link\n[1005]\ntelemdefault = 0\ntelemdynamic = 0\n")
+out, changed = mod.apply_text(beacon_text, {"1977": "off", "1005": "off"})
+assert changed == ["1005"] and "telemdynamic = 0\n; <<< QSO One Beacon link" in out, (changed, out)
+
 print("ASR connect announcements self-test: ok")

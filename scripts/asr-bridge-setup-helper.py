@@ -280,6 +280,21 @@ def load_module(name: str, path: Path):
     return module
 
 
+def endpoint_inventory() -> dict[str, Any]:
+    """Read-only bridge endpoint inventory, produced on the host. Fixed script, no arguments."""
+    script = HERE / "asr-bridge-endpoint-collisions.py"
+    try:
+        run = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, timeout=30, check=False,
+                             stdin=subprocess.DEVNULL)
+        data = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if (not isinstance(data, dict) or data.get("schema") != 1
+            or not isinstance(data.get("endpoints"), list) or not isinstance(data.get("conflicts"), list)):
+        raise HelperError("bridge endpoint inventory could not be produced on the host")
+    return data
+
+
 def ambe_sticks() -> list[str]:
     directory = Path("/dev/serial/by-id")
     try:
@@ -1166,6 +1181,20 @@ def dmr_security_update(payload: dict[str, Any]) -> dict[str, Any]:
             "hotspotKeyUpdated": bool(password), "staticTokenUpdated": bool(token)}
 
 
+def bridge_renumber(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
+    """Change several bridge node numbers in one safe step (issue 866)."""
+    require_root()
+    module = load_module("asr_bridge_renumber", HERE / "asr-bridge-renumber.py")
+    request = {"operation": "apply" if apply else "plan", **payload}
+    try:
+        result = module.run(request)
+    except (module.RenumberError, ValueError) as exc:
+        raise HelperError(str(exc)) from exc
+    append_audit({"action": "bridge-renumber" if apply else "bridge-renumber-plan",
+                  "bridgeId": ",".join(sorted(result.get("moves", {}))) or "none", "result": "ok"})
+    return result
+
+
 def net_bridge_reset(payload: dict[str, Any],
                      controller: Path = Path("/usr/local/sbin/allscan-reimagined-net-bridge-mode-control"),
                      runner=subprocess.run) -> dict[str, Any]:
@@ -1269,13 +1298,18 @@ def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, 
     isolated=load_module("asr_setup_zello_isolated",HERE/"asr-bridge-setup-zello-isolated.py")
     try:
         result=isolated.retirement_host(planner,legacy,expected_digest=digest)
+    except getattr(isolated,"RetirementRefused",()) as refused:
+        raise HelperError(str(refused)) from None
     except Exception:
         if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
-            raise HelperError("Zello removal incomplete; administrator recovery required") from None
-        raise HelperError("Zello removal refused; check exact ownership and preview again") from None
+            raise HelperError("Zello removal stopped part-way and was not finished. Zello is stopped, and what it "
+                              "left behind is kept safe. Ask your node administrator to resume the removal; "
+                              "nothing else will be deleted.") from None
+        raise HelperError("Zello was not removed and nothing was changed: its files or settings are not exactly "
+                          "what ASR installed. Check removal again; if this repeats, ask your node administrator.") from None
     if not apply:
         # Do not expose private ownership metadata or file hashes to the browser.
-        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","preserve","digest")}
+        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","leftoverFiles","preserve","digest") if k in result}
     return {"ok":True,"retired":True,"bridgeId":result["bridgeId"],"bridgeNode":result["bridgeNode"]}
 
 
@@ -1284,12 +1318,12 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("command", choices=(
         "validate", "backup", "m17-plan", "m17-install",
         "p25-plan", "p25-install", "nxdn-plan", "nxdn-install",
-        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "ambe-sticks", "dmr-plan", "dmr-install",
+        "ysf-plan", "ysf-install", "dstar-plan", "dstar-install", "ambe-sticks", "endpoint-inventory", "dmr-plan", "dmr-install",
         "dmr-diagnose",
         "zello-plan", "zello-install", "beacon-plan", "beacon-install", "beacon-control", "beacon-lifecycle",
         "zello-retire-plan", "zello-retire",
         "net-bridge-plan", "net-bridge-install",
-        "net-bridge-reset",
+        "net-bridge-reset", "bridge-renumber-plan", "bridge-renumber",
         "dmr-security-update", "recover-native-install", "prepare-native-runtime",
     ))
     result.add_argument("--native-recovery", action="store_true")
@@ -1345,6 +1379,12 @@ def main() -> int:
                 print(json.dumps(result))
                 return 0 if result.get("ok") is True else 1
         payload = read_request()
+        if args.command == "endpoint-inventory":
+            # Read-only and argument-free: the browser cannot steer what runs.
+            if payload or args.native_recovery:
+                raise HelperError("Unsupported endpoint inventory request")
+            print(json.dumps({"ok": True, "inventory": endpoint_inventory()}))
+            return 0
         if args.command == "ambe-sticks":
             # Read-only: the USB AMBE sticks plugged into this host, by stable name.
             if payload or args.native_recovery:
@@ -1390,6 +1430,8 @@ def main() -> int:
                     result = net_bridge_command(payload, args.command == "net-bridge-install", durable=args.native_recovery)
                 elif args.command == "net-bridge-reset":
                     result = net_bridge_reset(payload)
+                elif args.command in ("bridge-renumber-plan", "bridge-renumber"):
+                    result = bridge_renumber(payload, args.command == "bridge-renumber")
                 elif args.command == "dmr-security-update":
                     result = dmr_security_update(payload)
                 elif args.command in ("dmr-plan", "dmr-install"):

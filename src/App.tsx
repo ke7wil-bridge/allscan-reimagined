@@ -3186,6 +3186,7 @@ function App({ config }: { config: RuntimeConfig }) {
     setNetBridgeModeError('')
     try {
       while (targetMode) {
+        appendNodeMessage(`Switching the Net Bridge to ${netBridgeModeLabel(normalizeNetBridgeModeKey(targetMode))}…`)
         const result = await activateNetBridgeMode(targetMode)
         const selected = normalizeNetBridgeModeKey(String(result.mode || ''))
         if (selected !== normalizeNetBridgeModeKey(targetMode) || result.node !== 1999) throw new Error('Net Bridge mode control returned an invalid result.')

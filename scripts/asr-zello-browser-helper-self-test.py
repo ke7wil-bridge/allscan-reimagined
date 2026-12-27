@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as raw:
             raise RuntimeError("fixture-only")
         isolated.retirement_host=retire_failure
         rc,data=invoke("zello-retire",remove)
-        assert rc==1 and "administrator recovery" in data["error"]
+        assert rc==1 and "stopped part-way" in data["error"], data; assert "fixture-only" not in data["error"]
         retiring.unlink()
         with patch.dict(os.environ,{"ASR_CONTAINER_PROVISIONING_PROFILE":"fixture"}):
             # Docker profile (#891): no native-only refusal any more.

@@ -49,7 +49,7 @@ HOST_FILES = (
     "asr-bridge-runtime-sources.py", "asr-bridge-setup-digital.py",
     "asr-bridge-setup-digital-render.py", "asr-bridge-setup-digital-install.py",
     "asr-ambe-usb-server.py",
-    "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py",
+    "asr-bridge-endpoint-collisions.py", "asr-bridge-lifecycle.py", "asr-bridge-renumber.py",
     "asr-bridge-setup-dmr.py", "asr-bridge-setup-dmr-render.py", "asr-bridge-setup-dmr-install.py",
     "asr-dmr-standalone-admin-adapter.py",
     "asr-dmr-net-networks.py",

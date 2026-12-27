@@ -148,9 +148,53 @@ with tempfile.TemporaryDirectory() as tmp:
     p = m.plan(root,{})
     assert p["adoptExisting"] and not p["keyingUpgrade"]
     assert m.integration_files(root,p)[m.RPT].decode() == fresh
+    # #867: Connect Announcements may spell "telemdynamic = 0" as "no". That
+    # one spelling is the same block; nothing else is.
+    drifted = fresh.replace("telemdynamic = 0", "telemdynamic = no", 1)
+    assert drifted != fresh
+    write(root,m.RPT,drifted)
+    p = m.plan(root,{})
+    assert p["adoptExisting"] and not p["keyingUpgrade"], p
+    assert m.integration_files(root,p)[m.RPT].decode() == drifted, "drifted block was rewritten"
+    write(root,m.RPT,drifted.replace(m.TUNED_KEYING, m.STOCK_KEYING, 1))
+    p = m.plan(root,{})
+    assert p["keyingUpgrade"]
+    assert m.integration_files(root,p)[m.RPT].decode() == drifted, "stock upgrade did not keep the saved spelling"
+    write(root,m.RPT,fresh.replace("telemdynamic = 0", "telemdynamic = 2", 1))
+    reject(root,{})
+    write(root,m.RPT,drifted.replace("hangtime = 600", "hangtime = 900", 1))
+    reject(root,{})
     # Any other edit inside the block still needs explicit migration.
     write(root,m.RPT,fresh.replace("hangtime = 600", "hangtime = 900", 1))
     reject(root,{})
+# #867: the live block on 641893 (node 1977) as the announcements feature left it.
+LIVE_641893 = """; >>> QSO One Beacon link (added by beacon-link; remove with: beacon-link remove)
+[1977](node-main)
+rxchannel = USRP/127.0.0.1:34001:32001
+duplex = 1
+hangtime = 600
+althangtime = 600
+; #105: hang bridges sub-second gaps so chopped bridge audio is not Beacon chatter;
+; duplex=1 would add ID/courtesy tones toward Beacon, so blank them for this node
+idtime = 0
+idrecording =
+linkunkeyct =
+unlinkedct =
+remotect =
+holdofftelem = 1
+telemdefault = 0
+telemdynamic = no
+linktolink = no
+nounkeyct = 1
+totime = 180000
+
+[nodes](+)
+1977 = radio@127.0.0.1:4574/1977,NONE
+; <<< QSO One Beacon link"""
+live_ports = {"usrp_rx": 34001, "usrp_tx": 32001}
+assert m.block(1977, 4574, live_ports, telemdynamic="no") == LIVE_641893, "live 641893 block no longer matches"
+assert m.present_block("x\n" + LIVE_641893 + "\n", 1977, 4574, live_ports) == LIVE_641893
+assert m.present_block("x", 1977, 4574, live_ports) == m.block(1977, 4574, live_ports)
 print("Beacon fresh/adopt preview, custom IAX, collisions, reserved node, stale plan, preserved config: PASS")
 
 # A startup delay must not bypass ownership checks or require reinstalling.
