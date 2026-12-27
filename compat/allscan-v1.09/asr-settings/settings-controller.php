@@ -4780,6 +4780,7 @@ if($asrTimerSelected !== '') {
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-dmr-username-field hidden><span>Network Username / Callsign</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-username type="text" maxlength="80" autocomplete="username" placeholder="Callsign or network username"></label>
 				<label class="asr-setup-field asr-setup-field-credential" data-bridge-setup-tgif-key hidden><span data-bridge-setup-key-label>TGIF Hotspot Security Key <small>(not the website password)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-password type="password" maxlength="128" autocomplete="new-password"><small data-bridge-setup-key-note>Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.</small></label>
 				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-dmr-options-field hidden><span>Network Options <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-options type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="TS2=91;DIAL=0"><small data-bridge-setup-dmr-options-help>KEY=VALUE pairs separated by semicolons, sent to the master after login (FreeDMR, DMR+ and similar masters). Leave blank if the network does not use options.</small></label>
+				<label class="asr-setup-field asr-setup-field-wide" data-bridge-setup-keep-tg-field hidden><span><input form="asrBridgeSetupControls" type="checkbox" data-bridge-setup-keep-tg> Keep my talkgroup connected</span><small data-bridge-setup-keep-tg-help>Stays joined to the talkgroup above even when nobody is talking. This fills Network Options with the talkgroup for you (for example TS2=91;). You can still edit that box.</small></label>
 				<label data-bridge-setup-beacon hidden><span>QSO One Beacon Link Key or Install Command</span><input form="asrBridgeSetupControls" data-bridge-setup-beacon-key type="password" maxlength="512" autocomplete="new-password" autocapitalize="off" spellcheck="false"><small>In QSO One, open your room → Linked systems → AllStar. Copy command #1 (Install the Beacon link program), or copy your authorized link key. Paste it here; ASR masks it, extracts only the key, and clears it when submitted. Leave blank for adoption or resuming activation. Check Setup never sends the key.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Username</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-username type="text" maxlength="80" autocomplete="off"><small>Use the dedicated Zello bridge account admitted to this channel. Do not use an account active in another Zello client or bridge.</small></label>
 				<label data-bridge-setup-zello hidden><span>Zello Password</span><input form="asrBridgeSetupControls" data-bridge-setup-zello-password type="password" maxlength="256" autocomplete="new-password"></label>
@@ -5143,6 +5144,21 @@ if($asrTimerSelected !== '') {
 	// A value ASR filled in is replaced when the network or server changes; a value the user typed never is.
 	function dmrServerKey(network) { return network === 'custom' ? 'adn' : network; } // Custom DMR Network offers the ADN servers (and Other)
 	function dmrServersFor(network, isDmr, path) { return isDmr ? (dmrServerCatalog[dmrServerKey(network)] || []) : []; }
+	function refreshKeepTg() {
+		var box = document.querySelector('[data-bridge-setup-keep-tg]');
+		var help = document.querySelector('[data-bridge-setup-keep-tg-help]');
+		var options = setupFields.setupDmrOptions;
+		if(!box || !options) return;
+		if(!help.dataset.plain) help.dataset.plain = help.textContent;
+		help.textContent = help.dataset.plain;
+		var auto = options.dataset.keepAuto || '';
+		if(!box.checked) { if(auto !== '' && options.value === auto) { options.value = ''; options.dataset.auto = ''; } options.dataset.keepAuto = ''; return; }
+		var tg = parseInt(setupFields.setupDestination ? setupFields.setupDestination.value : '', 10);
+		var slot = parseInt(setupFields.setupDmrTimeslot ? setupFields.setupDmrTimeslot.value : '', 10) === 1 ? 1 : 2;
+		var wanted = tg > 0 ? 'TS' + slot + '=' + tg + ';' : '';
+		if(options.value === '' || options.value === auto) { options.value = wanted; options.dataset.auto = wanted; options.dataset.keepAuto = wanted; }
+		else help.textContent = 'Network Options already has your own text, so it was left alone. Add ' + (wanted || 'TS2=<talkgroup>;') + ' there yourself if you want it.';
+	}
 	function autoSet(input, value) {
 		if(!input) return;
 		if(input.value === '' || input.value === (input.dataset.auto || '')) { input.value = value; input.dataset.auto = value; }
@@ -6116,6 +6132,13 @@ if($asrTimerSelected !== '') {
 		}
 		var optionsDefault = isDmr && path === 'standard' ? (dmrOptionDefaults[dmrNetwork] || '') : '';
 		autoSet(setupFields.setupDmrOptions, optionsDefault);
+		var keepField = document.querySelector('[data-bridge-setup-keep-tg-field]');
+		var keepBox = document.querySelector('[data-bridge-setup-keep-tg]');
+		if(keepField && keepBox) {
+			keepField.hidden = !(isDmr && path === 'standard' && ['freedmr', 'systemx'].indexOf(dmrNetwork) !== -1);
+			if(keepBox.dataset.network !== dmrNetwork) { keepBox.dataset.network = dmrNetwork; keepBox.checked = false; }
+			refreshKeepTg();
+		}
 		var optionsHelp = document.querySelector('[data-bridge-setup-dmr-options-help]');
 		if(optionsHelp) {
 			if(!optionsHelp.dataset.plain) optionsHelp.dataset.plain = optionsHelp.textContent;
@@ -6144,6 +6167,9 @@ if($asrTimerSelected !== '') {
 	});
 	document.querySelectorAll('[data-net-mode-choice]').forEach(function(input) { input.addEventListener('change', updateNetModeSelection); });
 	var setupServer = document.querySelector('[data-bridge-setup-server]');
+	var keepTgBox = document.querySelector('[data-bridge-setup-keep-tg]');
+	if(keepTgBox) keepTgBox.addEventListener('change', refreshKeepTg);
+	[setupFields.setupDestination, setupFields.setupDmrTimeslot].forEach(function(input) { if(input) input.addEventListener('input', refreshKeepTg); });
 	if(setupServer) setupServer.addEventListener('change', function(){
 		var list = dmrServerCatalog[dmrServerKey(setupServer.dataset.network)] || [];
 		var entry = setupServer.value === '' || setupServer.value === 'other' ? null : list[parseInt(setupServer.value, 10)];
