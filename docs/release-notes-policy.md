@@ -22,6 +22,6 @@ Starting with Beta 8.9.8, What's New and the release notes list only changes fro
 
 The first release candidate is versioned `1.0.0-rc.1` (label "v1.0.0 RC.1"), not Beta 8.9.8. Its notes are `release-notes/v1.0.0-rc.1.md`, list changes from Beta 8.9.7 onward, and tag new entries "(RC.1)". The beta-series version-attribution gate in `scripts/asr-release-notes-self-test.mjs` does not apply to rc versions, so check attribution by hand until that test is extended.
 
-## RC.1.1 (owner ruling 2026-12-26)
+## RC.1.1 (owner rulings 2026-12-26 and 2026-12-27)
 
-The next release after RC.1 is `1.0.0-rc.1.1` (label "v1.0.0 RC.1.1"). Its notes keep every RC.1 entry and append new entries tagged "(RC.1.1)"; rc.2 will be ASRPlus folded into ASR.
+The next release after RC.1 is `1.0.0-rc.1.1` (label "v1.0.0 RC.1.1"). Its notes list only its own entries, each tagged "(RC.1.1)"; nothing from RC.1 is repeated (owner ruling 2026-12-27, which supersedes the earlier keep-every-RC.1-entry wording); rc.2 will be ASRPlus folded into ASR.

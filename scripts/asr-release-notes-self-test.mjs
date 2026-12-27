@@ -42,7 +42,10 @@ if (pkg.version === '1.0.0-beta.8.8.1') {
   assert.deepEqual(parseReleaseUpgradeNotes(markdown), parseReleaseUpgradeNotes(read('../release-notes/v1.0.0-beta.8.8.1.md')))
   assert.equal(realChanges.length, 32)
 } else {
-  assert.ok(categories.length >= 3, 'Changes must be grouped by feature area')
+  // RC.1.1 lists only its own changes (owner ruling 2026-12-27), so a small
+  // release-candidate point release may have fewer than three categories.
+  const minCategories = /^1\.0\.0-rc\.\d+\.\d+/.test(pkg.version) ? 1 : 3
+  assert.ok(categories.length >= minCategories, 'Changes must be grouped by feature area')
 }
 // Standing cumulative point-release gate for Beta 8.9 onward. Every
 // prior file in the same series is authoritative, including narrow hotfixes.
