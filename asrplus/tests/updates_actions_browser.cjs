@@ -52,7 +52,7 @@ const CASES = {
         await page.goto(`http://127.0.0.1:${port}/updates/`); await page.waitForSelector('#nodes tbody tr'); await page.waitForTimeout(300)
         return [page, errors]
       }
-      const shot = async (p, n) => { if (outDir) await p.screenshot({ path: path.join(outDir, `${dev}-${n}.png`), fullPage: true }) }
+      const shot = async (p, n) => { if (outDir) await p.evaluate(() => window.scrollTo(0, 0)); if (outDir) await p.addStyleTag({ content: '.topbar,.page-header,header{position:static!important}' }).catch(() => {}); if (outDir) await p.screenshot({ path: path.join(outDir, `${dev}-${n}.png`), fullPage: true }) }
       const noSideways = async (p) => assert.strictEqual(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'page scrolls sideways')
       const row = (p, label) => p.locator('#nodes tbody tr', { hasText: label })  // a node's row and the actions line under it
       const acts = (p, label) => p.locator('#nodes tbody tr.update-actions-row', { has: p.locator('button[aria-label$=": ' + label + '"]') })
@@ -71,7 +71,7 @@ const CASES = {
       await acts(p, 'Hub C').getByRole('button', { name: 'Roll back: Hub C' }).click(); await p.waitForTimeout(250)
       assert.deepStrictEqual(posts.at(-1), { action: 'rollback', node: 'hub-c', version: '8.9.5' })
       assert.deepStrictEqual(errors, []); await p.close()
-      // the ordinary Start rollout still sends no node list
+      // the ordinary Start updating still sends no node list
       posts = []; ;[p, errors] = await open('available', posts); p.on('dialog', d => d.accept())
       await p.click('#start'); await p.waitForTimeout(250); assert.deepStrictEqual(posts.at(-1), { action: 'start' }); await p.close()
       // unavailable: disabled, with the reason written on the page (visible text, not a tooltip)
@@ -102,8 +102,24 @@ const CASES = {
       // running: both disabled on every node, with a reason
       ;[p, errors] = await open('running')
       assert.strictEqual(await p.locator('#nodes tbody button', { hasText: /Update now|Roll back/ }).evaluateAll(bs => bs.every(x => x.disabled)), true)
-      assert.ok(await acts(p, 'Hub A').getByText('already in progress').isVisible()); assert.ok((await p.textContent('#run-state')).startsWith('ASR 8.9.7'))
-      await shot(p, 'running'); await noSideways(p); assert.deepStrictEqual(errors, []); await p.close()
+      assert.ok(await acts(p, 'Hub A').getByText('An update is already running.').isVisible()); assert.ok((await p.textContent('#run-state')).startsWith('ASR 8.9.7'))
+      await shot(p, 'running'); await noSideways(p); assert.deepStrictEqual(errors, [])
+      // the progress panel is first on the page while an update runs; the plain-words names are used
+      const firstId = (pg) => pg.locator('main > section').first().locator('h2').first().getAttribute('id')
+      assert.strictEqual(await firstId(p), 'run-title', 'progress first while running')
+      assert.ok((await p.locator('#run-title').textContent()) === 'Update progress'); assert.ok(await p.getByRole('button', { name: 'Cancel update' }).isVisible()); await p.close()
+      // idle: the panel stays in its old place, and the button is named in plain words
+      ;[p, errors] = await open('available'); assert.notStrictEqual(await firstId(p), 'run-title'); assert.ok(await p.getByRole('button', { name: 'Start updating' }).isVisible()); assert.strictEqual(await p.locator('#run-state').textContent(), 'No update yet.'); await p.close()
+      // an update that starts while someone is typing does not move the page; it moves when they leave the field
+      {
+        let now = 'available'; const pg = await ctx.newPage()
+        await pg.route('**/updates/api.php', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(CASES[now]()) }))
+        await pg.goto(`http://127.0.0.1:${port}/updates/`); await pg.waitForSelector('#nodes tbody tr')
+        await pg.focus('#grace'); now = 'running'; await pg.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await pg.waitForTimeout(400)
+        assert.notStrictEqual(await firstId(pg), 'run-title', 'not while typing'); assert.ok(await pg.locator('#run-nodes li').count() >= 1, 'but the data is up to date')
+        await pg.evaluate(() => document.activeElement.blur()); await pg.waitForTimeout(300)
+        assert.strictEqual(await firstId(pg), 'run-title', 'after leaving the field'); await pg.close()
+      }
       // failed: the run shows its failure and the buttons stay off while it is held
       ;[p, errors] = await open('failed')
       assert.ok((await p.textContent('#run-nodes')).includes('Stopped at step 7 of 9')); assert.strictEqual(await acts(p, 'Hub A').getByRole('button', { name: 'Update now: Hub A' }).isDisabled(), true)

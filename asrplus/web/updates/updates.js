@@ -65,7 +65,7 @@
   // "Update now" and "Roll back" on a node's row. The server says whether each is possible and why not
   // (a plain sentence). The reason is shown as text under a disabled button, not only as a tooltip.
   function nodeActions(td, node, locked) {
-    let saidLocked = false;   // the running-rollout sentence is shown once per row, not once per button
+    let saidLocked = false;   // the running-update sentence is shown once per row, not once per button
     const add = (field, label, ask, body) => {
       const info = node[field];
       if (!info || typeof info !== 'object') return;
@@ -81,7 +81,7 @@
       });
       wrap.append(button);
       let why = usable ? '' : (info.reason || '');
-      if (!usable && !why && locked && !saidLocked) { why = 'A rollout is already in progress.'; saidLocked = true; }
+      if (!usable && !why && locked && !saidLocked) { why = 'An update is already running.'; saidLocked = true; }
       if (why) wrap.append(make('span', 'update-reason muted', why));
       td.append(wrap);
     };
@@ -244,6 +244,21 @@
     return li;
   }
 
+  // While an update runs or is stopped needing attention, its panel moves to the top of the page (a phone should not scroll
+  // past everything else to see it). Idle, it sits where it always did. It never moves while someone is typing in the page.
+  const runSection = () => $('run-title').closest('section');
+  const typing = () => { const a = document.activeElement; return Boolean(a && a.matches && a.matches('input, select, textarea') && !a.matches('input[type="checkbox"]')); };
+  function placeProgress(active) {
+    const section = runSection();
+    const home = $('log-title').closest('section');
+    const first = document.querySelector('main > section');
+    const wantTop = active;
+    const isTop = section === first;
+    if (wantTop === isTop || typing()) return;
+    if (wantTop) first.before(section); else home.before(section);
+  }
+  document.addEventListener('focusout', () => { if (view) setTimeout(() => placeProgress(Boolean(view.run && ['running', 'paused', 'held'].includes(view.run.status))), 0); });
+
   function renderRun() {
     const run = view.run;
     const list = $('run-nodes');
@@ -271,9 +286,10 @@
       box.append(wrap);
       run.nodes.forEach((node) => list.append(nodeRow(node, rollback)));
     } else {
-      $('run-state').textContent = 'No rollout yet.';
+      $('run-state').textContent = 'No update yet.';
       $('run-state').className = 'muted';
     }
+    placeProgress(active);
     $('start').hidden = active;
     $('start').disabled = !view.enabled || !(view.offer && view.offer.ok) || edited;
     $('pause').hidden = !active || run.status !== 'running';
@@ -300,7 +316,7 @@
     }
     $('switch-state').textContent = view.blockedBy
       ? 'Another update system already manages this network, so rolling updates stay off here.'
-      : view.enabled ? 'On. Nothing happens until you start a rollout.' : 'Off. Turn it on to update nodes from here.';
+      : view.enabled ? 'On. Nothing happens until you start an update.' : 'Off. Turn it on to update nodes from here.';
     $('switch').textContent = view.enabled ? 'Turn off' : 'Turn on';
     $('switch').disabled = Boolean(view.blockedBy) && !view.enabled;
     $('check').disabled = false;
@@ -330,7 +346,7 @@
     log.replaceChildren();
     (view.journal || []).slice(0, 15).forEach((row) => {
       const item = document.createElement('li');
-      item.textContent = `${when(row.epoch)}: ${row.event}${row.node ? ` · ${row.node}` : ''}${row.detail ? ` · ${row.detail}` : ''}`;
+      item.textContent = `${when(row.epoch)}: ${String(row.event).replace(/^rollout-/, 'update ')}${row.node ? ` · ${row.node}` : ''}${row.detail ? ` · ${row.detail}` : ''}`;
       log.append(item);
     });
     schedule();
@@ -380,11 +396,11 @@
   });
   $('anytime').addEventListener('change', windowInputs);
   $('start').addEventListener('click', () => {
-    if (confirm('Start updating the ticked nodes, one at a time, in this order?')) act({ action: 'start' }, 'Rollout started.').catch(ignore);
+    if (confirm('Start updating the ticked nodes, one at a time, in this order?')) act({ action: 'start' }, 'Update started.').catch(ignore);
   });
   ['pause', 'resume', 'skip'].forEach((name) => $(name).addEventListener('click', () => act({ action: name }).catch(ignore)));
   $('cancel').addEventListener('click', () => {
-    if (confirm('Cancel this rollout? Nodes already updated stay updated.')) act({ action: 'cancel' }, 'Rollout cancelled.').catch(ignore);
+    if (confirm('Cancel this update? Nodes already updated stay updated.')) act({ action: 'cancel' }, 'Update cancelled.').catch(ignore);
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh().catch(ignore); });
   refresh().catch(ignore);

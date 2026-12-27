@@ -41,16 +41,16 @@ if ($ok): ?>
     <p class="muted">A new node only starts inside the window. Traffic never holds an update: only the node's web page restarts.</p>
   </section>
   <section class="panel" aria-labelledby="run-title">
-    <h2 id="run-title">Rollout</h2>
-    <p id="run-state" class="muted">No rollout yet.</p>
+    <h2 id="run-title">Update progress</h2>
+    <p id="run-state" class="muted">No update yet.</p>
     <div id="run-progress" aria-live="polite"></div>
     <ol id="run-nodes" class="run-nodes"></ol>
     <div class="updates-row">
-      <button id="start" type="button" disabled>Start rollout</button>
+      <button id="start" type="button" disabled>Start updating</button>
       <button id="pause" type="button" hidden>Pause</button>
       <button id="resume" type="button" hidden>Resume</button>
       <button id="skip" type="button" hidden>Skip this node</button>
-      <button id="cancel" type="button" hidden>Cancel rollout</button>
+      <button id="cancel" type="button" hidden>Cancel update</button>
     </div>
   </section>
   <section class="panel" aria-labelledby="log-title">
