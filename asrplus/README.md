@@ -30,7 +30,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   `controller/asrplus-update-manager`, the dashboard's Updates page and
   `asrplus update ...`): off by default, master only. Each node shows a status light
   (up to date / update available / updating / update failed / not known yet) built
-  from data the manager already holds, with no extra remote calls. The operator picks which
+  from data the manager already holds, with no extra remote calls. During a rollout the
+  overview also gives each node's `progress` (`step` of `steps`, `label`, `percent`,
+  `stopped`, and while it is updating `stepEpoch`/`checkedEpoch`) and the whole
+  rollout's `run.progress` (`percent`, `nodes`, `finished`, `skipped`, `failed`,
+  `currentNode`). Percent counts finished steps only: sending the update, ASR's own
+  updater steps, then the check afterwards. The operator picks which
   nodes take part and their order (master first by default, then the members; the operator can reorder); each member's
   signed `fleetUpdates` setting follows that list and the member enforces it.
   A check is one signed release lookup for the whole network (no package

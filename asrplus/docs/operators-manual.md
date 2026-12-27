@@ -372,6 +372,10 @@ holds an update: only the node's web page restarts. **Settle each node for**
 one starts. **Releases** chooses final releases only, or also beta and release
 candidates.
 
+`sudo asrplus update show` lists each node's step and percent and the overall
+percent. Percent counts finished steps, so a slow node such as a Raspberry Pi can
+stay on one number for several minutes while it installs.
+
 Only one node starts at a time. The next node waits for the previous node to
 report the new ASR version and healthy ASRPlus status. Pause stops new nodes
 from starting. Retry, skip, or cancel a held node only after reading its
