@@ -2483,7 +2483,7 @@ function asrSettingsBridgeOrderControls($deleteDisabled = false, $showRemove = t
 		<button class="asr-bridge-drag-handle" type="button" draggable="true" aria-label="Drag bridge to reorder" title="Drag bridge to reorder"><span aria-hidden="true">↕</span> Drag</button>
 		<button class="asr-bridge-move-up" type="button" aria-label="Move bridge up" title="Move bridge up"><span aria-hidden="true">↑</span> Up</button>
 		<button class="asr-bridge-move-down" type="button" aria-label="Move bridge down" title="Move bridge down"><span aria-hidden="true">↓</span> Down</button>
-		<?php if($showRemove): ?><button class="asr-bridge-delete" type="button"<?php echo $deleteDisabled ? ' disabled title="Removal is disabled while bridge ownership is unknown."' : ''; ?>>Remove</button><?php endif; ?>
+		<?php if($showRemove): ?><button class="asr-bridge-delete" type="button"<?php echo $deleteDisabled ? ' disabled title="Remove is unavailable: ASR cannot yet verify who manages this bridge. Open the card for details."' : ''; ?>>Remove</button><?php else: ?><button class="asr-bridge-open-removal" type="button" title="Zello is removed with its own safety check. This opens it.">Remove</button><?php endif; ?>
 	</div>
 <?php
 }
@@ -2562,7 +2562,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		'zello' => 'Displays the installed Zello bridge and recent or currently transmitting Zello identities. ASR does not manage Zello account sign-in here.',
 		'dstar' => 'Connects an AllStar bridge node to a D-Star reflector through a USB AMBE stick. To change the reflector or stick, run + Add Bridge again with the same D-Star choice.',
 	][$mode] ?? 'Connects a private AllStar bridge node to a digital network.';
-	$clientTabLabel = $mode === 'zello' ? 'Recent Talkers' : ($mode === 'dmr' ? 'TGIF Sessions' : 'Client Data');
+	$clientTabLabel = $mode === 'zello' ? 'Recent Talkers' : ($mode === 'dmr' && strtolower((string)($bridge['dmrNetwork'] ?? 'tgif')) === 'tgif' ? 'TGIF Sessions' : 'Client Data');
 ?>
 	<div class="<?php echo $unifiedNetMode ? 'asr-net-mode-settings-row' : 'asr-bridge-settings-row asr-bridge-order-item is-collapsed'; ?>" data-saved-bridge-id="<?php echo asrSettingsH($id); ?>" data-ownership-state="<?php echo asrSettingsH($ownershipState); ?>" data-delete-preview="<?php echo asrSettingsH($deletePreviewJson); ?>">
 		<?php if(!$unifiedNetMode): ?>
@@ -2575,7 +2575,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 				</span>
 				<?php if(!$modernUi): ?><span class="asr-settings-toggle-icon" aria-hidden="true">+</span><?php endif; ?>
 			</button>
-			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown', !$isolatedZello); ?>
+			<?php asrSettingsBridgeOrderControls($ownershipState === 'unknown' && $mode !== 'beacon', !$isolatedZello); ?>
 		</div>
 		<?php else: ?>
             <div class="asr-bridge-panel-header">
@@ -2586,6 +2586,9 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		<?php endif; ?>
 
 		<div class="asr-bridge-panel-body">
+		<?php if($ownershipState === 'unknown' && !$unifiedNetMode && !$isolatedZello && $mode !== 'beacon'): ?>
+		<p class="asr-settings-inline-note asr-bridge-removal-reason">Remove is unavailable right now: ASR cannot yet verify who manages this bridge, so it will not offer to delete it. Reload Settings. If this stays, the bridge's saved settings may have been changed outside ASR.</p>
+		<?php endif; ?>
 		<?php if($isolatedZello): ?>
             <p class="asr-bridge-section-note">Isolated Zello: use the dedicated removal preview to remove and reinstall this bridge. Display names and card order can still be changed.</p>
             <button type="button" data-zello-retire-preview>Check Removal</button>
@@ -2672,7 +2675,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 					<?php if(!in_array($mode, ['zello','beacon'], true)): ?><?php echo asrSettingsSourceOption($cardRole, 'net', 'Net Bridge'); ?><?php endif; ?>
 				</select><small>Standard represents one fixed or externally managed bridge. Net Bridge is the selectable digital bridge role; the Unified Net Bridge shares private transport node 1999 across DMR, YSF, P25, NXDN, and M17.</small></label>
 				<input name="bridgeId[]" type="hidden" value="<?php echo asrSettingsH($id); ?>">
-				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.<?php if(!empty($id) && !$isolatedZello): ?> Changing this number on a saved bridge renumbers it everywhere when you save: AllStar restarts briefly and its links are restored.<?php endif; ?></small></label>
+				<label><span>Bridge AllStar Node <small class="asr-field-requirement">Required</small></span><input name="bridgeNode[]"<?php echo $isolatedZello ? ' readonly' : ''; ?> type="text" inputmode="numeric" placeholder="1001" value="<?php echo asrSettingsH($bridge['node'] ?? ''); ?>"><small>The private local AllStar transport assigned to this bridge—not your main node, talkgroup, reflector, or displayed talker identity.<?php if(!empty($id) && !$isolatedZello && $mode !== 'beacon' && ($bridge['managedNetControl'] ?? false) !== true && ($bridge['cardType'] ?? '') !== 'dmr_net'): ?> Changing this number on a saved bridge renumbers it everywhere when you save: AllStar restarts briefly and its links are restored.<?php endif; ?></small></label>
 				<label><span>Dashboard Name <small class="asr-field-requirement">Optional</small></span><input name="bridgeTitle[]" type="text" placeholder="New Digital Bridge" value="<?php echo asrSettingsH($bridge['title'] ?? ''); ?>"><small>The name operators see on the Bridges dashboard. Leave blank while adding a card to keep the draft label until you choose its mode.</small></label>
                 <label><span>Bridge → AllStar gain (dB)</span><input name="bridgeGainInDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'in')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?><small>Saved per bridge. Apply the bridge setup to activate gain changes.</small></label>
                 <label><span>AllStar → Bridge gain (dB)</span><input name="bridgeGainOutDb[]" type="number"<?php echo $isolatedZello ? ' readonly' : ''; ?> min="-20" max="12" step="0.5" value="<?php echo asrSettingsH(asrSettingsBridgeGainValue($bridge, 'out')); ?>"><?php if(!$isolatedZello): ?><button type="button" onclick="this.parentNode.querySelector('input').value='0'">Reset to 0 dB</button><?php endif; ?></label>
@@ -2730,7 +2733,13 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 		</div>
 
 
-		<div class="asr-bridge-panel-section asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Sessions"<?php echo ($cardType === 'standard' && $mode === 'dmr') ? '' : ' hidden'; ?>><?php if(($bridge['architecture'] ?? '') === 'direct-dvswitch' && $backendMode === 'managed' && $isAsrOwned): ?><div class="asr-bridge-section-copy"><strong>Managed direct DMR runtime</strong><span>Edit TGIF identity, talkgroup, timeslot, gains, or endpoint through validated preview and rollback.</span></div><button type="button" data-edit-direct-dmr="<?php echo asrSettingsH($directDmrEditJson); ?>">Edit managed DMR runtime</button><p class="asr-bridge-section-note">Leave the key blank to keep it when DMR ID and ESSID are unchanged. Identity changes require the matching replacement key.</p><?php endif; ?><?php asrSettingsRenderTgifAccount(); ?></div>
+		<?php if(($bridge['architecture'] ?? '') === 'direct-dvswitch' && $backendMode === 'managed' && $isAsrOwned): ?>
+		<div class="asr-bridge-panel-section asr-standard-dmr-edit" data-bridge-tab-label="Edit DMR"<?php echo ($cardType === 'standard' && $mode === 'dmr') ? '' : ' hidden'; ?>><div class="asr-bridge-section-copy"><strong>Managed direct DMR runtime</strong><span>Edit TGIF identity, talkgroup, timeslot, gains, or endpoint through validated preview and rollback.</span></div><button type="button" data-edit-direct-dmr="<?php echo asrSettingsH($directDmrEditJson); ?>">Edit managed DMR runtime</button><p class="asr-bridge-section-note">Leave the key or password blank to keep it when DMR ID and ESSID are unchanged. Identity changes require the matching replacement key.</p></div>
+		<?php endif; ?>
+
+		<div class="asr-bridge-panel-section asr-standard-dmr-tgif" data-bridge-tab-label="TGIF Account" data-dmr-network="<?php echo asrSettingsH(strtolower((string)($bridge['dmrNetwork'] ?? 'tgif'))); ?>"<?php echo ($cardType === 'standard' && $mode === 'dmr' && strtolower((string)($bridge['dmrNetwork'] ?? 'tgif')) === 'tgif') ? '' : ' hidden'; ?>>
+			<?php asrSettingsRenderTgifAccount(); ?>
+		</div>
 
 
 		<div class="asr-bridge-panel-section asr-standard-bridge-settings" data-bridge-tab-label="Link Recovery"<?php echo $cardType === 'standard' ? '' : ' hidden'; ?>>
@@ -3855,6 +3864,21 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 	}
 }
 
+// A successful save answers with a redirect back to Settings, so a refresh cannot offer to send the old form again.
+// The success message travels in a one-minute cookie that this page reads once and clears.
+if(!empty($saveOk) && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !headers_sent()) {
+	$prgTarget = (string)($_SERVER['REQUEST_URI'] ?? '');
+	if($prgTarget === '' || $prgTarget[0] !== '/' || strpos($prgTarget, '//') === 0 || preg_match('/[\r\n\\\\]/', $prgTarget))
+		$prgTarget = '?section=' . rawurlencode((string)($modernSettingsSection ?? 'bridges'));
+	$prgSecure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+	setcookie('asr_settings_saved', '1', ['expires' => time() + 60, 'path' => '/', 'secure' => $prgSecure, 'httponly' => true, 'samesite' => 'Lax']);
+	header('Location: ' . $prgTarget, true, 303);
+	exit;
+}
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && ($_COOKIE['asr_settings_saved'] ?? '') === '1') {
+	$saveOk = true;
+	if(!headers_sent()) setcookie('asr_settings_saved', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+}
 $modernCanSave = !$modernSettings || in_array($modernSettingsSection, ['appearance', 'bridges', 'lookup', 'access'], true);
 $modernSaveLabels = [
 	'appearance' => 'Save Appearance Settings',
@@ -4565,6 +4589,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var name = row ? row.querySelector('.asr-bridge-panel-name') : null;
 		return name && name.textContent.trim() ? name.textContent.trim() : 'Bridge';
 	}
+	window.asrPendingRemovalNames = window.asrPendingRemovalNames || [];
 	function confirmBridgeDeletion(row, silent) {
 		var savedId = row ? (row.getAttribute('data-saved-bridge-id') || '').trim() : '';
 		if(!savedId) return true;
@@ -4659,6 +4684,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var backend = row.querySelector('select[name="bridgeBackendMode[]"]');
 			var standardSettings = row.querySelector('.asr-standard-bridge-settings');
 			var tgifSettings = row.querySelector('.asr-standard-dmr-tgif');
+			var dmrEditSettings = row.querySelector('.asr-standard-dmr-edit');
 			var backendChoice = row.querySelector('.asr-backend-choice-section');
 			var destinationSettings = row.querySelector('.asr-destination-permission-section');
 			var dmrSettings = row.querySelector('.asr-dmr-net-settings');
@@ -4679,7 +4705,8 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var isNextDigitalMode = currentMode === 'p25' || currentMode === 'nxdn' || currentMode === 'm17';
 			var isManaged = !backend || backend.value === 'managed' || !isStandard;
 			if(standardSettings) standardSettings.hidden = !isStandard;
-			if(tgifSettings) tgifSettings.hidden = !isStandard || currentMode !== 'dmr';
+			if(tgifSettings) tgifSettings.hidden = !isStandard || currentMode !== 'dmr' || (tgifSettings.getAttribute('data-dmr-network') || 'tgif') !== 'tgif';
+			if(dmrEditSettings) dmrEditSettings.hidden = !isStandard || currentMode !== 'dmr';
 			if(backendChoice) backendChoice.hidden = !isStandard || !isNextDigitalMode;
 			if(destinationSettings) destinationSettings.hidden = !(!isStandard || (isNextDigitalMode && isManaged));
 			if(!isStandard || currentMode === 'beacon') {
@@ -5180,6 +5207,15 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				return;
 			}
 		}
+		if(event.target && event.target.classList.contains('asr-bridge-open-removal')) {
+			var zrow = event.target.closest('.asr-bridge-settings-row');
+			var ztoggle = zrow ? zrow.querySelector('.asr-bridge-toggle') : null;
+			if(ztoggle && ztoggle.getAttribute('aria-expanded') !== 'true') ztoggle.click();
+			var zbody = zrow && (zrow._asrEditorBody || zrow.querySelector('.asr-bridge-panel-body'));
+			var zcheck = zbody ? zbody.querySelector('[data-zello-retire-preview]') : null;
+			if(zcheck) { zcheck.scrollIntoView({block: 'center'}); zcheck.focus(); }
+			return;
+		}
 		if(event.target && event.target.classList.contains('asr-net-row-remove')) {
 			event.preventDefault();
 			var rowDetails = event.target.closest('.asr-net-mode-settings');
@@ -5214,6 +5250,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var beaconRemove = beaconBody && beaconBody.querySelector('[data-beacon-lifecycle="remove"]');
 			if(beaconRemove) { beaconRemove.click(); return; }
             if(row && !event.target.disabled && confirmBridgeDeletion(row)) {
+                if(row.getAttribute('data-saved-bridge-id')) window.asrPendingRemovalNames.push(bridgeRowName(row));
                 var group = row.closest('.asr-unified-net-bridge-settings');
                 var modePanel = row.closest('.asr-net-mode-settings');
                 if(modePanel) modePanel.remove(); else row.remove();
@@ -5245,7 +5282,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		if(!isUnifiedNet) document.querySelectorAll('.asr-bridge-fields-grid > label').forEach(function(field) { field.hidden = false; });
 		var dmrNetwork = setupDmrNetwork ? setupDmrNetwork.value : '';
 		if(setupId) setupId.value = isUnifiedNet ? 'net_bridge' : (mode + (mode === 'dmr' && dmrNetwork ? '_' + dmrNetwork + (path === 'net' ? '_net' : '') : '')).toLowerCase();
-		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text + ' DMR Bridge' : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
+		if(setupTitle && !setupTitle.dataset.userEdited) setupTitle.value = isUnifiedNet ? 'Net Bridge' : (mode === 'dmr' && setupDmrNetwork ? (function(t) { return /dmr/i.test(t) ? t + ' Bridge' : t + ' DMR Bridge'; })(setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text) : (mode === 'beacon' ? <?php echo json_encode(asrSettingsBeaconDefaultTitle($config), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?> : (mode === 'dstar' ? 'D-Star Bridge' : mode.toUpperCase() + ' Bridge')));		if(setupPath) {
 			var netOption = setupPath.querySelector('option[value="net"]');
 			if(netOption) netOption.disabled = ['dmr','ysf','p25','nxdn','m17'].indexOf(mode) === -1;
 			if(netOption && netOption.disabled && path === 'net') { setupPath.value = 'standard'; path = 'standard'; }
@@ -5711,7 +5748,10 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	if(setupInstall && setupOutput) setupInstall.addEventListener('click', function () {
 		if(bridgeSettingsReloadRequired || bridgeInstallInProgress) return;
 		if(settingsSnapshot() !== initialSettingsSnapshot) {
-			window.alert('Save or discard unrelated Settings changes before installing a bridge.');
+			var pendingNames = window.asrPendingRemovalNames || [];
+			window.alert(pendingNames.length
+				? 'Finish the pending change first. Waiting to be removed: ' + pendingNames.map(function(n) { return '“' + n + '”'; }).join(', ') + '.\n\nPress Save All Bridge Changes to remove it, then add the new bridge.'
+				: 'Finish the pending change first. Some Settings on this page were changed but not saved.\n\nPress Save All Bridge Changes (or reload Settings to discard), then add the new bridge.');
 			return;
 		}
 		var mode = currentSetupMode();
@@ -5793,7 +5833,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
             if(mode === 'beacon' && result.vendorStageOnly === true) throw new Error('Unexpected Beacon stage response; review setup before retrying.');
 			var qualification = mode === 'beacon' ? 'Beacon installation saved; verify the room connection and two-way audio on the dashboard.' : 'Provisioning and managed-service startup passed. Live RF/audio qualification is still pending.';
 			setupOutput.textContent = label + ' bridge installation committed successfully.\nBridge node: ' + result.bridgeNode +
-				'\n\n' + qualification + ' Reload Settings to view the new bridge card.';
+				'\n\n' + qualification + ' The bridge is already saved: you do not need to press Save All Bridge Changes. Reload Settings to view the new bridge card.';
 			if(mode === 'dmr' && setupFields.setupTgifPassword) setupFields.setupTgifPassword.value = '';
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
 			if(mode === 'beacon' && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
