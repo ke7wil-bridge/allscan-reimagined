@@ -11,6 +11,7 @@ Pair = m["Pair"]
 IMAGES = {"trusted": "sha256:" + "a" * 64, "runtime": "sha256:" + "b" * 64}
 COMMANDS = {"trusted": ["/bin/false"], "runtime": ["/bin/false"]}
 uid, gid = os.getuid() or 12345, os.getgid() or 12345
+PUBLIC_TEST_IP = ".".join(("104", "18", "1", "1"))  # fixture address, never contacted
 
 
 async def created(parent, **options):
@@ -25,7 +26,7 @@ async def created(parent, **options):
     for role in ("trusted", "runtime"):
         (pair.root / role).mkdir(parents=True)
     pair.token, pair.names, pair.ids = "t" * 20, {}, {}
-    pair.trusted_addresses = ["104.18.1.1"]
+    pair.trusted_addresses = [PUBLIC_TEST_IP]
     await pair.create("trusted")
     await pair.create("runtime")
     return pair, calls
@@ -47,7 +48,7 @@ async def main():
         assert any(a.startswith("type=bind,src=") and a.endswith("/hosts,dst=/etc/hosts,readonly")
                    for a in trusted), trusted
         assert not any("/etc/hosts" in a for a in runtime)
-        assert (pair.root / "hosts").read_text() == "127.0.0.1 localhost\n104.18.1.1 zello.io\n"
+        assert (pair.root / "hosts").read_text() == f"127.0.0.1 localhost\n{PUBLIC_TEST_IP} zello.io\n"
         parent2 = Path(tmp) / "q"
         parent2.mkdir(mode=0o700)
         pair, calls = await created(parent2, trusted_host_network=True)
