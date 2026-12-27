@@ -50,6 +50,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   The member side is `common/asrplus_update_executor.py` (checks) and
   `common/asrplus_update_broker_client.py` (hands the pinned release to ASR's
   own updater, which verifies its signature again).
+  One node can also be updated by itself (`start` with `nodes`) or taken back one
+  ASR version (`rollback` with `node` and the `version` shown); each overview
+  node's `updateNow` and `rollback` say whether that is available and why not.
+  A rollback is a signed `asr-rollback-start`/`asr-rollback-observe` pinned to
+  both versions; the member checks it like an update and runs only ASR's own
+  rollback (`common/asrplus_rollback.py`). ASRPlus is never moved back.
 - Network bans (`common/asrplus_bans.py`, `setup/asrplus-bans`, the dashboard's
   Bans page): off by default, master only. ASR keeps the ban lists and always
   applies a ban on the node where it is made; ASRPlus never edits a list. While
