@@ -105,6 +105,16 @@ with patch.object(m.subprocess, 'run', side_effect=[Result(), Result()]):
 assert len(units) == 2 and issues == []
 print('Runtime confirmation and healthy services: PASS')
 
+# A direct DMR bridge whose MMDVM and Analog Bridge names were blanked by an older save still has all four
+# units watched, found from the vocoder name.
+blank = {'bridges': [{'id': 'dmr_systemx', 'backendMode': 'managed', 'vocoderService': 'asr-dmr-vocoder-dmr_systemx.service',
+                      'adminService': 'asr-dmr-admin-dmr_systemx.service', 'mmdvmService': '', 'analogBridgeService': ''}]}
+with patch.object(m.subprocess, 'run', side_effect=[Result()] * 4):
+    units, issues = m.bridge_service_health(blank, 'dmr_systemx')
+assert sorted(units) == ['asr-dmr-admin-dmr_systemx.service', 'asr-dmr-analog-dmr_systemx.service',
+                         'asr-dmr-mmdvm-dmr_systemx.service', 'asr-dmr-vocoder-dmr_systemx.service'], units
+print('Blank DMR service names still watched: PASS')
+
 # An idle NXDN card must not infer successful end-to-end audio or external
 # health.  Inactivity/relink behavior is exercised by the production NXDN
 # control entry point's self-test, which shares the installed P25/NXDN core.
