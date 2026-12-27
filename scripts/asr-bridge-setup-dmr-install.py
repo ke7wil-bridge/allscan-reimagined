@@ -83,6 +83,25 @@ def atomic(path: Path, data: bytes, mode: int) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def log_parent_mode_ok(st: os.stat_result) -> bool:
+    """No other-write ever; group-write only for root's group or the system log group.
+
+    Ubuntu's rsyslog tmpfiles rule makes /var/log 0775 root:syslog, which is
+    the stock layout, not an unsafe parent.  Any other group-writable parent
+    is still refused.
+    """
+    if st.st_mode & 0o002:
+        return False
+    if not st.st_mode & 0o020:
+        return True
+    trusted = {0}
+    try:
+        trusted.add(grp.getgrnam("syslog").gr_gid)
+    except KeyError:
+        pass
+    return st.st_gid in trusted
+
+
 def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, bridge_gid: int, owner_gid: int = 0) -> None:
     """Prepare shared service log mounts without changing any existing logs."""
     log_root = root / "var/log"
@@ -90,7 +109,7 @@ def prepare_shared_log_dirs(root: Path, *, owner_uid: int, bridge_uid: int, brid
         if parent != root and root not in parent.parents:
             break
         st = parent.lstat()
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner_uid or not log_parent_mode_ok(st):
             raise InstallError("Unsafe DMR log directory parent")
     for name in ("mmdvm", "dvswitch"):
         path = log_root / name

@@ -123,6 +123,13 @@ with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
         os.umask(old_umask)
     for name in ("mmdvm", "dvswitch"):
         assert (log_root / name).stat().st_mode & 0o777 == 0o775
+    # Stock Ubuntu /var/log is 0775 root:syslog; a group-writable parent of another group stays unsafe.
+    class _St:
+        def __init__(self, mode, gid): self.st_mode, self.st_gid = mode, gid
+    assert install.log_parent_mode_ok(_St(0o40755, 5))
+    assert install.log_parent_mode_ok(_St(0o40775, 0))
+    assert not install.log_parent_mode_ok(_St(0o40777, 0))
+    assert not install.log_parent_mode_ok(_St(0o40775, 2**31 - 5))
     existing = log_root / "mmdvm"
     sentinel = existing / "existing.log"
     sentinel.write_text("preserve")
