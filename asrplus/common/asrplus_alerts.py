@@ -538,16 +538,19 @@ def _update_failures(env: capnet.Env, nodes: dict[str, str]) -> dict[str, str]:
     umenv = manager.Env(env.root, clock=env.clock, system=False)
     state = manager.load_state(umenv)
     run = state.get("run") if isinstance(state.get("run"), dict) else None
+    latest = run
     if run is not None:
         items = run.get("nodes") if isinstance(run.get("nodes"), list) else []
     else:
         history = state.get("history") if isinstance(state.get("history"), list) else []
-        items = (history[0].get("nodes") if history and isinstance(history[0], dict) else None) or []
+        latest = history[0] if history and isinstance(history[0], dict) else {}
+        items = latest.get("nodes") or []
+    what = "ASR rollback" if latest.get("kind") == "rollback" else "ASR update"
     failed: dict[str, str] = {}
     for item in items:
         if isinstance(item, dict) and item.get("state") == "failed" and item.get("id") in nodes:
             reason = str(item.get("message") or "").strip()[:120]
-            failed[item["id"]] = f"the last ASR update failed{': ' + reason if reason else ''}."
+            failed[item["id"]] = f"the last {what} failed{': ' + reason if reason else ''}."
     for hub_id in nodes:
         if hub_id in failed:
             continue

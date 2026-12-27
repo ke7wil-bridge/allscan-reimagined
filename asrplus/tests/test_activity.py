@@ -128,7 +128,7 @@ class ActivityLog(unittest.TestCase):
             "setup/asrplus-capacity": {"save", "restart", "idle-save", "exempt-save", "recording-text",
                                        "recording-upload", "recording-on", "recording-off"},
             "controller/asrplus-update-manager": {"check", "enable", "disable", "order", "window", "start",
-                                                  "pause", "resume", "skip", "cancel"},
+                                                  "pause", "resume", "skip", "cancel", "rollback"},
         }
         for relative, actions in expected.items():
             loader = importlib.machinery.SourceFileLoader("cli_" + relative.replace("/", "_").replace("-", "_"),
