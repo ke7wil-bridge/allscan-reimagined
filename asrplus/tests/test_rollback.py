@@ -203,6 +203,13 @@ class ManagerRollbackTests(Node):
         self.assertEqual(rollback.short(text, 60), "install: cannot stat...")
         self.assertEqual(len(rollback.short("x" * 300, 200)), 200)
 
+    def test_the_node_number_names_the_node_too(self):
+        self.ready_to_go_back()                             # `asrplus update show` prints numbers, not ids
+        run = manager.rollback(self.env, "1998", "1.2.0")
+        self.assertEqual([row["id"] for row in run["nodes"]], ["hub-b"])
+        with self.assertRaisesRegex(manager.UpdateManagerError, "not in this network"):
+            manager.start(self.env, only=["1234"])
+
     def test_refusals_say_why(self):
         def refused(node, version, words):
             with self.assertRaisesRegex(manager.UpdateManagerError, words):

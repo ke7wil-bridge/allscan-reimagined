@@ -1135,7 +1135,8 @@ def set_window(env: Env, window: dict | None, grace: int | None = None, actor: s
 
 
 def _target_hub(net: asrplus_network.Network, node: Any) -> asrplus_network.Hub:
-    hub = net.resolve(node) if isinstance(node, str) else None
+    """The node by id, alias or node number (what `asrplus update show` prints)."""
+    hub = (net.resolve(node) or net.by_node(node)) if isinstance(node, str) else None
     if hub is None:
         raise UpdateManagerError("That node is not in this network.")
     return hub

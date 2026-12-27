@@ -415,11 +415,12 @@ candidates.
 percent. Percent counts finished steps, so a slow node such as a Raspberry Pi can
 stay on one number for several minutes while it installs.
 
-**One node only.** To update a single node, use its **Update now** (or
-`sudo asrplus update start <node>`). To take one node back to the ASR version it
-had before, use its **Roll back** (or `sudo asrplus update rollback <node>
-<version>`; `sudo asrplus update show` lists the version). Both start at once,
-even outside the window, and only for nodes in the saved order. A rollback uses
+**One node only.** On the master, `sudo asrplus update start <node>` updates a
+single node, and `sudo asrplus update rollback <node> <version>` takes one node
+back to the ASR version it had before. `<node>` is the node number; `sudo asrplus
+update show` lists the numbers and the version each node can go back to. The page
+has no buttons for these yet. Both start at once, even outside the window, and
+only for nodes in the saved order. A rollback uses
 ASR's own rollback on that node, goes back one version only, and leaves ASRPlus
 as it is. Neither is available while an update or rollback is running. A node must run an
 ASRPlus with this feature before the master can roll it back.
