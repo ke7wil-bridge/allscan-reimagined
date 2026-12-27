@@ -81,7 +81,7 @@
       });
       wrap.append(button);
       let why = usable ? '' : (info.reason || '');
-      if (!usable && !why && locked && !saidLocked) { why = 'An update is already running.'; saidLocked = true; }
+      if (!usable && !why && locked && !saidLocked) { why = 'An update or rollback is already running.'; saidLocked = true; }
       if (why) wrap.append(make('span', 'update-reason muted', why));
       td.append(wrap);
     };

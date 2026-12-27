@@ -36,7 +36,7 @@ const views = JSON.parse(execFileSync('/usr/bin/python3', [path.join(__dirname, 
       assert.deepStrictEqual(errors, []); await p.close()
       posts = []; ;[p, errors] = await open('rollback-running', posts)
       assert.strictEqual(await p.locator('#nodes tbody button', { hasText: /Update now|Roll back/ }).evaluateAll(bs => bs.length > 0 && bs.every(x => x.disabled)), true)
-      assert.ok(await p.getByText('A rollout is in progress.').first().isVisible())
+      assert.ok(await p.getByText('An update or rollback is already running.').first().isVisible())
       assert.ok((await p.textContent('#run-state')).startsWith('Roll back to ASR 1.2.0'), await p.textContent('#run-state'))
       const t = await p.textContent('#run-nodes'); assert.ok(t.includes('Step 2 of 3: Putting the previous version back'), t); assert.ok(t.includes('Rolling back'), t)
       assert.strictEqual(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)

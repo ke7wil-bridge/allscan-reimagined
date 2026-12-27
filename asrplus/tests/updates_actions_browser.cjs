@@ -102,7 +102,7 @@ const CASES = {
       // running: both disabled on every node, with a reason
       ;[p, errors] = await open('running')
       assert.strictEqual(await p.locator('#nodes tbody button', { hasText: /Update now|Roll back/ }).evaluateAll(bs => bs.every(x => x.disabled)), true)
-      assert.ok(await acts(p, 'Hub A').getByText('An update is already running.').isVisible()); assert.ok((await p.textContent('#run-state')).startsWith('ASR 8.9.7'))
+      assert.ok(await acts(p, 'Hub A').getByText('An update or rollback is already running.').isVisible()); assert.ok((await p.textContent('#run-state')).startsWith('ASR 8.9.7'))
       await shot(p, 'running'); await noSideways(p); assert.deepStrictEqual(errors, [])
       // the progress panel is first on the page while an update runs; the plain-words names are used
       const firstId = (pg) => pg.locator('main > section').first().locator('h2').first().getAttribute('id')
