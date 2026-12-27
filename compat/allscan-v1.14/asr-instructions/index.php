@@ -105,7 +105,19 @@ pageInit();
 		</ol>
 		<ul class="asr-instructions-list">
 			<li><strong>DMR networks.</strong> Each DMR bridge can use its own network: TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ or a custom network. Pick it under <strong>DMR Network</strong> in the setup form. Every bridge keeps its own server, password and options. Bridges that used TGIF before this was added are moved over automatically and a backup is kept. After updating, check that each DMR bridge shows the right network and connects.</li>
-				<li><strong>Updates.</strong> Use <strong>Admin → Update ASR</strong>. When a release supports a newer original AllScan version, the same job checks, backs up and updates both together.</li>
+				<li><strong>What the DMR form fills in, and where to find the rest.</strong> The form fills in your DMR ID, your callsign as the network username, Timeslot 2 and port 62031 (55555 for DMR+). It does not fill in the server address, the password, the talkgroup or the options: get those from your network. TGIF and FreeDMR/System X/AmComm/VKDMR/custom bridges pick a free ESSID by themselves (leave it blank): TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16.
+				<ul class="asr-instructions-list">
+					<li>TGIF: <a href="https://tgif.network/help.php" target="_blank" rel="noopener">security key</a> and <a href="https://tgif.network/help_centre.php" target="_blank" rel="noopener">help centre</a>.</li>
+					<li>FreeDMR: <a href="https://www.freedmr.uk/index.php/freedmr-hosts/" target="_blank" rel="noopener">host list</a> with each server, port and password.</li>
+					<li>System X (FreeSTAR): <a href="https://freestar.network/systemx-dmr/" target="_blank" rel="noopener">server, port and password</a>.</li>
+					<li>AmComm: <a href="https://wiki.amcomm.network/en/eget-connected" target="_blank" rel="noopener">getting connected</a>.</li>
+					<li>VKDMR: <a href="http://hot.vkdmr.com/" target="_blank" rel="noopener">dashboard</a>. Options are usually <code>StartRef=4000;RelinkTime=15;UserLink=1;</code>.</li>
+					<li>ADN Systems (use Custom DMR): <a href="https://adn.systems/?p=268" target="_blank" rel="noopener">Pi-Star settings</a> and <a href="https://adn.systems/?p=311" target="_blank" rel="noopener">WPSD settings</a>.</li>
+					<li>DMR+: choose a master near you and get its address from that network. Options are explained <a href="https://freestar.network/?p=6274" target="_blank" rel="noopener">here</a>.</li>
+				</ul>
+			</li>
+			<li><strong>Changing a bridge number.</strong> Edit the node number on a card and save. Your links drop for about a minute and come back by themselves. Every card has a Remove button, and a saved card stays where it was.</li>
+			<li><strong>Updates.</strong> Use <strong>Admin → Update ASR</strong>. When a release supports a newer original AllScan version, the same job checks, backs up and updates both together.</li>
 			<li>Use the unified <strong>Net Bridge</strong> choice for the outbound selectable bridge. Its private AllStar transport node is managed internally rather than chosen during normal operation.</li>
 			<li>Standard bridges normally stay on one destination. Display-only cards monitor externally installed services without operating them.</li>
 			<li>Do not share USRP, TLV, DMR-network, MQTT, emulator, or vocoder ports between active bridge instances.</li>

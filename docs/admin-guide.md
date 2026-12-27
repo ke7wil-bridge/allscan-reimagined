@@ -137,6 +137,20 @@ Each DMR bridge can use its own network. The choices include TGIF, System X, AmC
 
 After updating, check that each DMR bridge shows the right network and connects.
 
+What the form fills in: your DMR ID, your callsign as the network username, Timeslot 2 and port 62031 (55555 for DMR+). It does not fill in the server address, password, talkgroup or options; get those from your network. Leave ESSID blank: ASR picks TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16.
+
+Where to find them:
+
+- TGIF: <https://tgif.network/help.php> (security key), <https://tgif.network/help_centre.php>
+- FreeDMR: <https://www.freedmr.uk/index.php/freedmr-hosts/> (every server, port and password)
+- System X (FreeSTAR): <https://freestar.network/systemx-dmr/>
+- AmComm: <https://wiki.amcomm.network/en/eget-connected>
+- VKDMR: <http://hot.vkdmr.com/>; options usually `StartRef=4000;RelinkTime=15;UserLink=1;`
+- ADN Systems (choose Custom DMR): <https://adn.systems/?p=268> (Pi-Star), <https://adn.systems/?p=311> (WPSD)
+- DMR+: pick a master near you and get its address from that network; options: <https://freestar.network/?p=6274>
+
+To change a bridge number, edit it on the card and save. Links drop for about a minute and return by themselves.
+
 For TGIF, use the **hotspot security key** from your TGIF account. It is not your TGIF website password. The Net Bridge also needs a TGIF Static TG token for its own hotspot number. The setup form explains where to find each one.
 
 ### Replacing a password or key later
