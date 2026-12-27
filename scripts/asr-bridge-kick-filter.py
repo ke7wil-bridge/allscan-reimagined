@@ -497,6 +497,21 @@ class SelfCheck:
         return False
 
 
+def netns_lost() -> bool:
+    """True when this process is stranded in a network namespace with no network.
+
+    The relay joins the AllStar container's namespace when it starts.  If the
+    container is restarted, Docker builds a new namespace and the old one is
+    left holding only loopback, so the relay keeps running but hears nothing
+    (and its own loopback self-probe still succeeds).  A live container always
+    has an interface besides loopback.
+    """
+    try:
+        return not [name for _, name in socket.if_nameindex() if name != "lo"]
+    except OSError:
+        return False
+
+
 def run_relay(args: argparse.Namespace) -> int:
     public = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     public.bind(("0.0.0.0", args.public_port))
@@ -506,8 +521,16 @@ def run_relay(args: argparse.Namespace) -> int:
           f"-> reflector 127.0.0.1:{args.reflector_port}", flush=True)
     last_published = 0.0
     selfcheck = SelfCheck(args.public_port)
+    netns_check_at, netns_misses = 0.0, 0
     while True:
         now, wall = time.monotonic(), time.time()
+        if now >= netns_check_at:
+            netns_check_at = now + 5
+            netns_misses = netns_misses + 1 if netns_lost() else 0
+            if netns_misses >= 2:
+                print(f"ASR relay {args.bridge}: the container network it joined is gone; "
+                      "exiting so the service rejoins the current one", flush=True)
+                return 70
         if selfcheck.due(now):
             print(f"ASR relay {args.bridge}: public port {args.public_port} is answered by another socket; "
                   "exiting so the service rebinds", flush=True)

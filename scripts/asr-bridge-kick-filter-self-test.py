@@ -588,6 +588,19 @@ def test_relay_selfcheck() -> None:
     print("relay notices a port taken by another socket: PASS")
 
 
+def test_netns_lost() -> None:
+    """A relay left in a dead container namespace (only loopback) must notice."""
+    real = relay.socket.if_nameindex
+    try:
+        relay.socket.if_nameindex = lambda: [(1, "lo")]
+        assert relay.netns_lost() is True
+        relay.socket.if_nameindex = lambda: [(1, "lo"), (7, "eth0")]
+        assert relay.netns_lost() is False
+    finally:
+        relay.socket.if_nameindex = real
+    print("relay notices a vanished container network: PASS")
+
+
 def main() -> int:
     test_identities()
     with tempfile.TemporaryDirectory(prefix="asr-kick-filter-") as directory:
@@ -600,6 +613,7 @@ def main() -> int:
         test_relay_process(root)
         test_reflector_relay(root)
         test_relay_selfcheck()
+        test_netns_lost()
         test_real_backend_loads()
         test_m17_restarted_once(root)
         test_setup(root)
