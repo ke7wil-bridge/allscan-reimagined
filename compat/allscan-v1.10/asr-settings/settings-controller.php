@@ -3424,6 +3424,7 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 	$managedEdit = false;
 	if(($_POST['setupManagedEdit'] ?? '') === '1') foreach((array)(asrSettingsReadConfig()['bridges'] ?? []) as $candidate) if(is_array($candidate) && ($candidate['id'] ?? '') === $payload['bridgeId'] && ($candidate['architecture'] ?? '') === 'direct-dvswitch') { $managedEdit = true; break; }
 	if($requireSecret && ($authMode === 'secured' || !$onTgif) && $password !== '') $payload['tgifPassword'] = $password;
+	if($error === '' && !$managedEdit && $payload['bridgeId'] !== '') foreach((array)(asrSettingsReadConfig()['bridges'] ?? []) as $candidate) if(is_array($candidate) && ($candidate['id'] ?? '') === $payload['bridgeId']) { $error = 'That network is already on your Net Bridge. Use Edit DMR on its card to change it.'; break; }
 	if($error !== '') { /* protocol validation already supplied an actionable error */ }
 	elseif($payload['bridgePath'] !== 'standard') $error = 'Unsupported bridge path; select Standard Bridge or Net Bridge.';
 	elseif(!in_array($payload['bridgeRole'], ['standard', 'net'], true)) $error = 'Select Standard Bridge or Net Bridge.';
@@ -4832,7 +4833,7 @@ if($asrTimerSelected !== '') {
 					<fieldset data-net-mode-fields="m17"><legend>M17</legend><label><span>Reflector</span><input form="asrBridgeSetupControls" type="text" data-net-m17-reflector maxlength="7" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Reflector'] ?? ''); ?>"></label><label><span>Module</span><input form="asrBridgeSetupControls" type="text" data-net-m17-module maxlength="1" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Module'] ?? 'A'); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-m17-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Host'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-m17-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Port'] ?? '17000'); ?>"></label></fieldset>
 				</div>
 			</div>
-			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
+			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note" data-bridge-restart-note>Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
 			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
 			<div class="asr-bridge-setup-status" data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
@@ -6091,9 +6092,14 @@ if($asrTimerSelected !== '') {
 		// #123: every DMR network has its own master credential and options.
 		var dmrNetworkName = setupDmrNetwork && setupDmrNetwork.selectedIndex >= 0 ? setupDmrNetwork.options[setupDmrNetwork.selectedIndex].text : 'DMR';
 		var keyLabel = document.querySelector('[data-bridge-setup-key-label]');
+		document.querySelectorAll('[data-bridge-restart-note]').forEach(function(note) {
+			// Adding another network to a Net Bridge that already exists does not restart AllStar.
+			var netOnNet = path === 'net' && isDmr && Array.prototype.some.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return /^dmr_[a-z0-9_-]+_net$/.test(input.value); });
+			note.hidden = netOnNet;
+		});
 		var keyNote = document.querySelector('[data-bridge-setup-key-note]');
-		if(keyLabel) keyLabel.innerHTML = dmrNetwork === 'tgif' ? 'TGIF Hotspot Security Key <small>(not the website password)</small>' : (dmrServersFor(dmrNetwork, isDmr, path).length ? 'Network Password <small>(the network\'s public password; fills in when you pick a server)</small>' : 'Hotspot / Master Password <small>(required)</small>');
-		if(keyNote) keyNote.textContent = dmrNetwork === 'tgif' ? 'Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : (dmrServersFor(dmrNetwork, isDmr, path).length ? 'This is ' + dmrNetworkName + '\'s own published password for hotspots, not a personal one. It fills in when you pick a server. Change it only if the network\'s admin gave you a different one. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : 'The password ' + dmrNetworkName + ' gave you for a hotspot with this DMR ID. ASR stores it on the node as a protected credential and does not show it on the dashboard.');
+		if(keyLabel) keyLabel.innerHTML = dmrNetwork === 'tgif' ? 'TGIF Hotspot Security Key <small>(not the website password)</small>' : (dmrNetwork === 'custom' ? 'Network Password <small>(from the network\'s admin; fills in for a listed server)</small>' : dmrServersFor(dmrNetwork, isDmr, path).length ? 'Network Password <small>(the network\'s public password; fills in when you pick a server)</small>' : 'Hotspot / Master Password <small>(required)</small>');
+		if(keyNote) keyNote.textContent = dmrNetwork === 'tgif' ? 'Paste the key copied from TGIF User Security. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : (dmrNetwork === 'custom' ? 'Use the password the network\'s admin gave you. It fills in only when you pick a listed server that has its own published password. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : dmrServersFor(dmrNetwork, isDmr, path).length ? 'This is ' + dmrNetworkName + '\'s own published password for hotspots, not a personal one. It fills in when you pick a server. Change it only if the network\'s admin gave you a different one. ASR stores it on the node as a protected credential and does not show it on the dashboard.' : 'The password ' + dmrNetworkName + ' gave you for a hotspot with this DMR ID. ASR stores it on the node as a protected credential and does not show it on the dashboard.');
 		document.querySelectorAll('[data-bridge-setup-dmr-options-field]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard' && dmrNetwork !== 'tgif'); });
 		document.querySelectorAll('[data-bridge-setup-direct-dmr]').forEach(function(field) { field.hidden = !(isDmr && path === 'standard'); });
 		document.querySelectorAll('[data-bridge-setup-dmr-username-field]').forEach(function(field) { field.hidden = !isDmr || dmrNetwork === 'tgif'; });
@@ -6262,14 +6268,25 @@ if($asrTimerSelected !== '') {
 	(function() {
 		var button = document.querySelector('.asr-setup-dmr-net-button');
 		if(!button || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
-		button.addEventListener('click', function() {
+		var allOnNetNote = document.createElement('small');
+		allOnNetNote.className = 'asr-field-help'; allOnNetNote.hidden = true;
+		allOnNetNote.textContent = 'All DMR networks are already on your Net Bridge.';
+		button.parentNode.insertBefore(allOnNetNote, button.nextSibling);
+		function netToAdd() {
 			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
 			var pick = null;
 			Array.prototype.forEach.call(setupDmrNetwork.options, function(option) {
 				if(!pick && option.value !== 'tgif' && installed.indexOf('dmr_' + option.value + '_net') === -1) pick = option.value;
 			});
+			return pick;
+		}
+		if(!netToAdd()) { button.disabled = true; allOnNetNote.hidden = false; }
+		button.addEventListener('click', function() {
+			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
+			var pick = netToAdd();
+			if(!pick) return;
 			delete setupPanel.dataset.editingManagedDmr;
-			setupMode.value = 'dmr'; setupDmrNetwork.value = pick || 'custom';
+			setupMode.value = 'dmr'; setupDmrNetwork.value = pick;
 			setupPath.value = 'net';
 			if(setupTitle) delete setupTitle.dataset.userEdited;
 			updateSetupMode();

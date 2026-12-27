@@ -4221,7 +4221,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 					<fieldset data-net-mode-fields="m17"><legend>M17</legend><label><span>Reflector</span><input form="asrBridgeSetupControls" type="text" data-net-m17-reflector maxlength="7" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Reflector'] ?? ''); ?>"></label><label><span>Module</span><input form="asrBridgeSetupControls" type="text" data-net-m17-module maxlength="1" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Module'] ?? 'A'); ?>"></label><label><span>Host</span><input form="asrBridgeSetupControls" type="text" data-net-m17-host maxlength="253" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Host'] ?? ''); ?>"></label><label><span>Port</span><input form="asrBridgeSetupControls" data-net-m17-port type="number" value="<?php echo asrSettingsH($setupNetDefaults['m17']['m17Port'] ?? '17000'); ?>"></label></fieldset>
 				</div>
 			</div>
-			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
+			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note" data-bridge-restart-note>Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
 			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
 			<div class="asr-bridge-setup-status" data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
@@ -5560,14 +5560,25 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	(function() {
 		var button = document.querySelector('.asr-setup-dmr-net-button');
 		if(!button || !setupPanel || !setupMode || !setupPath || !setupDmrNetwork) return;
-		button.addEventListener('click', function() {
+		var allOnNetNote = document.createElement('small');
+		allOnNetNote.className = 'asr-field-help'; allOnNetNote.hidden = true;
+		allOnNetNote.textContent = 'All DMR networks are already on your Net Bridge.';
+		button.parentNode.insertBefore(allOnNetNote, button.nextSibling);
+		function netToAdd() {
 			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
 			var pick = null;
 			Array.prototype.forEach.call(setupDmrNetwork.options, function(option) {
 				if(!pick && option.value !== 'tgif' && installed.indexOf('dmr_' + option.value + '_net') === -1) pick = option.value;
 			});
+			return pick;
+		}
+		if(!netToAdd()) { button.disabled = true; allOnNetNote.hidden = false; }
+		button.addEventListener('click', function() {
+			var installed = Array.prototype.map.call(document.querySelectorAll('input[name="bridgeId[]"]'), function(input) { return input.value; });
+			var pick = netToAdd();
+			if(!pick) return;
 			delete setupPanel.dataset.editingManagedDmr;
-			setupMode.value = 'dmr'; setupDmrNetwork.value = pick || 'custom';
+			setupMode.value = 'dmr'; setupDmrNetwork.value = pick;
 			setupPath.value = 'net';
 			if(setupTitle) delete setupTitle.dataset.userEdited;
 			updateSetupMode();

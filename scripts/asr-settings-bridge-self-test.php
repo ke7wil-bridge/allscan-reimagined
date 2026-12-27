@@ -1088,6 +1088,7 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
     $serverSource = (string) file_get_contents($serverFile);
     if(!str_contains($serverSource, 'data-bridge-setup-dmr-options-field')) continue;
     check(str_contains($serverSource, 'asr-setup-dmr-net-button') && str_contains($serverSource, 'Add Another DMR Network') && str_contains($serverSource, 'data-bridge-setup-path-note'), 'The Add Another DMR Network button or the greyed-out Net Bridge note is missing.');
+    check(str_contains($serverSource, 'All DMR networks are already on your Net Bridge.') && str_contains($serverSource, 'button.disabled = true') && str_contains($serverSource, 'That network is already on your Net Bridge. Use Edit DMR on its card to change it.') && str_contains($serverSource, 'data-bridge-restart-note'), 'Add Another DMR Network must disable itself when every network is installed, the server must refuse a duplicate Net entry, and the AllStar-interruption line must be hidden when adding to an existing Net Bridge.');
     check(str_contains($serverSource, 'function asrSettingsDmrServerCatalog()')
         && str_contains($serverSource, 'data-bridge-setup-server-field')
         && str_contains($serverSource, "dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'}")
