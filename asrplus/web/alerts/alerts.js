@@ -29,13 +29,22 @@
     return answer;
   }
 
+  // Which part of the page a save changed: only that part is redrawn from the server's answer,
+  // so a value typed in another part and not saved yet is left alone.
+  function savedPart(body) {
+    if (body.action !== 'save') return '';
+    if (body.settings && body.settings.reports) return 'reports';
+    if (body.settings && body.settings.drift) return 'drift';
+    return 'settings';
+  }
+
   async function act(body, buttons) {
-    if (busy) return false;
+    if (busy) { notice('Wait a moment: another change is still being saved. Then press the button again.'); return false; }
     busy = true;
     buttons.forEach((button) => { button.disabled = true; });
     try {
       const answer = await call(body);
-      render(answer, body.action === 'save');
+      render(answer, savedPart(body));
       const failed = answer.testOk === false || answer.problem;
       notice(answer.problem || answer.message || 'Done.', failed ? 'error' : 'info');
       return true;
@@ -152,11 +161,11 @@
     return { on: $('d-on').checked, files: $('d-files').value.split('\n').map((line) => line.trim()).filter(Boolean) };
   }
 
-  function render(answer, saved = false) {
+  function render(answer, saved = '') {
     data = answer;
-    if (!edited || saved) { renderSettings(); edited = false; }
-    if (!reportEdited || saved) { renderReports(); reportEdited = false; }
-    if (!driftEdited || saved) { renderDrift(); driftEdited = false; }
+    if (!edited || saved === 'all' || saved === 'settings') { renderSettings(); edited = false; }
+    if (!reportEdited || saved === 'all' || saved === 'reports') { renderReports(); reportEdited = false; }
+    if (!driftEdited || saved === 'all' || saved === 'drift') { renderDrift(); driftEdited = false; }
     const active = $('active');
     active.replaceChildren();
     for (const line of data.active.length ? data.active : ['Nothing wrong.']) {
@@ -294,5 +303,5 @@
     }
   });
 
-  call().then((answer) => render(answer, true)).catch((error) => notice(error.message));
+  call().then((answer) => render(answer, 'all')).catch((error) => notice(error.message));
 })();
