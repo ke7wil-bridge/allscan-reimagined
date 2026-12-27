@@ -353,6 +353,13 @@ If the **Web log storage** check warns, move old web server logs to permanent st
 
 Docker installs follow `docs/container-browser-updates.md`. The Docker control socket is never given to the web container. System Health cannot report host health there. EchoLink Setup works through the ASR host service.
 
+**HTTPS through Tailscale Serve (or another proxy) on a Docker install.** Saving Settings, adding a bridge and backup restore check that the page's address matches the one the browser used. In Docker the proxy reaches the container through the Docker gateway, so ASR trusts two root-owned lists inside the container, written at every container start:
+
+- `/etc/allscan-reimagined-trusted-proxies`: the container's own default gateway, the only proxy address ASR trusts. Never a range.
+- `/etc/allscan-reimagined-trusted-loopback-tls-hosts`: the exact public host names. Set `ASR_TRUSTED_TLS_HOSTS=node.example.ts.net` in `.env` (comma separated for several), or put them, one per line, in the root-owned file `/etc/allscan-reimagined/trusted-tls-hosts` (kept across updates), or let the host service write `/run/allscan-reimagined-host/trusted-tls-hosts`. Names you add to the file by hand are kept.
+
+Nothing is trusted from request headers alone. If saving over HTTPS says "Bridge setup request was not authorized", check that the name in your browser's address bar is listed, then restart the container.
+
 ### Other references
 
 - `docs/browser-install-update.md`: installation, browser updates and recovery in detail
