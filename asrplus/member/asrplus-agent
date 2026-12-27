@@ -470,6 +470,42 @@ def dtmf_apply(config: dict) -> dict:
     return asrplus_dtmf.apply_node(Path(config.get("asrDatabase", "/etc/allscan/allscan.db")), keep, wanted)
 
 
+def assist_paths(config: dict) -> tuple[Path, Path, Path | None]:
+    """ASR's settings folder, where this node's own settings are kept, and ASR's page (native only)."""
+    rt = runtime(config)
+    return (Path(config.get("asrConfigFolder", rt.asr_config)),
+            Path(config.get("assistKeep", "/var/lib/asrplus-agent/assist-own.json")),
+            None if rt.docker else ASR_API)
+
+
+def assist_apply(config: dict) -> dict:
+    """Use the master's ASR Assist settings here, or put this node's own back.
+
+    Only when the signed policy names them (or did before); a node that never
+    had them is never touched. The cloud API key is never part of them."""
+    try:
+        import asrplus_assist
+    except ImportError:
+        return {"ok": True, "message": "no network ASR Assist settings here"}
+    wanted = active_policy(config)["settings"].get("assistSettings")
+    try:
+        folder, keep, _api = assist_paths(config)
+    except (OSError, ValueError, asrplus_runtime.RuntimeUnavailable) as error:
+        return {"ok": wanted is None, "message": str(error)[:160]}
+    if wanted is None and not keep.is_file():
+        return {"ok": True, "message": "this node keeps its own ASR Assist settings"}
+    return asrplus_assist.apply_node(folder, keep, wanted)
+
+
+def assist_facts(config: dict) -> dict:
+    """Whether this node takes the network's ASR Assist settings, and what it uses now (never a key)."""
+    try:
+        import asrplus_assist
+        return {"assist": asrplus_assist.facts(*assist_paths(config))}
+    except (ImportError, OSError, ValueError, asrplus_runtime.RuntimeUnavailable):
+        return {}
+
+
 def capacity_restart(config: dict) -> dict:
     module = capacity_module()
     if module is None:
@@ -598,6 +634,7 @@ def stamped_status(config: dict) -> dict:
         **update_facts(runtime(config)),
         **capacity_facts(),
         **schedule_facts(config),
+        **assist_facts(config),
         "agent_started_epoch_ms": started_ms,
         "agent_transmit_epoch_ms": time.time_ns() // 1_000_000}
 
@@ -1188,6 +1225,9 @@ def endpoint(config: dict, stdin=None) -> dict:
         buttons = dtmf_apply(config)
         if not buttons.get("ok"):
             result = result | {"message": str(buttons.get("message", ""))[:200]}
+        assist = assist_apply(config)
+        if not assist.get("ok"):
+            result = result | {"message": str(assist.get("message", ""))[:200]}
         try:
             applied = active_policy(config)
             backup_result = apply_settings_backup_policy(config, payload, applied["settings"])

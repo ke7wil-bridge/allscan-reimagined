@@ -38,7 +38,8 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 
 | File | Goes to | Mode |
 |---|---|---|
-| `index.php`, `api.php`, `asrplus-common.php`, `network-graph.php`, `node-info.php`, `asrplus.js`, `assist.js`, `asrplus.css` | `/var/www/html/asrplus/` | 0644 root:root |
+| `index.php`, `api.php`, `asrplus-common.php`, `network-graph.php`, `node-info.php`, `asrplus.js`, `assist.js`, `assist-network.js`, `assist.css`, `asrplus.css` | `/var/www/html/asrplus/` | 0644 root:root |
+| `assist/index.php`, `assist/api.php`, `assist/assist-settings.js` (Rules > ASR Assist) | `/var/www/html/asrplus/assist/` | 0644 root:root |
 | `reports/index.php`, `reports/api.php`, `reports/export.php`, `reports/reports-common.php`, `reports/reports.js`, `reports/reports.css` | `/var/www/html/asrplus/reports/` | 0644 root:root |
 | `asrplus-web.sudoers` | `/etc/sudoers.d/asrplus-web` (check with `visudo -cf` first) | 0440 root:root |
 | `README.md` | not installed | |
@@ -51,6 +52,7 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 | Network file | `/etc/allscan-reimagined/asrplus-network.json` | Hub ids, names and nodes. Missing means "not set up". Must be readable by the web server (the setup tool writes it 0644). |
 | Live status | `/run/allscan-reimagined/asrplus-status.json` | Written by `asrplus-status`. Older than 10 seconds is shown as out of date. |
 | Control | `sudo -n /usr/local/sbin/asrplus-control` | JSON on stdin: `{hub, action, node, permanent, actor}`. |
+| ASR Assist settings | `sudo -n /usr/local/sbin/asrplus-assist --web` | JSON on stdin. The panel's own switches are read from `/var/lib/asrplus/assist/panel.json` (0640 root:www-data). |
 | Report database | `/var/lib/asrplus/reports/analytics.sqlite3` | Written by `asrplus-report-recorder`; 0640 root:www-data. Opened read-only. Missing means no report yet. |
 | Today so far | `/var/lib/asrplus/reports/live-report.json` | Rewritten by the recorder every 30 seconds. |
 | Activity log | `/var/lib/asrplus/activity/activity.jsonl` (+ `.1`) | Written by the control, bans, updates, rules and alerts helpers (root) after each button press; 0640 root:www-data. About 1 MiB per file, two files kept. |
@@ -66,8 +68,10 @@ Hub names come from each hub's `label` and the page title from the network
 - Each hub's `actions` and `permanentLinks` in the network file turn these on
   or off per hub; `asrplus-control` enforces the same rules.
 
-Not in this build: bans, favorites, custom commands, digital bridge controls,
-updates.
+- ASR Assist: the same actions, typed or spoken in plain words, for any node.
+- Bans, shared Favorites, DTMF buttons, bridge controls, schedules and updates
+  are separate optional features, each off by default. See
+  `docs/operators-manual.md`.
 
 ## Reports
 

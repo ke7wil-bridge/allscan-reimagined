@@ -58,6 +58,13 @@ On the controller's ASRPlus page:
 - [ ] Connect a member to another node from the page. The link appears on
       the member within a few seconds.
 - [ ] Disconnect it again from the page.
+- [ ] Open **ASR Assist** under the Command Center. Type "connect 2000 using"
+      and a member's name (use any node you may link to). The panel says the
+      member is connected, and the link shows on the member's card.
+- [ ] Type "disconnect 2000 from" and the same name. The link goes away.
+- [ ] Menu > Rules > ASR Assist: turn on commands for more than one node, save,
+      reload the dashboard, and try "who is connected" and "disconnect 2000 from
+      all nodes".
 - [ ] Key up on a member. The talker shows on the page.
 - [ ] Turn a member off (or unplug its network). The page shows it offline
       within about 30 seconds, and back online when it returns.
@@ -81,10 +88,10 @@ Handy commands on any node:
 
 - [ ] After `remove`, that member can no longer reach the controller.
 
-## Not in this test build
+## Optional features
 
-Bans and moderation, remote ASR updates, and network-wide settings are not
-in this build yet. Only connect, disconnect and status are.
+Bans, shared settings, schedules, alerts and rolling updates are all off until
+you turn them on from the menu. See `docs/operators-manual.md`.
 
 ## Reporting a problem
 
