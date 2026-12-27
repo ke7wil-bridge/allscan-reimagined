@@ -45,7 +45,20 @@ def load(name: str, filename: str):
     spec.loader.exec_module(module)
     return module
 
+_BACKEND = None
+
+def provisioning_backend():
+    global _BACKEND
+    if _BACKEND is None:
+        _BACKEND = load("asr_provisioning_backend_zello", "asr-provisioning-backend.py")
+    return _BACKEND
+
 def rooted(root: Path, logical: str) -> Path:
+    # Docker nodes keep the ASR config and the Asterisk config in mounted host
+    # directories; the provisioning backend maps those logical paths. Native
+    # nodes (no profile) and fixture roots resolve exactly as before.
+    if root == Path("/"):
+        return provisioning_backend().map_path(root, logical)
     return root / logical.lstrip("/")
 
 def safe_regular(root: Path, logical: str) -> Path:
