@@ -2910,7 +2910,21 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 	$installedLabels = array_values(array_intersect_key($modeLabels, $byMode));
 ?>
 	<div class="asr-unified-net-bridge-settings asr-bridge-order-item">
-		<div class="asr-unified-net-bridge-header"><span><strong class="asr-bridge-panel-name">Net Bridge</strong><span>Shared node 1999 · <?php echo asrSettingsH(implode(' · ', $installedLabels)); ?><?php echo isset($byMode[$activeMode]) ? ' · Active: ' . asrSettingsH(strtoupper($activeMode)) : ''; ?></span></span><?php asrSettingsBridgeOrderControls(false, false); ?></div>
+		<div class="asr-unified-net-bridge-header"><span><strong class="asr-bridge-panel-name">Net Bridge</strong><span>Shared node 1999 · <?php echo asrSettingsH(implode(' · ', $installedLabels)); ?><?php echo isset($byMode[$activeMode]) ? ' · Active: ' . asrSettingsH(strtoupper($activeMode)) : ''; ?></span></span><?php asrSettingsBridgeOrderControls(false, false); ?>
+			<?php
+			$netProblems = [];
+			foreach((array)$bridges as $netCheck) {
+				if(!is_array($netCheck)) continue;
+				$why = $activeMode !== 'dmr'
+					? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.'
+					: asrSettingsNetRemovalProblem($bridges, $bridges, $netCheck, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []);
+				if($why !== '') $netProblems[] = $why;
+			}
+			$netRemoveReason = $netProblems ? $netProblems[0] : '';
+			?>
+		</div>
+		<div class="asr-net-remove-actions" style="margin:8px 0"><button type="button" class="asr-net-remove-all asr-bridge-delete-style"<?php echo $netRemoveReason !== '' ? ' disabled title="' . asrSettingsH($netRemoveReason) . '"' : ''; ?>>Remove Net Bridge</button></div>
+		<?php if($netRemoveReason !== ''): ?><p class="asr-settings-inline-note asr-bridge-removal-reason">Remove Net Bridge is unavailable: <?php echo asrSettingsH($netRemoveReason); ?></p><?php endif; ?>
 		<p class="asr-settings-inline-note">One private transport is shared by the installed modes. Only the selected dashboard mode runs; each installed mode keeps its own destination.</p>
 		<div class="asr-net-bridge-reset" data-net-bridge-reset>
 			<button type="button" data-net-bridge-reset-button>Reset Net Bridge runtime</button>
@@ -2918,7 +2932,8 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 		</div>
 		<?php foreach($modeLabels as $mode => $label): if(empty($rowsByMode[$mode])) continue; ?>
 		<?php foreach($rowsByMode[$mode] as $netRow): $netTitle = count($rowsByMode[$mode]) > 1 ? trim((string)($netRow['title'] ?? '')) : ''; ?>
-		<details class="asr-net-mode-settings"><summary><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></summary>
+		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); ?>
+		<details class="asr-net-mode-settings"><summary><span><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></span> <button type="button" class="asr-net-row-remove asr-bridge-delete-style"<?php echo $rowWhy !== '' ? ' disabled title="' . asrSettingsH($rowWhy) . '"' : ''; ?>>Remove</button></summary>
 			<?php asrSettingsBridgePanel($netRow, $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
                 $activeMode === 'dmr' && asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []) === ''); ?>
 		</details>
@@ -3993,7 +4008,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	<input type="hidden" name="ysfImportCsrf" value="<?php echo asrSettingsH($rollbackCsrfToken); ?>">
 	<input type="hidden" name="settingsSaveCsrf" value="<?php echo asrSettingsH($saveCsrfToken); ?>">
 	<input type="hidden" name="settingsAction" value="save-settings">
-	<input id="asrBridgeDeletionConfirmations" type="hidden" name="bridgeDeletionConfirmations" value="[]">
+	<input id="asrBridgeDeletionConfirmations" type="hidden" name="bridgeDeletionConfirmations" value="[]" autocomplete="off">
 	<p class="asr-reimagined-submit asr-reimagined-submit-top"<?php echo $modernCanSave ? '' : ' hidden'; ?>>
 		<input type="submit" name="Submit" value="<?php echo asrSettingsH($settingsSaveLabel); ?>">
 		<span>This action saves changes in the current Settings category.</span>
@@ -4464,6 +4479,19 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 	var beaconDownloadApproved = false;
 	var setupLastRequestId = '';
 	var deletionConfirmations = document.getElementById('asrBridgeDeletionConfirmations');
+	if(deletionConfirmations) {
+		// A browser may bring back an earlier page's hidden value; confirmations only ever come from this page.
+		deletionConfirmations.value = '[]';
+		if(form) form.addEventListener('submit', function() {
+			var kept = [];
+			try { kept = JSON.parse(deletionConfirmations.value || '[]'); } catch(error) { kept = []; }
+			var present = {};
+			Array.prototype.forEach.call(document.querySelectorAll('[data-saved-bridge-id]'), function(row) {
+				present[(row.getAttribute('data-saved-bridge-id') || '').trim()] = true;
+			});
+			deletionConfirmations.value = JSON.stringify(kept.filter(function(item) { return item && !present[item.bridgeId]; }));
+		}, true);
+	}
 	var orderStatus = document.getElementById('asr-bridge-order-status');
 	var draggedBridgeRow = null;
 	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '16', 10) : 16;
@@ -4566,7 +4594,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		return name && name.textContent.trim() ? name.textContent.trim() : 'Bridge';
 	}
 	window.asrPendingRemovalNames = window.asrPendingRemovalNames || [];
-	function confirmBridgeDeletion(row) {
+	function confirmBridgeDeletion(row, silent) {
 		var savedId = row ? (row.getAttribute('data-saved-bridge-id') || '').trim() : '';
 		if(!savedId) return true;
 		var ownershipState = (row.getAttribute('data-ownership-state') || 'unknown').trim();
@@ -4586,7 +4614,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		} else {
 			message += 'ASR WILL REMOVE:\n• This ASR card and ASR-generated card status/cache data\n\nASR WILL NOT TOUCH:\n• External/manual bridge services\n• Asterisk configuration\n• Files and directories\n• Firewall rules and ports\n• Shared software and system packages\n\nASR has no ownership manifest, so it will not assume ownership of any matching resource.';
 		}
-		if(!window.confirm(message)) return false;
+		if(!silent && !window.confirm(message)) return false;
 		if(deletionConfirmations) {
 			var values = [];
 			try { values = JSON.parse(deletionConfirmations.value || '[]'); } catch(error) { values = []; }
@@ -5190,6 +5218,34 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			var zbody = zrow && (zrow._asrEditorBody || zrow.querySelector('.asr-bridge-panel-body'));
 			var zcheck = zbody ? zbody.querySelector('[data-zello-retire-preview]') : null;
 			if(zcheck) { zcheck.scrollIntoView({block: 'center'}); zcheck.focus(); }
+			return;
+		}
+		if(event.target && event.target.classList.contains('asr-net-row-remove')) {
+			event.preventDefault();
+			var rowDetails = event.target.closest('.asr-net-mode-settings');
+			var innerRemove = rowDetails ? rowDetails.querySelector('.asr-net-mode-settings-row .asr-bridge-delete') : null;
+			if(innerRemove && !event.target.disabled) innerRemove.click();
+			return;
+		}
+		if(event.target && event.target.classList.contains('asr-net-remove-all')) {
+			event.preventDefault();
+			var netGroup = event.target.closest('.asr-unified-net-bridge-settings');
+			var netRows = netGroup ? Array.prototype.slice.call(netGroup.querySelectorAll('.asr-net-mode-settings-row')) : [];
+			if(event.target.disabled || !netRows.length) return;
+			var listed = netRows.map(function(netRow) { return '• ' + bridgeRowName(netRow); }).join('\n');
+			var everything = 'Remove the whole Net Bridge?\n\nASR WILL REMOVE after Save:\n' + listed +
+				'\n• Net Bridge node 1999 and its AllStar settings\n• The DMR services, files and saved logins ASR created for these networks\n\nASR WILL NOT TOUCH:\n• Other bridges (Zello, Beacon and the rest)\n• Your main AllStar node\n\nNothing is removed until you press Save All Bridge Changes.';
+			if(!window.confirm(everything)) return;
+			var allOk = netRows.every(function(netRow) { return confirmBridgeDeletion(netRow, true); });
+			if(!allOk) return;
+			netRows.forEach(function(netRow) {
+				if(window.asrPendingRemovalNames) window.asrPendingRemovalNames.push(bridgeRowName(netRow));
+				var panel = netRow.closest('.asr-net-mode-settings');
+				if(panel) panel.remove(); else netRow.remove();
+			});
+			if(netGroup && !netGroup.querySelector('.asr-net-mode-settings-row')) netGroup.remove();
+			updateAddButton();
+			updateBridgeOrderControls();
 			return;
 		}
 		if(event.target && event.target.classList.contains('asr-bridge-delete')) {
