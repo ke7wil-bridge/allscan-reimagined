@@ -71,7 +71,7 @@ class Env:
     manifests: Path = Path("/var/lib/allscan-reimagined/bridge-ownership")
     installations: Path = Path("/var/lib/allscan-reimagined/bridge-setup/installations")
     backups: Path = Path("/var/lib/allscan-reimagined/bridge-setup/backups")
-    lock: Path = Path("/run/lock/allscan-reimagined-bridge-renumber.lock")
+    lock: Path = Path("/var/lib/allscan-reimagined/bridge-setup/renumber.lock")
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run
     sleep: Callable[[float], None] = time.sleep
     extra_files: list[Path] = field(default_factory=list)

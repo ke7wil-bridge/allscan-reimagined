@@ -130,7 +130,7 @@ def check_consistent(fx: Fixture) -> None:
         assert len(blocks) == 1, bridge_id
         lines = text.splitlines(keepends=True)[blocks[0][0]:blocks[0][1]]
         assert any(l.startswith(f"[{node}]") for l in lines), (bridge_id, node)
-        assert len([l for l in text.splitlines() if re.match(rf"^{node} = radio@.*/{node},NONE", l)]) == 1, (bridge_id, node)
+        assert len([l for l in text.splitlines() if l.startswith(f"{node} = radio@") and l.endswith(f"/{node},NONE")]) == 1, (bridge_id, node)
         manifest = fx.manifests / f"{bridge_id}.json"
         if manifest.exists():
             data = json.loads(manifest.read_text())
