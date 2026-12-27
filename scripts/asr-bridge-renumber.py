@@ -374,7 +374,7 @@ def relink(env: Env, main: str, links: dict[str, str], mapping: dict[str, str]) 
         target = mapping.get(node, node)
         if target in now:
             continue
-        env.asterisk(f"rpt fun {main} *3{target}")
+        env.asterisk(f"rpt cmd {main} ilink 3 {target}")
         done.append(target)
     return done
 

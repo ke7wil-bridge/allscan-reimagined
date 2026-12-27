@@ -91,7 +91,7 @@ class Fixture:
                     return subprocess.CompletedProcess(argv, 0, "", "")
                 present = re.search(rf"(?m)^\[{node}\]", self.rpt.read_text()) is not None
                 return subprocess.CompletedProcess(argv, 0, f"NODE {node} STATISTICS\n" if present else "", "")
-            m = re.fullmatch(rf"rpt fun {MAIN} \*3(\d+)", c)
+            m = re.fullmatch(rf"rpt cmd {MAIN} ilink 3 (\d+)", c)
             if m:
                 self.links[m.group(1)] = "T"
                 return subprocess.CompletedProcess(argv, 0, "", "")
