@@ -963,21 +963,30 @@ def _apply_progress(env: Env, run: dict, item: dict, reply: dict, now: int) -> b
     return True
 
 
+def _waiting(item: dict, text: str) -> bool:
+    """Say what the check is waiting for. True when that is new, so it is saved once."""
+    if item.get("message") == text:
+        return False
+    item["message"] = text
+    return True
+
+
 def _verify(env: Env, hub: asrplus_network.Hub, plan: dict, run: dict, item: dict, now: int) -> bool:
     view = node_view(env, hub, now)
     waited = now - int(item["since"])
     target = run["target"]["version"]
     ready = view["online"] and view["asrVersion"] == target
+    settling = f"The node is on {target}. Watching it for a few minutes to make sure it stays healthy."
     if not ready:
         if waited > plan["graceSeconds"] + VERIFY_TIMEOUT:
             item["state"] = "failed"
             _hold(env, run, item, f"The node did not come back on {target}.")
             return True
-        return False
+        return _waiting(item, f"Waiting for the node to come back on {target}.")
     if _is_rollback(run):
         # ASRPlus never moves to an older version, so only ASR is checked here.
         if waited < plan["graceSeconds"]:
-            return False
+            return _waiting(item, settling)
         item.update(state="done", asrplusTo=view["asrplusVersion"], message=f"Rolled back to {target}.")
         journal(env, "done", item["id"], item["message"])
         return True
@@ -989,7 +998,7 @@ def _verify(env: Env, hub: asrplus_network.Hub, plan: dict, run: dict, item: dic
               + (" and was put back." if plus["result"] == "restored" else "; check ASRPlus on it."))
         return True
     if waited < plan["graceSeconds"]:
-        return False
+        return _waiting(item, settling)
     if view["asrplusManaged"] == "package":
         # The package's own updater must report this rollout's result, and the
         # ASRPlus version the node reports must be the one that update installed.
@@ -1001,7 +1010,7 @@ def _verify(env: Env, hub: asrplus_network.Hub, plan: dict, run: dict, item: dic
                 item["state"] = "failed"
                 _hold(env, run, item, "ASR updated, but this node never confirmed its ASRPlus update.")
                 return True
-            return False
+            return _waiting(item, "ASR is updated. Waiting for this node to confirm its ASRPlus update.")
     note = ""
     if view["asrplusManaged"] == "adopted":
         note = " ASRPlus here is adopted and is not updated by the package yet."

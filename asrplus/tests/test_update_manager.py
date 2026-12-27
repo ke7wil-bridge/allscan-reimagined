@@ -341,6 +341,17 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((node["percent"], overall["percent"], overall["finished"], overall["currentNode"]),
                          (100, 100, 3, ""))
 
+    def test_checking_a_node_says_what_it_waits_for(self):
+        def message():
+            return manager.load_state(self.env)["run"]["nodes"][0]["message"]
+        self.start_install()
+        self.observe("complete")
+        manager.tick(self.env)
+        self.assertEqual(message(), "Waiting for the node to come back on 1.3.0.")
+        self.report("hub-b", "1.3.0")
+        manager.tick(self.env)
+        self.assertIn("make sure it stays healthy", message())
+
     def test_progress_of_a_slow_node_stays_put_but_shows_it_is_alive(self):
         self.start_install()
         self.observe("installing")
@@ -520,6 +531,8 @@ class ManagerTests(unittest.TestCase):
         self.report("hub-b", "1.3.0", asrplus_self_update={})   # ASRPlus never reported a result
         manager.tick(self.env)
         self.assertEqual(self.node_state(), "verifying")
+        self.assertIn("Waiting for this node to confirm its ASRPlus update",
+                      manager.load_state(self.env)["run"]["nodes"][0]["message"])
         self.report("hub-b", "1.3.0", asrplus_self_update={"result": "updated", "from": "0.3.0", "to": "0.4.0",
                                                             "at": "2001-01-01T00:00:00+00:00"})   # an old result
         manager.tick(self.env)
