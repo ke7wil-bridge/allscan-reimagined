@@ -203,7 +203,7 @@ python3 "$ROOT/scripts/asr-bridge-setup-dmr-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-setup-dmr-net-self-test.py"
 python3 "$ROOT/scripts/asr-dmr-network-self-test.py"
 python3 "$ROOT/scripts/asr-connect-announcements-self-test.py"
-python3 "$ROOT/scripts/asr-bridge-renumber.py" self-test
+python3 "$ROOT/scripts/asr-bridge-renumber-self-test.py"
 python3 "$ROOT/scripts/asr-retired-reflector-absence-self-test.py"
 python3 "$ROOT/scripts/asr-urf-absence-self-test.py"
 python3 "$ROOT/scripts/asr-bridge-audio-telemetry.py" --self-test
