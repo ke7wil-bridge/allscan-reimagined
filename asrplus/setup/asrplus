@@ -795,8 +795,14 @@ def update(args) -> int:
     if run_state:
         print(f"Rollout to {run_state['target']['version']}: {run_state['status']}"
               + (f" ({run_state['reason']})" if run_state.get("reason") else ""))
+        overall = run_state["progress"]
+        print(f"  Overall: {overall['percent']}%, {overall['finished']} of {overall['nodes']} nodes finished")
         for node in run_state["nodes"]:
-            print(f"  {node['label']}: {node['stateText']}" + (f" - {node['message']}" if node.get("message") else ""))
+            step = node["progress"]
+            place = (f" - step {step['step']} of {step['steps']}, {step['label']} ({step['percent']}%)"
+                     if step["step"] and step["percent"] < 100 else "")
+            print(f"  {node['label']}: {node['stateText']}{place}"
+                  + (f" - {node['message']}" if node.get("message") else ""))
     return 0
 
 
