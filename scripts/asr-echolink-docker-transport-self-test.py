@@ -90,4 +90,60 @@ class Transport(unittest.TestCase):
     def test_active_requires_root(self):
         with patch.object(m.os,'geteuid',return_value=1000):
             with self.assertRaises(PermissionError):m.producer_lock()
+class Channel(unittest.TestCase):
+    """_exec over one reused exec per container, run against a local server instead of Docker."""
+    def setUp(self):
+        import sys
+        self.opened=[]; self.real_open=m._open_channel
+        def local(container):
+            self.opened.append(container)
+            proc=subprocess.Popen([sys.executable,'-I','-B','-c',m.CHANNEL_SERVER],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            m._channels[container]=proc
+            return proc
+        p=patch.object(m,'_open_channel',side_effect=local); p.start(); self.addCleanup(p.stop); self.addCleanup(m.close_channels)
+        self.d=tempfile.mkdtemp(); self.runs=Path(self.d)/'runs'
+    def sh(self,script): return ['/bin/sh','-c',f'echo x >> {self.runs}; {script}']
+    def count(self): return len(self.runs.read_text().splitlines()) if self.runs.exists() else 0
+    def test_reuses_one_exec_per_container(self):
+        for _ in range(5): self.assertEqual(m._exec(m.ASL,self.sh('printf ok'),16),b'ok')
+        self.assertEqual(m._exec(m.WEB,['/bin/echo','web'],16),b'web\n')
+        self.assertEqual(self.opened,[m.ASL,m.WEB]); self.assertEqual(self.count(),5)
+    def test_exit_status_and_command_match_docker_exec(self):
+        with self.assertRaises(subprocess.CalledProcessError) as e: m._exec(m.WEB,self.sh('printf out; printf err >&2; exit 3'),16)
+        self.assertEqual((e.exception.returncode,e.exception.output,e.exception.stderr),(3,b'out',b'err'))
+        self.assertEqual(e.exception.cmd,['/usr/bin/docker','exec',m.WEB,*self.sh('printf out; printf err >&2; exit 3')])
+        with self.assertRaises(subprocess.CalledProcessError) as e: m._exec(m.ASL,['/nonexistent/binary'],16)
+        self.assertEqual(e.exception.returncode,127)
+        with self.assertRaises(subprocess.CalledProcessError) as e: m._exec(m.ASL,['/bin/sh','-c','kill -TERM $$'],16)
+        self.assertEqual(e.exception.returncode,143)
+        self.assertEqual(self.opened,[m.WEB,m.ASL])
+    def test_stdin_only_when_data_given(self):
+        self.assertEqual(m._exec(m.WEB,['/bin/cat'],64,data=b'feed\x00bytes'),b'feed\x00bytes')
+        self.assertEqual(m._exec(m.WEB,['/bin/cat'],64),b'')
+        with self.assertRaises(subprocess.CalledProcessError) as e: m._exec(m.WEB,['/bin/sh','-c','exit 4'],64,data=b'x')
+        self.assertEqual(e.exception.cmd,['/usr/bin/docker','exec','-i',m.WEB,'/bin/sh','-c','exit 4'])
+    def test_timeout_kills_channel_and_never_retries(self):
+        with patch.object(m,'TIMEOUT',0.5):
+            with self.assertRaises(subprocess.TimeoutExpired) as e: m._exec(m.ASL,self.sh('sleep 5'),16)
+        self.assertEqual(e.exception.timeout,0.5); self.assertNotIn(m.ASL,m._channels); self.assertEqual(self.count(),1)
+        self.assertEqual(m._exec(m.ASL,self.sh('printf again'),16),b'again'); self.assertEqual(self.opened,[m.ASL,m.ASL]); self.assertEqual(self.count(),2)
+    def test_oversized_output_rejected(self):
+        with self.assertRaises(ValueError): m._exec(m.ASL,['/bin/sh','-c','printf 12345'],4)
+        self.assertEqual(m._exec(m.ASL,['/bin/sh','-c','printf 1234'],4),b'1234')
+    def test_unapproved_container_never_opens(self):
+        with self.assertRaises(ValueError): m._exec('other',['/bin/true'],4)
+        self.assertEqual(self.opened,[])
+    def test_exited_channel_replaced_before_request(self):
+        m._exec(m.ASL,['/bin/true'],4); m._channels[m.ASL].kill(); m._channels[m.ASL].wait()
+        self.assertEqual(m._exec(m.ASL,self.sh('printf ok'),4),b'ok'); self.assertEqual(self.count(),1); self.assertEqual(self.opened,[m.ASL,m.ASL])
+    def test_channel_lost_mid_request_fails_once(self):
+        m._exec(m.ASL,['/bin/true'],4); pid=m._channels[m.ASL].pid
+        with self.assertRaises(subprocess.CalledProcessError) as e: m._exec(m.ASL,self.sh(f'kill -9 {pid}; sleep 1'),4)
+        self.assertEqual(e.exception.returncode,125); self.assertEqual(self.count(),1); self.assertNotIn(m.ASL,m._channels)
+    def test_real_channel_command(self):
+        with patch.object(m.subprocess,'Popen') as popen: self.real_open(m.WEB)
+        m._channels.pop(m.WEB,None)
+        args,kw=popen.call_args
+        self.assertEqual(args[0],['/usr/bin/docker','exec','-i',m.WEB,'/usr/bin/python3','-I','-B','-c',m.CHANNEL_SERVER])
+        self.assertEqual(kw['env']['GOMAXPROCS'],'1'); self.assertIs(kw['stderr'],subprocess.DEVNULL)
 if __name__=='__main__': unittest.main()
