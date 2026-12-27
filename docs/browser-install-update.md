@@ -73,7 +73,7 @@ ASR settings, branding, or bridge configuration.
 
 ## Backups and recovery
 
-Open **Admin → Settings → System & Recovery → Roll Back ASR Version** to review available versions. Choose the previous version, select **Roll Back to Selected Version**, review and confirm. Keep the page open until **Rollback Completed** appears, then select **OK** to return to the dashboard. Ordinary Settings **Save** does not start a rollback.
+Open **Admin → Settings → System & Recovery → Roll Back ASR Version** to review available versions. Choose the previous version, select **Roll Back to Selected Version**, review and confirm. Keep the page open until **Rollback Completed** appears, then select **OK** to return to the dashboard. On Docker nodes the same page offers the one version saved by the last browser update (the Update ASR dialog's **Roll Back…** does the same), and says in plain words when going back is not possible. Ordinary Settings **Save** does not start a rollback.
 
 If an ASR update fails during apply or health checks, the updater attempts to restore the previous known-good installation and checks its served page. The Update ASR dialog reports whether recovery succeeded. If a restart interrupted a job, use **Check for Interrupted Update** under Settings → System & Recovery, or the recovery control in the Update ASR dialog. Recovery refuses to act while the update service is still running. If it requests manual review, do not retry or clear recovery state until the original installation is healthy.
 

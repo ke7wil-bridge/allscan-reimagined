@@ -2334,6 +2334,41 @@ function asrSettingsReadYsfHostsUpload($bridgeId, &$error) {
 	return $content;
 }
 
+function asrSettingsContainerUpdateMode() {
+	return strtolower(trim((string) getenv('ASR_UPDATE_MODE'))) === 'container';
+}
+
+// Docker/container nodes go back through the container updater (the same one the
+// dashboard's Update ASR dialog uses), not the native-install rollback helper.
+function asrSettingsContainerRollbackOffer(&$error) {
+	$error = '';
+	$helper = '/usr/local/sbin/allscan-reimagined-updater';
+	if(!function_exists('exec') || !is_executable($helper)) {
+		$error = 'Going back is not available: the container update tools are missing. Ask the node administrator to re-apply the ASR host tools.';
+		return null;
+	}
+	$output = [];
+	$status = 1;
+	exec('timeout 10 sudo -n ' . escapeshellarg($helper) . ' --check-json 2>/dev/null', $output, $status);
+	$data = json_decode(implode("\n", $output), true);
+	if($status !== 0 || !is_array($data) || empty($data['ok'])) {
+		$error = 'Going back is not available right now: the update service did not answer. Try again in a minute.';
+		return null;
+	}
+	$info = isset($data['rollback']) && is_array($data['rollback']) ? $data['rollback'] : [];
+	if(empty($info['available'])) {
+		$reason = isset($info['reason']) && is_string($info['reason']) ? asrSettingsCleanText($info['reason'], 180) : '';
+		$error = 'Going back is not available: ' . ($reason !== '' ? $reason : 'no earlier version is saved.');
+		return null;
+	}
+	$version = isset($info['toVersion']) && is_string($info['toVersion']) ? $info['toVersion'] : '';
+	if(!preg_match('/^[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+(?:\.[0-9]+)*)?$/D', $version)) {
+		$error = 'Going back is not available: the saved version could not be read.';
+		return null;
+	}
+	return ['label' => $version];
+}
+
 function asrSettingsRollbackCandidates($currentVersion, &$error) {
 	$data = asrSettingsRunRollbackHelper('list', '', $error);
 	if(!$data)
@@ -3502,7 +3537,16 @@ if($setupDmrIdDefault < 1 || $setupDmrIdDefault > 9999999) {
 }
 $currentAsrVersion = defined('ASR_REIMAGINED_VERSION_LABEL') ? ASR_REIMAGINED_VERSION_LABEL : 'Current ASR version';
 $rollbackListError = '';
-$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
+$rollbackContainerMode = asrSettingsContainerUpdateMode();
+$rollbackContainerOffer = null;
+if($rollbackContainerMode) {
+	// The updater check takes a few seconds: only run it when this section is shown.
+	if(!$modernSettings || $modernSettingsSection === 'system')
+		$rollbackContainerOffer = asrSettingsContainerRollbackOffer($rollbackListError);
+	$rollbackCandidates = [];
+} else {
+	$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
+}
 $rollbackCandidateById = [];
 foreach($rollbackCandidates as $candidate)
 	$rollbackCandidateById[$candidate['id']] = $candidate;
@@ -4495,8 +4539,11 @@ if($asrTimerSelected !== '') {
 		<div class="asr-rollback-controls">
 			<label for="asrRollbackSelect">
 				<span>Previous Version</span>
-				<select id="asrRollbackSelect"<?php echo empty($rollbackCandidates) ? ' disabled' : ''; ?>>
+				<select id="asrRollbackSelect"<?php echo (empty($rollbackCandidates) && !$rollbackContainerOffer) ? ' disabled' : ''; ?>>
 					<option value="">Select a previous version</option>
+					<?php if($rollbackContainerOffer): ?>
+						<option value="container" data-version="<?php echo asrSettingsH($rollbackContainerOffer['label']); ?>"><?php echo asrSettingsH($rollbackContainerOffer['label']); ?></option>
+					<?php endif; ?>
 					<?php foreach($rollbackCandidates as $candidate): ?>
 						<option value="<?php echo asrSettingsH($candidate['id']); ?>" data-version="<?php echo asrSettingsH($candidate['label']); ?>"><?php echo asrSettingsH($candidate['label']); ?></option>
 					<?php endforeach; ?>
@@ -4506,7 +4553,7 @@ if($asrTimerSelected !== '') {
 		</div>
 		<?php if($rollbackListError): ?>
 			<p class="asr-rollback-status"><?php echo asrSettingsH($rollbackListError); ?></p>
-		<?php elseif(empty($rollbackCandidates)): ?>
+		<?php elseif(empty($rollbackCandidates) && !$rollbackContainerOffer): ?>
 			<p class="asr-rollback-status">No valid previous ASR versions are currently available.</p>
 		<?php endif; ?>
 
@@ -4684,6 +4731,7 @@ if($asrTimerSelected !== '') {
 	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '16', 10) : 16;
 	var diagnosticsLoaded = false;
 	var rollbackSelect = document.getElementById('asrRollbackSelect');
+	var rollbackContainerMode = <?php echo $rollbackContainerMode ? 'true' : 'false'; ?>;
 	var rollbackReview = document.getElementById('asrRollbackReview');
 	var rollbackForm = document.getElementById('asrRollbackForm');
 	var rollbackId = document.getElementById('asrRollbackId');
@@ -5106,7 +5154,7 @@ if($asrTimerSelected !== '') {
 	function selectedRollbackOption() {
 		if(!rollbackSelect || rollbackSelect.selectedIndex < 1) return null;
 		var option = rollbackSelect.options[rollbackSelect.selectedIndex];
-		if(!option || !/^\d{8}-\d{6}$/.test(option.value)) return null;
+		if(!option || !(/^\d{8}-\d{6}$/.test(option.value) || (rollbackContainerMode && option.value === 'container'))) return null;
 		return option;
 	}
 	function updateRollbackButton() {
@@ -5200,6 +5248,62 @@ if($asrTimerSelected !== '') {
 		};
 		poll();
 	}
+	function containerRollbackFailed(message) {
+		rollbackInProgress = false;
+		closeRollbackDialog();
+		if(rollbackConfirm) { rollbackConfirm.disabled = false; rollbackConfirm.textContent = 'Confirm Rollback'; }
+		updateRollbackButton();
+		setRollbackProgress('failed', 'ROLLBACK COULD NOT START', message);
+	}
+	function pollContainerRollback(jobId) {
+		var attempts = 0;
+		var poll = function () {
+			attempts++;
+			fetch(asrBase + '/asr-api.php?action=update-job-status&jobId=' + encodeURIComponent(jobId), { credentials: 'same-origin', cache: 'no-store' })
+				.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+				.then(function (result) {
+					var payload = result.payload;
+					var state = payload.state ? String(payload.state) : '';
+					// An error answer (login expired, busy, updater down) is a failed check, not progress.
+					if(state !== 'failed' && (!result.ok || payload.ok === false || !state)) throw new Error('status unavailable');
+					if(state === 'complete') { showRollbackCompleteDialog(); return; }
+					if(state === 'failed') {
+						rollbackInProgress = false;
+						setRollbackProgress('failed', 'ROLLBACK FAILED', 'The rollback did not finish. Reopen ASR and check the installed version before trying again.');
+						return;
+					}
+					setRollbackProgress('running', 'ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE', 'Keep this page open while ASR goes back to ' + (rollbackQueuedVersion || 'the previous version') + '. ASR will be briefly unavailable.');
+					window.setTimeout(poll, 2000);
+				})
+				.catch(function () {
+					// The container restarts during a rollback, so a few failed checks are expected.
+					if(attempts < 450) window.setTimeout(poll, 2000);
+					else setRollbackProgress('failed', 'ROLLBACK STATUS COULD NOT BE CONFIRMED', 'Reopen ASR and verify the installed version before trying another rollback.');
+				});
+		};
+		poll();
+	}
+	function startContainerRollback() {
+		var option = selectedRollbackOption();
+		rollbackQueuedVersion = option ? (option.getAttribute('data-version') || option.textContent || '') : '';
+		rollbackConfirm.disabled = true;
+		rollbackConfirm.textContent = 'Starting Rollback…';
+		if(rollbackReview) rollbackReview.disabled = true;
+		fetch(asrBase + '/asr-api.php?action=update-rollback', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-ASR-Requested-With': 'asr-update-control' } })
+			.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+			.then(function (result) {
+				var jobId = String(result.payload.jobId || '');
+				if(!result.ok || result.payload.ok === false || !/^\d{8}-\d{6}-[a-f0-9]{8}$/.test(jobId))
+					throw new Error(result.payload.error || 'The rollback could not be started.');
+				rollbackInProgress = true;
+				closeRollbackDialog();
+				setRollbackProgress('queued', 'ROLLBACK IN PROGRESS — DO NOT LEAVE THIS PAGE', 'Keep this page open. Do not close it, reload it, use the browser Back button, or navigate elsewhere while the safety backup begins.');
+				pollContainerRollback(jobId);
+			})
+			.catch(function (error) {
+				containerRollbackFailed(error && error.message ? error.message : 'The rollback could not be started.');
+			});
+	}
 	if(rollbackSelect)
 		rollbackSelect.addEventListener('change', updateRollbackButton);
 	if(rollbackReview)
@@ -5219,6 +5323,10 @@ if($asrTimerSelected !== '') {
 	});
 	if(rollbackConfirm) {
 		rollbackConfirm.addEventListener('click', function () {
+			if(rollbackContainerMode && pendingRollbackId === 'container') {
+				startContainerRollback();
+				return;
+			}
 			if(!rollbackForm || !rollbackId || !rollbackConfirmation || !/^\d{8}-\d{6}$/.test(pendingRollbackId))
 				return;
 			rollbackId.value = pendingRollbackId;
