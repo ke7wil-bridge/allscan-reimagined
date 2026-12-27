@@ -3420,8 +3420,14 @@ if($modernSettings && $modernSettingsSection === 'scheduling') {
 					$phpCli = asrSettingsPhpCliBinary();
 					$asrRunnerArgs = ['--preview'];
 					if($asrOperation === 'test-fire') {
-						$asrTestId = is_string($_POST['id'] ?? null) ? $_POST['id'] : '';
-						if(!preg_match('/^[a-f0-9]{8}$/D', $asrTestId)) { $asrScheduleError = 'Invalid schedule ID.'; $phpCli = ''; }
+						// Pass the ID from the saved schedule file, never the posted value.
+						$asrPostedId = is_string($_POST['id'] ?? null) ? $_POST['id'] : '';
+						$asrTestId = '';
+						foreach($asrEntries as $asrSavedEntry) {
+							$asrSavedId = is_array($asrSavedEntry) ? (string)($asrSavedEntry['id'] ?? '') : '';
+							if(preg_match('/^[a-f0-9]{8}$/D', $asrSavedId) && hash_equals($asrSavedId, $asrPostedId)) { $asrTestId = $asrSavedId; break; }
+						}
+						if($asrTestId === '') { $asrScheduleError = 'Schedule not found.'; $phpCli = ''; }
 						$asrRunnerArgs = ['--test-id=' . $asrTestId];
 					}
 					$process = false;
