@@ -1,14 +1,13 @@
 // The Update all nodes page against the Update Manager's own overview() output (made by updates_real_views.py), not hand-written fixtures.
-// Run: python3 asrplus/tests/updates_real_views.py <dir> && node asrplus/tests/updates_progress_real_browser.cjs <dir>   (PLAYWRIGHT_FROM=<checkout with node_modules>/)
+// Run: node asrplus/tests/updates_progress_real_browser.cjs   (it runs updates_real_views.py itself; PLAYWRIGHT_FROM=<checkout with node_modules>/)
 const { createRequire } = require('module')
 const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || __filename)('playwright')
-const { spawn } = require('child_process'); const fs = require('fs'); const os = require('os'); const path = require('path'); const net = require('net'); const assert = require('assert')
-const dir = process.argv[2]; if (!dir) { console.error('usage: updates_progress_real_browser.cjs <views dir>'); process.exit(2) }
+const { spawn, execFileSync } = require('child_process'); const fs = require('fs'); const os = require('os'); const path = require('path'); const net = require('net'); const assert = require('assert')
 const web = path.resolve(__dirname, '..', 'web'); const stub = path.resolve(__dirname, 'test_web_stub_asr.php')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asrplus-real-'))
 fs.writeFileSync(tmp + '/network.json', JSON.stringify({ schema: 1, networkId: 'test-net', name: 'Test Network', hubs: [{ id: 'master', node: '2000', label: 'Master', controller: true }, { id: 'hub-b', node: '2001', label: 'Hub B' }, { id: 'hub-c', node: '2002', label: 'Hub C' }] }))
 const free = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
-const views = Object.fromEntries(fs.readdirSync(dir).filter(f => f.endsWith('.json')).map(f => [f.slice(0, -5), JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))]))
+const views = JSON.parse(execFileSync('python3', [path.join(__dirname, 'updates_real_views.py')], { encoding: 'utf8', maxBuffer: 1 << 26 }))
 ;(async () => {
   const port = await free()
   const php = spawn('/usr/bin/php', ['-S', `127.0.0.1:${port}`, '-t', web], { stdio: 'ignore', env: { ...process.env, ASRPLUS_ASR_COMMON: stub, ASRPLUS_NETWORK_PATH: tmp + '/network.json', ASRPLUS_CACHE_DIR: tmp } })
