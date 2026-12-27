@@ -248,6 +248,48 @@ check(asrSettingsValidateDeletionPlan([$soleNet],[$unified[1]],$netConfirmation,
     'Replacing active shared transport in one save accepted.');
 check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,['available'=>true,'bridges'=>[]],$error) === null,
     'Unowned Net removal accepted.');
+// Issue 864: six DMR network Net rows on shared node 1999 (a real 641893 layout).
+$multiNames = ['dmrplus'=>'DMR+ / IPSC2','systemx'=>'System X (FreeSTAR)','amcomm'=>'AmComm','vkdmr'=>'VKDMR','custom'=>'Custom DMR Network','freedmr'=>'FreeDMR'];
+$multiRows = []; $multiPreviews = []; $multiConfirm = [];
+foreach($multiNames as $network => $title) {
+    $mid = 'dmr_' . $network . '_net';
+    $multiRows[] = ['id'=>$mid,'mode'=>'dmr','cardType'=>'dmr_net','node'=>'1999','dmrNetwork'=>$network,
+        'backendMode'=>'managed','managedNetControl'=>true,'title'=>$title . ' Net Bridge'];
+    $multiPreviews[$mid] = ['bridgeId'=>$mid,'owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),
+        'deletionToken'=>str_repeat('c',64),'resources'=>['Dedicated DMR services'],'willNotTouch'=>['Other bridges']];
+    $multiConfirm[$mid] = ['bridgeId'=>$mid,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64),'owned'=>true];
+}
+$multiLifecycle = ['available'=>true,'bridges'=>$multiPreviews];
+$standardRow = ['id'=>'dmr_tgif','mode'=>'dmr','cardType'=>'standard','node'=>'1001','title'=>'TGIF'];
+ob_start(); asrSettingsUnifiedNetBridgePanel($multiRows, 'dmr', [], [], $multiLifecycle);
+$multiHtml = (string)ob_get_clean();
+foreach(array_keys($multiPreviews) as $mid)
+    check(str_contains($multiHtml, 'data-saved-bridge-id="' . $mid . '"'), "Net row $mid is not drawn, so Save would treat it as removed.");
+check(substr_count($multiHtml, 'class="asr-bridge-delete">Remove') === 6, 'Each owned DMR Net row needs its own Remove button.');
+$all = array_merge([$standardRow], $multiRows);
+$confirmAll = json_encode(array_values($multiConfirm));
+$plan = asrSettingsValidateDeletionPlan($all, [$standardRow], $confirmAll, $multiLifecycle, $error);
+check(is_array($plan) && count($plan['queue']) === 6, 'Removing all six DMR Net rows at once was refused: ' . $error);
+$two = asrSettingsValidateDeletionPlan($all, array_merge([$standardRow], array_slice($multiRows, 2)),
+    json_encode([$multiConfirm['dmr_dmrplus_net'],$multiConfirm['dmr_systemx_net']]), $multiLifecycle, $error);
+check(is_array($two) && $two['missingIds'] === ['dmr_dmrplus_net','dmr_systemx_net'], 'Removing two Net rows was refused: ' . $error);
+// A saved row absent from the post with no confirmation is never silently removed; the message names it.
+check(asrSettingsValidateDeletionPlan($all, [$standardRow], '[]', $multiLifecycle, $error) === null
+    && str_contains($error, 'FreeDMR Net Bridge') && str_contains($error, 'nothing was saved'), 'Unposted Net rows must be refused by name: ' . $error);
+check(asrSettingsValidateDeletionPlan($all, array_merge([$standardRow], array_slice($multiRows, 1)),
+    json_encode([$multiConfirm['dmr_systemx_net']]), $multiLifecycle, $error) === null, 'A confirmation for the wrong row was accepted.');
+// Other Net modes stay unqualified, with a plain reason.
+$ysfRow = ['id'=>'ysf_net','mode'=>'ysf','cardType'=>'ysf_net','node'=>'1999','title'=>'YSF Net Bridge'];
+check(asrSettingsValidateDeletionPlan(array_merge($all, [$ysfRow]), array_merge([$standardRow,$ysfRow], array_slice($multiRows, 1)),
+    json_encode([$multiConfirm['dmr_dmrplus_net']]), $multiLifecycle, $error) === null && str_contains($error, 'YSF Net Bridge'),
+    'DMR Net removal beside a YSF Net row was not refused plainly: ' . $error);
+$ysfOnly = asrSettingsValidateDeletionPlan([$standardRow,$ysfRow], [$standardRow], '[{"bridgeId":"ysf_net","owned":false}]',
+    ['available'=>true,'bridges'=>['ysf_net'=>['bridgeId'=>'ysf_net','owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64)]]], $error);
+check($ysfOnly === null && str_contains($error, 'YSF, P25, NXDN and M17'), 'YSF Net removal must stay refused in plain words: ' . $error);
+check(asrSettingsValidateDeletionPlan($all, [$standardRow], $confirmAll, ['available'=>true,'bridges'=>array_diff_key($multiPreviews,['dmr_vkdmr_net'=>1])], $error) === null
+    && str_contains($error, 'VKDMR'), 'An unowned Net row was not refused by name: ' . $error);
+$ordered = asrSettingsOrderDeletionQueue(array_map(static fn($r) => ['bridgeId'=>$r['id']], $multiRows), $all, 'custom');
+check(end($ordered)['bridgeId'] === 'dmr_custom_net' && count($ordered) === 6, 'The active Net network must be queued last.');
 check(str_contains($settingsSource, "closest('.asr-bridge-settings-row, .asr-net-mode-settings-row')")
     && str_contains($settingsSource, "if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove()"),
     'Unified mode removal does not remove the empty Settings group.');

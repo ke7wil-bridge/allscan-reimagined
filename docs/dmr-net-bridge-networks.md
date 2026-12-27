@@ -37,3 +37,12 @@ removes the option and restarts. A failed connect restores the previous group.
   picks it on the Net Bridge card) and suggests the ID `dmr_<network>_net`, so it
   never clashes with a Standard bridge of the same network (`dmr_<network>`). All
   `compat/allscan-v*/asr-settings/settings-controller.php` copies carry the change.
+
+## Removing DMR Net networks (issue 864)
+
+Every saved DMR network is its own Net row on shared node 1999, and Settings draws every row, each with its own Remove button, so no saved row can silently vanish from a Save. Rules:
+
+- Only ASR-owned, managed DMR Net networks can be removed. YSF, P25, NXDN and M17 Net Bridges, and any Net bridge ASR cannot prove it created, are refused with a plain reason naming the bridge.
+- Several networks can be removed in one Save. The active network owns node 1999, so it can only go in the same Save as all the others (or after switching to another network); the other rows are queued first and the active one last.
+- Node 1999 and the Net mode selection stay while any Net row remains and go with the last one. Each row's own services, credentials, and files are cleaned by the lifecycle service.
+- A saved bridge that is missing from a Save with no confirmation is never treated as removed: the Save is refused, names the bridge, and changes nothing.
