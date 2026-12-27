@@ -9,7 +9,7 @@ $msg = [];
 define('ASR_SETTINGS_FILE', '/etc/allscan-reimagined/config.json');
 define('ASR_SECRETS_FILE', '/etc/allscan-reimagined/secrets.json');
 define('SAVE_REIMAGINED_SETTINGS', 'Save Reimagined Settings');
-define('ASR_MAX_BRIDGES', 16);
+define('ASR_MAX_BRIDGES', 100);
 define('ASR_MAX_CUSTOM_YSF_REFLECTORS', 32);
 define('ASR_MAX_APPROVED_DESTINATIONS', 256);
 define('ASR_ROLLBACK_HELPER', '/usr/local/sbin/allscan-reimagined-rollback');
@@ -525,7 +525,76 @@ function asrSettingsBridgeGainValue($bridge, $direction) {
     return 0.0;
 }
 
+// Browsers (and PHP's max_input_vars=1000) cannot carry a long bridge list as
+// one field per setting, so the page sends the rows as one JSON field and
+// this puts them back. Anything cut off or inconsistent is refused whole.
+function asrSettingsExpandBridgeRowsPost(&$error) {
+	$raw = $_POST['bridgeRowsJson'] ?? null;
+	if($raw === null) {
+		$limit = (int) ini_get('max_input_vars');
+		$posted = 0;
+		$stack = [$_POST];
+		while($stack) {
+			$item = array_pop($stack);
+			foreach($item as $value) {
+				if(is_array($value)) $stack[] = $value; else $posted++;
+			}
+		}
+		if($limit > 0 && $posted >= $limit - 3) {
+			$error = 'The page sent more settings than the server accepts in one request, so part of the form was cut off. Reload the page and try again. No settings were saved.';
+			return false;
+		}
+		if(isset($_POST['bridgeRowsExpected']) && (int) $_POST['bridgeRowsExpected'] !== count((array) ($_POST['bridgeId'] ?? []))) {
+			$error = 'The bridge list that arrived does not match the one on the page. Reload the page and try again. No settings were saved.';
+			return false;
+		}
+		return true;
+	}
+	$data = is_string($raw) && strlen($raw) <= 8388608 ? json_decode($raw, true, 6) : null;
+	if(!is_array($data) || !isset($data['rows']) || !is_int($data['rows']) || !isset($data['fields']) || !is_array($data['fields'])) {
+		$error = 'The bridge list could not be read. Reload the page and try again. No settings were saved.';
+		return false;
+	}
+	$ids = $data['fields']['bridgeId'] ?? [];
+	if(!is_array($ids) || count($ids) !== $data['rows'] || $data['rows'] < 0 || $data['rows'] > ASR_MAX_BRIDGES) {
+		$error = $data['rows'] > ASR_MAX_BRIDGES
+			? 'A maximum of ' . ASR_MAX_BRIDGES . ' bridge cards is supported. Remove extra bridge cards before saving. No settings were saved.'
+			: 'The bridge list that arrived does not match the one on the page. Reload the page and try again. No settings were saved.';
+		return false;
+	}
+	foreach($data['fields'] as $name => $values) {
+		if(!is_string($name) || !preg_match('/^bridge[A-Za-z0-9]+$/D', $name) || !is_array($values) || !array_is_list($values) || count($values) > $data['rows']) {
+			$error = 'The bridge list could not be read. Reload the page and try again. No settings were saved.';
+			return false;
+		}
+		foreach($values as $value) {
+			if(!is_string($value)) {
+				$error = 'The bridge list could not be read. Reload the page and try again. No settings were saved.';
+				return false;
+			}
+		}
+		$_POST[$name] = $values;
+	}
+	unset($_POST['bridgeRowsJson']);
+	return true;
+}
+
+function asrSettingsInstallLimitError($payload) {
+	$config = asrSettingsReadConfig();
+	return asrSettingsInstallLimitErrorFor(is_array($config['bridges'] ?? null) ? $config['bridges'] : [], $payload);
+}
+
+function asrSettingsInstallLimitErrorFor($bridges, $payload) {
+	if(count($bridges) < ASR_MAX_BRIDGES) return '';
+	$id = asrSettingsCleanBridgeId(is_array($payload) ? ($payload['bridgeId'] ?? '') : '');
+	foreach($bridges as $bridge) {
+		if($id !== '' && is_array($bridge) && asrSettingsCleanBridgeId($bridge['id'] ?? '') === $id) return '';
+	}
+	return 'A maximum of ' . ASR_MAX_BRIDGES . ' bridge cards is supported. Remove a bridge card before adding another. Nothing was installed.';
+}
+
 function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNode = '') {
+	if(!asrSettingsExpandBridgeRowsPost($error)) return [];
 	$ids = $_POST['bridgeId'] ?? [];
 	$modes = $_POST['bridgeMode'] ?? [];
 	$nodes = $_POST['bridgeNode'] ?? [];
@@ -3591,6 +3660,7 @@ $bridgeSetupActions = ['m17-plan', 'm17-install', 'p25-plan', 'p25-install', 'nx
 		elseif($mode === 'beacon') $payload = asrSettingsBeaconSetupPayload($asrAction === 'beacon-install', $error);
 		elseif($mode === 'dstar') $payload = asrSettingsDStarSetupPayload($error);
 		else $payload = asrSettingsDigitalSetupPayload($mode, $error);
+		if($error === '' && str_ends_with((string)$asrAction, '-install')) $error = asrSettingsInstallLimitError($payload);
 		$helperDiagnostic = null;
 		$payload['_requestId'] = $requestId;
 		$result = $error === '' ? asrSettingsRunBridgeSetup($asrAction, $payload, $error, $helperDiagnostic) : null;
@@ -4496,9 +4566,30 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 			deletionConfirmations.value = JSON.stringify(kept.filter(function(item) { return item && !present[item.bridgeId]; }));
 		}, true);
 	}
+	// Send the bridge rows as one JSON field. A long list has more fields than
+	// the server will take (1000), and anything past that is silently dropped.
+	var bridgeRowsSubmitting = false;
+	if(form) {
+		form.addEventListener('submit', function() {
+			bridgeRowsSubmitting = true;
+			setTimeout(function() { bridgeRowsSubmitting = false; }, 0);
+		}, true);
+		form.addEventListener('formdata', function(event) {
+			if(!bridgeRowsSubmitting || !event.formData) return;
+			var data = event.formData, entries = [], fields = {};
+			data.forEach(function(value, key) { entries.push([key, value]); });
+			entries.forEach(function(entry) {
+				if(!/^bridge[A-Za-z0-9]+\[\]$/.test(entry[0]) || typeof entry[1] !== 'string') return;
+				var name = entry[0].slice(0, -2);
+				(fields[name] = fields[name] || []).push(entry[1]);
+			});
+			Object.keys(fields).forEach(function(name) { data.delete(name + '[]'); });
+			data.set('bridgeRowsJson', JSON.stringify({rows: (fields.bridgeId || []).length, fields: fields}));
+		});
+	}
 	var orderStatus = document.getElementById('asr-bridge-order-status');
 	var draggedBridgeRow = null;
-	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '16', 10) : 16;
+	var max = form ? parseInt(form.getAttribute('data-max-bridges') || '100', 10) : 100;
 	var diagnosticsLoaded = false;
 	var rollbackSelect = document.getElementById('asrRollbackSelect');
 	var rollbackContainerMode = <?php echo $rollbackContainerMode ? 'true' : 'false'; ?>;

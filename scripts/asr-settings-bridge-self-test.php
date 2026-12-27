@@ -1115,4 +1115,50 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($dragFile))) . ': dragging a bridge card accepts drops in gaps, scrolls near the page edge and does not flip between cards.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $limitFile) {
+    $limitSource = (string) file_get_contents($limitFile);
+    $limitName = basename(dirname(dirname($limitFile)));
+    $limitStart = strpos($limitSource, 'function asrSettingsExpandBridgeRowsPost(');
+    $limitEnd = strpos($limitSource, 'function asrSettingsInstallLimitError(');
+    check($limitStart !== false && $limitEnd !== false && str_contains($limitSource, "define('ASR_MAX_BRIDGES', 100);")
+        && str_contains($limitSource, 'if(!asrSettingsExpandBridgeRowsPost($error)) return [];')
+        && str_contains($limitSource, "asrSettingsInstallLimitError(\$payload)"),
+        $limitName . ': the bridge limit, the one-field bridge rows post or the install-time limit check is missing.');
+    if($limitStart === false || $limitEnd === false) continue;
+    static $limitCopy = 0;
+    $limitCopy++;
+    if(!defined('ASR_MAX_BRIDGES')) define('ASR_MAX_BRIDGES', 100);
+    eval(str_replace('function asrSettingsExpandBridgeRowsPost(', 'function asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy . '(', substr($limitSource, $limitStart, $limitEnd - $limitStart)));
+    $expand = 'asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy;
+    $mkRows = static function(int $n): array {
+        $fields = ['bridgeId' => [], 'bridgeTitle' => [], 'bridgeMmdvmService' => []];
+        for($i = 0; $i < $n; $i++) { $fields['bridgeId'][] = 'row_' . $i; $fields['bridgeTitle'][] = 'Title ' . $i; $fields['bridgeMmdvmService'][] = ''; }
+        return ['rows' => $n, 'fields' => $fields];
+    };
+    foreach([24, 100] as $rowCount) {
+        $_POST = ['bridgeRowsJson' => json_encode($mkRows($rowCount))];
+        $err = '';
+        check($expand($err) === true && $err === '' && count($_POST['bridgeId']) === $rowCount && $_POST['bridgeTitle'][$rowCount - 1] === 'Title ' . ($rowCount - 1) && !isset($_POST['bridgeRowsJson']),
+            $limitName . ': ' . $rowCount . ' bridge rows sent as one field were not restored intact.');
+    }
+    $_POST = ['bridgeRowsJson' => json_encode($mkRows(101))]; $err = '';
+    check($expand($err) === false && str_contains($err, 'A maximum of 100 bridge cards'), $limitName . ': 101 rows were not refused with the limit message.');
+    $broken = $mkRows(24); $broken['rows'] = 25;
+    $_POST = ['bridgeRowsJson' => json_encode($broken)]; $err = '';
+    check($expand($err) === false && str_contains($err, 'No settings were saved'), $limitName . ': a row count that does not match was accepted.');
+    $_POST = ['bridgeRowsJson' => substr(json_encode($mkRows(24)), 0, 500)]; $err = '';
+    check($expand($err) === false && str_contains($err, 'No settings were saved'), $limitName . ': a cut-off bridge list was accepted.');
+    $_POST = ['bridgeId' => ['a', 'b'], 'bridgeRowsExpected' => '3']; $err = '';
+    check($expand($err) === false, $limitName . ': a plain post with a wrong row count was accepted.');
+    $_POST = ['bridgeId' => ['a', 'b']]; $err = '';
+    check($expand($err) === true, $limitName . ': a plain short post was refused.');
+    $_POST = [];
+}
+
+$limitRows = [];
+for($i = 0; $i < 100; $i++) $limitRows[] = ['id' => 'row_' . $i];
+check(asrSettingsInstallLimitErrorFor(array_slice($limitRows, 0, 99), ['bridgeId' => 'brand_new']) === '', 'An install under the bridge limit was refused.');
+check(str_contains(asrSettingsInstallLimitErrorFor($limitRows, ['bridgeId' => 'brand_new']), 'A maximum of 100 bridge cards') && str_contains(asrSettingsInstallLimitErrorFor($limitRows, []), 'Nothing was installed'), 'A new install past the bridge limit was not refused with a clear message.');
+check(asrSettingsInstallLimitErrorFor($limitRows, ['bridgeId' => 'row_7']) === '', 'Re-installing an existing card at the bridge limit was refused.');
+
 echo "ASR bridge Settings self-test passed\n";

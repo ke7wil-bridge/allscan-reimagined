@@ -95,6 +95,7 @@ pageInit();
 	<section id="bridge-setup" class="asr-instructions-section">
 		<h2>Bridge Setup Wizard &amp; Safety</h2>
 		<p>Open <strong>Settings → Bridges → + Add Bridge</strong>. Choose <strong>Standard Bridge</strong> for one fixed digital destination, or <strong>Net Bridge</strong> when operators need to switch among the digital modes you install. The wizard checks your system, previews its plan, makes a backup, applies the change, checks that it started, and undoes a failed installation.</p>
+		<p>One node can hold up to <strong>100 bridge cards</strong>. At the limit, <strong>+ Add Bridge</strong> and <strong>Save All Bridge Changes</strong> stop with a clear message and change nothing; remove a card you no longer use to make room. A very long list is sent to the server as one piece, so nothing is silently cut off.</p>
 		<ol class="asr-instructions-steps">
 			<li>Select the bridge and its type. For Net Bridge, check only the modes the node will use; for example, check DMR and YSF and leave P25, NXDN, and M17 unchecked.</li>
 			<li>Complete the visible fields. Station callsign is the node owner’s callsign. DMR ID is the registered numeric radio ID used by DMR and the other digital gateway modes. Destination means the starting talkgroup or reflector for that mode. Host and port identify that mode’s network endpoint.</li>
