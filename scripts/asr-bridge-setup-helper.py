@@ -1273,13 +1273,18 @@ def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, 
     isolated=load_module("asr_setup_zello_isolated",HERE/"asr-bridge-setup-zello-isolated.py")
     try:
         result=isolated.retirement_host(planner,legacy,expected_digest=digest)
+    except isolated.RetirementRefused as refused:
+        raise HelperError(str(refused)) from None
     except Exception:
         if ZELLO_PENDING_RETIREMENT.exists() or ZELLO_PENDING_RETIREMENT.is_symlink():
-            raise HelperError("Zello removal incomplete; administrator recovery required") from None
-        raise HelperError("Zello removal refused; check exact ownership and preview again") from None
+            raise HelperError("Zello removal stopped part-way and was not finished. Zello is stopped, and what it "
+                              "left behind is kept safe. Ask your node administrator to resume the removal; "
+                              "nothing else will be deleted.") from None
+        raise HelperError("Zello was not removed and nothing was changed: its files or settings are not exactly "
+                          "what ASR installed. Check removal again; if this repeats, ask your node administrator.") from None
     if not apply:
         # Do not expose private ownership metadata or file hashes to the browser.
-        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","preserve","digest")}
+        return {k:result[k] for k in ("bridgeId","bridgeNode","service","ownedFiles","leftoverFiles","preserve","digest")}
     return {"ok":True,"retired":True,"bridgeId":result["bridgeId"],"bridgeNode":result["bridgeNode"]}
 
 
