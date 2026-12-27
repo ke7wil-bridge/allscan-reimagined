@@ -1077,6 +1077,16 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($serverFile))) . ': the DMR form offers each network\'s server list, fills the public password, never replaces a typed value, and pre-fills the DMR+ and VKDMR options and port.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepTgFile) {
+    $keepTgSource = (string) file_get_contents($keepTgFile);
+    if(!str_contains($keepTgSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($keepTgSource, 'data-bridge-setup-keep-tg-field')
+        && str_contains($keepTgSource, "['freedmr', 'systemx'].indexOf(dmrNetwork) !== -1")
+        && str_contains($keepTgSource, "'TS' + slot + '=' + tg + ';'")
+        && str_contains($keepTgSource, 'Network Options already has your own text, so it was left alone.'),
+        basename(dirname(dirname($keepTgFile))) . ': the Keep my talkgroup connected choice is missing or can replace typed options.');
+}
+
 foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $catalogFile) {
     $catalogSource = (string) file_get_contents($catalogFile);
     $catalogStart = strpos($catalogSource, 'function asrSettingsDmrServerCatalog()');
