@@ -270,7 +270,7 @@ You can also **Validate Encrypted Backup** to check that a file and passphrase w
 
 Open **Settings → System & Recovery → Roll Back ASR Version**.
 
-1. Pick a previous version. Up to the five newest valid ones are offered.
+1. Pick a previous version. Up to the five newest valid ones are offered. On Docker nodes the one previous version saved by the last browser update is offered; if none can be used, the page says why.
 2. Choose **Roll Back to Selected Version**.
 3. Check the current and target versions, then confirm.
 4. Keep the page open until it says it completed.
