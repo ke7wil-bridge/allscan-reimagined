@@ -13,14 +13,15 @@ const FP2 = 'SHA256:bWFzdGVya2V5bWFzdGVya2V5bWFzdGVya2V5bWFzdGVy'
 const FP = 'SHA256:Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MDEyMzQ1Njc4OTA'
 const base = () => ({ ok: true, role: 'controller', network: 'Test Network', members: [
   { node: '2001', label: 'Hub A', controller: true, address: '', bridgeControl: true },
-  { node: '2002', label: 'Pi <b>Three</b>', controller: false, address: '192.168.1.12', bridgeControl: false },
+  { node: '2002', label: HOSTILE ? 'Pi <b>Three</b>' : 'Pi Three', controller: false, address: '192.168.1.12', bridgeControl: false },
   { node: '2003', label: 'Garage', controller: false, address: 'garage.local', bridgeControl: true }], pending: [] })
 const startServer = async (network) => {
   const port = await free()
   const php = spawn('/usr/bin/php', ['-S', `127.0.0.1:${port}`, '-t', web], { stdio: 'ignore', env: { ...process.env, ASRPLUS_ASR_COMMON: stub, ASRPLUS_NETWORK_PATH: network, ASRPLUS_CACHE_DIR: tmp } })
   await new Promise(r => setTimeout(r, 600)); return [php, port]
 }
-const shot = async (p, name) => { if (shots) await p.addStyleTag({ content: '.topbar,.page-header,header{position:static!important}' }).catch(() => {}); if (shots) await p.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }) }
+const HOSTILE = !shots   // screenshots use ordinary names; the tests keep the hostile ones
+const shot = async (p, name) => { if (shots) await p.evaluate(() => window.scrollTo(0, 0)); if (shots) await p.addStyleTag({ content: '.topbar,.page-header,header{position:static!important}' }).catch(() => {}); if (shots) await p.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }) }
 ;(async () => {
   const [php, port] = await startServer(tmp + '/network.json')
   const [php2, port2] = await startServer(tmp + '/missing.json')
@@ -36,7 +37,7 @@ const shot = async (p, name) => { if (shots) await p.addStyleTag({ content: '.to
         const answer = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) })
         if (body.action === 'submit') {
           if (body.code === 'bad') return answer({ ok: false, error: 'That join code is damaged. Copy the whole line again.' }, 409)
-          state = { ...state, pending: [{ id: 'ab12ab12ab12ab12', node: '2004', label: 'Shed <img src=x onerror=alert(1)>', address: '10.0.0.4', fingerprint: FP, bridgeControl: false, minutesLeft: 58, replaces: null },
+          state = { ...state, pending: [{ id: 'ab12ab12ab12ab12', node: '2004', label: HOSTILE ? 'Shed <img src=x onerror=alert(1)>' : 'Shed', address: '10.0.0.4', fingerprint: FP, bridgeControl: false, minutesLeft: 58, replaces: null },
             { id: 'cd34cd34cd34cd34', node: '2003', label: 'Garage', address: '10.0.0.9', fingerprint: FP, bridgeControl: false, minutesLeft: 40, replaces: { label: 'Garage', address: 'garage.local' } }] }
           return answer({ ...state, message: 'Request from node 2004 received. Check the fingerprint with that node before you approve.' })
         }
@@ -55,7 +56,7 @@ const shot = async (p, name) => { if (shots) await p.addStyleTag({ content: '.to
       let p = await ctx.newPage(); let alerts = 0; p.on('dialog', d => { alerts++; d.dismiss() })
       let errors = await open(p, `http://127.0.0.1:${port}/nodes/`)
       assert.strictEqual(await p.locator('#members .nodes-row').count(), 3)
-      assert.ok((await p.textContent('#members')).includes('Pi <b>Three</b>'), 'labels are text, not HTML')
+      if (HOSTILE) assert.ok((await p.textContent('#members')).includes('Pi <b>Three</b>'), 'labels are text, not HTML')
       assert.strictEqual(await p.locator('#members b').count(), 0)
       assert.ok((await p.textContent('#bridge-list')).includes('Bridge control is off'))
       assert.strictEqual(await p.locator('#members .nodes-row', { hasText: 'Hub A' }).locator('button').count(), 0, 'the master has no Remove')
@@ -68,7 +69,7 @@ const shot = async (p, name) => { if (shots) await p.addStyleTag({ content: '.to
       // a good code waits with its fingerprint; the textarea is cleared
       await p.fill('#join-code', 'ASRPLUS-JOIN-1:good'); await p.click('#join-submit'); await p.waitForTimeout(300)
       assert.strictEqual(await p.inputValue('#join-code'), ''); assert.ok((await p.textContent('#pending')).includes('Zm9v YmFy'))
-      assert.ok((await p.textContent('#pending')).includes('<img src=x'), 'a hostile label stays text'); assert.strictEqual(await p.locator('#pending img').count(), 0)
+      if (HOSTILE) assert.ok((await p.textContent('#pending')).includes('<img src=x'), 'a hostile label stays text'); assert.strictEqual(await p.locator('#pending img').count(), 0)
       await shot(p, `nodes-${label}-2-waiting`)
       // the replacing request says so in its row; the approve dialog shows the facts and gates on a checkbox
       assert.ok((await p.textContent('#pending')).includes('This replaces the node already on your network'))

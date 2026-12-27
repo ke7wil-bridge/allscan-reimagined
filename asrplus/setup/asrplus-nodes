@@ -214,7 +214,7 @@ def remove(request: dict, now: float) -> dict:
     S.check_node(node)
     with contextlib.redirect_stdout(io.StringIO()):
         S.remove(SimpleNamespace(node=node))
-    return overview(now) | {"message": f"Node {node} removed. On that node, run: sudo asrplus off --yes"}
+    return overview(now) | {"message": f"Node {node} removed. On that node, open ASRPlus and choose \"Leave this network\"."}
 
 
 def join_start(request: dict, now: float) -> dict:

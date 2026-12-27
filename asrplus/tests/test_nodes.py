@@ -104,6 +104,8 @@ class NodesTests(unittest.TestCase):
         self.assertNotIn(done["approval"], store)
         gone = self.web(self.master, action="remove", node="2001", confirm="2001")
         self.assertTrue(gone["ok"], gone)
+        self.assertIn("Leave this network", gone["message"])
+        self.assertNotIn("sudo", gone["message"])
         self.assertEqual([m["node"] for m in gone["members"]], ["2000"])
 
     def test_bridge_control_only_when_the_member_asked(self):
