@@ -242,6 +242,10 @@ foreach([[[$soleNet],'ysf',$netLifecycle],[[$soleNet],'dmr',['available'=>false]
     $html = (string)ob_get_clean();
     check(!str_contains($html,'class="asr-bridge-delete">'), 'Unsafe shared or unknown removal enabled.');
 }
+// The Net Bridge header Remove (top right) is the same Remove Net Bridge action, not the Zello opener.
+check(substr_count($soleHtml, 'class="asr-net-remove-all asr-bridge-delete-style"') === 2
+    && !str_contains($soleHtml, 'asr-bridge-open-removal'),
+    'Net Bridge header Remove is not wired to Remove Net Bridge.');
 $netConfirmation = json_encode([array_intersect_key($netPreview,array_flip(['bridgeId','creationId','manifestDigest','deletionToken','owned']))]);
 $error = '';
 check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,$netLifecycle,$error)['missingIds'] === ['dmr_tgif_net'],
