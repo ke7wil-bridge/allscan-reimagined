@@ -131,6 +131,17 @@ Each card shows:
 4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails. The status under the button is amber with a spinner while it runs, green when it succeeds, and red if it fails. After a successful install, Settings reloads at the new bridge card with a confirmation.
 5. Reload the dashboard, check the card, then make a short two-way audio test.
 
+### Add another DMR network to the Net Bridge
+
+1. Open **Settings**, then **Bridges**, then **+ Add Bridge**.
+2. Set **Bridge** to **DMR**.
+3. Set **DMR Network** to the network you want: FreeDMR, DMR+ / IPSC2, System X, AmComm, VKDMR or ADN / Custom.
+4. Set **Bridge Type** to **Net Bridge**. It is greyed out while TGIF is the chosen network, because the TGIF Net Bridge already exists. Pick another network first.
+5. Pick your **Server** from the list, or choose **Other / enter my own** to type an address.
+6. Leave **ESSID** as suggested. The Net Bridge numbers are FreeDMR 31, DMR+ 32, System X 33, AmComm 34, VKDMR 35 and ADN / Custom 36 (TGIF is 01).
+7. Choose **Check Setup**, review the plan, then choose **Install Bridge**.
+8. To switch the Net Bridge to the new network, pick it in the **Mode** box on the dashboard. Only one Net Bridge mode runs at a time, and the 12 standard bridges stay up.
+
 ### DMR networks
 
 Each DMR bridge can use its own network. The choices include TGIF, System X, AmComm, VKDMR, FreeDMR, DMR+ and a custom network. Each bridge keeps its own server address, password and options. Bridges set up on earlier versions that used TGIF are moved over automatically, and a backup is kept.
