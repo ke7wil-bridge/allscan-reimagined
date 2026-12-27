@@ -6,7 +6,17 @@ import glob, json, os, re, subprocess, sys, tempfile, textwrap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = sorted(glob.glob(os.path.join(ROOT, "compat/allscan-v*/asr-settings/settings-controller.php")))
-assert FILES, "no settings-controller.php found"
+if not FILES:
+    raise SystemExit("no settings-controller.php found")
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(cond, info=""):
+    if not cond:
+        raise CheckFailed(str(info))
 
 
 def php_function(src, name):
@@ -28,21 +38,21 @@ def run_php(src, helper_path, env_mode):
         "echo json_encode(['mode'=>asrSettingsContainerUpdateMode(),'offer'=>$o,'error'=>$e]);")
     env = dict(os.environ, ASR_UPDATE_MODE=env_mode)
     out = subprocess.run(["php", "-r", code[5:]], capture_output=True, text=True, env=env)
-    assert out.returncode == 0, out.stderr
+    check(out.returncode == 0, out.stderr)
     return json.loads(out.stdout)
 
 
 def fake_helper(tmp, name, payload, code=0):
     p = os.path.join(tmp, name)
     open(p, "w").write("#!/bin/sh\ncat <<'EOF2'\n" + json.dumps(payload) + "\nEOF2\nexit %d\n" % code)
-    os.chmod(p, 0o755)
+    os.chmod(p, 0o700)
     return p
 
 
 def sudo_shim(tmp):
     d = os.path.join(tmp, "bin"); os.makedirs(d, exist_ok=True)
     s = os.path.join(d, "sudo")
-    open(s, "w").write('#!/bin/sh\nshift\nexec "$@"\n'); os.chmod(s, 0o755)
+    open(s, "w").write('#!/bin/sh\nshift\nexec "$@"\n'); os.chmod(s, 0o700)
     return d
 
 
@@ -115,20 +125,20 @@ def main():
             src = open(f).read()
             try:
                 r = run_php(src, ok_h2, "container")
-                assert r["mode"] is True and r["offer"] == {"label": "1.0.0-rc.1"} and r["error"] == "", r
+                check(r["mode"] is True and r["offer"] == {"label": "1.0.0-rc.1"} and r["error"] == "", r)
                 r = run_php(src, no_h, "container")
-                assert r["offer"] is None and "no earlier update" in r["error"], r
+                check(r["offer"] is None and "no earlier update" in r["error"], r)
                 r = run_php(src, os.path.join(tmp, "missing"), "container")
-                assert r["offer"] is None and "Going back is not available" in r["error"], r
-                assert run_php(src, ok_h2, "")["mode"] is False
-                assert "timeout 10 sudo -n" in php_function(src, "asrSettingsContainerRollbackOffer")
-                assert re.search(r"if\(!\$modernSettings \|\| \$modernSettingsSection === 'system'\)\s*\$rollbackContainerOffer = asrSettingsContainerRollbackOffer", src)
+                check(r["offer"] is None and "Going back is not available" in r["error"], r)
+                check(run_php(src, ok_h2, "")["mode"] is False)
+                check("timeout 10 sudo -n" in php_function(src, "asrSettingsContainerRollbackOffer"))
+                check(re.search(r"if\(!\$modernSettings \|\| \$modernSettingsSection === 'system'\)\s*\$rollbackContainerOffer = asrSettingsContainerRollbackOffer", src))
                 # native path stays on the native helper
-                assert "asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError)" in src
+                check("asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError)" in src)
                 out = subprocess.run(["node", js, f], capture_output=True, text=True)
                 res = json.loads(out.stdout or "{}")
-                assert res.get("buttonEnabled") and res.get("dialogOpened") and res.get("posted") and res.get("progressShown") and res.get("polled") and res.get("errorEnds") and res.get("realFailed"), (res, out.stderr[-300:])
-            except Exception as exc:  # noqa: BLE001
+                check(res.get("buttonEnabled") and res.get("dialogOpened") and res.get("posted") and res.get("progressShown") and res.get("polled") and res.get("errorEnds") and res.get("realFailed"), (res, out.stderr[-300:]))
+            except CheckFailed as exc:
                 bad.append(f"{rel}: {type(exc).__name__}: {str(exc)[:300]}")
     if bad:
         print("\n".join(bad)); sys.exit(1)
