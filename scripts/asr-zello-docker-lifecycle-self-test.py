@@ -56,4 +56,30 @@ state["running"] = "true"
 native.asterisk_rx("rpt stats 1013")
 native.asterisk_restart()
 assert calls[0][0] == "/usr/sbin/asterisk" and ["/usr/bin/systemctl", "restart", "asterisk.service"] == calls[1], calls
+
+# Restart/recreate of the Asterisk container must stop the pair so systemd
+# starts a fresh generation (new namespace, new fence). Reboot ordering waits.
+import asyncio
+mgr = runpy.run_path(str(Path(__file__).with_name("asr-zello-service-manager.py")))
+ids = ["abc 2026-01-01 true"]
+async def fake_docker(*args, **kwargs):
+    value = ids[0]
+    return (0, value) if value else (1, "")
+mgr["container_identity"].__globals__["docker"] = fake_docker
+async def watch_case():
+    stop, changed = asyncio.Event(), asyncio.Event()
+    task = asyncio.create_task(mgr["watch_container"]("allstarlink3", stop, changed, interval=.01))
+    await asyncio.sleep(.05)
+    assert not stop.is_set()
+    ids[0] = "def 2026-01-02 true"   # recreated
+    await asyncio.wait_for(task, 1)
+    assert stop.is_set() and changed.is_set()
+    ids[0] = ""                      # not running yet: wait gives up with a clear error
+    try:
+        await mgr["wait_container"]("allstarlink3", seconds=0)
+    except ValueError as error:
+        assert "not running" in str(error)
+    else:
+        raise AssertionError("missing container accepted")
+asyncio.run(watch_case())
 print("ASR Zello Docker lifecycle self-test: ok")
