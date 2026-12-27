@@ -27,8 +27,12 @@ ID = re.compile(r"[0-9a-f]{64}")
 IMAGE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
-def write_hosts_file(path, text):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+def write_hosts_file(path, text, uid=None, gid=None):
+    # Owner-only: the container runs as this uid, so it can still read the
+    # read-only bind mount; nobody else on the host needs to.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    if uid is not None and os.geteuid() == 0:
+        os.fchown(fd, uid, gid)
     with os.fdopen(fd, "w") as stream:
         stream.write(text)
 
@@ -199,7 +203,7 @@ class Pair:
             # network, so pin the endpoint with a read-only hosts file.
             hosts = self.root / "hosts"
             lines = ["127.0.0.1 localhost"] + [ip + " zello.io" for ip in self.trusted_addresses]
-            await asyncio.to_thread(write_hosts_file, hosts, "\n".join(lines) + "\n")
+            await asyncio.to_thread(write_hosts_file, hosts, "\n".join(lines) + "\n", self.uid, self.gid)
             args += ["--mount", f"type=bind,src={hosts},dst=/etc/hosts,readonly"]
         elif role == "trusted":
             for ip in self.trusted_addresses:

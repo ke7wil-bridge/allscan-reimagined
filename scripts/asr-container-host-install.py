@@ -62,7 +62,7 @@ HOST_FILES = (
     "asr-maintenance-m17-adapter.py",
     "asr-maintenance-m17-proof.py",
     "asr-maintenance-status.py",
-    "asr-echolink-setup.py",
+    "asr-echolink-setup.py", "asr-container-zello-dashboard.py",
     "asr-bridge-setup-zello.py", "asr-bridge-setup-zello-install.py", "asr-bridge-setup-zello-isolated.py",
 )
 CONTROL_FILES = (
@@ -293,6 +293,25 @@ def ensure_service_account() -> None:
     group = grp.getgrnam(SERVICE_USER)
     if account.pw_uid == 0 or account.pw_gid != group.gr_gid:
         raise RuntimeError("container bridge service account is unsafe")
+
+
+def ensure_zello_account() -> None:
+    """Dedicated locked identity for the isolated Zello service (root step only;
+    the broker sandbox cannot edit /etc/passwd). Never reuses or deletes one."""
+    name = "asr-zello-isolated"
+    try:
+        pwd.getpwnam(name)
+        return
+    except KeyError:
+        pass
+    try:
+        grp.getgrnam(name)
+    except KeyError:
+        subprocess.run(["/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
+                        "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name],
+                       check=True, capture_output=True, timeout=30)
+    else:
+        raise RuntimeError("orphaned Zello service group requires administrator review")
 
 
 def migrate_managed_log_ownership(account: pwd.struct_passwd) -> None:
@@ -810,6 +829,11 @@ def install(profile, *, preserve_bridge_runtime: bool = False,
     if not unit_source.is_file() or unit_source.is_symlink():
         raise RuntimeError("required Zello service unit is missing")
     atomic_bytes(zello_dir / ZELLO_UNIT, unit_source.read_bytes(), 0o644)
+    # Tell the web tier what this host can do, so Zello turns itself on only
+    # when this broker really supports it. Root-owned, replaced atomically.
+    atomic_bytes(profile.asr_config / "host-capabilities.json",
+                 (json.dumps({"schema": 1, "zello": 1}, sort_keys=True) + "\n").encode(), 0o644)
+    ensure_zello_account()
     m17_command = [str(DEST / "asr-m17-hosts-update.py")]
     if (m17_catalog_file is None) != (m17_catalog_sha256 is None):
         raise RuntimeError("offline M17 catalog path and SHA-256 are required together")
