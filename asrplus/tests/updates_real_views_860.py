@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Real Update Manager output for the Update now / Roll back buttons (needs the single-node update and rollback backend).
 
-Writes overview() at: buttons available, a one-node update running, a rollback running, a rollback finished.
-Run: python3 asrplus/tests/updates_real_views_860.py <output folder>
+Collects overview() at: buttons available, a one-node update running, a rollback running, a rollback finished.
+Prints one JSON object {name: overview} on stdout; the browser test runs this script itself.
 """
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -21,10 +22,10 @@ manager = base.manager
 
 
 class Capture(base.ManagerRollbackTests):
-    out = Path(".")
+    views: dict = {}
 
     def save(self, name: str) -> None:
-        (self.out / f"{name}.json").write_text(json.dumps(manager.overview(self.env), indent=1))
+        self.views[name] = manager.overview(self.env)
 
     def runTest(self):  # noqa: N802
         self.ready_to_go_back()
@@ -38,7 +39,8 @@ class Capture(base.ManagerRollbackTests):
 
 
 if __name__ == "__main__":
-    Capture.out = Path(sys.argv[1])
-    Capture.out.mkdir(parents=True, exist_ok=True)
-    result = unittest.TextTestRunner(verbosity=0).run(Capture())
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    with open(os.devnull, "w") as quiet:
+        result = unittest.TextTestRunner(stream=quiet, verbosity=0).run(Capture())
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    print(json.dumps(Capture.views))
