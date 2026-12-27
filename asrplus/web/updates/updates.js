@@ -69,7 +69,7 @@
     const add = (field, label, ask, body) => {
       const info = node[field];
       if (!info || typeof info !== 'object') return;
-      const wrap = make('div', 'update-action');
+      const wrap = make('div', `update-action is-${field === 'rollback' ? 'rollback' : 'update-now'}`);
       const button = make('button', '', label);
       button.type = 'button';
       button.setAttribute('aria-label', `${label}: ${node.label}`);

@@ -42,7 +42,7 @@ const CASES = {
     for (const [dev, w, h] of [['desktop', 1440, 900], ['phone', 390, 844]]) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, isMobile: dev === 'phone' })
       await ctx.addCookies([{ name: 'stub_user', value: 'admin', url: `http://127.0.0.1:${port}` }])
-      await ctx.route('**/asr/**', r => r.fulfill({ status: 404, body: '' }))
+      await ctx.route('**/asr/**', r => { const file = path.resolve(__dirname, '..', '..', 'public', path.basename(new URL(r.request().url()).pathname)); return fs.existsSync(file) ? r.fulfill({ path: file }) : r.fulfill({ status: 404, body: '' }) })
       const open = async (name, posts = []) => {
         const page = await ctx.newPage(); const errors = []; page.on('pageerror', e => errors.push(String(e)))
         await page.route('**/updates/api.php', async r => {
@@ -82,6 +82,18 @@ const CASES = {
       assert.ok(await b.getByText('already on ASR 8.9.7').isVisible()); assert.ok(await b.getByText(WHY).isVisible())
       assert.ok(await acts(p, 'Hub C').getByText('not reporting right now').isVisible())
       assert.strictEqual(await acts(p, 'Hub C').getByRole('button', { name: 'Roll back: Hub C' }).isDisabled(), false)
+      // disabled looks disabled in every theme: dimmer, grey, not-allowed cursor, dashed edge
+      for (const theme of ['standard', 'dark', 'light', 'ocean', 'matrix']) {
+        await p.evaluate(t => { document.documentElement.dataset.theme = t }, theme)
+        const look = await p.evaluate(() => { const g = (el) => { const c = getComputedStyle(el); return { o: Number(c.opacity), cur: c.cursor, f: c.filter, bs: c.borderTopStyle } }
+          return { off: g(document.querySelector('button[aria-label="Update now: Hub B"]')), on: g(document.querySelector('button[aria-label="Update now: Hub A"]')) } })
+        assert.ok(look.off.o < look.on.o && look.off.o <= 0.5, theme + ' dimmer: ' + JSON.stringify(look)); assert.strictEqual(look.off.cur, 'not-allowed', theme); assert.ok(look.off.f.includes('grayscale'), theme); assert.strictEqual(look.off.bs, 'dashed', theme); assert.notStrictEqual(look.on.bs, 'dashed', theme)
+      }
+      await p.evaluate(() => { document.documentElement.dataset.theme = 'standard' })
+      // steady layout: each button sits in the same place whatever the length of any reason text
+      const pos = await p.evaluate(() => ['Hub A', 'Hub B', 'Hub C'].map(n => ['Update now', 'Roll back'].map(l => { const r = document.querySelector(`button[aria-label="${l}: ${n}"]`).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)] })))
+      if (dev === 'desktop') { for (const rowPos of pos) assert.deepStrictEqual(rowPos, pos[0], 'same columns in every row: ' + JSON.stringify(pos)) }
+      else { for (const rowPos of pos) assert.strictEqual(rowPos[0][0], pos[0][0][0]); assert.strictEqual(pos[0][1][0], pos[0][0][0], 'one column on a phone') }
       await shot(p, 'unavailable'); await noSideways(p); assert.deepStrictEqual(errors, []); await p.close()
       // older master: no buttons and no column
       ;[p, errors] = await open('older')
