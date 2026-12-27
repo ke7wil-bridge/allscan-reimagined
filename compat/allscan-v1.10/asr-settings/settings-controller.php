@@ -3429,6 +3429,9 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 	$onTgif = $dmrNetwork === 'tgif';
 	if($onTgif && $payload['host'] === '') $payload['host'] = 'tgif.network';
 	$dmrOptions = trim((string)($_POST['setupDmrOptions'] ?? ''));
+	// VKDMR has one server: fill in its address and port, and the DMR+/VKDMR options, when the form sent none (Standard or Net).
+	if($dmrNetwork === 'vkdmr' && ($payload['host'] === '' || $payload['host'] === 'tgif.network')) { $payload['host'] = 'hot.vkdmr.com'; $payload['port'] = 55555; }
+	if($dmrOptions === '' && in_array($dmrNetwork, ['dmrplus', 'vkdmr'], true)) $dmrOptions = 'StartRef=4000;RelinkTime=15;UserLink=1;';
 	if($dmrOptions !== '') $payload['dmrOptions'] = substr($dmrOptions, 0, 300);
 	$password = (string)($_POST['setupTgifPassword'] ?? '');
 	$managedEdit = false;
@@ -6189,7 +6192,7 @@ if($asrTimerSelected !== '') {
 				if(serverList.length === 1) { serverSelect.value = '0'; serverSelect.dispatchEvent(new Event('change')); }
 			}
 		}
-		var optionsDefault = isDmr && path === 'standard' ? (dmrOptionDefaults[dmrNetwork] || '') : '';
+		var optionsDefault = isDmr ? (dmrOptionDefaults[dmrNetwork] || '') : '';
 		autoSet(setupFields.setupDmrOptions, optionsDefault);
 		var keepField = document.querySelector('[data-bridge-setup-keep-tg-field]');
 		var keepBox = document.querySelector('[data-bridge-setup-keep-tg]');

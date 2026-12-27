@@ -370,4 +370,11 @@ assert (value.network, value.master_port, value.options) == ("dmrplus", 55555, "
 value = helper.direct_dmr_settings(planner, base_payload)
 assert (value.network, value.master_host, value.master_port, value.options) == ("tgif", "tgif.network", 62031, "")
 
+# VKDMR: one published server, so a blank Server / Host still gets hot.vkdmr.com:55555 and the standard options (Standard and Net).
+for role in ("standard", "net"):
+    value = planner.validate(helper.direct_dmr_settings(planner, {**base_payload, "network": "vkdmr", "bridgeRole": role,
+                                                                 "bridgeId": "dmr_vkdmr" + ("_net" if role == "net" else ""),
+                                                                 "destination": "0" if role == "net" else "2350"}))
+    assert (value.master_host, value.master_port, value.options) == ("hot.vkdmr.com", 55555, "StartRef=4000;RelinkTime=15;UserLink=1;"), role
+
 print("DMR multi-network self-test: ok")
