@@ -144,6 +144,19 @@ for state in stale broken wrong correct; do
   [ "$ASR_WEB_DIR/bridge-live.json" -ef "$STOCK_ALLSCAN_DIR/bridge-live.json" ]
 done
 
+# A rebuild keeps the exact ASRPlus link and nothing else under that name.
+mkdir "$WEB_ROOT/asrplus"
+printf '%s\n' 'ASRPlus page' > "$WEB_ROOT/asrplus/index.php"
+ln -s "$WEB_ROOT/asrplus" "$ASR_WEB_DIR/asrplus"
+ASR_MASTER_DIR="$MASTER_DIR" ASR_WEB_ROOT="$WEB_ROOT" STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" ASR_WEB_DIR="$ASR_WEB_DIR" ASR_INSTALL_LOCK_HELD=1 ASR_REAPPLY_WEB_ONLY=1 bash "$SCRIPT_DIR/asr-reapply.sh" >/dev/null
+[ "$(readlink "$ASR_WEB_DIR/asrplus")" = "$WEB_ROOT/asrplus" ]
+grep -q 'ASRPlus page' "$ASR_WEB_DIR/asrplus/index.php"
+rm "$ASR_WEB_DIR/asrplus"
+ln -s "$TEST_ROOT/elsewhere" "$ASR_WEB_DIR/asrplus"
+ASR_MASTER_DIR="$MASTER_DIR" ASR_WEB_ROOT="$WEB_ROOT" STOCK_ALLSCAN_DIR="$STOCK_ALLSCAN_DIR" ASR_WEB_DIR="$ASR_WEB_DIR" ASR_INSTALL_LOCK_HELD=1 ASR_REAPPLY_WEB_ONLY=1 bash "$SCRIPT_DIR/asr-reapply.sh" >/dev/null
+test ! -L "$ASR_WEB_DIR/asrplus"
+test ! -e "$ASR_WEB_DIR/asrplus"
+
 # Integrity monitoring repairs a stale regular bridge-live file through reapply.
 rm -f "$ASR_WEB_DIR/bridge-live.json"
 printf '%s\n' '{"updated":"stale-again"}' > "$ASR_WEB_DIR/bridge-live.json"

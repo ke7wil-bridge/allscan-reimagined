@@ -247,6 +247,12 @@ stage_asr_web() {
   # same canonical file rather than preserving a stale independent copy.
   rm -f -- "$stage/bridge-live.json"
   ln -s "$STOCK_ALLSCAN_DIR/bridge-live.json" "$stage/bridge-live.json"
+  # ASRPlus pages live outside /asr behind this one exact link. Without it every
+  # rebuild, including an automatic repair, would turn them into 404s.
+  if [ -L "$ASR_WEB_DIR/asrplus" ] && [ ! -e "$stage/asrplus" ] \
+    && [ "$(readlink "$ASR_WEB_DIR/asrplus")" = "$WEB_ROOT/asrplus" ]; then
+    ln -s "$WEB_ROOT/asrplus" "$stage/asrplus"
+  fi
   backend_version=$(sed -n 's/^\$AllScanVersion = "\([^"]*\)";.*/\1/p' \
     "$STOCK_ALLSCAN_DIR/include/common.php" | head -1)
   compat_dir="$MASTER_DIR/compat/allscan-${backend_version:-unknown}"

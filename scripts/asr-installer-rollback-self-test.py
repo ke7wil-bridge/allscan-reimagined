@@ -1293,6 +1293,40 @@ def exercise_reapply_reboot_helper_guard(scripts_dir: Path) -> None:
     assert reapply.count(marker) == 2, "unguarded asr-reboot-helper.sh install"
     integrity = (scripts_dir / "asr-integrity-check.sh").read_text(encoding="utf-8")
     assert '[ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]' in integrity, "unguarded reboot helper comparison"
+    # The newer integrity check stays installed after a rollback. It must not ask the older release
+    # for a helper it lacks, or the repair timer rebuilds /asr on every run.
+    check_start = integrity.index('if [ -f ' + marker + " ]; then\n")
+    check = integrity[check_start:integrity.index("\nfi", check_start) + 3]
+    outside = integrity.replace(check, "").replace(
+        "files_match " + marker + " \\\n    /usr/local/sbin/allscan-reimagined-reboot", ""
+    )
+    assert "/usr/local/sbin/allscan-reimagined-reboot" not in outside, "unguarded reboot helper check"
+    with tempfile.TemporaryDirectory(prefix="asr-reboot-check.") as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        sudoers = root / "sudoers"
+        helper = root / "reboot"
+        script = check.replace("/etc/sudoers.d/allscan-reimagined", str(sudoers)).replace(
+            "[ -x /usr/local/sbin/allscan-reimagined-reboot ]", f"[ -x {helper} ]"
+        )
+
+        def needs_reapply() -> str:
+            return subprocess.run(
+                ["bash", "-euc", f'needs_reapply=0\n{script}\nprintf %s "$needs_reapply"'],
+                env={**os.environ, "MASTER_DIR": str(root), "WEB_GROUP": "www-data"},
+                check=True, capture_output=True, text=True,
+            ).stdout
+
+        assert needs_reapply() == "0", "older release asked for the reboot helper"
+        (root / "scripts/asr-reboot-helper.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        assert needs_reapply() == "1", "missing reboot helper not repaired"
+        helper.write_text("#!/bin/sh\n", encoding="utf-8")
+        helper.chmod(0o755)
+        assert needs_reapply() == "1", "missing reboot permission not repaired"
+        sudoers.write_text(
+            "www-data ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-reboot --now\n", encoding="utf-8"
+        )
+        assert needs_reapply() == "0"
     with tempfile.TemporaryDirectory(prefix="asr-reboot-guard.") as tmp:
         root = Path(tmp)
         master = root / "master"

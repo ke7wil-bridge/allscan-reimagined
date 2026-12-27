@@ -29,10 +29,11 @@ Install the files in a folder **outside** ASR's web folder and link it in:
 Why: ASR replaces `/var/www/html/asr` as a whole every time it is installed,
 updated or repaired (`scripts/asr-reapply.sh` builds a new folder and swaps it
 in). Files copied straight into `/var/www/html/asr/asrplus` are lost then.
-ASR's installer keeps exactly this one link, `asr/asrplus ->
-/var/www/html/asrplus` (see `allowed_webroot_symlink` in
-`scripts/asr-rollback.py`), and puts it back after an update. A repair that
-runs `asr-reapply.sh` on its own does not, so the ASRPlus setup tool should
+ASR keeps exactly this one link, `asr/asrplus -> /var/www/html/asrplus`:
+`asr-reapply.sh` carries it into every rebuilt folder, repairs included, and
+the installer and rollback restore it from the backup (see
+`allowed_webroot_symlink` in `scripts/asr-rollback.py`). Versions up to
+1.0.0-rc.1 drop it during a repair, so the ASRPlus setup tool should still
 re-create the link if it is missing. The page must stay under `/asr/`,
 because ASR's sign-in cookie is only sent to `/asr/` pages.
 
