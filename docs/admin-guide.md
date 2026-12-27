@@ -155,6 +155,7 @@ Open **Menu → Admin → Settings**. The categories are:
 - **Settings Home.** An overview.
 - **Appearance & Display.** Header title and logo, which stations are shown, and **Low-Power Node Mode** for small computers.
 - **Bridges.** Add, edit and remove bridges. Includes **Bridge Diagnostics**.
+- **Scheduling.** Timed connections and system timers. See [Scheduling](#scheduling).
 - **Lookup & Map.** Optional QRZ details that make the station map more exact.
 - **Access & Administration.** Who must sign in, plus **Users** and **Advanced Configuration**.
 - **System & Recovery.** Software update, encrypted backup, and rolling back.
@@ -164,6 +165,15 @@ Each section has its own **Save** button, and it says what it saves. Updating an
 Themes are a per-browser choice (Menu → Theme), not a node setting.
 
 **ASR Assist** (optional, off by default) is under **My Account**. It answers questions about your node using Quick answers or a cloud model. See the [ASR Assist guide](asr-assist-guide.md).
+
+### Scheduling
+
+Open **Menu → Admin → Settings → Scheduling**. Here you can connect, monitor or disconnect a node at a set time, daily or on chosen weekdays. Times use the node's own time zone. Schedules run only while the scheduler is enabled; **Disable Scheduler** keeps them but stops them running.
+
+- **Preview next runs (24 hours)** lists what is due in the next 24 hours, with the time and a countdown. If nothing is due, it says why. It sends nothing to your node.
+- **Test now**, on a saved schedule, runs it once right away after you confirm. This is a real command, not a rehearsal. It is not offered for schedules that disconnect everything or disconnect first.
+
+Recent runs and errors are listed on the same page. **System Timers** is for the computer's own timed jobs.
 
 ## 7. Signing in, and passkeys
 
