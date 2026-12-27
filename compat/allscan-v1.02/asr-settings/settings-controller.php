@@ -4783,13 +4783,20 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		});
 		table.addEventListener('dragover', function (event) {
 			if(!draggedBridgeRow) return;
-			var target = event.target && event.target.closest ? event.target.closest('.asr-bridge-order-item') : null;
-			if(!target || target === draggedBridgeRow) return;
+			// Accept the drop everywhere over the list (gaps and the dragged card itself) so it never snaps back.
 			event.preventDefault();
 			if(event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+			// Scroll the page while dragging near its top or bottom edge.
+			if(event.clientY < 80) window.scrollBy(0, -Math.ceil((80 - event.clientY) / 4) - 4);
+			else if(event.clientY > window.innerHeight - 80) window.scrollBy(0, Math.ceil((event.clientY - (window.innerHeight - 80)) / 4) + 4);
+			var target = event.target && event.target.closest ? event.target.closest('.asr-bridge-order-item') : null;
+			if(!target || target === draggedBridgeRow || target.parentNode !== table) return;
 			var bounds = target.getBoundingClientRect();
-			var insertAfter = event.clientY > bounds.top + bounds.height / 2;
-			table.insertBefore(draggedBridgeRow, insertAfter ? target.nextElementSibling : target);
+			var mid = bounds.top + bounds.height / 2;
+			// Move only once the pointer passes the middle of the card it is moving past: stable for cards of different heights.
+			var targetIsAbove = !!(target.compareDocumentPosition(draggedBridgeRow) & Node.DOCUMENT_POSITION_FOLLOWING);
+			if(targetIsAbove ? event.clientY >= mid : event.clientY <= mid) return;
+			table.insertBefore(draggedBridgeRow, targetIsAbove ? target : target.nextElementSibling);
 			updateBridgeOrderControls();
 		});
 		table.addEventListener('drop', function (event) {
