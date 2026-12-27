@@ -1131,7 +1131,10 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
     static $limitCopy = 0;
     $limitCopy++;
     if(!defined('ASR_MAX_BRIDGES')) define('ASR_MAX_BRIDGES', 100);
-    eval(str_replace('function asrSettingsExpandBridgeRowsPost(', 'function asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy . '(', substr($limitSource, $limitStart, $limitEnd - $limitStart)));
+    $limitTemp = tempnam(sys_get_temp_dir(), 'asr-limit-');
+    file_put_contents($limitTemp, "<?php\n" . str_replace('function asrSettingsExpandBridgeRowsPost(', 'function asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy . '(', substr($limitSource, $limitStart, $limitEnd - $limitStart)));
+    require $limitTemp;
+    unlink($limitTemp);
     $expand = 'asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy;
     $mkRows = static function(int $n): array {
         $fields = ['bridgeId' => [], 'bridgeTitle' => [], 'bridgeMmdvmService' => []];
