@@ -3864,6 +3864,21 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 	}
 }
 
+// A successful save answers with a redirect back to Settings, so a refresh cannot offer to send the old form again.
+// The success message travels in a one-minute cookie that this page reads once and clears.
+if(!empty($saveOk) && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !headers_sent()) {
+	$prgTarget = (string)($_SERVER['REQUEST_URI'] ?? '');
+	if($prgTarget === '' || $prgTarget[0] !== '/' || strpos($prgTarget, '//') === 0 || preg_match('/[\r\n\\\\]/', $prgTarget))
+		$prgTarget = '?section=' . rawurlencode((string)($modernSettingsSection ?? 'bridges'));
+	$prgSecure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+	setcookie('asr_settings_saved', '1', ['expires' => time() + 60, 'path' => '/', 'secure' => $prgSecure, 'httponly' => true, 'samesite' => 'Lax']);
+	header('Location: ' . $prgTarget, true, 303);
+	exit;
+}
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && ($_COOKIE['asr_settings_saved'] ?? '') === '1') {
+	$saveOk = true;
+	if(!headers_sent()) setcookie('asr_settings_saved', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+}
 $modernCanSave = !$modernSettings || in_array($modernSettingsSection, ['appearance', 'bridges', 'lookup', 'access'], true);
 $modernSaveLabels = [
 	'appearance' => 'Save Appearance Settings',

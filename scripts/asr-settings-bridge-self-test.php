@@ -1058,4 +1058,11 @@ check(str_contains($runtimeBlock, 'if (!readOk())') && str_contains($runtimeBloc
     && str_contains($runtimeBlock, "'protectedBanIdentities' => []") && str_contains($runtimeBlock, "'resourceWarnings' => []"),
     'Signed-out runtime config on a private node is not limited to branding.');
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $prgFile) {
+    $prgSource = (string) file_get_contents($prgFile);
+    check(str_contains($prgSource, "header('Location: ' . $prgTarget, true, 303)")
+        && str_contains($prgSource, "asr_settings_saved") && str_contains($prgSource, "if(!empty($saveOk) && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'"),
+        basename(dirname(dirname($prgFile))) . ': a successful Settings save redirects (303) so a refresh cannot resend the form.');
+}
+
 echo "ASR bridge Settings self-test passed\n";
