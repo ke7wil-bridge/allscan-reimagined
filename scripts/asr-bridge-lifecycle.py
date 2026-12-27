@@ -1735,6 +1735,16 @@ def self_test() -> None:
         unit.write_text(marker+"\n[Unit]\n")
         config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"custom","bridges":[free]}))
         assert not cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"] and unit.exists()
+        # Issue 902: an inactive DMR network goes while the active DMR network and
+        # YSF/P25 Net rows stay; the shared doorway is untouched.
+        ysf = {"id":"ysf_net","mode":"ysf","cardType":"ysf_net","node":"1999"}
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"freedmr","bridges":[free,ysf,p25]}))
+        prior = rpt.read_bytes()
+        assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
+        assert rpt.read_bytes()==prior and not unit.exists() and not directory.exists()
+        directory.mkdir(parents=True)
+        (directory / ".asr-bridge-owner.json").write_text(json.dumps(ownership_payload(identity, creation)))
+        unit.write_text(marker+"\n[Unit]\n")
         config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"custom","bridges":[]}))
         assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
         assert not unit.exists() and not directory.exists()
