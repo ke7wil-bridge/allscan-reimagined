@@ -30,6 +30,7 @@ COMMANDS = frozenset({
     "dmr-plan", "dmr-install", "dmr-diagnose",
     "dmr-security-update",
     "net-bridge-plan", "net-bridge-install", "net-bridge-reset",
+    "bridge-renumber-plan", "bridge-renumber",
 })
 UPDATE_OPERATIONS = frozenset({"check", "preflight", "queue", "recover", "rollback", "status", "diagnostic"})
 PROGRAMS = {

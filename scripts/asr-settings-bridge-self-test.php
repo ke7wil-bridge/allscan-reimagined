@@ -290,6 +290,26 @@ check(asrSettingsValidateDeletionPlan($all, [$standardRow], $confirmAll, ['avail
     && str_contains($error, 'VKDMR'), 'An unowned Net row was not refused by name: ' . $error);
 $ordered = asrSettingsOrderDeletionQueue(array_map(static fn($r) => ['bridgeId'=>$r['id']], $multiRows), $all, 'custom');
 check(end($ordered)['bridgeId'] === 'dmr_custom_net' && count($ordered) === 6, 'The active Net network must be queued last.');
+// Issue 866: renumbering saved bridges from Settings.
+$renumberBefore = [
+    ['id'=>'ysf_1002','mode'=>'ysf','cardType'=>'standard','node'=>'1002','title'=>'YSF'],
+    ['id'=>'dmr_freedmr','mode'=>'dmr','cardType'=>'standard','node'=>'1007','title'=>'FreeDMR'],
+    ['id'=>'dstar_1006','mode'=>'dstar','cardType'=>'standard','node'=>'1006','title'=>'D-Star'],
+    ['id'=>'zello','mode'=>'zello','cardType'=>'standard','node'=>'1010','title'=>'Zello'],
+    ['id'=>'beacon','mode'=>'beacon','cardType'=>'standard','node'=>'1977','title'=>'Beacon'],
+    ['id'=>'dmr_net','mode'=>'dmr','cardType'=>'dmr_net','node'=>'1999','title'=>'DMR Net'],
+];
+$renumberAfter = static function(array $changes) use ($renumberBefore) {
+    return array_map(static function($row) use ($changes) { if(isset($changes[$row['id']])) $row['node'] = $changes[$row['id']]; return $row; }, $renumberBefore);
+};
+check(asrSettingsRenumberMoves($renumberBefore, $renumberBefore, $error) === [], 'Unchanged numbers must not renumber.');
+check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter(['ysf_1002'=>'1008','dmr_freedmr'=>'1002']), $error)
+    === ['ysf_1002'=>'1008','dmr_freedmr'=>'1002'], 'Renumber moves were not detected: ' . $error);
+check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter(['dstar_1006'=>'1012']), $error) === ['dstar_1006'=>'1012'], 'D-Star renumber was refused: ' . $error);
+foreach([['zello','Zello'],['beacon','Beacon'],['dmr_net','1999']] as [$rid, $needle]) {
+    check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter([$rid=>'1020']), $error) === null
+        && str_contains($error, $needle) && str_contains($error, 'Nothing was saved'), "Renumber of $rid was not refused plainly: $error");
+}
 check(str_contains($settingsSource, "closest('.asr-bridge-settings-row, .asr-net-mode-settings-row')")
     && str_contains($settingsSource, "if(group && !group.querySelector('.asr-net-mode-settings-row')) group.remove()"),
     'Unified mode removal does not remove the empty Settings group.');
