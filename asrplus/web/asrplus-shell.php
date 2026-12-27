@@ -26,6 +26,7 @@ rules Rules
   capacity/#exempt-title Whitelist & exemptions
   bans/ Bans
   dtmf/ DTMF buttons
+  assist/ ASR Assist
   favorites/ Shared Favorites
   schedules/ Schedules
 alerts Alerts & email

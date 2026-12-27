@@ -1,6 +1,7 @@
-// ASR Assist on the ASRPlus dashboard. Plain commands only (node functions): it parses what was typed or spoken,
+// ASR Assist on the ASRPlus dashboard. Plain commands only (node functions): it reads what was typed or spoken,
 // then runs it through the dashboard's own control() path, so every existing permission, off-by-default switch,
-// signed command and live-status check still applies. Voice settings share the same browser keys as ASR.
+// signed command and live-status check still applies. Which node a phrase means, and commands for every node at
+// once, are worked out in assist-network.js. Voice settings share the same browser keys as ASR.
 (function (root) {
   'use strict'
   const UNITS = { zero: 0, oh: 0, one: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 }
@@ -154,46 +155,98 @@
   const flag = k => { try { return localStorage.getItem(k) === '1' } catch { return false } }
   const val = k => { try { return localStorage.getItem(k) || '' } catch { return '' } }
   const put = (k, v) => { try { localStorage.setItem(k, v) } catch { /* private mode */ } }
+  const OPEN = 'asrplus-assist-open'
+  const HOW = 'Turn it on in the menu: Rules, ASR Assist.'
   root.asrplusAssistInit = function (ctx) {
+    // The page says where the panel goes and what it may do (the ASR Assist page's choices).
+    const place = document.querySelector('#asr-assist-place'), center = document.querySelector('#command-center')
+    if (!place && !center) return
+    let may = {}
+    try { may = JSON.parse((place && place.dataset.panel) || '{}') || {} } catch { may = { on: false } }
+    const allowed = name => name === 'allNodes' ? may.allNodes === true : may[name] !== false
+    if (!allowed('on')) return
+    const net = root.asrplusAssistNetwork
     const section = document.createElement('section')
     section.id = 'asr-assist'; section.className = 'dashboard-section'; section.setAttribute('aria-label', 'ASR Assist')
-    section.innerHTML = '<details id="asr-assist-box"><summary><strong>ASR Assist</strong></summary><form id="asr-assist-form" class="network-command-entry"><input id="asr-assist-input" type="text" maxlength="200" autocomplete="off" aria-label="Ask ASR Assist" placeholder="For example: connect to 12345"><button type="submit">Send</button><button type="button" id="asr-assist-talk" hidden>Talk</button></form><div id="asr-assist-log" role="log" aria-live="polite"></div></details>'
-    const center = document.querySelector('#command-center'); if (!center) return
-    center.after(section)
+    section.innerHTML = '<details id="asr-assist-box"><summary><strong>ASR Assist</strong><span>Type or say what you want a node to do</span></summary><form id="asr-assist-form" class="network-command-entry"><input id="asr-assist-input" type="text" maxlength="200" autocomplete="off" aria-label="Ask ASR Assist" placeholder="For example: connect 12345 using my node"><button type="submit">Send</button><button type="button" id="asr-assist-talk" hidden>Talk</button></form><div id="asr-assist-log" role="log" aria-live="polite"></div><p class="asr-assist-foot">Say "help" for examples. <a href="assist/">Settings</a></p></details>'
+    if (place) place.append(section); else center.after(section)
+    const box = section.querySelector('#asr-assist-box'); box.open = flag(OPEN)
+    box.addEventListener('toggle', () => put(OPEN, box.open ? '1' : '0'))
     const input = section.querySelector('#asr-assist-input'), log = section.querySelector('#asr-assist-log'), talk = section.querySelector('#asr-assist-talk')
     const SR = root.SpeechRecognition || root.webkitSpeechRecognition
     const say = (text, who = 'assistant') => {
       const p = document.createElement('p'); p.dataset.who = who; p.textContent = plainDigits(text); log.append(p)
-      while (log.children.length > 8) log.firstChild.remove()
+      while (log.children.length > 60) log.firstChild.remove()
+      log.scrollTop = log.scrollHeight
       if (who === 'assistant' && flag(SPEAK) && 'speechSynthesis' in root) {
-        const s = root.speechSynthesis; s.cancel()
+        const s = root.speechSynthesis
         const v = bestVoice(s.getVoices(), val(VNAME))
         for (const c of spokenDigits(text).match(/[^.!?;:]+[.!?;:]*\s*/g) || []) { const u = new SpeechSynthesisUtterance(c.trim()); if (v) { u.voice = v; u.lang = v.lang } u.rate = Math.min(1.4, Math.max(0.7, Number(val(RATE)) || 1)); s.speak(u) }
       }
     }
+    // What became of each command sent here. Only the node's next live status proves a link: its receipt means the
+    // command ran, and a link can still fail to come up after that.
+    const following = new Map()
+    if (ctx.watch) ctx.watch((hub, message) => {
+      const m = message.match(/^(?:Connect|Disconnect|Node) (\d{3,10}): (.*)$/s); if (!m) return
+      const key = hub.id + ':' + m[1], sent = following.get(key); if (!sent) return
+      if (Date.now() > sent.until) { following.delete(key); return }
+      const good = /listed as connected/.test(m[2])
+      const bad = /reported it failed|not seen within|turned off|not available|refused|other than|cannot|not installed|Too many/i.test(m[2])
+      if (!good && !bad) return
+      following.delete(key)
+      if (good) say(hub.name + (sent.action === 'disconnect' ? ' is disconnected from ' : ' is connected to ') + m[1] + '.')
+      else if (/not seen within/.test(m[2])) say(sent.action === 'disconnect' ? hub.name + ' still shows ' + m[1] + ' connected after a minute. Check it before trying again.'
+        : hub.name + ' has not connected to ' + m[1] + ' after a minute. It may still be trying, or that node may be off or refusing links.', 'error')
+      else say(hub.name + ', node ' + m[1] + ': ' + m[2], 'error')
+    })
     let busy = false
+    const why = (hub, action, node) => !ctx.hubAllows(hub, action) ? 'That action is turned off for ' + hub.name + '.'
+      : ctx.commandAvailable && !ctx.commandAvailable(hub) ? hub.name + ' is not taking commands right now.'
+      : node && ctx.linkBusy && ctx.linkBusy(hub, node) ? hub.name + ' is still working on the last command for ' + node + '. Try again in a minute.' : ''
+    async function runSteps(plan, words) {
+      busy = true
+      try {
+        say('ASR Assist: ' + words)
+        // A few at a time, so one slow node never holds the others for long.
+        for (let i = 0; i < plan.steps.length; i += 5) {
+          await Promise.all(plan.steps.slice(i, i + 5).map(step => {
+            following.set(step.hub.id + ':' + step.node, { action: step.action, until: Date.now() + 210000 })
+            return Promise.resolve(ctx.control(step.hub, step.action, step.node, false, step.mode)).catch(() => say(step.hub.name + ': that did not run. Check its Node Messages.', 'error'))
+          }))
+        }
+      } finally { busy = false }
+    }
+    async function runLinks(cmd, hubs) {
+      if (cmd.error) { say(cmd.error); return }
+      if (!allowed('links')) { say('Connecting and disconnecting with ASR Assist is turned off. ' + HOW); return }
+      const plan = net.plan(cmd, hubs, ctx.selectedHub() || null, why)
+      if (plan.error) { say(plan.error); return }
+      if (plan.many && !allowed('allNodes')) { say('Commands for more than one node at once are turned off. ' + HOW); return }
+      for (const note of plan.notes) say(note)
+      if (!plan.steps.length) { if (!plan.notes.length) say('There is nothing to change.'); return }
+      const verb = { connect: 'connect', disconnect: 'disconnect', monitor: 'monitor', 'local-monitor': 'local monitor' }[cmd.action]
+      await runSteps(plan, plan.steps.map(step => verb + ' ' + step.node + ' on ' + step.hub.name).join('; ') + '.')
+    }
     async function run(text, spoken) {
       text = text.trim(); if (!text) return
       if (busy) { say('Still working on the last request. Try again in a moment.', 'error'); return }
+      if ('speechSynthesis' in root) root.speechSynthesis.cancel()
       say(spoken ? 'Heard: "' + text + '"' : text, 'you'); input.value = ''
-      const bc = parseBridge(text)
-      if (bc) { await runBridge(bc); return }
-      const bn = parseBan(text)
-      if (bn) { await runBan(bn); return }
+      const hubs = ctx.hubs()
+      const told = net.answer(text, hubs, ctx.talkers ? ctx.talkers() : [], ctx.selectedHub() || null, speechNumber)
+      if (told) { say(told); return }
+      const cut = net.takeWhere(text, hubs, speechNumber)
+      const bn = parseBan(cut.where && cut.where.all ? cut.text : text) // a ban always covers every node
+      if (bn) { if (allowed('bans')) await runBan(bn); else say('Bans with ASR Assist are turned off. ' + HOW); return }
       const sc = parseSchedule(text)
-      if (sc) { await runSchedule(sc); return }
-      const cmd = parse(text)
-      if (!cmd) { say('I only help with this network\'s nodes. Try "connect to 12345" or "disconnect from 12345".'); return }
-      if (cmd.error) { say(cmd.error); return }
-      const hubs = ctx.hubs(); const hub = pickHub(hubs, cmd.hubText, ctx.selectedHub())
-      if (!hub) { say(cmd.hubText ? 'I could not tell which hub you mean by "' + cmd.hubText + '".' : 'Pick a hub in the Command Center first, or say "on <hub name> connect to ' + cmd.node + '".'); return }
-      const act = cmd.action
-      if (!ctx.hubAllows(hub, act === 'disconnect' ? 'disconnect' : 'connect')) { say('That action is turned off for ' + hub.name + '.'); return }
-      busy = true
-      try {
-        say('ASR Assist: ' + act.replace('-', ' ') + ' ' + cmd.node + ' on ' + hub.name + '.')
-        await ctx.control(hub, act === 'disconnect' ? 'disconnect' : 'connect', cmd.node, false, act === 'monitor' || act === 'local-monitor' ? act : '')
-      } catch { say('That did not run. Check the Node Messages for the hub.', 'error') } finally { busy = false }
+      if (sc) { if (allowed('schedules')) await runSchedule(sc); else say('Schedules with ASR Assist are turned off. ' + HOW); return }
+      const bc = parseBridge(cut.text) || parseBridge(text)
+      if (bc) { if (allowed('bridges')) await runBridge(bc, cut.where); else say('Bridge commands with ASR Assist are turned off. ' + HOW); return }
+      const cmd = net.understand(text, hubs, speechNumber)
+      if (cmd) { await runLinks(cmd, hubs); return }
+      const plain = parse(text)
+      say(plain && plain.error ? plain.error : 'I only help with this network\'s nodes. Try "connect 12345 using ' + (hubs[0] ? hubs[0].name : 'my node') + '", "who is connected" or "help".')
     }
     async function runSchedule(sc) {
       if (sc.error) { say(sc.error); return }
@@ -229,21 +282,40 @@
         say(data.message || 'Done.')
       } catch (e) { say(e && e.message ? e.message : 'That did not run.', 'error') } finally { busy = false }
     }
-    async function runBridge(bc) {
+    async function runBridge(bc, where) {
       if (bc.error) { say(bc.error); return }
-      const hubs = ctx.hubs(); const hub = pickHub(hubs, bc.hubText, ctx.selectedHub())
-      if (!hub) { say(bc.hubText ? 'I could not tell which hub you mean by "' + bc.hubText + '".' : 'Pick a hub in the Command Center first, or add "on <hub name>".'); return }
+      const hubs = ctx.hubs(), group = where && (where.all ? hubs : where.set)
+      if (group && !allowed('allNodes')) { say('Commands for more than one node at once are turned off. ' + HOW); return }
+      if (group && bc.kind === 'net' && bc.op !== 'disconnect') { say('Pointing every Net Bridge at the same place would make a loop. Do that on one node.'); return }
+      if (!group) {
+        const hub = where && where.hub ? where.hub : pickHub(hubs, bc.hubText, ctx.selectedHub())
+        if (!hub) { say(bc.hubText ? 'I could not tell which hub you mean by "' + bc.hubText + '".' : 'Pick a hub in the Command Center first, or add "on <hub name>".'); return }
+        await bridgeOn(hub, bc); return
+      }
+      // Every node: only those where there is something to do, and only where bridge controls are on.
+      const off = [], todo = []
+      for (const hub of group) {
+        const present = bc.kind === 'kick' ? findKick(hub, bc.who, bc.bridgeText).length : findNetCard(hub)
+        if (!present) continue
+        if (!ctx.bridgeControl || !ctx.hubAllows(hub, 'bridgeControl')) off.push(hub.name); else todo.push(hub)
+      }
+      if (off.length) say('Bridge controls are turned off for ' + off.join(', ') + '.')
+      if (!todo.length) { if (!off.length) say(bc.kind === 'kick' ? 'I do not see ' + bc.who + ' connected to a bridge on any node.' : 'I do not see a Net Bridge on any node.'); return }
+      for (const hub of todo) await bridgeOn(hub, bc, true)
+    }
+    async function bridgeOn(hub, bc, each) {
       if (!ctx.bridgeControl || !ctx.hubAllows(hub, 'bridgeControl')) { say('Bridge controls are turned off for ' + hub.name + '.'); return }
       busy = true
       try {
         if (bc.kind === 'kick') {
           const hits = findKick(hub, bc.who, bc.bridgeText)
           if (!hits.length) { say('I do not see ' + bc.who + ' connected to a bridge on ' + hub.name + '.'); return }
-          if (hits.length > 1) { say(bc.who + ' is on more than one bridge (' + hits.map(h => h.card.title).join(', ') + '). Say "kick ' + bc.who + ' from <bridge>".'); return }
-          const { card, client } = hits[0]
-          if (!card.kickControl) { say('Kick is not available for ' + card.title + ' on ' + hub.name + '.'); return }
-          say('ASR Assist: kick ' + client.identity + ' from ' + card.title + ' on ' + hub.name + '.')
-          await ctx.bridgeControl(hub, card, 'kick', client.identity, { clientId: client.clientId || '' })
+          if (hits.length > 1 && !each) { say(bc.who + ' is on more than one bridge (' + hits.map(h => h.card.title).join(', ') + '). Say "kick ' + bc.who + ' from <bridge>".'); return }
+          for (const { card, client } of hits) {
+            if (!card.kickControl) { say('Kick is not available for ' + card.title + ' on ' + hub.name + '.'); continue }
+            say('ASR Assist: kick ' + client.identity + ' from ' + card.title + ' on ' + hub.name + '.')
+            await ctx.bridgeControl(hub, card, 'kick', client.identity, { clientId: client.clientId || '' })
+          }
           return
         }
         const card = findNetCard(hub)

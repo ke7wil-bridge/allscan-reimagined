@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from asrplus_command_integrity import IntegrityError, canonical_json
+import asrplus_assist_format
 import asrplus_exempt_list
 import asrplus_favorites
 
@@ -104,6 +105,9 @@ BLOB_SETTINGS: dict[str, int] = {"capacityRecording": 130_000}
 # these buttons in ASR (up to 24, in order) and keeps its own list aside, to
 # put back when sharing is turned off. Same rules as ASR's own editor.
 DTMF_SETTINGS: dict[str, int] = {"sharedDtmf": 24}
+# Optional ASR Assist settings for the node (off unless the operator turns them
+# on). None: the node keeps its own. Never carries the cloud API key.
+ASSIST_SETTINGS = frozenset({"assistSettings"})
 # The network's bridges and whitelist, scoped per ingress, signed on its own
 # with the master's Ed25519 key (see asrplus_exempt_list). Only its shape is
 # checked here; a node uses it only after that signature verifies.
@@ -113,7 +117,7 @@ DTMF_LABEL = re.compile(r"[^,\x00-\x1f\x7f<>]{1,40}")
 DTMF_COMMAND = re.compile(r"\*[0-9A-Da-d#;]{1,40}")
 DEFAULTS: dict[str, Any] = {name: spec[3] for name, spec in SETTINGS.items()} | {
     name: [] for name in LIST_SETTINGS} | {name: None for name in BLOB_SETTINGS} | {
-    name: None for name in DTMF_SETTINGS} | {name: None for name in EXEMPT_LIST_SETTINGS} | {"sharedFavorites": None}
+    name: None for name in DTMF_SETTINGS} | {name: None for name in ASSIST_SETTINGS} | {name: None for name in EXEMPT_LIST_SETTINGS} | {"sharedFavorites": None}
 
 
 def _valid_dtmf(name: str, value: Any) -> list[dict] | None:
@@ -167,6 +171,12 @@ def validate_settings(settings: Any) -> dict[str, Any]:
             continue
         if name in DTMF_SETTINGS:
             cleaned[name] = _valid_dtmf(name, value)
+            continue
+        if name in ASSIST_SETTINGS:
+            try:
+                cleaned[name] = None if value is None else asrplus_assist_format.check(value)
+            except asrplus_assist_format.AssistError as error:
+                raise IntegrityError(f"policy setting {name}: {error}") from None
             continue
         if name in EXEMPT_LIST_SETTINGS:
             try:
@@ -358,7 +368,7 @@ def apply_policy(document: Any, key: bytes, key_id: str, hub: str, node: str, *,
 
 
 __all__ = [
-    "AUDIT_FILE", "BLOB_SETTINGS", "DEFAULTS", "DTMF_SETTINGS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
+    "ASSIST_SETTINGS", "AUDIT_FILE", "BLOB_SETTINGS", "DEFAULTS", "DTMF_SETTINGS", "LAST_GOOD_FILE", "LIST_SETTINGS", "POLICY_FILE", "SETTINGS", "apply_policy",
     "digest", "effective", "load_active", "sign_policy", "sign_policy_ack", "validate_settings",
     "verify_policy", "verify_policy_ack",
 ]
