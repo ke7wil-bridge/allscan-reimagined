@@ -72,7 +72,9 @@ def run_host(command: str, *, allow_pending: bool = False,
         raise RuntimeError("container profile unavailable")
     if command == "module show like chan_usrp.so" or re.fullmatch(
             r"rpt (?:stats|lstats|show channels) [0-9]{3,10}", command):
-        runtime = module.validate_read_profile(profile)
+        # Same fresh per-request inventory, read over the Engine API socket
+        # instead of starting the Docker CLI for each check.
+        runtime = module.validate_read_profile(profile, module.docker_engine_run)
     else:
         # Keep the existing fresh validation path for mutating commands.
         module.validate_active_profile(profile)
@@ -81,7 +83,7 @@ def run_host(command: str, *, allow_pending: bool = False,
                       allow_install_verify=allow_install_verify)
     argv = ["/usr/bin/docker", "exec", runtime,
             "/usr/sbin/asterisk", "-rx", command]
-    return subprocess.run(
+    return module.docker_engine_run(
         argv, capture_output=True, text=True,
         timeout=HOST_COMMAND_TIMEOUT, check=False,
     )

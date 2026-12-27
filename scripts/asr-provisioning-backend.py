@@ -7,12 +7,18 @@ presence.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import grp
+import locale
 import os
 import re
+import socket
+import struct
 import subprocess
 import tempfile
+import time
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -378,6 +384,149 @@ def validate_read_profile(profile: ContainerProfile,
     runtime_id = names[profile.asterisk_container]
     validate_asterisk_runtime(runtime_id, runner)
     return runtime_id
+
+
+DOCKER_SOCKET = "/var/run/docker.sock"
+PS_ARGV = ["docker", "ps", "--no-trunc", "--filter", "status=running", "--format", "{{.ID}} {{.Names}}"]
+
+
+class _EngineConnection(http.client.HTTPConnection):
+    def __init__(self, deadline: float | None):
+        super().__init__("localhost")
+        self._deadline = deadline
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        _engine_timeout(self.sock, self._deadline)
+        self.sock.connect(DOCKER_SOCKET)
+
+
+class _EngineError(Exception):
+    pass
+
+
+def _engine_timeout(sock: socket.socket | None, deadline: float | None) -> None:
+    if sock is None or deadline is None:
+        return
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    sock.settimeout(left)
+
+
+def _engine_request(method: str, path: str, deadline: float | None, body: Any = None):
+    connection = _EngineConnection(deadline)
+    try:
+        connection.request(method, path, None if body is None else json.dumps(body),
+                           {"Content-Type": "application/json"} if body is not None else {})
+        response = connection.getresponse()
+        _engine_timeout(connection.sock, deadline)
+        data = response.read()
+    finally:
+        connection.close()
+    if response.status >= 300:
+        try:
+            message = json.loads(data).get("message", "")
+        except (ValueError, AttributeError):
+            message = data.decode("utf-8", "replace").strip()
+        raise _EngineError(message or f"HTTP {response.status}")
+    return json.loads(data) if data else None
+
+
+def _engine_exec(target: str, command: list[str], deadline: float | None) -> tuple[int, bytes, bytes]:
+    created = _engine_request("POST", f"/containers/{urllib.parse.quote(target, safe='')}/exec", deadline,
+                              {"Cmd": command, "AttachStdin": False, "AttachStdout": True,
+                               "AttachStderr": True, "Tty": False})
+    exec_id = created["Id"]
+    if not isinstance(exec_id, str) or not re.fullmatch(r"[0-9a-f]{64}", exec_id):
+        raise _EngineError("invalid exec identity")
+    connection = _EngineConnection(deadline)
+    streams = {1: bytearray(), 2: bytearray()}
+    try:
+        connection.request("POST", f"/exec/{exec_id}/start", json.dumps({"Detach": False, "Tty": False}),
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        if response.status >= 300:
+            raise _EngineError(response.read().decode("utf-8", "replace").strip())
+        while True:
+            _engine_timeout(connection.sock, deadline)
+            header = response.read(8)
+            if len(header) < 8:
+                break
+            size = struct.unpack(">I", header[4:])[0]
+            frame = response.read(size)
+            if header[0] in streams:
+                streams[header[0]].extend(frame)
+    finally:
+        connection.close()
+    state = _engine_request("GET", f"/exec/{exec_id}/json", deadline)
+    code = state.get("ExitCode") if isinstance(state, dict) else None
+    return (code if type(code) is int else 1), bytes(streams[1]), bytes(streams[2])
+
+
+def _default_docker_context() -> bool:
+    """True only when the CLI would also talk to the default local socket."""
+    path = Path(os.environ.get("HOME") or "/root") / ".docker" / "config.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("currentContext") in (None, "", "default")
+
+
+def docker_engine_run(argv: list[str], *, capture_output: bool = False, text: bool = False,
+                      check: bool = False, timeout: float | None = None, **kwargs: Any):
+    """Drop-in for ``subprocess.run`` on the broker's fixed read-only Docker calls.
+
+    Only ``docker ps`` (the exact running-inventory format), ``docker inspect
+    --type container IDS`` and ``docker exec TARGET CMD...`` are answered over
+    the local Engine API socket, which avoids starting the Docker CLI for each
+    fresh per-request check. The same requests reach the same daemon; anything
+    else, or any non-default Docker client configuration, runs the CLI as
+    before. Results, exit codes, timeouts and errors keep the CLI's shape.
+    """
+    command = list(argv)
+    shape = None
+    if capture_output and not check and not kwargs and command and command[0] in ("docker", "/usr/bin/docker"):
+        if command == PS_ARGV:
+            shape = "ps"
+        elif command[1:4] == ["inspect", "--type", "container"] and len(command) > 4:
+            shape = "inspect"
+        elif len(command) > 3 and command[1] == "exec" and CONTAINER_RE.fullmatch(command[2]):
+            shape = "exec"
+    if (shape is None or any(os.environ.get(name) for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"))
+            or not _default_docker_context()):
+        return subprocess.run(argv, capture_output=capture_output, text=text, check=check,
+                              timeout=timeout, **kwargs)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    code, out, err = 0, b"", b""
+    try:
+        if shape == "ps":
+            rows = _engine_request("GET", "/containers/json?" + urllib.parse.urlencode(
+                {"filters": json.dumps({"status": ["running"]})}), deadline)
+            out = "".join(f"{row['Id']} {','.join(n[1:] if n.startswith('/') else n for n in row['Names'])}\n"
+                          for row in rows).encode()
+        elif shape == "inspect":
+            found = []
+            for name in command[4:]:
+                try:
+                    found.append(_engine_request("GET", f"/containers/{urllib.parse.quote(name, safe='')}/json", deadline))
+                except _EngineError as exc:
+                    code, err = 1, err + f"Error: {exc}\n".encode()
+            out = (json.dumps(found, indent=4) + "\n").encode()
+        else:
+            code, out, err = _engine_exec(command[2], command[3:], deadline)
+    except (TimeoutError, socket.timeout):
+        raise subprocess.TimeoutExpired(argv, timeout) from None
+    except (_EngineError, OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+        code, out, err = 1, b"", f"Error response from daemon: {exc}\n".encode()
+    if text:
+        encoding = locale.getpreferredencoding(False)
+        out = out.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+        err = err.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+    return subprocess.CompletedProcess(argv, code, out, err)
 
 
 def asterisk_module_available(module: str = "chan_usrp.so") -> bool:

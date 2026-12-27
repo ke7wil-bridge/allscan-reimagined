@@ -339,12 +339,18 @@ def test_read_profile_snapshot(backend, adapter) -> None:
             events.append(("exec", argv[2]))
             return subprocess.CompletedProcess(argv, 0, "", "")
         try:
+            def read(_profile, runner):
+                assert runner is run  # fresh inventory goes through the Engine API runner
+                events.append("read")
+                return "b" * 64
+            def cli(*args, **kwargs):
+                raise AssertionError("broker exec must use the Engine API runner")
             adapter.backend = lambda: SimpleNamespace(
-                load_profile=lambda: selected,
-                validate_read_profile=lambda _: events.append("read") or "b" * 64,
+                load_profile=lambda: selected, docker_engine_run=run,
+                validate_read_profile=read,
                 validate_active_profile=lambda _: events.append("mutation"))
             adapter.authorize_command = lambda *args, **kwargs: events.append("auth")
-            adapter.subprocess.run = run
+            adapter.subprocess.run = cli
             adapter.run_host("rpt lstats 641890")
             assert events == ["read", "auth", ("exec", "b" * 64)]
             events.clear()
