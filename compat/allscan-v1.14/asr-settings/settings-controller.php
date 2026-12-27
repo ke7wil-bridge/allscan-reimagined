@@ -2212,7 +2212,7 @@ function asrSettingsDmrServerCatalog() {
 			array('label' => 'Bulgaria', 'host' => 'fdmrbg.ddns.net', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'EU', 'host' => 'freedmreu.gb7fr.org.uk', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'France', 'host' => 'alpes-grenoble.ovh', 'port' => 62031, 'password' => 'passw0rd'),
-			array('label' => 'Germany', 'host' => '178.254.30.151', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'Germany', 'host' => '178.254.30.151', 'port' => 62031, 'password' => 'passw0rd'), // NOSONAR public master server address
 			array('label' => 'Greece', 'host' => 'dmr.freedmr.gr', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'Italy', 'host' => 'hotspots.freedmr.it', 'port' => 62031, 'password' => 'PASSWORD'),
 			array('label' => 'Italy Calabria', 'host' => 'freedmr.italynetwork.org', 'port' => 62031, 'password' => 'passw0rd'),
@@ -2234,70 +2234,70 @@ function asrSettingsDmrServerCatalog() {
 			array('label' => 'USA Central', 'host' => 'usacentral.ddns.net', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'USA Florida', 'host' => 'freedmr.dvswitch.org', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'USA Los Angeles', 'host' => 'socal-freedmr.ddns.net', 'port' => 62031, 'password' => 'passw0rd'),
-			array('label' => 'USA New England', 'host' => '155.138.154.33', 'port' => 62031, 'password' => 'passw0rd'),
+			array('label' => 'USA New England', 'host' => '155.138.154.33', 'port' => 62031, 'password' => 'passw0rd'), // NOSONAR public master server address
 			array('label' => 'USA San Francisco', 'host' => 'us-sf.freedmr.cc', 'port' => 62031, 'password' => 'passw0rd'),
 			array('label' => 'USA South East', 'host' => 'usasoutheast.net', 'port' => 62031, 'password' => 'passw0rd'),
 		),
 		'dmrplus' => array(
-			array('label' => 'Australia', 'host' => '43.245.72.66', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Australia (DMO)', 'host' => '43.245.72.67', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Australia (VKDMR, HAMNET)', 'host' => '44.136.160.146', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Austria', 'host' => '89.185.97.36', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Austria (DMO)', 'host' => '89.185.97.34', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Austria (M-Link)', 'host' => '89.185.97.38', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Brazil', 'host' => '191.252.103.40', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Bulgaria', 'host' => '77.85.192.92', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Bulgaria (hotspots)', 'host' => '185.80.0.40', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Canada (MOTOTRBO, HAMNET)', 'host' => '44.31.14.13', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Canada (repeaters, HAMNET)', 'host' => '44.31.14.12', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Central America', 'host' => '194.164.167.181', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Denmark', 'host' => '77.243.53.206', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'France (France 3)', 'host' => '135.125.205.227', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Germany (DB0FEU)', 'host' => '80.152.206.180', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Germany (DMR DL)', 'host' => '5.28.41.138', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Germany (hotspots)', 'host' => '91.132.144.235', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Germany (North)', 'host' => '176.10.105.252', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Germany (repeaters)', 'host' => '152.89.107.65', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Greece (DMO 2)', 'host' => '62.38.92.101', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Greece (DMO)', 'host' => '159.173.142.247', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Greece (repeaters)', 'host' => '195.251.201.214', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Italy (Digital Italia)', 'host' => '145.239.75.155', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Mexico', 'host' => '167.88.169.17', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Moldova', 'host' => '91.211.48.135', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Netherlands', 'host' => '185.94.244.38', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Netherlands (HAMNET)', 'host' => '44.52.120.20', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'New Zealand', 'host' => '125.236.213.71', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'New Zealand (HAMNET)', 'host' => '44.136.160.151', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'New Zealand (hotspots)', 'host' => '182.255.91.35', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Poland', 'host' => '88.220.250.55', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Portugal', 'host' => '164.68.117.231', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Region not stated (CLAND)', 'host' => '209.225.101.170', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Region not stated (DMR Gateway)', 'host' => '183.98.162.13', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Region not stated (DOMREP)', 'host' => '172.105.158.111', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Region not stated (HamCloud)', 'host' => '137.226.79.122', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Romania', 'host' => '82.79.68.4', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'South Korea', 'host' => '112.169.124.96', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain', 'host' => '117.55.230.159', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain (Andalucía)', 'host' => '57.131.25.19', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain (Catalonia)', 'host' => '212.227.84.193', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain (EA3)', 'host' => '80.211.132.91', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain (EA4)', 'host' => '80.211.226.37', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain (EA5)', 'host' => '212.227.87.198', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Spain (hotspots)', 'host' => '212.237.3.141', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Sweden', 'host' => '46.59.68.211', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Switzerland', 'host' => '195.225.116.246', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Switzerland (DMO)', 'host' => '195.225.116.251', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'United Kingdom', 'host' => '172.237.116.153', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'Uruguay', 'host' => '113.20.7.188', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA', 'host' => '62.146.230.148', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (AmComm)', 'host' => '45.33.17.82', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (Chicago)', 'host' => '207.148.14.103', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (Illinois)', 'host' => '74.91.115.138', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (Minnesota)', 'host' => '173.20.7.139', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (New England)', 'host' => '45.76.167.203', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (New York)', 'host' => '192.241.175.221', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (Ozarks)', 'host' => '45.33.126.247', 'port' => 55555, 'password' => 'PASSWORD'),
-			array('label' => 'USA (Texas)', 'host' => '155.138.244.37', 'port' => 55555, 'password' => 'PASSWORD'),
+			array('label' => 'Australia', 'host' => '43.245.72.66', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Australia (DMO)', 'host' => '43.245.72.67', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Australia (VKDMR, HAMNET)', 'host' => '44.136.160.146', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Austria', 'host' => '89.185.97.36', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Austria (DMO)', 'host' => '89.185.97.34', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Austria (M-Link)', 'host' => '89.185.97.38', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Brazil', 'host' => '191.252.103.40', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Bulgaria', 'host' => '77.85.192.92', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Bulgaria (hotspots)', 'host' => '185.80.0.40', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Canada (MOTOTRBO, HAMNET)', 'host' => '44.31.14.13', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Canada (repeaters, HAMNET)', 'host' => '44.31.14.12', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Central America', 'host' => '194.164.167.181', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Denmark', 'host' => '77.243.53.206', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'France (France 3)', 'host' => '135.125.205.227', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (DB0FEU)', 'host' => '80.152.206.180', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (DMR DL)', 'host' => '5.28.41.138', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (hotspots)', 'host' => '91.132.144.235', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (North)', 'host' => '176.10.105.252', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Germany (repeaters)', 'host' => '152.89.107.65', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Greece (DMO 2)', 'host' => '62.38.92.101', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Greece (DMO)', 'host' => '159.173.142.247', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Greece (repeaters)', 'host' => '195.251.201.214', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Italy (Digital Italia)', 'host' => '145.239.75.155', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Mexico', 'host' => '167.88.169.17', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Moldova', 'host' => '91.211.48.135', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Netherlands', 'host' => '185.94.244.38', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Netherlands (HAMNET)', 'host' => '44.52.120.20', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'New Zealand', 'host' => '125.236.213.71', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'New Zealand (HAMNET)', 'host' => '44.136.160.151', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'New Zealand (hotspots)', 'host' => '182.255.91.35', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Poland', 'host' => '88.220.250.55', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Portugal', 'host' => '164.68.117.231', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (CLAND)', 'host' => '209.225.101.170', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (DMR Gateway)', 'host' => '183.98.162.13', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (DOMREP)', 'host' => '172.105.158.111', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Region not stated (HamCloud)', 'host' => '137.226.79.122', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Romania', 'host' => '82.79.68.4', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'South Korea', 'host' => '112.169.124.96', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain', 'host' => '117.55.230.159', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (Andalucía)', 'host' => '57.131.25.19', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (Catalonia)', 'host' => '212.227.84.193', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (EA3)', 'host' => '80.211.132.91', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (EA4)', 'host' => '80.211.226.37', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (EA5)', 'host' => '212.227.87.198', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Spain (hotspots)', 'host' => '212.237.3.141', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Sweden', 'host' => '46.59.68.211', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Switzerland', 'host' => '195.225.116.246', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Switzerland (DMO)', 'host' => '195.225.116.251', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'United Kingdom', 'host' => '172.237.116.153', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'Uruguay', 'host' => '113.20.7.188', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA', 'host' => '62.146.230.148', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (AmComm)', 'host' => '45.33.17.82', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Chicago)', 'host' => '207.148.14.103', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Illinois)', 'host' => '74.91.115.138', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Minnesota)', 'host' => '173.20.7.139', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (New England)', 'host' => '45.76.167.203', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (New York)', 'host' => '192.241.175.221', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Ozarks)', 'host' => '45.33.126.247', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
+			array('label' => 'USA (Texas)', 'host' => '155.138.244.37', 'port' => 55555, 'password' => 'PASSWORD'), // NOSONAR public master server address
 		),
 		'systemx' => array(
 			array('label' => 'Europe', 'host' => 'europe.freestar.network', 'port' => 62031, 'password' => 'passw0rd'),
