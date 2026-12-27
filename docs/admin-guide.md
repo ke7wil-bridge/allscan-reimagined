@@ -343,7 +343,9 @@ Most HTTPS-only nodes need nothing. If the health check cannot verify your certi
 
 ### HTTPS through a local proxy
 
-Tailscale Serve is trusted automatically at install and update. For another local HTTPS proxy, add its exact public host name, one per line, to `/etc/allscan-reimagined-trusted-loopback-tls-hosts`.
+Tailscale Serve on the node itself is trusted automatically at install and update, on port 443 or any other port. If you add or change a Serve port later, run the update again or add the name by hand. For another local HTTPS proxy, add its exact public host name, one per line, to `/etc/allscan-reimagined-trusted-loopback-tls-hosts`. Include the port when the address has one other than 443, for example `node.example.ts.net:8443`.
+
+If the HTTPS proxy runs on another computer (for example, a virtual machine reached through Serve on its host), also add the one address the proxy connects from to `/etc/allscan-reimagined-trusted-proxies`. Never list a range. Both files must be owned by root and not writable by others.
 
 ### Web log space
 
