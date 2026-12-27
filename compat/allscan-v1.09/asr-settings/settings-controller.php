@@ -4695,7 +4695,7 @@ if($asrTimerSelected !== '') {
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-digital-label>DMR ID</span><input form="asrBridgeSetupControls" data-bridge-setup-digital-id type="number" min="1" max="9999999" placeholder="1234567" value="<?php echo $setupDmrIdDefault > 0 ? (int)$setupDmrIdDefault : ''; ?>"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-digital hidden><span data-bridge-setup-destination-label>Talkgroup</span><input form="asrBridgeSetupControls" data-bridge-setup-destination type="text" inputmode="numeric" pattern="[0-9]+" maxlength="8" placeholder="64189"></label>
 				<label class="asr-setup-field asr-setup-field-medium" data-bridge-setup-tgif-auth hidden><span>TGIF DMR Connection</span><select form="asrBridgeSetupControls" data-bridge-setup-tgif-auth-mode><option value="secured">Secured (recommended; hotspot key)</option><option value="legacy">Legacy (limited; shared password)</option></select><small>Use Secured for normal operation, secure-only talkgroups, and TGIF static talkgroups. Sign in at tgif.network, open your callsign menu → User Security, and copy the key for your DMR ID. This is not your TGIF website password or a Static TG API token.</small></label>
-				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth hidden><span>TGIF Hotspot ESSID <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic"><small>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID. Each bridge on this node needs its own ESSID; 99 is the common choice for a Standard Bridge.</small></label>
+				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-tgif-auth data-bridge-setup-essid-field hidden><span data-bridge-setup-essid-label>TGIF Hotspot ESSID <small>(optional)</small></span><input form="asrBridgeSetupControls" data-bridge-setup-tgif-essid type="number" min="1" max="99" placeholder="Automatic"><small data-bridge-setup-essid-help>For seven-digit subscriber IDs only. Six-digit repeater IDs are used unchanged and must not have an ESSID. Each bridge on this node needs its own ESSID; 99 is the common choice for a Standard Bridge.</small></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>Timeslot</span><select form="asrBridgeSetupControls" data-bridge-setup-dmr-timeslot><option value="2">TS2</option><option value="1">TS1</option></select></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>DMR → ASL Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-dmr-to-asl-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
 				<label class="asr-setup-field asr-setup-field-short" data-bridge-setup-direct-dmr hidden><span>ASL → DMR Gain (dB)</span><input form="asrBridgeSetupControls" data-bridge-setup-asl-to-dmr-gain type="number" min="-20" max="12" step="0.5" value="0"></label>
@@ -5975,6 +5975,20 @@ if($asrTimerSelected !== '') {
 		if(setupFields.setupHost) setupFields.setupHost.placeholder = isDmr && dmrNetwork !== 'tgif' ? 'Required: network master hostname' : selected.host;
 		if(setupFields.setupPort) setupFields.setupPort.value = isDmr && (dmrNetwork === 'dmrplus' || dmrNetwork === 'vkdmr') ? '55555' : selected.port;
 		if(setupFields.setupDestination) setupFields.setupDestination.value = selected.destination;
+		// ESSID box for every DMR network: blank uses ASR's number for the network; a Net Bridge starts 20 higher so it never matches a Standard bridge of the same network.
+		var essidDefaults = {freedmr: 11, dmrplus: 12, systemx: 13, amcomm: 14, vkdmr: 15, custom: 16};
+		var essidField = document.querySelector('[data-bridge-setup-essid-field]');
+		if(essidField && setupFields.setupTgifEssid) {
+			var essidNetwork = isDmr && dmrNetwork !== 'tgif';
+			essidField.hidden = !isDmr;
+			var essidLabel = document.querySelector('[data-bridge-setup-essid-label]');
+			var essidHelp = document.querySelector('[data-bridge-setup-essid-help]');
+			if(essidHelp && !essidHelp.dataset.plain) essidHelp.dataset.plain = essidHelp.textContent;
+			if(essidLabel) essidLabel.innerHTML = essidNetwork ? 'Hotspot ESSID <small>(optional)</small>' : 'TGIF Hotspot ESSID <small>(optional)</small>';
+			if(essidHelp) essidHelp.textContent = essidNetwork ? 'For seven-digit DMR IDs only. Leave it as it is unless you know you need a different one. Each login to a network needs its own number: this node uses 11 to 16 for Standard bridges, and a Net Bridge starts 20 higher (31 to 36).' : essidHelp.dataset.plain;
+			var essidDefault = essidNetwork && essidDefaults[dmrNetwork] && String(setupFields.setupDigitalId ? setupFields.setupDigitalId.value : '').replace(/\D/g, '').length === 7 && path === 'net' ? String(essidDefaults[dmrNetwork] + 20) : '';
+			autoSet(setupFields.setupTgifEssid, essidDefault);
+		}
 		// #877: server list, public password and option defaults for the chosen DMR network.
 		var serverField = document.querySelector('[data-bridge-setup-server-field]');
 		var serverSelect = document.querySelector('[data-bridge-setup-server]');
