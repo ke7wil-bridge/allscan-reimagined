@@ -118,7 +118,7 @@ function asrSettingsCleanLogo($value) {
 		return asrSettingsWebPath('asr-logo-bright-r-tight.png');
 	$value = asrRebaseLegacyWebPath($value);
 	$localPrefix = preg_quote(rtrim((string) $urlbase, '/'), '#');
-	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+$#', $value))
+	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+(\?v=[0-9]+)?$#', $value))
 		return $value;
 	if(preg_match('#^https?://[A-Za-z0-9._~:/?#\[\]@!$&\'()*+,;=%-]+$#', $value))
 		return $value;
@@ -168,7 +168,8 @@ function asrSettingsHandleLogoUpload(&$error) {
 		$old = $uploadDir . '/header-logo.' . $oldExt;
 		if($old !== $target && file_exists($old)) @unlink($old);
 	}
-	return asrSettingsUploadUrl() . '/header-logo.' . $ext;
+	// The version makes browsers fetch the new image instead of showing the cached old one.
+	return asrSettingsUploadUrl() . '/header-logo.' . $ext . '?v=' . time();
 }
 
 function asrSettingsCleanBridgeId($value) {
@@ -4495,6 +4496,9 @@ if(!empty($saveOk)) {
 }
 if(!empty($saveError))
 	errMsg($saveError);
+// PHP drops the whole form when a request is over post_max_size; say so instead of reverting silently.
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0)
+	errMsg('Nothing was saved: the upload was too large for this node. Use a smaller image.');
 if(!empty($ysfImportOk))
 	okMsg($ysfImportOk);
 if(!empty($ysfImportError))
@@ -4765,6 +4769,8 @@ if($asrTimerSelected !== '') {
 				if(file.size > 8 * 1024 * 1024) { input.value = ''; alert('Header logo must be 8 MB or smaller.'); return; }
 				if(!window.createImageBitmap || !window.DataTransfer) return;
 				var done = function() { input.setCustomValidity(''); };
+				var refuse = function(message) { input.value = ''; done(); alert(message); };
+				var tooBig = 'This image could not be shrunk. Use an image under 2 MB.';
 				input.setCustomValidity('Still shrinking the image. Try again in a moment.');
 				createImageBitmap(file).then(function(image) {
 					var scale = Math.min(1, 512 / Math.max(image.width, image.height));
@@ -4779,9 +4785,10 @@ if($asrTimerSelected !== '') {
 							transfer.items.add(new File([blob], 'header-logo.' + blob.type.split('/')[1], {type: blob.type}));
 							input.files = transfer.files;
 						}
+						if(input.files[0] && input.files[0].size > 2 * 1024 * 1024) return refuse(tooBig);
 						done();
 					}, file.type, 0.85);
-				}).catch(done);
+				}).catch(function() { refuse('That file could not be read as an image. Use a PNG, JPEG, or WebP.'); });
 			});
 		})();
 		</script>
