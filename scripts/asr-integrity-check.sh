@@ -206,7 +206,7 @@ if [ "$needs_reapply" -eq 0 ]; then
   files_match "$MASTER_DIR/scripts/asr-asterisk-read.sh" \
     /usr/local/sbin/allscan-reimagined-asterisk-read || needs_reapply=1
 fi
-if [ "$needs_reapply" -eq 0 ]; then
+if [ "$needs_reapply" -eq 0 ] && [ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]; then
   files_match "$MASTER_DIR/scripts/asr-reboot-helper.sh" \
     /usr/local/sbin/allscan-reimagined-reboot || needs_reapply=1
 fi

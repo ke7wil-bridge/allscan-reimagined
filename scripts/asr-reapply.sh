@@ -365,7 +365,14 @@ fi
 
 install -o root -g root -m 755 "$MASTER_DIR/bin/allscan_wt_clients.sh" /usr/local/bin/allscan_wt_clients.sh
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-asterisk-read.sh" /usr/local/sbin/allscan-reimagined-asterisk-read
-install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
+# Rollback runs this newer reapply against an older release tree that predates
+# the reboot helper (rc.1.1 -> rc.1); install only what that tree ships.
+if [ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]; then
+  install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-reboot-helper.sh" /usr/local/sbin/allscan-reimagined-reboot
+else
+  # Do not leave the older release with the newer release's helper.
+  rm -f /usr/local/sbin/allscan-reimagined-reboot
+fi
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-friendly-names.php" /usr/local/sbin/allscan-reimagined-friendly-names
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-bridge-clients.php" /usr/local/sbin/allscan-reimagined-bridge-clients
 install -o root -g root -m 755 "$MASTER_DIR/scripts/asr-manager-perms.sh" /usr/local/sbin/allscan-reimagined-manager-perms

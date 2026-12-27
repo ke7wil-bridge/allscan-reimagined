@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import runpy
 from pathlib import Path
 import shutil
@@ -1262,6 +1263,43 @@ def exercise_reapply_kick_admin_guard(scripts_dir: Path) -> None:
         assert (dest / "asr_kick_admin.py").is_file()
 
 
+def exercise_reapply_reboot_helper_guard(scripts_dir: Path) -> None:
+    """Rollback reapply must not fail on an older tree without asr-reboot-helper.sh (rc.1.1 -> rc.1)."""
+    reapply = (scripts_dir / "asr-reapply.sh").read_text(encoding="utf-8")
+    marker = '"$MASTER_DIR/scripts/asr-reboot-helper.sh"'
+    start = reapply.index('if [ -f ' + marker)
+    end = reapply.index("\nfi", start) + 3
+    block = reapply[start:end].replace("-o root -g root ", "")
+    assert reapply.count(marker) == 2, "unguarded asr-reboot-helper.sh install"
+    integrity = (scripts_dir / "asr-integrity-check.sh").read_text(encoding="utf-8")
+    assert '[ -f "$MASTER_DIR/scripts/asr-reboot-helper.sh" ]' in integrity, "unguarded reboot helper comparison"
+    with tempfile.TemporaryDirectory(prefix="asr-reboot-guard.") as tmp:
+        root = Path(tmp)
+        master = root / "master"
+        (master / "scripts").mkdir(parents=True)
+        dest = root / "sbin"
+        dest.mkdir()
+        block = block.replace("/usr/local/sbin", str(dest))
+        env = {**os.environ, "MASTER_DIR": str(master)}
+        # rc.1 style tree: file absent, must succeed and install nothing.
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert not (dest / "allscan-reimagined-reboot").exists()
+        # Newer tree: file present, must be installed.
+        (master / "scripts/asr-reboot-helper.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert (dest / "allscan-reimagined-reboot").is_file()
+        # Rolling back to a tree without it removes the newer helper.
+        (master / "scripts/asr-reboot-helper.sh").unlink()
+        subprocess.run(["bash", "-e", "-c", block], env=env, check=True)
+        assert not (dest / "allscan-reimagined-reboot").exists()
+    # The next one: any script reapply installs unguarded must exist in the oldest rollback target (rc.1).
+    baseline = set((scripts_dir / "asr-rollback-baseline-scripts.txt").read_text(encoding="utf-8").split())
+    names = set(re.findall(r'\$MASTER_DIR/scripts/([A-Za-z0-9_.-]+)', reapply))
+    guarded = set(re.findall(r'if \[ -f "\$MASTER_DIR/scripts/([A-Za-z0-9_.-]+)"', reapply))
+    missing = sorted(names - guarded - baseline)
+    assert not missing, f"reapply installs scripts the rc.1 rollback target lacks, unguarded: {missing}"
+
+
 def self_test(*, model_only: bool = False) -> None:
     if not model_only:
         script_path = Path(__file__).resolve()
@@ -1290,6 +1328,7 @@ def self_test(*, model_only: bool = False) -> None:
         exercise_official_stock_upgrade_recovery(installer, scripts_dir)
         exercise_zello_installed_layout(scripts_dir)
         exercise_reapply_kick_admin_guard(scripts_dir)
+        exercise_reapply_reboot_helper_guard(scripts_dir)
         exercise_zello_external_runtime(scripts_dir)
         assert_lifecycle_reapply_contract(
             scripts_dir / "asr-reapply.sh",
