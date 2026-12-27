@@ -385,4 +385,24 @@ class Service(unittest.TestCase):
             def run(action):return subprocess.run([sys.executable,'-I','-B','-c',helper,action],capture_output=True,text=True)
             self.assertEqual(run('prepare').returncode,0);name.write_text('first');self.assertEqual(run('rotate').returncode,0);self.assertEqual((root/(m.LOG_NAME+'.1')).read_text(),'first');name.write_text('second');self.assertEqual(run('rotate').returncode,0);self.assertEqual((root/(m.LOG_NAME+'.1')).read_text(),'second');self.assertEqual(other.read_text(),'untouched');self.assertEqual(name.stat().st_size,0)
             name.unlink();name.symlink_to(other);self.assertNotEqual(run('prepare').returncode,0);self.assertEqual(other.read_text(),'untouched')
+    def _restart(self,states,run_effects):
+        with patch.object(m,'await_managed_ready',return_value=True) as ready,patch.object(m,'run',side_effect=run_effects) as run,patch.object(m,'asterisk_generation',side_effect=states),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m.transport,'invalidate_feed'),patch.object(m,'cleanup_managed_logging') as cleanup,patch.object(m.time,'sleep'),patch.object(m.time,'monotonic',side_effect=range(0,10000,5)):
+            try: m.run_managed(lambda:False,lambda:True)
+            finally: self.calls=(ready.call_count,run.call_count,cleanup.call_count)
+    def test_container_restart_recovers(self):
+        old=(('a','1'),True);new=(('a','2'),True)
+        self._restart([old,old,new,new],[RuntimeError('lost'),None])
+        self.assertEqual(self.calls,(2,2,1))
+    def test_lost_evidence_without_restart_still_fails_closed(self):
+        same=(('a','1'),True)
+        with self.assertRaises(RuntimeError):self._restart([same]*10,[RuntimeError('lost')])
+        self.assertEqual(self.calls,(1,1,1))
+        with self.assertRaises(RuntimeError):self._restart([same]+[None]*10,[RuntimeError('lost')])
+    def test_repeated_restarts_fail_closed(self):
+        states=[(('a',str(n//2+n%2)),True) for n in range(20)]
+        with self.assertRaises(RuntimeError):self._restart(states,[RuntimeError('lost')]*9)
+        self.assertEqual(self.calls[1],m.RESTART_LIMIT+1)
+    def test_not_ready_after_restart_fails_closed(self):
+        with patch.object(m,'await_managed_ready',side_effect=[True,RuntimeError('not ready')]),patch.object(m,'run',side_effect=RuntimeError('lost')),patch.object(m,'asterisk_generation',side_effect=[(('a','1'),True),(('a','1'),False)]),patch.object(m,'managed_logging_enabled',return_value=True),patch.object(m.transport,'invalidate_feed'):
+            with self.assertRaisesRegex(RuntimeError,'not ready'):m.run_managed(lambda:False,lambda:True)
 if __name__=='__main__':unittest.main()
