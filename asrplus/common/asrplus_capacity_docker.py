@@ -200,8 +200,20 @@ def prepare(env, info: dict, compose: dict, module: dict, gid: int, uid: int | N
     stage = env.path(STAGE)
     stage.mkdir(parents=True, exist_ok=True)
     stage.chmod(0o755)
+    if env.path(STAGED_MODULE).is_dir():
+        _drop_module(env)
     write_file(env.path(STAGED_MODULE), module["path"].read_bytes(), 0o640, gid)
     write_file(env.path(OVERRIDE), override_text(env).replace("SERVICE", compose["service"], 1).encode(), 0o640)
+
+
+def _drop_module(env) -> None:
+    """Remove the staged module. When its file was missing at a container start, Docker left an
+    empty folder with that name; that goes too."""
+    path = env.path(STAGED_MODULE)
+    if path.is_dir() and not path.is_symlink():
+        path.rmdir()
+    else:
+        path.unlink(missing_ok=True)
 
 
 def unstage(env, *, everything: bool) -> None:
@@ -209,7 +221,7 @@ def unstage(env, *, everything: bool) -> None:
     too, unless the container still mounts them (it could not start again without them)."""
     env.path(OVERRIDE).unlink(missing_ok=True)
     if everything and not in_use(env, env.docker):
-        env.path(STAGED_MODULE).unlink(missing_ok=True)
+        _drop_module(env)
         drop = env.path(DROPIN)
         if drop.exists():
             drop.unlink()

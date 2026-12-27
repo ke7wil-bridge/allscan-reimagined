@@ -236,6 +236,14 @@ class DockerCapacity(unittest.TestCase):
         capacity.apply(self.env, OFF)
         self.assertTrue((self.root / docker.STAGED_MODULE).exists())
 
+    def test_the_empty_folder_docker_leaves_is_cleaned_up(self):
+        """Docker makes a folder with the module's name when the file was missing at a start."""
+        for want, phase in ((OFF, "off"), (ON, "installed")):
+            (self.root / docker.STAGED_MODULE).mkdir(parents=True)
+            self.assertEqual(capacity.apply(self.env, want)["phase"], phase)
+            self.assertFalse((self.root / docker.STAGED_MODULE).is_dir())
+        self.assertEqual((self.root / docker.STAGED_MODULE).read_bytes(), PATCHED)
+
     def test_somebody_elses_module_mount_is_left_alone(self):
         self.node.mounts = [{"Destination": docker.MODULE_IN_CONTAINER, "Source": "/opt/their/app_rpt.so"}]
         view = capacity.apply(self.env, ON)
