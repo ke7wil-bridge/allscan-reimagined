@@ -42,6 +42,16 @@ def rooted(root: Path, logical: str) -> Path:
     if not logical.startswith("/") or ".." in Path(logical).parts:
         raise InstallError("unsafe managed path")
     path = root / logical.lstrip("/")
+    if root == Path("/"):
+        # Docker nodes: ASR/Asterisk configuration and bridge runtime live in
+        # mounted host directories. The provisioning backend maps them and
+        # refuses symbolic links inside the mapped tree itself.
+        try:
+            mapped = planner.provisioning_backend().map_path(root, logical)
+        except Exception as exc:
+            raise InstallError("unsafe managed path") from exc
+        if mapped != path:
+            return mapped
     current = root.resolve()
     for part in path.relative_to(root).parts:
         current /= part

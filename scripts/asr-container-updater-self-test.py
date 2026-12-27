@@ -359,7 +359,7 @@ def exercise_recovery_contract(up):
              "validate_echolink_snapshot_record", "backup_host_helpers", "read_host_backup",
              "restore_host_helpers", "create_backup", "restore_backup")
     digest = hashlib.sha256("".join(source_of.getsource(getattr(up, n)) for n in names).encode()).hexdigest()
-    assert (up.RECOVERY_CONTRACT, digest) == (1, "b22e77fc6c3140b2de0c47a50bfd8d4ccd864004a8d43a64944d830d3ac12521"), (
+    assert (up.RECOVERY_CONTRACT, digest) == (1, "34301cdd07f57031edc0180a6be3bd989c14de137c204842052ac9acee6e90c0"), (  # #891: additive "zello" backup location kind; older backups still restore
         f"Recovery state handling changed ({digest}). If an older worker's journal or backup can no longer "
         "be recovered, raise RECOVERY_CONTRACT; then update this pin.")
 

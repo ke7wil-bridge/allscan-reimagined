@@ -128,7 +128,8 @@ if [ "$UPDATE_MODE" = "container" ] || [ -S /run/allscan-reimagined-host/bridge-
     allscan-reimagined-m17-bridge-control \
     allscan-reimagined-net-bridge-mode-control \
     allscan-reimagined-fixed-bridge-recovery \
-    allscan-reimagined-echolink-setup; do
+    allscan-reimagined-echolink-setup \
+    allscan-reimagined-zello-dashboard; do
     install -o root -g root -m 755 "$SOURCE_DIR/scripts/asr-container-host-control-client.py" \
       "/usr/local/sbin/$control_helper"
   done
@@ -289,6 +290,11 @@ $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py dmr-plan
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py dmr-install
 $WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py dmr-security-update
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-plan
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-install
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-retire-plan
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/libexec/allscan-reimagined/asr-bridge-setup-helper.py zello-retire
+$WEB_GROUP ALL=(root) NOPASSWD: /usr/local/sbin/allscan-reimagined-zello-dashboard
 EOF
 chmod 440 /etc/sudoers.d/allscan-reimagined-docker
 visudo -cf /etc/sudoers.d/allscan-reimagined-docker >/dev/null

@@ -318,6 +318,10 @@ def main() -> None:
             control.STATIC_OPENER.open = fake_urlopen
             control.verify_retirement_ready(loaded, bridge, target, runner)
             assert [request.get_method() for request in requests] == ["GET"]
+            # A non-TGIF DMR network has no TGIF memberships: retirement makes no TGIF request.
+            requests.clear()
+            control.verify_retirement_ready(loaded, dict(bridge, dmrNetwork="freedmr"), target, runner)
+            assert requests == []
             # A stopped DMR runtime holds no TGIF login: removal is allowed
             # once the same link and membership checks pass (#612), while
             # live control still requires the runtime.

@@ -23,6 +23,7 @@ NAMES = {
     "allscan-reimagined-net-bridge-mode-control": "net-mode",
     "allscan-reimagined-fixed-bridge-recovery": "standard-link",
     "allscan-reimagined-echolink-setup": "echolink-setup",
+    "allscan-reimagined-zello-dashboard": "zello-dashboard",
 }
 MAX_ECHOLINK_STDIN = 16 * 1024
 

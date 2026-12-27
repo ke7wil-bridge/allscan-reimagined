@@ -1975,9 +1975,26 @@ function asr_zello_external_profile(array $bridges): bool {
     return false;
 }
 
+// Docker nodes: the web container cannot see the host's Zello runtime directory,
+// so the host broker hands over the one dashboard file after the same safety
+// checks (asr-container-zello-dashboard.py). Same-request repeat calls reuse it.
+function asr_zello_dashboard_from_host(): ?array {
+    static $cache = [0.0, null];
+    $helper = '/usr/local/sbin/allscan-reimagined-zello-dashboard';
+    if (@filetype('/run/allscan-reimagined-host/bridge-setup.sock') !== 'socket' || !is_executable($helper)) return null;
+    if (microtime(true) - $cache[0] < 0.2) return $cache[1];
+    $output = [];
+    $code = 1;
+    @exec('sudo -n ' . escapeshellarg($helper) . ' 2>/dev/null', $output, $code);
+    $decoded = $code === 0 ? json_decode(implode("\n", $output), true) : null;
+    $cache = [microtime(true), is_array($decoded) ? $decoded : null];
+    return $cache[1];
+}
+
 function asr_zello_external_dashboard(?float $now = null): ?array {
     $directory = '/opt/allscan-reimagined-bridges/zello/dashboard';
     $payload = asr_secure_service_runtime_json($directory . '/external-dashboard.json', $directory);
+    if ($payload === null) $payload = asr_zello_dashboard_from_host();
     $now = $now ?? microtime(true);
     if (!is_array($payload) || ($payload['schema'] ?? null) !== 1) return null;
     $sample = $payload['sampleEpoch'] ?? null;

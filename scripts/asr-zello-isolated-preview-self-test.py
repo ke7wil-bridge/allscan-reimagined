@@ -82,6 +82,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(creds[0])["password"]=="fixture-only"
     assert json.loads(outputs[planner.CONFIG][0])["bridges"][0]["zelloRuntimeProfile"]==m["PROFILE"]
     assert cfg.read_text()=='{"bridges":[]}'
+    assert "asteriskContainer" not in manager
+    docker=m["render"](root,plan,{"password":os.urandom(8).hex(),
+        "privateKey":"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"},
+        planner,SimpleNamespace(**legacy),uid=1234,gid=1234,unit=b"fixture unit",
+        container="allstarlink3")
+    assert json.loads(docker[m["MANAGER"]][0])["asteriskContainer"]=="allstarlink3"
+    assert m["profile_container"]() is None  # no provisioning profile: native
     print("Zello isolated local-image manifest, preview digest, secret separation and fresh-only render: PASS")
 
 # Dependency probing is read-only and reports the actual missing prerequisite.

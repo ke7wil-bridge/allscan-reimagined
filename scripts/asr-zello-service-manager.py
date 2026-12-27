@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import pwd
+import re
 import grp
 from pathlib import Path
 import runpy
@@ -57,7 +58,8 @@ def read_config(path):
 
 def validate(data):
     if (not isinstance(data, dict)
-            or set(data) != {"schema", "trustedImage", "runtimeImage", "uid", "gid"}
+            or set(data) not in ({"schema", "trustedImage", "runtimeImage", "uid", "gid"},
+                                 {"schema", "trustedImage", "runtimeImage", "uid", "gid", "asteriskContainer"})
             or type(data["schema"]) is not int or data["schema"] != 1
             or any(not isinstance(data[k], str) or not m["IMAGE"].fullmatch(data[k])
                    for k in ("trustedImage", "runtimeImage"))
@@ -66,7 +68,19 @@ def validate(data):
         raise ValueError("invalid manager configuration")
     if data["trustedImage"] == data["runtimeImage"]:
         raise ValueError("trusted and external images must be distinct")
+    if "asteriskContainer" in data and (
+            not isinstance(data["asteriskContainer"], str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", data["asteriskContainer"])):
+        raise ValueError("invalid Asterisk container identity")
     return data
+
+
+NETNS = "/usr/local/libexec/allscan-reimagined/asr-container-netns-exec.py"
+
+
+def container_prefix(name):
+    """Same validated route the other Docker bridges use to enter Asterisk's namespace."""
+    return [NETNS, "--container", name, "--proc-root", "/proc", "--"]
 
 
 def plan(data, *, base=BASE, state=STATE, policy=POLICY, lib=LIB):
@@ -120,6 +134,31 @@ def preflight(data):
     checked(POLICY/"global-bans.list", 0, directory=False, forbidden=0o022)
 
 
+async def container_identity(container):
+    code, out = await docker("inspect", "--format",
+                             "{{.Id}} {{.State.StartedAt}} {{.State.Running}}", container,
+                             check=False)
+    return out if code == 0 and out.endswith(" true") else None
+
+
+async def wait_container(container, seconds=75):
+    for _ in range(seconds // 3):
+        if await container_identity(container):
+            return
+        await asyncio.sleep(3)
+    raise ValueError("Asterisk container is not running")
+
+
+async def watch_container(container, stop, changed, interval=3):
+    baseline = await container_identity(container)
+    while not stop.is_set():
+        await asyncio.sleep(interval)
+        if await container_identity(container) != baseline:
+            changed.set()
+            stop.set()
+            return
+
+
 async def main(check_only, cleanup_only=False):
     if os.geteuid() != 0:
         raise ValueError("service manager requires root")
@@ -130,6 +169,15 @@ async def main(check_only, cleanup_only=False):
     if any("name=rootless" in option or "name=userns" in option
            for option in json.loads(security)):
         raise ValueError("UID-mapped Docker daemon is not qualified for egress fence")
+    container = data.get("asteriskContainer")
+    if container:
+        # After a reboot Docker may start this unit before the Asterisk
+        # container is up; wait for it (inside systemd's start timeout).
+        await wait_container(container)
+        # Docker node: the trusted peer shares Asterisk's namespace, so the
+        # fence lives there too. Fail closed if that container is not running.
+        checked(NETNS, 0, directory=False, forbidden=0o022)
+        egress["use_container_namespace"](container_prefix(container))
     # Refuse unowned table during preflight, without mutating the firewall.
     egress["installed"]()
     for image in images.values():
@@ -152,8 +200,15 @@ async def main(check_only, cleanup_only=False):
                                 settings["usrp_rx"], settings["usrp_tx"], ips)
         return ips
     pair = Pair(STATE/"generations", images, commands, extra_mounts=mounts,
-                uid=data["uid"], gid=data["gid"], trusted_host_network=True,
-                fence=fence, prepare=prepare)
+                uid=data["uid"], gid=data["gid"], trusted_host_network=not container,
+                trusted_container=container or None, fence=fence, prepare=prepare)
+    changed = asyncio.Event()
+    watcher = None
+    if container and not cleanup_only:
+        # The peers share Asterisk's network namespace and the fence lives in
+        # it. A restart or recreate of that container invalidates both, so
+        # stop cleanly and let systemd start a fresh generation.
+        watcher = asyncio.create_task(watch_container(container, stop, changed))
     if cleanup_only:
         # Only invoked after systemd has stopped the manager. The lock and
         # journal prevent cleanup of an active or unrelated generation.
@@ -163,7 +218,13 @@ async def main(check_only, cleanup_only=False):
         finally:
             os.close(fd)
         return
-    await pair.run(stop)
+    try:
+        await pair.run(stop)
+    finally:
+        if watcher is not None:
+            watcher.cancel()
+    if changed.is_set():
+        raise RuntimeError("Asterisk container changed; restarting the Zello pair")
 
 
 if __name__ == "__main__":

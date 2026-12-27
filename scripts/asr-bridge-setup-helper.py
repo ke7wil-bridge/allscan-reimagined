@@ -693,8 +693,6 @@ def zello_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
         raise HelperError("unfinished isolated Zello install; administrator recovery required")
     if manifest.exists() or manifest.is_symlink():
         isolated = load_module("asr_setup_zello_isolated", HERE / "asr-bridge-setup-zello-isolated.py")
-        if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
-            raise HelperError("isolated Zello setup requires native ASL3")
         if not apply:
             result = isolated.preview(Path("/"), settings, planner)
         else:
@@ -1286,8 +1284,6 @@ def dmr_diagnose(payload: dict[str, Any], runner=subprocess.run,
 def zello_retirement_command(payload: dict[str, Any], apply: bool) -> dict[str, Any]:
     """Separate explicit removal; never use generic bridge-card deletion."""
     require_root()
-    if os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
-        raise HelperError("isolated Zello retirement requires native ASL3")
     expected_keys={"bridgeId","planDigest","confirmation"} if apply else {"bridgeId"}
     if set(payload)!=expected_keys or payload.get("bridgeId")!="zello":
         raise HelperError("invalid Zello retirement request")

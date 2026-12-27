@@ -31,7 +31,17 @@ COMMANDS = frozenset({
     "dmr-security-update",
     "net-bridge-plan", "net-bridge-install", "net-bridge-reset",
     "bridge-renumber-plan", "bridge-renumber",
+    "zello-plan", "zello-install", "zello-retire-plan", "zello-retire",
 })
+# Zello requests carry credentials on stdin only (never argv, logs or results);
+# accept nothing but the exact fields the Zello setup helper understands.
+ZELLO_PLAN_KEYS = frozenset({"bridgeId", "username", "channel", "issuer", "wsEndpoint", "title",
+                             "bridgeNode", "zelloToAslGainDb", "aslToZelloGainDb"})
+ZELLO_INSTALL_KEYS = ZELLO_PLAN_KEYS | {"planDigest", "password", "privateKey"}
+ZELLO_RETIRE_PLAN_KEYS = frozenset({"bridgeId"})
+ZELLO_RETIRE_KEYS = frozenset({"bridgeId", "planDigest", "confirmation"})
+ZELLO_KEYS = {"zello-plan": ZELLO_PLAN_KEYS, "zello-install": ZELLO_INSTALL_KEYS,
+              "zello-retire-plan": ZELLO_RETIRE_PLAN_KEYS, "zello-retire": ZELLO_RETIRE_KEYS}
 UPDATE_OPERATIONS = frozenset({"check", "preflight", "queue", "recover", "rollback", "status", "diagnostic"})
 PROGRAMS = {
     "asterisk-read": str(HERE / "asr-container-asterisk.py"),
@@ -43,6 +53,7 @@ PROGRAMS = {
     "m17": "/usr/local/sbin/allscan-reimagined-m17-bridge-control",
     "net-mode": "/usr/local/sbin/allscan-reimagined-net-bridge-mode-control",
     "standard-link": str(HERE / "asr-container-standard-link.py"),
+    "zello-dashboard": str(HERE / "asr-container-zello-dashboard.py"),
     # EchoLink Setup (Settings > Bridges). The same helper as native installs; the
     # provisioning profile in its environment points it at the bind-mounted
     # Asterisk configuration and the Asterisk container.
@@ -117,6 +128,9 @@ def read_request(stream=sys.stdin.buffer) -> dict:
             raise BrokerError("broker command is not allowed")
         if not isinstance(value.get("payload"), dict):
             raise BrokerError("broker payload must be an object")
+        allowed_keys = ZELLO_KEYS.get(value["command"])
+        if allowed_keys is not None and not set(value["payload"]) <= allowed_keys:
+            raise BrokerError("broker payload has unsupported fields")
         value["kind"] = "setup"
     elif set(value) in ({"schema", "update"}, {"schema", "update", "jobId"}, {"schema", "update", "offer"}):
         operation = value.get("update")
@@ -177,7 +191,8 @@ def validate_control(program: str, args: list[str]) -> None:
     elif program == "service-status":
         properties = ["-p", "ActiveState", "-p", "NRestarts", "-p", "ActiveEnterTimestampMonotonic"]
         unit_pattern = (
-            r"(?:allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}|"
+            r"(?:allscan-reimagined-zello-isolated|"
+            r"allscan-reimagined-m17-bridge@[a-z][a-z0-9_-]{1,31}|"
             r"asr-dmr-(?:vocoder|mmdvm|analog|admin)-[a-z][a-z0-9_-]{1,31}|"
             r"(?:p25gateway|nxdngateway|ysfgateway|dstargateway|mmdvm-bridge|analog-bridge|"
             r"md380-emu|asr-mqtt|asr-ambe)-[a-z][a-z0-9_-]{1,31})\.service"
@@ -221,6 +236,8 @@ def validate_control(program: str, args: list[str]) -> None:
                      and args[2] == "--user" and user(args[3]) and args[4] == "connect"
                      and args[5] == "--reflector" and re.fullmatch(r"M17-[A-Z0-9]{3}", args[6])
                      and args[7] == "--module" and re.fullmatch(r"[A-Z]", args[8])))
+    elif program == "zello-dashboard":
+        valid = args == []
     elif program == "standard-link":
         valid = args == ["--plan-json"] or (len(args) == 3 and args[0] == "--manual-link"
                   and args[1] in {"connect", "disconnect"} and bid(args[2]))
@@ -246,7 +263,7 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
     if peer_uid() != profile.client_uid:
         raise BrokerError("broker peer is not authorized")
     try:
-        if request["kind"] == "control" and request["program"] in {"service-status", "asterisk-read"}:
+        if request["kind"] == "control" and request["program"] in {"service-status", "asterisk-read", "zello-dashboard"}:
             # Only the two explicitly read-only external programs qualify.
             # Recheck their allowlists at the execution boundary; never use a
             # read snapshot for setup, update, or bridge-control operations.
@@ -311,7 +328,7 @@ def execute(request: dict, profile_path: Path = PROFILE) -> dict:
 
     # Avoid extra file/module work on frequent read-only telemetry paths.
     # The marker is an explicit coordinated cutover, not auto-enrollment.
-    if request["kind"] == "control" and request["program"] in {"asterisk-read","service-status"}:
+    if request["kind"] == "control" and request["program"] in {"asterisk-read","service-status","zello-dashboard"}:
         return invoke()
     marker = Path("/etc/asr-maintenance/maintenance-writers-enrolled")
     if not os.path.lexists(marker):
