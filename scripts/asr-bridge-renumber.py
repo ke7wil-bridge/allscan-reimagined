@@ -379,6 +379,36 @@ def relink(env: Env, main: str, links: dict[str, str], mapping: dict[str, str]) 
     return done
 
 
+def check_services(env: Env, seconds: int = 60) -> list[str]:
+    """Docker hosts: bridge services must be running inside the container's
+    network namespace after the restart, not just 'active'. Returns the units
+    that did not rejoin (empty when all did or no container is used)."""
+    if not env.container:
+        return []
+    patterns = ["asr-reflector-relay-*", "mmdvm-bridge-*", "analog-bridge-*", "*gateway-*", "asr-dmr-*", "asr-ambe-*"]
+    try:
+        pid = env.run(["docker", "inspect", "-f", "{{.State.Pid}}", env.container], capture_output=True, text=True, timeout=20).stdout.strip()
+        want = os.readlink(f"/proc/{int(pid)}/ns/net")
+        units = [line.split()[0] for line in env.run(["systemctl", "list-units", "--no-legend", "--plain", "--state=active", *patterns],
+                 capture_output=True, text=True, timeout=30).stdout.splitlines() if line.strip()]
+    except Exception:
+        return ["could not check that bridge services rejoined AllStar's network"]
+    bad: list[str] = []
+    for _ in range(max(1, seconds // 5)):
+        bad = []
+        for unit in units:
+            try:
+                main = env.run(["systemctl", "show", "-p", "MainPID", "--value", unit], capture_output=True, text=True, timeout=10).stdout.strip()
+                if int(main) > 0 and os.readlink(f"/proc/{int(main)}/ns/net") != want:
+                    bad.append(unit)
+            except Exception:
+                continue
+        if not bad:
+            return []
+        env.sleep(5)
+    return bad
+
+
 def apply_plan(env: Env, request: dict[str, str], digest: str) -> dict[str, Any]:
     env.lock.parent.mkdir(parents=True, exist_ok=True)
     with open(env.lock, "a+") as lock:
@@ -426,8 +456,12 @@ def apply_plan(env: Env, request: dict[str, str], digest: str) -> dict[str, Any]
             except BaseException as again:  # keep the original failure as the headline
                 restart_error = f" (Asterisk also needs attention: {again})"
             raise RenumberError(f"Nothing was changed: {error}{restart_error}") from error
-        return {"ok": True, "moves": plan["moves"], "relinked": relinked, "backup": str(backup),
-                "message": "Bridge numbers changed. Settings already shows the new numbers."}
+        notrejoined = check_services(env)
+        note = ""
+        if notrejoined:
+            note = " Some bridge services have not rejoined AllStar yet: " + ", ".join(notrejoined) + ". Check bridge health in a minute."
+        return {"ok": True, "moves": plan["moves"], "relinked": relinked, "backup": str(backup), "servicesNotRejoined": notrejoined,
+                "message": "Bridge numbers changed. Settings already shows the new numbers." + note}
 
 
 def run(request: Any, env: Env | None = None) -> dict[str, Any]:

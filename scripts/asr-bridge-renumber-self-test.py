@@ -277,6 +277,36 @@ def test_unowned_notes_and_lock() -> None:
             refused(lambda: r.run({"operation": "apply", "moves": {"p25_1003": "1030"}, "planDigest": plan["digest"]}, fx.env()), "Another bridge change")
 
 
+def test_service_namespace_check() -> None:
+    import os
+    pids = {"asr-reflector-relay-ysf": "11", "mmdvm-bridge-ysf": "12"}
+    ns = {"/proc/5/ns/net": "net:[1]", "/proc/11/ns/net": "net:[1]", "/proc/12/ns/net": "net:[9]"}
+
+    def run(cmd, **_k):
+        out = ""
+        if cmd[0] == "docker":
+            out = "5\n"
+        elif cmd[:2] == ["systemctl", "list-units"]:
+            out = "".join(f"{u}.service loaded active running x\n" for u in pids)
+        elif cmd[:2] == ["systemctl", "show"]:
+            out = pids[cmd[-1].removesuffix(".service")] + "\n"
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    real = os.readlink
+    os.readlink = lambda path: ns[str(path)]
+    try:
+        env = r.Env(rpt=Path("x"), config=Path("x"), manifests=Path("x"), installations=Path("x"), backups=Path("x"), lock=Path("x"),
+                    run=run, sleep=lambda _s: None, container="allstarlink3")
+        bad = r.check_services(env, 10)
+        assert bad == ["mmdvm-bridge-ysf.service"], bad
+        pids["mmdvm-bridge-ysf"] = "11"
+        assert r.check_services(env, 10) == []
+        env.container = None
+        assert r.check_services(env) == []
+    finally:
+        os.readlink = real
+
+
 def main() -> int:
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
