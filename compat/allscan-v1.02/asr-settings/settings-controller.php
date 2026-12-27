@@ -1437,20 +1437,42 @@ function asrSettingsSaveCsrfToken($user) {
 
 // Reverse proxy support is opt-in through a root-controlled host allowlist.
 // A direct remote client cannot use a forwarded header to assert TLS.
-function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null): string {
+// Lines of a root-owned, non-writable regular file, or null when the file is
+// missing or unsafe. Used for the proxy trust lists below.
+function asrSettingsRootOwnedLines(string $path): ?array {
+	$info = @lstat($path);
+	if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
+		|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
+		|| $info['size'] > 8192)
+		return null;
+	$lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+	return is_array($lines) ? $lines : null;
+}
+
+function asrSettingsRequestScheme(array $server, ?array $trustedHosts = null, ?array $trustedProxies = null): string {
 	if(!empty($server['HTTPS']) && strtolower((string) $server['HTTPS']) !== 'off')
 		return 'https';
-	if(!in_array((string) ($server['REMOTE_ADDR'] ?? ''), ['127.0.0.1', '::1'], true)
-		|| ($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
+	if(($server['HTTP_X_FORWARDED_PROTO'] ?? '') !== 'https')
 		return 'http';
-	if($trustedHosts === null) {
-		$path = '/etc/allscan-reimagined-trusted-loopback-tls-hosts';
-		$info = @lstat($path);
-		if(!is_array($info) || ($info['mode'] & 0170000) !== 0100000
-			|| $info['uid'] !== 0 || ($info['mode'] & 0022) !== 0
-			|| $info['size'] > 8192)
+	$remote = (string) ($server['REMOTE_ADDR'] ?? '');
+	if(!in_array($remote, ['127.0.0.1', '::1'], true)) {
+		// Docker publishes the Tailscale Serve target through the bridge, so the
+		// proxy arrives from the container gateway. Only exact addresses in the
+		// root-owned file are trusted; never a range, never a client header.
+		if($trustedProxies === null)
+			$trustedProxies = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-proxies');
+		if(!is_array($trustedProxies) || $remote === '' || !filter_var($remote, FILTER_VALIDATE_IP))
 			return 'http';
-		$trustedHosts = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+		$listed = false;
+		foreach($trustedProxies as $proxy) {
+			if(is_string($proxy) && hash_equals(strtolower(trim($proxy)), strtolower($remote)))
+				$listed = true;
+		}
+		if(!$listed)
+			return 'http';
+	}
+	if($trustedHosts === null) {
+		$trustedHosts = asrSettingsRootOwnedLines('/etc/allscan-reimagined-trusted-loopback-tls-hosts');
 		if(!is_array($trustedHosts))
 			return 'http';
 	}

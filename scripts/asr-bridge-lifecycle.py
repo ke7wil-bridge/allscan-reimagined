@@ -1307,8 +1307,17 @@ def preflight_creation(
     else:
         intent_root.mkdir(parents=True, exist_ok=True)
     destination = intent_root / f"{bridge_id}.json"
-    if destination.exists():
-        raise LifecycleError("A bridge creation preflight is already pending.")
+    if destination.exists() or destination.is_symlink():
+        # A failed or abandoned install leaves its intent behind; once it has
+        # expired it can never complete, so replace it instead of blocking forever.
+        try:
+            stale = read_json_regular(destination, root_only=root_map.root == Path("/") and os.geteuid() == 0)
+            expired = isinstance(stale, dict) and isinstance(stale.get("expiresAt"), int) and stale["expiresAt"] < created_at
+        except (OSError, ValueError, LifecycleError):
+            expired = False
+        if not expired:
+            raise LifecycleError("A bridge creation preflight is already pending.")
+        destination.unlink()
     if persist:
         atomic_json(destination, intent, 0o600)
     return {"ok": True, **intent}
@@ -1707,6 +1716,24 @@ def self_test() -> None:
             root_map=RootMap(root), now=1786500000,
         )
         creation_id = preflight["creationId"]
+        request_again = {
+            "bridgeId": "p25_net", "mode": "p25", "role": "net",
+            "mainNode": "123456", "bridgeNode": "1885",
+            "units": ["p25gateway-p25_net.service"],
+            "runtimePaths": ["/run/allscan-reimagined-p25-bridge-control/p25_net.json"],
+            "firewallFiles": [], "credentialEntry": True,
+        }
+        try:
+            preflight_creation(request_again, intent_root=creation_intents, manifest_root=manifests,
+                               root_map=RootMap(root), now=1786500000 + 5)
+        except LifecycleError as exc:
+            assert "already pending" in str(exc), "a live intent must still block a second preflight"
+        else:
+            raise AssertionError("a live creation intent was replaced")
+        replaced = preflight_creation(request_again, intent_root=creation_intents, manifest_root=manifests,
+                                      root_map=RootMap(root), now=1786500000 + CREATION_INTENT_TTL + 1)
+        assert replaced["creationId"] != creation_id, "an expired creation intent must be replaceable"
+        creation_id = replaced["creationId"]
         bridge_root = root / "opt/allscan-reimagined-bridges/p25_net"
         bridge_root.mkdir(parents=True)
         marker = bridge_root / ".asr-bridge-owner.json"

@@ -74,22 +74,22 @@ NETWORKS: dict[str, dict[str, Any]] = {
              "capabilities": {"kick": "native", "ban": "native", "roster": "native",
                               "staticTalkgroups": "native", "netBridge": "supported"}},
     "freedmr": {"label": "FreeDMR", "host": None, "port": 62031,
-                "defaultPassword": "passw0rd", "options": True, "defaultEssid": None,
+                "defaultPassword": "passw0rd", "options": True, "defaultEssid": 11,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "dmrplus": {"label": "DMR+ / IPSC2", "host": None, "port": 55555,
-                "defaultPassword": "PASSWORD", "options": True, "defaultEssid": None,
+                "defaultPassword": "PASSWORD", "options": True, "defaultEssid": 12,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "systemx": {"label": "System X (FreeSTAR)", "host": None, "port": 62031,
-                "defaultPassword": None, "options": True, "defaultEssid": None,
+                "defaultPassword": None, "options": True, "defaultEssid": 13,
                 "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "amcomm": {"label": "AmComm", "host": None, "port": 62031,
-               "defaultPassword": None, "options": True, "defaultEssid": None,
+               "defaultPassword": None, "options": True, "defaultEssid": 14,
                "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "vkdmr": {"label": "VKDMR", "host": None, "port": 62031,
-              "defaultPassword": None, "options": True, "defaultEssid": None,
+              "defaultPassword": None, "options": True, "defaultEssid": 15,
               "roles": ("standard",), "capabilities": LOCAL_ONLY},
     "custom": {"label": "Custom DMR Network", "host": None, "port": 62031,
-               "defaultPassword": None, "options": True, "defaultEssid": None,
+               "defaultPassword": None, "options": True, "defaultEssid": 16,
                "roles": ("standard",), "capabilities": LOCAL_ONLY},
 }
 
@@ -192,8 +192,10 @@ def network_id(dmr_id: int, essid: int | None, network: str = "tgif") -> int:
             raise PlanError("six-digit repeater DMR IDs must not use a TGIF hotspot ESSID")
         return dmr_id
     if essid is None:
-        # TGIF has always used ESSID 01 for a seven-digit ID; other
-        # networks accept the bare subscriber ID unless one is entered.
+        # TGIF has always used ESSID 01 for a seven-digit ID. Every other
+        # network gets its own default ESSID: the bare subscriber ID would
+        # equal the Analog_Bridge subscriber ID, which that program refuses
+        # to start with ("Repeater ID can not be the same as subscriber ID").
         essid = network_profile(network)["defaultEssid"]
         if essid is None:
             return dmr_id
