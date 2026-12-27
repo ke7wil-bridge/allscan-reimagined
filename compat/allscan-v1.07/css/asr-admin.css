@@ -4802,3 +4802,46 @@ body.asr-admin-page-settings-modern .asr-schedule-panel{box-sizing:border-box;mi
 .asr-schedule-panel .asr-settings-table-scroll--rows td[data-label]::before{content:attr(data-label);font-weight:700;color:#b6dff4;text-align:left}
 .asr-schedule-panel .asr-settings-table-scroll--rows td:last-child{flex-wrap:wrap;justify-content:flex-start}
 }
+
+/* Bridge setup status (#880): fixed dark panel so the colors stay readable in every theme. */
+.asr-bridge-setup-status[data-state] {
+	margin:12px 0;
+	padding:10px 14px;
+	border:2px solid currentColor;
+	border-radius:8px;
+	background:#08121a;
+	font-weight:700;
+	text-align:left;
+	white-space:pre-line;
+}
+
+.asr-bridge-setup-status[data-state="running"] { color:#ffd166; }
+.asr-bridge-setup-status[data-state="success"] { color:#6ee7a0; }
+.asr-bridge-setup-status[data-state="failed"] { color:#ff9d9d; }
+
+.asr-bridge-setup-status[data-state]::before {
+	display:inline-block;
+	width:1.1em;
+	margin-right:8px;
+	text-align:center;
+}
+
+.asr-bridge-setup-status[data-state="running"]::before {
+	content:"";
+	height:1.1em;
+	box-sizing:border-box;
+	vertical-align:-0.18em;
+	border:3px solid currentColor;
+	border-right-color:transparent;
+	border-radius:50%;
+	animation:asr-bridge-setup-spin 0.9s linear infinite;
+}
+
+.asr-bridge-setup-status[data-state="success"]::before { content:"\2714"; }
+.asr-bridge-setup-status[data-state="failed"]::before { content:"\2716"; }
+
+@keyframes asr-bridge-setup-spin { to { transform:rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+	.asr-bridge-setup-status[data-state="running"]::before { animation-duration:3s; }
+}

@@ -128,7 +128,7 @@ Each card shows:
 1. Open **Menu → Admin → Settings**, then **Bridges**, then **+ Add Bridge**.
 2. Choose Standard Bridge or Net Bridge, then fill in the fields shown. Each field has a short explanation.
 3. Choose **Check Setup**. This only checks and shows a plan. It installs nothing.
-4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails.
+4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails. The status under the button is amber with a spinner while it runs, green when it succeeds, and red if it fails. After a successful install, Settings reloads at the new bridge card with a confirmation.
 5. Reload the dashboard, check the card, then make a short two-way audio test.
 
 ### DMR networks
