@@ -1077,4 +1077,26 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($serverFile))) . ': the DMR form offers each network\'s server list, fills the public password, never replaces a typed value, and pre-fills the DMR+ and VKDMR options and port.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $catalogFile) {
+    $catalogSource = (string) file_get_contents($catalogFile);
+    $catalogStart = strpos($catalogSource, 'function asrSettingsDmrServerCatalog()');
+    $catalogEnd = strpos($catalogSource, 'function asrSettingsValidateDeletionPlan(');
+    if($catalogStart === false || $catalogEnd === false) continue;
+    $catalogName = basename(dirname(dirname($catalogFile)));
+    $catalogCode = substr($catalogSource, $catalogStart, $catalogEnd - $catalogStart);
+    check(!preg_match('/brandmeister/i', $catalogCode), $catalogName . ': a BrandMeister server is in the DMR server lists.');
+    static $catalogCopy = 0;
+    $catalogCopy++;
+    eval(str_replace('function asrSettingsDmrServerCatalog()', 'function asrSettingsDmrServerCatalogUnderTest' . $catalogCopy . '()', $catalogCode));
+    $catalogLists = call_user_func('asrSettingsDmrServerCatalogUnderTest' . $catalogCopy);
+    check(array_keys($catalogLists) === array('freedmr', 'dmrplus', 'systemx', 'amcomm', 'adn'), $catalogName . ': unexpected networks in the DMR server lists (TGIF, VKDMR and Custom have none).');
+    foreach($catalogLists as $catalogNetwork => $catalogEntries) {
+        check(count($catalogEntries) >= 10, $catalogName . ': ' . $catalogNetwork . ' server list is too short.');
+        foreach($catalogEntries as $catalogEntry) {
+            check(preg_match('/^[A-Za-z0-9.-]+$/', $catalogEntry['host']) === 1 && !preg_match('/(^|\.)bm[0-9]*\./i', $catalogEntry['host']), $catalogName . ': bad host in the ' . $catalogNetwork . ' list: ' . $catalogEntry['host']);
+            check(trim($catalogEntry['label']) !== '' && $catalogEntry['port'] >= 1 && $catalogEntry['port'] <= 65535, $catalogName . ': bad label or port in the ' . $catalogNetwork . ' list.');
+        }
+    }
+}
+
 echo "ASR bridge Settings self-test passed\n";
