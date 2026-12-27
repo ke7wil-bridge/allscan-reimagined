@@ -83,3 +83,18 @@ async def watch_case():
         raise AssertionError("missing container accepted")
 asyncio.run(watch_case())
 print("ASR Zello Docker lifecycle self-test: ok")
+
+# Docker path mapping (#891): web-visible ASR config is mapped, root-only service
+# files stay at their real host path (the systemd manager reads them there).
+legacy = runpy.run_path(str(Path(__file__).with_name("asr-bridge-setup-zello-install.py")))
+class FakeBackend:
+    @staticmethod
+    def map_path(root, logical):
+        return Path("/mapped") / logical.lstrip("/") if logical.startswith("/etc/allscan-reimagined") else Path(logical)
+legacy["planner"].provisioning_backend = lambda: FakeBackend
+rooted = legacy["rooted"]
+assert rooted(Path("/"), "/etc/allscan-reimagined/config.json") == Path("/mapped/etc/allscan-reimagined/config.json")
+for host_only in sorted(legacy["HOST_ONLY"]):
+    assert rooted(Path("/"), host_only) == Path(host_only), host_only
+assert iso["MANAGER"] in legacy["HOST_ONLY"] and iso["PENDING"] in legacy["HOST_ONLY"] and iso["RETIRE_PENDING"] in legacy["HOST_ONLY"]
+print("ASR Zello Docker host-only path mapping: ok")

@@ -1318,7 +1318,7 @@ def main() -> int:
         control = root / "control"
         host.mkdir(mode=0o755); control.mkdir(mode=0o755); (host / "bridge-relays").mkdir(mode=0o755)
         stage = root / "host-stage"
-        with mock.patch.object(up, "HOST_DEST", host), mock.patch.object(up, "CONTROL_DEST", control), mock.patch.object(up, "STANDARD_ACTIVITY_UNIT", root / "fixture-publisher.service"):
+        with mock.patch.object(up, "HOST_DEST", host), mock.patch.object(up, "CONTROL_DEST", control), mock.patch.object(up, "ZELLO_DIR", host / "zello-isolated"), mock.patch.object(up, "STANDARD_ACTIVITY_UNIT", root / "fixture-publisher.service"):
             inventory = up.host_inventory()
             installer = stage / "payload/scripts/asr-container-host-install.py"
             installer.parent.mkdir(parents=True, exist_ok=True)

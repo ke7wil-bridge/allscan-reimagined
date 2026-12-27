@@ -38,11 +38,22 @@ def load(name: str, filename: str):
 planner = load("zello_installer_plan", "asr-bridge-setup-zello.py")
 session_patch = load("zello_session_patch", "asr-zello-session-patch.py")
 
+# Root-only files the host's systemd service or the root helper read at their
+# real /etc path. On Docker nodes the ASR config directory is a web-visible
+# volume, so these must never be mapped into it (the service manager would not
+# find them, and a web-writable directory must not hold root's service config).
+HOST_ONLY = frozenset({
+    "/etc/allscan-reimagined/zello-isolated.json",
+    "/etc/allscan-reimagined/zello-install-pending.json",
+    "/etc/allscan-reimagined/zello-retire-pending.json",
+    "/etc/allscan-reimagined/zello-local-runtime.json",
+})
+
 def rooted(root: Path, logical: str) -> Path:
     if not logical.startswith("/") or ".." in Path(logical).parts:
         raise InstallError("unsafe managed path")
     path = root / logical.lstrip("/")
-    if root == Path("/"):
+    if root == Path("/") and logical not in HOST_ONLY:
         # Docker nodes: ASR/Asterisk configuration and bridge runtime live in
         # mounted host directories. The provisioning backend maps them and
         # refuses symbolic links inside the mapped tree itself.

@@ -59,7 +59,8 @@ client_commands = ast.literal_eval(re.search(r"COMMANDS = (\{.*?\n\})", client_t
 assert {"zello-plan", "zello-install", "zello-retire-plan", "zello-retire"} <= client_commands
 installer = load("zello_host_install", "asr-container-host-install.py")
 for name in ("asr-bridge-setup-zello.py", "asr-bridge-setup-zello-install.py",
-             "asr-bridge-setup-zello-isolated.py", "asr-container-zello-dashboard.py"):
+             "asr-bridge-setup-zello-isolated.py", "asr-container-zello-dashboard.py",
+             "asr-zello-session-patch.py"):
     assert name in installer.HOST_FILES and (HERE / name).is_file()
 for name in installer.ZELLO_ISOLATED_FILES:
     assert (HERE / name).is_file(), name
