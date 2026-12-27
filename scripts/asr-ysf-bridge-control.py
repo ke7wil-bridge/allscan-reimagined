@@ -283,6 +283,15 @@ def configured_bridges(path: Path = CONFIG_PATH, *, require_active: bool = True)
     return found
 
 
+def bridge_group_may_write(info) -> bool:
+    """True for a root-owned directory writable only by the trusted asr-bridge group."""
+    try:
+        bridge_gid = pwd.getpwnam("asr-bridge").pw_gid
+    except KeyError:
+        return False
+    return info.st_uid == 0 and info.st_gid == bridge_gid
+
+
 def require_secure_root_file(path: Path, label: str, executable: bool = False,
                              service_owned: bool = False) -> None:
     try:
@@ -297,8 +306,15 @@ def require_secure_root_file(path: Path, label: str, executable: bool = False,
     owners = {0}
     if service_owned and os.environ.get("ASR_CONTAINER_PROVISIONING_PROFILE"):
         owners.add(pwd.getpwnam("asr-bridge").pw_uid)
-    for candidate, info in ((path, file_info), (path.parent, parent_info)):
-        if info.st_uid not in owners or stat.S_IMODE(info.st_mode) & 0o022:
+    # The direct DMR installer makes /var/log/mmdvm root:asr-bridge 0775 so the
+    # bridge services can write logs there. Service-owned logs may therefore sit
+    # in a directory that only the trusted asr-bridge group can write (#913).
+    group_write_ok = service_owned and bridge_group_may_write(parent_info)
+    for candidate, info, forbidden in (
+        (path, file_info, 0o022),
+        (path.parent, parent_info, 0o002 if group_write_ok else 0o022),
+    ):
+        if info.st_uid not in owners or stat.S_IMODE(info.st_mode) & forbidden:
             raise ControlError(f"{candidate} must be root-owned and not group/world-writable.")
     if executable and not os.access(path, os.X_OK):
         raise ControlError(f"{label} is not executable.")
@@ -1716,6 +1732,16 @@ def watch_status(path: Path = CONFIG_PATH, once: bool = False) -> None:
 
 
 def self_test() -> None:
+    import types
+    real_getpwnam = pwd.getpwnam
+    pwd.getpwnam = lambda name: types.SimpleNamespace(pw_uid=4321, pw_gid=4321)
+    try:
+        # DMR installs /var/log/mmdvm as root:asr-bridge 0775 (#913).
+        assert bridge_group_may_write(types.SimpleNamespace(st_uid=0, st_gid=4321))
+        assert not bridge_group_may_write(types.SimpleNamespace(st_uid=0, st_gid=1000))
+        assert not bridge_group_may_write(types.SimpleNamespace(st_uid=1000, st_gid=4321))
+    finally:
+        pwd.getpwnam = real_getpwnam
     with tempfile.TemporaryDirectory() as raw_tmp:
         tmp = Path(raw_tmp)
         hosts = tmp / "YSFHosts.txt"
