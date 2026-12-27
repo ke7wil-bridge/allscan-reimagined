@@ -14,8 +14,10 @@ Requests are JSON on stdin:
     {"operation": "plan"|"apply", "moves": {"dmr_freedmr": "1002", ...},
      "planDigest": "<digest from plan>"}
 
-Only Standard DMR, YSF, P25, NXDN and M17 bridges are supported.  D-Star,
-Zello, Beacon and Net Bridge cards are refused with a plain message.
+Only Standard DMR, YSF, P25, NXDN, M17 and D-Star bridges are supported.  The
+D-Star gateway, stick relay and MMDVM/Analog bridge configs hold ports only,
+never the AllStar node, so they are untouched.  Zello, Beacon and Net Bridge
+cards are refused with a plain message.
 """
 from __future__ import annotations
 
@@ -36,9 +38,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
-SUPPORTED_MODES = ("dmr", "ysf", "p25", "nxdn", "m17")
+SUPPORTED_MODES = ("dmr", "ysf", "p25", "nxdn", "m17", "dstar")
 UNSUPPORTED_REASON = {
-    "dstar": "D-Star needs its stick relay and gateway; remove it and use + Add Bridge to install it on the new number.",
     "zello": "Zello is tied to its isolated runtime; remove it and install it again on the new number.",
     "beacon": "Use the Beacon setup wizard to change the Beacon node.",
 }
@@ -74,26 +75,39 @@ class Env:
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run
     sleep: Callable[[float], None] = time.sleep
     extra_files: list[Path] = field(default_factory=list)
+    container: str | None = None  # Docker hosts: the AllStar container
     friendly_names: Path | None = Path("/usr/local/sbin/allscan-reimagined-friendly-names")
 
     def asterisk(self, command: str) -> str:
-        result = self.run(["asterisk", "-rx", command], capture_output=True, text=True)
+        argv = ["asterisk", "-rx", command]
+        if self.container:
+            argv = ["docker", "exec", self.container, *argv]
+        result = self.run(argv, capture_output=True, text=True)
         if result.returncode != 0:
             raise RenumberError(f"Asterisk did not accept: {command}")
         return result.stdout
 
     def restart_asterisk(self) -> None:
-        result = self.run(["systemctl", "restart", "asterisk.service"], capture_output=True, text=True)
+        argv = ["docker", "restart", self.container] if self.container else ["systemctl", "restart", "asterisk.service"]
+        result = self.run(argv, capture_output=True, text=True)
         if result.returncode != 0:
             raise RenumberError("Asterisk did not restart")
+        if self.container:
+            # Bring bridge services into the new container network now rather than at the next timer tick.
+            with contextlib.suppress(Exception):
+                self.run(["systemctl", "start", "--no-block", "allscan-reimagined-container-recovery.service"],
+                         capture_output=True, text=True, timeout=30)
 
 
 def default_env() -> Env:
     """Native paths, or the Docker container's mapped paths on a Docker host."""
     env = Env()
     backend = load("renumber_backend", "asr-provisioning-backend.py")
-    if backend.load_profile() is not None:
+    profile = backend.load_profile()
+    if profile is not None:
         env.rpt = backend.map_path(Path("/"), "/etc/asterisk/rpt.conf")
+        env.config = Path(profile.asr_config) / "config.json"
+        env.container = profile.asterisk_container
     return env
 
 
@@ -216,8 +230,8 @@ def parse_request(raw: Any) -> dict[str, str]:
         if not isinstance(bridge_id, str) or not ID_RE.fullmatch(bridge_id):
             raise RenumberError("Invalid bridge id.")
         node = str(node).strip()
-        if not NODE_RE.fullmatch(node):
-            raise RenumberError(f"Bridge {bridge_id} needs a 3-10 digit node number.")
+        if not NODE_RE.fullmatch(node) or (node != NET_NODE and not 1001 <= int(node) <= 1998):
+            raise RenumberError(f"Bridge {bridge_id} needs a node number from 1001 to 1998 (3-10 digit numbers outside that range are not used for bridges).")
         result[bridge_id] = node
     return result
 

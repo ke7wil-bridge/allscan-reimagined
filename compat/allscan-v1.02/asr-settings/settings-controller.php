@@ -689,9 +689,9 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 			return [];
 		}
 		// D-Star needs the stick relay, gateway and node the wizard installs.
-		if($rawMode === 'dstar' && (($priorNode['mode'] ?? '') !== 'dstar'
-			|| (string)($priorNode['node'] ?? '') !== $rawNode)) {
-			$error = 'Use + Add Bridge to install a D-Star bridge or change its node.';
+		// A saved D-Star bridge may change number through the renumber step on Save.
+		if($rawMode === 'dstar' && ($priorNode['mode'] ?? '') !== 'dstar') {
+			$error = 'Use + Add Bridge to install a D-Star bridge.';
 			return [];
 		}
 		if(ltrim($rawNode, '0') === '1999' && $rawCardType === 'standard'
@@ -3274,11 +3274,9 @@ function asrSettingsRenumberMoves($existingBridges, $nextBridges, &$error) {
 			$error = '“' . $label . '”: the Net Bridge number is fixed at 1999. Nothing was saved.';
 			return null;
 		}
-		if(!in_array($mode, ['dmr','ysf','p25','nxdn','m17'], true)) {
-			$error = '“' . $label . '”: ' . ($mode === 'dstar'
-				? 'D-Star cannot be renumbered here. Remove it and use + Add Bridge to install it on the new number.'
-				: ($mode === 'zello' ? 'Zello cannot be renumbered here. Remove it and install it again on the new number.'
-				: ($mode === 'beacon' ? 'Use the Beacon setup wizard to change the Beacon number.' : 'this bridge type cannot be renumbered yet.')))
+		if(!in_array($mode, ['dmr','ysf','p25','nxdn','m17','dstar'], true)) {
+			$error = '“' . $label . '”: ' . ($mode === 'zello' ? 'Zello cannot be renumbered here. Remove it and install it again on the new number.'
+				: ($mode === 'beacon' ? 'Use the Beacon setup wizard to change the Beacon number.' : 'this bridge type cannot be renumbered yet.'))
 				. ' Nothing was saved.';
 			return null;
 		}

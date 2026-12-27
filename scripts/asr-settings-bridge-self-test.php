@@ -305,7 +305,8 @@ $renumberAfter = static function(array $changes) use ($renumberBefore) {
 check(asrSettingsRenumberMoves($renumberBefore, $renumberBefore, $error) === [], 'Unchanged numbers must not renumber.');
 check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter(['ysf_1002'=>'1008','dmr_freedmr'=>'1002']), $error)
     === ['ysf_1002'=>'1008','dmr_freedmr'=>'1002'], 'Renumber moves were not detected: ' . $error);
-foreach([['dstar_1006','D-Star'],['zello','Zello'],['beacon','Beacon'],['dmr_net','1999']] as [$rid, $needle]) {
+check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter(['dstar_1006'=>'1012']), $error) === ['dstar_1006'=>'1012'], 'D-Star renumber was refused: ' . $error);
+foreach([['zello','Zello'],['beacon','Beacon'],['dmr_net','1999']] as [$rid, $needle]) {
     check(asrSettingsRenumberMoves($renumberBefore, $renumberAfter([$rid=>'1020']), $error) === null
         && str_contains($error, $needle) && str_contains($error, 'Nothing was saved'), "Renumber of $rid was not refused plainly: $error");
 }

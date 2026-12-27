@@ -147,7 +147,7 @@ def test_swap_and_chain() -> None:
         env = fx.env()
         # The real 641890 need: a six-way chain plus the free number it ends on, in one operation.
         moves = {"ysf_1002": "1008", "p25_1003": "1009", "nxdn_1004": "1010", "m17_1005": "1011",
-                 "dmr_freedmr": "1002"}
+                 "dstar_1006": "1012", "dmr_freedmr": "1002"}
         plan = r.run({"operation": "plan", "moves": moves}, env)
         assert plan["ok"] and set(plan["moves"]) == set(moves)
         assert not [c for c in fx.commands if "restart" in c], "plan must not touch Asterisk"
@@ -157,10 +157,39 @@ def test_swap_and_chain() -> None:
         result = r.run({"operation": "apply", "moves": moves, "planDigest": plan["digest"]}, env)
         assert result["ok"] and fx.restarts == 1, "one Asterisk restart for the whole set"
         assert fx.nodes()["ysf_1002"] == "1008" and fx.nodes()["dmr_freedmr"] == "1002" and fx.nodes()["dmr_1001"] == "1001"
+        assert fx.nodes()["dstar_1006"] == "1012", "D-Star must move in the same transaction"
         check_consistent(fx)
         assert fx.links == {"1001": "T", "1008": "T", "1002": "T"}, fx.links
         assert "dmr_net" in fx.nodes() and fx.nodes()["dmr_net"] == "1999"
         assert (fx.root / "backups").is_dir()
+
+
+def test_docker_host_commands() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        fx = Fixture(Path(tmp))
+        env = fx.env()
+        env.container = "allstarlink3"
+        seen = []
+        inner = env.run
+        def spy(argv, **kw):
+            seen.append(list(argv))
+            if argv[:2] == ["docker", "exec"]:
+                return inner(argv[3:], **kw)
+            if argv[:2] == ["docker", "restart"]:
+                return inner(["systemctl", "restart", "asterisk.service"], **kw)
+            if argv[:3] == ["systemctl", "start", "--no-block"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            raise AssertionError(argv)
+        env.run = spy
+        fx.links = {"1001": "T"}
+        moves = {"dstar_1006": "1012"}
+        plan = r.run({"operation": "plan", "moves": moves}, env)
+        r.run({"operation": "apply", "moves": moves, "planDigest": plan["digest"]}, env)
+        assert ["docker", "restart", "allstarlink3"] in seen
+        assert any(c[:3] == ["docker", "exec", "allstarlink3"] for c in seen)
+        assert any(c[:3] == ["systemctl", "start", "--no-block"] for c in seen)
+        assert fx.nodes()["dstar_1006"] == "1012" and fx.links == {"1001": "T"}
+        check_consistent(fx)
 
 
 def test_swap_two() -> None:
@@ -181,12 +210,17 @@ def test_refusals() -> None:
         plan = lambda moves: r.run({"operation": "plan", "moves": moves}, env)
         refused(lambda: plan({"ysf_1002": "1003"}), "both")                       # collision
         refused(lambda: plan({"ysf_1002": "1999"}), "1999")
-        refused(lambda: plan({"ysf_1002": MAIN}), "own number")
-        refused(lambda: plan({"dstar_1006": "1020"}), "D-Star")
+        refused(lambda: plan({"ysf_1002": MAIN}), "1001 to 1998")
+        saved_config = fx.config.read_bytes()
+        odd = json.loads(fx.config.read_text()); odd["node"] = "1500"; fx.config.write_text(json.dumps(odd))
+        refused(lambda: plan({"ysf_1002": "1500"}), "own number")
+        fx.config.write_bytes(saved_config)
+        refused(lambda: plan({"zello_x": "1020"}), "not in ASR")
+        refused(lambda: plan({"ysf_1002": "2000"}), "1001 to 1998")
         refused(lambda: plan({"dmr_net": "1020"}), "fixed at 1999")
         refused(lambda: plan({"nope": "1020"}), "not in ASR")
         refused(lambda: plan({"ysf_1002": "1002"}), "Nothing to change")
-        refused(lambda: plan({"ysf_1002": "12"}), "3-10 digit")
+        refused(lambda: plan({"ysf_1002": "12"}), "1001 to 1998")
         refused(lambda: r.run({"operation": "plan", "moves": {}}, env), "at least one")
         refused(lambda: r.run({"operation": "plan", "moves": {"ysf_1002": "1020"}, "x": 1}, env), "Unsupported")
         fx.rpt.write_text(fx.rpt.read_text() + "\n[1030]\nrxchannel = x\n")
