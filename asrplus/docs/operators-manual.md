@@ -506,7 +506,7 @@ report once, and retries a failed send for two hours.
 
 [screenshot: Report email settings]
 
-The **settings file guard** (Alerts & email > **Settings change check**)
+The **settings change check** (formerly the settings file guard) (Alerts & email > **Settings change check**)
 is **off by default** and needs Alerts to be on. List up to 20 files, one full
 path per line under `/etc` or `/opt`; the page suggests the Asterisk and ASR
 configuration files. It checks them about once a minute and sends an alert when
@@ -515,7 +515,7 @@ approval. A file is approved as it is when you add it. It only looks; it never
 repairs or restores a file. Use **Accept current files** only after verifying
 the change is intended.
 
-[screenshot: Settings file guard]
+[screenshot: Settings change check]
 
 ### 5.10 Live talker updates
 

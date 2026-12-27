@@ -88,7 +88,7 @@ if ($ok): ?>
     <div class="updates-row"><button id="r-save" type="button">Save</button><button id="r-test" type="button">Send a test report</button></div>
   </section>
   <section class="panel" aria-labelledby="drift-title">
-    <h2 id="drift-title">Settings file guard</h2>
+    <h2 id="drift-title">Settings change check</h2>
     <p class="muted">Off by default. While on, this node checks the files below about once a minute and sends an alert if one changes, is removed, or has its owner or permissions changed without you approving it. It only looks; it never changes or restores a file. Needs Alerts to be on. When you add a file, it is approved as it is right now.</p>
     <label><input id="d-on" type="checkbox"> Watch these files</label>
     <label>Files to watch, one full path per line <textarea id="d-files" rows="5" maxlength="4000" spellcheck="false"></textarea></label>
