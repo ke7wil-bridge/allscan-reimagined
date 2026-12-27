@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for key, (_, target, _) in inv.items():
         if key.startswith("zello-isolated."):
             target.write_text("x = 1\n")
-            os.chmod(target, 0o755)
+            os.chmod(target, 0o700)
     payload = up["host_payload"](staged, inv, local_checkout=True)
     backup = root / "backup"
     backup.mkdir(mode=0o700)

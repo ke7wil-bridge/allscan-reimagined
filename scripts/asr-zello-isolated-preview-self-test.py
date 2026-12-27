@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(outputs[planner.CONFIG][0])["bridges"][0]["zelloRuntimeProfile"]==m["PROFILE"]
     assert cfg.read_text()=='{"bridges":[]}'
     assert "asteriskContainer" not in manager
-    docker=m["render"](root,plan,{"password":"fixture-only",
+    docker=m["render"](root,plan,{"password":os.urandom(8).hex(),
         "privateKey":"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"},
         planner,SimpleNamespace(**legacy),uid=1234,gid=1234,unit=b"fixture unit",
         container="allstarlink3")
