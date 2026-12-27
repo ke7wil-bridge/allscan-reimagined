@@ -687,6 +687,8 @@ def verify_retirement_ready(config: dict, bridge: dict, path: Path, runner: Runn
             or review_path(path).is_symlink() or dynamic_pending_path(path).exists()
             or dynamic_pending_path(path).is_symlink() or direct_linked(str(config["node"]), runner)):
         raise ControlError("Disconnect Net DMR before removing its managed resources")
+    if network_adapter(bridge) is not None:
+        return  # Other DMR networks have no TGIF static memberships to check.
     state = tgif_static_request(bridge, static_token_path(bridge))
     if state.get("memberships") != []:
         raise ControlError("TGIF still has static memberships; clear the device membership before retirement")
