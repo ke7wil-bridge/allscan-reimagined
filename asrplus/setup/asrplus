@@ -747,7 +747,11 @@ def update(args) -> int:
                 raise SetupError("usage: asrplus update window <start HH:MM> <end HH:MM> <time zone> | anytime")
             asrplus_update_manager.set_window(env, window, None, actor)
         elif args.action == "start":
-            asrplus_update_manager.start(env, actor)
+            asrplus_update_manager.start(env, actor, list(args.values) or None)
+        elif args.action == "rollback":
+            if len(args.values) != 2:
+                raise SetupError("usage: asrplus update rollback <node> <version>   (show lists both)")
+            asrplus_update_manager.rollback(env, args.values[0], args.values[1], actor)
         elif args.action in ("pause", "resume", "skip", "cancel"):
             asrplus_update_manager.control(env, args.action, actor)
         view = asrplus_update_manager.overview(env)
@@ -765,10 +769,11 @@ def update(args) -> int:
         print(f"  {node['label']} (node {node['node']}{', master' if node['controller'] else ''}): "
               f"ASR {node['asrVersion'] or '?'}, ASRPlus {node['asrplusVersion'] or '?'}, {mark}"
               + (" - needs update" if node["needsUpdate"] else "")
+              + (f" - can go back to {node['rollback']['version']}" if node["rollback"]["available"] else "")
               + (f" [{node['acceptNote']}]" if node["included"] and node["acceptNote"] else ""))
     run_state = view["run"]
     if run_state:
-        print(f"Rollout to {run_state['target']['version']}: {run_state['status']}"
+        print(f"{'Rollback' if run_state['kind'] == 'rollback' else 'Update'} to {run_state['target']['version']}: {run_state['status']}"
               + (f" ({run_state['reason']})" if run_state.get("reason") else ""))
         overall = run_state["progress"]
         print(f"  Overall: {overall['percent']}%, {overall['finished']} of {overall['nodes']} nodes finished")
@@ -920,8 +925,10 @@ def main(argv: list[str] | None = None) -> int:
     item.set_defaults(handler=adopt)
     item = commands.add_parser("update", help="on the master: the Update Manager (rolling ASR and ASRPlus updates)")
     item.add_argument("action", choices=["show", "check", "on", "off", "order", "window", "start",
-                                         "pause", "resume", "skip", "cancel"])
+                                         "pause", "resume", "skip", "cancel", "rollback"])
     item.add_argument("values", nargs="*", help="for order: node numbers or names in update order; "
+                                                 "for start: one or more nodes to update now, instead of the whole order; "
+                                                 "for rollback: node and version; "
                                                  "for window: start end timezone, or anytime")
     item.set_defaults(handler=update)
     item = commands.add_parser("echolink-logging", help="EchoLink identity logging on this node (off by default)")

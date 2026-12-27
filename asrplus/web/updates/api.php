@@ -37,8 +37,8 @@ if ($method === 'POST') {
     }
     $raw = file_get_contents('php://input', false, null, 0, 4097);
     $body = is_string($raw) && strlen($raw) <= 4096 ? json_decode($raw, true) : null;
-    $actions = ['check', 'enable', 'disable', 'order', 'window', 'start', 'pause', 'resume', 'skip', 'cancel'];
-    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'order', 'window', 'graceSeconds', 'channel'])
+    $actions = ['check', 'enable', 'disable', 'order', 'window', 'start', 'pause', 'resume', 'skip', 'cancel', 'rollback'];
+    if (!is_array($body) || array_is_list($body) || array_diff(array_keys($body), ['action', 'order', 'window', 'graceSeconds', 'channel', 'nodes', 'node', 'version'])
         || !in_array($body['action'] ?? null, $actions, true)) {
         updates_json(['ok' => false, 'error' => 'Invalid request.'], 400);
     }

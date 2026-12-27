@@ -133,6 +133,8 @@ class Runtime:
     def updater_argv(self, operation: str, job: str = "") -> list[str]:
         if operation == "queue":
             return [self.updater, "queue"]
+        if operation == "rollback":
+            return [self.updater, "rollback"]
         if operation == "status" and JOB_RE.fullmatch(job):
             return [self.updater, "status", job]
         raise RuntimeUnavailable("That update operation is not allowed.")
@@ -188,7 +190,7 @@ class Runtime:
         argv = self.updater_argv(operation, job)
         stdin = json.dumps(offer, separators=(",", ":")) if operation == "queue" else ""
         try:
-            _code, out, _err = self._run(argv, stdin=stdin, timeout=12)
+            _code, out, _err = self._run(argv, stdin=stdin, timeout=60 if operation == "rollback" else 12)
             reply = json.loads(out or "{}")
         except (OSError, ValueError, subprocess.SubprocessError):
             return {"ok": False, "error": "ASR's updater did not answer"}
