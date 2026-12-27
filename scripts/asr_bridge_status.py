@@ -1452,6 +1452,13 @@ def bridge_service_health(config: dict[str, Any], bridge_id: str) -> tuple[list[
                       "analogBridgeService", "emulatorService", "adminService",
                       "mqttService", "ambeService")
             units = [str(bridge[key]).strip() for key in fields if bridge.get(key)]
+            # Older saves blanked the MMDVM and Analog Bridge names of a direct DMR bridge. Its four
+            # units are named from one pattern, so find them from the vocoder name and watch them anyway.
+            vocoder = re.fullmatch(r"asr-dmr-vocoder-([A-Za-z0-9_-]+)\.service", str(bridge.get("vocoderService") or ""))
+            if vocoder:
+                for key, label in (("mmdvmService", "mmdvm"), ("analogBridgeService", "analog")):
+                    if not bridge.get(key):
+                        units.append(f"asr-dmr-{label}-{vocoder.group(1)}.service")
     units = list(dict.fromkeys(unit for unit in units if UNIT_RE.fullmatch(unit)))[:8]
     issues = []
     active_epochs: dict[str, int] = {}
