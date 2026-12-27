@@ -33,19 +33,19 @@ const overview = { ok: true, limit: 40, enforce: true, limitRange: [1, 999],
     let [p, errors] = await open('/capacity/')
     assert.strictEqual(await p.inputValue('#limit'), '40'); assert.strictEqual(await p.locator('#idle-mode').count(), 0)
     await p.fill('#limit', '41'); await p.click('#save'); await p.waitForTimeout(300)
-    assert.deepStrictEqual(posts.map(x => x.action), ['save']); assert.deepStrictEqual(Object.keys(posts[0]).sort(), ['action', 'enforce', 'limit', 'nodes'])
+    assert.deepStrictEqual(posts.map(x => x.action), ['save']); assert.deepStrictEqual(Object.keys(posts[0]).sort((a, b) => a.localeCompare(b)), ['action', 'enforce', 'limit', 'nodes'])
     assert.deepStrictEqual(errors, []); await p.close()
     // Idle disconnect: shows idle values, saves only action:idle-save
     posts.length = 0; ;[p, errors] = await open('/idle/')
     assert.strictEqual(await p.inputValue('#idle-t1-percent'), '80'); assert.strictEqual(await p.inputValue('#idle-protected'), '1999'); assert.strictEqual(await p.locator('#limit').count(), 0)
     await p.fill('#idle-t1-percent', '85'); await p.click('#idle-save'); await p.waitForTimeout(300)
-    assert.deepStrictEqual(posts.map(x => x.action), ['idle-save']); assert.deepStrictEqual(Object.keys(posts[0]).sort(), ['action', 'idle']); assert.strictEqual(posts[0].idle.tier1.percent, 85)
+    assert.deepStrictEqual(posts.map(x => x.action), ['idle-save']); assert.deepStrictEqual(Object.keys(posts[0]).sort((a, b) => a.localeCompare(b)), ['action', 'idle']); assert.strictEqual(posts[0].idle.tier1.percent, 85)
     assert.deepStrictEqual(errors, []); await p.close()
     // Always allowed: shows exempt values, saves only action:exempt-save
     posts.length = 0; ;[p, errors] = await open('/exempt/')
     assert.strictEqual(await p.inputValue('#exempt-bridges'), '1999'); assert.strictEqual(await p.inputValue('#exempt-list'), '3000')
     await p.fill('#exempt-list', '3000 3001'); await p.click('#exempt-save'); await p.waitForTimeout(300)
-    assert.deepStrictEqual(posts.map(x => x.action), ['exempt-save']); assert.deepStrictEqual(Object.keys(posts[0]).sort(), ['action', 'exempt'])
+    assert.deepStrictEqual(posts.map(x => x.action), ['exempt-save']); assert.deepStrictEqual(Object.keys(posts[0]).sort((a, b) => a.localeCompare(b)), ['action', 'exempt'])
     assert.deepStrictEqual(posts[0].exempt.whitelist.nodes, ['3000', '3001']); assert.deepStrictEqual(posts[0].exempt.bridges, ['1999'])
     assert.deepStrictEqual(errors, []); await p.close()
     // Old addresses land on the right new page
