@@ -3559,24 +3559,36 @@ if($modernSettings && $modernSettingsSection === 'scheduling') {
                             : 'Scheduler disabled. Schedules are kept but will not run.';
                     }
                 }
-            } elseif($asrOperation === 'dry-run') {
+            } elseif($asrOperation === 'preview' || $asrOperation === 'test-fire') {
 				$runner = realpath('../_tools/runSchedule.php');
 				if(!$runner || !is_executable($runner)) $asrScheduleError = 'Native scheduler runner is unavailable.';
 				else {
 					// Under Apache (mod_php/FPM) PHP_BINARY is empty or not the CLI;
 					// proc_open() then throws a ValueError that @ cannot suppress.
 					$phpCli = asrSettingsPhpCliBinary();
+					$asrRunnerArgs = ['--preview'];
+					if($asrOperation === 'test-fire') {
+						// Pass the ID from the saved schedule file, never the posted value.
+						$asrPostedId = is_string($_POST['id'] ?? null) ? $_POST['id'] : '';
+						$asrTestId = '';
+						foreach($asrEntries as $asrSavedEntry) {
+							$asrSavedId = is_array($asrSavedEntry) ? (string)($asrSavedEntry['id'] ?? '') : '';
+							if(preg_match('/^[a-f0-9]{8}$/D', $asrSavedId) && hash_equals($asrSavedId, $asrPostedId)) { $asrTestId = $asrSavedId; break; }
+						}
+						if($asrTestId === '') { $asrScheduleError = 'Schedule not found.'; $phpCli = ''; }
+						$asrRunnerArgs = ['--test-id=' . $asrTestId];
+					}
 					$process = false;
 					if($phpCli !== '') {
-						try { $process = @proc_open([$phpCli, $runner, '--dry-run'], [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']], $pipes); }
+						try { $process = @proc_open(array_merge([$phpCli, $runner], $asrRunnerArgs), [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']], $pipes); }
 						catch(\Throwable $e) { $process = false; }
 					}
-					if(!is_resource($process)) $asrScheduleError = 'Could not start scheduler dry run.';
+					if(!is_resource($process)) { if($asrScheduleError === '') $asrScheduleError = 'Could not start the scheduler runner.'; }
 					else {
 						fclose($pipes[0]); $stdout = stream_get_contents($pipes[1]); fclose($pipes[1]);
 						$stderr = stream_get_contents($pipes[2]); fclose($pipes[2]); $status = proc_close($process);
-						if($status !== 0) $asrScheduleError = asrSettingsCleanText($stderr ?: 'Scheduler dry run failed.', 500);
-						else $asrScheduleDryRun = trim($stdout) ?: 'No schedules are due in the current system-time minute.';
+						if($status !== 0) $asrScheduleError = asrSettingsCleanText($stderr ?: 'Scheduler runner failed.', 500);
+						else $asrScheduleDryRun = trim($stdout) ?: ($asrOperation === 'test-fire' ? 'Test run finished.' : 'Nothing is scheduled in the next 24 hours.');
 					}
 				}
             } elseif($asrOperation === 'add' || $asrOperation === 'edit') {
@@ -3634,7 +3646,7 @@ if($modernSettings && $modernSettingsSection === 'scheduling') {
                 }
                 if(!$asrFound) $asrScheduleError = 'Schedule not found.';
             } else $asrScheduleError = 'Unsupported schedule operation.';
-            if($asrScheduleError === '' && !in_array($asrOperation, ['dry-run', 'scheduler-enable', 'scheduler-disable'], true)) {
+            if($asrScheduleError === '' && !in_array($asrOperation, ['preview', 'test-fire', 'scheduler-enable', 'scheduler-disable'], true)) {
                 if(schedSave(array_values($asrEntries), $asrScheduleError)) {
                     $asrScheduleFeedback = 'Schedule saved.';
                 }
@@ -4269,7 +4281,7 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 				'home'=>'Settings Home', 'appearance'=>'Appearance & Display', 'bridges'=>'Bridges',
 				'lookup'=>'Lookup & Map', 'access'=>'Access & Administration',
 				'system'=>'System & Recovery', 'scheduling'=>'Scheduling'
-			][$modernSettingsSection]); ?><?php if($modernSettingsSection === 'scheduling'): ?> <span class="asr-scheduling-title-beta">BETA</span><?php endif; ?></h2>
+			][$modernSettingsSection]); ?><?php if($modernSettingsSection === 'scheduling'): ?><?php endif; ?></h2>
 			<p><?php echo asrSettingsH([
 				'home'=>'Review node configuration and go directly to the task you need.',
 				'appearance'=>'Control how ASR looks and which station activity appears.',
@@ -4296,7 +4308,6 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 <?php endif; ?>
 <?php if($modernSettingsSection === 'scheduling'): ?>
 <details open class="asr-schedule-panel" aria-label="Scheduled Connections"><summary>Scheduled Connections</summary>
-<p class="asr-schedule-muted">Beta feature — testers wanted. Please report scheduling or timer issues, including the node timezone, intended schedule and actual result.</p>
 <p class="asr-schedule-muted">Schedule AllStar connections or disconnections. Times use the node’s system timezone.</p>
 <?php
 $asrScheduleRows = schedLoad();
@@ -4307,14 +4318,14 @@ $asrScheduleFavorites = asrSettingsScheduleFavorites();
 ?>
 <?php if($asrScheduleError): ?><p role="alert"><?php echo asrSettingsH($asrScheduleError); ?></p><?php endif; ?>
 <?php if($asrScheduleFeedback): ?><p role="status"><?php echo asrSettingsH($asrScheduleFeedback); ?></p><?php endif; ?>
-<?php if($asrScheduleDryRun): ?><pre><?php echo asrSettingsH($asrScheduleDryRun); ?></pre><?php endif; ?>
+<?php if($asrScheduleDryRun): ?><pre class="asr-schedule-preview"><?php echo asrSettingsH($asrScheduleDryRun); ?></pre><?php endif; ?>
 <div class="asr-schedule-metrics">
 <div class="asr-schedule-metric"><small>Scheduled entries</small><strong><?php echo count($asrScheduleRows); ?></strong></div>
 <div class="asr-schedule-metric"><small>Scheduler</small><strong><span class="asr-schedule-badge <?php echo $asrScheduleEnabled ? 'is-on' : 'is-off'; ?>"><?php echo $asrScheduleEnabled ? 'Enabled' : 'Disabled'; ?></span></strong></div>
 <div class="asr-schedule-metric"><small>Runner heartbeat</small><strong><span class="asr-schedule-badge <?php echo $asrScheduleHeartbeat ? 'is-on' : 'is-off'; ?>"><?php echo $asrScheduleHeartbeat ? 'Healthy' : 'Not reporting'; ?></span></strong></div>
 <div class="asr-schedule-metric"><small>System timezone</small><strong><?php echo asrSettingsH(date_default_timezone_get()); ?></strong></div>
 </div><p class="asr-schedule-muted">Repeated fall DST minutes run once; skipped spring DST minutes do not run.</p>
-<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><?php if($asrScheduleEnabled): ?><button name="asrScheduleOperation" value="scheduler-disable" type="submit" onclick="return confirm('Disable the scheduler? Schedules are kept but will not run.')">Disable Scheduler</button><?php else: ?><button name="asrScheduleOperation" value="scheduler-enable" type="submit" onclick="return confirm('Enable the scheduler? Enabled schedules will start running at their set times.')">Enable Scheduler</button><?php endif; ?> <button name="asrScheduleOperation" value="dry-run" type="submit">Dry Run Current Minute</button></form>
+<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><?php if($asrScheduleEnabled): ?><button name="asrScheduleOperation" value="scheduler-disable" type="submit" onclick="return confirm('Disable the scheduler? Schedules are kept but will not run.')">Disable Scheduler</button><?php else: ?><button name="asrScheduleOperation" value="scheduler-enable" type="submit" onclick="return confirm('Enable the scheduler? Enabled schedules will start running at their set times.')">Enable Scheduler</button><?php endif; ?> <button name="asrScheduleOperation" value="preview" type="submit">Preview next runs (24 hours)</button></form>
 <details<?php echo ($_POST['asrScheduleOperation'] ?? '') === 'add' && $asrScheduleError ? ' open' : ''; ?>><summary>Add a scheduled connection</summary><form class="asr-schedule-editor" method="post" action="?section=scheduling">
 <input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>">
 <input type="hidden" name="asrScheduleOperation" value="add">
@@ -4330,11 +4341,11 @@ $asrScheduleFavorites = asrSettingsScheduleFavorites();
 </form></details>
 <p>Disconnect-all and disconnect-first are intentionally unavailable. If schedules for one node collide in the same minute, Disconnect wins; otherwise the lowest stable schedule ID wins and the skipped entry is recorded.</p>
 <p>Before a connect runs, ASR checks whether the node is already reachable through another link, which makes AllStar refuse the connection. The history then names the blocking link. With “Disconnect a blocking link first”, ASR disconnects only that link, and only when the AllStarLink stats service identifies it.</p>
-<div class="asr-settings-table-scroll" role="region" aria-label="Scheduled connections" tabindex="0"><table><thead><tr><th>Action</th><th>Node</th><th>Time</th><th>Days</th><th>Duration</th><th>Enabled</th><th>Manage</th></tr></thead><tbody>
+<div class="asr-settings-table-scroll asr-settings-table-scroll--rows" role="region" aria-label="Scheduled connections" tabindex="0"><table><thead><tr><th>Action</th><th>Node</th><th>Time</th><th>Days</th><th>Duration</th><th>Enabled</th><th>Manage</th></tr></thead><tbody>
 <?php if(!$asrScheduleRows): ?><tr><td colspan="7" class="asr-schedule-empty">No scheduled connections. Use Add a scheduled connection to create one.</td></tr><?php endif; ?>
 <?php foreach($asrScheduleRows as $entry): if(!is_array($entry)) continue; ?>
-<tr><td><?php echo asrSettingsH($entry['action'] ?? ''); ?></td><td><?php echo asrSettingsH($entry['node'] ?? ''); ?></td><td><?php echo asrSettingsH($entry['time'] ?? ''); ?></td><td><?php $displayDays = (array)($entry['days'] ?? []); echo !$displayDays || count($displayDays) === 7 ? 'Daily' : asrSettingsH(implode(', ', array_map(static fn($d) => ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][(int)$d] ?? '?', $displayDays))); ?></td><td><?php echo !empty($entry['duration']) ? (int)$entry['duration'] . ' min' : '—'; ?></td><td><span class="asr-schedule-badge <?php echo !empty($entry['enabled']) ? 'is-on' : 'is-off'; ?>"><?php echo !empty($entry['enabled']) ? 'Enabled' : 'Disabled'; ?></span></td><td>
-<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>"><button name="asrScheduleOperation" value="toggle" type="submit"><?php echo !empty($entry['enabled']) ? 'Disable' : 'Enable'; ?></button><button class="asr-destructive-action" name="asrScheduleOperation" value="delete" type="submit" onclick="return confirm('Delete this schedule?')">Delete</button></form>
+<tr><td data-label="Action"><?php echo asrSettingsH($entry['action'] ?? ''); ?></td><td data-label="Node"><?php echo asrSettingsH($entry['node'] ?? ''); ?></td><td data-label="Time"><?php echo asrSettingsH($entry['time'] ?? ''); ?></td><td data-label="Days"><?php $displayDays = (array)($entry['days'] ?? []); echo !$displayDays || count($displayDays) === 7 ? 'Daily' : asrSettingsH(implode(', ', array_map(static fn($d) => ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][(int)$d] ?? '?', $displayDays))); ?></td><td data-label="Duration"><?php echo !empty($entry['duration']) ? (int)$entry['duration'] . ' min' : '—'; ?></td><td data-label="Enabled"><span class="asr-schedule-badge <?php echo !empty($entry['enabled']) ? 'is-on' : 'is-off'; ?>"><?php echo !empty($entry['enabled']) ? 'Enabled' : 'Disabled'; ?></span></td><td data-label="Manage">
+<form method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>"><button name="asrScheduleOperation" value="test-fire" type="submit" onclick="return confirm('Run this schedule once, right now? This sends the real command to the node.')">Test now</button><button name="asrScheduleOperation" value="toggle" type="submit"><?php echo !empty($entry['enabled']) ? 'Disable' : 'Enable'; ?></button><button class="asr-destructive-action" name="asrScheduleOperation" value="delete" type="submit" onclick="return confirm('Delete this schedule?')">Delete</button></form>
 </td></tr>
 <tr><td colspan="7"><details><summary>Edit this schedule</summary>
 <form class="asr-schedule-editor" method="post" action="?section=scheduling"><input type="hidden" name="asrScheduleCsrf" value="<?php echo asrSettingsH($asrScheduleCsrf); ?>"><input type="hidden" name="id" value="<?php echo asrSettingsH($entry['id'] ?? ''); ?>">
@@ -4565,7 +4576,7 @@ if($asrTimerSelected !== '') {
 			</div>
 			<p class="asr-settings-inline-note" data-bridge-setup-note>Net Bridge provisions only the modes you select as one operator-selectable bridge. Standard bridges remain available for fixed destinations.</p>			<p class="asr-settings-inline-note">Installing a new bridge briefly interrupts active AllStar connections while the node is registered.</p>
 			<div class="asr-settings-actions"><button form="asrBridgeSetupControls" type="button" data-bridge-setup-preview>Check Setup</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-install disabled hidden>Install Bridge</button><button form="asrBridgeSetupControls" type="button" data-bridge-setup-cancel>Cancel</button></div>
-			<div data-bridge-setup-output aria-live="polite" hidden></div>
+			<div class="asr-bridge-setup-status" data-bridge-setup-output aria-live="polite" hidden></div>
 		</div>
 		<p class="asr-settings-inline-note">After saving bridge changes, refresh the main ASR page. If an old name remains, perform a hard refresh: Ctrl+Shift+R on Windows/Linux or Command+Shift+R on Mac. On a phone, close the ASR tab and reopen it.</p>
 		<p class="asr-settings-help-action"><a class="asr-settings-help-button" href="<?php echo asrSettingsH(asrSettingsWebPath('asr-instructions/#bridge-cards')); ?>">Open Full Reimagined Help</a></p>
@@ -5799,6 +5810,7 @@ if($asrTimerSelected !== '') {
 		setupPlanDigest = '';
 		if(setupInstall) setupInstall.disabled = true;
 		if(setupOutput) setupOutput.textContent = '';
+		setBridgeSetupState('');
 		var unifiedFields = document.querySelector('[data-net-bridge-setup]');
 		if(unifiedFields) unifiedFields.hidden = !isUnifiedNet;
 		if(isUnifiedNet) updateNetModeSelection();
@@ -5918,6 +5930,37 @@ if($asrTimerSelected !== '') {
 				.finally(function() { button.disabled = false; });
 		});
 	});
+	// Status colors and the spinner come from data-state (#880); the text always says it too.
+	function setBridgeSetupState(state) {
+		if(!setupOutput) return;
+		if(state) setupOutput.setAttribute('data-state', state); else setupOutput.removeAttribute('data-state');
+	}
+	// A finished install reloads Settings, so keep its result for the next page.
+	var bridgeInstallResultKey = 'asrBridgeInstallResult';
+	function saveBridgeInstallResult(label, node) {
+		try { window.sessionStorage.setItem(bridgeInstallResultKey, JSON.stringify({label:String(label), node:String(node), at:Date.now()})); } catch(error) {}
+	}
+	function showSavedBridgeInstallResult() {
+		var saved = null;
+		try { saved = JSON.parse(window.sessionStorage.getItem(bridgeInstallResultKey) || 'null'); window.sessionStorage.removeItem(bridgeInstallResultKey); } catch(error) { return; }
+		if(!saved || !/[?&]asrSetupRefresh=/.test(window.location.search) || Date.now() - saved.at > 120000) return;
+		var input = Array.prototype.filter.call(document.querySelectorAll('input[name="bridgeNode[]"]'), function(field) { return field.value === saved.node; })[0];
+		var card = input ? input.closest('.asr-bridge-settings-row, .asr-unified-net-bridge-settings') : null;
+		var target = card || document.querySelector('.asr-bridge-settings-table');
+		if(!target) return;
+		var section = target.closest('.asr-settings-section');
+		if(section && section.classList.contains('is-collapsed')) setSectionExpanded(section, true);
+		var banner = document.createElement('div');
+		banner.className = 'asr-bridge-setup-status';
+		banner.setAttribute('data-state', 'success');
+		banner.setAttribute('data-bridge-install-result', '');
+		banner.setAttribute('role', 'status');
+		banner.textContent = saved.label + ' bridge installed on node ' + saved.node + '.';
+		target.parentNode.insertBefore(banner, card || target);
+		banner.scrollIntoView({block:'center'});
+	}
+	if(document.readyState === 'complete') showSavedBridgeInstallResult();
+	else window.addEventListener('load', showSavedBridgeInstallResult);
 	function renderBridgeSetupError(error, fallback) {
 		if(!setupOutput) return;
 		setupOutput.hidden = false;
@@ -5927,6 +5970,8 @@ if($asrTimerSelected !== '') {
 		var runtime = error && error.runtimeDiagnostic && error.runtimeDiagnostic.classification
 			? '\nRuntime diagnosis: ' + error.runtimeDiagnostic.classification.replace(/_/g, ' ') : '';
 		setupOutput.textContent = 'Installation failed' + stage + ':\n' + (error && error.message ? error.message : fallback) + runtime;
+		setBridgeSetupState('failed');
+		if(setupOutput.scrollIntoView) setupOutput.scrollIntoView({block:'nearest'});
 		if(setupInstall) {
 			setupInstall.hidden = false;
 			setupInstall.disabled = !/^[a-f0-9]{64}$/.test(setupPlanDigest);
@@ -6097,6 +6142,7 @@ if($asrTimerSelected !== '') {
 		if(setupOutput) setupOutput.hidden = false;
 		var modeLabel = currentSetupMode() === 'dstar' ? 'D-Star' : currentSetupMode().toUpperCase();
 		setupOutput.removeAttribute('role');
+		setBridgeSetupState('running');
 		if(action.endsWith('-plan')) setupOutput.textContent = 'Detecting this ASL3 system and validating the ' + modeLabel + ' installation plan…'; else if(action === 'beacon-install') setupOutput.textContent = beaconPreview && beaconPreview.vendorActivationPending ? 'Activating Beacon and verifying AllStar transport…' : 'Downloading and installing the authorized Beacon runtime…'; else setupOutput.textContent = 'Installing the ' + modeLabel + ' bridge. This may compile pinned software; DO NOT CLOSE THIS PAGE…';
 		requestDispatched = true;
 		return fetch(window.location.href.split('#')[0], {
@@ -6116,6 +6162,7 @@ if($asrTimerSelected !== '') {
 	}
 	function renderBridgeSetupPlan(result) {
 		if(setupOutput) setupOutput.hidden = false;
+		setBridgeSetupState('');
 		var mode = currentSetupMode();
 		var label = mode.toUpperCase();
 		var ports = result.ports || {};
@@ -6225,6 +6272,7 @@ if($asrTimerSelected !== '') {
             if(mode === 'beacon' && result.vendorStageOnly === true) {
                 setupPlanDigest = '';
                 setupOutput.textContent = 'Official Beacon runtime installed. Checking the local transport before activation…';
+                setBridgeSetupState('running');
                 function sameBeaconSetup() {
                     return currentSetupMode() === 'beacon' && currentSetupPath() === 'standard' &&
                         setupFields.setupBridgeNode.value === startingBeaconNode &&
@@ -6247,6 +6295,7 @@ if($asrTimerSelected !== '') {
                 if(!beaconRestartApproved) {
                     bridgeInstallInProgress = false;
                     setupOutput.textContent = 'Beacon runtime installed; activation deferred. Click Install Bridge when ready to restart Asterisk.';
+                    setBridgeSetupState('');
                     if(setupPreview) setupPreview.disabled = false;
                     if(setupInstall) setupInstall.disabled = false;
                     return null;
@@ -6266,6 +6315,8 @@ if($asrTimerSelected !== '') {
 			if(mode === 'net_bridge') { if(setupFields.setupNetTgifPassword) setupFields.setupNetTgifPassword.value = ''; if(setupFields.setupNetTgifStaticToken) setupFields.setupNetTgifStaticToken.value = ''; }
 			if(mode === 'beacon' && setupFields.setupBeaconLinkKey) setupFields.setupBeaconLinkKey.value = '';
 			if(mode === 'zello') { if(setupFields.setupZelloPassword) setupFields.setupZelloPassword.value=''; if(setupFields.setupZelloPrivateKey) setupFields.setupZelloPrivateKey.value=''; }
+			setBridgeSetupState('success');
+			saveBridgeInstallResult(label, result.bridgeNode);
 			setupPlanDigest = '';
 			bridgeSettingsReloadRequired = true;
 			if(setupInstall) setupInstall.disabled = true;

@@ -91,6 +91,17 @@ function schedDue($e, $now) {
 		&& in_array((int)date('w', $now), (array)($e['days'] ?? []), true);
 }
 
+// #874: enabled schedules that will fire in the next $minutes minutes, soonest first.
+function schedUpcoming($entries, $from, $minutes=1440) {
+	$out = [];
+	$start = $from - ($from % 60) + 60;
+	for($i = 0; $i < $minutes; $i++) {
+		$ts = $start + $i * 60;
+		foreach($entries as $e) if(is_array($e) && schedDue($e, $ts)) $out[] = ['ts' => $ts, 'entry' => $e];
+	}
+	return $out;
+}
+
 function schedDescribe($e) {
 	global $schedActions;
 	$names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];

@@ -777,6 +777,8 @@ check(asrSettingsRequestScheme(['HTTPS'=>'on'], []) === 'https', 'Direct TLS rej
 // Docker: the Tailscale Serve proxy arrives from the exact bridge gateway listed in the root-owned file.
 $dockerProxy = array_replace($proxy, ['REMOTE_ADDR'=>'172.21.0.1']);
 check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.1']) === 'https', 'Listed Docker gateway TLS rejected.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'node.example:8443']), ['node.example:8443']) === 'https', 'Listed Serve port rejected.');
+check(asrSettingsRequestScheme(array_replace($proxy, ['HTTP_HOST'=>'node.example:8443']), ['node.example']) === 'http', 'Unlisted Serve port trusted.');
 check(asrSettingsRequestScheme($dockerProxy, ['node.example'], []) === 'http', 'Unlisted Docker gateway trusted.');
 check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.2']) === 'http', 'Neighbouring address trusted.');
 check(asrSettingsRequestScheme($dockerProxy, ['node.example'], ['172.21.0.0/16']) === 'http', 'Address range trusted.');
