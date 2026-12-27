@@ -50,6 +50,12 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   The member side is `common/asrplus_update_executor.py` (checks) and
   `common/asrplus_update_broker_client.py` (hands the pinned release to ASR's
   own updater, which verifies its signature again).
+  One node can also be updated by itself (`start` with `nodes`) or taken back one
+  ASR version (`rollback` with `node` and the `version` shown); each overview
+  node's `updateNow` and `rollback` say whether that is available and why not.
+  A rollback is a signed `asr-rollback-start`/`asr-rollback-observe` pinned to
+  both versions; the member checks it like an update and runs only ASR's own
+  rollback (`common/asrplus_rollback.py`). ASRPlus is never moved back.
 - Network bans (`common/asrplus_bans.py`, `setup/asrplus-bans`, the dashboard's
   Bans page): off by default, master only. ASR keeps the ban lists and always
   applies a ban on the node where it is made; ASRPlus never edits a list. While
@@ -235,6 +241,8 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   "Restart now" button (calls on that node drop for about a minute; the limit
   starts as soon as it is back), and once more when the limit is turned off
   (override and line removed, so the stock module in the image runs again).
+  Until that last recreate the staged files stay: a plain container restart keeps the
+  old mounts, and Asterisk could not start again if their files were gone.
   The service unit runs as a fixed system account `asrplus-capacity` (a dynamic user can
   come out owned by nobody on a runtime folder) with the container's asterisk group number as
   its own group, so its socket is born in that group (mode 0660, never chowned, never world-connectable); the
