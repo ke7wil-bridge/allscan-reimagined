@@ -4792,3 +4792,13 @@ body.asr-admin-page-settings-modern .asr-schedule-panel{box-sizing:border-box;mi
 .asr-settings-section[data-settings-section="configuration-backup"] .asr-backup-feedback--success small {
     color:inherit;
 }
+/* #874: on phones, saved schedules stack as cards so Enabled and the buttons are not clipped. */
+@media (max-width:720px){
+.asr-schedule-panel .asr-settings-table-scroll--rows{overflow-x:visible;border:0}
+.asr-schedule-panel .asr-settings-table-scroll--rows table,.asr-schedule-panel .asr-settings-table-scroll--rows tbody,.asr-schedule-panel .asr-settings-table-scroll--rows tr,.asr-schedule-panel .asr-settings-table-scroll--rows td{display:block;width:100%;box-sizing:border-box}
+.asr-schedule-panel .asr-settings-table-scroll--rows thead{position:absolute;left:-9999px}
+.asr-schedule-panel .asr-settings-table-scroll--rows tr{border:1px solid rgba(148,190,212,.22);border-radius:8px;margin:0 0 10px;padding:4px 0}
+.asr-schedule-panel .asr-settings-table-scroll--rows td{display:flex;justify-content:space-between;gap:12px;border-bottom:0;padding:6px 12px;text-align:right}
+.asr-schedule-panel .asr-settings-table-scroll--rows td[data-label]::before{content:attr(data-label);font-weight:700;color:#b6dff4;text-align:left}
+.asr-schedule-panel .asr-settings-table-scroll--rows td:last-child{flex-wrap:wrap;justify-content:flex-start}
+}

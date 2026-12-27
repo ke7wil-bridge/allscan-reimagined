@@ -35,7 +35,7 @@ checks = {
     'browser-valid service unit pattern': 'pattern="allscan-reimagined-[A-Za-z0-9_.@:\\-]+\\.service"',
     'preview preserves timer form': "$asrTimerForm['description'] = trim((string)($_POST['timerDescription'] ?? ''))",
     'scrollable timer inventory': 'class="asr-settings-table-scroll asr-settings-table-scroll--timers" role="region" aria-label="Systemd timer inventory"',
-    'scrollable schedule inventory': 'class="asr-settings-table-scroll" role="region" aria-label="Scheduled connections"',
+    'scrollable schedule inventory': 'class="asr-settings-table-scroll asr-settings-table-scroll--rows" role="region" aria-label="Scheduled connections"',
     'protected delete hidden': "$asrTimerIsManaged && !empty($asrTimerDetails['editable'])",
     'vendor override preview': "'preview-override','override'",
     'calendar and monotonic selector': "'unit-active'=>'After service activation'",
