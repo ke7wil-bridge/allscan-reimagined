@@ -137,7 +137,7 @@ Each DMR bridge can use its own network. The choices include TGIF, System X, AmC
 
 After updating, check that each DMR bridge shows the right network and connects.
 
-What the form fills in: your DMR ID, your callsign as the network username, Timeslot 2 and port 62031 (55555 for DMR+). It does not fill in the server address, password, talkgroup or options; get those from your network. **Change the port to 55555 for VKDMR.** Leave ESSID blank. With a seven-digit DMR ID, each network then gets its own fixed ESSID, whether or not it is free: TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16. Type a number only if you need a different one. Six-digit repeater IDs use no ESSID.
+What the form fills in: pick the network, then pick your server from the **Server** list. Each list is the network's own published list (choose **Other / enter my own** to type an address). The server's address, its port (62031, or 55555 for DMR+ and VKDMR) and the network's public password fill in for you, and you can change any of them. A password you typed yourself is never replaced. The form also fills in your DMR ID, your callsign as the network username and Timeslot 2. For DMR+ and VKDMR it fills in the network options `StartRef=4000;RelinkTime=15;UserLink=1;`, which drop your link to a talkgroup after 15 minutes of silence and return to the default (4000 means unlinked); leave them unless your network's admin says otherwise. You still enter the talkgroup. VKDMR and Custom DMR have no published server list, so type the address and password your network gave you. TGIF has no shared password: use your own hotspot security key. Leave ESSID blank: with a seven-digit DMR ID each network then gets its own fixed ESSID, whether or not it is free (TGIF 1, FreeDMR 11, DMR+ 12, System X 13, AmComm 14, VKDMR 15, custom 16). Type a number only if you need a different one. Six-digit repeater IDs use no ESSID.
 
 Where to find them:
 
@@ -147,7 +147,7 @@ Where to find them:
 - AmComm: <https://wiki.amcomm.network/en/eget-connected>
 - VKDMR: <http://hot.vkdmr.com/>; options usually `StartRef=4000;RelinkTime=15;UserLink=1;`
 - ADN Systems (choose Custom DMR): <https://adn.systems/?p=268> (Pi-Star), <https://adn.systems/?p=311> (WPSD)
-- DMR+: pick a master near you and get its address from that network; options: <https://freestar.network/?p=6274>
+- DMR+: pick a master from the list (taken from the Pi-Star host file); options: <https://freestar.network/?p=6274>
 
 To change a bridge number, edit it on the card and save. Links drop for about a minute and return by themselves.
 

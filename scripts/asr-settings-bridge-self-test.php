@@ -1066,4 +1066,15 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($prgFile))) . ': a successful Settings save redirects (303) so a refresh cannot resend the form.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $serverFile) {
+    $serverSource = (string) file_get_contents($serverFile);
+    if(!str_contains($serverSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($serverSource, 'function asrSettingsDmrServerCatalog()')
+        && str_contains($serverSource, 'data-bridge-setup-server-field')
+        && str_contains($serverSource, "dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'}")
+        && str_contains($serverSource, "dmrNetwork === 'vkdmr') ? '55555'")
+        && str_contains($serverSource, "input.value === (input.dataset.auto || '')"),
+        basename(dirname(dirname($serverFile))) . ': the DMR form offers each network\'s server list, fills the public password, never replaces a typed value, and pre-fills the DMR+ and VKDMR options and port.');
+}
+
 echo "ASR bridge Settings self-test passed\n";
