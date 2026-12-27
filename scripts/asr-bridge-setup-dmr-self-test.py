@@ -110,6 +110,25 @@ def verify_tgif_handshake(proxy: Path):
     print("TGIF strict handshake, configured keepalive and health: PASS")
 
 
+# A failed install must discard only the intent it created itself.
+with tempfile.TemporaryDirectory(prefix="asr-dmr-intents-") as tmp:
+    saved_root = install.lifecycle.CREATION_INTENT_ROOT
+    install.lifecycle.CREATION_INTENT_ROOT = Path(tmp)
+    saved_read = install.lifecycle.read_json_regular
+    install.lifecycle.read_json_regular = lambda path, root_only=False: json.loads(Path(path).read_text())
+    try:
+        (Path(tmp) / "dmr_mine.json").write_text(json.dumps({"creationId": "a" * 32}))
+        (Path(tmp) / "dmr_other.json").write_text(json.dumps({"creationId": "b" * 32}))
+        install.CREATED_INTENTS[:] = [("dmr_mine", "a" * 32), ("dmr_other", "c" * 32), ("dmr_gone", "d" * 32)]
+        install.discard_created_intents()
+        assert not (Path(tmp) / "dmr_mine.json").exists(), "own stale intent kept"
+        assert (Path(tmp) / "dmr_other.json").exists(), "foreign intent removed"
+        assert install.CREATED_INTENTS == []
+    finally:
+        install.lifecycle.CREATION_INTENT_ROOT = saved_root
+        install.lifecycle.read_json_regular = saved_read
+print("failed install discards its own creation intent: PASS")
+
 with tempfile.TemporaryDirectory(prefix="asr-dmr-log-dirs-") as tmp:
     log_root = Path(tmp) / "var/log"
     log_root.mkdir(parents=True, mode=0o755)

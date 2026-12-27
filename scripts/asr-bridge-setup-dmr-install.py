@@ -549,7 +549,35 @@ def reinstall_tombstone(path: Path, identity: str, *, root_only: bool = True) ->
     return path.read_bytes()
 
 
-def install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
+# Creation intents this process persisted; a failed install must not leave one
+# behind, or the next attempt is refused as "preflight already pending".
+CREATED_INTENTS: list[tuple[str, str]] = []
+
+
+def discard_created_intents() -> None:
+    for bridge_id, creation_id in CREATED_INTENTS:
+        path = lifecycle.CREATION_INTENT_ROOT / f"{bridge_id}.json"
+        try:
+            intent = lifecycle.read_json_regular(path, root_only=True)
+            if isinstance(intent, dict) and intent.get("creationId") == creation_id:
+                path.unlink()
+        except (FileNotFoundError, OSError, ValueError, lifecycle.LifecycleError):
+            pass
+    CREATED_INTENTS.clear()
+
+
+def install(*args, **kwargs) -> dict:
+    CREATED_INTENTS.clear()
+    try:
+        return _install(*args, **kwargs)
+    except BaseException:
+        discard_created_intents()
+        raise
+    finally:
+        CREATED_INTENTS.clear()
+
+
+def _install(root: Path, settings, stage: Path, password: str, *, expected_digest: str,
             manage_services: bool = False, fail_after: int | None = None,
             static_token: str = "", durable: bool = False) -> dict:
     if manage_services and root != Path("/"):
@@ -595,6 +623,8 @@ def install(root: Path, settings, stage: Path, password: str, *, expected_digest
             }, persist=not durable, root_map=host_root_map())
             creation_id = intent["creationId"]
             new_lifecycle = True
+            if not durable:
+                CREATED_INTENTS.append((settings.bridge_id, creation_id))
     outputs = file_spec(plan, stage, password, creation_id, static_token)
     if old_record:
         # Legacy records have only a root marker; an edit must not adopt
