@@ -1068,4 +1068,12 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($prgFile))) . ': a successful Settings save redirects (303) so a refresh cannot resend the form.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $dragFile) {
+    $dragSource = (string) file_get_contents($dragFile);
+    check(str_contains($dragSource, 'window.scrollBy(0, -Math.ceil((80 - event.clientY) / 4) - 4)')
+        && str_contains($dragSource, 'targetIsAbove ? event.clientY >= mid : event.clientY <= mid')
+        && str_contains($dragSource, 'Accept the drop everywhere over the list'),
+        basename(dirname(dirname($dragFile))) . ': dragging a bridge card accepts drops in gaps, scrolls near the page edge and does not flip between cards.');
+}
+
 echo "ASR bridge Settings self-test passed\n";
