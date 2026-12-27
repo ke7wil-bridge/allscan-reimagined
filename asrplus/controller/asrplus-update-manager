@@ -19,7 +19,7 @@ import asrplus_network  # noqa: E402
 import asrplus_update_manager as manager  # noqa: E402
 from asrplus_command_integrity import IntegrityError  # noqa: E402
 
-WEB_KEYS = {"action", "actor", "order", "window", "graceSeconds", "channel"}
+WEB_KEYS = {"action", "actor", "order", "window", "graceSeconds", "channel", "nodes", "node", "version"}
 
 
 # What each button did, in plain words, for the activity log.
@@ -29,7 +29,8 @@ ACTIVITY = {
     "disable": lambda r: "Turn rolling updates off",
     "order": lambda r: "Change the node update order",
     "window": lambda r: "Change the update time window",
-    "start": lambda r: "Start a rolling update",
+    "start": lambda r: "Update one node now" if r.get("nodes") else "Start a rolling update",
+    "rollback": lambda r: "Roll a node back to its previous ASR version",
     "pause": lambda r: "Pause the rolling update",
     "resume": lambda r: "Resume the rolling update",
     "skip": lambda r: "Skip the current node in the rolling update",
@@ -57,7 +58,9 @@ def web(env: manager.Env, raw: str) -> dict:
         manager.set_window(env, request.get("window"), grace if grace is not None else None, actor,
                            request.get("channel"))
     elif action == "start":
-        manager.start(env, actor)
+        manager.start(env, actor, request.get("nodes"))
+    elif action == "rollback":
+        manager.rollback(env, request.get("node"), request.get("version"), actor)
     elif action in {"pause", "resume", "skip", "cancel"}:
         manager.control(env, action, actor)
     elif action != "overview":

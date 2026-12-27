@@ -59,11 +59,11 @@ PUBLIC_FILES = {
     "asr-echolink-session-identity.py":
         "f2e94e76ae2e587b6f725a015d524575eba510b85aaeba244e7bc298478bec5e",
     "asr-echolink-docker-transport.py":
-        "c0abf68775f51753f8d10df258e616206fc8823502ed5d7faa4b0a681a629ec0",
+        "787d695d69aeff5b48275c9184b5d81c66347b20133068a78fb9764b4f72711b",
     "asr-echolink-docker-feed-writer.py":
         "2743860d485512a5799d8847ad627ff31add870e2bad8c9849f93e81a1b83fba",
     "asr-echolink-docker-service.py":
-        "6a94faae74ca1cccb73fd5f88f8351288894a1edd5243c8cb4f384601a09e6d1",
+        "24405300213c7770c19f48870989f2983c82527ce4fba0f0155484f50122188a",
     "allscan-reimagined-echolink-docker-641890.service":
         "474c8e54b9d47ad082ecc88c4c50fb69b0ba4c5d4c1f84842ece980c7daca503",
 }

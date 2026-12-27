@@ -45,7 +45,8 @@ from asrplus_command_integrity import (
 )
 
 
-UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"})
+ROLLBACK_ACTIONS = frozenset({"asr-rollback-start", "asr-rollback-observe"})
+UPDATE_ACTIONS = frozenset({"asr-update-start", "asr-update-observe"}) | ROLLBACK_ACTIONS
 # Optional capacity limit: restart Asterisk only when a capacity change waits (signed only).
 CAPACITY_ACTIONS = frozenset({"capacity-restart"})
 CRON_ACTIONS = frozenset({"schedule-set"})
@@ -299,6 +300,9 @@ def update_facts(payload: dict) -> dict:
              "asrplus_managed": payload.get("asrplus_managed")
              if payload.get("asrplus_managed") in {"package", "adopted"} else "unknown"}
     facts["app_rpt"] = payload.get("app_rpt") if payload.get("app_rpt") in {"running", "down"} else "unknown"
+    back = payload.get("asr_rollback")
+    if isinstance(back, str) and (back == "" or asrplus_update_status.VERSION.fullmatch(back)):
+        facts["asr_rollback"] = back
     record = payload.get("asrplus_self_update")
     if isinstance(record, dict) and record.get("result") in {"updated", "current", "restored", "failed"}:
         facts["asrplus_self_update"] = {"result": record["result"]} | {
@@ -437,7 +441,7 @@ def update_execution_enabled(path: Path = UPDATE_EXECUTION_MARKER, expected_uid:
 
 def validate_queued_command(hub: str, command: dict, integrity: dict, *,
                             now: int, allow_expired: bool = False) -> str:
-    if command.get("action") in {"asr-update-start","asr-update-observe"} and not update_execution_enabled():
+    if command.get("action") in UPDATE_ACTIONS and not update_execution_enabled():
         raise IntegrityError("ASR update execution is not enabled")
     definition = member(hub)
     if command.get("action") in CAPACITY_ACTIONS and not is_signed_command(command):
@@ -588,9 +592,10 @@ def acknowledge(hub: str, command_id: str, result: dict) -> dict:
         lifecycle_ack = site("lifecycle_ack")
         lifecycle = lifecycle_ack(command, result, hub) if lifecycle_ack else None
         update_acknowledgment = None
-        if command.get("action") in {"asr-update-start", "asr-update-observe"}:
+        if command.get("action") in UPDATE_ACTIONS:
+            pinned = "fromVersion" if command["action"] in ROLLBACK_ACTIONS else "targetSha256"
             required = {
-                "batchId", "targetVersion", "targetSha256", "updateState", "jobId",
+                "batchId", "targetVersion", pinned, "updateState", "jobId",
                 "protocolVersion", "commandId", "commandDigest", "hub",
                 "completedEpoch", "ackNonce", "keyId", "ackSignature",
             }
