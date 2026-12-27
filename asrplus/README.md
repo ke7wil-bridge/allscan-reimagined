@@ -241,6 +241,8 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   "Restart now" button (calls on that node drop for about a minute; the limit
   starts as soon as it is back), and once more when the limit is turned off
   (override and line removed, so the stock module in the image runs again).
+  Until that last recreate the staged files stay: a plain container restart keeps the
+  old mounts, and Asterisk could not start again if their files were gone.
   The service unit runs as a fixed system account `asrplus-capacity` (a dynamic user can
   come out owned by nobody on a runtime folder) with the container's asterisk group number as
   its own group, so its socket is born in that group (mode 0660, never chowned, never world-connectable); the
