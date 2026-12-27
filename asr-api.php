@@ -2741,11 +2741,46 @@ function asr_managed_dmr_net_status(string $bridgeId): ?array {
     return is_array($payload) && !empty($payload['ok']) ? $payload : null;
 }
 
+/**
+ * One shared, short-lived copy of the selected Net network's broker status, so
+ * several open dashboards do not queue broker calls. The cache is tied to the
+ * saved configuration, so a mode switch asks for the new network straight away.
+ * A failed or late refresh is "unavailable", never old data shown as live.
+ */
+function asr_managed_dmr_net_status_cached(string $bridgeId, array $config, int $ttl = 3): ?array {
+    $stamp = (string) @filemtime(ASR_RUNTIME_CONFIG) . ':' . asr_net_bridge_selected_key($config);
+    $path = sys_get_temp_dir() . '/asr-dmr-net-status-' . $bridgeId . '.json';
+    $handle = @fopen($path, 'c+');
+    if (!is_resource($handle)) return asr_managed_dmr_net_status($bridgeId);
+    $locked = false;
+    for ($waited = 0; $waited < 30; $waited++) {
+        if (flock($handle, LOCK_EX | LOCK_NB)) { $locked = true; break; }
+        usleep(100000);
+    }
+    if (!$locked) { fclose($handle); return null; }
+    $cached = json_decode((string) stream_get_contents($handle), true);
+    if (is_array($cached) && ($cached['stamp'] ?? '') === $stamp && is_array($cached['data'] ?? null)
+        && time() - (int) ($cached['time'] ?? 0) <= $ttl) {
+        flock($handle, LOCK_UN); fclose($handle);
+        return $cached['data'];
+    }
+    $fresh = asr_managed_dmr_net_status($bridgeId);
+    ftruncate($handle, 0); rewind($handle);
+    if (is_array($fresh)) fwrite($handle, json_encode(['stamp' => $stamp, 'time' => time(), 'data' => $fresh]));
+    fflush($handle); flock($handle, LOCK_UN); fclose($handle);
+    return $fresh;
+}
+
+function asr_dmr_net_is_unselected(array $bridge, array $config): bool {
+    return asr_net_bridge_mode_key('dmr-' . asr_dmr_network($bridge)) !== asr_net_bridge_selected_key($config);
+}
+
 function asr_dmr_net_control_statuses(): array {
     $config = is_readable(ASR_RUNTIME_CONFIG)
         ? json_decode((string) file_get_contents(ASR_RUNTIME_CONFIG), true)
         : null;
     $statuses = [];
+    $liveNet = asr_dmr_net_live_statuses();
     foreach ((array) ($config['bridges'] ?? []) as $bridge) {
         if (!is_array($bridge) || ($bridge['cardType'] ?? '') !== 'dmr_net') continue;
         $id = (string) ($bridge['id'] ?? '');
@@ -2760,8 +2795,18 @@ function asr_dmr_net_control_statuses(): array {
         $managedStatus = null;
         if ($managed) {
             if (!is_executable('/usr/local/sbin/allscan-reimagined-managed-dmr-net-control')) $reasons[] = 'The managed DMR Net Bridge control helper is not installed.';
+            elseif ($pathsValid && asr_dmr_net_is_unselected($bridge, $config) && !($liveNet[$id]['active'] ?? false)) {
+                // Only the selected network's Net services run, so the others are
+                // idle by design. Asking the host broker about each one made every
+                // dashboard poll take longer than its 5 second limit. A network that
+                // shows live activity while unselected is still asked directly.
+                $managedStatus = ['ok' => true, 'currentTg' => '', 'linked' => false, 'digitalLinked' => false,
+                                  'allstarLinked' => false, 'ready' => false, 'idle' => true,
+                                  'error' => 'managed DMR runtime is not ready'];
+                $reasons[] = $managedStatus['error'];
+            }
             elseif ($pathsValid) {
-                $managedStatus = asr_managed_dmr_net_status($id);
+                $managedStatus = asr_managed_dmr_net_status_cached($id, $config);
                 if (!is_array($managedStatus)) $reasons[] = 'The managed DMR runtime status is unavailable.';
                 elseif (empty($managedStatus['ready'])) $reasons[] = (string) ($managedStatus['error'] ?? 'The managed DMR runtime owner is not ready.');
             }
