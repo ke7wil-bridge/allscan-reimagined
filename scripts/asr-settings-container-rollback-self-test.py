@@ -52,6 +52,7 @@ const src = fs.readFileSync(process.argv[2], 'utf8');
 const m = src.match(/function selectedRollbackOption\(\)[\s\S]*?function containerRollbackFailed[\s\S]*?\n\tif\(rollbackSelect\)\n/);
 if (!m) { console.log(JSON.stringify({error: 'rollback JS not found'})); process.exit(0); }
 const calls = [], progress = [];
+let mode = 'running', pollCount = 0;
 const mk = () => ({ disabled: false, hidden: true, textContent: '', value: '', focus() {}, setAttribute() {}, getAttribute(k) { return this.attrs && this.attrs[k] }, });
 const option = Object.assign(mk(), { value: 'container', attrs: { 'data-version': '1.0.0-rc.1' }, textContent: '1.0.0-rc.1' });
 const select = Object.assign(mk(), { selectedIndex: 1, options: [mk(), option] });
@@ -62,15 +63,20 @@ const ctx = {
   rollbackForm: mk(), rollbackId: mk(), rollbackConfirmation: mk(),
   rollbackFocusReturn: null, pendingRollbackId: '', rollbackQueuedVersion: '', rollbackInProgress: false, asrBase: '/asr',
   document: { body: { classList: { add() {}, remove() {} } }, activeElement: null },
-  window: { setTimeout() {}, location: { assign() {} } }, console,
+  window: { setTimeout(fn) { setImmediate(fn); }, location: { assign() {} } }, console,
   fetch(url, opts) {
     calls.push({ url, method: (opts && opts.method) || 'GET', hdr: opts && opts.headers });
+    if (String(url).includes('update-job-status') && mode !== 'running') {
+      pollCount++;
+      const body = mode === 'failed' ? { ok: false, state: 'failed', jobId: '20261227-120000-abcd1234' } : { ok: false, error: 'Updates are unavailable' };
+      return Promise.resolve({ ok: mode === 'failed', status: mode === 'failed' ? 200 : 503, json: () => Promise.resolve(body) });
+    }
     const body = String(url).includes('update-rollback') ? { ok: true, jobId: '20261227-120000-abcd1234', state: 'queued' } : { ok: true, state: 'running' };
     return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
   },
 };
 vm.createContext(ctx);
-vm.runInContext(m[0].replace(/\n\tif\(rollbackSelect\)\n$/, '\n') + '\nthis.__t = { selectedRollbackOption, openRollbackDialog, startContainerRollback, updateRollbackButton };', ctx);
+vm.runInContext(m[0].replace(/\n\tif\(rollbackSelect\)\n$/, '\n') + '\nthis.__t = { selectedRollbackOption, openRollbackDialog, startContainerRollback, updateRollbackButton }; this.pollContainerRollback = pollContainerRollback;', ctx);
 const t = ctx.__t;
 const out = {};
 t.updateRollbackButton(); out.buttonEnabled = ctx.rollbackReview.disabled === false;
@@ -80,7 +86,18 @@ setTimeout(() => {
   out.posted = calls.some(c => c.method === 'POST' && String(c.url).includes('action=update-rollback') && c.hdr && c.hdr['X-ASR-Requested-With'] === 'asr-update-control');
   out.progressShown = ctx.rollbackProgress.hidden === false && /IN PROGRESS/.test(ctx.rollbackProgressTitle.textContent);
   out.polled = calls.some(c => String(c.url).includes('update-job-status') && String(c.url).includes('20261227-120000-abcd1234'));
-  console.log(JSON.stringify(out));
+  // error answers must end in "could not be confirmed" (bounded), a real failed state in "failed"
+  mode = 'failed';
+  setTimeout(() => {
+  mode = 'error'; pollCount = 0; ctx.rollbackProgressTitle.textContent = '';
+  ctx.pollContainerRollback('20261227-120000-abcd1234');
+  setTimeout(() => {
+    out.errorEnds = /COULD NOT BE CONFIRMED/.test(ctx.rollbackProgressTitle.textContent) && pollCount === 450;
+    mode = 'failed'; ctx.rollbackProgressTitle.textContent = '';
+    ctx.pollContainerRollback('20261227-120000-abcd1234');
+    setTimeout(() => { out.realFailed = /ROLLBACK FAILED/.test(ctx.rollbackProgressTitle.textContent); console.log(JSON.stringify(out)); }, 100);
+  }, 400);
+  }, 100);
 }, 50);
 """
 
@@ -104,11 +121,13 @@ def main():
                 r = run_php(src, os.path.join(tmp, "missing"), "container")
                 assert r["offer"] is None and "Going back is not available" in r["error"], r
                 assert run_php(src, ok_h2, "")["mode"] is False
+                assert "timeout 10 sudo -n" in php_function(src, "asrSettingsContainerRollbackOffer")
+                assert re.search(r"if\(!\$modernSettings \|\| \$modernSettingsSection === 'system'\)\s*\$rollbackContainerOffer = asrSettingsContainerRollbackOffer", src)
                 # native path stays on the native helper
                 assert "asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError)" in src
                 out = subprocess.run(["node", js, f], capture_output=True, text=True)
                 res = json.loads(out.stdout or "{}")
-                assert res.get("buttonEnabled") and res.get("dialogOpened") and res.get("posted") and res.get("progressShown") and res.get("polled"), (res, out.stderr[-300:])
+                assert res.get("buttonEnabled") and res.get("dialogOpened") and res.get("posted") and res.get("progressShown") and res.get("polled") and res.get("errorEnds") and res.get("realFailed"), (res, out.stderr[-300:])
             except Exception as exc:  # noqa: BLE001
                 bad.append(f"{rel}: {type(exc).__name__}: {str(exc)[:300]}")
     if bad:

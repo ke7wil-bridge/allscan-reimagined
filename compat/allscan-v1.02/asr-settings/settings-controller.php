@@ -2310,7 +2310,7 @@ function asrSettingsContainerRollbackOffer(&$error) {
 	}
 	$output = [];
 	$status = 1;
-	exec('sudo -n ' . escapeshellarg($helper) . ' --check-json 2>/dev/null', $output, $status);
+	exec('timeout 10 sudo -n ' . escapeshellarg($helper) . ' --check-json 2>/dev/null', $output, $status);
 	$data = json_decode(implode("\n", $output), true);
 	if($status !== 0 || !is_array($data) || empty($data['ok'])) {
 		$error = 'Going back is not available right now: the update service did not answer. Try again in a minute.';
@@ -3256,7 +3256,9 @@ $rollbackListError = '';
 $rollbackContainerMode = asrSettingsContainerUpdateMode();
 $rollbackContainerOffer = null;
 if($rollbackContainerMode) {
-	$rollbackContainerOffer = asrSettingsContainerRollbackOffer($rollbackListError);
+	// The updater check takes a few seconds: only run it when this section is shown.
+	if(!$modernSettings || $modernSettingsSection === 'system')
+		$rollbackContainerOffer = asrSettingsContainerRollbackOffer($rollbackListError);
 	$rollbackCandidates = [];
 } else {
 	$rollbackCandidates = asrSettingsRollbackCandidates($currentAsrVersion, $rollbackListError);
@@ -4820,9 +4822,12 @@ $qrzSecrets = is_array($secrets['qrz'] ?? null) ? $secrets['qrz'] : [];
 		var poll = function () {
 			attempts++;
 			fetch(asrBase + '/asr-api.php?action=update-job-status&jobId=' + encodeURIComponent(jobId), { credentials: 'same-origin', cache: 'no-store' })
-				.then(function (response) { return response.json(); })
-				.then(function (payload) {
-					var state = payload && payload.state ? String(payload.state) : '';
+				.then(function (response) { return response.json().then(function (payload) { return { ok: response.ok, payload: payload || {} }; }); })
+				.then(function (result) {
+					var payload = result.payload;
+					var state = payload.state ? String(payload.state) : '';
+					// An error answer (login expired, busy, updater down) is a failed check, not progress.
+					if(state !== 'failed' && (!result.ok || payload.ok === false || !state)) throw new Error('status unavailable');
 					if(state === 'complete') { showRollbackCompleteDialog(); return; }
 					if(state === 'failed') {
 						rollbackInProgress = false;
