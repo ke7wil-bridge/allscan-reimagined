@@ -336,9 +336,15 @@ file_put_contents($ysfHosts, "32453;KC-WIDE;test;example.net;42000\n");
 $duplicateError = '';
 $duplicateAccepted = asrSettingsValidateCustomYsfCatalog([[
 	'cardType'=>'ysf_net', 'ysfHostsPath'=>$ysfHosts,
-	'ysfCustomReflectors'=>[['id'=>'32453','name'=>'KC-WIDE','host'=>'remote.example','port'=>42000]],
+	'ysfCustomReflectors'=>[['id'=>'32453','name'=>'OTHER-NAME','host'=>'remote.example','port'=>42000]],
 ]], $duplicateError);
+$wizardError = '';
+$wizardAccepted = asrSettingsValidateCustomYsfCatalog([[
+	'cardType'=>'ysf_net', 'ysfHostsPath'=>$ysfHosts,
+	'ysfCustomReflectors'=>[['id'=>'32453','name'=>'kc-wide','host'=>'example.net','port'=>42000]],
+]], $wizardError);
 unlink($ysfHosts);
+check($wizardAccepted === true, 'The YSF Net wizard reflector (same ID and name as the installed row) blocked Settings Save (#912).');
 check($duplicateAccepted === false && str_contains($duplicateError, 'catalog destination 32453'),
 	'Duplicate custom YSF reflector was not rejected before save.');
 

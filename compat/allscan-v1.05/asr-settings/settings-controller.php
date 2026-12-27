@@ -382,6 +382,10 @@ function asrSettingsValidateCustomYsfCatalog($bridges, &$error) {
 			$name = strtoupper((string)($custom['name'] ?? ''));
 			$host = strtolower((string)($custom['host'] ?? ''));
 			$localOverride = in_array($host, ['127.0.0.1','localhost','::1'], true);
+			// The YSF Net wizard stores its own reflector as a custom entry and also
+			// writes it into the hosts file. Same ID and same name is that entry
+			// (not a duplicate), same as the YSF controller's merge rule.
+			if(isset($byId[$id]) && strtoupper($byId[$id]) === $name) continue;
 			if(isset($byId[$id]) && !$localOverride) {
 				$error = "Custom YSF reflector \"$name\" duplicates installed reflector ID $id. Remove the custom entry and use catalog destination $id.";
 				return false;
