@@ -100,17 +100,17 @@ class WebBrandingTest(WebServerMixin, unittest.TestCase):
         for path in ("/alerts/index.php", "/reports/index.php", "/branding/index.php"):
             _, page = self.request(path)
             self.assertIn(f'class="page-logo" href="../"><img class="custom-logo" src="../{src}"', page, path)
-            self.assertIn("<h1>Example Radio Net</h1>", page, path)
+            self.assertIn('<div class="page-crumb">Example Radio Net', page, path)
             self.assertIn("<title>Example Radio Net ", page, path)
 
     def test_name_only_or_logo_only(self):
         self.brand(name="")
         _, page = self.request("/alerts/index.php")
-        self.assertIn("<h1>Test Network</h1>", page)
+        self.assertIn('<div class="page-crumb">Test Network', page)
         self.assertIn("custom-logo", page)
         self.brand(logo=False)
         _, page = self.request("/alerts/index.php")
-        self.assertIn("<h1>Example Radio Net</h1>", page)
+        self.assertIn('<div class="page-crumb">Example Radio Net', page)
         self.assertIn(ASR_LOGO, page)
 
     def test_damaged_files_fall_back(self):
@@ -126,10 +126,10 @@ class WebBrandingTest(WebServerMixin, unittest.TestCase):
             (self.folder / "branding.json").write_text(text)
             code, page = self.request("/alerts/index.php")
             self.assertEqual(code, 200, text[:20])
-            self.assertIn("<h1>Test Network</h1>", page, text[:20])
+            self.assertIn('<div class="page-crumb">Test Network', page, text[:20])
         (self.folder / "branding.json").write_text(json.dumps({"schema": 1, "on": True, "name": "<b>x</b>"}))
         _, page = self.request("/alerts/index.php")
-        self.assertIn("<h1>&lt;b&gt;x&lt;/b&gt;</h1>", page)
+        self.assertIn('<div class="page-crumb">&lt;b&gt;x&lt;/b&gt;', page)
 
     def test_logo_is_for_administrators_only(self):
         self.brand()
@@ -177,12 +177,14 @@ class WebBrandingTest(WebServerMixin, unittest.TestCase):
         self.assertEqual(argv, ["--web"])
         self.assertEqual(json.loads(stdin), {"action": "logo", "image": "iVBORw0KGgo=", "actor": "testeradmin"})
 
-    def test_menu_has_logo_and_name_under_theme(self):
+    def test_menu_has_logo_and_name_under_appearance(self):
         _, page = self.request("/index.php")
-        theme = re.search(r'id="menu-group-theme"[^>]*hidden>(.*?)</div>', page).group(1)
-        self.assertIn('href="branding/" data-menu-page="branding/">Logo &amp; name</a>', theme)
+        look = re.search(r'id="menu-group-look"[^>]*hidden>(.*?)</div>\s*</div>', page, re.S).group(1)
+        self.assertIn('href="branding/" data-menu-page="branding/">Logo &amp; name</a>', look)
+        self.assertIn('data-theme-choice="matrix"', look)
+        self.assertIn("Preferences", look)
         _, page = self.request("/branding/index.php")
-        self.assertIn('aria-expanded="true" aria-controls="menu-group-theme"', page)
+        self.assertIn('aria-expanded="true" aria-controls="menu-group-look"', page)
         self.assertIn('href="../branding/" data-menu-page="branding/" aria-current="page">Logo &amp; name</a>', page)
 
 

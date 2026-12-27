@@ -347,7 +347,8 @@ html .brand-preview img.custom-logo {
 }
 .page-header h1 {
   margin: 1px 0 0;
-  font-family: Georgia, serif;
+  font-family: Inter, Arial, sans-serif;
+  font-weight: 850;
   font-size: clamp(21px, 3vw, 29px);
   color: var(--text);
 }
@@ -369,6 +370,23 @@ html .brand-preview img.custom-logo {
 }
 .chips::-webkit-scrollbar {
   display: none;
+}
+.chips-label {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+.menu-caption {
+  padding: 6px 12px 2px;
+  color: var(--muted, #9ab);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
 }
 .chip {
   flex: none;

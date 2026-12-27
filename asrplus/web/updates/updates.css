@@ -26,10 +26,35 @@
 }
 .run-nodes {
   margin: 8px 0;
-  padding-left: 22px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
 }
-.run-nodes li {
-  margin: 4px 0;
+/* The same look as ASR's own updater progress window (bar, step line, running time). */
+.rollout-progress { --rollout-accent: var(--accent); margin: 10px 0 12px; }
+.rollout-progress-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-weight: 700; font-size: .95rem; }
+.rollout-progress-bar { height: 10px; margin: 8px 0 6px; border-radius: 999px; background: rgba(255,255,255,.14); overflow: hidden; }
+.rollout-progress-bar > span { display: block; height: 100%; background: var(--rollout-accent, var(--accent)); border-radius: inherit; transition: width .4s ease; }
+.rollout-progress.is-complete .rollout-progress-bar > span,
+.run-node.is-complete .rollout-progress-bar > span { background: #86efac; }
+.rollout-progress.is-failed .rollout-progress-bar > span,
+.run-node.is-failed .rollout-progress-bar > span { background: #ff9292; }
+.run-node {
+  padding: 10px 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  background: var(--surface-raised);
+}
+.run-node.is-waiting { opacity: .75; }
+.run-node-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.run-node-state.state-complete { color: #86efac; }
+.run-node-state.state-failed { color: #ff9292; }
+.run-node-state.state-current { color: var(--accent); }
+.run-timer { font-variant-numeric: tabular-nums; }
+.run-heard, .run-message, .run-lost { font-size: 13px; margin-top: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .rollout-progress-bar > span { transition: none; }
 }
 .update-log {
   margin: 0;

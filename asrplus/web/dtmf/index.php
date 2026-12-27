@@ -3,7 +3,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/asrplus-common.php';
 require dirname(__DIR__) . '/asrplus-shell.php';
 
-$ok = asrplus_settings_page_begin('dtmf/', 'DTMF buttons', 'One list of custom DTMF buttons for every node. Off unless you turn it on.', 'The DTMF buttons page needs an ASR administrator account.');
+$ok = asrplus_settings_page_begin('dtmf/', 'Keypad (DTMF) buttons', 'One list of custom DTMF buttons for every node. Off unless you turn it on.', 'The DTMF buttons page needs an ASR administrator account.');
 if ($ok): ?>
   <section class="panel" aria-labelledby="share-title">
     <h2 id="share-title">Share DTMF buttons</h2>

@@ -54,7 +54,7 @@ reports_headers('text/html; charset=UTF-8');
   <script src="../shell.js?v=<?= $h(substr(hash_file('sha256', dirname(__DIR__) . '/shell.js') ?: '', 0, 16)) ?>"></script>
 </head>
 <body class="asrp-page" data-network-name="<?= $h($name) ?>">
-<?= asrplus_page_header('reports/', $name, 'Today so far', 'Activity, connections and talk time recorded on your network') ?>
+<?= asrplus_page_header('reports/', $name, 'Reports', 'Activity, connections and talk time recorded on your network') ?>
 <main>
   <div id="notice" role="status" aria-live="polite"></div>
   <section id="view-latest" class="view">

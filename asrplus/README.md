@@ -103,7 +103,7 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   weekly summary on the chosen weekday if wanted. One mail per report; reports
   from before it was turned on are never sent; a failed send is retried every
   15 minutes for two hours, then one note is kept in Recent messages.
-- Settings file guard (`common/asrplus_drift.py`, the Alerts page's Settings file
+- Settings change check (was Settings file guard) (`common/asrplus_drift.py`, the Alerts page's Settings file
   guard section, `asrplus-alerts drift on|off|accept`): optional, off by default,
   master only, read-only. Watches up to 20 chosen files under /etc or /opt
   (Asterisk and ASR settings are suggested) and alerts through the Alerts
@@ -146,7 +146,7 @@ Start with the [Operator's Manual](docs/operators-manual.md) and review the
   redirects. Settings and secrets stay in `/etc/asrplus/alerts.json` (0600);
   the page only learns whether a secret is set.
 - Network logo and name (`common/asrplus_branding.py`, `setup/asrplus-branding`,
-  `web/logo.php`, the Logo & name page under Theme in the menu): optional, off
+  `web/logo.php`, the Logo & name page under Appearance in the menu): optional, off
   by default, master only, never changes a node. The page takes a PNG, JPEG or
   WebP up to 10 MB and shrinks it in the browser to at most 1536 by 512 pixels;
   the helper then accepts only a plain 8-bit PNG within those limits, decodes

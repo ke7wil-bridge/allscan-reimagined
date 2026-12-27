@@ -105,7 +105,7 @@ class WebUpdatesTest(unittest.TestCase):
     def test_page_and_overview_for_admin(self):
         code, page = self.request("/updates/")
         self.assertEqual(code, 200)
-        self.assertIn("Test Network Updates", page)
+        self.assertIn("Test Network Update all nodes", page)
         self.assertIn("updates.js", page)
         code, data = self.request("/updates/api.php")
         self.assertEqual((code, json.loads(data)["ok"]), (200, True))

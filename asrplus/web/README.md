@@ -44,6 +44,17 @@ because ASR's sign-in cookie is only sent to `/asr/` pages.
 | `asrplus-web.sudoers` | `/etc/sudoers.d/asrplus-web` (check with `visudo -cf` first) | 0440 root:root |
 | `README.md` | not installed | |
 
+## Pages and menu
+
+The menu (`asrplus-shell.php`) lists Dashboard, ASR Assist and Nodes (each
+shown only when its page is installed), Reports, Who can connect (`capacity/`
+Station limit, `idle/`, `exempt/`, `bans/`), Shared with every node (`dtmf/`,
+`favorites/`, `schedules/`, `fast/`), Alerts & email (`alerts/`), Updates &
+backups (`updates/`, `settings-backups/`) and Appearance (themes, `branding/`,
+Preferences). `capacity/`, `idle/` and `exempt/` share `capacity/capacity.js`
+and `capacity/api.php`; each save sends only its own page's settings. Old
+`#anchor` addresses that moved are redirected by `shell.js`.
+
 ## What it reads and runs
 
 | What | Path | Notes |

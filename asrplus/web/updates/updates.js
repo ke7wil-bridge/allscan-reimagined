@@ -1,5 +1,5 @@
 'use strict';
-// Rolling updates page. Every value from the server is shown with textContent.
+// Update all nodes page. Every value from the server is shown with textContent.
 (() => {
   const $ = (id) => document.getElementById(id);
   let view = null;
@@ -111,21 +111,117 @@
     $('save-order').disabled = locked || !edited;
   }
 
+  // ---- Rollout progress: one bar for the whole network and one per node, like ASR's own
+  // updater window (bar, "Step N of M", running time, Complete or Failed). Every number comes
+  // from the updater's own state; a page from an older master that has no progress fields
+  // falls back to the plain text line.
+  const NODE_WORDS = {
+    pending: ['Waiting', 'waiting'], dispatched: ['Updating', 'current'], installing: ['Updating', 'current'],
+    verifying: ['Settling', 'current'], done: ['Complete', 'complete'], current: ['Already up to date', 'complete'],
+    skipped: ['Skipped', 'waiting'], excluded: ['Not taking part', 'waiting'], failed: ['Failed', 'failed'],
+  };
+  const RUN_WORDS = { running: 'Running', paused: 'Paused', held: 'Stopped, needs you', complete: 'Complete', cancelled: 'Cancelled' };
+  let skew = 0;          // server clock minus this browser's clock, in seconds
+  let lostContact = 0;   // epoch of the first failed refresh since the last good one
+
+  const nowEpoch = () => Date.now() / 1000 + skew;
+  function clock(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = String(total % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+  }
+  // A time since an epoch, hidden when the two clocks disagree badly.
+  const since = (epoch) => (epoch && nowEpoch() - epoch >= -5 && nowEpoch() - epoch < 6 * 3600 ? clock(nowEpoch() - epoch) : '');
+
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function bar(percent, label) {
+    const track = make('div', 'rollout-progress-bar');
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-label', label);
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    track.setAttribute('aria-valuenow', String(percent));
+    const fill = make('span');
+    fill.style.width = `${percent}%`;
+    track.append(fill);
+    return track;
+  }
+
+  function overall(run) {
+    const items = run.nodes || [];
+    const real = run.progress && Number.isFinite(run.progress.percent) ? run.progress : null;
+    const finished = real ? real.finished : items.filter((n) => ['done', 'current', 'skipped', 'excluded'].includes(n.state)).length;
+    const total = real ? real.nodes : items.length;
+    const failed = real ? real.failed : items.filter((n) => n.state === 'failed').length;
+    const percent = real ? real.percent : (total ? Math.round((finished / total) * 100) : 0);
+    return { finished, total, failed, percent, done: run.status === 'complete', stopped: run.status === 'held' || failed > 0 };
+  }
+
+  function nodeRow(item) {
+    const [word, kind] = NODE_WORDS[item.state] || [item.stateText || item.state, 'waiting'];
+    const p = item.progress && Number.isFinite(item.progress.percent) ? item.progress : null;
+    const li = make('li', `run-node is-${kind}`);
+    li.dataset.node = String(item.id || item.label);
+    const head = make('div', 'run-node-head');
+    head.append(make('strong', '', item.label), make('span', `run-node-state state-${kind}`, word));
+    li.append(head);
+    if (p) {
+      const percent = kind === 'complete' ? 100 : p.percent;
+      const detail = make('div', 'rollout-progress-summary');
+      let text = 'Waiting for its turn';
+      if (kind === 'complete') text = 'All steps done';
+      else if (p.stopped || kind === 'failed') text = `Stopped at step ${Math.max(1, p.step)} of ${p.steps}${p.label ? `: ${p.label}` : ''}`;
+      else if (p.step > 0) text = `Step ${p.step} of ${p.steps}${p.label ? `: ${p.label}` : ''}`;
+      detail.append(make('span', '', text));
+      if (p.stepEpoch && kind === 'current') { const t = make('span', 'run-timer', ''); t.dataset.since = String(p.stepEpoch); t.dataset.prefix = 'This step: '; t.textContent = `This step: ${since(p.stepEpoch)}`; detail.append(t); }
+      li.append(detail, bar(percent, `${item.label} update progress`));
+      if (p.checkedEpoch && (kind === 'current' || kind === 'failed')) {
+        const heard = make('div', 'run-heard muted', '');
+        heard.dataset.since = String(p.checkedEpoch);
+        heard.dataset.prefix = 'Node last answered ';
+        heard.dataset.suffix = ' ago';
+        const age = nowEpoch() - p.checkedEpoch;
+        heard.textContent = `Node last answered ${since(p.checkedEpoch)} ago`;
+        if (kind === 'current' && age > 120) heard.textContent += ' — it may be restarting; still waiting, not failed';
+        li.append(heard);
+      }
+    }
+    if (item.message) li.append(make('div', 'run-message muted', item.message));
+    return li;
+  }
+
   function renderRun() {
     const run = view.run;
     const list = $('run-nodes');
+    const box = $('run-progress');
     list.replaceChildren();
+    box.replaceChildren();
     const active = Boolean(run && ['running', 'paused', 'held'].includes(run.status));
     if (run) {
-      const words = { running: 'Running', paused: 'Paused', held: 'Stopped, needs you', complete: 'Finished', cancelled: 'Cancelled' };
-      $('run-state').textContent = `${words[run.status] || run.status}: ASR ${run.target.version}, started ${when(run.startedEpoch)}`
-        + (run.reason ? `. ${run.reason}` : '');
+      $('run-state').textContent = `ASR ${run.target.version}, started ${when(run.startedEpoch)}` + (run.reason ? `. ${run.reason}` : '');
       $('run-state').className = run.status === 'held' ? 'state-error' : 'muted';
-      run.nodes.forEach((node) => {
-        const item = document.createElement('li');
-        item.textContent = `${node.label}: ${node.stateText}${node.message ? ` (${node.message})` : ''}`;
-        list.append(item);
-      });
+      const sum = overall(run);
+      const kind = sum.done && !sum.failed ? 'is-complete' : sum.stopped ? 'is-failed' : '';
+      const wrap = make('div', `rollout-progress ${kind}`);
+      const head = make('div', 'rollout-progress-summary');
+      head.append(make('span', '', `${RUN_WORDS[run.status] || run.status}: ${sum.finished} of ${sum.total} node${sum.total === 1 ? '' : 's'} done${sum.failed ? `, ${sum.failed} failed` : ''}`));
+      const t = make('span', 'run-timer', '');
+      if (run.startedEpoch) {
+        if (run.finishedEpoch) t.textContent = `Time: ${clock(run.finishedEpoch - run.startedEpoch)}`;
+        else { t.dataset.since = String(run.startedEpoch); t.dataset.prefix = 'Time: '; t.textContent = `Time: ${since(run.startedEpoch)}`; }
+      }
+      head.append(t);
+      wrap.append(head, bar(run.status === 'complete' && !sum.failed ? 100 : sum.percent, 'Overall update progress'));
+      if (lostContact) wrap.append(make('div', 'state-warn run-lost', 'Lost contact with this page\'s server for a moment. Showing the last known progress and trying again; nothing has been marked failed.'));
+      box.append(wrap);
+      run.nodes.forEach((node) => list.append(nodeRow(node)));
     } else {
       $('run-state').textContent = 'No rollout yet.';
       $('run-state').className = 'muted';
@@ -139,8 +235,18 @@
     $('cancel').hidden = !active;
   }
 
+  // Running clocks tick every second without asking the server again.
+  setInterval(() => {
+    document.querySelectorAll('#run-progress [data-since], #run-nodes [data-since]').forEach((node) => {
+      const text = since(Number(node.dataset.since));
+      if (text) node.textContent = `${node.dataset.prefix || ''}${text}${node.dataset.suffix || ''}`;
+    });
+  }, 1000);
+
   function render(data) {
     view = data;
+    if (data.generatedEpoch) skew = data.generatedEpoch - Date.now() / 1000;
+    lostContact = 0;
     if (!edited) {
       order = view.nodes.map((node) => ({ id: node.id, included: node.included }));
     }
@@ -198,9 +304,16 @@
     if (document.hidden) { schedule(); return; }
     try {
       render(await call(null));
+      if ($('notice').className === 'error') notice('');
     } catch (error) {
       notice(error.message);
-      timer = setTimeout(refresh, 15000);
+      // Keep showing the last progress; a brief loss of contact is not a failed update.
+      if (view) {
+        lostContact = lostContact || nowEpoch();
+        renderRun();
+      }
+      const running = view && view.run && ['running', 'paused', 'held'].includes(view.run.status);
+      timer = setTimeout(refresh, running ? 3000 : 15000);
     }
   }
 

@@ -293,7 +293,7 @@ class WebReportsTest(unittest.TestCase):
         page = self.request("/reports/")[2]
         self.assertIn('id="view-activity"', page)
         station = page.index('href="../reports/#station">Station history</a>')
-        self.assertLess(station, page.index('href="../reports/#activity">Activity log</a>'))
+        self.assertLess(station, page.index('href="../reports/#activity">Who pressed what (activity log)</a>'))
 
     def test_helper_include_is_not_a_page(self):
         self.assertEqual(self.request("/reports/reports-common.php")[0], 404)

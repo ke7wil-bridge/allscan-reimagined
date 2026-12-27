@@ -11,49 +11,76 @@ if (realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')) === __FILE__) {
 
 // The menu, one line each: a group as "key Label", then its items indented
 // as "href Label". Hrefs are relative to the dashboard; an item with a
-// #fragment is a section of the page before it.
+// #fragment is a section of a page. A trailing "@file" on a line shows that
+// group or item only when that page is installed (so the menu never has a
+// dead link): ASR Assist and Nodes come with their own pages.
 const ASRPLUS_MENU = <<<'MENU'
+nodes Nodes @nodes/index.php
+  nodes/#join Join a node
+  nodes/#approve Approve nodes
+  nodes/#remove Remove a node
+  nodes/#bridges Bridges
 reports Reports
   reports/#latest Today so far
   reports/#daily Daily reports
   reports/#analytics Graphs
   reports/#station Station history
-  reports/#activity Activity log
+  reports/#activity Who pressed what (activity log)
   reports/#export Download
-rules Rules
-  capacity/ Capacity limit
-  capacity/#idle-title Idle disconnect
-  capacity/#exempt-title Whitelist & exemptions
+rules Who can connect
+  capacity/ Station limit
+  idle/ Idle disconnect
+  exempt/ Always allowed
   bans/ Bans
-  dtmf/ DTMF buttons
-  assist/ ASR Assist
+shared Shared with every node
+  dtmf/ Keypad (DTMF) buttons
   favorites/ Shared Favorites
   schedules/ Schedules
+  fast/ Live talker updates
 alerts Alerts & email
   alerts/ Alerts
   alerts/#channels-title Where to send
   alerts/#reports-title Report email
+  alerts/#drift-title Settings change check
   alerts/#history-title Recent messages
-updates Updates
-  updates/ Rolling updates
-  updates/#log-title Recent activity
+updates Updates & backups
+  updates/ Update all nodes
   settings-backups/ Settings backups
+look Appearance
+  branding/ Logo & name
 MENU;
 
-// [key => [label, [[href, label], ...]]]
+// Top-level items that are not groups: [href, label, file that must exist or ''].
+const ASRPLUS_MENU_TOP = [['', 'Dashboard', ''], ['assist/', 'ASR Assist', 'assist/index.php']];
+
+// [key => [label, [[href, label], ...]]], without the items whose page is not installed.
 function asrplus_menu_groups(): array {
     $groups = [];
     $key = '';
+    $skip = false;
     foreach (explode("\n", ASRPLUS_MENU) as $line) {
-        [$first, $label] = explode(' ', trim($line), 2);
+        $text = trim($line);
+        $needs = '';
+        if (preg_match('/^(.*) @(\S+)$/', $text, $m)) [$text, $needs] = [$m[1], $m[2]];
+        [$first, $label] = explode(' ', $text, 2);
+        $present = $needs === '' || is_file(__DIR__ . '/' . $needs);
         if ($line[0] !== ' ') {
             $key = $first;
-            $groups[$key] = [$label, []];
-        } else {
+            $skip = !$present;
+            if (!$skip) $groups[$key] = [$label, []];
+        } elseif (!$skip && $present) {
             $groups[$key][1][] = [$first, $label];
         }
     }
     return $groups;
+}
+
+// The group a page belongs to: [key, label, items], or null for the dashboard and unlisted pages.
+function asrplus_menu_group_of(string $page): ?array {
+    foreach (asrplus_menu_groups() as $key => [$label, $items]) {
+        foreach ($items as [$href]) if (strtok($href, '#') === $page) return [$key, $label, $items];
+    }
+    return null;
 }
 
 function asrplus_menu_themes(): array {
@@ -73,20 +100,10 @@ function asrplus_menu(string $base, string $page): string {
     $html = '<nav class="menu-wrap" aria-label="ASRPlus menu">'
         . '<button id="menu-toggle" class="menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="menu-panel">'
         . '<span class="menu-icon" aria-hidden="true">☰</span> <span class="menu-label">Menu</span></button>'
-        . '<div id="menu-panel" class="menu-panel" role="menu" hidden>'
-        . $row('', 'Dashboard', $page === '' ? ' aria-current="page"' : '');
-    foreach (asrplus_menu_groups() as $key => [$label, $items]) {
-        $open = false;
-        $sub = '';
-        foreach ($items as [$href, $itemLabel]) {
-            $path = strtok($href, '#');
-            if ($path === $page) $open = true;
-            $sub .= $row($href, $itemLabel, ' data-menu-page="' . $e($path) . '"');
-        }
-        $html .= '<div class="menu-group">'
-            . '<button class="menu-row menu-group-toggle" type="button" aria-expanded="' . ($open ? 'true' : 'false') . '" aria-controls="menu-group-' . $key . '">'
-            . '<span>' . $e($label) . '</span><span class="menu-chevron" aria-hidden="true"></span></button>'
-            . '<div id="menu-group-' . $key . '" class="menu-sub" role="group" aria-label="' . $e($label) . '"' . ($open ? '' : ' hidden') . '>' . $sub . '</div></div>';
+        . '<div id="menu-panel" class="menu-panel" role="menu" hidden>';
+    foreach (ASRPLUS_MENU_TOP as [$href, $label, $needs]) {
+        if ($needs !== '' && !is_file(__DIR__ . '/' . $needs)) continue;
+        $html .= $row($href, $label, $page === $href ? ' aria-current="page"' : '');
     }
     $themes = '';
     foreach (asrplus_menu_themes() as $value => $themeLabel) {
@@ -95,13 +112,23 @@ function asrplus_menu(string $base, string $page): string {
     $preferences = $page === ''
         ? '<button id="preferences-menu" class="menu-row" type="button" role="menuitem" aria-haspopup="dialog">Preferences</button>'
         : $row('#preferences', 'Preferences');
+    foreach (asrplus_menu_groups() as $key => [$label, $items]) {
+        $open = false;
+        $sub = '';
+        foreach ($items as [$href, $itemLabel]) {
+            $path = strtok($href, '#');
+            if ($path === $page) $open = true;
+            $sub .= $row($href, $itemLabel, ' data-menu-page="' . $e($path) . '"' . ($href === $page ? ' aria-current="page"' : ''));
+        }
+        if ($key === 'look') { // Theme (five choices), then Logo & name, then Preferences
+            $sub = '<div class="menu-caption" role="presentation">Theme</div>' . $themes . $sub . $preferences;
+        }
+        $html .= '<div class="menu-group">'
+            . '<button class="menu-row menu-group-toggle" type="button" aria-expanded="' . ($open ? 'true' : 'false') . '" aria-controls="menu-group-' . $key . '">'
+            . '<span>' . $e($label) . '</span><span class="menu-chevron" aria-hidden="true"></span></button>'
+            . '<div id="menu-group-' . $key . '" class="menu-sub" role="group" aria-label="' . $e($label) . '"' . ($open ? '' : ' hidden') . '>' . $sub . '</div></div>';
+    }
     return $html
-        . '<div class="menu-divider" role="separator"></div>'
-        . '<div class="menu-group"><button class="menu-row menu-group-toggle" type="button" aria-expanded="' . ($page === 'branding/' ? 'true' : 'false') . '" aria-controls="menu-group-theme">'
-        . '<span>Theme</span><span class="menu-chevron" aria-hidden="true"></span></button>'
-        . '<div id="menu-group-theme" class="menu-sub" role="group" aria-label="Theme"' . ($page === 'branding/' ? '' : ' hidden') . '>' . $themes
-        . $row('branding/', 'Logo & name', ' data-menu-page="branding/"' . ($page === 'branding/' ? ' aria-current="page"' : '')) . '</div></div>'
-        . $preferences
         . '<div class="menu-divider" role="separator"></div>'
         . '<a class="menu-row" role="menuitem" href="/asr/">Open ASR</a>'
         . '</div></nav>';
@@ -119,32 +146,44 @@ function asrplus_logo_img(string $base, string $alt, ?string $customAlt = null):
 }
 
 // The header every page except the dashboard uses: logo back to the
-// dashboard, where you are, the network name, the menu, and the chips for
-// the sections of this group.
+// dashboard, "Network > Group" above the page's own name, the menu, a chip
+// for each sibling page of the group, and an "On this page" row of the
+// page's sections when the menu lists three or more of them.
 function asrplus_page_header(string $page, string $network, string $title, string $about, bool $chips = true): string {
     $e = 'asrplus_shell_escape';
     $base = '../';
-    $groupLabel = '';
+    $group = asrplus_menu_group_of($page);
+    $groupLabel = $group[1] ?? '';
+    $pageChips = [];
+    $sectionChips = [];
+    foreach ($group[2] ?? [] as [$href, $itemLabel]) {
+        $path = (string) strtok($href, '#');
+        if (!isset($pageChips[$path])) $pageChips[$path] = $itemLabel;
+        if ($path === $page) $sectionChips[] = [$href, $itemLabel];
+    }
     $chipHtml = '';
-    foreach (asrplus_menu_groups() as [$label, $items]) {
-        $paths = array_map(static fn(array $item): string => strtok($item[0], '#'), $items);
-        if (!in_array($page, $paths, true)) continue;
-        $groupLabel = $label;
-        foreach ($items as [$href, $itemLabel]) {
-            $chipHtml .= '<a class="chip" data-menu-item data-menu-page="' . $e((string) strtok($href, '#')) . '" href="' . $e($base . $href) . '">' . $e($itemLabel) . '</a>';
+    if ($chips && count($pageChips) >= 2) {
+        foreach ($pageChips as $path => $itemLabel) {
+            $chipHtml .= '<a class="chip" data-menu-item data-menu-page="' . $e($path) . '" href="' . $e($base . $path) . '">' . $e($itemLabel) . '</a>';
         }
-        $chipHtml = '<nav id="nav" class="chips" aria-label="' . $e($label) . ' sections">' . $chipHtml . '</nav>';
-        break;
+        $chipHtml = '<nav id="nav" class="chips" aria-label="' . $e($groupLabel) . ' pages">' . $chipHtml . '</nav>';
+    }
+    if ($chips && count($sectionChips) >= 3) {
+        $sections = '';
+        foreach ($sectionChips as [$href, $itemLabel]) {
+            $sections .= '<a class="chip" data-menu-item data-menu-page="' . $e($page) . '" href="' . $e($base . $href) . '">' . $e($itemLabel) . '</a>';
+        }
+        $chipHtml .= '<nav id="nav-sections" class="chips chips-sections" aria-label="On this page"><span class="chips-label">On this page</span>' . $sections . '</nav>';
     }
     return '<header class="topbar page-header" data-page="' . $e($page) . '">'
         . '<a class="page-logo" href="' . $base . '">' . asrplus_logo_img($base, 'ASRPlus dashboard') . '</a>'
         . '<div class="page-title">'
-        . '<div class="page-crumb">' . ($groupLabel !== '' && $groupLabel !== $title ? $e($groupLabel) . ' <span aria-hidden="true">›</span> ' : '') . '<span id="page-crumb-current">' . $e($title) . '</span></div>'
-        . '<h1>' . $e(asrplus_display_name($network)) . '</h1>'
+        . '<div class="page-crumb">' . $e(asrplus_display_name($network)) . ($groupLabel !== '' ? ' <span aria-hidden="true">›</span> ' . $e($groupLabel) : '') . '</div>'
+        . '<h1>' . $e($title) . '</h1>'
         . ($about !== '' ? '<p>' . $e($about) . '</p>' : '')
         . '</div>'
         . asrplus_menu($base, $page)
-        . ($chips ? $chipHtml : '')
+        . $chipHtml
         . '</header>';
 }
 

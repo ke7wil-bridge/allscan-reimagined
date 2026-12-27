@@ -69,6 +69,7 @@ On the controller's ASRPlus page:
 - [ ] Turn a member off (or unplug its network). The page shows it offline
       within about 30 seconds, and back online when it returns.
 - [ ] Reboot the controller and a member. Everything comes back by itself.
+- [ ] Open the menu: Dashboard, Reports, Who can connect, Shared with every node, Alerts & email, Updates & backups, Appearance. Each page's name is its headline, and an old link such as `capacity/#idle-title` lands on the Idle disconnect page.
 - [ ] Open **Reports** from the dashboard menu (controller only, ASR admin
       sign-in). "Today so far" fills in as links and talking happen. Daily
       and hourly reports appear after the first full day or hour. Check that

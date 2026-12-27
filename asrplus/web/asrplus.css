@@ -41,7 +41,7 @@ body {
 
 h1 {
   margin: 3px 0 0;
-  font-family: Georgia, serif;
+  font-family: Inter, Arial, sans-serif;
   font-size: clamp(21px, 3vw, 31px);
 }
 
