@@ -113,3 +113,9 @@
 @media (prefers-reduced-motion: reduce) {
   .update-light.light-updating { animation: none; }
 }
+
+/* Update now / Roll back sit in a line under the node's row, pinned left so a phone sees them (and their reasons) without scrolling the table sideways. */
+.update-actions-row td { padding-top: 0; border-top: 0; }
+.update-actions { position: sticky; left: 0; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-start; width: min(100%, calc(100vw - 72px)); box-sizing: border-box; padding: 4px 0 10px; }
+.update-action { display: grid; gap: 4px; justify-items: start; max-width: 18rem; }
+.update-reason { display: block; white-space: normal; font-size: 13px; }
