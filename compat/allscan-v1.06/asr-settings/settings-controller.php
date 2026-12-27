@@ -1080,6 +1080,14 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 		}
 		// Preserve installer-owned/runtime metadata that Settings does not expose.
 		// Editable fields above remain authoritative.
+		// A save must not erase what the installer recorded: the form has no field for these on any card
+		// except a YSF Net Bridge, so a blank here means "nothing posted", not "cleared".
+		if(isset($existingById[$id]) && is_array($existingById[$id]) && $rawCardType !== 'ysf_net') {
+			foreach(array('mmdvmService', 'analogBridgeService', 'emulatorService', 'ysfGatewayService', 'ysfGatewayConfig', 'mmdvmConfig', 'ysfHostsPath') as $keepKey) {
+				$keepOld = $existingById[$id][$keepKey] ?? '';
+				if(is_string($keepOld) && $keepOld !== '' && (string)($bridge[$keepKey] ?? '') === '') $bridge[$keepKey] = $keepOld;
+			}
+		}
 		if(isset($existingById[$id]) && is_array($existingById[$id]))
 			$bridge = array_replace($existingById[$id], $bridge);
         // Keep installer-owned gain fields aligned with the dashboard values.

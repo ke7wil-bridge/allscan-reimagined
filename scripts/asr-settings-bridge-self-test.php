@@ -1066,4 +1066,12 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         basename(dirname(dirname($prgFile))) . ': a successful Settings save redirects (303) so a refresh cannot resend the form.');
 }
 
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepFile) {
+    $keepSource = (string) file_get_contents($keepFile);
+    check(str_contains($keepSource, "A save must not erase what the installer recorded")
+        && str_contains($keepSource, "'mmdvmService', 'analogBridgeService', 'emulatorService'")
+        && str_contains($keepSource, "\$rawCardType !== 'ysf_net'"),
+        basename(dirname(dirname($keepFile))) . ': a Settings save can erase the service names the installer recorded.');
+}
+
 echo "ASR bridge Settings self-test passed\n";
