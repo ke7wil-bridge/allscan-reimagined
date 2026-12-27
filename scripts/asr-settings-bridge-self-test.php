@@ -1087,6 +1087,7 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
 foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $serverFile) {
     $serverSource = (string) file_get_contents($serverFile);
     if(!str_contains($serverSource, 'data-bridge-setup-dmr-options-field')) continue;
+    check(str_contains($serverSource, 'asr-setup-dmr-net-button') && str_contains($serverSource, 'Add Another DMR Network') && str_contains($serverSource, 'data-bridge-setup-path-note'), 'The Add Another DMR Network button or the greyed-out Net Bridge note is missing.');
     check(str_contains($serverSource, 'function asrSettingsDmrServerCatalog()')
         && str_contains($serverSource, 'data-bridge-setup-server-field')
         && str_contains($serverSource, "dmrOptionDefaults = {dmrplus: 'StartRef=4000;RelinkTime=15;UserLink=1;', vkdmr: 'StartRef=4000;RelinkTime=15;UserLink=1;'}")
@@ -1130,5 +1131,78 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
         }
     }
 }
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $keepFile) {
+    $keepSource = (string) file_get_contents($keepFile);
+    check(str_contains($keepSource, "A save must not erase what the installer recorded")
+        && str_contains($keepSource, "'mmdvmService', 'analogBridgeService', 'emulatorService'")
+        && str_contains($keepSource, "\$rawCardType !== 'ysf_net'"),
+        basename(dirname(dirname($keepFile))) . ': a Settings save can erase the service names the installer recorded.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $dragFile) {
+    $dragSource = (string) file_get_contents($dragFile);
+    check(str_contains($dragSource, 'window.scrollBy(0, -Math.ceil((80 - event.clientY) / 4) - 4)')
+        && str_contains($dragSource, 'targetIsAbove ? event.clientY >= mid : event.clientY <= mid')
+        && str_contains($dragSource, 'Accept the drop everywhere over the list'),
+        basename(dirname(dirname($dragFile))) . ': dragging a bridge card accepts drops in gaps, scrolls near the page edge and does not flip between cards.');
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $limitFile) {
+    $limitSource = (string) file_get_contents($limitFile);
+    $limitName = basename(dirname(dirname($limitFile)));
+    $limitStart = strpos($limitSource, 'function asrSettingsExpandBridgeRowsPost(');
+    $limitEnd = strpos($limitSource, 'function asrSettingsInstallLimitError(');
+    check($limitStart !== false && $limitEnd !== false && str_contains($limitSource, "define('ASR_MAX_BRIDGES', 100);")
+        && str_contains($limitSource, 'if(!asrSettingsExpandBridgeRowsPost($error)) return [];')
+        && str_contains($limitSource, "asrSettingsInstallLimitError(\$payload)"),
+        $limitName . ': the bridge limit, the one-field bridge rows post or the install-time limit check is missing.');
+    if($limitStart === false || $limitEnd === false) continue;
+    static $limitCopy = 0;
+    $limitCopy++;
+    if(!defined('ASR_MAX_BRIDGES')) define('ASR_MAX_BRIDGES', 100);
+    $limitTemp = tempnam(sys_get_temp_dir(), 'asr-limit-');
+    file_put_contents($limitTemp, "<?php\n" . str_replace('function asrSettingsExpandBridgeRowsPost(', 'function asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy . '(', substr($limitSource, $limitStart, $limitEnd - $limitStart)));
+    require $limitTemp;
+    unlink($limitTemp);
+    $expand = 'asrSettingsExpandBridgeRowsPostUnderTest' . $limitCopy;
+    $mkRows = static function(int $n): array {
+        $fields = ['bridgeId' => [], 'bridgeTitle' => [], 'bridgeMmdvmService' => []];
+        for($i = 0; $i < $n; $i++) { $fields['bridgeId'][] = 'row_' . $i; $fields['bridgeTitle'][] = 'Title ' . $i; $fields['bridgeMmdvmService'][] = ''; }
+        return ['rows' => $n, 'fields' => $fields];
+    };
+    foreach([24, 100] as $rowCount) {
+        $_POST = ['bridgeRowsJson' => json_encode($mkRows($rowCount))];
+        $err = '';
+        check($expand($err) === true && $err === '' && count($_POST['bridgeId']) === $rowCount && $_POST['bridgeTitle'][$rowCount - 1] === 'Title ' . ($rowCount - 1) && !isset($_POST['bridgeRowsJson']),
+            $limitName . ': ' . $rowCount . ' bridge rows sent as one field were not restored intact.');
+    }
+    $_POST = ['bridgeRowsJson' => json_encode($mkRows(101))]; $err = '';
+    check($expand($err) === false && str_contains($err, 'A maximum of 100 bridge cards'), $limitName . ': 101 rows were not refused with the limit message.');
+    $broken = $mkRows(24); $broken['rows'] = 25;
+    $_POST = ['bridgeRowsJson' => json_encode($broken)]; $err = '';
+    check($expand($err) === false && str_contains($err, 'No settings were saved'), $limitName . ': a row count that does not match was accepted.');
+    $_POST = ['bridgeRowsJson' => substr(json_encode($mkRows(24)), 0, 500)]; $err = '';
+    check($expand($err) === false && str_contains($err, 'No settings were saved'), $limitName . ': a cut-off bridge list was accepted.');
+    $_POST = ['bridgeId' => ['a', 'b'], 'bridgeRowsExpected' => '3']; $err = '';
+    check($expand($err) === false, $limitName . ': a plain post with a wrong row count was accepted.');
+    $_POST = ['bridgeId' => ['a', 'b']]; $err = '';
+    check($expand($err) === true, $limitName . ': a plain short post was refused.');
+    $_POST = [];
+}
+
+foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php') as $netFile) {
+    $netSource = (string) file_get_contents($netFile);
+    check(str_contains($netSource, '<option value="net">Net Bridge (shared, node 1999)</option>')
+        && str_contains($netSource, "netOption.disabled = mode !== 'dmr' || dmrNetwork === 'tgif'")
+        && str_contains($netSource, "values.set('setupBridgePath', 'standard')"),
+        basename(dirname(dirname($netFile))) . ': Add Bridge cannot add a DMR network to the Net Bridge.');
+}
+
+$limitRows = [];
+for($i = 0; $i < 100; $i++) $limitRows[] = ['id' => 'row_' . $i];
+check(asrSettingsInstallLimitErrorFor(array_slice($limitRows, 0, 99), ['bridgeId' => 'brand_new']) === '', 'An install under the bridge limit was refused.');
+check(str_contains(asrSettingsInstallLimitErrorFor($limitRows, ['bridgeId' => 'brand_new']), 'A maximum of 100 bridge cards') && str_contains(asrSettingsInstallLimitErrorFor($limitRows, []), 'Nothing was installed'), 'A new install past the bridge limit was not refused with a clear message.');
+check(asrSettingsInstallLimitErrorFor($limitRows, ['bridgeId' => 'row_7']) === '', 'Re-installing an existing card at the bridge limit was refused.');
 
 echo "ASR bridge Settings self-test passed\n";
