@@ -49,9 +49,9 @@ class WebMenuTest(WebServerMixin, unittest.TestCase):
         self.assertEqual(re.findall(r'aria-controls="menu-group-(\w+)"', page), GROUPS)
         self.assertEqual(self.open_groups(page), [])
         self.assertIn('href="./" aria-current="page">Dashboard</a>', page)
-        # Nodes and ASR Assist have no page in this package yet, so no dead link
+        # Nodes has no page in this package yet, so no dead link; ASR Assist has one
         self.assertNotIn(">Nodes<", page)
-        self.assertNotIn("ASR Assist</a>", page)
+        self.assertIn('href="assist/">ASR Assist</a>', page)
         for label in ["Station limit", "Idle disconnect", "Always allowed", "Settings change check", "Live talker updates", "Logo &amp; name"]:
             self.assertIn(">" + label + "</a>", page)
         self.assertIn('id="preferences-menu"', page)

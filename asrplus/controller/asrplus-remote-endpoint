@@ -322,6 +322,14 @@ def update_facts(payload: dict) -> dict:
     cron = clean_facts(payload.get("scheduleControl")) if clean_facts else None
     if cron is not None:
         facts["scheduleControl"] = cron
+    # ASR Assist: whether the node takes the network's settings, and what it uses now.
+    try:
+        from asrplus_assist_format import clean_facts as clean_assist
+    except ImportError:
+        clean_assist = None
+    assist = clean_assist(payload.get("assist")) if clean_assist else None
+    if assist is not None:
+        facts["assist"] = assist
     return facts
 
 
