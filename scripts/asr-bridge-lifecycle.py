@@ -765,9 +765,10 @@ def cleanup_manifest(
             config = read_json_regular(root_map.path(CONFIG_PATH))
             rows = config.get("bridges")
             selected = selected_net_rows(config, bridge_id)
-            if not selected:
+            if not selected and any(isinstance(r, dict) and (str(r.get("node")) == "1999" or r.get("cardType") in
+                    {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"}) for r in rows):
                 raise LifecycleError("Select and verify another Net mode before removing the DMR reservation.")
-            if len(selected)!=1 or any(isinstance(r,dict) and r.get("id")==bridge_id for r in rows):
+            if len(selected)>1 or any(isinstance(r,dict) and r.get("id")==bridge_id for r in rows):
                 raise LifecycleError("The shared Net doorway selection is ambiguous or DMR is still configured.")
             path = root_map.path(RPT_PATH)
             if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o002:
@@ -1117,6 +1118,9 @@ PLAIN_DMR_RETIREMENT_ERRORS = {
     "managed DMR runtime is not ready":
         "Its DMR connection software is not running, so ASR cannot confirm TGIF is disconnected. "
         "Repair or restart the bridge, then remove it again.",
+    "Other Net Bridge modes share this bridge, so ASR cannot remove DMR on its own.":
+        "It is the active Net Bridge network and other Net networks are still saved. "
+        "Switch the Net Bridge to another network first, or remove all the Net networks together.",
     "DMR is not the selected Unified Net Bridge owner":
         "DMR is not the active Net Bridge mode. Switch the Net Bridge to DMR, then remove it again.",
     "Asterisk node 1999 does not own the unified DMR USRP endpoint":
@@ -1161,6 +1165,10 @@ def queue_live_deletion(request: dict[str, Any]) -> dict[str, Any]:
             net = [row for row in config.get("bridges", []) if isinstance(row, dict)
                    and (str(row.get("node")) == "1999" or row.get("cardType") in
                         {"dmr_net", "ysf_net", "p25_net", "nxdn_net", "m17_net"})]
+            # Net rows already queued for removal in this same save do not
+            # keep the shared doorway alive; the active row is queued last.
+            net = [row for row in net if row.get("id") == bridge.get("id")
+                   or not (PENDING_ROOT / f"{require_bridge_id(row.get('id', ''))}.json").is_file()]
             if net != [bridge]:
                 raise LifecycleError("Other Net Bridge modes share this bridge, so ASR cannot remove DMR on its own.")
             verify_created_resources(manifest)
@@ -1694,6 +1702,16 @@ def self_test() -> None:
         assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
         assert rpt.read_bytes()==prior and not unit.exists() and not directory.exists()
         assert all("asterisk" not in " ".join(call) for call in calls)
+        # Issue 864: when the last Net row is removed in the same save, a
+        # reservation has nothing left to preserve and is cleaned up too.
+        directory.mkdir(parents=True)
+        (directory / ".asr-bridge-owner.json").write_text(json.dumps(ownership_payload(identity, creation)))
+        unit.write_text(marker+"\n[Unit]\n")
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"custom","bridges":[free]}))
+        assert not cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"] and unit.exists()
+        config.write_text(json.dumps({"netBridgeMode":"dmr","netBridgeDmrNetwork":"custom","bridges":[]}))
+        assert cleanup_manifest(manifest,root_map=mapping,runner=runner)["ok"]
+        assert not unit.exists() and not directory.exists()
     with tempfile.TemporaryDirectory(prefix="asr-bridge-lifecycle-") as temporary:
         root = Path(temporary)
         config = root / "config.json"
