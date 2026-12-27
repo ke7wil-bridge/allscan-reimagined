@@ -118,7 +118,7 @@ function asrSettingsCleanLogo($value) {
 		return asrSettingsWebPath('asr-logo-bright-r-tight.png');
 	$value = asrRebaseLegacyWebPath($value);
 	$localPrefix = preg_quote(rtrim((string) $urlbase, '/'), '#');
-	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+$#', $value))
+	if($localPrefix !== '' && preg_match('#^' . $localPrefix . '/[A-Za-z0-9._/\-]+(\?v=[0-9]+)?$#', $value))
 		return $value;
 	if(preg_match('#^https?://[A-Za-z0-9._~:/?#\[\]@!$&\'()*+,;=%-]+$#', $value))
 		return $value;
@@ -131,11 +131,12 @@ function asrSettingsHandleLogoUpload(&$error) {
 	if((int) ($_FILES['headerLogoUpload']['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE)
 		return '';
 	if((int) $_FILES['headerLogoUpload']['error'] !== UPLOAD_ERR_OK) {
-		$error = 'Header logo upload failed.';
+		$error = (int) $_FILES['headerLogoUpload']['error'] === UPLOAD_ERR_INI_SIZE
+			? 'Header logo is too large for this node. Use a smaller image.' : 'Header logo upload failed.';
 		return null;
 	}
-	if((int) ($_FILES['headerLogoUpload']['size'] ?? 0) > 1048576) {
-		$error = 'Header logo must be 1 MB or smaller.';
+	if((int) ($_FILES['headerLogoUpload']['size'] ?? 0) > 8 * 1024 * 1024) {
+		$error = 'Header logo must be 8 MB or smaller.';
 		return null;
 	}
 	$tmp = (string) ($_FILES['headerLogoUpload']['tmp_name'] ?? '');
@@ -167,7 +168,8 @@ function asrSettingsHandleLogoUpload(&$error) {
 		$old = $uploadDir . '/header-logo.' . $oldExt;
 		if($old !== $target && file_exists($old)) @unlink($old);
 	}
-	return asrSettingsUploadUrl() . '/header-logo.' . $ext;
+	// The version makes browsers fetch the new image instead of showing the cached old one.
+	return asrSettingsUploadUrl() . '/header-logo.' . $ext . '?v=' . time();
 }
 
 function asrSettingsCleanBridgeId($value) {
@@ -848,6 +850,11 @@ function asrSettingsBridgeRowsFromPost(&$error, $existingBridges = [], $localNod
 				&& ($existingForMode['backendMode'] ?? '') === 'managed'
 				&& ($existingForMode['managedTargetFile'] ?? '') === "/opt/allscan-reimagined-bridges/$id/tgif-run/net-target";
 			if(!$managedDmrRuntime) {
+				if($existingForMode === [] && $rawAbinfoPath === '' && $rawDvswitchScript === '' && $rawAnalogConfig === '') {
+					// #903: a Settings page opened before this Net Bridge was removed still posts its row.
+					$error = 'This Settings page is out of date. Refresh it and try again.';
+					return [];
+				}
 				if(!preg_match('#^/tmp/ABInfo_[0-9]{2,5}\.json$#D', $rawAbinfoPath)) {
 					$error = "DMR Net Bridge \"$id\" needs an ABInfo path such as /tmp/ABInfo_12345.json.";
 					return [];
@@ -1305,10 +1312,11 @@ function asrSettingsWriteConfig(&$config, &$error) {
             if($removedNet) {
                 // Managed DMR Net rows only; node 1999 and the mode selection
                 // stay while any Net row remains and go with the last one.
-                $activeNetwork = strtolower((string)($current['netBridgeDmrNetwork'] ?? ''));
-                $activeSurvives = $activeNetwork === '' || count(array_filter($nextNet,
-                    static fn($netRow) => strtolower((string)($netRow['dmrNetwork'] ?? 'tgif')) === $activeNetwork)) > 0;
-                if(!asrSettingsAllManagedDmrNet($currentNet) || !asrSettingsAllManagedDmrNet($nextNet)
+                $activeNetwork = asrSettingsActiveDmrNetwork($currentNet, $current['netBridgeDmrNetwork'] ?? '');
+                $activeSurvives = count(array_filter($nextNet,
+                    static fn($netRow) => ($netRow['cardType'] ?? '') === 'dmr_net'
+                        && strtolower((string)($netRow['dmrNetwork'] ?? 'tgif')) === $activeNetwork)) > 0;
+                if(!asrSettingsAllManagedDmrNet($removedNet)
                     || ($current['netBridgeMode'] ?? '') !== 'dmr' || ($nextNet && !$activeSurvives)) {
                     $error = 'Net Bridge selection changed or shared retirement is not qualified. Reload Settings.';
                     return false;
@@ -2170,10 +2178,32 @@ function asrSettingsBridgeLabel($bridge) {
 function asrSettingsNetRemovalShort($why) {
 	if($why === '') return '';
 	if(strpos($why, 'Select DMR as the Net Bridge mode') === 0) return 'Switch the Net Bridge to DMR first.';
-	if(strpos($why, 'while another Net mode') !== false) return 'Can’t remove while YSF, P25, NXDN or M17 are on the Net Bridge.';
+	if(strpos($why, 'Switch the Net Bridge to another network first') === 0) return 'Switch to another network first.';
 	if(strpos($why, 'is not supported yet') !== false) return 'Can’t be removed here yet.';
 	if(strpos($why, 'cannot prove') !== false) return 'ASR did not create this one, so it stays.';
 	return 'Can’t be removed right now.';
+}
+
+// Name of the DMR network that currently owns the shared Net Bridge. A blank saved
+// value means TGIF when several DMR networks exist, otherwise the only one.
+function asrSettingsActiveDmrNetwork($bridges, $activeNetwork) {
+    $active = strtolower(trim((string)$activeNetwork));
+    if($active !== '') return $active;
+    $dmr = array_values(array_filter((array)$bridges, static fn($r) => is_array($r) && ($r['cardType'] ?? '') === 'dmr_net'));
+    if(count($dmr) === 1) return strtolower((string)($dmr[0]['dmrNetwork'] ?? 'tgif'));
+    return 'tgif';
+}
+
+// The active DMR network runs the shared node 1999, so it can only be removed with
+// the last Net row of any mode. Other (inactive) DMR networks can go at any time.
+function asrSettingsNetActiveRemovalProblem($existingBridges, $remainingBridges, $row, $activeNetwork) {
+    if(!is_array($row) || ($row['cardType'] ?? '') !== 'dmr_net') return '';
+    if(strtolower((string)($row['dmrNetwork'] ?? 'tgif')) !== asrSettingsActiveDmrNetwork($existingBridges, $activeNetwork)) return '';
+    foreach(asrSettingsNetRows($remainingBridges) as $other) {
+        if(($other['id'] ?? '') !== ($row['id'] ?? ''))
+            return 'Switch the Net Bridge to another network first, or remove all the Net networks together. Nothing was changed.';
+    }
+    return '';
 }
 
 function asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $row, $previews) {
@@ -2183,12 +2213,6 @@ function asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $row, $pre
         && (string)($r['node'] ?? '') === '1999';
     if(!$qualified($row))
         return 'Removing “' . $label . '” is not supported yet. Only DMR Net Bridge networks can be removed here; YSF, P25, NXDN and M17 Net Bridges stay. Nothing was saved.';
-    foreach([asrSettingsNetRows($existingBridges), asrSettingsNetRows($nextBridges)] as $set) {
-        foreach($set as $other) {
-            if(!$qualified($other))
-                return 'Removing “' . $label . '” is not supported while another Net mode (' . asrSettingsBridgeLabel($other) . ') shares the Net Bridge. Nothing was saved.';
-        }
-    }
     if(empty($previews[(string)($row['id'] ?? '')]['owned']))
         return 'ASR cannot prove it created “' . $label . '”, so it will not remove it. Nothing was saved.';
     return '';
@@ -2387,7 +2411,7 @@ function asrSettingsDmrServerCatalog() {
 	);
 }
 
-function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error) {
+function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawConfirmations, $lifecycle, &$error, $activeNetwork = '') {
 	$error = '';
 	$existing = [];
 	foreach((array)$existingBridges as $bridge) {
@@ -2446,6 +2470,7 @@ function asrSettingsValidateDeletionPlan($existingBridges, $nextBridges, $rawCon
 	foreach($missing as $id) {
         if(asrSettingsNetRows([$existing[$id]])) {
             $netProblem = asrSettingsNetRemovalProblem($existingBridges, $nextBridges, $existing[$id], $previews);
+            if($netProblem === '') $netProblem = asrSettingsNetActiveRemovalProblem($existingBridges, $nextBridges, $existing[$id], $activeNetwork);
             if($netProblem !== '') { $error = $netProblem; return null; }
         }
 		$confirmation = $byId[$id];
@@ -2788,13 +2813,13 @@ function asrSettingsSourceOption($source, $value, $label) {
 	return '<option value="' . asrSettingsH($value) . '"' . ($source === $value ? ' selected' : '') . '>' . asrSettingsH($label) . '</option>';
 }
 
-function asrSettingsBridgeOrderControls($deleteDisabled = false, $showRemove = true) {
+function asrSettingsBridgeOrderControls($deleteDisabled = false, $showRemove = true, $netRemoveReason = null) {
 ?>
 	<div class="asr-bridge-panel-actions">
 		<button class="asr-bridge-drag-handle" type="button" draggable="true" aria-label="Drag bridge to reorder" title="Drag bridge to reorder"><span aria-hidden="true">↕</span> Drag</button>
 		<button class="asr-bridge-move-up" type="button" aria-label="Move bridge up" title="Move bridge up"><span aria-hidden="true">↑</span> Up</button>
 		<button class="asr-bridge-move-down" type="button" aria-label="Move bridge down" title="Move bridge down"><span aria-hidden="true">↓</span> Down</button>
-		<?php if($showRemove): ?><button class="asr-bridge-delete" type="button"<?php echo $deleteDisabled ? ' disabled title="Remove is unavailable: ASR cannot yet verify who manages this bridge. Open the card for details."' : ''; ?>>Remove</button><?php else: ?><button class="asr-bridge-open-removal" type="button" title="Zello is removed with its own safety check. This opens it.">Remove</button><?php endif; ?>
+		<?php if($showRemove): ?><button class="asr-bridge-delete" type="button"<?php echo $deleteDisabled ? ' disabled title="Remove is unavailable: ASR cannot yet verify who manages this bridge. Open the card for details."' : ''; ?>>Remove</button><?php elseif($netRemoveReason !== null): ?><button class="asr-net-remove-all asr-bridge-delete-style" type="button"<?php echo $netRemoveReason !== '' ? ' disabled title="' . asrSettingsH($netRemoveReason) . '"' : ' title="Remove the whole Net Bridge"'; ?>>Remove</button><?php else: ?><button class="asr-bridge-open-removal" type="button" title="Zello is removed with its own safety check. This opens it.">Remove</button><?php endif; ?>
 	</div>
 <?php
 }
@@ -3210,7 +3235,7 @@ function asrSettingsBridgePanel($bridge = [], $bridgePasswords = [], $ysfCatalog
 <?php
 }
 
-function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = []) {
+function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePasswords = [], $ysfCatalogStatuses = [], $lifecycle = [], $activeNetwork = '') {
 	$byMode = [];
 	$modeLabels = ['dmr'=>'DMR','ysf'=>'YSF','p25'=>'P25','nxdn'=>'NXDN','m17'=>'M17'];
 	$rowsByMode = [];
@@ -3222,8 +3247,7 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 	$installedLabels = array_values(array_intersect_key($modeLabels, $byMode));
 ?>
 	<div class="asr-unified-net-bridge-settings asr-bridge-order-item">
-		<div class="asr-unified-net-bridge-header"><span><strong class="asr-bridge-panel-name">Net Bridge</strong><span>Shared node 1999 · <?php echo asrSettingsH(implode(' · ', $installedLabels)); ?><?php echo isset($byMode[$activeMode]) ? ' · Active: ' . asrSettingsH(strtoupper($activeMode)) : ''; ?></span></span><?php asrSettingsBridgeOrderControls(false, false); ?>
-			<?php
+		<?php
 			$netProblems = [];
 			foreach((array)$bridges as $netCheck) {
 				if(!is_array($netCheck)) continue;
@@ -3234,6 +3258,7 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 			}
 			$netRemoveReason = $netProblems ? $netProblems[0] : '';
 			?>
+		<div class="asr-unified-net-bridge-header"><span><strong class="asr-bridge-panel-name">Net Bridge</strong><span>Shared node 1999 · <?php echo asrSettingsH(implode(' · ', $installedLabels)); ?><?php echo isset($byMode[$activeMode]) ? ' · Active: ' . asrSettingsH(strtoupper($activeMode)) : ''; ?></span></span><?php asrSettingsBridgeOrderControls(false, false, $netRemoveReason); ?>
 		</div>
 		<div class="asr-net-remove-actions" style="margin:8px 0"><button type="button" class="asr-net-remove-all asr-bridge-delete-style"<?php echo $netRemoveReason !== '' ? ' disabled title="' . asrSettingsH($netRemoveReason) . '"' : ''; ?>>Remove Net Bridge</button></div>
 		<?php if($netRemoveReason !== ''): ?><p class="asr-settings-inline-note asr-bridge-removal-reason">Remove Net Bridge is unavailable: <?php echo asrSettingsH($netRemoveReason); ?></p><?php endif; ?>
@@ -3244,10 +3269,10 @@ function asrSettingsUnifiedNetBridgePanel($bridges, $activeMode, $bridgePassword
 		</div>
 		<?php foreach($modeLabels as $mode => $label): if(empty($rowsByMode[$mode])) continue; ?>
 		<?php foreach($rowsByMode[$mode] as $netRow): $netTitle = count($rowsByMode[$mode]) > 1 ? trim((string)($netRow['title'] ?? '')) : ''; ?>
-		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); ?>
+		<?php $rowWhy = $activeMode !== 'dmr' ? 'Select DMR as the Net Bridge mode before removing it. Nothing was changed.' : asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []); if($rowWhy === '' && $activeMode === 'dmr') $rowWhy = asrSettingsNetActiveRemovalProblem($bridges, $bridges, $netRow, $activeNetwork); ?>
 		<details class="asr-net-mode-settings"><summary><span><?php echo $netTitle !== '' ? asrSettingsH($netTitle) : $label . ' configuration'; ?></span> <button type="button" class="asr-net-row-remove asr-bridge-delete-style"<?php echo $rowWhy !== '' ? ' disabled title="' . asrSettingsH($rowWhy) . '"' : ''; ?>>Remove</button><?php if($rowWhy !== ''): ?> <small class="asr-net-row-remove-reason"><?php echo asrSettingsH(asrSettingsNetRemovalShort($rowWhy)); ?></small><?php endif; ?></summary>
 			<?php asrSettingsBridgePanel($netRow, $bridgePasswords, $ysfCatalogStatuses, $lifecycle, true,
-                $activeMode === 'dmr' && asrSettingsNetRemovalProblem($bridges, $bridges, $netRow, is_array($lifecycle['bridges'] ?? null) ? $lifecycle['bridges'] : []) === ''); ?>
+                $activeMode === 'dmr' && $rowWhy === ''); ?>
 		</details>
 		<?php endforeach; ?>
 		<?php endforeach; ?>
@@ -3429,6 +3454,9 @@ function asrSettingsDmrSetupPayload($requireSecret, &$error) {
 	$onTgif = $dmrNetwork === 'tgif';
 	if($onTgif && $payload['host'] === '') $payload['host'] = 'tgif.network';
 	$dmrOptions = trim((string)($_POST['setupDmrOptions'] ?? ''));
+	// VKDMR has one server: fill in its address and port, and the DMR+/VKDMR options, when the form sent none (Standard or Net).
+	if($dmrNetwork === 'vkdmr' && ($payload['host'] === '' || $payload['host'] === 'tgif.network')) { $payload['host'] = 'hot.vkdmr.com'; $payload['port'] = 55555; }
+	if($dmrOptions === '' && in_array($dmrNetwork, ['dmrplus', 'vkdmr'], true)) $dmrOptions = 'StartRef=4000;RelinkTime=15;UserLink=1;';
 	if($dmrOptions !== '') $payload['dmrOptions'] = substr($dmrOptions, 0, 300);
 	$password = (string)($_POST['setupTgifPassword'] ?? '');
 	$managedEdit = false;
@@ -4336,7 +4364,7 @@ if(in_array($asrAction, ['inspect-encrypted-backup', 'create-encrypted-backup', 
 			$deletionPlan = $isBridgeSave && $saveError === '' ? asrSettingsValidateDeletionPlan(
 				$existingBridges, $bridges,
 				(string)($_POST['bridgeDeletionConfirmations'] ?? ''),
-				$bridgeLifecyclePreviews, $saveError
+				$bridgeLifecyclePreviews, $saveError, (string)($config['netBridgeDmrNetwork'] ?? '')
 			) : null;
 			if($saveError === '' && is_array($deletionPlan)) {
 				foreach(asrSettingsOrderDeletionQueue($deletionPlan['queue'], $existingBridges, (string)($config['netBridgeDmrNetwork'] ?? '')) as $request) {
@@ -4494,6 +4522,9 @@ if(!empty($saveOk)) {
 }
 if(!empty($saveError))
 	errMsg($saveError);
+// PHP drops the whole form when a request is over post_max_size; say so instead of reverting silently.
+if(($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0)
+	errMsg('Nothing was saved: the upload was too large for this node. Use a smaller image.');
 if(!empty($ysfImportOk))
 	okMsg($ysfImportOk);
 if(!empty($ysfImportError))
@@ -4751,7 +4782,42 @@ if($asrTimerSelected !== '') {
 			<input id="headerLogoUpload" name="headerLogoUpload" type="file" accept="image/png,image/jpeg,image/webp">
 		</div>
 		<p class="asr-settings-inline-note">Header title can use {CALLSIGN} and {NODE}, such as {CALLSIGN} | Node {NODE}.</p>
-		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 1 MB.</p>
+		<p class="asr-settings-inline-note">Use a local <?php echo asrSettingsH(rtrim($urlbase, '/') . '/...'); ?> path, an http/https URL, or upload a PNG, JPEG, or WebP image under 8 MB. Large images are automatically shrunk so the page loads fast.</p>
+		<script>
+		// Shrink a large logo in the browser before upload (nodes have no PHP GD and cap uploads at 2 MB).
+		(function() {
+			var input = document.getElementById('headerLogoUpload');
+			if(!input) return;
+			input.addEventListener('change', function() {
+				var file = input.files && input.files[0];
+				input.setCustomValidity('');
+				if(!file) return;
+				if(file.size > 8 * 1024 * 1024) { input.value = ''; alert('Header logo must be 8 MB or smaller.'); return; }
+				if(!window.createImageBitmap || !window.DataTransfer) return;
+				var done = function() { input.setCustomValidity(''); };
+				var refuse = function(message) { input.value = ''; done(); alert(message); };
+				var tooBig = 'This image could not be shrunk. Use an image under 2 MB.';
+				input.setCustomValidity('Still shrinking the image. Try again in a moment.');
+				createImageBitmap(file).then(function(image) {
+					var scale = Math.min(1, 512 / Math.max(image.width, image.height));
+					if(scale === 1 && file.size <= 262144) return done();
+					var canvas = document.createElement('canvas');
+					canvas.width = Math.max(1, Math.round(image.width * scale));
+					canvas.height = Math.max(1, Math.round(image.height * scale));
+					canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+					canvas.toBlob(function(blob) {
+						if(blob && blob.size < file.size && input.files[0] === file) {
+							var transfer = new DataTransfer();
+							transfer.items.add(new File([blob], 'header-logo.' + blob.type.split('/')[1], {type: blob.type}));
+							input.files = transfer.files;
+						}
+						if(input.files[0] && input.files[0].size > 2 * 1024 * 1024) return refuse(tooBig);
+						done();
+					}, file.type, 0.85);
+				}).catch(function() { refuse('That file could not be read as an image. Use a PNG, JPEG, or WebP.'); });
+			});
+		})();
+		</script>
 		<label class="asr-settings-check asr-option-row">
 			<input id="asrStickyHeader" type="checkbox" checked disabled>
 			<span><strong>Enable Sticky Header</strong><small>Keep the dashboard header visible while scrolling. Saved to your account only.</small><small id="asrStickyHeaderStatus" role="status"></small></span>
@@ -4788,7 +4854,7 @@ if($asrTimerSelected !== '') {
 		<div class="asr-bridge-settings-table">
 			<?php foreach($bridgeDisplayRows as $displayRow): ?>
 				<?php if(!empty($displayRow['unifiedNetBridge'])): ?>
-					<?php asrSettingsUnifiedNetBridgePanel($netBridgeRows, strtolower((string)($config['netBridgeMode'] ?? '')), $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews); ?>
+					<?php asrSettingsUnifiedNetBridgePanel($netBridgeRows, strtolower((string)($config['netBridgeMode'] ?? '')), $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews, (string)($config['netBridgeDmrNetwork'] ?? '')); ?>
 				<?php else: ?>
 					<?php asrSettingsBridgePanel($displayRow['bridge'], $bridgePasswords, $ysfCatalogStatuses, $bridgeLifecyclePreviews); ?>
 				<?php endif; ?>
@@ -6189,7 +6255,7 @@ if($asrTimerSelected !== '') {
 				if(serverList.length === 1) { serverSelect.value = '0'; serverSelect.dispatchEvent(new Event('change')); }
 			}
 		}
-		var optionsDefault = isDmr && path === 'standard' ? (dmrOptionDefaults[dmrNetwork] || '') : '';
+		var optionsDefault = isDmr ? (dmrOptionDefaults[dmrNetwork] || '') : '';
 		autoSet(setupFields.setupDmrOptions, optionsDefault);
 		var keepField = document.querySelector('[data-bridge-setup-keep-tg-field]');
 		var keepBox = document.querySelector('[data-bridge-setup-keep-tg]');

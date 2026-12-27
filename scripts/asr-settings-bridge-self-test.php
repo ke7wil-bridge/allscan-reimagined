@@ -128,6 +128,12 @@ foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10'
     check(str_contains($controller, 'asrSettingsPreserveManualHolds($config, $current)') && str_contains($controller, 'flock($lock, LOCK_EX | LOCK_NB)'), "$compatVersion missing synchronized Settings hold preservation.");
 }
 
+// #903: a stale Settings page posting a removed Net Bridge row gets a refresh message, not an ABInfo path prompt.
+foreach(['v1.02','v1.03','v1.04','v1.05','v1.06','v1.07','v1.08','v1.09','v1.10','v1.14'] as $version) {
+    $source = file_get_contents($root . '/compat/allscan-' . $version . '/asr-settings/settings-controller.php');
+    check(str_contains($source, 'This Settings page is out of date. Refresh it and try again.') && strpos($source, 'This Settings page is out of date.') < strpos($source, 'needs an ABInfo path'), "$version missing stale-page message for removed Net Bridge rows (#903).");
+}
+
 // #342: a reordered save preserves only the latest same-instance qualification.
 $standard = ['id'=>'m17_standard','node'=>'1005','mode'=>'m17','cardType'=>'standard','backendMode'=>'managed',
     'm17AudioQualified'=>true,'m17QualificationState'=>'qualified','m17QualificationEvidence'=>['inboundAudioEpoch'=>10,'outboundAudioEpoch'=>11]];
@@ -242,6 +248,10 @@ foreach([[[$soleNet],'ysf',$netLifecycle],[[$soleNet],'dmr',['available'=>false]
     $html = (string)ob_get_clean();
     check(!str_contains($html,'class="asr-bridge-delete">'), 'Unsafe shared or unknown removal enabled.');
 }
+// The Net Bridge header Remove (top right) is the same Remove Net Bridge action, not the Zello opener.
+check(substr_count($soleHtml, 'class="asr-net-remove-all asr-bridge-delete-style"') === 2
+    && !str_contains($soleHtml, 'asr-bridge-open-removal'),
+    'Net Bridge header Remove is not wired to Remove Net Bridge.');
 $netConfirmation = json_encode([array_intersect_key($netPreview,array_flip(['bridgeId','creationId','manifestDigest','deletionToken','owned']))]);
 $error = '';
 check(asrSettingsValidateDeletionPlan([$soleNet],[],$netConfirmation,$netLifecycle,$error)['missingIds'] === ['dmr_tgif_net'],
@@ -282,11 +292,24 @@ check(asrSettingsValidateDeletionPlan($all, [$standardRow], '[]', $multiLifecycl
     && str_contains($error, 'FreeDMR Net Bridge') && str_contains($error, 'nothing was saved'), 'Unposted Net rows must be refused by name: ' . $error);
 check(asrSettingsValidateDeletionPlan($all, array_merge([$standardRow], array_slice($multiRows, 1)),
     json_encode([$multiConfirm['dmr_systemx_net']]), $multiLifecycle, $error) === null, 'A confirmation for the wrong row was accepted.');
-// Other Net modes stay unqualified, with a plain reason.
+// Issue 902: YSF, P25, NXDN and M17 Net rows stay while DMR networks are removed.
 $ysfRow = ['id'=>'ysf_net','mode'=>'ysf','cardType'=>'ysf_net','node'=>'1999','title'=>'YSF Net Bridge'];
-check(asrSettingsValidateDeletionPlan(array_merge($all, [$ysfRow]), array_merge([$standardRow,$ysfRow], array_slice($multiRows, 1)),
-    json_encode([$multiConfirm['dmr_dmrplus_net']]), $multiLifecycle, $error) === null && str_contains($error, 'YSF Net Bridge'),
-    'DMR Net removal beside a YSF Net row was not refused plainly: ' . $error);
+$withYsf = array_merge($all, [$ysfRow]);
+check(is_array(asrSettingsValidateDeletionPlan($withYsf, array_merge([$standardRow,$ysfRow], array_slice($multiRows, 1)),
+    json_encode([$multiConfirm['dmr_dmrplus_net']]), $multiLifecycle, $error, 'custom')),
+    'Removing an inactive DMR network beside a YSF Net row was refused: ' . $error);
+check(asrSettingsValidateDeletionPlan($withYsf, array_merge([$standardRow,$ysfRow], array_slice($multiRows, 0, 4), array_slice($multiRows, 5)),
+    json_encode([$multiConfirm['dmr_custom_net']]), $multiLifecycle, $error, 'custom') === null
+    && str_contains($error, 'Switch the Net Bridge to another network first'),
+    'Removing the active DMR network while others remain must ask to switch first: ' . $error);
+check(asrSettingsNetActiveRemovalProblem($multiRows, [], $multiRows[4], 'custom') === ''
+    && asrSettingsNetActiveRemovalProblem($multiRows, [$ysfRow], $multiRows[4], 'custom') !== ''
+    && asrSettingsNetActiveRemovalProblem($multiRows, [$ysfRow], $multiRows[0], 'custom') === '',
+    'The active DMR network may only go with the last Net row of any mode.');
+ob_start(); asrSettingsUnifiedNetBridgePanel(array_merge($multiRows, [$ysfRow]), 'dmr', [], [], $multiLifecycle, 'custom');
+$ysfHtml = (string)ob_get_clean();
+check(substr_count($ysfHtml, 'class="asr-bridge-delete">Remove') === 5 && str_contains($ysfHtml, 'Switch to another network first.'),
+    'With YSF on the Net Bridge, every inactive DMR network must be removable and the active one must say to switch first.');
 $ysfOnly = asrSettingsValidateDeletionPlan([$standardRow,$ysfRow], [$standardRow], '[{"bridgeId":"ysf_net","owned":false}]',
     ['available'=>true,'bridges'=>['ysf_net'=>['bridgeId'=>'ysf_net','owned'=>true,'creationId'=>str_repeat('a',32),'manifestDigest'=>str_repeat('b',64),'deletionToken'=>str_repeat('c',64)]]], $error);
 check($ysfOnly === null && str_contains($error, 'YSF, P25, NXDN and M17'), 'YSF Net removal must stay refused in plain words: ' . $error);
@@ -1092,6 +1115,7 @@ foreach(glob($root . '/compat/allscan-v1.*/asr-settings/settings-controller.php'
     $serverSource = (string) file_get_contents($serverFile);
     if(!str_contains($serverSource, 'data-bridge-setup-dmr-options-field')) continue;
     check(str_contains($serverSource, 'asr-setup-dmr-net-button') && str_contains($serverSource, 'Add Another DMR Network') && str_contains($serverSource, 'data-bridge-setup-path-note'), 'The Add Another DMR Network button or the greyed-out Net Bridge note is missing.');
+    check(str_contains($serverSource, "var optionsDefault = isDmr ? (dmrOptionDefaults[dmrNetwork] || '') : '';") && str_contains($serverSource, "\$payload['host'] = 'hot.vkdmr.com'; \$payload['port'] = 55555;"), 'VKDMR server, port and options must also fill in for a Net Bridge row and when the form sends them blank.');
     check(str_contains($serverSource, "if(serverList.length === 1) { serverSelect.value = '0'") && str_contains($serverSource, "'label' => 'VKDMR hotspots'") && !str_contains($serverSource, 'Hotspots (hot.vkdmr.com)'), 'A network with one server (VKDMR) must pick it automatically and its label must not repeat the host.');
     check(str_contains($serverSource, "path === 'net' && (mode !== 'dmr' || dmrNetwork === 'tgif')) { setupPath.value = 'standard'") && strpos($serverSource, "setupPath.value = 'standard'; path = 'standard'; }\n\t\tif(setupId) setupId.value") !== false, 'The default bridge ID and card title must follow the Bridge Type after Net Bridge is switched off for TGIF.');
     check(str_contains($adminCss, '.asr-unified-net-bridge-header { flex-direction: column') && str_contains($adminCss, '.asr-setup-dmr-net-button:disabled') && str_contains($adminCss, '.asr-net-row-remove:disabled') && str_contains($serverSource, 'asrSettingsNetRemovalShort($rowWhy)'), 'The Net Bridge card header must stack on phones, disabled buttons must look disabled, and a refused Remove must say why next to the button.');
