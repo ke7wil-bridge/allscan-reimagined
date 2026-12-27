@@ -128,7 +128,7 @@ Each card shows:
 1. Open **Menu → Admin → Settings**, then **Bridges**, then **+ Add Bridge**.
 2. Choose Standard Bridge or Net Bridge, then fill in the fields shown. Each field has a short explanation.
 3. Choose **Check Setup**. This only checks and shows a plan. It installs nothing.
-4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails.
+4. Choose **Install Bridge** and keep the page open until it finishes. ASR makes a backup first and undoes the change if it fails. The status under the button is amber with a spinner while it runs, green when it succeeds, and red if it fails. After a successful install, Settings reloads at the new bridge card with a confirmation.
 5. Reload the dashboard, check the card, then make a short two-way audio test.
 
 ### DMR networks
@@ -343,7 +343,9 @@ Most HTTPS-only nodes need nothing. If the health check cannot verify your certi
 
 ### HTTPS through a local proxy
 
-Tailscale Serve is trusted automatically at install and update. For another local HTTPS proxy, add its exact public host name, one per line, to `/etc/allscan-reimagined-trusted-loopback-tls-hosts`.
+Tailscale Serve on the node itself is trusted automatically at install and update, on port 443 or any other port. If you add or change a Serve port later, run the update again or add the name by hand. For another local HTTPS proxy, add its exact public host name, one per line, to `/etc/allscan-reimagined-trusted-loopback-tls-hosts`. Include the port when the address has one other than 443, for example `node.example.ts.net:8443`.
+
+If the HTTPS proxy runs on another computer (for example, a virtual machine reached through Serve on its host), also add the one address the proxy connects from to `/etc/allscan-reimagined-trusted-proxies`. Never list a range. Both files must be owned by root and not writable by others.
 
 ### Web log space
 
@@ -352,6 +354,13 @@ If the **Web log storage** check warns, move old web server logs to permanent st
 ### Docker installs
 
 Docker installs follow `docs/container-browser-updates.md`. The Docker control socket is never given to the web container. System Health cannot report host health there. EchoLink Setup works through the ASR host service.
+
+**HTTPS through Tailscale Serve (or another proxy) on a Docker install.** Saving Settings, adding a bridge and backup restore check that the page's address matches the one the browser used. In Docker the proxy reaches the container through the Docker gateway, so ASR trusts two root-owned lists inside the container, written at every container start:
+
+- `/etc/allscan-reimagined-trusted-proxies`: the container's own default gateway, the only proxy address ASR trusts. Never a range.
+- `/etc/allscan-reimagined-trusted-loopback-tls-hosts`: the exact public host names. Set `ASR_TRUSTED_TLS_HOSTS=node.example.ts.net` in `.env` (comma separated for several), or put them, one per line, in the root-owned file `/etc/allscan-reimagined/trusted-tls-hosts` (kept across updates), or let the host service write `/run/allscan-reimagined-host/trusted-tls-hosts`. Names you add to the file by hand are kept.
+
+Nothing is trusted from request headers alone. If saving over HTTPS says "Bridge setup request was not authorized", check that the name in your browser's address bar is listed, then restart the container.
 
 ### Other references
 

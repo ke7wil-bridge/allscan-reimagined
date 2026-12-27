@@ -21,6 +21,20 @@ must(schedWallMinute($first) === schedWallMinute($second), 'fall DST duplicate k
 $beforeSpring = (new DateTimeImmutable('2026-03-08 01:59:00', new DateTimeZone('America/New_York')))->modify('+1 minute');
 must($beforeSpring->format('H:i') === '03:00', 'spring DST transition assumption changed');
 
+// #874: 24-hour preview lists only enabled schedules due in the window.
+date_default_timezone_set('America/Phoenix');
+$base = (new DateTimeImmutable('2026-12-28 10:00:30', new DateTimeZone('America/Phoenix')))->getTimestamp(); // Monday
+$daily = ['id'=>'aaaaaaa1','action'=>'connect','node'=>'123','time'=>'12:15','days'=>[0,1,2,3,4,5,6],'enabled'=>true];
+$off = ['id'=>'aaaaaaa2','action'=>'connect','node'=>'456','time'=>'11:00','days'=>[0,1,2,3,4,5,6],'enabled'=>false];
+$tue = ['id'=>'aaaaaaa3','action'=>'disconnect','node'=>'123','time'=>'09:00','days'=>[2],'enabled'=>true];
+$up = schedUpcoming([$daily, $off, $tue], $base, 1440);
+must(count($up) === 2, 'preview should list the daily run and the Tuesday 09:00 run, got ' . count($up));
+must(date('D H:i', $up[0]['ts']) === 'Mon 12:15' && date('D H:i', $up[1]['ts']) === 'Tue 09:00', 'preview order/time wrong');
+must(count(schedUpcoming([$off], $base, 1440)) === 0, 'disabled schedule previewed');
+must(count(schedUpcoming([$tue], $base, 600)) === 0, 'run beyond the window previewed');
+must(count(schedUpcoming([[ 'time'=>'10:01','days'=>[1],'enabled'=>true ]], $base, 5)) === 1, 'next minute should be included');
+must(count(schedUpcoming([[ 'time'=>'10:00','days'=>[1],'enabled'=>true ]], $base, 5)) === 0, 'current minute must not be previewed');
+
 $connect = ['id'=>'00000001','action'=>'connect','node'=>'123','enabled'=>true];
 $disconnect = ['id'=>'ffffffff','action'=>'disconnect','node'=>'123','enabled'=>true];
 $resolved = schedResolveConflicts([$connect, $disconnect], false);

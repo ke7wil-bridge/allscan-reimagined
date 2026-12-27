@@ -267,6 +267,7 @@ python3 "$ROOT/scripts/asr-version-drift-self-test.py"
 python3 "$ROOT/scripts/asr-config-export-self-test.py"
 node "$ROOT/scripts/asr-config-backup-browser-self-test.mjs"
 python3 "$ROOT/scripts/asr-apache-listeners.py" self-test
+python3 "$ROOT/scripts/asr-docker-trust-proxy.py" self-test
 python3 "$ROOT/scripts/asr-standard-bridge-repair.py" --self-test
 python3 "$ROOT/scripts/asr-patch-html-nullability.py" --self-test
 TMPDIR=$(python3 -c 'import os; print(os.path.realpath("/tmp"))') \
